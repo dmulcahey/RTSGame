@@ -12,7 +12,7 @@ Use the [Unity inspection tools and invocation](../../../../Crossing/Tools/Atlas
 
 ## Replay the archived controls
 
-These SpectatorProof checks require the private combined9 run, baseline, associated surveys and the [qualified benchmark environment](../../../../Crossing/Tools/dependencies/README.md#python). Run from the private project root. Use the planned group list selected before the capture. Keep case-specific speeds, actor IDs and expected counts with those fixtures. Watch can replay current gameplay and verify saved frames. Its settled seeks clear transient cues and cannot recreate the inspector's layer and pool records.
+These SpectatorProof checks require the private combined9 run, baseline, associated surveys and the [qualified benchmark environment](../../../../Crossing/Tools/dependencies/README.md#python). Run from the private project root. Use the planned group list selected before the capture. Keep case-specific speeds, actor IDs and expected counts with those fixtures. Watch can replay current gameplay and verify saved frames. Seeks and viewpoint switches clear transient cues. Use the [private preset verifier and challenge](lifecycle.md#pause-sight-and-ownership) for layer and pool records.
 
 ```sh
 A=design/review/atlas-pilots

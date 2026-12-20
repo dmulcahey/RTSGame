@@ -26,9 +26,9 @@ Schedule independent weapons, recordings, camera paths, visibility cases and ass
 
 ## Prove the event in the played view
 
-Start before onset. **Seeking clears transient effects.** Step through aim, firing, recoil, flight, impact, particle lifetime and recovery in order. Follow the muzzle and contact in all three axes from both authorized seats through the same oblique shot. Verify repeated cues at actual speed. Test rewinding and restoring the original. A received event can still have a visible miss.
+Start before onset. **Seeking and switching views clear transient effects.** Use a switch to test clearance of outgoing cues. Compare seats with separate uninterrupted runs from before the event. Each `step` must reach the next complete tick in the same view. Unchanged pixels leave motion inconclusive. Follow aim, firing, recoil, flight, impact, particle lifetime and recovery in order. Trace muzzle and contact in all three axes through the same oblique shot. Verify repeated cues at actual speed. Test rewinding and restoring the original. A received event can still have a visible miss.
 
-Use a [warm fit](../../../Crossing/Tools/Scale.md#compare-fits-in-one-offscreen-player) for supported guns and tower joints. Verify displaced contact fails and the restored assembly agrees. For visibility compare a hidden source with the equivalent visible control. Hidden events must leave no trails or surviving pool entries.
+Use a [warm fit](../../../Crossing/Tools/Scale.md#compare-fits-in-one-offscreen-player) for supported guns and tower joints. Verify displaced contact fails and the restored assembly agrees. For visibility compare a hidden source with the equivalent visible control. Hidden events must leave no trails or surviving pool entries. Use the [particle-state controls](references/lifecycle.md#pause-sight-and-ownership) for lifetime and reuse.
 
 ## Read the result and recover
 

@@ -20,11 +20,13 @@ For changed art first use [mesh intake](../crossing-atlas-mesh/SKILL.md). Create
 
 From the copy root, use [compilation preflight](../../../Crossing/Tools/dependencies/README.md#compile-before-an-engine-build) for affected sources when matching references exist. For example, `Crossing/Tools/check.sh preflight --target client --target editor` checks both targets without opening Unity. The Editor launcher already requests its own preflight when imported assemblies exist. Let [scheduled launchers](../../../Crossing/Tools/Scheduling.md) reserve each phase directly. Give independent writers separate projects, caches and destinations.
 
+For a build alone run `Crossing/Tools/build.sh`. For an install candidate, use this **instead** from the verified copy root. Set `evidence` to a fresh absolute private directory outside the copy.
+
 ```sh
-Crossing/Tools/build.sh
+CROSSING_VERIFY_PACKAGE=1 Crossing/Tools/build.sh > "${evidence:?}/build.log" 2>&1
 ```
 
-This checks Editor access, builds the host, runs the [traditional checks](../../../Crossing/README.md#project-checks), builds native pointer support, runs the Editor build and signs and verifies `Crossing/Builds/Stage/The Crossing.app`. Set `CROSSING_VERIFY_PACKAGE=1` on that invocation to compare Stage with the signed temporary copy when needed. Avoid repeating covered checks. Full regression and independent acceptance remain separate at integration and release checkpoints.
+This checks Editor access, builds the host, runs the [traditional checks](../../../Crossing/README.md#project-checks), builds native pointer support, runs the Editor build and signs and verifies `Crossing/Builds/Stage/The Crossing.app`. The flag compares Stage against the signed temporary copy before cleanup. Keep the successful build log with its JSON line containing `cdhash`, `helper`, `entries` and `payloadSHA256`. The ordinary build omits this comparison. Avoid repeating covered checks. Full regression and independent acceptance remain separate at integration and release checkpoints.
 
 Check the exit status. Inspect `server-build.log`, `checks.log` and `build.log` under `Crossing/Logs` for failures, including compiler and shader errors. Confirm the intended application and helper. Retain the source seal, package identity and relevant logs privately before [workspace retirement](../../../Crossing/Tools/dependencies/README.md#use-a-disposable-workspace). Stage leaves the game closed. Signing establishes package integrity only. Verify behavior separately using applicable offscreen evidence. Foreground testing requires permission.
 
@@ -32,6 +34,6 @@ On failure preserve the first diagnostic. Fix the missing prerequisite, stale in
 
 ## Install only when authorized
 
-Confirm the exact destination, current application identity and absence of active sessions using it. Leave other sessions and all personal data untouched. Compare the intended signed candidate and packaged helper against their build receipt before replacement. Keep temporary recovery material only for this exchange. Replace only the authorized payload and independently recheck installed signatures, file inventory, modes and digests against the verified candidate.
+Confirm the exact destination, current application identity and absence of active sessions using it. Leave other sessions and all personal data untouched. Before replacement, [compare the staged app and helper](references/qualification.md#compare-a-local-app-with-the-build-receipt) with the retained signed comparison. If absent, recover an equivalent verified receipt or rebuild with the flag before proceeding. Keep temporary recovery material only for this exchange. Replace only the authorized payload and repeat the same read-only check on the installed app.
 
 If interrupted, identify both payloads before restoring the verified prior application within scope. Preserve failure evidence. After successful verification remove only this operation’s superseded temporary payloads. Retain the revision, required build inputs and digests for reproduction. Keep no permanent rollback copies.

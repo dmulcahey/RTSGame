@@ -12,7 +12,7 @@ Use a disposable instrumented copy for targeted controls. Retain the pre-injecti
 
 ## Verify a disposable build
 
-Operate from the root of the checkout containing these tools. Keep source, stage, and QA evidence separate. Use physical paths from `pwd -P` and owner-only directories (mode 700) created with `mktemp -d` under `/private/tmp` or the system user temporary directory. Set `evidence` to a private destination outside the copy. No command below needs an installed application, an existing profile, an interactive browser or a publication target.
+Use tools from the frozen revision. Operate from the root of that checkout. Keep source, stage, and QA evidence separate. Use physical paths from `pwd -P` and owner-only directories (mode 700) created with `mktemp -d` under `/private/tmp` or the system user temporary directory. Set `evidence` to a private destination outside the copy. No command below needs an installed application, an existing profile, an interactive browser or a publication target.
 
 Set `revision` to the full frozen commit and `inputs` to the independently collected plain or gzip JSON map of Crossing and benchmark paths to SHA-256. Use the [workspace procedure](../../../../Crossing/Tools/dependencies/README.md#use-a-disposable-workspace) to create `copy` at that commit **without overlays or working changes**. Run these commands at the original Git root **before** import. Without `--copy`, the original manifest command checks Git objects only. An edited file or a mismatched copy revision must fail. A historical manifest with a different root set requires its original scope.
 
@@ -24,7 +24,7 @@ rel=.agents/skills/crossing-release/scripts
 "$py" -OO "$rel/test_release.py" -v
 ```
 
-Reuse a verified equivalent signed comparison when available. Otherwise, with matching native and Editor prerequisites, run the normal build in the verified copy. Use [compilation preflight](../../../../Crossing/Tools/dependencies/README.md#compile-before-an-engine-build) for changed sources when matching references exist. Preserve build logs and the signed comparison in the private evidence directory. The package flag compares Stage with the signed scratch copy before cleanup.
+Reuse a verified equivalent signed comparison when available. Otherwise, with matching native and Editor prerequisites, run the normal build in the verified copy. Use [compilation preflight](../../../../Crossing/Tools/dependencies/README.md#compile-before-an-engine-build) for changed sources when matching references exist. Preserve build logs and the signed comparison in the private evidence directory. The package flag compares Stage with the signed scratch copy before cleanup. This verifier requires a local ad hoc signature and `MTL_HUD_ENABLED=1`. For external distribution, establish the commissioned channel’s signing, entitlement, notarization, packaging and delivery requirements separately and verify its final artifact against them.
 
 ```sh
 CROSSING_VERIFY_PACKAGE=1 "$copy/Crossing/Tools/build.sh" > "$evidence/build.log" 2>&1
@@ -51,12 +51,37 @@ Use the helper digest from the signed comparison and the separately recorded SHA
 "$py" "$rel/release.py" helper "$copy" --helper-sha256 "$helperDigest" --checks-sha256 "$checksDigest"
 ```
 
-Generate the companion files from that game export and the same checkout’s player instructions. Set `guide` to a private copy containing only review.html, settings.html, catalogue.tsv and rules.txt. Use the exact displayed commit label. The reader uses the local Node, Playwright and Chromium resolved by `Crossing/Tools/python.sh Crossing/Tools/toolchain.py browser`. Keep the dependency locks together. A missing browser fails before playback. Both pages and local links run offline in a clean temporary context with external requests blocked. Keep logs and any traces private.
+Obtain separately authored `review.html` and `settings.html` for the frozen revision and its game export. These commands verify supplied pages. They read player instructions from `Crossing/README.md` and the protocol from `Crossing/Assets/Link/DuelLink.cs` in the verifier’s own checkout. If either page is missing, leave reader verification open. Set `guide` to a private directory containing only those pages and independent copies of `catalogue.tsv` and `rules.txt` from the export. Use the exact displayed commit label. The reader uses the local Node, Playwright and Chromium resolved by `Crossing/Tools/python.sh Crossing/Tools/toolchain.py browser`. Keep the dependency locks together. A missing browser fails before playback. Both pages and local links run offline in a clean temporary context with external requests blocked. Keep logs and any traces private.
 
 ```sh
 "$py" "$rel/check_guide.py" "$guide" --export "$export" --commit "$label"
 "$py" -O "$rel/test_release.py" --browser "$guide" "$export" "$label"
 ```
+
+## Compare a local app with the build receipt
+
+From the verified copy root use the successful [install candidate log](../SKILL.md#build-stage) in `evidence`. Set `app="$PWD/Crossing/Builds/Stage/The Crossing.app"` before replacement. After an authorized installation repeat with `app` set to the confirmed physical path of the installed app. This reads the app and helper without launching either.
+
+```sh
+Crossing/Tools/python.sh -B - "${app:?}" "${evidence:?}/build.log" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+sys.path.insert(0, ".agents/skills/crossing-release/scripts")
+import release as rel
+
+lines = Path(sys.argv[2]).read_text().splitlines()
+receipts = [json.loads(line, object_pairs_hook=rel.unique) for line in lines
+            if line.startswith("{") and '"payloadSHA256"' in line]
+rel.require(len(receipts) == 1, "Need exactly one signed comparison")
+files, code = rel.inspect(Path(sys.argv[1]), rel.toolchain.resolve("sign")["paths"])
+actual = dict(version=1, cdhash=code, entries=len(files), helper=files["Contents/" + rel.HOST][2],
+              payloadSHA256=hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest())
+rel.match(actual, receipts[0], "Local app")
+print(json.dumps(actual, sort_keys=True))
+PY
+```
+
+Require matching local signatures, helper, entries, file modes and digests. A missing receipt, unexpected owner, link or mismatch stops promotion. Keep the failure and identify both payloads before any recovery.
 
 ## Verify recovery
 

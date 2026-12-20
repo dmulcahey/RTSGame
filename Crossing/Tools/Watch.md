@@ -1,6 +1,6 @@
 # Offscreen Watch diagnostics
 
-On macOS, use a clean disposable checkout with the [pinned Editor](../ProjectSettings/ProjectVersion.txt) and the [project environment](dependencies/README.md). From its root, with no other editors, players or heavy jobs running, use the isolated launchers in order.
+On macOS, use a clean disposable checkout with the [pinned Editor](../ProjectSettings/ProjectVersion.txt) and the [project environment](dependencies/README.md). Run the isolated launchers below from its root. The live cycles here and replays with `--timing` require exclusive measurement on a quiet machine. Let the [scheduler](Scheduling.md) admit [independent functional sequences](#batch-independent-functional-sequences) concurrently with separate outputs.
 
 ```sh
 Crossing/Tools/editor.sh diagnostics
@@ -49,6 +49,8 @@ Expect `WorldScale`, `CanWatch` and `Staged` to be true. Check the resolved IDs 
 Keep this `west.json` for the [sequence example](#compare-a-sequence-of-settled-stops). In the Python section select `subject0` in place of `hq`. Adjust the camera to the assembly. Compare a reverse view and an ordinary command view with fixed seed, deployment, tick, neighbour, pose and quality settings. Build the applied change in a separate clean checkout. Repeat from the original inputs after discarding the change. Compare the submitted meshes, attachment and unchanged neighbour. Preserve all original recordings and outputs separately.
 
 ## Compare a sequence of settled stops
+
+For level changes use [natural transition inspection](Atlas/inspection/README.md#inspect-natural-display-transitions). Stage `--watch --lod` in the disposable build before capturing the seed. A normal retained Watch sequence can supply a camera and recording but lacks those extra measurements.
 
 Use a fresh disposable copy under `/private/tmp` with the same game inputs as the recording. Every `--sequence` capture requires the Watch overlay installed by `stage.py --watch` before the diagnostic build. Channel inspection is optional. Keep it separate from ordinary builds and timed runs. Keep the plans, both seats' reports, command histories and output private. Use the [pinned project Python](dependencies/README.md#python) for the analyzer and the offscreen launcher. It provides NumPy and Pillow.
 

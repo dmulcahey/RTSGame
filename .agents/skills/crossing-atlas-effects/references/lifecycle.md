@@ -21,7 +21,17 @@ Run through the actual stop deadline. Increasing lifetime to bridge a gap can le
 
 Hold one moving event at the same tick in uninterrupted Full, owner and opponent runs. Compare each view to its own pre-pause sample. Compare authorized views where visible. Verify positions, remaining lifetimes, counts, transform, effect time and game clock. Resume, lose sight, switch observers, change ownership when supported, and return. Check the outgoing private history clears. A newly selected view may start without a trail. Reject inherited hidden travel, replayed events or stale lighting. Compare hidden input with an otherwise identical absent-source case. Verify a real visible recovery and actual report filtering. Never supply an observer's full state to a private seat.
 
-Challenge a copy of the record with a changed lifetime at constant count and a stale trail. Require both failures to be detected, then confirm the original still passes. Keep the failed cases. A counter alone cannot detect either error.
+Watch reports only cue serial, total particles, enabled traces and enabled flashes. To check per-layer lifetimes and pool reuse, use the [SpectatorProof inspector](../../../../Crossing/Tools/Atlas/effects/README.md#read-the-evidence) with a compatible private driver. Without its state traces leave these observations unverified.
+
+From the project root, set `PROOF_OUT` to the matching `example.json` capture. For the archived preset use `design/review/atlas-pilots/complete/workflow/inspection/inspect1`. Keep the [challenge](../../../../Crossing/Tools/Atlas/effects/README.md#controls-and-limits) specific to this preset.
+
+```sh
+fx=Crossing/Tools/Atlas/effects
+Crossing/Tools/python.sh --atlas -B "$fx/verify.py" "$PROOF_OUT" "$fx/example.json"
+Crossing/Tools/python.sh --atlas -B "$fx/challenge.py" "$PROOF_OUT"
+```
+
+Require the original to pass and all five altered copies to fail, including a changed remaining lifetime at constant count and residual occupancy after a cut. Keep the failure log. Compare ordered `ATLASFX` state digests and `ATLASPART` layer records, then inspect actual trails in the frames. Historical results cover only the captured player.
 
 Store one row per event, seat, tick and camera with stable actor ID, source and receiver positions, velocities, effect time, per-layer live counts, capacity, remaining lifetimes and an ordered particle-state comparison. Include any view switch, reset, quality change and linked frames. Use [correction](../../crossing-atlas-mesh/references/correction.md) and [verification](../../crossing-atlas-mesh/references/verification.md) to record the failed hypothesis, unchanged inputs, elapsed and active time and independent visual verdict. Restore emitter, material and shader together after a failed correction. Recheck affected cases after plate, socket, simulation or shader contract changes.
 

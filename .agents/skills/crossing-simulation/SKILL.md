@@ -16,6 +16,7 @@ Run from `Crossing` in a [sealed copy](../../../Crossing/Tools/dependencies/READ
 | Find registered suite keys and host requirements | `Tools/scenario.sh list --json` |
 | Run one suite | `Tools/scenario.sh suite SCALE` |
 | Run independent suites | `Tools/scenario.sh batch --out "$out" BOARD_LIBRARY LAYOUT` |
+| Compare this same ordered pair against its sealed `receipt.json` | `Tools/scenario.sh batch --jobs 1 --no-build --compare "$receipt" --out "$new" BOARD_LIBRARY LAYOUT` |
 | Retry the first failure in plan order | `Tools/scenario.sh batch --retry "$receipt" --first --out "$new"` |
 | Plan mixed checks | `Tools/check.sh targeted BOARD_LIBRARY skill-shell --plan` |
 | Execute that selection | `Tools/check.sh targeted BOARD_LIBRARY skill-shell --out "$out"` |
@@ -24,9 +25,9 @@ Run from `Crossing` in a [sealed copy](../../../Crossing/Tools/dependencies/READ
 | Inspect all providers | `Tools/check.sh full --plan` |
 | Compile affected managed targets | `Tools/check.sh preflight --target checks --target server` |
 
-Use exact `key` values from the suite list. Old command aliases and `CROSSING_<suite>` selectors are retired. Discovery lists registered suites only. Planning can build Checks.dll. `skill-shell` checks syntax. `scenario-examples` executes the [maintained recipes](../../../Crossing/Tests/SCENARIOS.md).
+Use exact `key` values from the suite list. Old command aliases and `CROSSING_<suite>` selectors are retired. Discovery lists registered suites only. Even `list`, `replay` and dispatcher planning can build Checks.dll. `skill-shell` checks syntax. `scenario-examples` executes the [maintained recipes](../../../Crossing/Tests/SCENARIOS.md).
 
-[Project checks](../../../Crossing/README.md#project-checks) and [batches](../../../Crossing/Tests/SCENARIOS.md#run-a-verified-batch) schedule independent work automatically. Use `--jobs N` to cap submissions or `--jobs 1` for serial reproduction. An inherited ordinary reservation serializes nested work. Let launchers request admission directly. Keep dependent steps in one case. Matching builds are reused. If `--no-build` refuses stale inputs, omit it to rebuild. For native suites verify the matching `Tools/host.sh` helper first. Only add `--allow-native 1` to trusted batches, dispatches or regressions.
+[Project checks](../../../Crossing/README.md#project-checks) and [batches](../../../Crossing/Tests/SCENARIOS.md#run-a-verified-batch) schedule independent work automatically. On `scenario.sh batch` and `check.sh` profiles, use `--jobs N` to cap submissions or `--jobs 1` for serial reproduction. An inherited ordinary reservation serializes nested work. Let launchers request admission directly. Keep dependent steps in one case. Matching builds are reused. Only `scenario.sh batch` accepts `--no-build` here. If it refuses stale inputs, omit it to rebuild. For `--compare` preserve the exact ordered cases and arguments. Check build and harness identity separately. For native suites verify the matching `Tools/host.sh` helper first. Only add `--allow-native 1` to trusted batches, dispatches or regressions.
 
 ## Reproduce and correct
 

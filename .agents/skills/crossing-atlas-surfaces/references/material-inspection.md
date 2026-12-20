@@ -1,6 +1,8 @@
 # Isolate a disputed appearance in Unity
 
-Use the [resource inspector](../../../../Crossing/Tools/Atlas/inspection/README.md) and [regional measurements](../../../../Crossing/Tools/Atlas/regions/README.md) in a disposable project through [scheduled Editor and player work](../../../../Crossing/Tools/Scheduling.md). Prefer existing Unity material, rendering, frame and lighting controls. Use a scoped diagnostic shader output only for a missing contribution. Check tool coverage for the actual shader path. Label any unavailable observation **unverified**. Never infer an internal channel from a beauty capture.
+Start with a registered [Watch sequence](../../../../Crossing/Tools/Watch.md#compare-a-sequence-of-settled-stops) on the current player. Set `inspect` on a fixed-camera shot. Put the preset in the plan’s `inspection` object, match `view` to the shot, list `SHOT-inspect-CASE` labels in `expected`, and restore the original final layer after varying a single channel. Reject per-case camera changes. Recheck retained outputs first. The historical SpectatorProof controls need their own private driver.
+
+For a missing observation use the [resource inspector](../../../../Crossing/Tools/Atlas/inspection/README.md) and [regional measurements](../../../../Crossing/Tools/Atlas/regions/README.md) in a disposable project through [scheduled Editor and player work](../../../../Crossing/Tools/Scheduling.md). Prefer existing Unity material, rendering, frame and lighting controls. Use a scoped diagnostic shader output only for a missing contribution. Check tool coverage for the actual shader path. Label any unavailable observation **unverified**. Never infer an internal channel from a beauty capture.
 
 ## Freeze the environment
 

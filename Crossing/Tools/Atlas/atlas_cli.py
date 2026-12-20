@@ -296,8 +296,9 @@ def prepare(opts, asset, stack):
     return Case(root, state, report, order(recipes,opts) if opts.action in ROUTES else [])
 
 
-def reuse(root, name):
-    row=next(r for r in reversed(ledger.history(root)) if r['event'].get('check')==name)
+def reuse(root, name, history=None):
+    rows = ledger.history(root) if history is None else history
+    row=next(r for r in reversed(rows) if r['event']['kind']=='check' and r['event']['check']==name)
     folder=next((str((root/k).parent) for k in row['proof'] if k.endswith('/report.json')),None)
     saved=json.loads((Path(folder)/'report.json').read_text()) if folder else {}
     return dict(action='reuse',check=name,status='pass',folder=folder,geometry=saved.get('geometry'),seconds=0)
@@ -407,9 +408,10 @@ def finish(opts, case):
         report['unstarted'] = [name for name in case.names if name not in case.done]
     c = state['manifest']['contract']
     report['results'] = [case.done[k] for k in case.names if k in case.done]
+    history = ledger.history(root) if opts.action=='review' else None
     if opts.action=='review':
         report['history']=[{'revision':r['revision'],'utc':r['utc'],'event':r['event']} for r in
-            ledger.history(root) if r['event']['kind'] in ('check','defect','resolution','attempt')]
+            history if r['event']['kind'] in ('check','defect','resolution','attempt')]
     for result in report['results']:
         if recipes[result['check']]['type'] == 'retained':
             result['scope'] = 'retained capture only'
@@ -419,8 +421,19 @@ def finish(opts, case):
     report.update({k:state[k] for k in ('states','open_defects','run','reuse','status')})
     ready=[k for k in state['run'] if k in recipes and all(d in state['reuse'] for d in recipes[k].get('requires',[]))]
     report['next']=min(ready,key=lambda k:recipes[k].get('cost',1),default=None)
-    report['geometry_holds']=[item['check'] for item in report['results']
-                              if item.get('geometry','') and item['geometry'].lower()!='pass']
+    # A completed comparison may reject the geometry. A later inspection or
+    # partial run must not lose that verdict, or revive a stale one.
+    geometry = {item['check']: item['geometry'] for item in report['results'] if item.get('geometry')}
+    for name in state['reuse']:
+        if name in geometry or recipes.get(name, {}).get('type') not in ('compare', 'preflight'):
+            continue
+        if history is None:
+            history = ledger.history(root)
+        verdict = reuse(root, name, history)['geometry']
+        if verdict:
+            geometry[name] = verdict
+    report['geometry'] = geometry
+    report['geometry_holds'] = [name for name, verdict in geometry.items() if verdict.lower() != 'pass']
     if report['geometry_holds']:report['status']='hold'
     report['decisions']=[k for k in state['run'] if k not in recipes]
     report['dependencies']=state['manifest']['dependencies']

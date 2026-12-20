@@ -301,6 +301,35 @@ class AtlasCommands(unittest.TestCase):
             self.assertFalse(home.exists())
         self.calls.assert_not_called()
 
+    def test_geometry_hold_survives_inspection_but_not_stale_or_replaced_proof(self):
+        self.checks["component"]["type"] = "compare"
+        self.save()
+        verdict = "Hold"
+        def compare(cmd, **kwargs):
+            out = Path(cmd[cmd.index("--lod")-1])
+            out.mkdir()
+            (out/"preflight.json").write_text(json.dumps({"status":verdict}))
+            for name in ("score.json","camera.json","clay.png","mask.png","original.png","index.html"):
+                (out/name).write_text("proof")
+            return subprocess.CompletedProcess(cmd, 0)
+        self.calls.side_effect = compare
+        result = self.invoke("compare")
+        self.assertEqual(result["states"]["component"], "pass")
+        for action in ("inspect", "review", "state", "plan"):
+            snapshot = self.invoke(action)
+            self.assertEqual(snapshot["geometry_holds"], ["component"])
+            self.assertEqual(snapshot["geometry"], {"component":"Hold"})
+            self.assertEqual(snapshot["status"], "hold")
+        self.calls.assert_called_once()
+        (self.root/"config").write_text("changed")
+        self.assertNotIn("component", self.invoke("state")["geometry"])
+        (self.root/"config").write_text("config")
+        self.assertEqual(self.invoke("inspect")["geometry_holds"], ["component"])
+        verdict = "Pass"
+        self.invoke("compare", "--force")
+        self.assertEqual(self.invoke("state")["geometry_holds"], [])
+        self.assertEqual(self.invoke("inspect")["geometry"], {"component":"Pass"})
+
     def test_reuse_stale_proof_and_input_change(self):
         first = self.invoke("verify","--changed")
         self.assertEqual(self.calls.call_count,3)

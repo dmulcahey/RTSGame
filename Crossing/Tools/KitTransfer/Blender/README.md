@@ -1,12 +1,14 @@
 # Cutwater review
 
+For other assets use [Blender masters and level editing](Masters.md), [lead rigs](Leads/README.md) or [generated geometry](Generated/README.md).
+
 ## Asset and scope
 
 Use the reviewed CU-N03 plate from the coast issue. Local X is starboard, Y goes to the bow, Z is up and the still waterline is zero, in metres. Unity maps these to X, Z, Y. Keep Cutwater, CutwaterGlass and the pre-existing CutwaterGun distinct. The turret is deliberately absent from the isolated Blender plates. Compare the assembled boat in the game for actual bearing, wake, firing and recoil.
 
 ## Editable source
 
-Use Cutwater.blend for future edits after acceptance. The Python construction file is for the initial transfer and retains provenance. Regenerating will discard adjustments made by hand. The three source levels and three canopy layers are separate collections. The master is never saved from an export session. Export from a local, trusted source only in Blender background mode.
+Use [Cutwater.blend](Cutwater.blend) for edits. Regenerating from the original Python construction file discards hand adjustments. The current hull and canopy each have three source collections. Their counts and thresholds come from [RidgeLod.json](../../../Assets/Resources/RidgeLod.json). Keep each collection name aligned with its part and level. The master is never saved from an export session. Export trusted local sources in Blender background mode.
 
 * Model geometry inside the ±2 m half-beam and ±5.75 m half-length. Preserve the bearing support at (0, 2.37, 1.15).
 * Each material is named P_AARRGGBB_description. RGB is the visible sRGB paint. The first byte reserves the existing emission and surface codes. Use 00 on the visor. The inspected Blender material is a lighting aid. Runtime reflection and smoothness come from the game shaders.

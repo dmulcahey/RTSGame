@@ -16,24 +16,24 @@ Start with the acceptance question and last comparable failure. For asset work o
 | Did the AI decide? | Trace filtered observations and autonomous commands from a real opening. Label staging, direct orders and idle opponents. |
 | Does fog hold? | Compare a hidden change with an unchanged control. Inspect both seats’ packets, cues, remembered markers and effects through loss, pause, return and perspective swaps. Keep full state away from live seats and AI. |
 
-Start from the original failure bundle, scenario record, match receipt or retained Watch output. Pair a known failure or refusal with a reachable positive control. `Crossing/Tools/scenario.sh list --json` lists registered suites only. For mixed checks, `Crossing/Tools/check.sh targeted BOARD_LIBRARY skill-shell --plan` selects a suite and syntax check. [Run the intended checks](../crossing-simulation/SKILL.md) separately. Simulation alone cannot prove desk input.
+Start from the original failure bundle, scenario record, match receipt or retained Watch output. Pair a known failure or refusal with a reachable positive control. Use a [sealed copy](../../../Crossing/Tools/dependencies/README.md#use-a-disposable-workspace) for discovery and planning because both can compile Checks.dll. From its root, `Crossing/Tools/scenario.sh list --json` lists registered suites only. For mixed checks, `Crossing/Tools/check.sh targeted BOARD_LIBRARY skill-shell --plan` selects a suite and syntax check. [Run the intended checks](../crossing-simulation/SKILL.md) separately. Simulation alone cannot prove desk input.
 
 ## Recheck before recapturing
 
-From the matching source root use the [project environment](../../../Crossing/Tools/dependencies/README.md#python). Supply absolute paths to the original recording and sequence directory, or the [batch plan](../../../Crossing/Tools/Watch.md#batch-independent-functional-sequences), recordings and retained capture root. Choose the applicable offline command. Use fresh output under `private` outside the checkout.
+From the matching source root use the [project environment](../../../Crossing/Tools/dependencies/README.md#python). Supply absolute paths to the original recording and sequence directory, or the [batch plan](../../../Crossing/Tools/Watch.md#batch-independent-functional-sequences), recordings and retained capture root. Set `captures` to the retained batch root. For the archived `design/review/ridge-foundry/waves/tools17/parallel/watch` trial use `close.json` with `candidate/parallel` under that directory. Its sibling `batch.json` requests a different bearings sequence. Choose the applicable offline command and use fresh output under `private` outside the checkout.
 
 ```sh
 Crossing/Tools/python.sh Crossing/Tools/watch.py --replay "$match" --verify-sequence "$sequence"
-Crossing/Tools/python.sh Crossing/Tools/watch.py --batch "$batch" --verify-batch "$private/captures" --output "$private/rechecked"
+Crossing/Tools/python.sh Crossing/Tools/watch.py --batch "$batch" --verify-batch "$captures" --output "$private/rechecked"
 ```
 
-For new evidence use a compatible diagnostic player in a [sealed copy](../../../Crossing/Tools/dependencies/README.md#use-a-disposable-workspace). [Preflight](../../../Crossing/Tools/dependencies/README.md#compile-before-an-engine-build) and rebuild if relevant player inputs changed. Keep diagnostics out of deliveries. From the copy root, with fresh output, run independent functional sequences together.
+For new evidence use a compatible diagnostic player in the sealed copy. [Preflight](../../../Crossing/Tools/dependencies/README.md#compile-before-an-engine-build) and rebuild if relevant player inputs changed. Keep diagnostics out of deliveries. From the copy root, with fresh output, run independent functional sequences together.
 
 ```sh
 benchmark/run-comparison.sh --watch --batch "$batch" --output "$private/captures"
 ```
 
-Let the scheduler admit work directly. Use `--jobs N` to cap submissions or `--jobs 1` to serialize. Avoid outer reservations. Keep motion, camera transitions, privacy swaps and restoration within their [sequence](../../../Crossing/Tools/Watch.md#compare-a-sequence-of-settled-stops). Step continuously through effects. Seeking clears transient cues. Use a separate [warm session](../../../Crossing/Tools/Scale.md#compare-fits-in-one-offscreen-player) for supported fits. Verify projected picks and restored pixels. Restart stale readback from sealed input. Isolate timing with `benchmark/run-comparison.sh`. Offscreen counters cannot prove displayed FPS.
+Let the scheduler admit work directly. For batches use `--jobs N` to cap submissions or `--jobs 1` to serialize. Avoid outer reservations. Keep motion, camera transitions, privacy swaps and restoration within their [sequence](../../../Crossing/Tools/Watch.md#compare-a-sequence-of-settled-stops). Step continuously through effects. Seeking and switching views clear transient cues. Use a separate [warm session](../../../Crossing/Tools/Scale.md#compare-fits-in-one-offscreen-player) for supported fits. Verify projected picks and restored pixels. Restart stale readback from sealed input. Isolate timing with `benchmark/run-comparison.sh`. Offscreen counters cannot prove displayed FPS.
 
 ## Interpret the result
 
@@ -43,14 +43,16 @@ Use `--compare "$original"` for exact reproduction with matching inputs, submitt
 
 ## Check orders with labels on
 
-Watch acknowledges replay operations only. For desk dispatch start at the original repository root with the private joined trial.
+Watch acknowledges replay operations only. For historical desk dispatch inspect the archived joined trial at the original repository root.
 
 ```sh
 review="$PWD/design/review/ridge-foundry/waves/tools17"
 cat "$review/controls-retry/joined/verify.log"
 ```
 
-Inspect `tested` in the adjacent `receipt.json` and compare `source.json` for revision `85340633`. Read the retained report in place. Running its `verify.py` rewrites the receipt. Six ordinary and retry runs at three resolutions recorded 93 writes, 84 decisions and nine cached replies. Check the projected `PICK`, then match `REQUEST`, `HOST` and `HUD` by sequence. Confirm two distinct charges, one deployment per ticket and a refused repair with a visible recovery hint. The refusal stages stale local health. For the older `415b078` regression use `Crossing/Tools/python.sh -B "$review/accept/control.py"`. Recheck relevant source and driver hashes before reuse. When changed, rerun the affected offscreen interaction in isolation.
+Inspect `tested` in the adjacent `receipt.json` and compare `source.json` for revision `85340633`. Leave the archive intact. Its `verify.py` rewrites the receipt. Six ordinary and retry runs at three resolutions recorded 93 writes, 84 decisions and nine cached replies. Check the projected `PICK`, then match `REQUEST`, `HOST` and `HUD` by sequence. Confirm two distinct charges, one deployment per ticket and a refused repair with a visible recovery hint. The refusal stages stale local health. For the older `415b078` regression use `Crossing/Tools/python.sh -B "$review/accept/control.py"`.
+
+The joined `run.py` needs the retired `controls-joined/probe/Crossing` project, imported resource pins and matching binaries. This archive has no current rerun path. Compare relevant source and driver hashes before reusing a result. For a changed interaction, keep desk input **unverified** until a compatible offscreen driver in a sealed copy exercises the projected click through the displayed decision and world result. Replay and host assertions cannot establish that path.
 
 ## Check a grouped capture
 

@@ -19,6 +19,7 @@ def snapshot(root, contract, report):
                 review_scope=focus.get('scope'), review_run=focus.get('run'),
                 confirmed=focus.get('confirmed',[]), issues=focus.get('issues',[]),
                 open_defects=report['open_defects'], dependencies=deps,
+                geometry=report.get('geometry',{}), geometry_holds=report.get('geometry_holds',[]),
                 verified=[k for k,v in checks.items() if v=='pass'],
                 pending={k:v for k,v in checks.items() if v!='pass'},
                 next_action=focus.get('next_action') or report['next'] or

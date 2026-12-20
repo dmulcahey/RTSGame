@@ -15,7 +15,7 @@ Use after [reference decomposition](correspondence.md). Start with visually comp
 | Organic volume | Sculpt or subdivide, then retopologize as needed for deformation and silhouette. |
 | Fine relief | Use geometry for visible profile or parallax, otherwise choose baked normals or height by projected size and cost. |
 
-Keep one authoritative editable master per design. Identify generated output and historical construction scripts separately. Prefer Blender modifiers, curves, linked components, shape controls, Geometry Nodes or a maintainable offline authoring procedure. Never regenerate over later hand edits. Runtime code must not reconstruct repeated authored models.
+Keep one authoritative editable Blender master per design. Start new work and substantial edits there. Tag removable components and keep manual lower-detail overrides. Preserve motion partitions and verify the complete declared tier range. Identify generated output and historical construction scripts separately. Prefer Blender modifiers, curves, linked components, shape controls, Geometry Nodes or a maintainable offline authoring procedure. Never regenerate over later hand edits. Runtime code must not reconstruct repeated authored models.
 
 Expose meaningful parameters with units, ranges and dependent features. Include width, height, depth, section dimensions, curvature radii, taper, thickness, edge treatment, openings, relative positions, attachment offsets, joint angles, travel, overlap and clearance as applicable. Derive both sides of a join and its reduction levels from the same stations. Vary a major dimension on a scratch copy, check propagation through dependent geometry and sockets, restore it and check the original. Avoid rebuilding unrelated components.
 

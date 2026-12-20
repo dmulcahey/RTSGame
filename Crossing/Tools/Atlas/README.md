@@ -60,6 +60,8 @@ To recheck a saved run on a **writable diagnostic branch**, omit `--dry-run` and
 
 Expect `run` on the first check, then `reuse` for identical intact proof and inputs. The scope stays `retained capture only`. Investigate the first failed log before expanding the workload. Correct a missing input at its source. Preserve the prior journal, captures and any rejected attempt. A technical success can leave the overall case on hold.
 
+Check `geometry` and `geometry_holds` in the report or a fresh `state`. A comparison can complete successfully while rejecting the geometry. Both fields include verdicts from the operation and still reusable comparisons or preflights. An absent verdict means no applicable finding. Consult `review` for historical decisions. Check `visual_verdict` and `review_scope` separately before relying on an artistic decision.
+
 ### Verify independent checks together
 
 Use one or more IDs with `compare`, `preflight`, `validate`, `preview` or `verify`. Preview the selection first. These two cases select three historical checks across two assets. For execution set `branch` to a writable diagnostic case root with the same recipes.

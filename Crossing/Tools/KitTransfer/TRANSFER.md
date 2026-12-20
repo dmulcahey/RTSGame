@@ -19,7 +19,7 @@ for part in ("WatchTowerCU_Base", "WatchTowerCU_Turret"):
 PY
 ```
 
-Keep authored levels and manual overrides. A new level needs its declared policy, corresponding native identity, updated prefab or direct binding, master registration and complete verification together. This transfer updates existing keys only. A missing, skipped or extra level blocks it. Compare the matched views on both sides of changed transitions and check motion, shadows and reflections separately in play.
+Keep authored levels and manual overrides. For a new tier, [derive levels and seed private slots](Blender/Masters.md#add-detail-levels) before transfer. The adapter updates only the keys registered in each sealed copy. A missing, skipped or extra level blocks it. Use [the reviewed overlay](Blender/Masters.md#stage-a-reviewed-draft) to carry the actual native bytes forward. Compare the matched views on both sides of changed transitions and check motion, shadows and reflections separately in play.
 
 Start from the Git root at a reviewed revision with [qualified Python and Blender](../dependencies/README.md) and room for two [sealed copies](../workspace.py). Reuse intact matching copies if available. Repeat any approved overlays on both. Use absolute private paths. The following unchanged control reads the original `Blender/Masters/PublicLift.blend` and its companion `PublicLift.json` from the author copy. An approved private pair can be selected with `--manifest /absolute/path/PublicLift.json` on each transfer command and the matching original on the exporter.
 

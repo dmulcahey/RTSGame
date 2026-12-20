@@ -8,9 +8,9 @@ Compare the complete machine with heavy_stage.py and the locked Atlas cameras us
 
 Use the [shared background export command](README.md#editor-transfer) with `Heavy "$DEST"` in place of `Cutwater "$DEST" --review`. Review the whole clay frame at every level and material reverse. The transfer uses evaluated per-corner normals, linear color, per-material roughness, metallic, finish and emission plus object link IDs. Preserve the current single opaque submesh. Blender FBX alone cannot convey the four-component joint and finish channels expected here.
 
-Use the existing disposable editor workflow. Stage RidgeHeavyTransfer.cs and RidgeVertexLayout.cs in Assets/Editor. Follow the [vertex data contract](Channels.md) for unwraps, treatment coordinates and recovery. Set HEAVY_SOURCE to the absolute directory of exported binaries. Invoke Crossing.Editor.RidgeHeavyTransfer.Export then reopen with the same signed-off input folder and run Crossing.Editor.RidgeHeavyTransfer.Verify. Review every mesh and GUID against the previous release before copying only the six native assets and their metadata into the project.
+Use [guarded transfer](../TRANSFER.md#offline-walkthrough) for production. It stages the necessary Editor scripts and verifies each paired binary and bounds record in a separate import. Follow the [vertex data contract](Channels.md) for unwraps, treatment coordinates and recovery. The [catalogue](../../../Assets/Resources/RidgeLod.json) selects the collections and motion classes per faction. Each chassis currently has three levels. Keep the complete declared inventory and inspect motion at every transition. Preserve the existing native GUIDs and metadata.
 
-Set ATLAS_MOTION_CAPTURE before Blender export to include the recorded trace described below. Each binary requires its matching .bounds.json from the same export. Keep all six pairs for the independent reopen. See [motion envelopes](../../Atlas/motion/README.md) for measured expansion and controls.
+For a separate diagnostic background export, set `ATLAS_MOTION_CAPTURE` to include the recorded trace described below. Production transfer clears that variable. See [motion envelopes](../../Atlas/motion/README.md) for measured expansion and controls.
 
 ## Rig
 
