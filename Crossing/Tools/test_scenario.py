@@ -118,13 +118,14 @@ class Batches(unittest.TestCase):
             self.assertEqual(Path(env["HOME"]), project)
             self.assertEqual(Path(env["TMPDIR"]), project)
             self.assertEqual(Path(env["CROSSING_RECORD_DIR"]), project.parent / "records")
+            self.assertEqual(env["CROSSING_RECORD_KEEP"], "1000")
             self.assertNotIn("CROSSING_RIDGE_FOCUS", env)
             self.assertNotIn("RIDGE_SEEDS", env)
             projects.append(project)
             stdout.write(b"PASS isolated\n")
             return 0
         with patch.object(scenario, "invoke", side_effect=check), \
-             patch.dict(os.environ, CROSSING_RIDGE_FOCUS="1", RIDGE_SEEDS="5"):
+             patch.dict(os.environ, CROSSING_RIDGE_FOCUS="1", RIDGE_SEEDS="5", CROSSING_RECORD_KEEP="1"):
             for key in ("one", "two"):
                 item = (frozen, dict(key=key, args=["suite", "M"]), self.root,
                         Namespace(timeout=3, wait=5), self.names, {}, ["suite", "M"])
@@ -157,14 +158,28 @@ class Batches(unittest.TestCase):
         folder.mkdir(parents=True)
         first = folder / "a.rcm"
         first.write_bytes(b"same")
-        original = scenario.simulation(self.root, False)
+        one = ["RECORDED fixture 1 verified, 0 staged"]
+        original = scenario.simulation(self.root, False, one)
         second = first.rename(folder / "b.rcm")
-        self.assertEqual(original, scenario.simulation(self.root, False))
+        self.assertEqual(original, scenario.simulation(self.root, False, one))
         first.write_bytes(second.read_bytes())
-        self.assertNotEqual(original, scenario.simulation(self.root, False))
+        self.assertNotEqual(original, scenario.simulation(self.root, False, one*2))
         second.unlink()
         first.write_bytes(b"different")
-        self.assertNotEqual(original, scenario.simulation(self.root, False))
+        self.assertNotEqual(original, scenario.simulation(self.root, False, one))
+
+    def test_rotation_cannot_hide_a_regression(self):
+        folder = self.root / "records/simulator/completed"
+        folder.mkdir(parents=True)
+        for i in range(16):
+            (folder / f"{i}.rcm").write_bytes(b"same")
+        rows = ["RECORDED first 1 verified, 0 staged", "RECORDED other 16 verified, 16 staged"]
+        with self.assertRaisesRegex(ValueError, "Expected 17 verified histories, retained 16"):
+            scenario.simulation(self.root, True, rows)
+        with self.assertRaisesRegex(ValueError, "Invalid recording declaration"):
+            scenario.simulation(self.root, True, ["RECORDED first 16 verified, 17 staged"])
+        (folder / "first.rcm").write_bytes(b"early control")
+        self.assertEqual(scenario.simulation(self.root, True, rows)["count"], 17)
 
     def test_retries_never_inherit_native_trust(self):
         prior = self.root / "receipt.json"

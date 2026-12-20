@@ -373,7 +373,13 @@ namespace Crossing
                 }
                 catch (Exception error) { error.Data["Match"] = trace.Game; throw; }
             }
-            if (!quiet) Console.WriteLine($"RECORDED {name} {matches.Count} verified, {staged} staged");
+            // A regression writes to its own destination with its own rotation
+            // policy. Never charge its files to the surrounding suite.
+            if (!quiet)
+            {
+                string scope = completed.Value == null ? "RECORDED" : "RERUN";
+                Console.WriteLine($"{scope} {name} {matches.Count} verified, {staged} staged");
+            }
         }
 
         private void Failed(Exception error)

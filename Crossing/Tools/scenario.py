@@ -213,7 +213,7 @@ def reference(path, target, retry=False):
         if (log.is_symlink() or log.parent.is_symlink() or digest(log) != row["log"]
                 or type(row["status"]) is not int or type(row["pass_lines"]) is not int):
             raise ValueError(f"Changed log or invalid result for {key}")
-        if "simulation" in row and row["simulation"] != simulation(log.parent, row["native"]):
+        if "simulation" in row and row["simulation"] != simulation(log.parent, row["native"], row["recorded"]):
             raise ValueError(f"Changed simulated histories for {key}")
     if parent != digest(path):
         raise ValueError("Reference changed during validation")
@@ -266,13 +266,25 @@ def workload(rows):
     return fingerprint([{k: r[k] for k in ("key", "args", "inputs")} for r in rows])
 
 
-def simulation(folder, native):
+def simulation(folder, native, recorded):
     # .rcm includes the verified authoritative marks. Ignore random filenames
     # and preserve multiplicity. Live hosts draw fresh boards and start slots.
     root = folder / "records"
     files = list(root.glob("simulator/completed/*.rcm"))
+    drills = list(root.glob("drill/completed/*.drill"))
+    # A comparison of the last few files is not a comparison of the suite.
+    # Count every occurrence, even when multiple runs wrote identical bytes.
+    declared = 0
+    for line in recorded:
+        match = re.fullmatch(r"RECORDED .+ (\d+) verified, (\d+) staged", line)
+        if not match or int(match[2]) > int(match[1]):
+            raise ValueError(f"Invalid recording declaration {line}")
+        declared += int(match[1])
+    retained = len(files) + len(drills)
+    if declared != retained:
+        raise ValueError(f"Expected {declared} verified histories, retained {retained}")
     if not native:
-        files.extend(root.glob("drill/completed/*.drill"))
+        files.extend(drills)
     return dict(count=len(files), sha256=fingerprint(sorted(digest(f) for f in files)))
 
 
@@ -337,6 +349,9 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None):
     native = host_for(args, names)
     env = {k: v for k, v in os.environ.items() if not k.startswith("CROSSING_") and k != "RIDGE_SEEDS"}
     env["CROSSING_RECORD_DIR"] = str(folder / "records")
+    # Each case owns a new directory. Use the recorder's full per-case
+    # allowance here, leaving rotation for ordinary sessions unchanged.
+    env["CROSSING_RECORD_KEEP"] = "1000"
     log = folder / "output.log"
     started = time.monotonic()
     observed = row.get("inputs", {})
@@ -387,7 +402,10 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None):
     elif args[0] in ("replay", "verify", "record", "fork"):
         result["outcome"] = result["log"]
     elif args[0] == "suite":
-        result["simulation"] = simulation(folder, native)
+        try:
+            result["simulation"] = simulation(folder, native, recorded)
+        except ValueError as error:
+            result.update(status=1, error=str(error))
     else:
         for baseline in folder.glob("records/regressions/*/baseline.json"):
             state = runner.read(baseline)
@@ -538,7 +556,7 @@ def run_batch(opts, start, out, dll, build, frozen):
             or any(digest(frozen.parent / (PROJECT / name).relative_to(dll.parent)) != expected
                    for name, expected in build["outputs"].items())
             or any(row["args"][0] == "regress" and case_inputs(row["args"]) != row["inputs"]
-                   or "simulation" in row and row["simulation"] != simulation(out / row["key"], row["native"])
+                   or "simulation" in row and row["simulation"] != simulation(out / row["key"], row["native"], row["recorded"])
                    or digest(out / row["key"] / "output.log") != row["log"] for row in results)):
         raise ValueError("Source, input, log, profile or binary changed during batch. Results remain unsealed.")
     status.update(complete=True, seconds=time.monotonic()-start,
