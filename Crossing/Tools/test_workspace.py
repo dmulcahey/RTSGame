@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 import workspace as ws
+import toolchain
 sys.path.insert(0, str(ws.ROOT/'benchmark'))
 import isolation
 
@@ -99,6 +100,292 @@ class Fixture(unittest.TestCase):
                 self.build(self.overlay('bad', row))
             self.assertFalse(self.dest.exists())
         self.assertFalse(list(self.root.glob('.sealing-*')))
+
+    def test_read_only_stack_matches_merged_capture(self):
+        self.build()
+        changed = self.root/'candidate'
+        changed.write_text('worker')
+        merged = self.root/'merged'
+        merged.write_text('reviewed registration')
+        key = 'Crossing/Tools/entry.py'
+        a = self.overlay('a', [(self.key, self.h, changed)])
+        b = self.overlay('b', [(self.key, self.h, changed), (key, None, changed)])
+        c = self.overlay('c', [(self.key, ws.sha(changed), merged)])
+        report = ws.main(['plan', str(self.dest), '--overlay', str(a),
+                          '--overlay', str(b), '--overlay', str(c)])
+        self.assertTrue(report['ready'])
+        self.assertEqual([r['kind'] for r in report['writes']], ['disjoint','shared','disjoint','dependent'])
+        self.assertEqual([r.get('requires') for r in report['writes']], [None,1,None,1])
+        self.assertEqual(report['changed'], [self.key, key])
+        self.assertEqual(report['invalidated_checks'], 'all')
+        self.assertEqual(ws.files(self.dest), self.baseline)
+        self.dest = self.root/'merged copy'
+        self.assertEqual(self.build(a, b, c)['changes'], 3)
+        self.assertEqual((self.dest/self.key).read_bytes(), merged.read_bytes())
+        self.assertEqual((self.dest/key).read_bytes(), changed.read_bytes())
+
+    def test_plan_reports_all_conflicts_and_rejects_stale_creation(self):
+        self.build()
+        changed = self.root/'candidate'
+        changed.write_text('worker')
+        conflict = self.root/'other'
+        conflict.write_text('other')
+        key = 'Crossing/Tools/entry.py'
+        a = self.overlay('a', [(self.key, self.h, changed), (key, ws.sha(changed), conflict)])
+        b = self.overlay('b', [(self.key, self.h, conflict), (key, None, changed),
+                               (self.key+'.meta', ws.sha(conflict), changed)])
+        flags = ['plan', str(self.dest), '--overlay', str(a), '--overlay', str(b)]
+        proc = subprocess.run([sys.executable, '-B', ws.__file__, *flags], capture_output=True)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        report = json.loads(proc.stdout)
+        self.assertFalse(report['ready'])
+        self.assertEqual([r['kind'] for r in report['writes']],
+                         ['disjoint','out_of_order','conflicting','disjoint','stale'])
+        self.assertEqual(report['writes'][1]['requires'], 2)
+        self.assertEqual(ws.files(self.dest), self.baseline)
+        with self.assertRaisesRegex(ValueError, 'Stale overlay base'):
+            ws.source_plan([a,b], [], self.baseline)
+
+    def test_shared_removals_and_duplicate_payload_validation(self):
+        gone = self.overlay('delete', [(self.key, self.h, None), (self.key+'.meta', self.h, None)])
+        steps, result, _ = ws.source_plan([gone, gone], [], self.baseline)
+        self.assertEqual((len(steps), result), (2, {}))
+        changed = self.root/'candidate'
+        changed.write_text('worker')
+        copy = self.root/'duplicate'
+        copy.write_bytes(changed.read_bytes())
+        a = self.overlay('a', [(self.key, self.h, changed)])
+        b = self.overlay('b', [(self.key, self.h, copy)])
+        copy.write_text('tampered')
+        with self.assertRaisesRegex(ValueError, 'Changed overlay source'):
+            ws.source_plan([a,b], [], self.baseline, report={})
+
+    def test_equal_contents_cannot_mask_different_executable_additions(self):
+        executable = self.root/'executable'
+        executable.write_bytes(self.original.read_bytes())
+        executable.chmod(0o700)
+        key = 'Crossing/Tools/launcher.sh'
+        a = self.overlay('a', [(key, None, self.original)])
+        b = self.overlay('b', [(key, None, executable)])
+        report = {}
+        ws.source_plan([a, b], [], self.baseline, report=report)
+        self.assertFalse(report['ready'])
+        self.assertEqual(report['writes'][1]['kind'], 'conflicting')
+        with self.assertRaisesRegex(ValueError, 'Stale overlay base'):
+            ws.source_plan([a, b], [], self.baseline)
+
+    def test_clean_plan_and_explicit_take(self):
+        self.build()
+        plan = ['plan', str(self.dest)]
+        clean = ws.main(plan)
+        self.assertTrue(clean['ready'] and clean['base_verified'])
+        self.assertEqual(clean['invalidated_checks'], 'none')
+        with mock.patch.object(ws, 'ROOT', self.root):
+            edited = self.root/self.key
+            edited.parent.mkdir(parents=True)
+            edited.write_text('authorized')
+            result = ws.main([*plan, '--take', self.key])
+            self.assertEqual((result['take'], result['changed']), ([self.key], [self.key]))
+            self.assertEqual(ws.files(self.dest), self.baseline)
+            with self.assertRaisesRegex(ValueError, 'Repeated --take'):
+                ws.main([*plan, '--take', self.key, '--take', self.key])
+
+    def prepare_warm(self, *, change=None):
+        self.donor = self.dest
+        self.setting = 'Crossing/ProjectSettings/ProjectSettings.asset'
+        package = self.root/'package'
+        package.write_text('{"dependencies":{}}')
+        base = self.overlay('base', [(self.setting, None, self.original),
+                                     ('Crossing/Packages/packages-lock.json', None, package)])
+        old = self.build(base)
+        self.dest = self.root/'next'
+        edit = self.root/'new'
+        edit.write_text('updated')
+        changes = [(self.key, self.h, edit)]
+        if change:
+            changes.append((change, None, edit))
+        new = self.build(base, self.overlay('update', changes))
+        setting = self.donor/self.setting
+        setting.write_text('reviewed')
+        self.log = self.donor/'Crossing/Logs/diagnostics.log'
+        self.log.parent.mkdir()
+        self.log.write_text(f'-projectPath\n{self.donor}/Crossing\nInitialize engine version: 6 (abc)\n'
+                            '-force-metal\n-executeMethod\nCrossing.Editor.Package.BuildDiagnostics\n'
+                            'Exiting batchmode successfully now!\n')
+        self.receipt = self.root/'receipt.json'
+        self.marker = self.donor/ws.STAGED
+        self.marker.parent.mkdir()
+        self.marker.write_text(json.dumps({'Assets/X.cs':self.h}))
+        self.proof = dict(source=ws.sha(self.donor/ws.SEAL), imports={self.setting:ws.sha(setting)},
+                          log=ws.sha(self.log), staged=ws.sha(self.marker))
+        self.library = self.donor/'Crossing/Library'
+        self.target = self.dest/'Crossing/Library'
+        for path in ('DataStore/UDSData_0.bin', 'DataStore/uds.db', 'DataStore/uds.lock',
+                     'DataStore/uds.db-lock', 'ArtifactDB', 'SourceAssetDB', 'ShaderCache/shader', 'ShaderCache.db',
+                     'ScriptAssemblies/stale.dll', 'Bee/stale', 'PackageManager/projectResolution.json'):
+            file = self.library/path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(path)
+        (self.library/'DataStore/ac').mkdir()
+        self.resolution = self.library/'PackageManager/projectResolution.json'
+        self.resolution.write_text('{"context":{"unityVersion":"6"},"outputs":{}}')
+        self.receipt.write_text(json.dumps(self.proof))
+        self.cmd = ['warm', str(self.dest), '--owner', new['owner'], '--from', str(self.donor),
+                    '--from-owner', old['owner'], '--receipt', str(self.receipt)]
+        self.processes = self.enterContext(mock.patch.object(subprocess, 'check_output',
+                                                  return_value=f'{os.getpid()} Python\n'))
+        self.enterContext(mock.patch.object(toolchain, 'resolve',
+                                            return_value=dict(versions=dict(editor='6', revision='abc'))))
+
+    def test_warm_transfers_only_verified_artifacts(self):
+        self.prepare_warm()
+        before = ws.files(self.donor, staged=self.proof['staged'])
+        baseline = ws.files(self.dest)
+        report = ws.main(self.cmd)
+        self.assertEqual((report['files'], report['changed']), (6, [self.key]))
+        self.assertEqual(report['source'], self.proof['source'])
+        self.assertEqual(report['target'], ws.sha(self.dest/ws.SEAL))
+        self.assertEqual(set(p.name for p in self.target.iterdir()),
+                         {'ArtifactDB', 'SourceAssetDB', 'DataStore', 'ShaderCache', 'ShaderCache.db'})
+        self.assertEqual({f.name for f in (self.target/'DataStore').iterdir()}, {'UDSData_0.bin', 'uds.db', 'ac'})
+        (self.target/'ArtifactDB').write_text('reimported')
+        self.assertEqual((self.library/'ArtifactDB').read_text(), 'ArtifactDB')
+        self.assertEqual((ws.files(self.donor, staged=self.proof['staged']), ws.files(self.dest)), (before, baseline))
+        self.assertTrue(ws.main(['verify', str(self.dest)])['verified'])
+        with self.assertRaisesRegex(ValueError, 'fresh target'):
+            ws.main(self.cmd)
+
+    def test_warm_shader_changes_exclude_compiled_shader_cache(self):
+        self.prepare_warm(change='Crossing/Tools/fixture.hlsl')
+        self.assertEqual(ws.main(self.cmd)['files'], 4)
+        self.assertFalse((self.target/'ShaderCache').exists())
+
+    def test_warm_package_drift(self):
+        self.prepare_warm(change='Crossing/Packages/other.json')
+        with self.assertRaisesRegex(ValueError, 'Package or project settings'):
+            ws.main(self.cmd)
+        self.assertFalse(self.target.exists())
+
+    def test_warm_rejects_unowned_active_and_dirty(self):
+        self.prepare_warm()
+        for root, index in ((self.donor, 7), (self.dest, 3)):
+            with self.subTest(root=root):
+                bad = list(self.cmd)
+                bad[index] = 'another owner'
+                with self.assertRaisesRegex(ValueError, 'Wrong workspace owner'):
+                    ws.main(bad)
+                with ws.lease(root, None, read_only=True), self.assertRaises(BlockingIOError):
+                    ws.main(self.cmd)
+                lock = root/'Crossing/Temp/UnityLockfile'
+                lock.parent.mkdir()
+                lock.symlink_to('absent')
+                with self.assertRaisesRegex(ValueError, 'Editor lock'):
+                    ws.main(self.cmd)
+                lock.unlink()
+                lock.parent.rmdir()
+        self.processes.side_effect = [f'{os.getpid()} Python\n456 Unity\n',
+                                      f'Unity -projectPath {self.donor}/Crossing']
+        with self.assertRaisesRegex(ValueError, 'Active engine'):
+            ws.main(self.cmd)
+        self.processes.side_effect = None
+        self.processes.return_value = ''
+        with self.assertRaisesRegex(ValueError, 'Process inspection unavailable'):
+            ws.main(self.cmd)
+        self.processes.return_value = f'{os.getpid()} Python\n'
+        for file in (self.donor/self.key, self.dest/self.key, self.donor/self.setting, self.log):
+            prior = file.read_bytes()
+            file.write_text('drift')
+            with self.subTest(path=file), self.assertRaisesRegex(ValueError, 'input changed|diagnostics log'):
+                ws.main(self.cmd)
+            file.write_bytes(prior)
+        self.assertFalse(self.target.exists())
+
+    def test_warm_requires_explicit_import_and_editor_identity(self):
+        self.prepare_warm()
+        for altered in (dict(source='foreign'), dict(imports={}), dict(imports={self.setting:None}),
+                        dict(imports={self.key:self.h}), dict(imports={self.setting:self.h})):
+            self.receipt.write_text(json.dumps(self.proof | altered))
+            with self.subTest(altered=altered), self.assertRaisesRegex(ValueError, 'import changes|input changed'):
+                ws.main(self.cmd)
+        self.receipt.write_text(json.dumps(self.proof))
+        self.resolution.write_text('{"context":{"unityVersion":"other"},"outputs":{}}')
+        with self.assertRaisesRegex(ValueError, 'Stale Editor import'):
+            ws.main(self.cmd)
+        self.assertFalse(self.target.exists())
+
+    def test_warm_rejects_changed_cache_even_with_restored_mtime(self):
+        self.prepare_warm()
+        database = self.library/'ArtifactDB'
+        old = database.stat()
+        database.write_text('tampered')
+        os.utime(database, ns=(old.st_atime_ns, old.st_mtime_ns))
+        with self.assertRaisesRegex(ValueError, 'Cache modified'):
+            ws.main(self.cmd)
+        self.assertFalse(self.target.exists())
+
+    def test_warm_rejects_removed_artifact(self):
+        self.prepare_warm()
+        another = self.library/'DataStore/ac/extra'
+        another.write_text('another asset')
+        self.receipt.touch()
+        another.unlink()
+        with self.assertRaisesRegex(ValueError, 'Cache modified'):
+            ws.main(self.cmd)
+        self.assertFalse(self.target.exists())
+
+    def test_warm_refuses_linked_and_incomplete_caches(self):
+        self.prepare_warm()
+        link = self.library/'DataStore/ac/external'
+        link.symlink_to(self.original)
+        with self.assertRaisesRegex(ValueError, 'linked cache'):
+            ws.main(self.cmd)
+        link.unlink()
+        link.hardlink_to(self.original)
+        with self.assertRaisesRegex(ValueError, 'Unsafe cache file'):
+            ws.main(self.cmd)
+        link.unlink()
+        (self.library/'SourceAssetDB').write_text('')
+        with self.assertRaisesRegex(ValueError, 'Incomplete import cache'):
+            ws.main(self.cmd)
+        self.assertFalse(self.target.exists())
+
+    def test_warm_staging_and_datastore_lock(self):
+        self.prepare_warm()
+        with (self.library/'DataStore/uds.lock').open('rb') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):
+                ws.main(self.cmd)
+        with self.assertRaisesRegex(ValueError, 'Outside staged'):
+            ws.files(self.donor)
+        self.marker.write_text(json.dumps({'Assets/X.cs':'f'*64}))
+        with self.assertRaisesRegex(ValueError, 'Unverified staging'):
+            ws.main(self.cmd)
+        self.receipt.write_text(json.dumps(self.proof | dict(staged=ws.sha(self.marker))))
+        with self.assertRaisesRegex(ValueError, 'Unsealed staging'):
+            ws.main(self.cmd)
+        self.assertFalse(self.target.exists())
+
+    def test_warm_interruption_and_transfer_races_never_publish(self):
+        self.prepare_warm()
+        copy = ws.shutil.copy2
+        for mutation, failure in [('interrupt', KeyboardInterrupt), ('output', ValueError),
+                                  ('input', ValueError), ('cache', ValueError)]:
+            def race(source, dest, **kwargs):
+                copy(source, dest, **kwargs)
+                if mutation == 'interrupt':
+                    raise KeyboardInterrupt
+                if mutation == 'output':
+                    dest.write_text('corrupt')
+                if mutation == 'input':
+                    (self.dest/self.key).write_text('drift')
+                if mutation == 'cache':
+                    source.write_text('external writer')
+            with self.subTest(mutation=mutation), mock.patch.object(ws.shutil, 'copy2', race):
+                with self.assertRaises(failure):
+                    ws.main(self.cmd)
+                self.assertFalse(self.target.exists())
+                self.assertFalse(list(self.root.glob('.warming-*')))
+            (self.dest/self.key).write_text('updated')
 
     def test_capture_race_and_interrupted_copy(self):
         other = self.root/'other'

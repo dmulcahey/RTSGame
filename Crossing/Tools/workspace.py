@@ -1,11 +1,19 @@
 """Stage an exact game revision with explicit, ordered changes outside the checkout.
 
 create PATH [--rev HEAD] [--overlay PATCH.json]... [--take REPO/PATH]...
+plan SEALED_BASE [--overlay PATCH.json]... [--take REPO/PATH]...
+warm FRESH_DEST --owner ID --from IMPORTED_SOURCE --from-owner ID --receipt REVIEWED.json
 verify PATH | reset PATH --owner ID | remove PATH --owner ID
 
 An overlay maps repository paths to {before, after, file}. Hashes are SHA-256.
 Use null for absent files. Sources are relative to the overlay directory. Use
 --take for an explicit file from this checkout, including additions/deletions.
+Plan reads an intact base without writing. Layers are numbered from 1. Identical
+writes share one source. Any unresolved ordering or stale base fails the plan.
+Warm is a diagnostic pilot only. Supply a reviewed build receipt with the donor
+seal SHA-256 (source), explicit changed import hashes (imports), and diagnostics
+log SHA-256 (log). Run a fresh scheduled Editor build afterwards and compare
+with a clean control. No compiled player, assemblies or session state is reused.
 """
 import argparse
 from contextlib import contextmanager
@@ -29,6 +37,10 @@ GENERATED = ('Crossing/Library', 'Crossing/Builds', 'Crossing/Logs', 'Crossing/T
              'Crossing/obj', 'Crossing/UserSettings', 'Crossing/Recordings', 'Crossing/MemoryCaptures')
 SESSION = ('Crossing/Temp', 'Crossing/Logs', 'Crossing/UserSettings', 'Crossing/Recordings')
 PLUGIN = 'Crossing/Assets/Plugins/CrossingWindow.bundle'
+STAGED = 'AtlasInspection/staged.json'
+IMPORT_WRITES = {'Crossing/ProjectSettings/ProjectSettings.asset',
+                 'Crossing/Assets/Settings/PC_RPAsset.asset',
+                 'Crossing/Assets/Valley/Resources/Valley/wasteland_clouds_puresky_2k.hdr.meta'}
 
 
 def git(*args):
@@ -38,6 +50,10 @@ def git(*args):
 def sha(path):
     with path.open('rb') as f:
         return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def is_digest(value):
+    return isinstance(value, str) and len(value) == 64 and all(c in '0123456789abcdef' for c in value)
 
 
 def require(value, reason):
@@ -82,11 +98,14 @@ def controlled(key):
             f'Outside staged source roots: {key}')
 
 
-def files(root):
+def files(root, *, staged=None):
     def visit(directory):
         for p in directory.iterdir():
             name = p.relative_to(root).as_posix()
             if name == SEAL:
+                continue
+            if name == STAGED and staged is not None:
+                require(sha(input_path(root, name)) == staged, 'Changed staging receipt')
                 continue
             require(not p.is_symlink(), f'Unexpected link {name}')
             if excluded(name):
@@ -115,40 +134,78 @@ def validate_assets(manifest):
                         f'Orphan Unity metadata {path}')
 
 
-def source_plan(paths, take, initial):
+def source_plan(paths, take, initial, *, report=None):
     """Resolve all changes and hashes before copying anything from the working tree."""
-    result, observed, steps = dict(initial), {}, []
+    result, observed, steps, pending = dict(initial), {}, [], []
     def observe(p):
         h = sha(p) if p.exists() else None
         require(observed.setdefault(p, h) == h, f'Source moved {p}')
         return h
 
-    def change(key, source, before, after):
-        controlled(key)
-        require(result.get(key) == before, f'Stale overlay base for {key}')
-        if after is None:
-            require(before is not None and source is None, f'Missing removal target {key}')
-            del result[key]
-        else:
-            require(source and observe(source) == after, f'Changed overlay source {key}')
-            result[key] = after
-        steps.append((key, source, before, after))
-
-    for overlay in paths:
+    for layer, overlay in enumerate(paths, 1):
         overlay = input_path(overlay.parent.resolve(), overlay.name)
         observe(overlay)
         rows = json.loads(overlay.read_bytes(), object_pairs_hook=unique)
         require(isinstance(rows, dict) and rows, 'Expected an overlay object')
         for key, row in rows.items():
+            controlled(key)
             require(isinstance(row, dict) and set(row) == {'before', 'after', 'file'}, f'Invalid entry {key}')
             source = input_path(overlay.parent, row['file']) if row['file'] is not None else None
-            change(key, source, row['before'], row['after'])
+            before, after = row['before'], row['after']
+            require(before is None or is_digest(before), f'Invalid base hash {key}')
+            if after is None:
+                require(before is not None and source is None, f'Missing removal target {key}')
+            else:
+                require(source and source.is_file() and observe(source) == after, f'Changed overlay source {key}')
+            pending.append((layer, key, source, before, after))
     require(len(set(take)) == len(take), 'Repeated --take')
     for key in take:
         controlled(key)
         source = input_path(ROOT, key)
         h = observe(source)
-        change(key, source if h else None, result.get(key), h)
+        pending.append((len(paths)+1, key, source if h else None, None, h))
+
+    # Resolve in exactly the order create will apply. Never reorder or choose a
+    # winner on collision. Validate even the sources of identical writes above.
+    writers, history, rows = {}, {}, []
+    for index, (layer, key, source, before, after) in enumerate(pending):
+        actual = result.get(key)
+        if layer > len(paths):
+            before = actual
+            require(before is not None or after is not None, f'Missing removal target {key}')
+        prior = writers.get(key)
+        row = dict(layer=layer, path=key, kind='disjoint')
+        rows.append(row)
+        if prior:
+            row.update(kind='dependent', requires=prior[0])
+            if (before, after) == prior[1:3] and (before is not None or
+                    bool(source.stat().st_mode & 0o111) == bool(prior[3].stat().st_mode & 0o111)):
+                row['kind'] = 'shared'
+                continue
+        if before != actual:
+            require(report is not None, f'Stale overlay base for {key}')
+            row.update(kind='conflicting' if before in history.get(key, ()) else 'stale',
+                       expected=before, actual=actual)
+            for later, name, _, _, output in pending[index+1:]:
+                if key == name and output == before:
+                    row.update(kind='out_of_order', requires=later)
+                    break
+            continue
+        if before != after:
+            writers[key] = layer, before, after, source
+            history.setdefault(key, set()).add(before)
+        if after is None:
+            del result[key]
+        else:
+            result[key] = after
+        steps.append((key, source, before, after))
+    if report is not None:
+        ready = all(row['kind'] in ('disjoint', 'dependent', 'shared') for row in rows)
+        changed = sorted(k for k in writers if result.get(k) != initial.get(k))
+        report.update(ready=ready, overlays=[str(path) for path in paths], take=list(take), writes=rows,
+                      changed=changed, invalidated_checks='all' if changed or not ready else 'none')
+        if not ready:
+            return [], {}, observed
     validate_assets(result)
     return steps, result, observed
 
@@ -245,8 +302,8 @@ def lease(dest, owner, *, read_only=False):
         yield seal
 
 
-def verify(dest, seal):
-    actual = files(dest)
+def verify(dest, seal, *, staged=None):
+    actual = files(dest, staged=staged)
     expected = seal['files']
     changed = sorted(k for k in actual.keys() | expected.keys() if actual.get(k) != expected.get(k))
     require(not changed, f'Staged input changed: {changed[:3]}')
@@ -267,24 +324,183 @@ def reset(dest, seal):
     return result
 
 
+def idle(*roots):
+    """Do not wait out a live writer or assume that a missing lock means idle."""
+    for root in roots:
+        for lock in ('Crossing/Temp/UnityLockfile', 'Crossing/Library/Pipeline/.unity-pipeline-port'):
+            require(not os.path.lexists(root/lock), f'Active or stale Editor lock in {root}')
+    rows = subprocess.check_output(['/bin/ps', '-axo', 'pid=,comm='], text=True, timeout=10).splitlines()
+    processes = {int(pid):Path(name).name for pid, name in (row.split(None, 1) for row in rows)}
+    require(os.getpid() in processes, 'Process inspection unavailable')
+    engines = {'Unity', 'UnityPackageManager', 'UnityShaderCompiler', 'bee_backend',
+               'The Crossing', 'Meridian', 'CrossingServer'}
+    pids = [str(pid) for pid, name in processes.items() if name in engines]
+    if pids:
+        args = subprocess.check_output(['/bin/ps', '-ww', '-p', ','.join(pids), '-o', 'args='],
+                                       text=True, timeout=10).casefold()
+        for root in roots:
+            path = str(root/'Crossing').casefold()
+            require(path not in args and path.removeprefix('/private') not in args,
+                    f'Active engine in {root}')
+
+
+def cache_inventory(library, names):
+    """Only regular, privately owned import artifacts. Never follow links."""
+    manifest = {}
+    directories = set()
+    latest = 0
+    def visit(path):
+        nonlocal latest
+        info = path.lstat()
+        require(info.st_uid == os.getuid() and not path.is_symlink(), f'Unowned or linked cache {path}')
+        key = path.relative_to(library).as_posix()
+        if key in ('DataStore/uds.db-lock', 'DataStore/uds.lock'):
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, 'Unexpected DataStore lock')
+            with path.open('rb') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        latest = max(latest, info.st_ctime_ns)
+        if stat.S_ISDIR(info.st_mode):
+            directories.add(key)
+            if key in ('DataStore/Temp', 'ShaderCache/temp'):
+                require(not any(path.iterdir()), f'Unfinished cache writes in {key}')
+            for child in path.iterdir():
+                visit(child)
+        else:
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, f'Unsafe cache file {path}')
+            manifest[key] = (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size)
+    require(library.resolve() == library and library.is_dir() and library.stat().st_uid == os.getuid(),
+            'Unowned Library')
+    for name in names:
+        visit(library/name)
+    require(all(k in manifest and manifest[k][-1] for k in
+                ('ArtifactDB', 'SourceAssetDB', 'DataStore/uds.db', 'DataStore/UDSData_0.bin')),
+            'Incomplete import cache')
+    return manifest, directories, latest
+
+
+def warm(dest, owner, donor, donor_owner, receipt):
+    """Populate a new project atomically without changing either source seal."""
+    import toolchain
+    require(dest != donor and dest not in donor.parents and donor not in dest.parents
+            and donor.resolve() == donor, 'Use separate, direct workspaces')
+    receipt = input_path(receipt.parent.resolve(), receipt.name)
+    with lease(donor, donor_owner) as old, lease(dest, owner) as new:
+        idle(donor, dest)
+        proof = {p:sha(p) for p in (receipt, donor/SEAL, dest/SEAL)}
+        record = json.loads(receipt.read_bytes(), object_pairs_hook=unique)
+        imports = record['imports']
+        require(record['source'] == proof[donor/SEAL] and isinstance(imports, dict)
+                and imports.keys() <= IMPORT_WRITES
+                and all(is_digest(v) and k in old['files'] and old['files'][k] != v for k, v in imports.items()),
+                'Unapproved import changes or wrong source receipt')
+        imported = dict(old, files=old['files'] | imports)
+        staged = record.get('staged')
+        if staged is not None:
+            marker = input_path(donor, STAGED)
+            require(is_digest(staged) and sha(marker) == staged, 'Unverified staging receipt')
+            proof[marker] = staged
+            entries = json.loads(marker.read_bytes(), object_pairs_hook=unique)
+            require(isinstance(entries, dict) and entries and all(
+                relative(k).startswith('Assets/') and is_digest(v) and old['files'].get('Crossing/'+k) == v
+                for k, v in entries.items()), 'Unsealed staging entries')
+        def validate():
+            verify(donor, imported, staged=staged)
+            verify(dest, new)
+            require(not any(os.path.lexists(dest/key) for key in (*GENERATED, PLUGIN))
+                    and not os.path.lexists(donor/PLUGIN), 'Expected fresh target and no unsealed plugin')
+        validate()
+        changed = sorted(k for k in old['files'].keys() | new['files'].keys()
+                         if old['files'].get(k) != new['files'].get(k))
+        require(not any(k.startswith(('Crossing/Packages/', 'Crossing/ProjectSettings/'))
+                        or k in IMPORT_WRITES for k in changed), 'Package or project settings changed')
+        versions = toolchain.resolve('editor', dest/'Crossing')['versions']
+        editor = versions['editor'] + ' (' + versions['revision'] + ')'
+        log = input_path(donor, 'Crossing/Logs/diagnostics.log')
+        proof[log] = record['log']
+        text = log.read_text(errors='replace')
+        require(sha(log) == record['log'] and f'-projectPath\n{donor}/Crossing\n' in text
+                and f'Initialize engine version: {editor}\n' in text
+                and '-executeMethod\nCrossing.Editor.Package.BuildDiagnostics\n' in text
+                and '-force-metal\n' in text
+                and 'Exiting batchmode successfully now!' in text, 'Unverified diagnostics log')
+        library = donor/'Crossing/Library'
+        resolution = input_path(library, 'PackageManager/projectResolution.json')
+        proof[resolution] = sha(resolution)
+        lock = json.loads((dest/'Crossing/Packages/packages-lock.json').read_bytes())
+        toolchain.check_import(library, versions['editor'], lock['dependencies'])
+        names = ['ArtifactDB', 'SourceAssetDB', 'DataStore']
+        if os.path.lexists(library/'ShaderCache') and not any(
+                k.removesuffix('.meta').lower().endswith(('.shader', '.hlsl', '.hlsli', '.cginc', '.compute',
+                                                         '.shadergraph', '.shadersubgraph', '.metal'))
+                or k.startswith(('Crossing/Assets/Editor/', 'Crossing/Assets/Settings/')) for k in changed):
+            names.extend(['ShaderCache', 'ShaderCache.db'])
+        prior, directories, latest = cache_inventory(library, names)
+        # A retained build predates the cache digest. Refuse files touched after
+        # its reviewed receipt, then compare the copy byte for byte. Only a clean
+        # control can qualify the resulting player.
+        require(latest <= receipt.stat().st_mtime_ns, 'Cache modified after build receipt')
+        size = sum(entry[-1] for entry in prior.values())
+        toolchain.scratch(dest, size)
+        with tempfile.TemporaryDirectory(dir=dest.parent, prefix='.warming-') as tmp:
+            stage = Path(tmp)/'Library'
+            for key in sorted(directories):
+                (stage/key).mkdir(parents=True, exist_ok=True)
+            digests = {}
+            for key in prior:
+                source, output = library/key, stage/key
+                output.parent.mkdir(parents=True, exist_ok=True)
+                digests[key] = sha(source)
+                shutil.copy2(source, output, follow_symlinks=False)
+            copied, folders, _ = cache_inventory(stage, names)
+            require(folders == directories and copied.keys() == digests.keys()
+                    and all(sha(stage/k) == h for k, h in digests.items()),
+                    'Incomplete or changed import copy')
+            validate()
+            unchanged(proof)
+            require(cache_inventory(library, names) == (prior, directories, latest),
+                    'Import cache changed during transfer')
+            idle(donor, dest)
+            require(not os.path.lexists(dest/'Crossing/Library'), 'Target changed during transfer')
+            stage.rename(dest/'Crossing/Library')
+        digest = hashlib.sha256(json.dumps(digests, sort_keys=True).encode()).hexdigest()
+        return dict(pilot=True, source=proof[donor/SEAL], target=proof[dest/SEAL], receipt=proof[receipt],
+                    editor=editor, changed=changed, caches=names, files=len(prior), bytes=size,
+                    sha256=digest, clean_comparison_required=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='action', required=True)
-    for action in ('create', 'verify', 'reset', 'remove'):
+    for action in ('create', 'plan', 'warm', 'verify', 'reset', 'remove'):
         c = commands.add_parser(action)
         c.add_argument('path', type=Path)
         if action == 'create':
             c.add_argument('--rev', default='HEAD')
+        if action in ('create', 'plan'):
             c.add_argument('--overlay', type=Path, action='append', default=[])
             c.add_argument('--take', action='append', default=[])
         elif action != 'verify':
             c.add_argument('--owner', required=True)
+        if action == 'warm':
+            c.add_argument('--from', dest='donor', type=Path, required=True)
+            c.add_argument('--from-owner', required=True)
+            c.add_argument('--receipt', type=Path, required=True)
     args = parser.parse_args(argv)
     dest = args.path.parent.resolve(strict=True) / args.path.name
     require(dest.name not in ('', '.', '..') and not dest.is_symlink(), 'Invalid workspace')
     if args.action == 'create':
         return create(dest, args.rev, args.overlay, args.take)
-    with lease(dest, getattr(args, 'owner', None), read_only=args.action == 'verify') as seal:
+    if args.action == 'warm':
+        return warm(dest, args.owner, args.donor.absolute(), args.from_owner, args.receipt)
+    with lease(dest, getattr(args, 'owner', None), read_only=args.action in ('verify', 'plan')) as seal:
+        if args.action == 'plan':
+            result = verify(dest, seal)
+            result['base_verified'] = result.pop('verified')
+            result['base'] = sha(dest/SEAL)
+            _, _, observed = source_plan(args.overlay, args.take, seal['files'], report=result)
+            unchanged(observed)
+            return result
         if args.action == 'verify':
             return verify(dest, seal)
         if args.action == 'reset':
@@ -305,6 +521,9 @@ if __name__ == '__main__':
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, interrupt)
         os.umask(0o077)
-        print(json.dumps(main()))
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        outcome = main()
+        print(json.dumps(outcome))
+        if outcome.get('ready') is False:
+            sys.exit(1)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f'Workspace: {error}')
