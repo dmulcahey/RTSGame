@@ -17,7 +17,9 @@ namespace Crossing
         private readonly ValleyScene valley;
         private readonly MeshFilter lining;
         private readonly List<RidgeSite> known = new();
-        private readonly List<(RidgeSite site,Vector3 position)> cuts = new();
+        // Share the observed plate grid with its ground finish. The
+        // shoulder follows the smaller half span, up to a few metres.
+        private readonly List<(RidgeSite site,Vector3 position,float reach,bool cut)> pads = new();
         private Texture2D? map;
         private Color[] pixels = Array.Empty<Color>();
         private RidgeMap? survey;
@@ -63,14 +65,15 @@ namespace Crossing
             if (!changed) return;
             station = view.Layout.Station;
             survey = view.Layout.Survey;
-            cuts.Clear();
+            pads.Clear();
             foreach (var site in known)
             {
                 var grade = site.Foundation(view.Layout);
-                if (grade.Cut * .001f < RidgeIndustry.PadHeight - .04f) continue;
+                bool cut = grade.Cut * .001f >= RidgeIndustry.PadHeight - .04f;
                 Vector3 p = RidgeField.World(site.X,site.Y,station);
                 p.y = grade.Floor * .001f + RidgeIndustry.PadHeight;
-                cuts.Add((site,p));
+                float reach = Mathf.Min(4.25f,.00053f*Mathf.Min(site.LocalHalfX,site.LocalHalfY));
+                pads.Add((site,p,reach,cut));
             }
             Refresh(view.Layout);
         }
@@ -78,22 +81,22 @@ namespace Crossing
         private void Refresh(RidgeMap layout)
         {
             ReleaseLining();
-            if (cuts.Count == 0)
+            if (pads.Count == 0)
             {
                 valley.BindFootingCuts(null,Vector4.zero,Vector4.zero);
                 return;
             }
-            Vector3 lo = cuts[0].position, hi = lo;
-            foreach (var (site,p) in cuts)
+            Vector3 lo = pads[0].position, hi = lo;
+            foreach (var (site,p,reach,_) in pads)
             {
-                var ext = new Vector3(site.HalfX * .001f,0,site.HalfY * .001f);
+                var ext = new Vector3(site.HalfX * .001f+reach,0,site.HalfY * .001f+reach);
                 lo = Vector3.Min(lo,p-ext);
                 hi = Vector3.Max(hi,p+ext);
             }
             // First two rows hold exact oriented rectangles in world metres.
             // The remaining cells contain local indices only. A sparse border
             // can touch several rectangles, even when lots do not overlap.
-            int w = Mathf.Max(cuts.Count,Mathf.FloorToInt((hi.x-lo.x)/Cell)+1);
+            int w = Mathf.Max(pads.Count,Mathf.FloorToInt((hi.x-lo.x)/Cell)+1);
             int h = Mathf.FloorToInt((hi.z-lo.z)/Cell)+3;
             if (map == null || map.width < w || map.height < h)
             {
@@ -107,14 +110,16 @@ namespace Crossing
             else Array.Clear(pixels,0,pixels.Length);
             int stride = map.width;
             var walls = new ValleyMesh();
-            for (int i=0;i<cuts.Count;i++)
+            for (int i=0;i<pads.Count;i++)
             {
-                var (site,p) = cuts[i];
+                var (site,p,reach,cut) = pads[i];
                 var turn = Quaternion.Euler(0,site.Heading*.1f,0);
                 Vector3 right = turn * Vector3.right;
                 pixels[i] = new Color(p.x,p.z,right.x,right.z);
-                pixels[stride+i] = new Color(site.LocalHalfX*.001f,site.LocalHalfY*.001f,p.y,0);
-                float dx = site.HalfX*.001f, dz = site.HalfY*.001f;
+                // Positive reach indicates an uphill cut. A negative
+                // reach permits surface wear only, with no change to grade.
+                pixels[stride+i] = new Color(site.LocalHalfX*.001f,site.LocalHalfY*.001f,p.y,cut ? reach : -reach);
+                float dx = site.HalfX*.001f+reach, dz = site.HalfY*.001f+reach;
                 int x0 = Mathf.FloorToInt((p.x-dx-lo.x)/Cell), x1 = Mathf.FloorToInt((p.x+dx-lo.x)/Cell);
                 int z0 = Mathf.FloorToInt((p.z-dz-lo.z)/Cell), z1 = Mathf.FloorToInt((p.z+dz-lo.z)/Cell);
                 for (int z=z0;z<=z1;z++)
@@ -126,11 +131,11 @@ namespace Crossing
                     else if (entry.b==0) entry.b=i+1;
                     else entry.a = entry.a==0 ? i+1 : -1; // crowded corner, fall back to exact list
                 }
-                Retain(layout,walls,site,p,turn);
+                if (cut) Retain(layout,walls,site,p,turn);
             }
             map.SetPixels(pixels);
             map.Apply(false,false);
-            valley.BindFootingCuts(map,new Vector4(lo.x,lo.z,1/Cell,cuts.Count),
+            valley.BindFootingCuts(map,new Vector4(lo.x,lo.z,1/Cell,pads.Count),
                 new Vector4(HalfX,HalfZ,Border,Corner));
             if (walls.HasFaces) lining.sharedMesh = walls.Bake("Ridge | local cut and fill");
         }
@@ -189,7 +194,7 @@ namespace Crossing
         private void Clear()
         {
             known.Clear();
-            cuts.Clear();
+            pads.Clear();
             survey = null;
             valley.BindFootingCuts(null,Vector4.zero,Vector4.zero);
             ReleaseLining();

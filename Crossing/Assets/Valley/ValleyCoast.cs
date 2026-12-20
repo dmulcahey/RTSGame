@@ -302,9 +302,7 @@ namespace Crossing
                 var a=new Vector3(X(inside),bench,mouth);
                 var toe=new Vector3(a.x,lip,Z(coast.ShelfTop-RidgeCoast.Slope));
                 var btm=new Vector3(a.x,lip,Z(innerY));
-                Vector3 normal=Vector3.left*side;
-                if (side>0) { Edge(a,toe,normal); Edge(toe,btm,normal); }
-                else { Edge(btm,toe,normal); Edge(toe,a,normal); }
+                wash.Inlet(a,toe,btm,side);
                 // Continue the entire cross-section past the survey. Use
                 // the very same dry, submerged and wet materials and samples
                 // as the adjacent tiles. These returns have no colliders.
@@ -375,6 +373,68 @@ namespace Crossing
 
         private sealed partial class Landscape
         {
+            // The dry line changes grade at the toe, but the exposed beds
+            // and their debris run continuously down to the last return.
+            public void Inlet(Vector3 a,Vector3 toe,Vector3 btm,int side)
+            {
+                const float water=RidgeCoast.Water*.001f;
+                const float reach=TalusReach*.001f;
+                const int rows=9;
+                int slope=Mathf.CeilToInt((toe.z-a.z)/StrandStep);
+                int count=slope+Mathf.CeilToInt((btm.z-toe.z)/StrandStep);
+                var face=new Vector3[count+1,rows];
+                var normal=Vector3.left*side;
+                for (int k=0;k<=count;k++)
+                {
+                    var p=k<slope ? Vector3.Lerp(a,toe,k/(float)slope)
+                                  : k==count ? btm : Vector3.Lerp(toe,btm,(k-slope)/(float)(count-slope));
+                    float remaining=Mathf.Min(p.z-a.z,btm.z-p.z);
+                    var cut=new TidalFace(p,remaining);
+                    float rib=Smooth(.31f,.68f,cut.Fault);
+                    float spur=Smooth(.33f,.67f,Mathf.PerlinNoise(92+p.x,31+p.z*.085f));
+                    float ledge=Mathf.Min(reach,remaining)*(.10f+.49f*spur+.41f*rib);
+                    float run=Mathf.Clamp(cut.Run,0,reach);
+                    float crest=p.y-Mathf.Clamp(cut.Fall+.19f*(1-rib),.04f,.24f*(p.y-water));
+                    float spray=water+.09f+.19f*cut.Bay;
+                    float joint=.40f+.39f*Smooth(.29f,.71f,Mathf.PerlinNoise(16+p.z*.17f,29+p.x));
+                    float heel=.08f+.20f*cut.Bay;
+                    Vector3 V(float level,float offset)=>new Vector3(p.x,level,p.z)+normal*offset;
+                    // Undercut the upper ribs. Lower fans of broken shale
+                    // take a different line, spreading into the splash zone.
+                    face[k,0]=p;
+                    face[k,1]=V(crest,ledge*Mathf.Clamp01(cut.Shoulder));
+                    face[k,2]=V(Mathf.Lerp(spray,crest,joint+.036f),ledge*(.67f-.43f*spur));
+                    face[k,3]=V(Mathf.Lerp(spray,crest,joint),ledge*.93f);
+                    face[k,4]=V(Mathf.Lerp(spray,crest,heel+.07f),ledge*.57f);
+                    face[k,5]=V(Mathf.Lerp(spray,crest,heel),run*(.38f+.60f*cut.Bay));
+                    face[k,6]=V(spray,run*(.41f+.43f*rib));
+                    face[k,7]=V(water-.14f,run);
+                    face[k,8]=V(water-RidgeCoast.Draft*.001f,run*.84f);
+                    if (remaining>.34f)
+                        Talus(new Vector3(p.x,toe.y,p.z),normal,run,cut.Fault,cut.Bay,remaining);
+                }
+
+                // Weight both slopes equally so the thin upward catches
+                // survive even next to a tall face. Use the same rock
+                // projection and water-relative wetting as the fallen slabs.
+                var granite=LinearTint(Granite(0));
+                for (int k=0;k<=count;k++)
+                for (int r=0;r<rows;r++)
+                {
+                    var p=face[k,r];
+                    var along=face[Mathf.Min(count,k+1),r]-face[Mathf.Max(0,k-1),r];
+                    var down=(p-face[k,Mathf.Max(0,r-1)]).normalized+
+                             (face[k,Mathf.Min(rows-1,r+1)]-p).normalized;
+                    var n=Vector3.Cross(down,along).normalized*side;
+                    float exposure=.76f+.70f*Mathf.Abs(p.x-a.x)/reach+.30f*Mathf.Max(0,n.y);
+                    var tint=Weather(p,n,granite,exposure);
+                    int v=Rock.Add(p,n,tint,new Vector4(-1,0,p.y-water,21));
+                    if (k==0 || r==0) continue;
+                    if (side>0) Rock.Face(v-rows-1,v-rows,v,v-1);
+                    else Rock.Face(v-1,v,v-rows,v-rows-1);
+                }
+            }
+
             // On the unplayable extension a broken outcrop wraps the corner.
             // Leave a wide gap to the playable survey. The broadest axis is
             // less than 5 m, the fractured envelope less than 7 m.

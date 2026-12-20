@@ -1111,7 +1111,7 @@ Shader "Crossing/ValleySurface"
 
             half4 Fragment(Varying i) : SV_Target
             {
-                RidgeCutGround(i.world);
+                float3 contact = RidgeCutGround(i.world);
                 RidgeAperture(i.world);
                 float3 n = normalize(i.normal);
                 float3 v = GetWorldSpaceNormalizeViewDir(i.world);
@@ -1605,6 +1605,28 @@ Shader "Crossing/ValleySurface"
                         n = SprayNormal(i,n);
                     }
                     albedo *= .88 + .25 * saturate(i.world.y);
+                }
+
+                // On observed sites only, let the worked apron run out
+                // into broken compacted earth. Keep the underlying shelf,
+                // road finish, sloping rock and any wet paving visible.
+                float2 soilUV = i.world.xz*float2(.274,.283);
+                float2 gx = ddx(soilUV), gy = ddy(soilUV);
+                UNITY_BRANCH if (contact.x > 0 && i.normal.y > .68)
+                {
+                    float fault = SAMPLE_TEXTURE2D_GRAD(_Stone,sampler_Stone,
+                        soilUV*.44,gx*.44,gy*.44).r;
+                    float3 soil = SAMPLE_TEXTURE2D_GRAD(_Soil,sampler_Stone,soilUV,gx,gy).rgb;
+                    float grit = saturate(2.9*soil.g+1.5*fault);
+                    float edge = contact.x+.26*contact.z;
+                    float scatter = smoothstep(.17,.86,edge+.48*(grit-.53));
+                    float packed = saturate((.57*scatter+.34*contact.z+.14*contact.x)
+                        * smoothstep(.68,.94,i.normal.y)) * (1-smoothstep(.14,.62,wetness));
+                    float3 earth = float3(.196,.155,.108)*(.42+grit+.83*soil.g);
+                    float3 chips = float3(.21,.20,.18)*(.62+grit);
+                    float3 bed = lerp(earth,chips,.50*smoothstep(.57,.89,grit));
+                    albedo = lerp(albedo,bed,packed)*(1-.52*contact.y);
+                    roughness = lerp(roughness,.71+.18*soil.g,packed);
                 }
 
                 // Follow the real flag, route and metal surfaces. Limit ring
