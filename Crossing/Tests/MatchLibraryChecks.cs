@@ -246,9 +246,9 @@ namespace Crossing
                 reopenedPlan.Orders.Add(new Directive(Maneuver.Concede));
                 Reject<InvalidDataException>(() => PlanRow.Encode(rows),"hidden surrender");
                 reopenedPlan.Orders.Clear();
-                for(int i=0;i<PlanRow.Budget;i++) reopenedPlan.Orders.Add(new Directive(Maneuver.Stop,5+i));
+                for(int i=0;i<RidgeCapacity.Command.Orders;i++) reopenedPlan.Orders.Add(new Directive(Maneuver.Stop,5+i));
                 var encoded = PlanRow.Encode(rows);
-                Require(PlanRow.Read(new BinaryReader(new MemoryStream(encoded))).Single().Orders.Count==PlanRow.Budget,
+                Require(PlanRow.Read(new BinaryReader(new MemoryStream(encoded))).Single().Orders.Count==RidgeCapacity.Command.Orders,
                     "maximum plan size");
                 // Mutate the first action byte after the two counts,
                 // revision and foundation, leaving the rest of the row intact.

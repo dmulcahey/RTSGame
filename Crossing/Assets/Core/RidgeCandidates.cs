@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 
 namespace Crossing
 {
@@ -13,17 +14,29 @@ namespace Crossing
             candidates = new CandidateGrid { Blockers = !blockers, Shooters = !shooters };
         }
 
+        private static int CandidateWords(int count) => (count+31)>>5;
+
         private sealed partial class CandidateGrid
         {
             internal bool Blockers = true, Shooters = true;
             internal readonly int Pitch;
-            private uint[] fixedCells = Array.Empty<uint>(), moving = Array.Empty<uint>();
-            private int width, height, left, top, words;
+            // One head per cell, one initial link per occupied word. Building
+            // in roster order coalesces even a whole crowd in one cell
+            // without looking up actors or allocating per-cell collections.
+            private struct Link
+            {
+                internal int Next, Word;
+                internal uint Bits;
+            }
+            private int[] heads = Array.Empty<int>();
+            private Link[] links = Array.Empty<Link>();
+            private int width, height, left, top, used, summary;
+            private readonly List<(int Index,int Left,int Top,int Right,int Bottom)> wide = new();
             private long revision = -1;
             private RidgePhase pass;
 
             internal CandidateGrid(int pitch=16000) { Pitch=pitch; }
-            internal int Words => words;
+            internal int Words { get; private set; }
             internal bool Ready(Duel game,RidgePhase phase) =>
                 pass==phase && game.Phase==phase && revision==game.Revision;
 
@@ -44,35 +57,52 @@ namespace Crossing
                 top = map.Top;
                 width = 2*map.Margin/Pitch+1;
                 height = (map.Bottom-top)/Pitch+1;
-                words = (game.units.Count+31)/32;
-                int length = width*height*words;
-                static void Prepare(ref uint[] cells,int length)
-                {
-                    if (cells.Length < length) cells = new uint[length];
-                    else Array.Clear(cells,0,length);
-                }
-                Prepare(ref moving,length);
+                int words=CandidateWords(game.units.Count);
+                summary=CandidateWords(words);
+                Words=summary+words;
+                int length=width*height;
+                if (heads.Length<length) heads=new int[length];
+                else Array.Clear(heads,0,length);
+                used=0;
+                wide.Clear();
+                // Obstructions read only the travel pass. Combat rebuilds
+                // for all targets, including fixed structures, in this pool.
                 bool travel = phase == RidgePhase.Travel;
-                if (!travel) Prepare(ref fixedCells,length);
                 for (int i=0; i<game.units.Count; ++i)
                 {
                     var actor = game.units[i];
                     if (travel && actor.Speed<=0) continue;
                     int r = travel ? Pad(game.Scale,actor.Kind) : RidgeBody.Bound(actor.Kind,game.Scale)+1;
-                    Mark(actor.Speed>0 ? moving : fixedCells,i,actor.X-r,actor.Y-r,actor.X+r,actor.Y+r);
+                    Mark(i,Column(actor.X-r),Row(actor.Y-r),Column(actor.X+r),Row(actor.Y+r));
                 }
                 pass = phase;
                 revision = game.Revision;
             }
 
-            private void Mark(uint[] cells,int index,double x0,double y0,double x1,double y1)
+            private void Mark(int index,int a,int first,int b,int last)
             {
-                int a=Column(x0), b=Column(x1), last=Row(y1);
-                uint bit=1u<<(index&31);
-                for (int y=Row(y0);y<=last;++y)
+                // Cap even an exceptional full-map sweep at one rectangle
+                // instead of inserting an actor into every cell it crosses.
+                const int maxCells=16;
+                if ((b-a+1)*(last-first+1)>maxCells)
                 {
-                    int p=(width*y+a)*words+(index>>5);
-                    for (int x=a;x<=b;++x,p+=words) cells[p] |= bit;
+                    wide.Add((index,a,first,b,last));
+                    return;
+                }
+                int word=index>>5;
+                uint bit=1u<<(index&31);
+                for (int y=first;y<=last;++y)
+                for (int x=a;x<=b;++x)
+                {
+                    ref int head=ref heads[y*width+x];
+                    if (head!=0 && links[head-1].Word==word)
+                        links[head-1].Bits|=bit;
+                    else
+                    {
+                        if (used==links.Length) Array.Resize(ref links,Math.Max(16,used*2));
+                        links[used]=new Link { Next=head,Word=word,Bits=bit };
+                        head=++used;
+                    }
                 }
             }
 
@@ -81,58 +111,87 @@ namespace Crossing
             internal void Moved(Duel game,int index,Unit u,double x,double y)
             {
                 int r=Pad(game.Scale,u.Kind);
-                Mark(moving,index,Math.Min(x,u.X)-r,Math.Min(y,u.Y)-r,
-                    Math.Max(x,u.X)+r,Math.Max(y,u.Y)+r);
+                int a=Column(Math.Min(x,u.X)-r), b=Column(Math.Max(x,u.X)+r);
+                int first=Row(Math.Min(y,u.Y)-r), last=Row(Math.Max(y,u.Y)+r);
+                if (a==Column(x-r) && b==Column(x+r) && first==Row(y-r) && last==Row(y+r)) return;
+                Mark(index,a,first,b,last);
             }
 
             internal void Obstructions(Span<uint> rows,Duel game,Unit u,double x,double y,bool sweep)
             {
                 int r=Pad(game.Scale,u.Kind);
                 Query(rows,sweep ? Math.Min(x,u.X)-r : x-r,sweep ? Math.Min(y,u.Y)-r : y-r,
-                    sweep ? Math.Max(x,u.X)+r : x+r,sweep ? Math.Max(y,u.Y)+r : y+r,false);
+                    sweep ? Math.Max(x,u.X)+r : x+r,sweep ? Math.Max(y,u.Y)+r : y+r);
             }
 
             internal void Targets(Span<uint> rows,int x,int y,int search) =>
-                Query(rows,(double)x-search,(double)y-search,(double)x+search,(double)y+search,true);
+                Query(rows,(double)x-search,(double)y-search,(double)x+search,(double)y+search);
 
-            private void Query(Span<uint> rows,double x0,double y0,double x1,double y1,bool all)
+            // Only the summary needs clearing. First touch overwrites a
+            // stale data word. Later cells and sweep links merge into it.
+            private void Include(Span<uint> rows,int word,uint bits)
             {
-                rows.Clear();
-                int a=Column(x0), b=Column(x1), last=Row(y1);
-                for (int y=Row(y0);y<=last;++y)
-                    for (int x=a;x<=b;++x)
+                ref uint present=ref rows[word>>5];
+                uint bit=1u<<(word&31);
+                ref uint value=ref rows[summary+word];
+                value=(present&bit)==0 ? bits : value|bits;
+                present|=bit;
+            }
+
+            private void Query(Span<uint> rows,double x0,double y0,double x1,double y1)
+            {
+                rows.Slice(0,summary).Clear();
+                int a=Column(x0), b=Column(x1), first=Row(y0), last=Row(y1);
+                for (int y=first;y<=last;++y)
+                for (int x=a;x<=b;++x)
+                    for (int p=heads[y*width+x];p!=0;)
                     {
-                        int p=(width*y+x)*words;
-                        for (int i=0;i<words;++i)
-                            rows[i] |= all ? moving[p+i]|fixedCells[p+i] : moving[p+i];
+                        ref var link=ref links[p-1];
+                        Include(rows,link.Word,link.Bits);
+                        p=link.Next;
                     }
+                if (wide.Count==0) return;
+                foreach (var box in wide)
+                    if (box.Left<=b && box.Right>=a && box.Top<=last && box.Bottom>=first)
+                        Include(rows,box.Index>>5,1u<<(box.Index&31));
             }
         }
 
-        // One bit per roster position. Overlapping cells collapse to one
-        // candidate. The next low bit always selects the earliest actor.
+        // Visit active words, then actors, in low-bit order regardless of
+        // insertion order. Empty rows still select the original full scan.
         private ref struct CandidateRows
         {
             private readonly ReadOnlySpan<uint> rows;
-            private readonly int count;
-            private int offset;
-            private uint bits;
+            private readonly int count, summary;
+            private int offset, word;
+            private uint bits, present;
             internal CandidateRows(ReadOnlySpan<uint> rows,int count)
             {
-                this.rows=rows; this.count=count; bits=0; offset=-1;
+                this.rows=rows; this.count=count; bits=present=0; offset=word=-1;
+                summary=CandidateWords(CandidateWords(count));
             }
             internal int Next() => rows.IsEmpty ? (++offset<count ? offset : -1) : Selected();
 
             private int Selected()
             {
-                while (bits==0)
+                if (bits==0)
                 {
-                    if (++offset>=rows.Length) return -1;
-                    bits=rows[offset];
+                    while (present==0)
+                    {
+                        if (++offset>=summary) return -1;
+                        present=rows[offset];
+                    }
+                    word=(offset<<5)+TakeBit(ref present);
+                    bits=rows[summary+word];
                 }
+                return (word<<5)+TakeBit(ref bits);
+            }
+
+            private static int TakeBit(ref uint bits)
+            {
                 uint value=bits;
                 bits&=bits-1;
-                int n=offset<<5;
+                int n=0;
                 if ((value&65535)==0) { n+=16; value>>=16; }
                 if ((value&255)==0) { n+=8; value>>=8; }
                 if ((value&15)==0) { n+=4; value>>=4; }

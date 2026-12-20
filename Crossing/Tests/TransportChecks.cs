@@ -264,7 +264,7 @@ internal static partial class NetworkChecks
         send.Write(DuelWire.Version); send.Write(token); send.Write((byte)Side.Custodians);
         Require(peer.CheckInvite(token)==null, "partial hello committed a seat");
         send.Write(RidgeCapacity.Default.Version); send.Write(RidgeCapacity.Mobile+1);
-        send.Write(RidgeCapacity.Sites); send.Write(DuelWire.OrderLimit); send.Write(DuelTransport.Report);
+        send.Write(RidgeCapacity.Sites); send.Write(RidgeCapacity.Wire.Orders); send.Write(DuelTransport.Report);
         send.Write(Encoding.ASCII.GetBytes(RidgeScale.Default.PhysicalRevision));
         Wait(()=> peer.CheckInvite(token)==false,"incompatible capacity admitted");
         Require(client.GetStream().ReadByte()==DuelWire.Denied && peer.AdmittedAt==0, "incompatible peer got a view");

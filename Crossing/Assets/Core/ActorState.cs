@@ -43,8 +43,8 @@ namespace Crossing
         {
             if (stream.Reading) candidates = null;
             var actors = new ActorTable(stream, ScaledMatch, sides);
-            units.Transfer(stream, actors.RosterEntry, ScaledMatch ? RidgeCapacity.Contacts : 200_000);
-            stream.List(quarters, actors.Room, ScaledMatch ? RidgeCapacity.Contacts : 200_000);
+            units.Transfer(stream, actors.RosterEntry, ScaledMatch ? RidgeCapacity.Save.Contacts : 200_000);
+            stream.List(quarters, actors.Room, ScaledMatch ? RidgeCapacity.Save.Contacts : 200_000);
             stream.List(houseLifts, actors.Lift);
             if (stream.Reading && ScaledMatch)
             {
@@ -121,7 +121,7 @@ namespace Crossing
                 Fields(u!);
                 // The only nested unit edge is a ticket's donor. A donor
                 // cannot itself hold a queue, bounding the call depth at two.
-                s.Queue(u!.Training, ticket, donor ? 0 : scaled ? RidgeCapacity.Queue : RidgeEconomy.QueueLimit);
+                s.Queue(u!.Training, ticket, donor ? 0 : scaled ? RidgeCapacity.Save.Queue : RidgeEconomy.QueueLimit);
                 foreach (var order in u.Training)
                     MatchStream.Check(order.Donor == null || order.Donor.Seat == seat, "Foreign refit donor.");
                 return u;
@@ -242,7 +242,7 @@ namespace Crossing
                     if (s.Reading) guest = new Guest(crew);
                     s.Field(ref guest!.Manual); s.Field(ref guest.Automatic); s.Field(ref guest.Blocked);
                     return guest;
-                },scaled ? RidgeCapacity.Mobile : 200_000);
+                },scaled ? RidgeCapacity.Save.Mobile : 200_000);
                 s.Field(ref room.Hold); s.Field(ref room.NoticeUntil);
                 return room;
             }

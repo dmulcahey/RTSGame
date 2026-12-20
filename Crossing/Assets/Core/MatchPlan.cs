@@ -10,11 +10,11 @@ namespace Crossing
     // stores them, and only explicit Resume may validate and submit them.
     public sealed class PlanRow
     {
-        public const int Limit=8, OrdersPerActor=2, Budget=OrdersPerActor*RidgeCapacity.Mobile;
+        public const int Limit=8, OrdersPerActor=2;
         internal const int EncodedOrders = byte.MaxValue+1;
         internal const int LegacyBudget=OrdersPerActor*RidgeEconomy.Capacity;
         private const int Extended=0x80;
-        internal const int MaximumBytes=1+Limit*9+Budget*DirectiveCodec.Size;
+        internal const int MaximumBytes=1+Limit*9+RidgeCapacity.Save.Orders*DirectiveCodec.Size;
         public readonly List<Directive> Orders=new List<Directive>();
         public int Revision, Foundation;
 
@@ -46,12 +46,12 @@ namespace Crossing
             int size=0;
             foreach(var row in rows)
             {
-                Check(row.Orders.Count<=EncodedOrders && row.Orders.Count<=Budget-size);
+                Check(row.Orders.Count<=EncodedOrders && row.Orders.Count<=RidgeCapacity.Command.Orders-size);
                 size+=row.Orders.Count;
                 if(size>LegacyBudget || row.Orders.Exists(DirectiveCodec.Extended)) extended=true;
             }
             writer.Write((byte)(rows.Count | (extended ? Extended : 0)));
-            int remaining=Budget;
+            int remaining=RidgeCapacity.Command.Orders;
             foreach(var row in rows)
             {
                 Check(row.Revision>=0 && row.Foundation>=0 && row.Orders.Count>=1 && row.Orders.Count<=remaining);
@@ -74,7 +74,7 @@ namespace Crossing
         {
             int count=file.ReadByte();
             bool extended=(count & Extended)!=0;
-            int remaining=extended ? Budget : LegacyBudget;
+            int remaining=extended ? RidgeCapacity.Save.Orders : LegacyBudget;
             count &= ~Extended;
             Check(count<=Limit && (!extended || allowExtended && count>0));
             var rows=new PlanRow[count];

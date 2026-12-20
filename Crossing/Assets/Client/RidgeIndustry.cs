@@ -25,7 +25,7 @@ namespace Crossing
         private const int DryLimit = RidgeLayout.MaxSites - RidgeCoast.ShoalCount;
         private readonly Transform[] trays = new Transform[DryLimit];
         private readonly Transform[,] loads = new Transform[DryLimit, Batches];
-        private const int Capacity = RidgeMap.Players * RidgeSiting.MaxStructures;
+        private const int Capacity = RidgeMap.Players * RidgeCapacity.Render.Sites;
         private Dictionary<int, Building> buildings = new(Capacity), next = new(Capacity);
         private readonly List<Building> idle = new(Capacity);
         private bool fog;

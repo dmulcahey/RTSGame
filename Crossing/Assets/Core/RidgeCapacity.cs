@@ -3,17 +3,45 @@ using System;
 
 namespace Crossing
 {
-    // Storage envelope of one current match, independent of a lower match
+    // Simulation limits of one current match, independent of a lower match
     // rule. A paid ticket occupies its crew slot until exit or cancellation.
     public static class RidgeCapacity
     {
         public const int Mobile = RidgeCapacityData.Mobile, Queue = Mobile, Sites = RidgeCapacityData.Sites;
         public const int Contacts = RidgeMap.Players * (Mobile + Sites);
         public const int Walkers = RidgeMap.Players * Mobile;
-        public const int Apertures = Mobile;
-        public const int DrawBatch = RidgeCapacityData.DrawBatch;
-        public const int Remembered = byte.MaxValue; // one byte on the wire
+        public const int Remembered = byte.MaxValue;
         public const int Outer = RidgeMap.MaxPassages - RidgeMap.PassageCount;
+
+        // Each reader reserves its own storage. A smaller roster or match
+        // policy must never shrink a save parser, peer buffer or GPU array.
+        public static class Command
+        {
+            public const int Orders = RidgeCapacityData.CommandOrders;
+        }
+
+        public static class Save
+        {
+            public const int Mobile = RidgeCapacityData.SaveMobile, Sites = RidgeCapacityData.SaveSites;
+            public const int Contacts = RidgeMap.Players * (Mobile + Sites), Queue = Mobile;
+            public const int Orders = RidgeCapacityData.SaveOrders, Remembered = RidgeCapacityData.SaveRemembered;
+        }
+
+        public static class Wire
+        {
+            public const int Mobile = RidgeCapacityData.WireMobile, Sites = RidgeCapacityData.WireSites;
+            public const int Contacts = RidgeMap.Players * (Mobile + Sites);
+            public const int Orders = RidgeCapacityData.WireOrders, Remembered = RidgeCapacityData.WireRemembered;
+        }
+
+        public static class Render
+        {
+            public const int Sites = RidgeCapacityData.RenderSites, Remembered = RidgeCapacityData.RenderRemembered;
+            public const int Walkers = RidgeMap.Players * RidgeCapacityData.RenderMobile;
+            public const int Contacts = Walkers + RidgeMap.Players * Sites;
+            public const int Apertures = RidgeCapacityData.RenderApertures;
+            public const int DrawBatch = RidgeCapacityData.RenderDrawBatch;
+        }
 
         // Isolated rules may reserve fewer slots. Never raise the storage or
         // protocol envelope of a running match to admit a fixture.

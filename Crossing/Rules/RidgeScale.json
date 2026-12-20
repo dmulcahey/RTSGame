@@ -1,6 +1,14 @@
 {
   "version": 1,
-  "capacity": {"version": 1, "mobile": 128, "sites": 64, "drawBatch": 128},
+  "capacity": {
+    "version": 1,
+    "mobile": 128,
+    "sites": 64,
+    "command": {"orders": 256},
+    "save": {"mobile": 128, "sites": 64, "orders": 256, "remembered": 255},
+    "wire": {"mobile": 128, "sites": 64, "orders": 257, "remembered": 255},
+    "render": {"mobile": 128, "sites": 64, "remembered": 255, "apertures": 128, "drawBatch": 128}
+  },
   "foundations": {"Tower": [12000, 12000], "Base": [16000, 12000], "Depot": [11000, 8000], "Dock": [24000, 30000]},
   "designs": [
     {"key": "CU-Tower", "side": "Custodians", "hull": "Tower", "native": [2300, 2300, 3546], "height": 16000},

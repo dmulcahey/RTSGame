@@ -130,7 +130,7 @@ namespace Crossing
         private void Retire(Display display)
         {
             display.Hide();
-            if(idle.Count<RidgeSiting.MaxContacts) idle.Add(display);
+            if(idle.Count<RidgeCapacity.Render.Contacts) idle.Add(display);
             else Object.Destroy(display.Root.gameObject);
         }
 

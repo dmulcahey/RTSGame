@@ -18,7 +18,7 @@ namespace Crossing
         // The declared output and source are both bounded before allocation.
         // Reserve an envelope for rules, geography, roster and ordered events
         // in addition to every contact carrying a full legal directive queue.
-        internal const int MaxReport = 1024 * 1024 + RidgeCapacity.Contacts *
+        internal const int MaxReport = 1024 * 1024 + RidgeCapacity.Wire.Contacts *
             (4096 + DirectiveCodec.QueueLimit * DirectiveCodec.Size);
 
         internal static void WriteCapabilities(BinaryWriter w, bool gzip = false)
@@ -26,7 +26,7 @@ namespace Crossing
             w.Write(RidgeCapacity.Default.Version);
             w.Write(RidgeCapacity.Mobile);
             w.Write(RidgeCapacity.Sites);
-            w.Write(DuelWire.OrderLimit);
+            w.Write(RidgeCapacity.Wire.Orders);
             w.Write(gzip ? Gzip : Report);
             w.Write(Physical);
         }
@@ -39,7 +39,7 @@ namespace Crossing
             bool physical = true;
             foreach (byte expected in Physical) physical &= r.ReadByte() == expected;
             return physical && (gzip || mode == Report) && version == RidgeCapacity.Default.Version && mobile == RidgeCapacity.Mobile &&
-                sites == RidgeCapacity.Sites && maximum == DuelWire.OrderLimit;
+                sites == RidgeCapacity.Sites && maximum == RidgeCapacity.Wire.Orders;
         }
 
         internal static void WriteCommand(BinaryWriter w, int epoch, long sequence, Directive order)

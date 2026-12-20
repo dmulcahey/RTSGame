@@ -7,6 +7,19 @@ namespace Crossing
         internal const int Version = 1;
         internal const int Mobile = 128;
         internal const int Sites = 64;
-        internal const int DrawBatch = 128;
+        internal const int CommandOrders = 256;
+        internal const int SaveMobile = 128;
+        internal const int SaveSites = 64;
+        internal const int SaveOrders = 256;
+        internal const int SaveRemembered = 255;
+        internal const int WireMobile = 128;
+        internal const int WireSites = 64;
+        internal const int WireOrders = 257;
+        internal const int WireRemembered = 255;
+        internal const int RenderMobile = 128;
+        internal const int RenderSites = 64;
+        internal const int RenderRemembered = 255;
+        internal const int RenderApertures = 128;
+        internal const int RenderDrawBatch = 128;
     }
 }

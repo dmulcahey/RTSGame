@@ -80,7 +80,7 @@ namespace Crossing
 
             private RidgeSite[] Sites(RidgeSite[]? source)
             {
-                int n = io.Count(source?.Length ?? 0, maps[0].WorldScale ? RidgeCapacity.Remembered : 4*RidgeConfig.MaxBuildingsPerSide);
+                int n = io.Count(source?.Length ?? 0, maps[0].WorldScale ? RidgeCapacity.Save.Remembered : 4*RidgeConfig.MaxBuildingsPerSide);
                 // Snapshot uses identity to avoid publishing a change and
                 // replanning paths when the reported sites are still empty.
                 if (n == 0) return Array.Empty<RidgeSite>();

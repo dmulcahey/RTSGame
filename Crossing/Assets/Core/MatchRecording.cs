@@ -151,7 +151,7 @@ namespace Crossing
             }
         }
 
-        internal bool NearLimit => RemainingEntries <= PlanRow.Budget || RemainingBytes < RecordedMatch.MarkBytes +
+        internal bool NearLimit => RemainingEntries <= RidgeCapacity.Command.Orders || RemainingBytes < RecordedMatch.MarkBytes +
             marks[0].State!.Length || ProjectedTicks <= 2L * interval;
 
         internal MatchRecording(Duel match, int snapshotEvery, int fingerprintEvery, int? sourceSeed)

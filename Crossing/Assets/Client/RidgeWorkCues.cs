@@ -9,7 +9,7 @@ namespace Crossing
     // persistent progress, including stacks, shutters, stopped jobs and loads.
     internal sealed partial class RidgeEffects
     {
-        private readonly Dictionary<int,Contact> workBefore=new(RidgeSiting.MaxContacts);
+        private readonly Dictionary<int,Contact> workBefore=new(RidgeCapacity.Render.Contacts);
         private readonly Dictionary<int,Signal> signals=new();
         private readonly Dictionary<int,Signal> litSignals=new();
         private ParticleSystem? instruments;

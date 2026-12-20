@@ -33,9 +33,9 @@ namespace Crossing
         private readonly ScreenSpaceAmbientOcclusionVolumeOverride? occlusion;
 
         private readonly ValleyScene valley;
-        // One slot per controllable mobile. RidgeAperture.hlsl uses the same
-        // vector layout and upper bound as the network's field capacity.
-        private readonly Vector4[] apertures = new Vector4[RidgeCapacity.Apertures];
+        // The selection buffer and RidgeAperture.hlsl share one render limit.
+        // Generation checks that it covers every controllable mobile.
+        private readonly Vector4[] apertures = new Vector4[RidgeCapacity.Render.Apertures];
         private static readonly int ApertureCount = Shader.PropertyToID("_RidgeApertureCount");
         private static readonly int ApertureData = Shader.PropertyToID("_RidgeApertures");
         internal int Apertures { get; set; }

@@ -29,7 +29,7 @@ namespace Crossing
     // The save fence counts original submissions, including refused ones.
     internal sealed class DuelOrders
     {
-        internal const int Window = 2 * DuelWire.OrderLimit;
+        internal const int Window = 2 * RidgeCapacity.Wire.Orders;
         private readonly Queue<(long Sequence, Directive Order)> outgoing = new Queue<(long, Directive)>();
         private readonly Queue<OrderReceipt> receipts = new Queue<OrderReceipt>();
         private readonly (Directive Order, long Enqueued)[] waiting = new (Directive, long)[Window];
@@ -37,7 +37,7 @@ namespace Crossing
         internal long Submitted { get; private set; }
         internal int Count => outgoing.Count;
 
-        internal bool Fits(int count) => count > 0 && count <= DuelWire.OrderLimit - Count &&
+        internal bool Fits(int count) => count > 0 && count <= RidgeCapacity.Wire.Orders - Count &&
             count <= Window - (Submitted - received) && Submitted <= long.MaxValue - count;
 
         internal long Enqueue(Directive order)
@@ -52,7 +52,7 @@ namespace Crossing
 
         internal bool Retry(long sequence)
         {
-            if (sequence <= received || sequence > Submitted || Count >= DuelWire.OrderLimit) return false;
+            if (sequence <= received || sequence > Submitted || Count >= RidgeCapacity.Wire.Orders) return false;
             outgoing.Enqueue((sequence, waiting[sequence % Window].Order));
             return true;
         }

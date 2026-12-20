@@ -326,7 +326,7 @@ namespace Crossing
 
         // Bound storage by concurrent observations, not the highest serial
         // ever produced. Removed IDs are absent from the next frame's map.
-        private const int Capacity = RidgeSiting.MaxContacts;
+        private const int Capacity = RidgeCapacity.Render.Contacts;
         private Dictionary<int,Track> live = new(Capacity), next = new(Capacity);
         // An owner report can authorize a stored crew without authorizing
         // a field actor. Never expose these tracks through Visible or picks.

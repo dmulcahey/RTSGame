@@ -29,9 +29,9 @@ namespace Crossing
         private sealed class Survey
         {
             internal byte[] Seen=Array.Empty<byte>(), Sight=Array.Empty<byte>();
-            private Dictionary<int,Footprint> prior=new(RidgeSiting.MaxRemembered),
-                next=new(RidgeSiting.MaxRemembered);
-            internal readonly List<Footprint> Buildings=new(RidgeSiting.MaxRemembered);
+            private Dictionary<int,Footprint> prior=new(RidgeCapacity.Render.Remembered),
+                next=new(RidgeCapacity.Render.Remembered);
+            internal readonly List<Footprint> Buildings=new(RidgeCapacity.Render.Remembered);
             internal int Last=-1, Sample=-1, Revision, Phase, Spans, Fit, Service, Sources;
             internal ulong Cleared;
             internal bool Linked;

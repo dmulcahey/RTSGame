@@ -120,7 +120,7 @@ namespace Crossing
     {
         // Reserve for a simultaneous volley from every mobile and structure.
         // Local previews retain a short history. Transport uses a separate bound.
-        public const int Limit = RidgeSiting.MaxContacts, Lifetime = 60, Backlog = 1024;
+        public const int Limit = RidgeCapacity.Contacts, Lifetime = 60, Backlog = 1024;
         public static int HistoryLimit(bool worldScale) => worldScale ? Limit :
             RidgeMap.Players*(RidgeEconomy.Capacity + RidgeConfig.MaxBuildingsPerSide);
         public int Serial, Tick, Source, Target, X, Y, TX, TY, Damage, Repaired;

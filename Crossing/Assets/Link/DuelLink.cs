@@ -22,7 +22,7 @@ namespace Crossing
     internal static class DuelWire
     {
         public const uint Version = 0x36324C44;
-        public const int HelloBytes = 37, OrderBytes = DirectiveCodec.Size, OrderLimit = PlanRow.Budget + 1;
+        public const int HelloBytes = 37, OrderBytes = DirectiveCodec.Size;
         private const byte ScaledArena = 0x80;
         public const byte Waiting = 1, Playing = 2, Denied = 3, EventFailure = 4, Pulse = 255;
 
@@ -442,7 +442,7 @@ namespace Crossing
                 map.Coast is RidgeCoast coast && coast.TryDock(x,y,out _,heading:map.WorldScale ? heading : null));
 
         private static int RememberedLimit(RidgeMap map) =>
-            map.WorldScale ? RidgeCapacity.Remembered : 4*RidgeConfig.MaxBuildingsPerSide;
+            map.WorldScale ? RidgeCapacity.Wire.Remembered : 4*RidgeConfig.MaxBuildingsPerSide;
 
         // Reconstruct current buildings from contacts. Only stale enemy
         // silhouettes need extra data. No hidden health, production or order
@@ -473,7 +473,7 @@ namespace Crossing
             int count=r.ReadByte();
             if(count>RememberedLimit(v.Layout) || count>0 && !v.Config.Fog)
                 throw new InvalidDataException("Too many building reports");
-            var sites=new List<RidgeSite>(count+RidgeSiting.MaxStructures);
+            var sites=new List<RidgeSite>(count+RidgeCapacity.Wire.Sites);
             var ids=new HashSet<int>();
             foreach(var u in v.Units)
             {
@@ -772,7 +772,7 @@ namespace Crossing
             }
             int count = r.ReadInt32();
             bool ridge = v.Map == Arena.Ridge;
-            int limit = scaled ? RidgeCapacity.Contacts : ridge ?
+            int limit = scaled ? RidgeCapacity.Wire.Contacts : ridge ?
                 RidgeMap.Players*(RidgeConfig.MaxBuildingsPerSide + RidgeEconomy.Capacity) : 2 * (Duel.Cap + 1);
             if ((uint)count > limit) throw new InvalidDataException();
             v.Units = new Contact[count];
@@ -1308,7 +1308,7 @@ namespace Crossing
         {
             try
             {
-                using var output = new MemoryStream(DuelWire.OrderLimit * DuelTransport.CommandBytes);
+                using var output = new MemoryStream(RidgeCapacity.Wire.Orders * DuelTransport.CommandBytes);
                 using var w = new BinaryWriter(output);
                 while (true)
                 {

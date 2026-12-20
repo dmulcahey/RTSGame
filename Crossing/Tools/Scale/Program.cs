@@ -64,13 +64,24 @@ static RidgeScaleEdit Edit(JsonElement row)
 
 static object Resolve(JsonElement input)
 {
-    // The existing preset and row codec own the permitted policy and
-    // storage bounds. Never silently wrap a command count onto the wire.
+    // Validate the proposed values, including when the adapter was built
+    // from an earlier catalogue. Keep the v1 row codec and DL26 unchanged.
     var profile = input.GetProperty("capacity");
     int mobile = profile.GetProperty("mobile").GetInt32();
+    int orders = profile.GetProperty("command").GetProperty("orders").GetInt32();
+    var save = profile.GetProperty("save");
+    var wire = profile.GetProperty("wire");
+    int saved = save.GetProperty("orders").GetInt32();
+    int pending = wire.GetProperty("orders").GetInt32();
     var field = Enumerable.Range(0,RidgeConfig.Count).Select(RidgeConfig.WorldSetting).Single(f => f.Key == "capacity");
-    if (mobile < field.Min || mobile * PlanRow.OrdersPerActor > PlanRow.EncodedOrders)
-        throw new ArgumentException("Mobile storage exceeds the supported settings or plan codec.");
+    if (mobile < field.Min || mobile * PlanRow.OrdersPerActor > orders || orders < PlanRow.LegacyBudget ||
+        orders > saved || saved > PlanRow.EncodedOrders)
+        throw new ArgumentException("The settings, command budget and saved plan codec are incompatible.");
+    if (pending < orders + 1 || pending > PlanRow.EncodedOrders + 1)
+        throw new ArgumentException("DL26 must hold the whole plan and its resume command.");
+    foreach (string group in new[]{"save","wire","render"})
+        if (profile.GetProperty(group).GetProperty("remembered").GetInt32() < RidgeCapacity.Remembered)
+            throw new ArgumentException(group + " storage must cover remembered sites.");
     var designs = input.GetProperty("designs").EnumerateArray().Select(Design).ToArray();
     var fits = input.GetProperty("components").EnumerateArray().Select(Fit).ToArray();
     var scale = new RidgeScaleSnapshot(designs,fits,RidgeCapacity.Default);

@@ -51,7 +51,7 @@ namespace Crossing
         private readonly Transform desk, root;
         private readonly Material ink, contact;
         private readonly Material glints = new Material(Resources.Load<Shader>("RidgeImpulse"));
-        private const int Works = RidgeSiting.MaxStructures * RidgeMap.Players;
+        private const int Works = RidgeCapacity.Render.Sites * RidgeMap.Players;
         private readonly List<ParticleSystem> particles = new(4 + Works);
         private readonly List<ParticleSystemRenderer> heldBounds = new(4);
         private readonly ParticleSystem muzzle, impact, fracture, weld;

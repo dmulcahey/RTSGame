@@ -77,8 +77,8 @@ Only [RidgeScale.json](../Rules/RidgeScale.json) is editable. The version 1 migr
 |---|---|---|
 | Design frames, field dimensions and shared foundations | [RidgeScaleData.cs](../Assets/Core/RidgeScaleData.cs) | Server, AI, client, tests, persistence, shared bounds and measurements |
 | Sparse component inputs | [RidgeScalePresentation.cs](../Assets/Client/RidgeScalePresentation.cs) | Client fit readers and measurements |
-| Installed profile | [RidgeCapacityData.cs](../Assets/Core/RidgeCapacityData.cs) | Rules, storage, plans, commands, histories, both clients and saves |
-| Installed mobile slots | [RidgeCapacity.hlsl](../Assets/Valley/Resources/Valley/RidgeCapacity.hlsl) | Selection and shader arrays |
+| Simulation, command, save, wire and render limits | [RidgeCapacityData.cs](../Assets/Core/RidgeCapacityData.cs) | Rules, storage, plans, commands, histories, both clients and saves |
+| `capacity.render.apertures` | [RidgeCapacity.hlsl](../Assets/Valley/Resources/Valley/RidgeCapacity.hlsl) | Selection and shader arrays |
 
 `check --json` reports the build dependencies and content digests. After a direct catalogue edit, run `generate` to preview changed projections and `generate --apply` to write them. Identical files and Unity metadata stay untouched. Keep an external copy of the JSON for experiments with nullable components or a storage profile. A CSV restores operating triples only.
 
@@ -86,7 +86,11 @@ For ordinary write errors the command restores its prior bytes. If a process was
 
 ## Limits
 
-The shipped profile reserves 128 mobile and 64 site slots per seat, 384 contacts across two seats and one selection aperture per controllable mobile. Embarked actors and outstanding paid jobs each occupy one mobile slot. Admission preserves payment on refusal. A lower policy never discards existing actors or jobs.
+The default simulation reserves 128 mobile and 64 site slots per seat, or 384 contacts across two seats. Embarked actors and outstanding paid jobs each occupy one mobile slot. Admission preserves payment on refusal. A lower policy never discards existing actors or jobs.
+
+In `capacity`, `mobile` and `sites` set the simulation limits. The `save`, `wire` and `render` groups each reserve their own per-seat roster and remembered-site storage. Generation rejects a reader too small for the simulation. Changing the simulation limits leaves the reader settings intact.
+
+`command.orders` reserves 256 commands. The save must hold a full plan and the wire must hold the plan plus Resume, currently 257 orders. `render.apertures` reserves 128 cutaways and must cover a full selection for one seat. Only this setting controls the shader array. `render.drawBatch` independently limits each draw to 128 instances.
 
 The 100-actor reference is a workload. Classic presets keep their 50-unit policy and five-job queue. On the current profile a plan permits two orders per mobile, with a zero count representing 256 orders in an extended row. The one-byte pending-order count and one-byte remembered-site count have separate 255 ceilings. Battle history follows contact storage. The transport backlog and rendering batch remain independent. Main, shadow and reflection submissions split dense groups at the configured draw limit.
 

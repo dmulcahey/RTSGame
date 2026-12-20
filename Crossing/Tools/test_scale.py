@@ -188,13 +188,74 @@ class ScaleEdits(unittest.TestCase):
             self.path.write_bytes(self.before[self.path])
             self.invoke("generate", "--apply")
             self.assertEqual(self.before, self.contents())
-        self.doc["capacity"]["mobile"] -= 1
+
+    def test_capacity_projections_are_independent(self):
+        original = json.loads(self.invoke("atlas"))
+        storage = self.root / scale.STORAGE
+        # Change each input alone. Account for every byte in the C# projection,
+        # including the saved state, command budget and DL26 storage.
+        for group, key, field, delta in ((None, "mobile", "Mobile", -1),
+                                         ("render", "drawBatch", "RenderDrawBatch", -1),
+                                         ("render", "apertures", "RenderApertures", 1)):
+            with self.subTest(key=key):
+                doc = scale.decode(self.before[self.path])
+                cap = doc["capacity"]
+                target = cap[group] if group else cap
+                old = target[key]
+                target[key] += delta
+                self.path.write_bytes(scale.encode(doc))
+                self.invoke("generate", "--apply")
+                outputs = {scale.STORAGE}
+                if key == "apertures":
+                    outputs.add(scale.APERTURES)
+                self.assertEqual(outputs, self.affected())
+                line = f"int {field} = {old};".encode()
+                self.assertIn(line, self.before[storage])
+                self.assertEqual(self.before[storage].replace(line, f"int {field} = {old+delta};".encode()),
+                                 storage.read_bytes())
+                self.assertIn(f'RIDGE_APERTURES {cap["render"]["apertures"]}\n',
+                              (self.root / scale.APERTURES).read_text())
+                if group == "render":
+                    self.assertEqual(json.loads(self.invoke("atlas")), original)
+                self.path.write_bytes(self.before[self.path])
+                self.invoke("generate", "--apply")
+                self.assertEqual(self.before, self.contents())
+
+    def test_incompatible_capacity_rejected_before_publication(self):
+        for group, key, value in (("command", "orders", 255), ("command", "orders", 257),
+                                  ("save", "orders", 255), ("save", "orders", 257), ("save", "mobile", 127),
+                                  ("save", "sites", 63), ("save", "remembered", 254),
+                                  ("wire", "orders", 256), ("wire", "orders", 258), ("wire", "mobile", 127),
+                                  ("wire", "sites", 63), ("wire", "remembered", 254),
+                                  ("wire", "remembered", 256), ("render", "mobile", 127),
+                                  ("render", "sites", 63), ("render", "remembered", 254),
+                                  ("render", "apertures", 127),
+                                  ("render", "apertures", 256), ("render", "drawBatch", 0),
+                                  ("render", "drawBatch", True)):
+            with self.subTest(group=group, key=key, value=value):
+                doc = scale.decode(self.before[self.path])
+                doc["capacity"][group][key] = value
+                self.path.write_bytes(scale.encode(doc))
+                self.refused("generate", "--apply")
+
+    def test_constrained_capacity_with_distinct_reader_limits(self):
+        cap = self.doc["capacity"]
+        cap.update(mobile=80, sites=45)
+        cap["command"].update(orders=160)
+        cap["save"].update(mobile=110, sites=50, orders=180)
+        cap["wire"].update(mobile=120, sites=60, orders=200)
+        cap["render"].update(mobile=90, sites=48, apertures=81, drawBatch=32)
         self.path.write_bytes(scale.encode(self.doc))
         self.invoke("generate", "--apply")
-        self.assertEqual({scale.STORAGE, scale.APERTURES}, self.affected())
-        mobile = self.doc["capacity"]["mobile"]
-        self.assertIn(f"Mobile = {mobile};", (self.root / scale.STORAGE).read_text())
-        self.assertIn(f"RIDGE_APERTURES {mobile}\n", (self.root / scale.APERTURES).read_text())
+        self.invoke("check")
+        stored = (self.root / scale.STORAGE).read_text()
+        for field, value in (("Mobile", 80), ("Sites", 45), ("CommandOrders", 160),
+                             ("SaveMobile", 110), ("SaveSites", 50), ("SaveOrders", 180),
+                             ("WireMobile", 120), ("WireSites", 60), ("WireOrders", 200),
+                             ("RenderMobile", 90), ("RenderSites", 48),
+                             ("RenderApertures", 81), ("RenderDrawBatch", 32)):
+            self.assertIn(f"int {field} = {value};", stored)
+        self.assertIn("RIDGE_APERTURES 81\n", (self.root / scale.APERTURES).read_text())
 
     def test_local_station_is_sparse_and_cosmetic(self):
         original = json.loads(self.invoke("atlas"))

@@ -10,10 +10,6 @@ namespace Crossing
     // input. Occupation of a hidden lot is resolved by the crew on arrival.
     public static partial class RidgeSiting
     {
-        public const int MaxStructures=RidgeCapacity.Sites;
-        public const int MaxContacts=RidgeCapacity.Contacts;
-        public const int MaxRemembered=RidgeCapacity.Remembered;
-
         public static bool IsPlacement(Maneuver action) =>
             action is Maneuver.PlaceBase or Maneuver.PlaceDepot or Maneuver.PlaceTower or Maneuver.PlaceDock
                 or >= Maneuver.PlaceHall and <= Maneuver.PlaceCrane;
@@ -293,7 +289,7 @@ namespace Crossing
 
         // Physical and remembered walls are immutable map layers. Do not
         // mutate the survey or attach the opponent’s plans to a travel map.
-        private readonly List<RidgeSite> siteBuffer=new List<RidgeSite>(RidgeSiting.MaxRemembered);
+        private readonly List<RidgeSite> siteBuffer=new List<RidgeSite>(RidgeCapacity.Remembered);
         private void RefreshBuildings()
         {
             if(!layout.FreePlacement) return;
@@ -341,7 +337,7 @@ namespace Crossing
                 if(BothReady && Config.Fog)
                     foreach(var prior in known.Structures)
                     {
-                        if(siteBuffer.Count==(layout.WorldScale ? RidgeSiting.MaxRemembered : 4*RidgeConfig.MaxBuildingsPerSide)) break;
+                        if(siteBuffer.Count==(layout.WorldScale ? RidgeCapacity.Remembered : 4*RidgeConfig.MaxBuildingsPerSide)) break;
                         if(prior.Seat==seat) continue;
                         // A transported shop keeps its ID. Seeing it at a new
                         // address supersedes even an unseen memory of its pad.

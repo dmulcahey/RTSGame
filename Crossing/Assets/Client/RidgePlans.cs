@@ -156,7 +156,7 @@ namespace Crossing
             foreach (var item in plans) used+=item.Orders.Count;
             bool extend=addingPlan && plans.Count>0 && plans[plans.Count-1].Orders[0].Action==order.Action;
             bool canReplace=v.Layout.WorldScale && ReplacesRoute(order);
-            if (!canReplace && (used>=PlanRow.Budget || !extend && plans.Count>=PlanRow.Limit))
+            if (!canReplace && (used>=RidgeCapacity.Command.Orders || !extend && plans.Count>=PlanRow.Limit))
             {
                 // Never leave a partially staged formation on the list.
                 if (extend) plans.RemoveAt(plans.Count-1);
@@ -216,7 +216,7 @@ namespace Crossing
                     foreach (var prior in plans[i].Orders) if (!Replace(prior)) keep++;
                     if (keep>0) { slots++; orders+=keep; }
                 }
-                if (slots>PlanRow.Limit || orders>PlanRow.Budget)
+                if (slots>PlanRow.Limit || orders>RidgeCapacity.Command.Orders)
                 {
                     plans.RemoveAt(plans.Count-1);
                     return false;

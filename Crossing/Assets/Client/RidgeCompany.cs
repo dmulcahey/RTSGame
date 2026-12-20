@@ -12,7 +12,7 @@ namespace Crossing
     internal sealed class RidgeCompany : IDisposable
     {
         // Either lead may be lost and its population slot filled by a walker.
-        private const int Capacity = RidgeCapacity.Walkers;
+        private const int Capacity = RidgeCapacity.Render.Walkers;
         // Stock swept XZ extents (.57, .97) give a .844 m turning radius
         // at this scale, leaving .112 m between envelopes at 1.8 m pitch.
         // Scale travel with the legs.
@@ -211,8 +211,8 @@ namespace Crossing
             private static readonly int Plant = Shader.PropertyToID("_HeavyPlant");
             private static readonly int Swing = Shader.PropertyToID("_HeavySwing");
             private static readonly int Footing = Shader.PropertyToID("_RidgeSupport");
-            private readonly Vector4[] supports = new Vector4[RidgeCapacity.DrawBatch];
-            private readonly Vector4[] contacts = new Vector4[RidgeCapacity.DrawBatch], flights = new Vector4[RidgeCapacity.DrawBatch];
+            private readonly Vector4[] supports = new Vector4[RidgeCapacity.Render.DrawBatch];
+            private readonly Vector4[] contacts = new Vector4[RidgeCapacity.Render.DrawBatch], flights = new Vector4[RidgeCapacity.Render.DrawBatch];
             private static readonly int Motion = Shader.PropertyToID("_Motion");
             private readonly Plane[] planes = new Plane[6];
             private Dictionary<(int serial, Side side, Chassis body),int> previous = new(Capacity), current = new(Capacity);
@@ -220,9 +220,9 @@ namespace Crossing
             private readonly Dictionary<(int x, int z, Side side, int lod, bool shadow, Chassis body), int> cells =
                 new Dictionary<(int, int, Side, int, bool, Chassis), int>(Capacity);
             private readonly MaterialPropertyBlock properties = new MaterialPropertyBlock();
-            private readonly Matrix4x4[] poses = new Matrix4x4[RidgeCapacity.DrawBatch];
-            private readonly float[] serial = new float[RidgeCapacity.DrawBatch], stride = new float[RidgeCapacity.DrawBatch], motion = new float[RidgeCapacity.DrawBatch];
-            private readonly float[] losses = new float[RidgeCapacity.DrawBatch];
+            private readonly Matrix4x4[] poses = new Matrix4x4[RidgeCapacity.Render.DrawBatch];
+            private readonly float[] serial = new float[RidgeCapacity.Render.DrawBatch], stride = new float[RidgeCapacity.Render.DrawBatch], motion = new float[RidgeCapacity.Render.DrawBatch];
+            private readonly float[] losses = new float[RidgeCapacity.Render.DrawBatch];
             private Camera lens = null!;
             private Vector3 eye, forward;
             private float focalPixels, focalRelative, detailedHeight, articulatedHeight;

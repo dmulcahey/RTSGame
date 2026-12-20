@@ -131,12 +131,23 @@ namespace Crossing
                 limit.PlanBudget == limit.Mobile*PlanRow.OrdersPerActor &&
                 limit.Contacts == Capacity.Contacts-RidgeMap.Players &&
                 limit.Walkers == Capacity.Walkers-RidgeMap.Players &&
-                Capacity.Mobile == Capacity.Apertures && PlanRow.Budget <= PlanRow.EncodedOrders &&
-                Capacity.Remembered == byte.MaxValue && DirectiveCodec.QueueLimit == byte.MaxValue &&
-                DuelWire.OrderLimit == PlanRow.Budget+1 && DuelWire.OrderBytes == DirectiveCodec.Size &&
-                RidgeSiting.MaxRemembered == Capacity.Remembered &&
                 Capacity.Contacts == BattleEvent.HistoryLimit(true) && BattleEvent.Backlog >= Capacity.Contacts,
-                "Profile version, storage, wire width or history mismatch");
+                "Physical profile or simulation history mismatch");
+            Require(Capacity.Render.Apertures >= Capacity.Mobile && Capacity.Render.DrawBatch > 0 &&
+                Capacity.Render.Walkers >= Capacity.Walkers && Capacity.Render.Contacts >= Capacity.Contacts &&
+                Capacity.Render.Sites >= Capacity.Sites && Capacity.Render.Remembered >= Capacity.Remembered,
+                "Render storage cannot hold the active population");
+            Require(Capacity.Command.Orders >= Capacity.Default.PlanBudget &&
+                Capacity.Save.Orders >= Capacity.Command.Orders && Capacity.Save.Orders <= PlanRow.EncodedOrders &&
+                Capacity.Save.Contacts >= Capacity.Contacts && Capacity.Save.Queue >= Capacity.Queue &&
+                Capacity.Save.Sites >= Capacity.Sites && Capacity.Save.Remembered >= Capacity.Remembered,
+                "Saved plan or roster storage is too small");
+            Require(Capacity.Remembered == byte.MaxValue && DirectiveCodec.QueueLimit == byte.MaxValue &&
+                Capacity.Wire.Contacts >= Capacity.Contacts && Capacity.Wire.Mobile >= Capacity.Mobile &&
+                Capacity.Wire.Sites >= Capacity.Sites &&
+                Capacity.Wire.Remembered >= Capacity.Remembered && Capacity.Wire.Remembered <= byte.MaxValue &&
+                Capacity.Wire.Orders >= Capacity.Command.Orders+1 && DuelWire.OrderBytes == DirectiveCodec.Size,
+                "Report or plan plus Resume does not fit the wire format");
 
             // Embarked actors are absent from Units and already present in
             // Residents. A paid job remains occupied until cancellation.
