@@ -1,5 +1,7 @@
 """Fabricated controls for the diagnostic sequence verifier. No player or recording is opened."""
 import copy
+from contextlib import redirect_stdout
+import io
 import json
 import struct
 import tempfile
@@ -222,6 +224,77 @@ class StopTests(unittest.TestCase):
             row['plan']=stops.sha(payload)
         with self.assertRaisesRegex(stops.Inconclusive,'stale motion'):
             self.check()
+
+    def stored_batch(self):
+        root = self.out.resolve()
+        self.out = root / 'captured' / 'visibility'
+        self.out.mkdir(parents=True)
+        replay = root / 'game.rcm'
+        replay.write_bytes(b'synthetic')
+        self.cursor['sourceSha256'] = self.source = watch.digest(replay)
+        result = self.synthetic()
+        (self.out/'summary.json').write_text(json.dumps(result))
+        plan = root / 'batch.json'
+        spec = dict(version=1, expected=['visibility'], cases=[
+            dict(key='visibility', replay='game.rcm', sequence='captured/visibility/request.json')])
+        plan.write_text(json.dumps(spec))
+        row = dict(key='visibility', status=0, resource='player', source=self.source,
+                   labels=self.spec['expected'], frames=3, metadata=result['metadata'],
+                   request=watch.digest(self.out/'request.json'), sequence=result['sequence'],
+                   summary=watch.digest(self.out/'summary.json'), identity=watch.digest(self.out/'identity.json'))
+        receipt = self.out.parent/'receipt.json'
+        receipt.write_text(json.dumps(dict(version=1, mode='capture', complete=True, player='a'*64,
+                                          failures=0, expected=spec['expected'], results=[row])))
+        (self.out.parent/'receipt.sha256').write_text(watch.digest(receipt))
+        return ['--batch', str(plan), '--verify-batch', str(self.out.parent), '--output']
+
+    def test_offline_batch_verifies_original_assertions_without_launching_or_writing_to_control(self):
+        command = self.stored_batch()
+        control = self.out
+        private = control.parents[1]
+        original = watch.digest(control/'summary.json')
+        with patch.object(watch, 'capture', side_effect=AssertionError('must not launch a player')), \
+             patch.object(watch.isolation, 'slot') as slot, patch.object(watch.isolation, 'owned', return_value='light'), \
+             patch.object(watch.submissions, 'width', return_value=1), \
+             patch.object(watch.isolation, '_inherited', return_value=False), redirect_stdout(io.StringIO()):
+            slot.return_value.__enter__.return_value = dict(resource='light', result=0)
+            self.assertEqual(watch.batch(watch.parse_case(command+[str(private/'pass')])), 0)
+            slot.assert_called_once_with('light', 5400, project=private/'pass/visibility')
+            (control/'west-absent.png').write_bytes((control/'west.png').read_bytes())
+            self.assertEqual(watch.batch(watch.parse_case(command+[str(private/'fail')])), 1)
+        self.assertTrue((private/'fail/visibility/failure.json').is_file())
+        self.assertEqual(watch.digest(control/'summary.json'), original)
+        self.assertFalse((control/'failure.json').exists())
+
+    def test_incomplete_receipts_and_changed_input_fail_before_scheduling(self):
+        command = self.stored_batch()
+        receipt = self.out.parent/'receipt.json'
+        stamp = self.out.parent/'receipt.sha256'
+        root = self.out.parents[1]
+        good = json.loads(receipt.read_text())
+        with patch.object(watch.submissions, 'completed') as submit, \
+             patch.object(watch.isolation, '_inherited', return_value=False):
+            for index, edit in enumerate((dict(complete=False), dict(results=[]), dict(failures=1),
+                                          dict(results=good['results']*2), dict(mode='dry-run'))):
+                receipt.write_text(json.dumps(dict(good, **edit)))
+                stamp.write_text(watch.digest(receipt))
+                with self.assertRaises(ValueError):
+                    watch.batch(watch.parse_case(command+[str(root/f'bad-{index}')]))
+            receipt.write_text(json.dumps(good))
+            stamp.write_text(watch.digest(receipt))
+            (root/'game.rcm').write_bytes(b'other')
+            with self.assertRaisesRegex(ValueError, 'cursor'):
+                watch.batch(watch.parse_case(command+[str(root/'wrong-recording')]))
+            submit.assert_not_called()
+
+    def test_only_an_authenticated_mixed_workload_can_enclose_a_batch(self):
+        args = watch.parse_case(['--batch', 'batch.json', '--output', 'new'])
+        with patch.object(watch.isolation, '_inherited', return_value=True), \
+             patch.object(watch.isolation, '_authenticate') as authenticate:
+            for resource in ('measure', 'player', 'calibration'):
+                authenticate.return_value = dict(resource=resource, experiment=dict(resource='player'))
+                with self.assertRaisesRegex(ValueError, 'lease'):
+                    watch.batch(args)
 
 
 if __name__ == '__main__':

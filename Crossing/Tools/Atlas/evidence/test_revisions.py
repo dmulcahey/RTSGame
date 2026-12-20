@@ -66,6 +66,20 @@ class Revisions(unittest.TestCase):
         (self.root/"measure").write_text("changed")
         self.assertFalse(r.sync(self.root)["reuse"])
 
+    def test_timing_and_result_are_recorded_together(self):
+        self.scope_checks()
+        result = (self.root, "component", "pass", ["capture"], "technical")
+        timing = dict(kind="time",category="review",seconds=-1,note="component")
+        with self.assertRaisesRegex(ValueError,"invalid seconds"):
+            r.record_result(*result,timing=timing)
+        self.assertEqual(e.history(self.root),[])
+        timing["seconds"] = 1
+        state = r.record_result(*result,timing=timing)
+        history = e.history(self.root)
+        self.assertEqual([row["event"]["kind"] for row in history],["revision","check","time"])
+        self.assertEqual([row["hash"] for row in history],state["recorded"])
+        self.assertEqual(state["reuse"],["component"])
+
     def test_references_and_stale_evidence(self):
         self.scope_checks()
         self.pass_checks()

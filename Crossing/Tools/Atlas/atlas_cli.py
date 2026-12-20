@@ -1,5 +1,8 @@
 """Run Atlas procedures against a private, revisioned production contract."""
 import argparse
+from contextlib import ExitStack, nullcontext
+from dataclasses import dataclass, field
+import fcntl
 from functools import cache
 import json
 import os
@@ -8,6 +11,7 @@ import re
 import runpy
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 
@@ -18,7 +22,10 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 BLENDER = HERE.parent/'KitTransfer/Blender'
 sys.path.insert(0,str(BLENDER))
+sys.path.insert(0,str(ROOT/'benchmark'))
 import background
+import isolation
+import submissions
 DEFAULT = ROOT/'design/review/atlas-pilots/complete/increments'
 ROUTES = {'compare': {'compare'}, 'preflight': {'preflight','bounds'},
           'validate': {'motion','frames','bounds','retained'}, 'preview': set(revisions.UNITY_RECIPES),
@@ -28,7 +35,9 @@ ROUTES = {'compare': {'compare'}, 'preflight': {'preflight','bounds'},
 def arguments():
     parser = argparse.ArgumentParser(prog="atlas", description=__doc__)
     parser.add_argument('action', choices=['inspect','plan','review','library','state','usage',*ROUTES])
-    parser.add_argument('id', nargs='?')
+    parser.add_argument('ids', metavar='ID', nargs='*')
+    parser.add_argument('--jobs', type=submissions.jobs,
+                        help='Bound independent checks across cases. Use 1 for serial reproduction.')
     parser.add_argument('--usage-map',type=Path,help='Private worker and stage accounting map')
     parser.add_argument('--full',action='store_true',help='Include commands and unchanged inventory')
     parser.add_argument('--asset',help='Filter library by asset')
@@ -41,7 +50,7 @@ def arguments():
         flags.add_argument('--'+flag,action='store_true')
     for flag in ('motion','materials','effects'):
         parser.add_argument('--'+flag,action='store_true')
-    return parser.parse_args()
+    return parser.parse_intermixed_args()
 
 
 def jobs(root, spec, args):
@@ -120,8 +129,7 @@ def order(recipes, opts):
     def visit(key,stack):
         if key in stack:raise ValueError('Cyclic requirements '+key)
         if key in result:return
-        if recipes[key]['type'] not in set.union(*(v for v in ROUTES.values() if v),{'regions'}):
-            raise ValueError('Unknown adapter for '+key)
+        resource(recipes[key])  # Reject unclassified adapters before any submission.
         for dep in recipes[key].get('requires',[]):visit(dep,stack+[key])
         result.append(key)
     for name in sorted(names,key=lambda k:recipes[k]['cost'] if 'cost' in recipes[k] else 1):
@@ -142,21 +150,25 @@ def check_unity_groups(spec, lines):
     return runpy.run_path(str(revisions.GROUP_CHECKER))["check"](entered, protocol)
 
 
-def run(root, name, spec, state):
+def run(task):
+    """A worker owns just its new run directory. Only the submitter updates the case."""
+    root, name, spec, revision, folder = task
     start=time.monotonic()
-    folder=root/'runs'/datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
-    folder.mkdir(parents=True)
     out=folder/'output'
     if spec['type']!='compare':out.mkdir()
-    result=dict(action='run',check=name,folder=str(folder),revision=state['revision'],commands=[],status='hold')
+    result=dict(action='run',check=name,folder=str(folder),revision=revision,commands=[],status='hold')
     try:
         if spec['type'] == 'retained':
             with (root/spec['capture']/'output/metal.log').open(errors='replace') as log:
                 result['driver_frames'] = check_unity_groups(spec, log)
         for i,cmd in enumerate(jobs(root,spec,out)):
             result['commands'].append(cmd)
-            with (folder/f'{i}.log').open('w') as f:
-                subprocess.run(cmd,cwd=ROOT,stdout=f,stderr=subprocess.STDOUT,check=True)
+            # The mesh wrapper takes its own slot. Release it before CPU-only analysis.
+            engine = i == 0 and resource(spec) != 'light'
+            admission = nullcontext() if engine else isolation.slot('light', 1800, project=folder)
+            with (folder/f'{i}.log').open('x') as f, admission:
+                isolation.command(cmd, cwd=folder, stdout=f, stderr=subprocess.STDOUT, check=True,
+                                  env=dict(os.environ, TMPDIR=str(folder)))
             if i == 0 and spec['type'] in revisions.UNITY_RECIPES:
                 with (out/'metal.log').open(errors='replace') as log:
                     result['driver_frames'] = check_unity_groups(spec, log)
@@ -173,58 +185,154 @@ def run(root, name, spec, state):
         result['error']=str(exc)
     result['seconds']=time.monotonic()-start
     (folder/'report.json').write_text(json.dumps(result,indent=2)+'\n')
-    files=[str(f.relative_to(root)) for f in sorted(folder.rglob('*')) if f.is_file() and f.stat().st_size]
-    revision=state['revision']
-    revisions.record_result(root,name,result['status'],files,
-        'Technical '+spec['type']+' operation only. Geometry: '+str(result.get('geometry','separate'))+
-        '. Review images and resolve artistic defects independently.',revision=revision)
-    revisions.record_event(root,dict(kind='time',category=spec.get('category','render'),
-        seconds=result['seconds'],note=name+' '+str(folder)),revision=revision)
     return result
 
 
-def main(opts):
-    if opts.discover and opts.action != 'library':
-        raise ValueError('--discover is only available for library')
-    if opts.action=='usage':
-        from evidence.usage import report as consumption
-        return consumption(opts.usage_map or (opts.cases or DEFAULT)/'efficiency/usage/baseline.json'),0
-    if opts.action=='library':
-        from library.components import search
-        return dict(matches=search(opts.id or '',opts.asset,discover=opts.discover)),0
-    if not opts.id or not re.fullmatch('[A-Z]{2}-[A-Z][0-9]{2}',opts.id):raise ValueError('Invalid asset ID')
-    root=(opts.cases or DEFAULT/'current').resolve()/opts.id
+def record(task, result):
+    root, name, spec, revision, folder = task
+    if (result['check'] != name or result['revision'] != revision or result['folder'] != str(folder)
+            or result['status'] not in ('pass', 'hold') or result['action'] != 'run'
+            or result != ledger.parse((folder/'report.json').read_text())):
+        raise ValueError(f'Unexpected Atlas result for {root.name}/{name}')
+    files=[str(f.relative_to(root)) for f in sorted(folder.rglob('*')) if f.is_file() and f.stat().st_size]
+    return revisions.record_result(root,name,result['status'],files,
+        'Technical '+spec['type']+' operation only. Geometry: '+str(result.get('geometry','separate'))+
+        '. Review images and resolve artistic defects independently.',revision=revision,
+        timing=dict(kind='time',category=spec.get('category','render'),
+                    seconds=result['seconds'],note=name+' '+str(folder)))
+
+
+def resource(spec):
+    kind = spec['type']
+    if kind in ('preflight', 'compare'):
+        return 'blender'
+    if kind in revisions.UNITY_RECIPES:
+        return 'player'
+    if kind in ('retained', 'frames', 'motion', 'bounds', 'regions'):
+        return 'light'
+    raise ValueError('Unclassified Atlas operation '+kind)
+
+
+@dataclass
+class Case:
+    root: Path
+    state: dict
+    report: dict
+    names: list
+    done: dict = field(default_factory=dict)
+
+    @property
+    def recipes(self):
+        return self.state['manifest'].get('recipes', {})
+
+
+def prepare(opts, asset, stack):
+    root=(opts.cases or DEFAULT/'current').resolve()/asset
     if not (root/'contract.json').is_file():
         raise ValueError(f'Missing private Atlas case {root}. Restore its definition or select --cases DIR.')
-    c=ledger.parse((root/'contract.json').read_text())
-    if c['asset']!=opts.id:raise ValueError('Contract identity mismatch')
-    state=revisions.sync(root,write=not opts.dry_run and opts.action not in ('inspect','review','state'))
+    write = not opts.dry_run and opts.action not in ('inspect','review','state')
+    contract = stack.enter_context((root/'contract.json').open())
+    if write:
+        if root.is_symlink() or any((root/k).is_symlink() for k in ('runs','state.json','history.jsonl')):
+            raise ValueError('Expected an isolated writable case '+asset)
+        # A second command must not submit the same case while its first writer
+        # is running. The journal also checks its history and inputs at append.
+        try:
+            fcntl.flock(contract, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError('Atlas case already in use '+asset) from exc
+    c=ledger.parse(contract.read())
+    if c['asset']!=asset:raise ValueError('Contract identity mismatch')
+    state=revisions.sync(root,write=write)
     cfg=root/'commands.json'
     definition=ledger.parse(cfg.read_text()) if cfg.exists() else {}
     source=definition.get('source') or c['inputs']['geometry'][0]
     recipes=state['manifest'].get('recipes',{})
-    report=dict(asset=opts.id,label=state['label'],revision=state['revision'],
+    report=dict(asset=asset,label=state['label'],revision=state['revision'],
                 source=str((root/source).resolve(strict=True)),references=c['references'],
                 changed_files=state['changed_files'],available=list(recipes),results=[])
-    code=0
-    if opts.action in ROUTES:
-        for name in order(recipes,opts):
-            spec=recipes[name]
-            if name in state['reuse'] and not opts.force:
-                row=next(r for r in reversed(ledger.history(root)) if r['event'].get('check')==name)
-                folder=next((str((root/k).parent) for k in row['proof'] if k.endswith('/report.json')),None)
-                saved=json.loads((Path(folder)/'report.json').read_text()) if folder else {}
-                report['results'].append(dict(action='reuse',check=name,status='pass',folder=folder,
-                                              geometry=saved.get('geometry'),seconds=0))
-            elif opts.dry_run:
-                report['results'].append(dict(action='planned',check=name))
-            else:
-                result=run(root,name,spec,state)
-                report['results'].append(result)
-                state=revisions.sync(root,write=False)
-                if result['status']!='pass':
-                    code=1
-                    break
+    return Case(root, state, report, order(recipes,opts) if opts.action in ROUTES else [])
+
+
+def reuse(root, name):
+    row=next(r for r in reversed(ledger.history(root)) if r['event'].get('check')==name)
+    folder=next((str((root/k).parent) for k in row['proof'] if k.endswith('/report.json')),None)
+    saved=json.loads((Path(folder)/'report.json').read_text()) if folder else {}
+    return dict(action='reuse',check=name,status='pass',folder=folder,geometry=saved.get('geometry'),seconds=0)
+
+
+def execute(cases, opts):
+    """Expand only proven prerequisites. Preserve plan order independently of completion order."""
+    resources = {resource(case.recipes[name]) for case in cases for name in case.names}
+    width = 1 if opts.dry_run else submissions.width(opts.jobs, *resources)
+    while any(len(case.done) != len(case.names) for case in cases):
+        owners, tasks = [], []
+        slot_busy = False
+        for case in cases:
+            for name in case.names:
+                if name in case.done:
+                    continue
+                spec = case.recipes[name]
+                if not opts.dry_run and any(d not in case.done or d not in case.state['reuse']
+                                            for d in spec.get('requires', [])):
+                    continue
+                if name in case.state['reuse'] and not opts.force:
+                    case.done[name] = reuse(case.root, name)
+                elif opts.dry_run:
+                    case.done[name] = dict(action='planned', check=name)
+                else:
+                    # All engine recipes share ATLAS_SLOT and its mutable project.
+                    # Offline analyzers read frozen inputs and only write to their own run.
+                    engine = resource(spec) != 'light'
+                    if engine and slot_busy:
+                        continue
+                    slot_busy |= engine
+                    runs = case.root/'runs'
+                    runs.mkdir(exist_ok=True)
+                    prefix = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ-')
+                    folder = Path(tempfile.mkdtemp(dir=runs, prefix=prefix))
+                    tasks.append((case.root, name, spec, case.report['revision'], folder))
+                    owners.append(case)
+                    if len(tasks) == width:
+                        break
+            if len(tasks) == width:
+                break
+        if not tasks:
+            if any(len(case.done) != len(case.names) for case in cases):
+                raise ValueError('Unverified Atlas prerequisite. Recheck the case.')
+            break
+        remaining = set(range(len(tasks)))
+        failed = False
+        for index, result in submissions.completed(run, tasks, len(tasks)):
+            if index not in remaining:
+                raise ValueError('Unexpected or duplicate Atlas completion')
+            remaining.remove(index)
+            case = owners[index]
+            case.state = record(tasks[index], result)
+            case.done[result['check']] = result
+            failed |= result['status'] != 'pass'
+        if remaining:
+            raise ValueError('Incomplete Atlas results')
+        if failed:
+            return 1
+    return 0
+
+
+def finish(opts, case):
+    root, state, report, recipes = case.root, case.state, case.report, case.recipes
+    if case.done and not opts.dry_run:
+        # A different case can finish much later. Reject changed inputs or lost
+        # proofs before presenting a combined success.
+        state = revisions.sync(root, write=False)
+        if state['revision'] != report['revision']:
+            raise ValueError('Atlas inputs changed before completion '+root.name)
+        for name, row in case.done.items():
+            if row['status']=='pass' and name not in state['reuse']:
+                raise ValueError(f'Atlas evidence no longer valid for {root.name}/{name}')
+    if len(case.done) != len(case.names):
+        report['unstarted'] = [name for name in case.names if name not in case.done]
+    c = state['manifest']['contract']
+    report['results'] = [case.done[k] for k in case.names if k in case.done]
     if opts.action=='review':
         report['history']=[{'revision':r['revision'],'utc':r['utc'],'event':r['event']} for r in
             ledger.history(root) if r['event']['kind'] in ('check','defect','resolution','attempt')]
@@ -243,12 +351,9 @@ def main(opts):
     report['decisions']=[k for k in state['run'] if k not in recipes]
     report['dependencies']=state['manifest']['dependencies']
     current=compact.snapshot(root,c,report)
-    if opts.action=='state':return current,code
+    if opts.action=='state':return current
     if not opts.dry_run and opts.action not in ('inspect','review'):
         compact.save(root,current)
-    if opts.usage_map:
-        from evidence.usage import report as consumption
-        report['usage']=consumption(opts.usage_map)
     if not opts.full and opts.action not in ('inspect','review'):
         for row in report['results']:
             row.pop('commands',None)
@@ -258,7 +363,33 @@ def main(opts):
         report['changed_count']=len(report.pop('changed_files'))
         report.pop('dependencies')
         report['next_action']=current['next_action']
-    return report,code
+    return report
+
+
+def main(opts):
+    if opts.discover and opts.action != 'library':
+        raise ValueError('--discover is only available for library')
+    if len(opts.ids)>1 and opts.action not in ROUTES:
+        raise ValueError('Choose one asset for this action')
+    if opts.action=='usage':
+        from evidence.usage import report as consumption
+        return consumption(opts.usage_map or (opts.cases or DEFAULT)/'efficiency/usage/baseline.json'),0
+    if opts.action=='library':
+        from library.components import search
+        return dict(matches=search(opts.ids[0] if opts.ids else '',opts.asset,discover=opts.discover)),0
+    if not opts.ids or not all(re.fullmatch('[A-Z]{2}-[A-Z][0-9]{2}',k) for k in opts.ids):
+        raise ValueError('Invalid asset ID')
+    if len(set(opts.ids)) != len(opts.ids):
+        raise ValueError('Duplicate asset ID')
+    with ExitStack() as stack:
+        cases = [prepare(opts, asset, stack) for asset in opts.ids]
+        code = execute(cases, opts) if opts.action in ROUTES else 0
+        reports = [finish(opts, case) for case in cases]
+        report = reports[0] if len(reports) == 1 else dict(assets=reports)
+        if opts.usage_map and opts.action != 'state':
+            from evidence.usage import report as consumption
+            report['usage']=consumption(opts.usage_map)
+        return report, code
 
 
 if __name__=='__main__':

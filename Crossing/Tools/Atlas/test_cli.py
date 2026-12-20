@@ -1,4 +1,5 @@
 """Run with Crossing/Tools/python.sh --atlas Crossing/Tools/Atlas/test_cli.py. No real engine launches."""
+from contextlib import ExitStack, nullcontext
 import json
 import os
 from pathlib import Path
@@ -50,9 +51,11 @@ class AtlasCommands(unittest.TestCase):
         resolver = patch.object(cli["background"], "tool", side_effect=lambda operation, key: key)
         resolver.start()
         self.addCleanup(resolver.stop)
-        guard = patch.object(subprocess,"run",side_effect=self.execute)
-        self.calls = guard.start()
-        self.addCleanup(guard.stop)
+        self.calls = self.enterContext(patch.object(cli['isolation'], "command", side_effect=self.execute))
+        self.admit = self.enterContext(patch.object(cli['isolation'], "slot", side_effect=lambda *a, **kw: nullcontext()))
+        self.enterContext(patch.object(cli['submissions'], "width", side_effect=lambda requested,*_: requested or 4))
+        self.submit = self.enterContext(patch.object(cli['submissions'], "completed",
+            side_effect=lambda fn, items, width: enumerate(map(fn,items))))
 
     def save(self):
         (self.root/"commands.json").write_text(json.dumps({"checks":self.checks}))
@@ -251,6 +254,121 @@ class AtlasCommands(unittest.TestCase):
         self.assertEqual(report["states"]["component"],"hold")
         self.assertEqual(report["states"]["motion"],"missing")
         self.assertIn("unity",report["run"])
+
+    def test_ready_checks_reverse_completion_and_forced_prerequisite(self):
+        batches = []
+        def reverse(fn, tasks, width):
+            batches.append([task[1] for task in tasks])
+            self.assertEqual(width,len(tasks))
+            for i in reversed(range(width)):
+                yield i,fn(tasks[i])
+        self.submit.side_effect = reverse
+        for flag in ('--changed','--force'):
+            batches.clear()
+            report = self.invoke('verify',flag)
+            self.assertEqual(batches,[['surface','component'],['motion']])
+            self.assertEqual([r['check'] for r in report['results']],['surface','component','motion'])
+            self.assertEqual(len({r['folder'] for r in report['results']}),3)
+        self.assertEqual([c.args[0] for c in self.admit.call_args_list],['light']*4)
+        self.assertEqual(len({c.kwargs['project'] for c in self.admit.call_args_list}),4)
+        batches.clear()
+        self.invoke('verify','--force','--jobs','1')
+        self.assertEqual(batches,[['surface'],['component'],['motion']])
+
+    def test_one_engine_slot_and_multiple_case_journals(self):
+        second = self.cases/'FS-N12'
+        shutil.copytree(self.root,second)
+        c = json.loads((second/'contract.json').read_text())
+        c['asset'] = second.name
+        (second/'contract.json').write_text(json.dumps(c))
+        report = self.invoke('verify',second.name)
+        self.assertEqual([r['asset'] for r in report['assets']],[self.root.name, second.name])
+        for case in (self.root,second):
+            history = ledger.history(case)
+            self.assertTrue(all(row['asset']==case.name for row in history))
+            self.assertCountEqual([r['event']['check'] for r in history if r['event']['kind']=='check'],self.checks)
+        groups = [call.args[1] for call in self.submit.call_args_list]
+        self.assertEqual(len({task[0] for task in groups[0]}),2)
+        self.assertTrue(all(sum(cli['resource'](task[2])!='light' for task in group)<=1 for group in groups))
+        with patch("evidence.usage.report",return_value={"count":1}) as usage:
+            report = self.invoke('verify',second.name,'--usage-map','private.json')
+            usage.assert_called_once_with(Path('private.json'))
+            self.assertEqual(report['usage'],{"count":1})
+            self.assertFalse(any('usage' in row for row in report['assets']))
+        with self.assertRaisesRegex(ValueError,'Duplicate asset'):
+            self.invoke('verify',self.root.name)
+        with ExitStack() as stack:
+            cli['prepare'](self.options('verify'),self.root.name,stack)
+            with self.assertRaisesRegex(ValueError,'in use'):
+                self.invoke('verify')
+
+    def test_abort_reuses_only_completed_proof(self):
+        def interrupt(fn,tasks,width):
+            yield 0,fn(tasks[0])
+            raise KeyboardInterrupt
+        normal = self.submit.side_effect
+        self.submit.side_effect = interrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.invoke('verify')
+        self.submit.side_effect = normal
+        report = self.invoke('verify')
+        self.assertEqual([r['action'] for r in report['results']],['reuse','run','run'])
+        self.assertEqual(self.calls.call_count,3)
+
+    def test_hold_stops_expansion_even_after_previous_pass(self):
+        self.invoke('verify')
+        def fail_engine(cmd,**kwargs):
+            if '--mesh' in cmd:
+                raise subprocess.CalledProcessError(17,cmd)
+            return self.execute(cmd,**kwargs)
+        self.calls.side_effect = fail_engine
+        report,code = cli['main'](self.options('verify','--force'))
+        self.assertEqual(code,1)
+        self.assertEqual([r['check'] for r in report['results']],['surface','component'])
+        self.assertEqual(report['unstarted'],['motion'])
+        self.assertEqual(report['states']['motion'],'blocked')
+        self.assertEqual(report['states']['component'],'hold')
+        self.assertEqual(report['states']['surface'],'pass')
+
+    def test_reject_missing_duplicate_and_substituted_completion(self):
+        def break_inventory(fn,tasks,width):
+            if mode=='missing':
+                return
+            result=fn(tasks[0])
+            if mode=='substituted':
+                yield 1,result
+            else:
+                yield 0,result
+                yield 0,result
+        self.submit.side_effect = break_inventory
+        for mode in ('missing','substituted','duplicate'):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError,'Incomplete|Unexpected'):
+                self.invoke('verify','--force')
+            self.assertNotIn('motion',self.invoke('inspect')['reuse'])
+
+    def test_changed_input_during_submission_refuses_journal_entry(self):
+        def change(fn,tasks,width):
+            result=fn(tasks[0])
+            (self.root/'trace').write_text('changed')
+            yield 0,result
+        self.submit.side_effect = change
+        with self.assertRaisesRegex(ValueError,'input revision changed'):
+            self.invoke('verify')
+        self.assertEqual(self.invoke('inspect')['reuse'],[])
+
+    def test_lost_proof_before_final_report(self):
+        def lose(fn,tasks,width):
+            yield 0,fn(tasks[0])
+            (tasks[0][-1]/'0.log').unlink()
+        self.submit.side_effect = lose
+        with self.assertRaisesRegex(ValueError,'no longer valid'):
+            self.invoke('verify','--check','surface')
+
+    def test_reject_shared_destination(self):
+        (self.root/'runs').symlink_to(self.cases)
+        with self.assertRaisesRegex(ValueError,'isolated writable case'):
+            self.invoke('verify')
+        self.calls.assert_not_called()
 
 
 if __name__=="__main__":

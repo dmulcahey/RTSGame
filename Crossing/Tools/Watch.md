@@ -98,6 +98,38 @@ Pin the exact ordered `expected` labels before capture. Begin with one probe per
 
 The comparison requires matching versions, source, plan and player. A shifted view, obscured subject or missing geometry cannot establish a visual pass. Keep discrepancies and changed versions for review. Never replace the prior evidence automatically. Run `Crossing/Tools/python.sh Crossing/Tools/test_watch_stops.py` for fabricated controls.
 
+## Batch independent functional sequences
+
+Use one unchanged diagnostic player in a disposable project. Qualify a changed capture setup on one representative sequence first. Each case runs in its own player process with private output, home, temporary files and log. Keep a complete motion, perspective switch, inspection, suppression and restoration together in one sequence. Use the [scale session](Scale.md#compare-fits-in-one-offscreen-player) separately for warm edits. Live cycles and `--timing` use the exclusive route below.
+
+Save a private JSON file such as `$private/batch.json`. Supply the real recordings and the two [sequence plans](#compare-a-sequence-of-settled-stops) before running. Paths in the batch are absolute or relative to that file. Pin the ordered case keys and each plan's ordered frame labels before capture. Keys start with a lowercase letter or digit and use up to 64 lowercase letters, digits, hyphens or underscores.
+
+```json
+{
+  "version": 1,
+  "expected": ["opening", "orbit"],
+  "cases": [
+    {"key":"opening", "replay":"opening.rcm", "sequence":"opening.json"},
+    {"key":"orbit", "replay":"opening.rcm", "sequence":"orbit.json", "gpu":true}
+  ]
+}
+```
+
+From the disposable project root, use fresh output paths outside the checkout. The dry run checks every plan, recording, overlay and player binding. Omit it when the first ordinary batch gives equivalent coverage. The [scheduler](Scheduling.md) sets capacity and worker counts. `gpu` requests a heavier graphics reservation. `--jobs` limits concurrent submissions and `--jobs 1` runs the same work serially.
+
+```sh
+batch="$private/batch.json"
+Crossing/Tools/python.sh Crossing/Tools/watch.py --batch "$batch" --dry-run --output "$private/ready"
+benchmark/run-comparison.sh --watch --batch "$batch" --jobs 1 --output "$private/serial"
+benchmark/run-comparison.sh --watch --batch "$batch" --compare "$private/serial" --output "$private/parallel"
+Crossing/Tools/python.sh Crossing/Tools/watch.py --batch "$batch" --verify-batch "$private/parallel" \
+  --compare "$private/serial" --output "$private/rechecked"
+```
+
+The final command needs the plan, original recordings and retained capture directories. It decodes the images and rechecks the original assertions without launching Unity or modifying either run. Omit `--compare` for a standalone recheck. A comparison also verifies the earlier images, camera, authority, visibility, effects, submitted geometry and exact pixel hashes.
+
+Check the exit status and `receipt.json`. A successful batch has `complete: true`, zero failures, a matching `receipt.sha256` and one result per requested key in plan order. Player and analysis reservations record separate queue and execution times. Use the controlled comparison wrapper for any speed claim. Read the affected key's `failure.json`, `progress.jsonl` and `unity.log` after a refusal. Keep the evidence. An interrupted batch cannot serve as a control. Recheck completed cases with `--verify-sequence` or rerun the inventory in a fresh directory.
+
 ## Live cycles
 
 Live cycles always reserve an exclusive [measurement window](Scheduling.md). Recorded functional captures use the player budget. Add `--gpu` for a graphics-intensive capture or `--timing` for an exclusive timed replay. A timing window preserves the standard player thread count. Preparing a plan and verifying saved captures need no player.

@@ -414,7 +414,8 @@ def parts(row):
     return [{k:v for k,v in p.items() if k != 'draw'} for p in row['parts']]
 
 
-def verify(folder, source, plan=None):
+def bound(folder, source, plan=None):
+    """Validate a retained request and the exact player instructions without decoding images."""
     raw = read(folder/'request.json')
     spec = json.loads(raw)
     expected = prepare(spec, source)
@@ -423,6 +424,13 @@ def verify(folder, source, plan=None):
     require((plan is None or plan == expected) and encoded == canonical(expected) and
             identity['request'] == sha(raw) and identity['sequence'] == sha(encoded)
             and identity['source'] == source, 'Changed capture inputs')
+    if 'inspection' in spec:
+        require(read(folder/'inspection.json') == canonical(spec['inspection']), 'Changed inspection preset')
+    return spec, expected, identity
+
+
+def verify(folder, source, plan=None):
+    spec, expected, identity = bound(folder, source, plan)
     records = [json.loads(line) for line in read(folder/'frames.jsonl').splitlines()]
     rows = {r['name']: r for r in records}
     end = progress(folder)
@@ -436,7 +444,6 @@ def verify(folder, source, plan=None):
     require(frames == sorted(set(frames)), 'Duplicate or non-monotonic frame number')
     pres = spec.get('inspection',{}).get('cases',[])
     if pres:
-        require(read(folder/'inspection.json') == canonical(spec['inspection']), 'Changed inspection preset')
         log = read(folder/'unity.log').decode(errors='replace')
         from Atlas.inspection.verify import check_view, matches
         logged = re.findall(r'^ATLASINSPECT (\S+) frame=(\d+) .* case=(\{.*\})$',log,re.M)
@@ -455,7 +462,7 @@ def verify(folder, source, plan=None):
             group += inspected_names
         for label in group:
             r = rows[label]
-            check_row(r, shot, item, sha(encoded), source)
+            check_row(r, shot, item, identity['sequence'], source)
             match(records[0],r,('build','unity','gpu','quality','board'))
             key = r['tick'],r['applied']
             match(positions.setdefault(key,r),r,('authority','rules'))
@@ -504,7 +511,7 @@ def verify(folder, source, plan=None):
     if 'session' in spec:
         import scale_session
         extra['fits'] = scale_session.responses(folder, expected['shots'], rows)
-    return dict(**extra, version=1, build=records[0]['build'], sequence=sha(encoded), source=source,
+    return dict(**extra, version=1, build=records[0]['build'], sequence=identity['sequence'], source=source,
                 metadata=sha(read(folder/'frames.jsonl')), frames=len(rows), positions=len(positions),
                 uniqueImages=len({r['pixelsSha256'] for r in records}), coverage=coverage, tiers=tiers)
 

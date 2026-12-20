@@ -1,5 +1,6 @@
-"""Run private offscreen Watch cycles, a single stop or a pinned sequence from an authorized recording."""
+"""Run offscreen Watch cycles, a stop or a pinned sequence. Use --batch PLAN for independent sequences."""
 import argparse
+from dataclasses import dataclass
 import hashlib
 import json
 from math import isclose, isfinite
@@ -8,9 +9,13 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 
 from measure import ROOT, isolation, summary, values
+import submissions
 import toolchain
+import watch_stops as stops
+from watch_stops import require
 
 PLAYER = ROOT / "Crossing/Builds/Diagnostics/The Crossing.app/Contents/MacOS/The Crossing"
 
@@ -141,7 +146,22 @@ def check_stop(folder, args):
 
 
 def parse_case(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    argv = sys.argv[1:] if argv is None else argv
+    if any(arg.partition("=")[0] == "--batch" for arg in argv):
+        parser = argparse.ArgumentParser(description="Run or recheck independent functional Watch sequences.",
+                                         allow_abbrev=False)
+        parser.add_argument("--batch", type=Path, required=True, help="Private JSON inventory and sequence paths")
+        parser.add_argument("--output", type=Path, required=True, help="New private result directory")
+        parser.add_argument("--jobs", type=submissions.jobs, help="Bound submissions. Use 1 for serial replay.")
+        parser.add_argument("--verify-batch", type=Path, metavar="RUN", help="Recheck retained captures without Unity")
+        parser.add_argument("--compare", type=Path, metavar="BASE", help="Compare against an earlier captured batch")
+        parser.add_argument("--dry-run", action="store_true", help="Validate every case without launching players")
+        parser.add_argument("--timeout", type=int, default=600, help="Seconds per player after admission")
+        args = parser.parse_args(argv)
+        if not 0 < args.timeout <= 86400:
+            parser.error("Invalid timeout")
+        return args
+    parser = argparse.ArgumentParser(description=__doc__, epilog="For batch options use --batch PLAN --help.")
     parser.add_argument("--cycles", type=int, default=3)
     parser.add_argument("--ticks", type=int, default=150)
     parser.add_argument("--seed", type=int, default=68231)
@@ -234,44 +254,314 @@ def resource_for(args):
     return "gpu" if args.gpu else "player"
 
 
-def main():
-    args = parse_case()
-    if args.verify_sequence:
-        import watch_stops
-        folder = Path(args.verify_sequence).resolve(strict=True)
-        result = watch_stops.recheck(folder, digest(Path(args.replay)))
-        if args.compare:
-            result["comparison"] = watch_stops.compare(Path(args.compare), folder)
-        print(json.dumps(result, indent=2))
-        return
-    if not args.dry_run and not (os.getenv("MERIDIAN_OWNER") or os.getenv("CROSSING_WATCH_WRAPPER")):
+def prepare_case(args, folder, recording):
+    folder.mkdir(mode=0o700, parents=True)
+    config = dict(vars(args))
+    del config["gpu"], config["timing"]
+    (folder / "case.json").write_text(json.dumps(config, indent=2))
+    plan = None
+    if args.sequence:
+        try:
+            plan = stops.bind(folder, Path(args.sequence), recording, PLAYER, ROOT)
+            if args.compare:
+                stops.compatible(Path(args.compare), folder)
+            config = dict(config, sequence=str(folder / "sequence.json"))
+        except Exception as exc:
+            stops.failure(folder, exc)
+            raise
+    return config, plan
+
+
+def capture(args, folder, config, plan, available, leases=None):
+    resource = resource_for(args)
+    project = folder if leases is not None else None
+    environment = player_environment(folder, config)
+    if args.sequence and (folder / "inspection.json").exists():
+        environment["ATLAS_INSPECTION"] = str(folder / "inspection.json")
+    log = folder / "unity.log"
+    with isolation.slot(resource, 5400, project=project) as lease:
+        available()
+        isolation.check("watch-start")
+        try:
+            command = [PLAYER, "-batchmode", "-force-metal", "-noaudio", "-logFile", log]
+            workers = os.getenv("MERIDIAN_JOB_WORKERS")
+            if workers:
+                command.extend(["-job-worker-count", workers])
+            if leases is not None:
+                leases.append(lease)
+                require(isolation.owned(resource, project) == resource and workers
+                        and lease.get("workers") == int(workers), "Invalid Watch player reservation")
+            if args.sequence and 'generation' in plan['shots'][0]:
+                import scale_session
+                scale_session.capture(command, environment, args.timeout, folder, plan)
+            elif leases is None:
+                isolation.command(command, cwd=PLAYER.parents[3], env=environment, timeout=args.timeout, check=True)
+            else:
+                with (folder / "process.log").open("xb") as output:
+                    isolation.command(command, cwd=folder, env=environment, timeout=args.timeout, check=True,
+                                      stdout=output, stderr=subprocess.STDOUT)
+        finally:
+            isolation.check("watch-exit")
+    text = log.read_text(errors="replace")
+    if any(fragment in text for fragment in
+           ("Exception:", "Assertion failed", "Failed to initialize graphics", "Shader error")):
+        raise RuntimeError(f"Unity reported a failure. Inspect {log}")
+    if leases is not None:
+        observed = re.findall(r"^JobSystem: .*job-worker-count value (\d+)\s*$", text, re.M)
+        require(observed == [workers], f"Watch worker count mismatch in {log}")
+
+
+def check_player(dry_run):
+    if not dry_run and not (os.getenv("MERIDIAN_OWNER") or os.getenv("CROSSING_WATCH_WRAPPER")):
         raise SystemExit("Use benchmark/run-comparison.sh --watch")
     if not PLAYER.is_file() or not os.access(PLAYER, os.X_OK):
         raise SystemExit("Run Crossing/Tools/editor.sh diagnostics first")
+
+
+def player_stamp(contents=False):
+    """Seal the shared app once. Check every file for replacement between admissions."""
+    app = PLAYER.parents[2]
+    files = {}
+    for path in app.rglob("*"):
+        require(not path.is_symlink(), f"Linked player input {path}")
+        if path.is_file():
+            info = path.stat()
+            files[str(path.relative_to(app))] = (digest(path) if contents else
+                (info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns))
+    require(files and os.access(PLAYER, os.X_OK), "Missing diagnostic player")
+    return stops.sha(stops.canonical(files))
+
+
+def inventory(path):
+    from workspace import unique
+    data = json.loads(stops.read(path), object_pairs_hook=unique)
+    require(isinstance(data, dict) and set(data) == {"version", "expected", "cases"}
+            and type(data["version"]) is int and data["version"] == 1
+            and isinstance(data["cases"], list) and data["cases"], "Expected a nonempty Watch batch v1")
+    keys = []
+    for row in data["cases"]:
+        require(isinstance(row, dict) and {"key", "replay", "sequence"} <= set(row)
+                and not set(row) - {"key", "replay", "sequence", "gpu"}
+                and all(isinstance(row[k], str) and row[k] for k in ("key", "replay", "sequence"))
+                and re.fullmatch("[a-z0-9][a-z0-9_-]{0,63}", row["key"])
+                and type(row.get("gpu", False)) is bool, "Invalid functional Watch case")
+        keys.append(row["key"])
+    require(keys == data["expected"] and len(keys) == len(set(keys)),
+            "Missing, duplicated, substituted or reordered Watch case")
+    return data
+
+
+def reference(root, keys):
+    """Only successful captures are controls. Recheck their actual pixels in the analysis slot."""
+    path = root / "receipt.json"
+    raw = stops.read(path)
+    require(stops.sha(raw) == stops.read(root / "receipt.sha256").decode().strip(), "Changed Watch receipt")
+    data = json.loads(raw)
+    require(data["version"] == 1 and data["complete"] is True and data["mode"] == "capture"
+            and stops.valid_hash(data["player"])
+            and data["failures"] == 0 and data["expected"] == keys
+            and [r["key"] for r in data["results"]] == keys, "Incomplete or mismatched Watch control")
+    for result in data["results"]:
+        folder = root / result["key"]
+        saved = stops.read(folder / "summary.json")
+        report = json.loads(saved)
+        require(folder.resolve() == folder and result["status"] == 0 and not (folder / "failure.json").exists()
+                and result["identity"] == digest(folder / "identity.json")
+                and result["summary"] == stops.sha(saved) and result["frames"] == len(result["labels"])
+                and all(result[k] == report[k] for k in ("source", "sequence", "metadata", "frames")),
+                f"Changed Watch control {folder}")
+    return data
+
+
+@dataclass
+class Sequence:
+    key: str
+    output: Path
+    folder: Path
+    args: argparse.Namespace
+    inputs: dict
+    config: dict | None
+    stamp: str | None
+
+    def ready(self):
+        toolchain.scratch(self.output)
+        require(digest(Path(self.args.replay)) == self.inputs["source"]
+                and digest(Path(self.args.sequence)) == self.inputs["request"]
+                and digest(self.folder / "identity.json") == self.inputs["identity"],
+                f"{self.key} changed recording, request or binding")
+        if self.stamp:
+            require(player_stamp() == self.stamp, "Player changed after batch preparation")
+        spec, plan, identity = stops.bound(self.folder, self.inputs["source"])
+        require(identity["request"] == self.inputs["request"] and spec["expected"] == self.inputs["labels"],
+                f"{self.key} wrong retained sequence")
+        return plan
+
+
+def prepare_sequence(row, opts, stamp):
+    key, out = row["key"], opts.output / row["key"]
+    replay = (opts.batch.parent / row["replay"]).resolve(strict=True)
+    request = (opts.batch.parent / row["sequence"]).resolve(strict=True)
+    flags = ["--replay", str(replay), "--sequence", str(request), "--output", str(out),
+             "--timeout", str(opts.timeout)]
+    if row.get("gpu"):
+        flags.append("--gpu")
+    if opts.dry_run:
+        flags.append("--dry-run")
+    if opts.compare:
+        flags.extend(["--compare", str(opts.compare / key)])
+    args = parse_case(flags)
+    raw = stops.read(request)
+    spec = json.loads(raw)
+    require(isinstance(spec, dict) and "session" not in spec,
+            "Use a sequence plan. Keep warm component edits in one dedicated scale session")
+    source = digest(replay)
+    if opts.verify_batch:
+        folder = opts.verify_batch / key
+        out.mkdir(mode=0o700)
+        config = None
+        if opts.compare:
+            stops.compatible(Path(args.compare), folder)
+    else:
+        folder = out
+        config, _ = prepare_case(args, folder, source)
+    inputs = dict(source=source, request=stops.sha(raw), identity=digest(folder / "identity.json"),
+                  resource=resource_for(args), labels=spec["expected"])
+    job = Sequence(key, out, folder, args, inputs, config, stamp)
+    job.ready()  # Check even the last plan before the first player can be submitted.
+    return job
+
+
+def run_sequence(job):
+    """One process owns this entire sequence. Do not hold the player during image analysis."""
+    folder, args = job.folder, job.args
+    leases = []
+    result = dict(key=job.key, **job.inputs, status=1, leases=leases)
+    try:
+        if job.config:
+            plan = job.ready()
+            capture(args, folder, job.config, plan, job.ready, leases)
+        with isolation.slot("light", 5400, project=job.output) as lease:
+            leases.append(lease)
+            require(isolation.owned("light", job.output) == "light", "Missing analysis reservation")
+            job.ready()
+            source = job.inputs["source"]
+            summary = stops.verify(folder, source, plan) if job.config else stops.recheck(folder, source)
+            if args.compare:
+                summary["comparison"] = stops.compare(Path(args.compare), folder)
+            report = job.output / "summary.json"
+            report.write_text(json.dumps(summary, indent=2))
+            result.update(status=0, summary=digest(report), metadata=summary["metadata"],
+                          frames=summary["frames"], sequence=summary["sequence"])
+    except (Exception, SystemExit) as exc:
+        if isinstance(exc, SystemExit) and isinstance(exc.code, int):
+            raise
+        stops.failure(job.output, exc)
+        result.update(error=str(exc))
+    return result
+
+
+def harness():
+    import numpy
+    import PIL
+    files = (__file__, stops.__file__, submissions.__file__, isolation.__file__, toolchain.__file__)
+    return dict(inputs={p.name:digest(p) for p in map(Path, files)}, numpy=numpy.__version__,
+                pillow=PIL.__version__, python=sys.version)
+
+
+def batch(opts):
+    from scenario import atomic
+    if isolation._inherited():
+        owner = isolation._authenticate()
+        require(owner["resource"] == "calibration" and owner["experiment"]["resource"] == "workload",
+                "Submit outside an enclosing lease or use --calibrate --exercise watch")
+    opts.batch = opts.batch.resolve(strict=True)
+    opts.output = opts.output.resolve()
+    require(not opts.output.is_relative_to(ROOT), "Choose a private output directory outside the checkout")
+    data = inventory(opts.batch)
+    keys = data["expected"]
+    controls = {}
+    for field in ("verify_batch", "compare"):
+        path = getattr(opts, field)
+        if path:
+            root = path.resolve(strict=True)
+            require(root not in controls and not opts.output.is_relative_to(root),
+                    "Keep controls and output independent")
+            setattr(opts, field, root)
+            controls[root] = reference(root, keys)
+    stamp = None
+    if opts.verify_batch:
+        player = controls[opts.verify_batch]["player"]
+    else:
+        check_player(opts.dry_run)
+        stamp, player = player_stamp(), player_stamp(contents=True)
+    opts.output.mkdir(mode=0o700, parents=True)
+    jobs = [prepare_sequence(row, opts, stamp) for row in data["cases"]]
+    for root, control in controls.items():
+        require(control["player"] == player, "Different diagnostic player")
+        for job, prior in zip(jobs, control["results"]):
+            require(all(prior[k] == v for k, v in job.inputs.items()), f"{job.key} does not match {root}")
+    resources = {"light"} if opts.verify_batch else {"light", *(j.inputs["resource"] for j in jobs)}
+    if not opts.verify_batch:
+        toolchain.scratch(opts.output, sum(len(job.inputs["labels"]) for job in jobs) *
+                          stops.SIZE[0] * stops.SIZE[1] * 3)
+    width = min(len(jobs), submissions.width(opts.jobs, *resources))
+    receipt = opts.output / "receipt.json"
+    results = [dict(key=job.key, **job.inputs, status=None) for job in jobs]
+    status = dict(version=1, expected=keys, results=results, complete=False, width=width,
+                  mode="dry-run" if opts.dry_run else "verify" if opts.verify_batch else "capture",
+                  player=player, batch=stops.sha(stops.canonical(data)),
+                  verify=digest(opts.verify_batch / "receipt.json") if opts.verify_batch else None,
+                  compare=digest(opts.compare / "receipt.json") if opts.compare else None, harness=harness())
+    atomic(receipt, status)
+    if opts.dry_run:
+        print(f"Prepared {len(jobs)} Watch sequences. No captures. {receipt}")
+        return 0
+    for resource in resources:
+        isolation.preflight(resource)
+    for index, result in submissions.completed(run_sequence, jobs, width):
+        require(0 <= index < len(jobs) and results[index]["status"] is None and result["key"] == keys[index]
+                and type(result["status"]) is int and all(result[k] == v for k,v in jobs[index].inputs.items()),
+                "Unexpected or repeated Watch result")
+        results[index] = result
+        atomic(receipt, status)
+        print(result["key"], result.get("error", "verified"), flush=True)
+    require(all(r["status"] is not None for r in results) and inventory(opts.batch) == data
+            and harness() == status["harness"] and (not stamp or player_stamp() == stamp)
+            and all(reference(root, keys) == prior for root, prior in controls.items()),
+            "Incomplete Watch batch or changed inputs")
+    for job, result in zip(jobs, results):
+        job.ready()
+        if not result["status"]:
+            require(result["frames"] == len(job.inputs["labels"]) and
+                    result["summary"] == digest(job.output / "summary.json"), "Incomplete Watch result")
+    status.update(complete=True, failures=sum(bool(r["status"]) for r in results))
+    atomic(receipt, status)
+    (opts.output / "receipt.sha256").write_text(digest(receipt) + "\n")
+    print(f'{len(jobs)} sequences, {status["failures"]} failed. {receipt}')
+    return int(status["failures"] != 0)
+
+
+def main():
+    args = parse_case()
+    if hasattr(args, "batch"):
+        return batch(args)
+    if args.verify_sequence:
+        folder = Path(args.verify_sequence).resolve(strict=True)
+        result = stops.recheck(folder, digest(Path(args.replay)))
+        if args.compare:
+            result["comparison"] = stops.compare(Path(args.compare), folder)
+        print(json.dumps(result, indent=2))
+        return
+    check_player(args.dry_run)
     folder = Path(args.output).resolve()
     if ROOT in folder.parents:
         raise SystemExit("Choose a private output directory outside the checkout")
-    folder.mkdir(mode=0o700, parents=True)
     args.output = str(folder)
-    config = dict(vars(args))
-    resource = resource_for(args)
-    del config["gpu"], config["timing"]
-    (folder / "case.json").write_text(json.dumps(config, indent=2))
-    if args.sequence:
-        import watch_stops
-        try:
-            plan = watch_stops.bind(folder, Path(args.sequence), digest(Path(args.replay)), PLAYER, ROOT)
-            if args.compare:
-                watch_stops.compatible(Path(args.compare), folder)
-            if args.dry_run:
-                print(folder / "sequence.json")
-                return
-            config = dict(config, sequence=str(folder / "sequence.json"))
-        except Exception as exc:
-            watch_stops.failure(folder, exc)
-            raise
-    environment = player_environment(folder, config)
     recording = digest(Path(args.replay)) if args.replay else None
+    config, plan = prepare_case(args, folder, recording)
+    if args.dry_run:
+        print(folder / "sequence.json")
+        return
     player = digest(PLAYER)
     def available():
         toolchain.scratch(folder, Path(args.replay).stat().st_size if args.replay else 1)
@@ -279,31 +569,12 @@ def main():
                 args.replay and digest(Path(args.replay)) != recording):
             raise ValueError("Recording or player changed during preparation. Start a new case.")
     available()
-    if args.sequence and (folder / "inspection.json").exists():
-        environment["ATLAS_INSPECTION"] = str(folder / "inspection.json")
-    log = folder / "unity.log"
     try:
-        with isolation.slot(resource, 5400):
-            available()
-            isolation.check("watch-start")
-            try:
-                command = [PLAYER, "-batchmode", "-force-metal", "-noaudio", "-logFile", log]
-                if os.getenv("MERIDIAN_JOB_WORKERS"):
-                    command.extend(["-job-worker-count", os.environ["MERIDIAN_JOB_WORKERS"]])
-                if args.sequence and 'generation' in plan['shots'][0]:
-                    import scale_session
-                    scale_session.capture(command, environment, args.timeout, folder, plan)
-                else:
-                    isolation.command(command, cwd=PLAYER.parents[3], env=environment, timeout=args.timeout, check=True)
-            finally:
-                isolation.check("watch-exit")
-        if any(fragment in log.read_text(errors="replace") for fragment in
-               ("Exception:", "Assertion failed", "Failed to initialize graphics", "Shader error")):
-            raise RuntimeError(f"Unity reported a failure. Inspect {log}")
+        capture(args, folder, config, plan, available)
         if args.sequence:
-            result = watch_stops.verify(folder, digest(Path(args.replay)), plan)
+            result = stops.verify(folder, digest(Path(args.replay)), plan)
             if args.compare:
-                result["comparison"] = watch_stops.compare(Path(args.compare), folder)
+                result["comparison"] = stops.compare(Path(args.compare), folder)
         elif args.replay:
             result = check_stop(folder, args)
         else:
@@ -313,7 +584,7 @@ def main():
                 result["recordings"] = [digest(folder / f"cycle-{i}.rcm") for i in range(args.cycles + 1)]
     except Exception as exc:
         if args.sequence:
-            watch_stops.failure(folder, exc)
+            stops.failure(folder, exc)
         raise
     report = folder / "summary.json"
     report.write_text(json.dumps(result, indent=2))
@@ -321,4 +592,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        sys.exit(f"Watch failed. {exc}")

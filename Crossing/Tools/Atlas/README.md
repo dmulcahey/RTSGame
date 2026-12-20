@@ -58,6 +58,21 @@ To recheck a saved run on a **writable diagnostic branch**, omit `--dry-run` and
 
 Expect `run` on the first check, then `reuse` for identical intact proof and inputs. The scope stays `retained capture only`. Investigate the first failed log before expanding the workload. Correct a missing input at its source. Preserve the prior journal, captures and any rejected attempt. A technical success can leave the overall case on hold.
 
+### Verify independent checks together
+
+Use one or more IDs with `compare`, `preflight`, `validate`, `preview` or `verify`. Preview the selection first. These two cases select three historical checks across two assets. For execution set `branch` to a writable diagnostic case root with the same recipes.
+
+```sh
+"$A" validate FS-N10 FS-N02 --dry-run
+"$A" validate FS-N10 FS-N02 --cases "$branch" --changed
+```
+
+The [scheduler](../Scheduling.md) controls admission. Independent checks run concurrently by default. Add `--jobs 1` for serial reproduction or `--jobs N` to cap submissions. A single case keeps its usual report. For multiple cases read `assets` in argument order and each `results` list in plan order. A repeated `--check NAME` selection applies to every case. Each case must support the selection.
+
+Use immutable inputs and distinct writable branches. Only the submitting process writes each journal. Each analyzer gets a fresh run folder. Blender and player recipes sharing `ATLAS_SLOT` run one at a time. Keep linked operations in the same case with explicit `requires` edges. Keep transfer, restoration and independent review in their existing order. Never batch two cases when one needs the other's new results.
+
+After a failure, let submitted checks finish. Inspect `unstarted`, the held check and its logs. Correct the cause and repeat with `--changed`. After interruption the same command revalidates recorded proof and runs outstanding checks. A partial run folder alone cannot authorize reuse. Use `--force` with `--jobs 1` only when intentionally repeating completed work.
+
 ## Declare and operate a branch
 
 Use [the journal](evidence/README.md) to register a new private contract, scopes and reviewed defects. In `commands.json` set `source` and `checks` keyed by scoped name. Resolve paths from that case. Bind implementations in `tools` and transitive inputs in `files`, including every resource read by the stage. Unlisted dependencies cannot invalidate a result. Keep disposable player paths in job-local recipes only. Preserve source, overlay, build and capture receipts outside scratch.

@@ -41,6 +41,44 @@ class ReplayTests(unittest.TestCase):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             watch.parse_case(stop + ["--timing", "--gpu"])
 
+    def test_batches_are_only_for_bound_functional_sequences(self):
+        args = ["--batch", "set.json", "--output", "new"]
+        for flags in (["--timing"], ["--cycles", "3"], ["--gpu"], ["--view", "east"],
+                      ["--jobs", "0"], ["--timeout", "-1"], ["--sequence", "shot.json"]):
+            with self.subTest(flags=flags), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                watch.parse_case([*args, *flags])
+        self.assertEqual(watch.parse_case([*args, "--jobs", "1"]).jobs, 1)
+        self.assertIsNone(watch.parse_case(args).jobs)
+
+    def test_pinned_case_order_and_unique_outputs(self):
+        name = self.folder / "batch.json"
+        a = dict(key="opening", replay="a.rcm", sequence="a.json")
+        b = dict(key="move", replay="a.rcm", sequence="b.json", gpu=True)
+        spec = dict(version=1, expected=["opening", "move"], cases=[a, b])
+        name.write_text(json.dumps(spec))
+        self.assertEqual(watch.inventory(name), spec)
+        for bad in (dict(cases=[]), dict(cases=[a]), dict(cases=[b, a]),
+                    dict(cases=[a, a], expected=["opening", "opening"]),
+                    dict(cases=[a, dict(b, key="other")]), dict(cases=[a, dict(b, timing=True)]),
+                    dict(cases=[a, dict(b, gpu=1)]), dict(cases=[a, dict(b, key="../bad")],
+                    expected=["opening", "../bad"])):
+            name.write_text(json.dumps(dict(spec, **bad)))
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                watch.inventory(name)
+
+    def test_shared_player_replacement_is_detected(self):
+        binary = self.folder / "game.app/Contents/MacOS/game"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("fixture")
+        binary.chmod(0o700)
+        data = binary.parent.parent / "asset"
+        data.write_bytes(b"before")
+        with patch.object(watch, "PLAYER", binary):
+            state, inputs = watch.player_stamp(), watch.player_stamp(contents=True)
+            data.write_bytes(b"after")
+            self.assertNotEqual(watch.player_stamp(), state)
+            self.assertNotEqual(watch.player_stamp(contents=True), inputs)
+
     def check(self, **changes):
         (self.folder / "stop.json").write_text(json.dumps(dict(self.stop, **changes)))
         return watch.check_stop(self.folder, self.args)

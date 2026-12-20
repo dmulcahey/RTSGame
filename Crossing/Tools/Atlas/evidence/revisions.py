@@ -220,7 +220,7 @@ def _row(c, rows, inputs, event, proof, signature, revision, reuse):
     return row
 
 
-def _run(folder,write,event=None,revision=None):
+def _run(folder,write,events=(),revision=None):
     root = Path(folder)
     rows = e.history(root)
     manifest, current, signatures = _scan(root)
@@ -241,7 +241,7 @@ def _run(folder,write,event=None,revision=None):
         update = dict(kind="revision",manifest=manifest,changed=changed,changed_files=changed_files,
                       run=plan["run"],reuse=plan["reuse"],open_defects=plan["open_defects"])
         pending.append(_row(c,rows,inputs,update,{},None,current,plan["reuse"]))
-    if event is not None:
+    for event in events:
         e.require(event["kind"] in ("check","attempt","resolution","defect","time"),"unsupported event")
         if event["kind"]=="check" and event["status"]=="pass":
             recipe = manifest.get("recipes",{}).get(event["check"],{})
@@ -255,7 +255,7 @@ def _run(folder,write,event=None,revision=None):
         proof,_ = e.validate(root,view,event,projected,values)
         sig = signatures[event["check"]] if event["kind"]=="check" else None
         pending.append(_row(c,rows+pending,inputs,event,proof,sig,current,plan["reuse"]))
-        plan = _view(root,rows+pending,manifest,signatures)[2]
+        view, projected, plan, inputs = _view(root,rows+pending,manifest,signatures)
     if write and pending:
         marker = root/".recording"
         marker.touch(exist_ok=False)
@@ -278,11 +278,16 @@ def sync(folder,write=True):
 
 def record_event(folder,event,revision=None):
     """Submit a documented human verdict, defect, attempt or timing measurement."""
-    return _run(folder,True,event,revision)
+    return _run(folder,True,(event,),revision)
 
 
-def record_result(folder,check,status,evidence,note,revision=None):
+def record_result(folder,check,status,evidence,note,revision=None,*,timing=None):
     """Technical execution only. Never accept an asset or close an artistic hold."""
     e.require(check not in RESERVED,"independent review required")
-    return record_event(folder,dict(kind="check",check=check,status=status,
-        evidence=[str(p) for p in evidence],reviewer="atlas tool",note=note),revision)
+    events = [dict(kind="check",check=check,status=status,
+        evidence=[str(p) for p in evidence],reviewer="atlas tool",note=note)]
+    if timing is not None:
+        # Keep the check and its accounting in one guarded journal append.
+        e.require(timing.get("kind")=="time","expected timing event")
+        events.append(timing)
+    return _run(folder,True,events,revision)
