@@ -141,7 +141,7 @@ namespace Crossing
             Console.WriteLine("PASS Ridge real exits, paid blocked order, release, rally and queue limit");
         }
 
-        private static void RidgeCapacity()
+        private static void CheckRidgeCapacity()
         {
             var d = Match(Preset((0, 2000)));
             // Lose a middle ID before replacing it. New recruits must retain

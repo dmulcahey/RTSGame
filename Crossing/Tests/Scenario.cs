@@ -85,10 +85,11 @@ namespace Crossing
                 active.privateHosts.Add(directory);
         }
 
-        internal static void Probe(Action test)
+        // A renamed probe can retain its original identity in failure bundles.
+        internal static void Probe(Action test, string? recordedName = null)
         {
             if (current.Value == null) test();
-            else Run(test);
+            else Run(recordedName ?? test.Method.Name, test, DefaultReproduction);
         }
 
         internal static void Run(Action test) => Run(test.Method.Name, test, DefaultReproduction);

@@ -90,7 +90,7 @@ namespace Crossing
             RidgeSystems();
             Scenario.Probe(RidgeTraffic);
             Scenario.Probe(RidgeExtremes);
-            Scenario.Probe(RidgeCapacity);
+            Scenario.Probe(CheckRidgeCapacity, recordedName: "RidgeCapacity");
             Scenario.Probe(RidgeRetraining);
             Scenario.Probe(RidgeRepairs);
             RidgeSiege(false);

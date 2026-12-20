@@ -18,7 +18,7 @@ namespace Crossing
         {
             ProfileGangway();
             var baseline = RidgeScale.Default;
-            var profile = Crossing.RidgeCapacity.Resolve(80,45);
+            var profile = RidgeCapacity.Resolve(80,45);
             var physical = baseline.With(new RidgeScaleEdit("CU-Base", width:16010)).WithProfile(profile);
             var fit = new RidgeScaleFit("CU-Base/gun", "Elevation", "Muzzle", RidgeFitPolicy.Battery, 300, null, null);
             var cosmetic = physical.WithFits(fit);
@@ -140,7 +140,7 @@ namespace Crossing
             RejectRecording(() => Duel.RestoreState(state), "implicit physical profile");
             RejectRecording(() => RecordedMatch.Decode(bytes), "implicit archive profile");
             RejectRecording(() => RecordedMatch.Decode(bytes,baseline.WithProfile(profile)), "different dimensions");
-            RejectRecording(() => RecordedMatch.Decode(bytes,physical.WithProfile(Crossing.RidgeCapacity.Default)), "different capacity");
+            RejectRecording(() => RecordedMatch.Decode(bytes,physical.WithProfile(RidgeCapacity.Default)), "different capacity");
             RejectRecording(() => RecordedMatch.Decode(bytes,physical,RidgeConfig.Standard), "different opening rules");
             // Corrupt a later state and recompute its outer hashes. A valid
             // envelope must not allow a reader to skip a bad checkpoint.
