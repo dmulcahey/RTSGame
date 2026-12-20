@@ -28,6 +28,22 @@ namespace Crossing
             // rows in ValleySurface. R still chooses the longer of U and V.
             public Vector2 RowPlan => new Vector2(skew,phase);
 
+            // Spacing, widening in mature holdings, lateral bend and
+            // curvature. Both the planted stalks and the ground use metres.
+            public const float PlantingPhase = 13;
+            public static readonly Vector4 Drill = new Vector4(.54f,.14f,.78f,.127f);
+            public Vector2 Plant(Vector2 p, byte crop, float maturity, int row, float along, float scatter)
+            {
+                Vector2 across = (crop<128 ? new Vector2(1,-skew) : new Vector2(skew,1)).normalized;
+                Vector2 bearing = new Vector2(-across.y,across.x);
+                float station = Vector2.Dot(p,bearing);
+                float spacing = Drill.x+Drill.y*maturity;
+                float Bend(float at) => Drill.z*Mathf.Sin(at*Drill.w+maturity*PlantingPhase);
+                float middle = Vector2.Dot(p,across)+phase;
+                float centre = (Mathf.Floor((middle+Bend(station))/spacing)+row+.5f)*spacing;
+                return p + bearing*along + across*(centre-middle-Bend(station+along)+scatter);
+            }
+
             public FieldPlan(RidgeMap map, int bank)
             {
                 climate = map.Dress(bank);
@@ -139,6 +155,8 @@ namespace Crossing
             var w = west.RowPlan;
             var e = east.RowPlan;
             stone.SetVector("_FieldCuts",new Vector4(w.x,w.y,e.x,e.y));
+            stone.SetVector("_Drill",FieldPlan.Drill);
+            stone.SetFloat("_PlantingPhase",FieldPlan.PlantingPhase);
             // Historical wear only. Both rollers and the parked ring have
             // the same ground preparation, whichever side arrives here.
             stone.SetVector("_WorksPlan",new Vector4(west.ServiceBias,east.ServiceBias,

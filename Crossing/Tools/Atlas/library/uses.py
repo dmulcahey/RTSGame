@@ -259,7 +259,7 @@ def plan(root, source, *, design=None):
         master = sources.path(kit)
         if sources.parents[kit] in ('WatchCrownCU','WatchPierCU'):
             roles[kit].add('CU-Tower')
-        if sources.parents[kit] == 'WatchCrownFS':
+        if sources.parents[kit] in ('WatchCrownFS','WatchRailFS'):
             roles[kit].add('FS-Tower')
         if sources.parents[kit] == 'CommandGalleryCU':
             roles[kit].add('CU-Base')
@@ -269,6 +269,9 @@ def plan(root, source, *, design=None):
             roles[kit].add('CU-Base')
         if kit == 'OreSpill':
             roles[kit].update(('CU-Sluice','FS-Sifter'))
+        # The two home views cover the working yards on Wilds.
+        if kit == 'FieldBarley':
+            roles[kit].update(('CU-Base','FS-Base'))
         # Shared shoreline vegetation belongs to the public map. Both
         # wharf views exercise its wet rim and the observed parcel mask.
         if kit == 'StrandSedge':
@@ -320,7 +323,8 @@ def plan(root, source, *, design=None):
     roles['ScoutPaddleCU'].update(('CU-Tower','CU-Signal'))
     roles['ScoutFanFS'].add('FS-Signal')
     for gun, side in (('CutwaterGun','CU'), ('SundogGun','FS')):
-        roles[gun].update((side+'-Tower',side+'-Base'))
+        for shared in (gun, 'CombatMantle'+side):
+            roles[shared].update((side+'-Tower',side+'-Base'))
     # Commissioned field lifts are assembled in code, outside the district
     # prefabs. Trace the shaft and the ferry ramp used as the room landing.
     field_lift = ('PublicLift','PublicLiftGlass','CampusShaft','CampusGlazing','BluewayRamp','QuayTrough')

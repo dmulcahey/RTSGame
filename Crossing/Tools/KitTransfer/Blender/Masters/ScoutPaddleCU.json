@@ -1,11 +1,11 @@
 {
-  "blend_sha256": "205d126aa2ed2fd0cf2af816d4cd452eb26cd1fdf4f50ffba71d9a251293fe04",
+  "blend_sha256": "9ce2285deae4c79099cf8ce636790820aee7f268646a6b75dcf2eb1b01f1143b",
   "inputs": {
     "Crossing/Assets/Valley/Resources/Valley/Kits/ScoutPaddleCU.prefab": "67f84696e9db015d5057b8459bf2062b50a97f3d0de2e47d3dc57da5b70aa092",
     "Crossing/Assets/Valley/Resources/Valley/Kits/ScoutPaddleCU.prefab.meta": "ad3f91879992b6b4c6e6ca6ad3c403934bfbfef9972c2db466ee3b911d2ff561",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/ScoutPaddleCU_LOD0.asset": "74d1e15260c3fd42ab486b588c41f36af9120f58194c6712d8e0facc895ef95a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ScoutPaddleCU_LOD0.asset": "f13094ae4fa713b2cb57f73ddd73d7cbf6d93b8712cd8d772358b2f328a5b1aa",
     "Crossing/Assets/Valley/Resources/Valley/Kits/ScoutPaddleCU_LOD0.asset.meta": "44b9c750cf46f6649af1097b888ac973a843ed5873cd915a2699dd5383674c1e",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/ScoutPaddleCU_LOD1.asset": "73ef9677a2ca448e7f30b2faa7785c7bf3f10a3be4edf2249ca9b1de8becd76e",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/ScoutPaddleCU_LOD1.asset": "79604936f038d39b7aa65f446cb9cd725254c04130861286a62acff9913795b8",
     "Crossing/Assets/Valley/Resources/Valley/Kits/ScoutPaddleCU_LOD1.asset.meta": "46cdb940df12ffa5bc212e6b1c9094712d57808036a1418dfe634e0990f5b9fe",
     "Crossing/Assets/Valley/Resources/Valley/Kits/ScoutPaddleCU_LOD2.asset": "0220810eff6468d49ca8be577f9358da7d2080d837c96faf0f7109a6d76a745e",
     "Crossing/Assets/Valley/Resources/Valley/Kits/ScoutPaddleCU_LOD2.asset.meta": "309ed2300cd5f2d29c087c693b9738867fd84889836d36f07990c3be5e08d340"

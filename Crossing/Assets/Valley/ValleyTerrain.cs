@@ -306,7 +306,7 @@ namespace Crossing
 
                     // Use the field's surveyed long axis for drilled crops.
                     // The undrilled verge still turns with the wet margin.
-                    float skew=drilled ? -plan.RowPlan.x : .08f+moisture*.16f;
+                    float skew=.08f+moisture*.16f;
                     var axis=crop<128 ? new Vector2(-skew,1) : new Vector2(1,skew);
                     if (hedge)
                     {
@@ -321,19 +321,32 @@ namespace Crossing
                     }
                     axis.Normalize();
                     Vector2 across=new Vector2(-axis.y,axis.x);
-                    int rows=drilled ? drift.Next(2,4) : 1;
-                    int stems=drilled ? drift.Next(4,7) : hedge ? drift.Next(6,10) : drift.Next(5,9);
-                    float pitchAlong=drilled ? 735 : hedge ? 590 : 480;
                     float maturity=Maturity(crop);
-                    float high=drilled ? .31f+.25f*maturity : hedge ? .6f : .34f+.14f*moisture;
+                    bool grain=drilled && maturity>.38f;
+                    int rows=drilled ? drift.Next(2,5) : 1;
+                    int stems=drilled ? drift.Next(5,9) : hedge ? drift.Next(6,10) : drift.Next(5,9);
+                    float pitchAlong=drilled ? drift.Next(510,734) : hedge ? 590 : 480;
+                    float high=drilled ? .29f+.32f*maturity : hedge ? .6f : .34f+.14f*moisture;
                     bool flowers=!drilled && drift.NextDouble()<.16f+.69f*moisture;
                     for (int row=0;row<rows;row++)
                     for (int i=0;i<stems;i++)
                     {
                         float along=(i-(stems-1)*.5f)*pitchAlong+drift.Next(-124,125);
-                        float side=drilled ? (row-(rows-1)*.5f)*1080+drift.Next(-92,93) :
-                            hedge ? drift.Next(-315,316) : drift.Next(-830,831);
-                        var offset=axis*along+across*side;
+                        Vector2 offset;
+                        if (drilled)
+                        {
+                            // Match the raised centre of the painted row.
+                            // Less vigorous plants leave breaks at either end.
+                            bool end=i==0 || i==stems-1;
+                            if (drift.NextDouble()<(end ? .34f : .09f)) continue;
+                            offset=(plan.Plant(p,crop,maturity,row-rows/2,along*.001f,
+                                drift.Next(-82,83)*.001f)-p)*1000;
+                        }
+                        else
+                        {
+                            float side=hedge ? drift.Next(-315,316) : drift.Next(-830,831);
+                            offset=axis*along+across*side;
+                        }
                         int px=x+Mathf.RoundToInt(offset.x), pz=z+Mathf.RoundToInt(offset.y);
                         if (!OpenField(sign*px,pz+map.Station,descent) || Road(px,pz)<3.65f) continue;
                         int wx=RidgeLayout.OriginX+px, wy=map.MainY-pz;
@@ -359,8 +372,14 @@ namespace Crossing
                             widthScale*=Mathf.Lerp(.73f,1,core);
                             bloom&=edge < .82f-.42f*maturity+.17f*moisture;
                         }
+                        else
+                        {
+                            float strength=drift.Next(69,121)*.01f;
+                            height*=strength;
+                            widthScale*=strength*(grain ? .93f : .68f);
+                        }
                         var scale=new Vector3(widthScale,height,widthScale*.87f);
-                        leaves.AddStand(bloom ? "NurseryBloom" : "NurseryGreen",
+                        leaves.AddStand(grain ? "FieldBarley" : bloom ? "NurseryBloom" : "NurseryGreen",
                             Matrix4x4.TRS(root,Quaternion.Euler(0,drift.Next(360),0),scale));
                     }
                 }

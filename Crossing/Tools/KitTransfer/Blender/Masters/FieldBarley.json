@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "6ddf7a12d18273dc5c6f9a85bd7683e16847414bbb1e7841abb3e729b044b917",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FieldBarley.prefab": "58b1fffc2e58a4fbb1bf13f2f4fdddb9a19569f88f52f55c1031f521f2d5e8e0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FieldBarley.prefab.meta": "718a39d86dd2b9b4b223cd4a3532fdad263d37031b0cfe7fae0ab53de41ff758",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FieldBarley_LOD0.asset": "056d22ea737e8a29a10ff7b7ad3e268d95a1d48b56cc9abcb008d6e1cc9b956d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FieldBarley_LOD0.asset.meta": "e6850f6aad12c27bc9444c5757454f52c082584052200cd39fe91897e3e01f2a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FieldBarley_LOD1.asset": "c90bfef5a29e4d290ce6352c5bf06e2bb294252885e96fc7509c95bcbb5f70db",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FieldBarley_LOD1.asset.meta": "ddfe757d43f307c7fe903771bef3e34f996aaf591d13b67a335fdd949674d301",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FieldBarley_LOD2.asset": "674efe21b7a479c34fecdd148ad2d5449ba0fddca7d42eae32318c3705a92b61",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FieldBarley_LOD2.asset.meta": "a61e75676080ee0adab6ed93a40804654dc3714e41dc6c9c5d3536712d272c4b"
+  },
+  "levels": [
+    "FieldBarley_LOD0",
+    "FieldBarley_LOD1",
+    "FieldBarley_LOD2"
+  ],
+  "name": "FieldBarley",
+  "version": 1
+}

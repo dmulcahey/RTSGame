@@ -27,6 +27,8 @@ Shader "Crossing/ValleySurface"
         _ShelfLanes("Spine half width and service street", Vector) = (0,0,0,0)
         _WorksPlan("Bank wear, ring radius and outer tread", Vector) = (0,0,0,0)
         _FieldCuts("West and east field skew and offset", Vector) = (0,0,0,0)
+        [HideInInspector] _Drill("Drill spacing and bend", Vector) = (1,0,0,0)
+        [HideInInspector] _PlantingPhase("Row phase", Float) = 0
         [HideInInspector] _FootingCuts("Visible foundation sections", 2D) = "black" {}
         [HideInInspector] _FootingGrid("Foundation grid origin, scale and count", Vector) = (0,0,0,0)
         [HideInInspector] _FootingShape("Foundation half axes, inset and trim", Vector) = (0,0,0,0)
@@ -90,7 +92,8 @@ Shader "Crossing/ValleySurface"
                 float _Surface, _FlushDeck, _BypassZ, _Cultivated;
                 float4 _RouteExtent, _ShelfBays, _ShelfLanes, _WorksPlan;
                 float4 _HighBank, _LowBanks;
-                float4 _FieldCuts;
+                float4 _FieldCuts, _Drill;
+                float _PlantingPhase;
                 float4 _FootingGrid, _FootingShape;
                 float4 _WardDriveWest, _WardDriveEast, _WardDriveSize, _WardDriveEnds, _WardDriveBends;
                 float4 _VergeMap, _InlandWorks, _InlandEast, _OuterWorks, _OuterEast;
@@ -453,13 +456,17 @@ Shader "Crossing/ValleySurface"
                 float2 plan = p.x < 0 ? _FieldCuts.xy : _FieldCuts.zw;
                 float2 across = normalize(lerp(float2(1,-plan.x),float2(plan.x,1),step(.5,plot.r)));
                 float bearing = dot(p,float2(-across.y,across.x));
-                float run = dot(p,across)+plan.y+.78*sin(bearing*.127+crop*13);
-                float row = run/(.54+.14*crop);
+                float run = dot(p,across)+plan.y+_Drill.z*sin(bearing*_Drill.w+crop*_PlantingPhase);
+                float row = run/(_Drill.x+_Drill.y*crop);
                 float footprint = max(fwidth(row),edge*1.65);
                 float resolve = 1-smoothstep(.12,.46,footprint);
                 float furrow = abs(frac(row)-.5);
-                float crown = 1-smoothstep(.05,.47,furrow+.13*rubble-.09*drift);
-                float canopy = lerp(.43,crown,resolve*saturate(.51+.47*drift+.32*rubble));
+                // Bare pockets interrupt drills. Heads lean across the
+                // troughs in sheltered areas while the furrow stays put.
+                float bedCover = smoothstep(.06,.86,loam+.68*rubble-.25*drift);
+                float crown = 1-smoothstep(.035,.45,furrow+.19*rubble-.12*drift);
+                float vitality = saturate(.29+.49*bedCover+.68*rubble+.15*drift);
+                float canopy = lerp(.43,crown,resolve*vitality);
                 // Damp soil carries a green fringe into the ripening crop.
                 // A compressed strip between passes dries sooner higher up.
                 float pitch = 7.4+3.8*crop;
@@ -469,7 +476,8 @@ Shader "Crossing/ValleySurface"
                 float ripeness = saturate(crop+.27*drift+.095*(.5-moisture)
                     +.11*interior*(1-smoothstep(.8,3.5,swath))-.24*(1-interior)*seepage);
                 float stubble = smoothstep(.79,.98,ripeness);
-                float shoots = saturate(.83+.49*drift+.39*rubble-.59*stubble);
+                float shoots = saturate(.71+.41*drift+.39*rubble-.51*stubble+.24*bedCover);
+                shoots *= lerp(1,.55+.45*crown,resolve*(1-vitality));
                 float fleck = smoothstep(.17,.42,rubble)*canopy*resolve;
 
                 // Darker exposed earth between shoots. Dry tips pick up
@@ -663,6 +671,7 @@ Shader "Crossing/ValleySurface"
                 float relief = bare*(bedHeight*(1-shade)*(1-traffic)-.021*imprint)
                     - paved*plot.a*rutDepth;
                 ridges = FieldSlope(p,relief)*(1-smoothstep(.14,.43,edge));
+                ridges *= lerp(1,.54+.45*bedCover,field*(1-traffic)*bare);
 
                 // FS-Y39 and CU-Y44. The continuous bearing course turns
                 // over the retaining wall, then breaks into damp aggregate

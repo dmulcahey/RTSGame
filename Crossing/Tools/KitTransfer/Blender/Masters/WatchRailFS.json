@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "15fd268bb074727de49b87c873b0d6b399662b687fe697ca4b0b6fefe7ff8d6f",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchRailFS.prefab": "b5dd009c60aafcedf7cacc1a3e9e39e242facbf20545a6e51319c19ea3189531",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchRailFS.prefab.meta": "7a29771cbbdb4ba0bb093899a8effcead8836eef66673a39c58a474ca267f2d1",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchRailFS_LOD0.asset": "a4a9bf5dec45bc21d00bcfdbbb1ac144c6d797aaa229fb9a002106d400559cd7",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchRailFS_LOD0.asset.meta": "16deabc3a264cb8229515d58c033990f1272772b71ca0fbdab54a2b82c9b51a5",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchRailFS_LOD1.asset": "24f859f7174e92625a4b7a110509c6f2307de6c04731dd7c7bfad6d22e49fd57",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchRailFS_LOD1.asset.meta": "a25f737e22e38f7eac94ae4180ea6e43cbb9dce8297f08530c251720290e0663",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchRailFS_LOD2.asset": "862a640e681ded5e2ad8419ddba9654dcfaaafba11213636e89238374962b63b",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/WatchRailFS_LOD2.asset.meta": "e6ea831b7c154221edc67f594d91850ee8b3c2c995080b7507d45016a2118f4d"
+  },
+  "levels": [
+    "WatchRailFS_LOD0",
+    "WatchRailFS_LOD1",
+    "WatchRailFS_LOD2"
+  ],
+  "name": "WatchRailFS",
+  "version": 1
+}

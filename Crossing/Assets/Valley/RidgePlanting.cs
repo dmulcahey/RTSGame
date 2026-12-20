@@ -78,7 +78,7 @@ namespace Crossing
             foreach (var entry in stands)
             {
                 var key=entry.Key.key;
-                if (key is "NurseryGreen" or "NurseryBloom") continue;
+                if (Understory(key)) continue;
                 bool paired=entry.Value.Trunk || key.EndsWith("Leaf",System.StringComparison.Ordinal);
                 entry.Value.Shed=paired ? Mathf.InverseLerp(.2f,.94f,loss) : loss*.48f;
             }
@@ -174,12 +174,15 @@ namespace Crossing
             return Ramp(drives.west,0) || Ramp(drives.east,2);
         }
 
+        private static bool Understory(string key) =>
+            key is "NurseryGreen" or "NurseryBloom" or "StrandSedge" or "FieldBarley";
+
         // Separate field and shore batches supply their own observed areas.
         // Share the ground-cover test without exchanging either observer's list.
         internal void ClearGround(List<Rect> areas)
         {
             foreach (var entry in stands)
-                if (entry.Key.key is "NurseryGreen" or "NurseryBloom" or "StrandSedge")
+                if (Understory(entry.Key.key))
                     entry.Value.Occupied(areas,this);
         }
 
@@ -245,7 +248,7 @@ namespace Crossing
                 for (int i=0;i<levels.Length;i++)
                 {
                     Mesh mesh = lods[i].renderers[0].GetComponent<MeshFilter>().sharedMesh;
-                    bool low = name.StartsWith("Nursery",System.StringComparison.Ordinal) || name=="StrandSedge";
+                    bool low = Understory(name);
                     bool casts = i==0 || (i<lods.Length-1 && !low);
                     if (i == buffers.Count) buffers.Add(new Matrix4x4[Capacity]);
                     levels[i] = new Level(mesh,lods[i].screenRelativeTransitionHeight,casts,buffers[i]);

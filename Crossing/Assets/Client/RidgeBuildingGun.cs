@@ -29,7 +29,7 @@ namespace Crossing
                 private readonly Vector3 scale;
                 private float stroke;
 
-                internal Barrel(Transform parent, Material works, bool city, Vector3 scale, Vector3 at)
+                internal Barrel(Transform parent, Material works, bool city, Vector3 scale, Vector3 at, bool watch=false)
                 {
                     this.scale = scale;
                     pitch = Child(parent,"Elevation");
@@ -38,6 +38,9 @@ namespace Crossing
                     // so the signed Muzzle is uppermost. Only it discharges.
                     gun = RidgeKit.Place(pitch,RidgeBuildingFit.GunKit(city),Vector3.zero,works);
                     if (city) gun.localRotation = Quaternion.Euler(0,0,-90);
+                    // FS-B03. Fit the split rail to the native Sundog tube.
+                    // Both share one bore datum, scale, pitch and stroke.
+                    else if (watch) RidgeKit.Place(gun,"WatchRailFS",Vector3.zero,works);
                     bore = gun.Find("Muzzle") ?? throw new InvalidOperationException("Missing battery muzzle");
                     Vector3 socket = bore.localPosition;
                     pivot = new Vector3(socket.x,socket.y,at.y > 0 ? -.42f : -.20f);
@@ -114,7 +117,7 @@ namespace Crossing
                     close.Visible(false);
                 }
                 if (!fit.Watch || !fit.City) Cradle(works);
-                main = new Barrel(bearing,works,fit.City,fit.TubeScale,Vector3.forward * fit.Rail);
+                main = new Barrel(bearing,works,fit.City,fit.TubeScale,Vector3.forward * fit.Rail,fit.Watch);
                 Reset(0);
             }
 
