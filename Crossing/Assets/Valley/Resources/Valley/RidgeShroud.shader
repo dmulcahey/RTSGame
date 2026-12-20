@@ -50,7 +50,7 @@ Shader "Crossing/RidgeShroud"
             // limit so the soft shoulder can only extend onto known ground.
             // Limit the wide lobe to keep narrow authorized openings legible.
             static const float ShoulderLimit = .78;
-            half2 Coverage(float2 uv, float surfaceY, float localView)
+            half2 Coverage(float2 uv, float surfaceY, float localView, float commandView)
             {
                 float2 cell = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv,0).rg;
                 float2 wide = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv,2.18).rg;
@@ -64,6 +64,7 @@ Shader "Crossing/RidgeShroud"
                 float strength = clamp(1.+1.55*(tide-.5),.83,1.20);
                 float2 shoulder = ShoulderLimit*smoothstep(.015,.34,wide*strength);
                 float2 required = smoothstep(0.,.23,cell);
+                float fringe = 0.;
                 // Resolve nearby opaque silhouettes above the public grade.
                 // A road marking stays in the bank. Only the extra feather
                 // inside a currently visible cell can yield to a raised part.
@@ -73,9 +74,28 @@ Shader "Crossing/RidgeShroud"
                 {
                     float grade = SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,uv,0).r;
                     float raised = smoothstep(.04,.18,surfaceY-max(grade,_WaterLevel));
+                    // A thin blind row can all but disappear in the wide mip,
+                    // leaving just the abrupt mandatory edge. On visible land
+                    // feather toward it from the four nearest diagonal taps.
+                    // Add equally to both channels so memory stays separate.
+                    float land = commandView*localView*(1.-raised)*smoothstep(0.,.18,grade-_WaterLevel);
+                    UNITY_BRANCH if(land>0. && shoulder.x<ShoulderLimit && shoulder.y>0.)
+                    {
+                        uint width, height;
+                        _Sight.GetDimensions(width,height);
+                        float2 r = .88/float2(width,height);
+                        float2 s = float2(r.x,-r.y);
+                        float bank = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv+r,0).g
+                                   + SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv-r,0).g
+                                   + SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv+s,0).g
+                                   + SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv-s,0).g;
+                        float roll = max(shoulder.y/ShoulderLimit,smoothstep(.01,.40,.25*bank*strength));
+                        float lift = min(.25*ShoulderLimit,(ShoulderLimit-shoulder.x)*roll);
+                        fringe = land*(1.-required.x)*smoothstep(0.,.01,shoulder.y)*lift;
+                    }
                     shoulder *= 1.-localView*raised*(1.-required.x);
                 }
-                return lerp(shoulder,1.,required);
+                return lerp(shoulder,1.,required)+fringe;
             }
 
             // A bank seen almost edge-on scatters the same sky as the valley.
@@ -125,14 +145,15 @@ Shader "Crossing/RidgeShroud"
                 // At command tilt finish the entire bank over the home
                 // ward before fading to the distant hills. A partly faded
                 // column can trace the paving through an otherwise solid bank.
-                float inland = 22.*smoothstep(.17,.36,-ray.y);
+                float commandView = smoothstep(.17,.36,-ray.y);
+                float inland = 22.*commandView;
                 float fade=farPlane ? 1. : smoothstep(inland,70.,edge);
                 bool backdrop=fade>=1.;
                 if(backdrop && (_MistDetail<.5 || min(eye.y,world.y)>=_Top)) return 0;
                 float depth = dot(world-eye,ray);
                 float localView=smoothstep(0.,2.,-edge)*(1.-smoothstep(68.,108.,depth));
                 half2 cover=backdrop ? half2(0,0) :
-                    max(Coverage(p/_Survey.zw,world.y,localView),smoothstep(0.,12.,edge));
+                    max(Coverage(p/_Survey.zw,world.y,localView,commandView),smoothstep(0.,12.,edge));
                 half level=1.-smoothstep(.015,.365,abs(ray.y));
                 // An observed distant roof still has air between it and the
                 // eye. Keep the near field and steep command rays clear.
