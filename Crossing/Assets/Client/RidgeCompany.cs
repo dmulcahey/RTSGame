@@ -111,7 +111,7 @@ namespace Crossing
             river.Clear();
         }
 
-        public void Add(int id, Side faction, Vector3 position, Quaternion heading, float distance, float weight,
+        public void Add(int id, long sighting, Side faction, Vector3 position, Quaternion heading, float distance, float weight,
                         bool heavy, Vector4 plane=default, Vector4 flight=default, float loss=0,
                         Hull kind=Hull.Worker, bool worldScale=false,RidgeScaleSnapshot? snapshot=null)
         {
@@ -132,7 +132,7 @@ namespace Crossing
                 Mathf.Abs(pose.m10) * size.x + Mathf.Abs(pose.m11) * size.y + Mathf.Abs(pose.m12) * size.z,
                 Mathf.Abs(pose.m20) * size.x + Mathf.Abs(pose.m21) * size.y + Mathf.Abs(pose.m22) * size.z));
             var walker = new Walker { Body = body, Plane = plane, Flight = flight, Pose = pose,
-                Serial = id - 1, Stride = distance / fit.Stride, Motion = weight, Loss = loss };
+                Serial = id - 1, Sighting = sighting, Stride = distance / fit.Stride, Motion = weight, Loss = loss };
             // Low armoured decks can fill more of the command view than a
             // taller walker. Use the short side of the swept footprint for
             // the limited detail slots, before yaw inflates the world AABB.
@@ -194,6 +194,7 @@ namespace Crossing
             internal Matrix4x4 Pose;
             internal Chassis Body;
             internal int Serial, Next;
+            internal long Sighting;
             internal Vector4 Plane, Flight;
             internal float Stride, Motion, Loss;
         }
@@ -215,7 +216,7 @@ namespace Crossing
             private readonly Vector4[] contacts = new Vector4[RidgeCapacity.Render.DrawBatch], flights = new Vector4[RidgeCapacity.Render.DrawBatch];
             private static readonly int Motion = Shader.PropertyToID("_Motion");
             private readonly Plane[] planes = new Plane[6];
-            private Dictionary<(int serial, Side side, Chassis body),int> previous = new(Capacity), current = new(Capacity);
+            private Dictionary<(int serial, Side side, Chassis body, long sighting),int> previous = new(Capacity), current = new(Capacity);
             private readonly Walker[] instances = new Walker[Capacity];
             private readonly Dictionary<(int x, int z, Side side, int lod, bool shadow, Chassis body), int> cells =
                 new Dictionary<(int, int, Side, int, bool, Chassis), int>(Capacity);
@@ -289,9 +290,9 @@ namespace Crossing
                 // Hysteresis follows the unit's ID across cells, regardless of
                 // submission order. Full rig for inspection, articulated hull
                 // at command scale, cut-down silhouette only at tiny sizes.
-                // Only a submission on the immediately preceding frame can
-                // supply hysteresis. Recruits need no fixed fleet index.
-                var identity = (walker.Serial,faction,body);
+                // Only the same sighting on the immediately preceding frame
+                // can supply hysteresis. The shader keeps its stable gait ID.
+                var identity = (walker.Serial,faction,body,walker.Sighting);
                 if (!previous.TryGetValue(identity,out int prior)) prior = -1;
                 int lod = profile.Select(projected,prior,!visible,mirror);
                 if (lod == profile.Count)
@@ -335,7 +336,7 @@ namespace Crossing
             private void Group(int index, int x, int z, Side faction, int lod, bool shadow)
             {
                 ref var walker = ref instances[index];
-                current[(walker.Serial,faction,walker.Body)] = lod;
+                current[(walker.Serial,faction,walker.Body,walker.Sighting)] = lod;
                 var cell = (x, z, faction, lod, shadow, walker.Body);
                 walker.Next = cells.TryGetValue(cell, out int head) ? head : -1;
                 cells[cell] = index;

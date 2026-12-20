@@ -18,10 +18,13 @@ namespace Crossing
         public static int Ambient(RidgeConfig c,int tick,int sight) =>
             (sight*Light(c,tick)+50)/100;
         public static int Ground(int x) => (int)Math.Round(Level((x-OriginX)*.001f)*1000f);
+        private static int Raised(RidgeConfig c,int sight,int rise) =>
+            sight+(int)(((long)sight*c.HighSight*rise+50L*FirstRise)/(100L*FirstRise));
+        internal static int MaximumSight(RidgeConfig c,int sight) => Raised(c,sight,FirstRise);
         public static int Downhill(RidgeConfig c,int x,int tx,int sight)
         {
             int rise=Math.Clamp(Ground(x)-Ground(tx),0,FirstRise);
-            return sight+(int)(((long)sight*c.HighSight*rise+50L*FirstRise)/(100L*FirstRise));
+            return Raised(c,sight,rise);
         }
         public static int Sight(DuelView v,Contact observer,int tx,int ty) =>
             Elevated(v.Config,v.Layout,observer.X,observer.Y,tx,ty,RidgeAdvance.Sight(v,observer));
@@ -29,7 +32,7 @@ namespace Crossing
         {
             if(!layout.Extended || !layout.Flanks && Math.Min(y,ty)>=MinY) return Downhill(cfg,x,tx,sight);
             int rise=Math.Clamp(layout.Grade(x,y)-layout.Grade(tx,ty),0,FirstRise);
-            return sight+(int)(((long)sight*cfg.HighSight*rise+50L*FirstRise)/(100L*FirstRise));
+            return Raised(cfg,sight,rise);
         }
         public static int Sector(int fx,int fy,int x,int y)
         {
@@ -232,16 +235,18 @@ namespace Crossing
                     (!knownOnly || RidgeVisible(observer.Seat,emitter))) return emitter.Id;
             return 0;
         }
-        private bool Detect(int seat,Unit u)
+        private bool Detect(int seat,Unit u,ReadOnlySpan<uint> observers=default)
         {
             int x=Round(u.X),y=Round(u.Y);
             if(!Config.Fog) return true;
             if(layout.WorldScale && (!RidgeStats.Mobile(u.Kind) || RidgeDesigns.Added(u.Kind) || RidgeStats.Marine(u.Kind)))
-                return BodyVisible(seat,CombatBody(u));
+                return BodyVisible(seat,CombatBody(u),observers:observers);
             if(RidgeDesigns.Added(u.Kind)) return BodyVisible(seat,u.Kind,x,y,u.FaceX,u.FaceY);
-            if(!Concealed(u)) return RidgeVisible(seat,x,y);
-            foreach(var o in units)
+            if(!Concealed(u)) return RidgeVisible(seat,x,y,observers);
+            var eyes=new CandidateRows(observers,units.Count);
+            for (int i=eyes.Next();i>=0;i=eyes.Next())
             {
+                var o=units[i];
                 if(o.Seat!=seat||o.Health<=0||o.BuildTicks!=0) continue;
                 int scan=o.Kind==Hull.Scout && Stationary(o) && !o.Jamming && Jammer(o)==0
                     ? Config.ScanRadius:Config.CloseDetect;

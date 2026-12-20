@@ -15,13 +15,13 @@ namespace Crossing
         public static void Write(BinaryWriter writer, DuelView report) => DuelWire.WriteView(writer, report);
     }
 #endif
-    // DL26 adds the physical catalogue identity to the capacity handshake.
+    // DL27 identifies uninterrupted rival observations within one session.
     // Reject older peers at the hello, before they occupy a seat.
     // Private, unencrypted protocol for loopback and trusted LANs only.
     // No general-purpose object deserialization, client-supplied sizes or seat IDs.
     internal static class DuelWire
     {
-        public const uint Version = 0x36324C44;
+        public const uint Version = 0x37324C44;
         public const int HelloBytes = 37, OrderBytes = DirectiveCodec.Size;
         private const byte ScaledArena = 0x80;
         public const byte Waiting = 1, Playing = 2, Denied = 3, EventFailure = 4, Pulse = 255;

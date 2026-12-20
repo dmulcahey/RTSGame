@@ -53,17 +53,24 @@ namespace Crossing
         {
             var key = (kind,faction,worldScale);
             if (pools.TryGetValue(key,out var pool)) return pool;
+            pool = CreatePool(kind,faction,worldScale);
+            pools.Add(key,pool);
+            return pool;
+        }
+
+        // Bind looks up both the current and prior fitting. Keep the factory's
+        // captured state on the miss path so neither warm lookup allocates.
+        private ObjectPool<Fitting> CreatePool(Hull kind,Side faction,bool worldScale)
+        {
             if (kind is not (Hull.Worker or Hull.Heavy or Hull.Patrol or Hull.Scout))
                 throw new ArgumentOutOfRangeException(nameof(kind));
             bool metal = kind==Hull.Heavy && faction==Side.FarShore;
             var fit = RidgeWalkerFit.For(faction,kind,worldScale,scale);
-            pool = new ObjectPool<Fitting>(
+            return new ObjectPool<Fitting>(
                 () => new Fitting(root,kind,faction,metal ? bronze : surface,metal ? winding : surface,fit,parts),
                 actionOnRelease: item => item.Hide(),
-                actionOnDestroy: item => Object.Destroy(item.Deck.gameObject),
+                actionOnDestroy: item => DestroyOwned(item.Deck.gameObject),
                 defaultCapacity: 8, maxSize: Limit);
-            pools.Add(key,pool);
-            return pool;
         }
 
         public void Begin(DuelView? view)
@@ -114,6 +121,11 @@ namespace Crossing
                 return;
 
             var fitting = Bind(unit.Id, unit.Kind, faction, unit.WorldScale);
+            if (fitting.Sighting != unit.Sighting)
+            {
+                fitting.Reset();
+                fitting.Sighting = unit.Sighting;
+            }
             bool reports=audience || unit.Seat==seat && faction==own;
             if (unit.Kind == Hull.Worker)
             {
@@ -136,6 +148,7 @@ namespace Crossing
             // A berth carries identity and role. Stores and weapon state are
             // stowed until the server returns a field contact on disembarkation.
             var fitting = Bind(passenger.Id, passenger.Kind, faction,worldScale);
+            fitting.Sighting = 0;
             if (passenger.Kind == Hull.Worker) fitting.Load(0, false, 0);
             fitting.Pose(passenger.Id, position, heading, distance, weight, time);
             fitting.Reset();
@@ -164,7 +177,7 @@ namespace Crossing
         }
 
         internal RidgeCombatMount? PatrolLeaf(Contact unit) =>
-            live.TryGetValue(unit.Id,out var item) && item.Kind==Hull.Patrol &&
+            live.TryGetValue(unit.Id,out var item) && item.Kind==Hull.Patrol && item.Sighting==unit.Sighting &&
             item.Faction==Side.FarShore ? item.Weapon : null;
 
         // The shield and retracting tube turn independently of the chassis.
@@ -172,7 +185,7 @@ namespace Crossing
         private readonly Dictionary<Mesh,RidgeIndustry.PickMesh> mountedMeshes=new();
         private Fitting? CurrentFitting(DuelView view,Contact unit) =>
             view.Seat==seat && view.PublicAudience==audience && view.Own==own &&
-            live.TryGetValue(unit.Id,out var item) && item.Kind==unit.Kind &&
+            live.TryGetValue(unit.Id,out var item) && item.Kind==unit.Kind && item.Sighting==unit.Sighting &&
             item.Faction==(unit.Seat==seat ? own : view.Rival) && item.Deck.gameObject.activeInHierarchy ? item : null;
 
         internal RidgeIndustry.PickKit? GuardParts(DuelView view,Contact unit)
@@ -195,16 +208,13 @@ namespace Crossing
         // The caller authorizes a reporting scout or a currently identified
         // jammer. Resolve only the attached instrument in this frame.
         internal UnityEngine.Pose? SurveySocket(DuelView view,Contact unit,bool right) =>
-            unit.Kind==Hull.Scout && unit.Health>0 && view.Seat==seat && view.PublicAudience==audience &&
-            view.Own==own && live.TryGetValue(unit.Id,out var item) && item.Kind==unit.Kind &&
-            item.Faction==(unit.Seat==seat ? own : view.Rival) ? item.SurveySocket(right) : null;
+            unit.Kind==Hull.Scout && unit.Health>0 ? CurrentFitting(view,unit)?.SurveySocket(right) : null;
 
         internal Vector3 CombatPort(DuelView view, Contact unit, Vector3 ground, Vector3 aim)
         {
             var faction = unit.Seat == view.Seat ? view.Own : view.Rival;
-            if (live.TryGetValue(unit.Id,out var item) && item.Kind == unit.Kind &&
-                item.Faction == faction && item.Weapon != null)
-                return item.Weapon.Fire(ground, aim, time);
+            if (CurrentFitting(view,unit)?.Weapon is RidgeCombatMount weapon)
+                return weapon.Fire(ground, aim, time);
             return RidgeCombatMount.LastPort(unit.Kind, faction, Fitting.Socket(unit.Kind,faction), ground, aim,unit.WorldScale,unit.Scale);
         }
 
@@ -264,9 +274,18 @@ namespace Crossing
             foreach (var pool in pools.Values) pool.Dispose();
             pools.Clear();
             parts.Dispose();
-            Object.Destroy(bronze);
-            Object.Destroy(winding);
-            Object.Destroy(root.gameObject);
+            DestroyOwned(bronze);
+            DestroyOwned(winding);
+            DestroyOwned(root.gameObject);
+        }
+
+        private static void DestroyOwned(Object item)
+        {
+#if UNITY_EDITOR
+            // EditMode has no end-of-frame destruction queue.
+            if (!Application.isPlaying) { Object.DestroyImmediate(item); return; }
+#endif
+            Object.Destroy(item);
         }
 
         private sealed class Fitting
@@ -294,6 +313,7 @@ namespace Crossing
             private Transform? secondAlloy, secondRare, pack, support;
             private (int amount, bool rare, int rounds) displayed = (-1, false, 0);
             internal readonly Transform Deck;
+            internal long Sighting;
             internal readonly RidgeCombatMount? Weapon;
             internal RidgeIndustry.PickKit? Picking;
             internal Transform? Coupling => Kind == Hull.Worker ? pack : Weapon?.Magazine;
@@ -659,6 +679,7 @@ namespace Crossing
             internal void Hide()
             {
                 Deck.gameObject.SetActive(false);
+                Sighting = 0;
                 Reset();
                 if (Kind == Hull.Worker) Load(0, false, 0);
             }

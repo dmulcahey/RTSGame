@@ -39,7 +39,7 @@ namespace Crossing
                 kit=ground.StructureParts(contact,pickMeshes);
                 return kit!=null;
             }
-            if (!buildings.TryGetValue(contact.Id,out var building) || !building.WorldScale || building.Kind!=contact.Kind || building.Seat!=contact.Seat ||
+            if (!buildings.TryGetValue(contact.Id,out var building) || !building.WorldScale || !contact.SameSighting(building.Observed) ||
                 building.Faction!=(contact.Seat==report.Seat ? report.Own : report.Rival)) return false;
             if (!pickKits.TryGetValue(building,out kit))
             {

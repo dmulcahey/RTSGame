@@ -237,6 +237,55 @@ internal static partial class NetworkChecks
                 Reject(() => Receive(new DuelTransport.Receiver(),current,null),"oversized output");
             }
         }
+        var (seen,returned,scout) = DuelChecks.ScoutSightings();
+        foreach (bool gzip in new[] { false, true })
+        {
+            var receiver = new DuelTransport.Receiver();
+            var before = Receive(receiver,Packet(seen,1,gzip),null);
+            var after = Receive(receiver,Packet(returned,3,gzip),before);
+            Require(Actor(seen,scout).SameSighting(Actor(before,scout)) &&
+                Actor(returned,scout).SameSighting(Actor(after,scout)) &&
+                !Actor(before,scout).SameSighting(Actor(after,scout)), "sighting lost across skipped report");
+            var contact = Actor(after,scout);
+            var cue = new BattleEvent { Tick=contact.SeenFrom, Serial=contact.SeenAfter+1 };
+            Require(contact.InSighting(cue), "new cue refused on the reacquisition tick");
+            cue.Serial--;
+            Require(!contact.InSighting(cue), "old cue survived a same-tick loss");
+            cue.Serial++;
+            cue.Tick--;
+            Require(!contact.InSighting(cue), "earlier tick attached to a new sighting");
+        }
+        // Without receipts the last rival's metadata ends the raw report.
+        // Neither an invalid sender nor damaged input may advance the stream.
+        var valid = Packet(returned,3,false);
+        var reader = new DuelTransport.Receiver();
+        var initial = Receive(reader,Packet(seen,1,false),null);
+        void BadSighting(long serial, int tick, int through)
+        {
+            var isolated = Receive(new DuelTransport.Receiver(),valid,null);
+            var lastRival = Array.FindLast(isolated.Units,c=>!isolated.Reports(c))!;
+            lastRival.Sighting=serial;
+            lastRival.SeenFrom=tick;
+            lastRival.SeenAfter=through;
+            Reject(() => Packet(isolated,3,false),"invalid outgoing sighting");
+            var corrupt = (byte[])valid.Clone();
+            using var patch = new BinaryWriter(new MemoryStream(corrupt));
+            patch.Seek(-sizeof(long)-2*sizeof(int),SeekOrigin.End);
+            patch.Write(serial);
+            patch.Write(tick);
+            patch.Write(through);
+            Reject(() => Receive(reader,corrupt,initial),"invalid incoming sighting");
+            Require(reader.Revision==1,"bad sighting advanced baseline");
+        }
+        BadSighting(0,0,0);
+        BadSighting(-1,0,0);
+        BadSighting(1,-1,0);
+        BadSighting(1,returned.Tick+1,0);
+        BadSighting(1,0,-1);
+        BadSighting(1,0,returned.EventSerial+1);
+        Require(Actor(Receive(reader,valid,initial),scout).SameSighting(Actor(returned,scout)),
+            "valid sighting failed after rejected reports");
+        Console.WriteLine("PASS paused scout loss and reacquisition across skipped observation and raw or compressed delivery");
         Scenario.Audience(game);
         var spectator = game.WatchReport(RidgeWatch.All);
         Reject(() => Packet(spectator,1,true),"unfiltered spectator packet");
@@ -309,5 +358,49 @@ internal static partial class NetworkChecks
         ReceiptConnection();
         VolleyConnection(LostTerminal);
         ZeroProgress();
+    }
+}
+
+namespace Crossing
+{
+    public static partial class DuelChecks
+    {
+        // At this wooded edge the stationary scanner can detect the rival.
+        // Broadcasting disables its long scan, even between two paused orders.
+        internal static (DuelView Before,DuelView After,int Scout) ScoutSightings()
+        {
+            var d=Match(Preset((GridField("Scout.ticks"),30),(GridField("weatherTicks"),0),
+                (GridField("speedPercent"),200),(GridField("Scout.speedMm"),3000),
+                (GridField("startingGuards"),0)),solo:true);
+            for(int seat=0;seat<2;seat++)
+                Order(d,seat,Maneuver.Train,Own(d,seat,Hull.Base).Id,(int)Hull.Scout);
+            Advance(d,d.Config.Duration(Hull.Scout));
+            int eye=Own(d,0,Hull.Scout).Id, rival=Own(d,1,Hull.Scout).Id;
+            var wood=d.View(0).Layout.Cover(0,0);
+            var sensor=(wood.X-wood.Width-13500,wood.Y);
+            var lip=(wood.X-wood.Width-1000,wood.Y);
+            March(d,0,eye,sensor);
+            March(d,1,rival,lip);
+            Until(d,5000,()=>At(Actor(d,0,eye),sensor) && At(Actor(d,1,rival),lip),"scout rendezvous");
+            Order(d,0,Maneuver.Pause,1);
+            var active=Actor(d,0,rival);
+            Order(d,0,Maneuver.Reserve,0,20,10);
+            Order(d,0,Maneuver.Reserve,0);
+            Require(active.Sighting>0 && active.SameSighting(Actor(d,0,rival)),"uninterrupted scout was reset");
+            Order(d,0,Maneuver.Signal,eye,1);
+            Require(Array.TrueForAll(d.View(0).Units,c=>c.Id!=rival),"broadcast still scanning");
+            Order(d,0,Maneuver.Signal,eye,0);
+            var before=d.View(0);
+            var prior=Array.Find(before.Units,c=>c.Id==rival) ?? throw new InvalidDataException("rival absent on rescan");
+            Require(!prior.SameSighting(active) && prior.SeenFrom==d.Tick,"observed loss was bridged");
+            // Omit even the intermediate View call. Both seat positions are identical.
+            Order(d,0,Maneuver.Signal,eye,1);
+            Order(d,0,Maneuver.Signal,eye,0);
+            var after=d.View(0);
+            var next=Array.Find(after.Units,c=>c.Id==rival) ?? throw new InvalidDataException("rival absent after skipped observation");
+            Require(next.Sighting!=prior.Sighting && next.SeenFrom==d.Tick &&
+                SeatPacket(before).AsSpan().SequenceEqual(SeatPacket(after)),"unobserved scout loss was bridged");
+            return (before,after,rival);
+        }
     }
 }

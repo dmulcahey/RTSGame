@@ -174,6 +174,7 @@ namespace Crossing
         private sealed class Track
         {
             public Pose Pose;
+            public long Sighting;
             public int Host,Slot;
             public bool First { get; private set; }
             internal const int History=6;
@@ -194,6 +195,7 @@ namespace Crossing
 
             public void Start(DuelView view, Contact unit, ValleyScene valley)
             {
+                Sighting=unit.Sighting;
                 Host=Slot=0;
                 count = head = 0;
                 float facing = unit.Seat == 0 ? 90 : -90;
@@ -291,6 +293,9 @@ namespace Crossing
                 var at=new Vector3(point.X*.001f,(RidgeCoast.BankHeight-RidgeCoast.Water)*.001f+tread,z);
                 if(fresh)
                 {
+                    // Only the owning seat and Full can see a passenger. A
+                    // pooled rival track must lose its serial before landing.
+                    Sighting=0;
                     count=head=0;
                     Pose=new Pose { Position=at,Kind=rider.Kind,Faction=ship.Faction,Seat=ship.Seat };
                 }
@@ -363,6 +368,11 @@ namespace Crossing
             }
         }
         public bool Visible(int id) => live.ContainsKey(id);
+        // Input may already have a replacement report before presentation
+        // samples it. The old pose cannot supply a pick for a new sighting.
+        internal bool Visible(Contact unit) => live.TryGetValue(unit.Id,out var track) &&
+            track.Sighting==unit.Sighting && track.Pose.Seat==unit.Seat && track.Pose.Kind==unit.Kind;
+        internal long? Sighting(int id) => live.TryGetValue(id,out var track) ? track.Sighting : null;
         public int Lead(int seat) => leads[seat];
 
         public void Clear()
@@ -389,7 +399,8 @@ namespace Crossing
                     // A different opening site repositions the same IDs at
                     // tick zero. It is a placement, not travel across the map.
                     if (view.Tick == 0 && view.Layout.FreePlacement || track.Pose.Kind != unit.Kind ||
-                        track.Pose.Seat != unit.Seat || track.Relocated(unit,view.Layout.Station))
+                        track.Pose.Seat != unit.Seat || track.Sighting != unit.Sighting ||
+                        track.Relocated(unit,view.Layout.Station))
                         track.Start(view,unit,valley);
                 }
                 else if(continuous && view.Reports(unit) && aboard.TryGetValue(unit.Id,out var rider) &&

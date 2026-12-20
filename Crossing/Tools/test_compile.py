@@ -28,6 +28,17 @@ class Catalogue(unittest.TestCase):
             (root/path).parent.mkdir(parents=True, exist_ok=True)
             (root/path).write_bytes(data)
 
+    def test_watch_partial_sources_checked_once_in_their_real_assembly(self):
+        staged = self.project/'Assets/Client/WatchSequence.cs'
+        units = {'Client':[staged], 'Core':[]}
+        preflight.include_watch(preflight.PROJECT, units)
+        self.assertEqual([p.name for p in units['Core']], ['WatchSequenceCore.cs'])
+        self.assertEqual([p for p in units['Client'] if p.name == staged.name], [staged])
+        self.assertIn('AtlasDrawWitness.cs', {p.name for p in units['Client']})
+        self.assertIn('WatchScale.cs', {p.name for p in units['Client']})
+        with self.assertRaisesRegex(ValueError, 'Missing or linked Watch source'):
+            preflight.include_watch(self.project, {'Client':[], 'Core':[]})
+
     def test_cache_is_content_based(self):
         initial, result = projections.check(self.project)
         self.assertEqual("verified", result)

@@ -5,8 +5,8 @@ using System.IO.Compression;
 
 namespace Crossing
 {
-    // DL26 is a bounded envelope. The body is still the independent full
-    // player codec, including its validation and owner-only filtering.
+    // The delivery envelope owns session state. The independent player
+    // codec describes the filtered position, including owner-only data.
     internal static class DuelTransport
     {
         internal const byte Report = 5, OrderFailure = 6, Gzip = 7;
@@ -63,6 +63,17 @@ namespace Crossing
             w.Write(through);
             w.Write(outcomes.Length);
             DuelWire.WriteView(w, view, -1, events);
+            // The filtered roster defines the order and length. No hidden
+            // actor or index from the authoritative roster crosses this link.
+            if (view.Map == Arena.Ridge)
+                foreach (var actor in view.Units)
+                    if (!view.Reports(actor))
+                    {
+                        ValidateSighting(view,actor);
+                        w.Write(actor.Sighting);
+                        w.Write(actor.SeenFrom);
+                        w.Write(actor.SeenAfter);
+                    }
             foreach (var (sequence, result) in outcomes)
             {
                 if (result.Seat != view.Seat) throw new InvalidDataException();
@@ -77,6 +88,12 @@ namespace Crossing
                 w.Write(result.Actor);
                 w.Write(result.Pending);
             }
+        }
+
+        private static void ValidateSighting(DuelView view,Contact actor)
+        {
+            if (actor.Sighting <= 0 || (uint)actor.SeenFrom > view.Tick || (uint)actor.SeenAfter > view.EventSerial)
+                throw new InvalidDataException("Invalid rival sighting.");
         }
 
         // Compress only a complete, already filtered report. Both peers keep
@@ -140,6 +157,15 @@ namespace Crossing
                     throw new InvalidDataException();
                 if (r.ReadByte() != DuelWire.Playing) throw new InvalidDataException();
                 DuelView view = DuelWire.ReadView(r, previous);
+                if (view.Map == Arena.Ridge)
+                    foreach (var actor in view.Units)
+                        if (!view.Reports(actor))
+                        {
+                            actor.Sighting = r.ReadInt64();
+                            actor.SeenFrom = r.ReadInt32();
+                            actor.SeenAfter = r.ReadInt32();
+                            ValidateSighting(view,actor);
+                        }
                 outcomes = count == 0 ? Array.Empty<(long, RidgeOrderResult)>() :
                     new (long, RidgeOrderResult)[count];
                 for (int i = 0; i < count; ++i)

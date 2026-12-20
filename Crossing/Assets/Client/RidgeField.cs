@@ -57,6 +57,7 @@ namespace Crossing
             });
         }
         private float fold = .075f;
+        private long lintelSighting;
         private readonly RidgeMotion motion = new RidgeMotion();
         internal RidgeCompany Company { get; }
         public Camera Lens => rig.Tactical;
@@ -256,7 +257,7 @@ namespace Crossing
 
         // Update may see a reinforcement before LateUpdate has its first
         // pose. Resolve the authorized contact, never the former array slot.
-        public Vector3 Member(Contact unit) => motion.Visible(unit.Id)
+        public Vector3 Member(Contact unit) => motion.Visible(unit)
             ? motion[unit.Id].Position : RidgeFleetView.Afloat(unit.Kind)
             ? RidgeFleetView.Centre(layout,unit) : Ground(unit.X,unit.Y);
 
@@ -290,10 +291,9 @@ namespace Crossing
         internal Vector3? DamagePoint(DuelView view,Contact target)
         {
             if (target.Kind == Hull.Lead || target.BuildTicks != 0 || target.Health <= 0 ||
-                !motion.Visible(target.Id)) return null;
+                !motion.Visible(target)) return null;
             ref readonly var pose = ref motion[target.Id];
-            if (pose.Kind != target.Kind || pose.Seat != target.Seat ||
-                pose.Faction != (target.Seat == view.Seat ? view.Own : view.Rival)) return null;
+            if (pose.Faction != (target.Seat == view.Seat ? view.Own : view.Rival)) return null;
             if (RidgeFleetView.Afloat(target.Kind)) return fleet.DamagePoint(target);
             if (RidgeDesigns.Added(target.Kind)) return specialists.DamagePoint(target);
             if (!RidgeStats.Mobile(target.Kind)) return industry.DamagePoint(target);
@@ -586,6 +586,10 @@ namespace Crossing
                     fold = .075f;
                 }
                 int farSeat = match.Own == Side.FarShore ? match.Seat : 1 - match.Seat;
+                // An authorized rider keeps the owner's zero serial aboard.
+                long sighting = motion.Sighting(motion.Lead(farSeat)) ?? 0;
+                if (sighting != lintelSighting) fold = .075f;
+                lintelSighting = sighting;
                 bool small=fleet.LeadPose(match,motion,farSeat,poseDelta,lintel.Stride,out var far);
                 bool carrier=fleet.LeadPose(match,motion,1-farSeat,poseDelta,lintel.Stride,out var custodian);
                 // Disable the entire rig, including its shadow, light and
@@ -666,7 +670,7 @@ namespace Crossing
                         RidgeDesigns.Added(c.Kind)) continue;
                     ref readonly var pose = ref motion[c.Id];
                     Quaternion rotation = pose.Rotation;
-                    Company.Add(c.Id,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,
+                    Company.Add(c.Id,c.Sighting,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,
                         RidgeCompany.Armoured(c.Kind,pose.Faction),pose.ContactPlane,pose.Flight,RidgeCondition.Loss(c),
                         kind:c.Kind,worldScale:c.WorldScale,snapshot:layout.Scale);
                     // The head may traverse independently of a Heavy's armoured

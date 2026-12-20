@@ -18,7 +18,8 @@ namespace Crossing
 
         private sealed partial class CandidateGrid
         {
-            internal bool Blockers = true, Shooters = true;
+            internal const int MinRoster=64;
+            internal bool Blockers = true, Shooters = true, Sensors = true;
             internal readonly int Pitch;
             // One head per cell, one initial link per occupied word. Building
             // in roster order coalesces even a whole crowd in one cell
@@ -30,15 +31,18 @@ namespace Crossing
             }
             private int[] heads = Array.Empty<int>();
             private Link[] links = Array.Empty<Link>();
-            private int width, height, left, top, used, summary;
+            private int width, height, left, top, used, summary, sight;
             private readonly List<(int Index,int Left,int Top,int Right,int Bottom)> wide = new();
-            private long revision = -1;
+            // Borrowing the storage for a report invalidates physical rows,
+            // while retaining the identity of the last simulation pass.
+            private long revision = -1, sensorRevision = -1;
             private RidgePhase pass;
 
             internal CandidateGrid(int pitch=16000) { Pitch=pitch; }
             internal int Words { get; private set; }
             internal bool Ready(Duel game,RidgePhase phase) =>
-                pass==phase && game.Phase==phase && revision==game.Revision;
+                game.Phase==phase && (phase==RidgePhase.Idle ? sensorRevision==game.Revision :
+                    pass==phase && revision==game.Revision);
 
             // Wall includes the large-chassis turning radius. Include a
             // resized Lead's actual sweep too, plus rounded endpoint slack.
@@ -49,9 +53,9 @@ namespace Crossing
             private int Column(double x) => Math.Clamp((int)((x-left)/Pitch),0,width-1);
             private int Row(double y) => Math.Clamp((int)((y-top)/Pitch),0,height-1);
 
-            internal void Build(Duel game,RidgePhase phase)
+            private void Reset(Duel game)
             {
-                revision = -1;
+                revision = sensorRevision = -1;
                 var map = game.layout;
                 left = RidgeLayout.OriginX-map.Margin;
                 top = map.Top;
@@ -65,6 +69,32 @@ namespace Crossing
                 else Array.Clear(heads,0,length);
                 used=0;
                 wide.Clear();
+            }
+
+            // Index only observer origins. A large detector should enlarge
+            // the search, never turn into a sensor at its nearest wall.
+            internal void BuildSensors(Duel game,int seat)
+            {
+                Reset(game);
+                sight=0;
+                for (int i=0;i<game.units.Count;++i)
+                {
+                    var o=game.units[i];
+                    if (o.Seat!=seat || o.Health<=0 || o.BuildTicks!=0) continue;
+                    int x=Column(Round(o.X)), y=Row(Round(o.Y));
+                    Mark(i,x,y,x,y);
+                    sight=Math.Max(sight,game.FieldSight(o));
+                }
+                sight=RidgeTactics.MaximumSight(game.Config,sight);
+                sensorRevision=game.Revision;
+            }
+
+            internal void Observers(Span<uint> rows,int x,int y,int rim) =>
+                Targets(rows,x,y,sight+rim);
+
+            internal void Build(Duel game,RidgePhase phase)
+            {
+                Reset(game);
                 // Obstructions read only the travel pass. Combat rebuilds
                 // for all targets, including fixed structures, in this pool.
                 bool travel = phase == RidgePhase.Travel;
@@ -200,13 +230,29 @@ namespace Crossing
             }
         }
 
+        // A rotated hull, dock or foundation can be seen at its near edge.
+        private (int X,int Y,int Rim) SensorBounds(Unit target) =>
+            (Round(target.X),Round(target.Y),RidgeBody.Bound(target.Kind,Scale)+1);
+
+        // The scratch is borrowed for just this filtered report. A fresh
+        // build also covers staged edits made at the same tick and revision.
+        private CandidateGrid? PrepareSensors(int seat)
+        {
+            if (!Config.Fog || !layout.WorldScale || Phase!=RidgePhase.Idle ||
+                units.Count<CandidateGrid.MinRoster || units.Count>RidgeCapacity.Contacts ||
+                candidates?.Sensors==false) return null;
+            var grid=candidates??=new CandidateGrid();
+            grid.BuildSensors(this,seat);
+            return grid;
+        }
+
         private void PrepareCandidates(RidgePhase phase,int moving=0)
         {
             // The ordered scan wins for short lists, particularly for
             // aiming. Avoid filling even an eligible grid for idle fields.
-            const int minMoves=64, minTargets=128, minActive=12;
+            const int minTargets=128, minActive=12;
             bool travel=phase==RidgePhase.Travel;
-            if (!layout.WorldScale || units.Count < (travel ? minMoves : minTargets) ||
+            if (!layout.WorldScale || units.Count < (travel ? CandidateGrid.MinRoster : minTargets) ||
                 units.Count > RidgeCapacity.Contacts) return;
             if (travel)
             {

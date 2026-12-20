@@ -212,8 +212,10 @@ namespace Crossing
                 {
                     live.Remove(unit.Id);
                     if (actor.Kind != unit.Kind) { Retire(actor); actor = Acquire(unit.Kind); }
+                    else if (!unit.SameSighting(actor.Observed)) actor.Hide(this);
                 }
                 else actor = Acquire(unit.Kind);
+                actor.Observed = unit;
                 ref readonly var pose = ref motion[unit.Id];
                 if (RidgeDesigns.Building(unit.Kind))
                     actor.Site(this,view,unit,pose.Position,motion.Seconds,false);
@@ -237,11 +239,11 @@ namespace Crossing
         }
 
         internal UnityEngine.Pose? CuttingPoint(Contact unit,bool right) =>
-            live.TryGetValue(unit.Id,out var actor) && actor.Kind==unit.Kind && actor.Seat==unit.Seat
+            live.TryGetValue(unit.Id,out var actor) && unit.SameSighting(actor.Observed)
                 ? actor.Harvest?.CuttingPoint(right) : null;
 
         internal Vector3? HoistPoint(Contact unit) =>
-            live.TryGetValue(unit.Id,out var actor) && actor.Kind==unit.Kind && actor.Seat==unit.Seat
+            live.TryGetValue(unit.Id,out var actor) && unit.SameSighting(actor.Observed)
                 ? actor.HoistPoint(unit) : null;
 
         internal Vector3? AssemblyPoint(Contact unit,int stroke) =>
@@ -259,7 +261,7 @@ namespace Crossing
         // The shroud and pointer share the same fitted envelopes. Never
         // expose the reserved turning circle or parts waiting to be fitted.
         internal ReadOnlySpan<Bounds> BayBounds(Contact c) =>
-            c.Bay != 0 && live.TryGetValue(c.Id,out var actor) && actor.Kind == c.Kind && actor.Seat == c.Seat
+            c.Bay != 0 && live.TryGetValue(c.Id,out var actor) && c.SameSighting(actor.Observed)
                 ? actor.BayBounds(station,c) : default;
 
         private static Quaternion Bearing(Contact u) => Quaternion.Euler(0,Heading(u),0);
@@ -279,7 +281,7 @@ namespace Crossing
 
         internal bool Hit(DuelView view,Contact u,Ray ray,out float depth)
         {
-            bool seen = live.TryGetValue(u.Id,out var actor) && actor.Kind == u.Kind && actor.Seat == u.Seat;
+            bool seen = live.TryGetValue(u.Id,out var actor) && u.SameSighting(actor.Observed);
             if (PicksShell(u))
             {
                 // A newly reported body cannot steal a click before its first
@@ -333,7 +335,7 @@ namespace Crossing
 
         internal Vector3 Surface(Contact u,Vector3 ground,Vector3 from)
         {
-            var rotation = live.TryGetValue(u.Id,out var a) && a.Kind == u.Kind && a.Seat == u.Seat
+            var rotation = live.TryGetValue(u.Id,out var a) && u.SameSighting(a.Observed)
                 ? a.Root.rotation : Bearing(u);
             var local = Quaternion.Inverse(rotation) * from;
             local.y = 0;
@@ -460,10 +462,10 @@ namespace Crossing
 
         internal RidgeIndustry.PickKit? StructureParts(Contact unit,Dictionary<Mesh,RidgeIndustry.PickMesh> meshes) =>
             unit.BuildTicks==0 && RidgeDesigns.Building(unit.Kind) && live.TryGetValue(unit.Id,out var actor) &&
-            actor.Kind==unit.Kind && actor.Seat==unit.Seat ? actor.Parts(meshes) : null;
+            unit.SameSighting(actor.Observed) ? actor.Parts(meshes) : null;
 
         internal Vector3? DamagePoint(Contact target) =>
-            live.TryGetValue(target.Id,out var actor) && actor.Kind == target.Kind && actor.Seat == target.Seat
+            live.TryGetValue(target.Id,out var actor) && target.SameSighting(actor.Observed)
                 ? actor.DamagePoint : null;
 
         private sealed class Display
@@ -473,6 +475,7 @@ namespace Crossing
             private readonly Transform model;
             private RidgeSpecialistFit fit;
             private RidgeIndustry.PickKit? shell;
+            internal Contact? Observed;
             internal int Seat { get; private set; }
             private readonly Action<Contact,float,float> pose;
             private readonly RidgeKilnModel? kiln;
@@ -609,6 +612,7 @@ namespace Crossing
 
             internal void Hide(RidgeSpecialistView owner)
             {
+                Observed = null;
                 ClearJob(owner);
                 EndPlan();
                 condition.Clear();

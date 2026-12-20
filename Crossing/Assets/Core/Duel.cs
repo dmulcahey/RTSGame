@@ -441,6 +441,11 @@ namespace Crossing
         {
             var report=RidgeView(seat,all);
             report.Layout=report.Layout.DetachedSites();
+            if (!all)
+            {
+                sightings ??= new Sightings?[RidgeMap.Players];
+                (sightings[seat] ??= new Sightings(seat)).Publish(this,report);
+            }
             return report;
         }
 

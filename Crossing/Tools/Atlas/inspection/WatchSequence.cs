@@ -14,21 +14,21 @@ namespace Crossing
     {
         // The same live assembly as the game's ray selection. A remembered site has no root.
         internal Transform? StopRoot(Contact unit) =>
-            buildings.TryGetValue(unit.Id, out var b) && b.Kind == unit.Kind && b.Seat == unit.Seat
+            buildings.TryGetValue(unit.Id, out var b) && unit.SameSighting(b.Observed)
                 ? b.PickRoot : null;
     }
 
     internal sealed partial class RidgeSpecialistView
     {
         internal Transform? StopRoot(Contact unit) =>
-            live.TryGetValue(unit.Id, out var item) && item.Kind == unit.Kind && item.Seat == unit.Seat
+            live.TryGetValue(unit.Id, out var item) && unit.SameSighting(item.Observed)
                 ? item.Root : null;
     }
 
     internal sealed partial class RidgeFleetView
     {
         internal Transform? StopRoot(Contact unit) =>
-            live.TryGetValue(unit.Id, out var item) && item.Kind == unit.Kind && item.Owner == unit.Seat
+            live.TryGetValue(unit.Id, out var item) && unit.SameSighting(item.Observed)
                 ? item.Root : null;
     }
 

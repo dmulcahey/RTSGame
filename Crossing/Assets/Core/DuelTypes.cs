@@ -63,6 +63,17 @@ namespace Crossing
     {
         public FieldDetail Detail;
         public int Id, Seat, X, Y, Health, Maximum, TargetX, TargetY, FiringAt;
+        // These identify a continuous observation in one viewing session.
+        // Owners and a local all-seats observer keep identity across ticks.
+        public long Sighting;
+        public int SeenFrom, SeenAfter;
+        // A combat tick may be followed by a pause, loss and reacquisition
+        // before delivery. The viewer's serial distinguishes that earlier hit.
+        public bool InSighting(in BattleEvent shot) =>
+            Sighting == 0 || shot.Tick >= SeenFrom && shot.Serial > SeenAfter;
+        public bool SameSighting(Contact? other) => other != null && Id == other.Id &&
+            Seat == other.Seat && Kind == other.Kind && Sighting == other.Sighting &&
+            SeenFrom == other.SeenFrom && SeenAfter == other.SeenAfter;
         public bool WorldScale;
         // Detached reports retain the immutable dimensions used to create them.
         public RidgeScaleSnapshot Scale { get; internal set; }

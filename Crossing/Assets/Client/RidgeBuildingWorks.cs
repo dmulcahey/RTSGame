@@ -463,7 +463,8 @@ namespace Crossing
                 {
                     if (!carKnown || clock < lastClock) lastRepair = -1;
                     foreach (var change in view.Events)
-                        if (change.Target == unit.Id && change.Repaired > 0 && change.Tick > lastRepair)
+                        if (change.Target == unit.Id && change.Repaired > 0 && change.Tick > lastRepair &&
+                            unit.InSighting(change))
                         {
                             if (lastRepair < 0 || change.Tick-lastRepair > Duel.Rate) repairStart = change.Tick;
                             lastRepair = change.Tick;

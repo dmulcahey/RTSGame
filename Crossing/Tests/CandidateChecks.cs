@@ -1,6 +1,8 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Limit = Crossing.RidgeCapacity;
 
 namespace Crossing
@@ -10,6 +12,35 @@ namespace Crossing
         private sealed partial class CandidateGrid
         {
             internal RidgePhase LastBuild => pass;
+            internal int Probes=-1;
+
+            // Inputs are copied on the owner thread. Workers only read the
+            // frozen numeric index, with one output slice per query.
+            internal void CheckPartitions((int X,int Y,int Rim)[] inputs)
+            {
+                var one=new uint[inputs.Length*Words];
+                var two=new uint[one.Length];
+                void Run(uint[] output,int first,int end)
+                {
+                    for (int i=first;i<end;++i)
+                    {
+                        var q=inputs[i];
+                        Observers(output.AsSpan(i*Words,Words),q.X,q.Y,q.Rim);
+                    }
+                }
+                Run(one,0,inputs.Length);
+                int middle=inputs.Length/2;
+                var done=new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (!ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    try { Run(two,middle,inputs.Length); done.SetResult(Environment.CurrentManagedThreadId); }
+                    catch (Exception error) { done.SetException(error); }
+                })) throw new InvalidOperationException("No sensor worker");
+                try { Run(two,0,middle); }
+                finally { done.Task.GetAwaiter().GetResult(); }
+                if (middle==0 || done.Task.Result==Environment.CurrentManagedThreadId || !one.SequenceEqual(two))
+                    throw new InvalidOperationException("Sensor partitions changed a candidate row");
+            }
 
             // Retained backing payload, including unused pool capacity.
             // No object headers, transient query stack or timing estimates.
@@ -27,6 +58,56 @@ namespace Crossing
         }
 
         internal RidgePhase LastCandidateBuild => candidates?.LastBuild ?? RidgePhase.Idle;
+        internal bool SensorsCurrent => candidates?.Ready(this,RidgePhase.Idle)==true;
+        partial void CountSensorProbe()
+        {
+            if (candidates is { Probes: >=0 } grid) ++grid.Probes;
+        }
+
+        internal (DuelView View,int Probes) SensorReport(int seat,bool scan,bool partitions=false)
+        {
+            var grid=candidates??=new CandidateGrid();
+            grid.Sensors=!scan;
+            grid.Probes=0;
+            try
+            {
+                var report=View(seat);
+                if (!scan && !SensorsCurrent) throw new InvalidOperationException("Sensor grid not exercised");
+                if (partitions)
+                    grid.CheckPartitions(units.Where(u=>u.Seat!=seat).Take(64).Select(SensorBounds).ToArray());
+                return (report,grid.Probes);
+            }
+            finally { grid.Sensors=true; grid.Probes=-1; }
+        }
+
+        // Isolated deployments away from the sensor under test.
+        internal void StageSensorReserve()
+        {
+            for (int seat=0;seat<RidgeMap.Players;++seat)
+            for (int i=0;i<32;++i)
+                RidgeAdd(seat,Hull.Patrol,(RidgeLayout.OriginX+(seat==0?-1:1)*(170000+i%8*2300),
+                    layout.Bottom-6000-i/8*2300));
+        }
+
+        internal int StageServiceContact(int seat,bool relay)
+        {
+            var p=relay ? layout.ServicePoint(seat) : works[seat].Point(layout,seat);
+            for (int dx=2000;dx<24000;dx+=1000)
+            {
+                int x=p.X+dx, y=p.Y;
+                if (!layout.Contains(x,y) || CurrentPassages.Blocked(x,y) ||
+                    ServiceSight(seat,x,y)!=relay || ShopSight(seat,x,y)==relay ||
+                    units.Any(u=>u.Seat==seat && RidgeSees(u,x,y,ObserverSight(u,x,y)))) continue;
+                return RidgeAdd(1-seat,Hull.Worker,(x,y)).Id;
+            }
+            throw new InvalidOperationException($"No isolated service contact relay={relay}");
+        }
+
+        internal void StageSensorNight()
+        {
+            Tick=2*Config.WeatherTicks;
+            InvalidateDerived();
+        }
         internal void CheckCandidateStorage(bool dense) => candidates!.CheckStorage(dense ? "dense" : "spread");
 
         // Synthetic broad-phase only. Pack the field onto an interior corner
@@ -202,11 +283,112 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        private static DuelView CompareSensors(Duel game,int seat,bool partitions=false)
+        {
+            long revision=game.Revision;
+            var before=game.SaveState();
+            var reference=game.SensorReport(seat,true);
+            var local=game.SensorReport(seat,false,partitions);
+            var packet=SeatPacket(local.View);
+            Require(SeatPacket(reference.View).SequenceEqual(packet) && revision==game.Revision &&
+                before.SequenceEqual(game.SaveState()),$"Sensor report changed seat {seat} at {game.Tick}");
+            Require(local.Probes<=reference.Probes,"Local sensors added sight tests");
+            if (partitions)
+            {
+                Require(local.Probes<reference.Probes,"Full formation did not remove sight tests");
+                Console.WriteLine($"Sensor seat={seat} tick={game.Tick} probes={reference.Probes}->{local.Probes} " +
+                    $"workers=1/2 packet={ScenarioFiles.Hash(packet)}");
+            }
+            return local.View;
+        }
+
+        private static void SensorChecks()
+        {
+            var cfg=CapacityRules(("fog",1),("weatherTicks",300),("nightSight",50),("highSight",50));
+            var field=CapacityGame(cfg,false);
+            CapacityStart(field);
+            field.StageScaleDuel();
+            Require(field.StageMarchingLines(Limit.Walkers,false)==Limit.Walkers,"Sensor formation truncated");
+            for (int seat=0;seat<RidgeMap.Players;++seat) CompareSensors(field,seat,true);
+            field.Step();
+            Require(!field.SensorsCurrent,"Step kept the idle sensor read");
+            var cold=Duel.RestoreState(field.SaveState());
+            for (int seat=0;seat<RidgeMap.Players;++seat)
+                Require(SeatPacket(CompareSensors(field,seat,true)).SequenceEqual(SeatPacket(CompareSensors(cold,seat))),
+                    "Cold sensor report mismatch");
+
+            foreach (int gap in new[]{9500,9501})
+            {
+                var d=ScaleBattle(CapacityRules(("fog",1),("sightPercent",50)));
+                d.StageSensorReserve();
+                var lot=ScaleLot(d,Hull.Base,gap);
+                int hq=d.StageScaleActor(1,Hull.Base,(lot.X,lot.Y),hold:true);
+                int gun=d.StageScaleActor(0,Hull.Heavy,lot.ToWorld(-lot.LocalHalfX-gap,0));
+                Require(CompareSensors(d,0).Units.Any(c=>c.Id==hq)==(gap==9500) &&
+                    CompareSensors(d,1).Units.All(c=>c.Id!=gun),"Sight origin or target rim changed");
+            }
+
+            var edge=CapacityGame(cfg,false);
+            CapacityStart(edge);
+            edge.StageScaleDuel();
+            edge.StageSensorReserve();
+            int scout=edge.AtScreen(0,0,Hull.Scout,13500,0);
+            int hidden=edge.AtScreen(0,1,Hull.Scout,1000,0);
+            int emitter=edge.AtScreen(0,1,Hull.Scout,1000,3000);
+            Require(CompareSensors(edge,0).Units.Any(c=>c.Id==hidden) &&
+                CompareSensors(edge,1).Units.Single(c=>c.Id==hidden).Concealed,"Unjammed fringe control failed");
+            Require(edge.Apply(1,new Directive(Maneuver.Signal,emitter,1)) && !edge.SensorsCurrent,
+                "Same-tick signal retained a sensor read");
+            var jammed=CompareSensors(edge,0);
+            Require(jammed.Units.All(c=>c.Id!=hidden) && jammed.Units.Single(c=>c.Id==scout).JammerId==emitter,
+                "Hidden scout or jammer changed");
+
+            var blind=CapacityGame(CapacityRules(("fog",1),("jamRadius",30000),("Scout.sightMm",10000)),false);
+            CapacityStart(blind);
+            blind.StageScaleDuel();
+            blind.StageSensorReserve();
+            int listener=blind.SpanFixture(0,Hull.Scout,0,-12000);
+            int signal=blind.SpanFixture(1,Hull.Scout,0,12000);
+            var quiet=CompareSensors(blind,0);
+            Require(quiet.Units.All(c=>c.Id!=signal) && blind.Apply(1,new Directive(Maneuver.Signal,signal,1)),
+                "Unseen signal control failed");
+            var noisy=CompareSensors(blind,0);
+            Require(noisy.Units.Single(c=>c.Id==listener).JammerId==0 &&
+                SeatPacket(quiet).SequenceEqual(SeatPacket(noisy)),"Unseen jammer altered the filtered report");
+
+            var slope=CapacityGame(cfg,false);
+            CapacityStart(slope);
+            slope.StageScaleDuel();
+            slope.StageSensorReserve();
+            int crest=RidgeLayout.OriginX+RidgeLayout.InnerCrest;
+            var ground=slope.View(0).Layout;
+            int y=Enumerable.Range(0,(ground.Bottom-ground.Top)/1000).Select(i=>ground.Top+1000*i)
+                .First(row=>ground.Clear(crest,row,crest-24000,row) && ground.FireLine(crest,row,crest-24000,row));
+            int lookout=slope.StageScaleActor(0,Hull.Patrol,(crest,y));
+            int low=slope.StageScaleActor(1,Hull.Worker,(crest-24000,y));
+            var down=CompareSensors(slope,0);
+            var up=CompareSensors(slope,1);
+            Require(down.Units.Any(c=>c.Id==low) && up.Units.All(c=>c.Id!=lookout),
+                $"Expected one-way grade sight at {y}, down={down.Units.Any(c=>c.Id==low)} up={up.Units.Any(c=>c.Id==lookout)}");
+            slope.StageSensorNight();
+            Require(CompareSensors(slope,0).Units.All(c=>c.Id!=low),"Night kept a daylight sighting");
+
+            var works=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,false,RidgeMap.Generate(68231));
+            CapacityStart(works);
+            works.StageScaleDuel();
+            works.StageSensorReserve();
+            int relay=works.StageServiceContact(0,true);
+            int shop=works.StageServiceContact(1,false);
+            Require(CompareSensors(works,0).Units.Any(c=>c.Id==relay) &&
+                CompareSensors(works,1).Units.Any(c=>c.Id==shop),"Relay or shop sight lost");
+        }
+
         internal static void CandidateChecks()
         {
             Scenario.Isolated(() =>
             {
                 CapacityGame().CheckCandidateCells();
+                SensorChecks();
                 var scale=RidgeScale.Default;
                 var survey=RidgeMap.Generate(68231);
                 var setup=new RidgeFixture(scale,s =>

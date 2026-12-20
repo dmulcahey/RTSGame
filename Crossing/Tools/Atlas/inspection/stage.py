@@ -7,6 +7,10 @@ import json
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mesh_policy import KITS
 
+# The same partials are type-checked alongside the client before a player build.
+WATCH_SOURCES = ('Client/AtlasInspection.cs', 'Client/AtlasDrawWitness.cs',
+                 'Client/WatchSequence.cs', 'Client/WatchScale.cs', 'Core/WatchSequenceCore.cs')
+
 common = """
 float _AtlasChannel, _AtlasEnvironment;
 float3 AtlasEnv(float3 source)
@@ -163,9 +167,10 @@ def stage(p,embed=None,refresh=False,watch=False,lod=False):
     assert not overlay.exists()
     files[overlay]=code
     if watch:
-        for rel in ('Client/AtlasDrawWitness.cs','Client/WatchSequence.cs',
-                    'Client/WatchScale.cs','Core/WatchSequenceCore.cs'):
+        for rel in WATCH_SOURCES:
             dst=p/'Assets'/rel
+            if dst == overlay:
+                continue  # Already populated with the retired kit list.
             if dst.exists() or dst.is_symlink():
                 raise FileExistsError(dst)
             files[dst]=Path(__file__).with_name(dst.name).read_text()

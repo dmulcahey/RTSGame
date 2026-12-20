@@ -24,7 +24,7 @@ namespace Crossing
             ground.y=Water;
             aim.y=0;
             var faction=c.Seat==v.Seat ? v.Own : v.Rival;
-            if(live.TryGetValue(c.Id,out var item) && item.Kind==Hull.Cutter && item.Side==faction)
+            if(live.TryGetValue(c.Id,out var item) && c.SameSighting(item.Observed) && item.Kind==Hull.Cutter && item.Side==faction)
                 return item.Fire(ground,aim,time,v.Tick);
             string key=Kit(Hull.Cutter,faction==Side.FarShore);
             var bearing=RidgeKit.RequirePrefab(key).transform.Find("Bearing").localPosition;
@@ -135,7 +135,7 @@ namespace Crossing
             private readonly RidgeScaleSnapshot scale;
             internal readonly Transform Root;
             internal Vector3 DamagePoint => condition.Point;
-            internal int Owner { get; private set; }
+            internal Contact? Observed { get; private set; }
             internal bool ShowCrew { get; private set; }
             internal bool Deployed { get; private set; }
             private readonly Transform shell;
@@ -252,11 +252,18 @@ namespace Crossing
 
             internal void Hide()
             {
+                Observed=null;
                 condition.Clear();
                 wake?.Clear();
                 Show(Root,false);
+                lastPosition=default;
                 clock=shot=drain=-1;
                 shotTick=-1;
+                if(bearing!=null)
+                {
+                    bearing.localRotation=Quaternion.identity;
+                    gun!.localPosition=Vector3.zero;
+                }
                 alternate=Deployed=ShowCrew=false;
                 Array.Clear(crossing,0,crossing.Length);
                 foreach(var exit in exits) exit.Id=0;
@@ -266,7 +273,7 @@ namespace Crossing
 
             internal void Present(DuelView v,Contact c,RidgeMotion motion,DuelView? previous)
             {
-                Owner=c.Seat;
+                Observed=c;
                 ShowCrew=v.Reports(c);
                 ref readonly var pose=ref motion[c.Id];
                 Root.SetPositionAndRotation(pose.Position,pose.Rotation);
@@ -501,7 +508,7 @@ namespace Crossing
                     if(r.Id!=id || r.Host!=ship.Id) continue;
                     foreach(var unit in v.Units)
                     {
-                        if(unit.Id!=id || unit.Kind!=r.Kind || unit.Seat!=Owner || unit.Health!=r.Health) continue;
+                        if(unit.Id!=id || unit.Kind!=r.Kind || unit.Seat!=ship.Seat || unit.Health!=r.Health) continue;
                         var p=shore.Landing;
                         int dx=unit.TargetX-p.X,dy=unit.TargetY-p.Y;
                         // Accept the short automatic clearance, never follow
@@ -536,7 +543,7 @@ namespace Crossing
                     foreach(var unit in v.Units)
                     {
                         if(unit.Id!=id) continue;
-                        if(unit.Health!=exit.Health || unit.Health<=0 || unit.Kind!=exit.Kind || unit.Seat!=Owner ||
+                        if(unit.Health!=exit.Health || unit.Health<=0 || unit.Kind!=exit.Kind || unit.Seat!=ship.Seat ||
                            unit.State is not (Work.Move or Work.Idle) || unit.FiringAt>0 || unit.AttackId>0 ||
                            unit.TargetX!=exit.TargetX || unit.TargetY!=exit.TargetY) break;
                         ref var step=ref exit.Step;
@@ -610,7 +617,7 @@ namespace Crossing
                            slot<2 && aboard[slot+2]!=0) continue;
                         foreach(var c in prior.Units)
                         {
-                            if(c.Id!=r.Id || c.Seat!=Owner || c.BoardingId!=host || c.State!=Work.Board) continue;
+                            if(c.Id!=r.Id || c.Seat!=ship.Seat || c.BoardingId!=host || c.State!=Work.Board) continue;
                             // A single narrow entry feeds both files. Coalesced
                             // admissions cannot start in the same doorway.
                             for(int i=0;i<crossing.Length;i++)
@@ -680,7 +687,7 @@ namespace Crossing
                         walking ? shell.TransformPoint(step.Position) : seats[slot].position;
                     Quaternion heading=walking ? shell.rotation*Quaternion.Euler(0,step.Yaw,0) : seats[slot].rotation;
                     float weight=step.Weight;
-                    company.Add(r.Id,Side,position,heading,step.Distance,weight,
+                    company.Add(r.Id,0,Side,position,heading,step.Distance,weight,
                         RidgeCompany.Armoured(r.Kind,Side),step.Contact,step.Flight,
                         loss:RidgeCondition.Loss(r.Health,r.Maximum),kind:r.Kind,worldScale:v.Layout.WorldScale,snapshot:scale);
                     roles.Aboard(r,Side,position,heading,step.Distance,weight,worldScale:v.Layout.WorldScale);

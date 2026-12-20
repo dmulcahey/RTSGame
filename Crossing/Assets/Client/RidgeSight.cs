@@ -21,8 +21,7 @@ namespace Crossing
         internal float Bearing(Contact actor)
         {
             if(!RidgeStats.Mobile(actor.Kind) && actor.Kind!=Hull.Dock) return actor.Heading*.1f;
-            if(motion.Visible(actor.Id) && motion[actor.Id].Seat==actor.Seat && motion[actor.Id].Kind==actor.Kind)
-                return motion[actor.Id].Heading;
+            if(motion.Visible(actor)) return motion[actor.Id].Heading;
             return actor.FaceX!=0 || actor.FaceY!=0 ? Mathf.Atan2(actor.FaceX,-actor.FaceY)*Mathf.Rad2Deg : actor.Heading*.1f;
         }
 

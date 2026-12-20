@@ -193,7 +193,7 @@ class ScaleEdits(unittest.TestCase):
         original = json.loads(self.invoke("atlas"))
         storage = self.root / scale.STORAGE
         # Change each input alone. Account for every byte in the C# projection,
-        # including the saved state, command budget and DL26 storage.
+        # including the saved state, command budget and DL27 storage.
         for group, key, field, delta in ((None, "mobile", "Mobile", -1),
                                          ("render", "drawBatch", "RenderDrawBatch", -1),
                                          ("render", "apertures", "RenderApertures", 1)):

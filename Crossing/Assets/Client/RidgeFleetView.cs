@@ -23,7 +23,7 @@ namespace Crossing
         private RidgeScaleSnapshot scale = RidgeScale.Default;
 
         internal Vector3? DamagePoint(Contact target) =>
-            live.TryGetValue(target.Id,out var hull) && hull.Owner==target.Seat && hull.Kind==target.Kind
+            live.TryGetValue(target.Id,out var hull) && target.SameSighting(hull.Observed)
                 ? hull.DamagePoint : null;
 
         internal static bool Afloat(Hull kind) => kind==Hull.Dock || RidgeStats.Marine(kind);
@@ -165,17 +165,22 @@ namespace Crossing
             {
                 if(!Afloat(c.Kind) || c.Health<=0) continue;
                 var faction=c.Seat==v.Seat ? v.Own : v.Rival;
+                DuelView? prior=null;
                 if(live.TryGetValue(c.Id,out var item))
                 {
                     live.Remove(c.Id);
-                    if(item.Kind!=c.Kind || item.Side!=faction || item.Owner!=c.Seat || item.WorldScale!=v.Layout.WorldScale)
+                    if(item.Kind!=c.Kind || item.Side!=faction || item.WorldScale!=v.Layout.WorldScale)
                     {
                         Retire(item);
                         item=Take(c.Kind,faction,v.Layout.WorldScale);
                     }
+                    // Reuse the kit, but clear its wake, crew and gun before
+                    // moving it to the first pose of a different sighting.
+                    else if(!c.SameSighting(item.Observed)) item.Hide();
+                    else prior=previous;
                 }
                 else item=Take(c.Kind,faction,v.Layout.WorldScale);
-                item.Present(v,c,motion,previous);
+                item.Present(v,c,motion,prior);
                 next.Add(c.Id,item);
             }
             foreach(var d in live.Values) Retire(d);
@@ -248,7 +253,7 @@ namespace Crossing
             var rotation=Quaternion.Euler(0,Heading(v.Layout,c,0),0);
             Display? ferry=null;
             if(previous!=null && previous.Seat==v.Seat && previous.Own==v.Own && previous.PublicAudience==v.PublicAudience &&
-               live.TryGetValue(c.Id,out var ship) && ship.Kind==c.Kind && ship.Side==faction)
+               live.TryGetValue(c.Id,out var ship) && c.SameSighting(ship.Observed) && ship.Side==faction)
             {
                 centre=ship.Root.position;
                 rotation=ship.Root.rotation;

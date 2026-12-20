@@ -95,9 +95,12 @@ namespace Crossing
             return dx * dx + dy * dy;
         }
 
+        partial void CountSensorProbe();
+
         // Use the same rounded positions as the snapshots and pad footprints.
         private bool RidgeSees(Unit observer, int x, int y, int reach)
         {
+            CountSensorProbe();
             if (Math.Abs(observer.X - x) > reach + 1 || Math.Abs(observer.Y - y) > reach + 1)
                 return false;
             int ox = Round(observer.X), oy = Round(observer.Y);
@@ -105,17 +108,21 @@ namespace Crossing
                 CurrentPassages.FireLine(ox, oy, x, y);
         }
 
-        private bool RidgeVisible(int seat, int x, int y)
+        private bool RidgeVisible(int seat,int x,int y,ReadOnlySpan<uint> observers=default)
         {
             if (!Config.Fog) return true;
-            foreach (var observer in units)
+            var scan=new CandidateRows(observers,units.Count);
+            for (int i=scan.Next();i>=0;i=scan.Next())
+            {
+                var observer=units[i];
                 if (observer.Seat == seat && observer.Health > 0 && observer.BuildTicks == 0 &&
                     RidgeSees(observer, x, y, ObserverSight(observer,x,y))) return true;
+            }
             return ServiceSight(seat,x,y) || ShopSight(seat,x,y);
         }
 
-        private bool RidgeVisible(int seat, Unit u) =>
-            u.Health > 0 && (u.Seat == seat || Detect(seat,u));
+        private bool RidgeVisible(int seat,Unit u,ReadOnlySpan<uint> observers=default) =>
+            u.Health > 0 && (u.Seat == seat || Detect(seat,u,observers));
 
         // The sensor remains at its own origin. Seeing from a wall instead
         // would leak a unit beyond the sensor or behind another building.
@@ -126,11 +133,13 @@ namespace Crossing
             return BodyVisible(seat,RidgeBody.From(site.Kind,site.X,site.Y,site.Heading,0,0,sides[site.Seat],Scale));
         }
 
-        private bool BodyVisible(int seat,RidgeBody body,bool fullDay=false)
+        private bool BodyVisible(int seat,RidgeBody body,bool fullDay=false,ReadOnlySpan<uint> observers=default)
         {
             if(!Config.Fog) return true;
-            foreach(var o in units)
+            var scan=new CandidateRows(observers,units.Count);
+            for (int i=scan.Next();i>=0;i=scan.Next())
             {
+                var o=units[i];
                 if(o.Seat!=seat || o.Health<=0 || o.BuildTicks!=0) continue;
                 var p=body.Nearest(Round(o.X),Round(o.Y));
                 int vision=RidgeTactics.Elevated(Config,layout,Round(o.X),Round(o.Y),p.X,p.Y,FieldSight(o,fullDay));

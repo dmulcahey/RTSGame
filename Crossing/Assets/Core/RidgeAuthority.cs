@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 
 namespace Crossing
 {
@@ -42,9 +43,62 @@ namespace Crossing
             Paused == other.Paused && BothReady == other.BothReady;
         private void EnterPhase(RidgePhase phase)
         {
+            // A publisher can skip an entire committed position, including
+            // one between two commands while the clock is stopped.
+            if (sightings != null && (phase is RidgePhase.Command or RidgePhase.Clock))
+                foreach (var observer in sightings) observer?.CheckSkipped(this);
             Phase = phase;
             InvalidateDerived();
             PhaseChanged?.Invoke(phase);
+        }
+
+        // History belongs to the presentation stream. Never retain a Unit,
+        // report or hidden position. Only IDs already sent to this observer
+        // can require another detection test during a gap.
+        private Sightings?[]? sightings;
+        private sealed class Sightings
+        {
+            private readonly int seat;
+            private int tick, through;
+            private long operation, serial;
+            private Dictionary<int,(Hull Kind,long Serial,int Since,int After)> current = new(), next = new();
+
+            internal Sightings(int seat) => this.seat = seat;
+
+            private void Commit(Duel game)
+            {
+                (current,next) = (next,current);
+                next.Clear();
+                tick = game.Tick;
+                operation = game.Operation;
+                through = game.shotSerial[seat];
+            }
+
+            internal void CheckSkipped(Duel game)
+            {
+                if (tick == game.Tick && operation == game.Operation) return;
+                if (!game.layout.FreePlacement || game.BothReady)
+                    foreach (var entry in current)
+                        if (game.Find(entry.Key) is Unit actor && actor.Seat != seat &&
+                            actor.Kind == entry.Value.Kind && game.RidgeVisible(seat,actor))
+                            next.Add(entry.Key,entry.Value);
+                Commit(game);
+            }
+
+            internal void Publish(Duel game,DuelView report)
+            {
+                foreach (var actor in report.Units)
+                {
+                    if (actor.Seat == seat) continue;
+                    if (!current.TryGetValue(actor.Id,out var seen) || seen.Kind != actor.Kind)
+                        seen = (actor.Kind,checked(++serial),report.Tick,through);
+                    actor.Sighting = seen.Serial;
+                    actor.SeenFrom = seen.Since;
+                    actor.SeenAfter = seen.After;
+                    next.Add(actor.Id,seen);
+                }
+                Commit(game);
+            }
         }
     }
 

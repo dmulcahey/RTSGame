@@ -9,9 +9,8 @@ namespace Crossing
     // persistent progress, including stacks, shutters, stopped jobs and loads.
     internal sealed partial class RidgeEffects
     {
-        private readonly Dictionary<int,Contact> workBefore=new(RidgeCapacity.Render.Contacts);
-        private readonly Dictionary<int,Signal> signals=new();
-        private readonly Dictionary<int,Signal> litSignals=new();
+        private readonly Dictionary<int,(Signal Status,long Sighting)> signals=new();
+        private readonly Dictionary<int,(Signal Status,long Sighting)> litSignals=new();
         private ParticleSystem? instruments;
         private ParticleSystem.Particle[]? lensParticles;
 
@@ -19,7 +18,6 @@ namespace Crossing
 
         partial void ClearWorkCues()
         {
-            workBefore.Clear();
             signals.Clear();
             litSignals.Clear();
         }
@@ -40,9 +38,12 @@ namespace Crossing
             {
                 if (u.Kind!=Hull.Scout || u.Health<=0 || !view.Reports(u) || u.State!=Work.Idle) continue;
                 var jammer=EmitterInSight(view,u);
-                if (jammer!=null && !view.PublicAudience) signals[jammer.Id]=Signal.Broadcast;
-                signals[u.Id]=u.Jamming ? Signal.Broadcast : jammer!=null ? Signal.Interference :
+                // Both ends of interference depend on this observation of
+                // the broadcaster. Its ID and mode can survive a sight cut.
+                if (jammer!=null && !view.PublicAudience) signals[jammer.Id]=(Signal.Broadcast,jammer.Sighting);
+                var status=u.Jamming ? Signal.Broadcast : jammer!=null ? Signal.Interference :
                     u.Concealed ? Signal.Sheltered : u.Detail.Deployed ? Signal.Sweep : Signal.Listen;
+                signals[u.Id]=(status,jammer?.Sighting ?? u.Sighting);
             }
 
             // The seed tags the physical lens. Remove only its rays on a
@@ -76,7 +77,8 @@ namespace Crossing
 
         private void Instrument(DuelView before,DuelView view,Contact old,Contact unit)
         {
-            if (!signals.TryGetValue(unit.Id,out var status)) return;
+            if (!signals.TryGetValue(unit.Id,out var signal)) return;
+            var status=signal.Status;
             bool broadcast=status==Signal.Broadcast;
             bool jammed=status==Signal.Interference;
             int period=broadcast || jammed ? 10 : status==Signal.Sweep ? 15 : Duel.Rate;
@@ -93,7 +95,7 @@ namespace Crossing
             bool sheltered=status==Signal.Sheltered;
             int count=Math.Min(BurstCapacity-lamp.particleCount,Quantity(sheltered ? 1 : jammed ? 4 : pulse.Count));
             if (count<=0) return;
-            litSignals[unit.Id]=status;
+            litSignals[unit.Id]=signal;
             for (int i=0;i<count;i++)
             {
                 // Transmit from the lens. When reception is interrupted the
@@ -112,12 +114,9 @@ namespace Crossing
 
         partial void WorkCues(DuelView before,DuelView view)
         {
-            foreach (var u in before.Units)
-                if (u.Health>0) workBefore[u.Id]=u;
             foreach (var u in view.Units)
             {
-                if (u.Health<=0 || !workBefore.TryGetValue(u.Id,out var old) ||
-                    old.Seat!=u.Seat || old.Kind!=u.Kind) continue;
+                if (u.Health<=0 || !priorContacts.TryGetValue(u.Id,out var old) || !u.SameSighting(old)) continue;
                 if (u.Kind==Hull.Scout) { Instrument(before,view,old,u); continue; }
                 if (!view.Reports(u) || !before.Reports(old)) continue;
                 // RidgeVessels already owns the skimmer's moving mouth and discharge.
@@ -136,7 +135,6 @@ namespace Crossing
                 }
                 if (!RidgeStats.Mobile(u.Kind)) SiteActivity(before,view,old,u);
             }
-            workBefore.Clear();
         }
 
         // Only release a bundle from an observed pile. A final debit can
@@ -259,7 +257,7 @@ namespace Crossing
             {
                 if (host.Health<=0 || host.BuildTicks!=0 || host.Seat!=load.Seat ||
                     !(host.Kind==Hull.Dock || RidgeStanding.Producer(host.Kind)) ||
-                    !workBefore.TryGetValue(host.Id,out var old) || old.Seat!=host.Seat || old.Kind!=host.Kind ||
+                    !priorContacts.TryGetValue(host.Id,out var old) || !host.SameSighting(old) ||
                     old.BuildTicks!=0 || !AtDoor(view.Layout,host,load.Kind,(empty.X,empty.Y),true)) continue;
                 if (receiver!=null) return;
                 receiver=host;
@@ -288,7 +286,7 @@ namespace Crossing
             if (job.Returning || (old.Seat==view.Seat && view.Cancelled.Id==job.Id)) return false;
             foreach (var child in view.Units)
                 if (child.Seat==old.Seat && child.Health>0 && child.Kind==job.Kind &&
-                    !workBefore.ContainsKey(child.Id) && AtDoor(view.Layout,old,child.Kind,(child.X,child.Y),false))
+                    !priorContacts.ContainsKey(child.Id) && AtDoor(view.Layout,old,child.Kind,(child.X,child.Y),false))
                 {
                     direction=field.Member(child)-field.Member(old);
                     return true;

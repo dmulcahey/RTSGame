@@ -21,7 +21,7 @@ namespace Crossing
         private readonly RidgeMotion motion;
 
         private RidgeIndustry.PickKit? VisibleKit(DuelView report,Contact target) =>
-            industry!=null && ReferenceEquals(report,view) && motion.Visible(target.Id) &&
+            industry!=null && ReferenceEquals(report,view) && motion.Visible(target) &&
             industry.TryPickKit(report,target,out var kit) ? kit : null;
 
         internal RidgeIndustry.PickKit.LastSurface? LastSurface(DuelView report,Contact target) =>
@@ -51,6 +51,7 @@ namespace Crossing
         private float lift;
         private bool active, followSmall, panorama;
         private Hull focusedKind;
+        private long? focusedSighting;
         private Vector2 cursor, pan, panVelocity;
         private float wheel;
         public int Seat { get; private set; }
@@ -223,9 +224,11 @@ namespace Crossing
         // network buffer or follow a predicted order destination.
         public void Focus(int id)
         {
-            if (!active || (id != 0 && !motion.Visible(id))) return;
+            var sighting = motion.Sighting(id);
+            if (!active || (id != 0 && !sighting.HasValue)) return;
             commandAim = Span;
             FocusId = id;
+            focusedSighting = sighting;
             if (id == 0)
             {
                 Mode = 0;
@@ -628,7 +631,9 @@ namespace Crossing
                     range, small ? 52 : 14, heading);
                 return;
             }
-            if (FocusId != 0 && !motion.Visible(FocusId)) Detach();
+            // A dropped absence must release the old tether too. An explicit
+            // refocus above has already bound the newly observed contact.
+            if (FocusId != 0 && motion.Sighting(FocusId) != focusedSighting) Detach();
             if (wheel != 0)
             {
                 if (commandAim != Span)

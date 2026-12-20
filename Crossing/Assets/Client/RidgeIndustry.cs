@@ -71,7 +71,7 @@ namespace Crossing
         // Only a disclosed, commissioned weapon may supply a firing socket.
         internal Vector3? Muzzle(Contact unit, int serial, Vector3 aim)
         {
-            if (!buildings.TryGetValue(unit.Id,out var site) || site.Seat != unit.Seat || site.Kind != unit.Kind)
+            if (!buildings.TryGetValue(unit.Id,out var site) || !unit.SameSighting(site.Observed))
                 return null;
             var point = site.Muzzle(serial,aim);
             if (point.HasValue && pickKits.TryGetValue(site,out var kit)) kit.Invalidate();
@@ -128,7 +128,7 @@ namespace Crossing
         }
 
         internal Vector3? WorkPoint(Contact unit,bool network) =>
-            buildings.TryGetValue(unit.Id,out var site) && site.Seat==unit.Seat && site.Kind==unit.Kind
+            buildings.TryGetValue(unit.Id,out var site) && unit.SameSighting(site.Observed)
                 ? site.WorkPoint(network) : null;
 
         private static Transform Child(Transform parent, string label)
@@ -418,7 +418,7 @@ namespace Crossing
         }
 
         internal Vector3? DamagePoint(Contact target) =>
-            buildings.TryGetValue(target.Id,out var site) && site.Kind == target.Kind && site.Seat == target.Seat
+            buildings.TryGetValue(target.Id,out var site) && target.SameSighting(site.Observed)
                 ? site.DamagePoint : null;
 
         private sealed partial class Building
@@ -439,7 +439,8 @@ namespace Crossing
             private readonly Transform? sampleTray, alloySample, rareSample;
             private readonly Light? loadingLight;
             private readonly Quaternion rest;
-            private int id = -1, x, y, heading, buildTime, lastShot;
+            internal Contact? Observed { get; private set; }
+            private int x, y, heading, buildTime, lastShot;
 
             private readonly RidgeBuildingCabin cabins;
 
@@ -449,6 +450,7 @@ namespace Crossing
             internal void Resume(Building old, Contact u, DuelView view, RidgeField field)
             {
                 Present(u,view,field);
+                if (!u.SameSighting(old.Observed)) return;
                 carKnown = old.carKnown;
                 liftSeconds = old.liftSeconds;
                 lastClock = old.lastClock;
@@ -746,10 +748,10 @@ namespace Crossing
 
             internal void Present(Contact u, DuelView view, RidgeField field)
             {
-                // The founding HQ may move in place while choosing a start.
-                if (id != u.Id || x != u.X || y != u.Y || heading != u.Heading)
+                // The founding HQ may move while choosing a start. A rival
+                // can reappear on the same pad with no intervening frame.
+                if (!u.SameSighting(Observed) || x != u.X || y != u.Y || heading != u.Heading)
                 {
-                    id = u.Id;
                     x = u.X;
                     y = u.Y;
                     heading = u.Heading;
@@ -765,6 +767,7 @@ namespace Crossing
                     battery?.Reset(lastShot);
                     if (head != null) head.localRotation = rest;
                 }
+                Observed = u;
                 bool complete = u.BuildTicks == 0;
                 condition.Show(u);
                 bool assembled = u.BuildTicks <= buildTime / 2;
@@ -807,7 +810,7 @@ namespace Crossing
                 {
                     var shot = view.Events[i];
                     if (shot.Serial <= lastShot) break;
-                    if (shot.Source != id) continue;
+                    if (shot.Source != u.Id || !u.InSighting(shot)) continue;
                     lastShot = shot.Serial;
                     Vector3 line = new Vector3(shot.TX - shot.X, 0, shot.Y - shot.TY);
                     if (line.sqrMagnitude > 0) head.rotation = Quaternion.LookRotation(line);
@@ -819,7 +822,7 @@ namespace Crossing
             {
                 condition.Clear();
                 Show(plate, false);
-                id = -1;
+                Observed = null;
             }
 
             internal void Remove()

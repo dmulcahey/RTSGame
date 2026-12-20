@@ -62,7 +62,8 @@ namespace Crossing
         private readonly float[] expires = new float[BattleEvent.Limit];
         private readonly Gun[] traces = new Gun[BattleEvent.Limit];
         private readonly (int Source, int Target)[] endpoints = new (int, int)[BattleEvent.Limit];
-        private readonly HashSet<int> visible = new(), emitters = new(), struck = new();
+        private readonly Dictionary<int,Contact> priorContacts = new(RidgeCapacity.Render.Contacts);
+        private readonly HashSet<int> continuous = new(), emitters = new(), struck = new();
         private ParticleSystem.Particle[]? cueSamples;
         private float lastTrace;
         private readonly Light[] flashes = new Light[4];
@@ -357,14 +358,19 @@ namespace Crossing
             float now = Advance(view,playbackPaused);
             bool advancing = !paused || view.Tick != previous?.Tick;
             bool checkSight = view != previous && (now < lastTrace || emitters.Count != 0 || struck.Count != 0);
+            // Reuse the work comparison index for every active cue, even on
+            // a paused replacement or when only a detail-off beam survives.
+            if (previous != null && view != previous && (level > 0 || checkSight))
+                foreach (var unit in previous.Units)
+                    if (unit.Health > 0) priorContacts[unit.Id] = unit;
             if (checkSight) CullContacts(view);
             for (int i = 0; i < allocated; i++)
             {
                 if (expires[i] <= 0) continue;
                 var line = lines[i];
                 var ends = endpoints[i];
-                if (expires[i] <= now || checkSight && (!visible.Contains(ends.Source) ||
-                    ends.Target > 0 && !visible.Contains(ends.Target)))
+                if (expires[i] <= now || checkSight && (!continuous.Contains(ends.Source) ||
+                    ends.Target > 0 && !continuous.Contains(ends.Target)))
                 {
                     line.enabled = false;
                     expires[i] = 0;
@@ -389,6 +395,7 @@ namespace Crossing
             }
             if (level > 0) InfrastructureView(view);
             if (refresh) Maintenance(view);
+            priorContacts.Clear();
             if (view == previous)
             {
                 if (refresh) HoldBursts();
@@ -429,8 +436,7 @@ namespace Crossing
             foreach (var unit in next.Units)
             {
                 if (unit.Kind != Hull.Worker || !next.Reports(unit) || unit.Health <= 0) continue;
-                var previousCrew=RidgeSelection.Find(old,unit.Id);
-                if (previousCrew == null || previousCrew.Seat != unit.Seat || previousCrew.Kind != Hull.Worker) continue;
+                if (!priorContacts.TryGetValue(unit.Id,out var previousCrew) || !unit.SameSighting(previousCrew)) continue;
                 if(previousCrew.ResupplyId>0 && unit.AmmoPack!=previousCrew.AmmoPack)
                 {
                     bool load=unit.AmmoPack>previousCrew.AmmoPack;
@@ -440,8 +446,7 @@ namespace Crossing
                         // A redirect between samples must not mark the old
                         // recipient. Suppress ambiguous transfers, including
                         // an entire pack fired between two observations.
-                        var before = load ? null : RidgeSelection.Find(old, receiver.Id);
-                        if (load || before != null && before.Seat == unit.Seat && before.Kind == receiver.Kind &&
+                        if (load || priorContacts.TryGetValue(receiver.Id, out var before) && receiver.SameSighting(before) &&
                             (receiver.Kind == Hull.Heavy ? receiver.Rounds > before.Rounds :
                                 receiver.AmmoPack > before.AmmoPack))
                             Couple(next, unit, receiver, load);
@@ -501,7 +506,7 @@ namespace Crossing
             foreach (var current in smoke.Keys)
             {
                 var body = RidgeSelection.Find(view,current);
-                if (body == null || !Smoking(body)) expired.Add(current);
+                if (body == null || !Smoking(body) || !Continuing(body)) expired.Add(current);
             }
             foreach (int id in expired)
             {
@@ -648,10 +653,11 @@ namespace Crossing
             {
                 if (!shot.Lethal || shot.Damage<=0 || shot.Tick!=view.Tick || shot.Serial<=serial ||
                     shot.Source<=0 || shot.Target<=0) continue;
-                var actor=RidgeSelection.Find(view,shot.Source);
+                var actor=Shooter(view,shot);
+                if (actor==null) continue;
                 var prior=RidgeSelection.Find(old,shot.Source);
                 var target=RidgeSelection.Find(old,shot.Target);
-                if (actor==null || prior==null || actor.Kind!=prior.Kind || actor.Seat!=prior.Seat ||
+                if (prior==null || !actor.SameSighting(prior) ||
                     target==null || !target.WorldScale || target.BuildTicks!=0 || !RidgeDesigns.Building(target.Kind) ||
                     RidgeFleetView.Afloat(target.Kind)) continue;
                 var start=At(old,prior,shot.X,shot.Y)+Vector3.up*RidgeField.Height(old,prior);
@@ -699,17 +705,24 @@ namespace Crossing
             return camera.ImpactPoint(view,victim,from,socket,out hit) ? hit : socket;
         }
 
+        // Event delivery survives report coalescing. An earlier source
+        // must not drive a newly revealed mount, even at the same tick.
+        private static Contact? Shooter(DuelView view, in BattleEvent shot)
+        {
+            var actor = RidgeSelection.Find(view, shot.Source);
+            return actor != null && actor.InSighting(shot) ? actor : null;
+        }
+
         private void Emit(DuelView view, BattleEvent shot, float now)
         {
             // A packet can combine a hit with loss of sight. Consume the
             // serial, but never start a new cue towards a vanished survivor.
             // Only an authorized lethal report can outlive the struck body.
             var victim = RidgeSelection.Find(view, shot.Target);
-            if (victim == null)
-            {
-                if (!shot.Lethal) return;
-                if (previous != null) victim = RidgeSelection.Find(previous, shot.Target);
-            }
+            if (victim == null && shot.Lethal && previous != null)
+                victim = RidgeSelection.Find(previous, shot.Target);
+            if (victim != null && !victim.InSighting(shot)) victim = null;
+            if (victim == null && !shot.Lethal) return;
             float height = victim == null ? .5f : RidgeField.Height(view, victim);
             Vector3 target = At(view,victim,shot.TX,shot.TY);
             Vector3 hit = target + Vector3.up * height;
@@ -718,7 +731,7 @@ namespace Crossing
             bool specialist = victim != null && RidgeDesigns.Added(victim.Kind);
             // Authorized, nonlethal hits release foil at the physical lip.
             // A redacted source never supplies a bearing or a launch cue.
-            var actor = RidgeSelection.Find(view, shot.Source);
+            var actor = Shooter(view, shot);
             var torn=actor!=null && !shot.Lethal && victim!=null && victim.Kind==Hull.Patrol &&
                 victim.X==shot.TX && victim.Y==shot.TY &&
                 Finish(view,victim)==FinishKind.Basalt ? field.PatrolLeaf(victim) : null;
@@ -854,13 +867,16 @@ namespace Crossing
             if (level > 0) Flash(i, start, gun);
         }
 
+        private bool Continuing(Contact unit) =>
+            priorContacts.TryGetValue(unit.Id, out var old) && unit.SameSighting(old);
+
         // A shooter and receiver can leave sight independently. A terminal
         // hit has no surviving receiver and keeps its authorized debris.
         private void CullContacts(DuelView view)
         {
-            visible.Clear();
+            continuous.Clear();
             foreach (var unit in view.Units)
-                if (unit.Health > 0) visible.Add(unit.Id);
+                if (unit.Health > 0 && Continuing(unit)) continuous.Add(unit.Id);
             CullContacts(muzzle, emitters);
             CullContacts(impact, struck);
         }
@@ -869,7 +885,7 @@ namespace Crossing
         {
             if (owners.Count == 0) return;
             if (pool.particleCount == 0) { owners.Clear(); return; }
-            if (owners.IsSubsetOf(visible)) return;
+            if (owners.IsSubsetOf(continuous)) return;
             // Work and site debris share the impact pool. Inspect only on
             // a sight change, and remove only marks we actually registered.
             cueSamples ??= new ParticleSystem.Particle[BurstCapacity];
@@ -877,10 +893,10 @@ namespace Crossing
             for (int i = 0; i < count; i++)
             {
                 uint tag = cueSamples[i].randomSeed;
-                if (tag > int.MaxValue || !owners.Contains((int)tag) || visible.Contains((int)tag))
+                if (tag > int.MaxValue || !owners.Contains((int)tag) || continuous.Contains((int)tag))
                     cueSamples[keep++] = cueSamples[i];
             }
-            owners.IntersectWith(visible);
+            owners.IntersectWith(continuous);
             if (keep == 0) pool.Clear(false);
             else if (keep < count) pool.SetParticles(cueSamples, keep);
         }
@@ -978,7 +994,8 @@ namespace Crossing
             }
             ClearParticles();
             elapsed = lastTrace = 0;
-            visible.Clear();
+            continuous.Clear();
+            priorContacts.Clear();
             Silence();
         }
 

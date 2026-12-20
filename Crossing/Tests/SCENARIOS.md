@@ -66,7 +66,7 @@ Use the same selectors in the same order to compare outcomes. To mix commands, p
 
 When independent work exceeds the available slots, concurrent comparisons start the longest measured cases first. Without usable timings the runner gives live host suites priority. Console output can arrive out of order. The sealed `receipt.json` and first failed selector always follow plan order. Check `complete`, every expected key and command, and `failures`. Each row links its log by hash and reports admission and execution times under `timing` when it owns a reservation.
 
-The comparison checks ordered commands, input hashes, status, pass counts and recorded outcomes. New suite receipts also compare the retained simulator and managed Drill histories by content, preserving duplicate counts. Retention can rotate older histories. Live network boards and native Drill timing vary, so use a fixed recording for exact replay comparisons. Review the dependencies in `build.json` and the relevant script, recording, scenario, seed and configuration before reusing evidence.
+The comparison checks ordered commands, input hashes, status, pass counts and recorded outcomes. Each isolated case uses the full recording allowance. A mismatch between the declared and retained history counts fails verification. Suite receipts compare all simulator and managed Drill histories by content and preserve duplicate counts. Live network boards and native Drill timing vary, so use a fixed recording for exact replay comparisons. Review the dependencies in `build.json` and the relevant script, recording, scenario, seed and configuration before reusing evidence.
 
 `--no-build` refuses stale managed inputs or outputs. Omit it to rebuild. A native selector also needs a matching helper built with `Tools/host.sh`. Review the local binary and inputs and pass `--allow-native 1` explicitly on each trusted batch. Set `--wait SECONDS` to bound [admission to the simulation queue](../Tools/Scheduling.md) and `--timeout SECONDS` for each case. For an interrupted paid order, run the registered `SCALE` suite and inspect its power settlement history. A completed but blocked ticket remains paid until release or cancellation.
 
@@ -74,7 +74,7 @@ For an exact paused boundary in `replay` or `fork`, supply `--at T` and either `
 
 ## Test field scale
 
-Use `Tools/scenario.sh suite SCALE` to exercise both banks, rotated foundations, deliberate obstruction, contact, transport, field bridges and the directive format used by DL26. For a size edit, follow [Resizing a Ridge design](../Tools/Scale.md) and repeat the dependent player checks. Use the native host and two peers to verify a live rematch. A staged order round trip alone cannot establish how another seat sees it.
+Use `Tools/scenario.sh suite SCALE` to exercise both banks, rotated foundations, deliberate obstruction, contact, transport, field bridges and the directive format used by DL27. For a size edit, follow [Resizing a Ridge design](../Tools/Scale.md) and repeat the dependent player checks. Use the native host and two peers to verify a live rematch. A staged order round trip alone cannot establish how another seat sees it.
 
 A new recording uses the current geometry. Keep an original archive with its own world version, then fork at the recorded tick. Inspect [extended orders and private views](SCENARIO-STEPS.md#field-orders) and [version compatibility](SCENARIO-UPGRADES.md#world-and-recording-versions) before promoting a regression.
 

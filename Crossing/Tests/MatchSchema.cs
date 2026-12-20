@@ -23,7 +23,7 @@ namespace Crossing
             if (owner == typeof(RidgeMap) && field == "<Scale>k__BackingField") return true;
             if ((owner == typeof(RidgeSite) || owner == typeof(CampusReport)) && field == "scale") return true;
             if (owner == typeof(Duel)) return field is "stagedSource" or "recordedSeed" or "recording" or "intactEdge" or "siteBuffer" or
-                "candidates" or
+                "candidates" or "sightings" or
                 "gridPreview" or "civicTeams" or "clinicForecast";
             // restoreCoast remembers an unsaved editor toggle. The board
             // version already encodes the deployed shoreline profile.

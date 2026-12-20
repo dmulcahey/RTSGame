@@ -60,6 +60,21 @@ def differences(previous, current):
     return [k for k in sorted(previous.keys()|current.keys()) if current.get(k) != previous.get(k)]
 
 
+def include_watch(project, product):
+    # Watch adds partial classes to two assemblies in a disposable project.
+    # Catch stale private members in the ordinary diagnostic preflight, before
+    # waiting for Unity import. A staged copy already supplies its own sources.
+    from Atlas.inspection.stage import WATCH_SOURCES
+    for relative in WATCH_SOURCES:
+        assembly, name = relative.split('/')
+        if any(p.name == name for p in product[assembly]):
+            continue
+        source = project/'Tools/Atlas/inspection'/name
+        if source.is_symlink() or not source.is_file():
+            raise ValueError(f'Missing or linked Watch source {source}')
+        product[assembly].append(source)
+
+
 def unity(project, target, output, extra, references, defines, env, profile):
     tools = toolchain.resolve('preflight', project, assemblies=references)
     paths = {k:Path(v) for k,v in tools['paths'].items()}
@@ -95,6 +110,8 @@ def unity(project, target, output, extra, references, defines, env, profile):
         if path in product[assembly]:
             raise ValueError(f'Duplicate source {path}')
         product[assembly].append(path)
+    if target == 'diagnostic-client':
+        include_watch(project, product)
     shared = [Path(__file__).resolve(), Path(toolchain.__file__).resolve(), paths['csc'], paths['dotnet'],
               assets/'Core/Crossing.Core.asmdef', assets/'Link/Crossing.Link.asmdef',
               project/'ProjectSettings/ProjectVersion.txt']
