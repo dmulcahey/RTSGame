@@ -208,6 +208,12 @@ namespace Crossing
             return RidgeCombatMount.LastPort(unit.Kind, faction, Fitting.Socket(unit.Kind,faction), ground, aim,unit.WorldScale,unit.Scale);
         }
 
+        internal void Handoff(DuelView view, Contact unit, Vector3 point, bool unloading, bool rare)
+        {
+            if (unit.Kind==Hull.Worker && unit.Health>0 && view.Reports(unit))
+                CurrentFitting(view,unit)?.Handoff(point,unloading,rare,time);
+        }
+
         // Called only on an observed change of pack. Draw has already
         // retired lost IDs and bound both lenses to this frame's fittings.
         internal UnityEngine.Pose? SupplySocket(DuelView view, Contact receiver)
@@ -312,6 +318,10 @@ namespace Crossing
                     var tray = RidgeKit.Place(Deck, key, Vector3.zero, surface);
                     tray.localScale = fit.Body;
                     var anchor = tray.Find("Load");
+                    // The coupling neutralises chassis scale. Read the rail
+                    // envelope on the mounted basket before that correction.
+                    var basket = tray.GetComponentInChildren<MeshFilter>(true);
+                    railRise = 1.8f * basket.sharedMesh.bounds.size.y * fit.Body.y;
                     if (!anchor) throw new InvalidOperationException(key + " needs its Load anchor");
                     // The physical floor follows the tray. Keep the shared
                     // supply reels round and batches at their stock size.
@@ -459,6 +469,8 @@ namespace Crossing
             internal void Load(int amount, bool isRare, int rounds)
             {
                 if (displayed == (amount, isRare, rounds)) return;
+                FinishHandoff();
+                released = (displayed.amount, displayed.rare);
                 displayed = (amount, isRare, rounds);
                 pack!.gameObject.SetActive(rounds > 0);
                 if (rounds > 0)
@@ -505,6 +517,68 @@ namespace Crossing
                 other.gameObject.SetActive(true);
             }
 
+            // Follow the actual load, with a moving landing on the worker and
+            // a fixed receiving mouth at the dock. Never make another pile.
+            private (int amount,bool rare) released;
+            private Transform? parcel, companion;
+            private readonly float railRise;
+            private Vector3 rest, terminal;
+            private float started, duration, fall;
+            private bool unloading;
+
+            internal void Handoff(Vector3 point,bool leaving,bool isRare,float clock)
+            {
+                var load = leaving ? released : (displayed.amount,displayed.rare);
+                if (load.amount<=0 || load.rare!=isRare || leaving!=(displayed.amount==0)) return;
+                FinishHandoff();
+                unloading = leaving;
+                started = clock;
+                var batch = parcel = (isRare ? rare : alloy)!;
+                rest = batch.localPosition;
+                // Paired loads use the same equal and opposite floor offsets.
+                companion = rest.x==0 ? null : isRare ? secondRare : secondAlloy;
+                terminal = point;
+                // Solve the time to rise above the higher of the two ends
+                // and return to the lower one under the scene's gravity.
+                float drop = Mathf.Abs(batch.parent.position.y - point.y);
+                fall = Mathf.Max(.5f,-.5f*Physics.gravity.y);
+                duration = Mathf.Sqrt(railRise/fall) + Mathf.Sqrt((drop+railRise)/fall);
+                batch.gameObject.SetActive(true);
+                if (companion!=null) companion.gameObject.SetActive(true);
+                AdvanceHandoff(clock);
+            }
+
+            private void AdvanceHandoff(float clock)
+            {
+                if (parcel==null) return;
+                float t = (clock-started)/duration;
+                if (t<0 || t>=.9999f) { FinishHandoff(); return; }
+                Transform tray = parcel.parent;
+                // Start and finish in the live socket, even while the
+                // worker turns. Ease the horizontal stroke so the load
+                // comes vertically through the mouth of the basket.
+                float u = unloading ? t : 1-t;
+                Vector3 travel = Vector3.Lerp(tray.position,terminal,u*u*(3-2*u));
+                travel.y = Mathf.Lerp(tray.position.y,terminal.y,u) +
+                    fall * duration * duration * u * (1-u);
+                Vector3 local = tray.InverseTransformPoint(travel);
+                parcel.localPosition = local + rest;
+                if (companion!=null) companion.localPosition = local - rest;
+            }
+
+            private void FinishHandoff()
+            {
+                if (parcel==null) return;
+                parcel.localPosition=rest;
+                if (unloading) parcel.gameObject.SetActive(false);
+                if (companion!=null)
+                {
+                    companion.localPosition=-rest;
+                    if (unloading) companion.gameObject.SetActive(false);
+                }
+                parcel=companion=null;
+            }
+
             // Rotate in the master's frame before applying the independent
             // scales, exactly as in the damage and body vertex shader.
             internal Vector3 DeckPoint(Vector3 mark)
@@ -532,11 +606,14 @@ namespace Crossing
                 var socket = Pivot + new Vector3(sway, bounce, 0) + tilt * (Socket(Kind,Faction) - Pivot);
                 Deck.SetPositionAndRotation(position + heading * Vector3.Scale(socket,Fit.Body),
                     heading * (Fit.Body.y==Fit.Body.z ? tilt : Fit.DeckTilt(pitch)));
+                if (Kind==Hull.Worker) AdvanceHandoff(seconds);
                 if (!Deck.gameObject.activeSelf) Deck.gameObject.SetActive(true);
             }
 
             internal void Reset()
             {
+                FinishHandoff();
+                released=default;
                 paddleClock = float.NaN;
                 Weapon?.Reset();
             }

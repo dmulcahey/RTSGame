@@ -124,6 +124,8 @@ namespace Crossing
                 if (u.Kind is Hull.Worker or Hull.Sluice or Hull.Sifter or Hull.Thimble)
                 {
                     if (old.State==Work.Return && old.Cargo>0 && u.Cargo==0) Receive(before,view,old,u);
+                    else if (u.Kind==Hull.Worker && old.State==Work.Gather && old.Cargo==0 &&
+                        u.State==Work.Return && u.Cargo>0 && u.Scrap==0) SeatLoad(before,view,old,u);
                     else if (u.WorkTicks>0 && u.WorkTicks<old.WorkTicks && u.State==old.State &&
                         u.Cargo==0 && old.Cargo==0 && Beat(before,view,u.Id,level==2 ? 4 : 8))
                         Extraction(before,view,old,u);
@@ -131,6 +133,34 @@ namespace Crossing
                 if (!RidgeStats.Mobile(u.Kind)) SiteActivity(before,view,old,u);
             }
             workBefore.Clear();
+        }
+
+        // Only release a bundle from an observed pile. A final debit can
+        // empty the last tray, in which case there is no live launch point.
+        private void SeatLoad(DuelView before,DuelView view,Contact old,Contact u)
+        {
+            int node=old.NodeId;
+            if (node!=u.NodeId || !before.Observed(node) || !view.Observed(node) ||
+                !RidgeSelection.KnownNode(before,node) || !RidgeSelection.KnownNode(view,node) ||
+                view.Remaining[node]<0 || before.Remaining[node]-view.Remaining[node]<u.Cargo) return;
+            bool rare=RidgeLayout.IsRare(view.Layout.Site(node).Type);
+            if (rare!=(u.CargoKind==1)) return;
+            var point=field.OrePoint(node,field.Member(u));
+            if (!point.HasValue) return;
+            Vector3 top=point.Value;
+            field.Handoff(view,u,top,false,rare);
+            int count=Math.Min(Quantity(6),BurstCapacity-impact.particleCount);
+            if (count<=0) return;
+            struck.Add(u.Id);
+            uint owner=(uint)u.Id;
+            Element(impact,top,Vector3.up*.79f,rare ? Chalk : Grit,Apparent(top,.225f),.152f,source:owner);
+            for (int i=1;i<count;i++)
+            {
+                float angle=2.4f*i;
+                var jump=new Vector3(.53f*Mathf.Sin(angle),.65f+.105f*i,.53f*Mathf.Cos(angle));
+                Color chip=rare ? (i%2==0 ? Brass : Ember) : (i%2==0 ? Graphite : Steel);
+                Element(impact,top,jump,chip,Apparent(top,.047f+.004f*i),.109f+.017f*i,373-122*i,owner);
+            }
         }
 
         private void Extraction(DuelView before,DuelView view,Contact old,Contact u)
@@ -231,8 +261,21 @@ namespace Crossing
                 receiver=host;
             }
             if (receiver==null) return;
-            var port=Station(view,receiver,false,field.Member(empty)-field.Member(receiver));
-            if (port.HasValue) Catch(port.Value,load.Scrap>0 ? Steel : load.CargoKind==1 ? Brass : Arc,8,true);
+            Color tone=load.Scrap>0 ? Steel : load.CargoKind==1 ? Brass : Arc;
+            var center=field.Member(receiver);
+            var from=field.Member(empty)-center;
+            if (load.Kind==Hull.Worker && receiver.WorldScale && receiver.Kind is Hull.Base or Hull.Depot)
+            {
+                // One clamp for this delivery lane. The common work light can
+                // be a storey above it and several carriers may arrive together.
+                var socket=RidgeIndustry.ServicePoint(receiver,view.Own,center,from,out var facing);
+                if (load.Scrap==0)
+                    field.Handoff(view,empty,socket,true,load.CargoKind==1);
+                Catch(socket,tone,8,true,facing:facing);
+                return;
+            }
+            var port=Station(view,receiver,false,from);
+            if (port.HasValue) Catch(port.Value,tone,8,true);
         }
 
         private bool Released(DuelView view,Contact old,out Vector3 direction)
@@ -331,7 +374,7 @@ namespace Crossing
 
         // Local working stroke, or a pair of opposed catches drawing in to
         // seat a receipt. Short, gravity-bound flecks share the service pool.
-        private void Catch(Vector3 at,Color tone,int full,bool closing,bool hanging=false)
+        private void Catch(Vector3 at,Color tone,int full,bool closing,bool hanging=false,Quaternion? facing=null)
         {
             int count=Math.Min(Quantity(full),BurstCapacity-weld.particleCount);
             if (count<=0) return;
@@ -351,6 +394,8 @@ namespace Crossing
                     continue;
                 }
                 var arm=new Vector3(x,.10f+.018f*i,.033f*(i%3-1));
+                if (facing.HasValue)
+                    arm=facing.Value*new Vector3(arm.x,arm.y,.08f+arm.z);
                 Element(weld,closing ? at+arm : at,closing ? -arm*5 : arm*8,
                     i%3==0 ? Spark : tone,Apparent(at,.064f),.145f+i*.004f);
             }

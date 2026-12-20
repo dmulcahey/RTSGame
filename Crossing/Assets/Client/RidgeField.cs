@@ -311,6 +311,8 @@ namespace Crossing
             specialists.CuttingPoint(unit,right);
 
         internal Vector3? OrePoint(int node,Vector3 from) => industry.OrePoint(node,from);
+        internal void Handoff(DuelView view,Contact unit,Vector3 point,bool unloading,bool rare) =>
+            roles.Handoff(view,unit,point,unloading,rare);
         internal Vector3? CablePoint(DuelView view,int id) => industry.CablePoint(view,id);
         internal Vector3? WorkPoint(Contact site,bool network) => RidgeDesigns.Added(site.Kind)
             ? specialists.HoistPoint(site) : industry.WorkPoint(site,network);
