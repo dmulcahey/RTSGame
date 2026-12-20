@@ -360,6 +360,16 @@ namespace Crossing
                     beds.Promontory(new Vector3(X(c.X),lip,Z(c.Y)),normal,reverse,
                         Mathf.Min(length,edge.Length*.0005f));
                 });
+            // A broken upper course follows the wet line on the seeded
+            // chart. Only the rendering batch changes. The dry surface
+            // and submerged bed keep their original grids.
+            var reefs=new Landscape(new ValleyMesh(),map.Dress(1)+8147,true,strand);
+            foreach (var edge in coast.Shores)
+            {
+                var corner=new Vector3(X(edge.X),lip,Z(edge.Y));
+                var normal=new Vector3(edge.DX,0,-edge.DY);
+                reefs.Strata(corner,normal,edge.Length*.001f,edge.Region>=RidgeMap.Players);
+            }
             var headlands=new Landscape(canopy ?? new ValleyMesh(),map.Dress(1)+1711,true,uplands.Rock);
             var rims=new List<Vector3[,]>(2);
             foreach (int side in new[]{-1,1})
@@ -518,6 +528,47 @@ namespace Crossing
                 float height=.09f+.12f*mass;
                 Slab(p-Up(.66f*height),span,height,span*Range(.48f,.72f),angle,
                     Granite(random.Next(6)),8,tidal:true);
+            }
+
+            // A low succession of dipping plates along each exposed
+            // point. Sweep the broader roots inland and the narrower
+            // plates down the face. Separate banks use a public seed.
+            public void Strata(Vector3 start,Vector3 normal,float length,bool island)
+            {
+                var tangent=Vector3.Cross(Vector3.up,normal);
+                float turn=Mathf.Atan2(tangent.z,tangent.x);
+                const float lip=RidgeCoast.BankHeight*.001f;
+                const float reach=TalusReach*.001f;
+                float phase=Range(0,6.28f);
+                float sweep=Range(.16f,.42f);
+                float fall=Range(.11f,.31f);
+                float scale=island ? 1.65f : 1;
+                for(float s=.55f;s<length;s+=Range(1.47f,3.44f))
+                {
+                    float end=Mathf.Min(s,length-s);
+                    float crest=.5f+.5f*Mathf.Cos(phase+s*sweep);
+                    float point=1-Smooth(2,14*scale,end);
+                    float weight=Mathf.Max(point,crest*.73f);
+                    if(weight<.36f || Unit()>.28f+weight) continue;
+                    var seat=start+tangent*s;
+                    // The top course dips underneath the dry terrace.
+                    // A thin toe straddles the wet line. Taper each
+                    // span back before turning onto the adjacent face.
+                    float width=Mathf.Min(end*.65f,Range(1.15f,2.69f)*(.52f+weight));
+                    float depth=Range(.51f,.96f)*(.5f+.67f*weight);
+                    float rise=.61f+weight*Range(.42f,.93f);
+                    var outer=seat+normal*(reach-1.37f*depth);
+                    // Stagger crowns. Leave runs of bare cut between ledges.
+                    float sink=Mathf.Lerp(.99f,.66f,point*(.37f+.63f*crest));
+                    Slab(outer-Up(sink*rise),width,rise,depth,turn,Granite(random.Next(6)),8,tidal:true);
+                    if(point<.35f || end<3.5f)continue;
+                    float reachIn=Mathf.Min(end*.56f,3.45f*weight);
+                    float pitch=turn+fall+Range(.09f,.33f);
+                    float ridge=Range(.36f,1.12f)*weight;
+                    var inner=seat-normal*(.41f+1.57f*reachIn);
+                    inner.y=lip-.49f*ridge;
+                    Slab(inner,reachIn,ridge,reachIn*.67f,pitch,Granite(random.Next(6)),8,tidal:true);
+                }
             }
 
             // The dry line changes grade at the toe, but the exposed beds

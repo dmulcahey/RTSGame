@@ -3003,6 +3003,17 @@ namespace Crossing
                     bool detailed = near && level < (bank ? .92f : .72f);
                     float spread = (1 - .88f * level) * (detailed ?
                         .82f + .18f * Smooth(0, .23f, level) : .92f + .08f * Smooth(0, .2f, level));
+                    // The upper bank has fewer branch stations. Carry the
+                    // lower silhouette through the middle of the crown and
+                    // keep the last whorl below the wind-bent leader. Vary
+                    // adjacent forks without consuming any placement draws.
+                    bool openBank = ridge && branches < 24;
+                    if (openBank)
+                    {
+                        float belt = Smooth(.04f,.36f,level)*(1-Smooth(.64f,.96f,level));
+                        float windward = Vector3.Dot(arm,lean.normalized);
+                        spread *= 1 + belt*(.45f+.18f*windward);
+                    }
                     float length = height * width * spread * Range(.72f, 1.18f);
                     float droop = length * Range(.26f, .51f) * (1 - level * (detailed ? .62f : .52f));
                     Vector3 reach = arm * length + lean * (.08f * spread) + Up(.019f * height * level);
@@ -3018,11 +3029,26 @@ namespace Crossing
                         // so a change of crown cannot reseed either bank.
                         float radius = height * width * spread * (.58f + bias);
                         float fall = height * (.126f - .071f * level);
+                        if (openBank)
+                        {
+                            radius *= 1.23f;
+                            fall *= .78f;
+                        }
                         for (int s = 1; s >= (branches < 24 ? -1 : 1); s -= 2)
                         {
                             Vector3 inward = side * (.87f * s) - arm * .5f;
                             Vector3 edge = Vector3.Cross(inward, Vector3.up) * (radius * .81f);
                             Vector3 limb = inward * radius - Up(fall * (.62f + s * bias));
+                            if (openBank)
+                            {
+                                // Break the open triangle between successive
+                                // sprays. Keep both ends on a single bough.
+                                Vector3 knot = start + reach*.38f - Up(droop*.23f);
+                                Vector3 twig = .33f*reach + side*(s*.74f*radius);
+                                RidgeGrove.Spray(needles,knot,twig,
+                                    Vector3.Cross(twig,Vector3.up)*.46f,fall*.64f,
+                                    deep,larch ? 0xb68942u : 0x587750u,.19f,2);
+                            }
                             RidgeGrove.Spray(needles, start, limb, edge + Up(radius * bias),
                                 fall * .38f, heart, deep, .27f, 2);
                         }

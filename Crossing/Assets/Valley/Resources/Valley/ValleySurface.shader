@@ -1223,13 +1223,22 @@ Shader "Crossing/ValleySurface"
                     float2 deposits = run*float2(.013,.025) + .076*moisture;
                     float seamStone = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,deposits).r;
                     float bar = smoothstep(.11,.29,.6*seamStone+.40*moisture-.115);
-                    float drift = 2.6+10*bar+3.8*(sand.r-.1)+2.4*(shale.r-.23);
+                    // Broad tongues of shingle follow the strike of the
+                    // tilted beds. Fractures cut through the grass first,
+                    // then divide into smaller lenses towards the lip.
+                    float2 foldUV = run*float2(.016,.051)+float2(.13,-.046)*bar;
+                    float strata = SAMPLE_TEXTURE2D(_Stone,sampler_Stone,foldUV).r;
+                    float fold = smoothstep(.154,.31,strata+.086*(moisture-.5));
+                    float drift = 3.1+bar*(6.4+8.6*fold)+6*(sand.r-.1)+4.2*(shale.r-.23);
                     float shoal = coastal*(1-smoothstep(.3,drift+1.1,bedGap));
                     float breaks = smoothstep(.07,.30,.52*shale.g+.37*seamStone+.11*sand.r);
                     float3 clast = lerp(shale*float3(.45,.50,.47),silt*float3(1.79,1.58,1.22),breaks);
                     float moss = smoothstep(.37,.72,.68*moisture+.51*seamStone+.37*sand.g);
                     float3 wrack = lerp(clast,grass*float3(1.12,1.37,.78),.76*moss);
-                    crown = lerp(crown,wrack,shoal*(.69+.19*breaks));
+                    float3 gravelBar = lerp(silt*float3(.85,1.01,1.19),
+                        float3(.078,.071,.051)+sand*float3(1.26,1.31,1.27),breaks);
+                    wrack = lerp(wrack,gravelBar,saturate(.24+.82*fold-.46*moss));
+                    crown = lerp(crown,wrack,shoal*(.72+.25*breaks));
                     // Carry soil onto the eroded cut. Free-standing boulders
                     // retain the mineral crust on their whole upper surface.
                     float cap = saturate(crest*(i.normal.y+.55*mottling-.25));
