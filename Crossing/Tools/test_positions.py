@@ -1,0 +1,145 @@
+"""Controlled local position inputs. No player, simulation or real recordings."""
+import copy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import positions as p
+
+
+class PositionTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.index = self.root / 'index.json'
+        self.match = self.root / 'demo.rcm'
+        self.match.write_bytes(b'private test history')
+        self.record = self.root / 'stop.json'
+        self.item = dict(key='hidden', requires=['scenario'], purpose='Contact loss', workload='Two commands',
+                         assertions=['Check the contact is hidden'], replay='demo.rcm', staged=False,
+                         receipt='stop.json')
+        self.stop = dict(Tick=12, Applied=6, RestoredTick=10, fingerprint='F'*64,
+                         cursor=dict(tick=12, first=5, last=7, inputs=1, applied=6, pov=0, rules='12345678',
+                                     sourceSha256=p.sha(self.match), actors={'unit': dict(id=7)}),
+                         observations=dict(Paused=True, Tick=12),
+                         original=dict(Staged=False, CanWatch=False, StartTick=10, EndTick=12, InputCount=7))
+        self.pin(self.stop)
+
+    def pin(self, spec):
+        self.record.write_text(json.dumps(spec))
+        self.item['receiptSha256'] = p.sha(self.record)
+
+    def rows(self, *items, keys=(), find=''):
+        self.index.write_text(json.dumps(dict(version=1, positions=items or [self.item])))
+        return list(p.resolve(self.index, p.select(self.index, keys, find)))
+
+    def test_discover_and_restore_paused_boundary(self):
+        rows = self.rows(find='CONTACT')
+        self.assertEqual(rows, self.rows(keys=['hidden']))
+        self.assertEqual(rows[0]['authority'], self.stop['fingerprint'])
+        self.assertEqual(rows[0]['cursor']['inputs'], 1)
+        self.assertTrue(rows[0]['paused'])
+        with self.assertRaisesRegex(ValueError, 'no Watch sequence'):
+            p.watch_plan(rows)
+        commands, owners = p.plan(rows, self.root)
+        self.assertEqual(commands[0]['args'], ['verify', str(self.match.resolve())])
+        self.assertEqual(commands[1]['args'][:-1],
+                         ['replay', str(self.match.resolve()), '--at', '12', '--applied', '6', '--case'])
+        case = json.loads(Path(commands[1]['args'][-1]).read_text())
+        self.assertEqual((case['tick'], case['applied'], case['perspective'], case['actors']),
+                         (12, 6, 0, {'unit': {'id': 7}}))
+
+    def test_no_empty_actor_selectors(self):
+        self.stop['cursor']['actors'] = {}
+        self.pin(self.stop)
+        case = p.plan(self.rows(), self.root)[0][1]['args'][-1]
+        self.assertNotIn('actors', json.loads(Path(case).read_text()))
+
+    def test_staged_sequence_switch_and_shared_archive(self):
+        self.stop['original'].update(Staged=True, CanWatch=True)
+        other = copy.deepcopy(self.stop)
+        other['cursor'].update(pov=-1, actors={})
+        shots = [dict(name='seat', cursor=self.stop, camera='home', action='seek'),
+                 dict(name='all', cursor=other, camera='overview', action='switch')]
+        self.pin(dict(version=1, shots=shots, expected=['seat', 'all']))
+        seat = dict(self.item, shot='seat', staged=True)
+        full = dict(seat, key='observer', shot='all')
+        rows = self.rows(seat, full)
+        self.assertEqual([r['cursor']['pov'] for r in rows], [0, -1])
+        commands, owners = p.plan(rows, self.root)
+        self.assertEqual([c['args'][0] for c in commands], ['verify', 'replay', 'replay'])
+        self.assertNotIn('--case', commands[-1]['args'])
+        for invalid in (dict(seat, staged=False), dict(seat, shot='unknown')):
+            with self.assertRaises(ValueError):
+                self.rows(invalid)
+        other['original']['CanWatch'] = False
+        self.pin(dict(version=1, shots=shots, expected=['seat', 'all']))
+        with self.assertRaisesRegex(ValueError, 'perspective'):
+            self.rows(dict(seat, receiptSha256=self.item['receiptSha256']))
+
+    def test_several_cameras_can_share_one_cursor_without_duplicate_commands(self):
+        self.stop['cursor'].update(pov=-1, actors={})
+        self.stop['original'].update(CanWatch=True)
+        self.pin(dict(version=1, expected=['one', 'two'], shots=[
+            dict(name='one', cursor=self.stop, camera='home', action='seek'),
+            dict(name='two', cursor=self.stop, camera='overview', action='hold')]))
+        rows = self.rows(dict(self.item, shot='one'), dict(self.item, shot='two', key='wide'))
+        commands, owners = p.plan(rows, self.root)
+        self.assertEqual(len(commands), 2)
+        self.assertEqual(owners, {'hidden': 'hidden', 'wide': 'hidden'})
+        import watch
+        path = self.root / 'watch.json'
+        path.write_text(json.dumps(p.watch_plan(rows)))
+        batch = watch.inventory(path)
+        self.assertEqual(batch['expected'], ['hidden'])
+        self.assertEqual(batch['cases'][0]['sequence'], str(self.record.resolve()))
+
+    def test_new_replay_must_match_even_a_well_formed_replacement(self):
+        row, = self.rows()
+        p.compare(row, self.stop)
+        for invalid in (dict(fingerprint='a'*64), dict(cursor=dict(self.stop['cursor'], pov=1)),
+                        dict(cursor=dict(self.stop['cursor'], applied=7, inputs=2)),
+                        dict(original=dict(self.stop['original'], Staged=True)),
+                        dict(cursor=dict(self.stop['cursor'], rules='87654321')),
+                        dict(observations=dict(Paused=False, Tick=12))):
+            with self.assertRaisesRegex(ValueError, 'changed replay position'):
+                p.compare(row, dict(self.stop, **invalid))
+
+    def test_changed_receipt_recording_and_rebound_cursor(self):
+        self.record.write_bytes(b'{')
+        with self.assertRaisesRegex(ValueError, 'changed receipt'):
+            self.rows()
+        self.pin(self.stop)
+        self.match.write_bytes(b'other replay')
+        with self.assertRaisesRegex(ValueError, 'invalid SUITE cursor'):
+            self.rows()
+        self.stop['cursor'].update(sourceSha256=p.sha(self.match), inputs=2)
+        self.pin(self.stop)
+        with self.assertRaisesRegex(ValueError, 'invalid SUITE cursor'):
+            self.rows()
+        self.stop['cursor'].update(inputs=1)
+        for invalid in (dict(fingerprint='bad'), dict(Tick=1), dict(Applied=7),
+                        dict(original=dict(self.stop['original'], Staged=1))):
+            self.pin(dict(self.stop, **invalid))
+            with self.assertRaises(ValueError):
+                self.rows()
+
+    def test_no_silent_omission_or_unlabelled_inputs(self):
+        for kwargs in (dict(keys=['missing']), dict(keys=['hidden', 'hidden']), dict(find='unrelated')):
+            with self.assertRaises(ValueError):
+                self.rows(**kwargs)
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            self.rows(self.item, self.item)
+        for update in (dict(key='../escape'), dict(requires=[]), dict(assertions=['']), dict(workload=' '),
+                       dict(staged=0), dict(staged=True), dict(receiptSha256=''), dict(extra=True)):
+            with self.assertRaises(ValueError):
+                self.rows(dict(self.item, **update))
+        self.index.write_text('{"version":1,"version":1}')
+        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+            p.select(self.index, [], '')
+
+
+if __name__ == '__main__':
+    unittest.main()

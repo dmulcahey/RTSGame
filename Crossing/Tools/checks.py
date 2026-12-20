@@ -10,8 +10,10 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
+import affected
 import scenario
 from scenario import PROJECT, atomic, discovery, isolation, runner
 import submissions
@@ -152,6 +154,10 @@ def options(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", choices=("quick", "targeted", "integration", "full"))
     parser.add_argument("selectors", nargs="*", help="Suite key, cap:TAG, module path or control name")
+    parser.add_argument("--changed", action="append", metavar="PATH",
+                        help="Repeat for each repository-relative change. Targeted selects, full verifies coverage.")
+    parser.add_argument("--audit-selection", type=Path, metavar="RUN",
+                        help="On full, compare a completed affected run in this same sealed workspace")
     parser.add_argument("--plan", action="store_true", help="Print inventory and selected checks as JSON")
     parser.add_argument("--expect", type=Path, help="Reject checks missing from an earlier inventory")
     parser.add_argument("--out", type=Path, help="New private evidence directory")
@@ -166,6 +172,17 @@ def options(argv):
     opts = parser.parse_intermixed_args(argv)
     if not 0 < opts.timeout <= 86400:
         parser.error("Choose a positive timeout no greater than a day")
+    if opts.audit_selection and (opts.profile != "full" or opts.changed):
+        parser.error("--audit-selection requires full and takes changes from the prior run")
+    if opts.changed or opts.audit_selection:
+        if opts.profile not in ("targeted", "full") or opts.selectors:
+            parser.error("Use targeted or full without selectors for changed paths")
+        if opts.atlas or opts.blender or opts.worker or opts.pair:
+            parser.error("Affected checks require the default providers, worker and comparison inputs")
+        if opts.audit_selection:
+            opts.changed = runner.read(opts.audit_selection / "plan.json")["affected"]["changed"]
+        if not isinstance(opts.changed, list) or not opts.changed:
+            raise ValueError("Missing changed paths")
     return opts
 
 
@@ -259,6 +276,11 @@ class Suites:
     folder: Path
     argv: list
     assembly: str
+    build: str
+
+
+def build_id(build):
+    return scenario.fingerprint([build["source"], build["outputs"]])
 
 
 def execute(check):
@@ -267,13 +289,18 @@ def execute(check):
         code = scenario.batch(check.argv)
         receipt = runner.read(check.folder / "receipt.json")
         rows = receipt["results"]
+        frozen = check.folder / "build.json"
+        if (receipt["builds"] != 0 or receipt["build"] != scenario.digest(frozen)
+                or build_id(runner.read(frozen)) != check.build):
+            raise ValueError("Changed shared build inputs, configuration or outputs")
         if (receipt["complete"] is not True or receipt["assembly"] != check.assembly
                 or [r["key"] for r in rows] != check.keys
                 or [r["args"] for r in rows] != [["suite", k] for k in check.keys]
                 or receipt["failures"] != sum(bool(r["status"]) for r in rows)
                 or bool(code) != bool(receipt["failures"])):
             raise ValueError("Incomplete or inconsistent suite receipt")
-        return [(r["key"], r["status"], check.folder / r["key"] / "output.log") for r in rows]
+        return [(r["key"], r["status"], check.folder / r["key"] / "output.log",
+                 r.get("timing", {}), r.get("error")) for r in rows]
     work = check.log.with_suffix("")
     work.mkdir(mode=0o700)
     with check.log.open("xb") as stream, ExitStack() as stack:
@@ -281,6 +308,7 @@ def execute(check):
         if check.resource == "blender":
             from KitTransfer.Blender import background
             argv = stack.enter_context(background.command(*argv, work / "output"))
+        receipt = None
         try:
             with admission(check, work) as receipt:
                 if check.resource == "blender":
@@ -294,7 +322,55 @@ def execute(check):
         except subprocess.TimeoutExpired:
             stream.write(b"\nCheck exceeded its wall limit.\n")
             code = 124
-    return [(check.name, code, check.log)]
+    return [(check.name, code, check.log, receipt or {}, None)]
+
+
+def first_error(log):
+    with log.open(errors="replace") as lines:
+        for line in lines:
+            if re.match(r"^(?:.+:\d+: .+ ==> |FAIL:|ERROR:|[\w.]+(?:Exception|Error):|Expected |Check exceeded)", line):
+                return line.strip()[:320]
+
+
+def summarize(out, plan, order, results, started, blocker=None):
+    """Totals count admitted work, never concurrent wall time or guessed nested waits."""
+    failed = {}
+    timed = []
+    for key in order:
+        if key not in results:
+            continue
+        row = results[key]
+        if row["status"]:
+            failed.setdefault(row["cause"], []).append(key)
+        if "queue_s" in row and "run_s" in row:
+            timed.append(row)
+    missing = [k for k in order if k not in results]
+    report = dict(complete=blocker is None and not missing, blocker=blocker, missing=missing,
+                  passed=sum(r["status"] == 0 for r in results.values()), requested=len(order),
+                  failed=sum(map(len, failed.values())), causes=failed, review="pending",
+                  queue_s=round(sum(r["queue_s"] for r in timed), 4),
+                  run_s=round(sum(r["run_s"] for r in timed), 4), timed=len(timed),
+                  dispatch_s=round(time.monotonic() - started, 4),
+                  builds=plan.get("builds"), assembly=plan.get("assembly"),
+                  plan=scenario.digest(out / "plan.json"),
+                  firstFailure=next((k for k in order if k in results and results[k]["status"]), None),
+                  results=scenario.digest(out / "results.json") if (out / "results.json").is_file() else None)
+    if (out / "suites/receipt.json").is_file():
+        report["suiteReceipt"] = scenario.digest(out / "suites/receipt.json")
+    if "affected" in plan:
+        projected = set(plan["affected"]["checks"])
+        if "scorecard" in projected:
+            projected.add("diagnostic-build")
+        report["followup"] = plan["affected"]["followup"]
+        if plan["profile"] == "full":
+            baseline = plan.get("baseline", {}).get("statuses", {})
+            report["missedFailures"] = [k for k in order if k in results and k not in projected
+                                        and results[k]["status"]]
+            report["differentStatuses"] = [k for k in baseline if k in results
+                                           and baseline[k] != results[k]["status"]]
+    atomic(out / "summary.json", report)
+    print("Check summary", out / "summary.json", flush=True)
+    return int(bool(failed or missing or blocker or report.get("differentStatuses")))
 
 
 def dispatch(opts, plan):
@@ -314,17 +390,37 @@ def dispatch(opts, plan):
     order = selected.copy()
     if "scorecard" in selected and opts.worker is None:
         order.insert(order.index("scorecard"), "diagnostic-build")
+    started = time.monotonic()
     results = {}
+    try:
+        execute_plan(opts, plan, out, order, keys, results)
+        if plan.get("workspace") and affected.workspace_id() != plan["workspace"]:
+            raise ValueError("Changed workspace during affected checks")
+        if opts.audit_selection and affected.reference(opts.audit_selection, plan) != plan["baseline"]:
+            raise ValueError("Affected run changed during full checks")
+    except BaseException as exc:
+        summarize(out, plan, order, results, started, f"{type(exc).__name__} {exc}"[:320])
+        raise
+    return summarize(out, plan, order, results, started)
+
+
+def execute_plan(opts, plan, out, order, keys, results):
+    selected = plan["selected"]
+
     def record(job, rows):
         expected = job.keys if isinstance(job, Suites) else [job.name]
-        if [key for key, _, _ in rows] != expected:
+        if [row[0] for row in rows] != expected:
             raise ValueError(f"Missing or substituted results for {expected}")
-        for key, code, evidence in rows:
+        for key, code, evidence, timing, error in rows:
             if key not in order or key in results:
                 raise ValueError(f"Unexpected or duplicate execution {key}")
-            if type(code) is not int or not evidence.is_file():
+            if type(code) is not int or evidence.is_symlink() or not evidence.is_file():
                 raise ValueError(f"Invalid status or missing evidence for {key}")
-            results[key] = dict(status=code, evidence=str(evidence))
+            row = dict(status=code, evidence=str(evidence), log=scenario.digest(evidence))
+            row.update({k: timing[k] for k in ("queue_s", "run_s") if k in timing})
+            if code:
+                row["cause"] = error or first_error(evidence) or f"{key} exited with status {code}"
+            results[key] = row
             print("PASS" if code == 0 else "FAIL", key, evidence, flush=True)
         atomic(out / "results.json", {k: results[k] for k in order if k in results})
 
@@ -345,7 +441,7 @@ def dispatch(opts, plan):
         folder = out / "suites"
         argv = ["--no-build", "--out", str(folder), "--allow-native", str(opts.allow_native),
                 "--timeout", str(opts.timeout), "--jobs", str(cases), *keys]
-        ready.insert(0, Suites(keys, folder, argv, plan["assembly"]))
+        ready.insert(0, Suites(keys, folder, argv, plan["assembly"], plan["build"]))
         width -= cases - 1
     if ready:
         for index, rows in submissions.completed(execute, ready, min(len(ready), width)):
@@ -360,7 +456,6 @@ def dispatch(opts, plan):
         record(job, execute(job))
     if set(results) != set(order):
         raise ValueError("Mandatory checks were not dispatched")
-    return int(any(row["status"] for row in results.values()))
 
 
 def main(argv):
@@ -373,9 +468,18 @@ def main(argv):
     dll, build = scenario.prepare()
     names, capabilities = discovery.suites(dll)
     items = inventory(names)
-    selected = select(opts, capabilities, items)
     plan = dict(profile=opts.profile, assembly=scenario.digest(dll), builds=build["builds"],
-                inventory=items, selected=selected, capabilities=capabilities)
+                build=build_id(build), timeout=opts.timeout,
+                inventory=items, capabilities=capabilities)
+    if opts.changed:
+        plan["affected"] = affected.selection(opts.changed, capabilities, items)
+        if opts.profile == "targeted":
+            opts.selectors = plan["affected"]["checks"]
+        if not opts.plan or opts.audit_selection:
+            plan["workspace"] = affected.workspace_id()
+        if opts.audit_selection:
+            plan["baseline"] = affected.reference(opts.audit_selection, plan)
+    plan["selected"] = select(opts, capabilities, items)
     if opts.plan:
         print(json.dumps(plan, indent=2))
         return 0

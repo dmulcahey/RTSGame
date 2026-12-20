@@ -30,6 +30,97 @@ class Dispatch(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.choose(*args)
 
+    def test_changed_selection_uses_live_capabilities_and_explicit_owners(self):
+        keys = ("SCENARIOS SCALE DRILL_MANAGED SIGHT_SHOT RIDGE_ROLES WATCH_PRESSURE RIDGE_MANAGED "
+                "SCENARIO_LIMITS SAVE_HOST RECORDED_PAIR SITING ESTUARY TRAIL REACH LAYOUT "
+                "FUTURE_MOVE FUTURE_NET UNKNOWN").split()
+        caps = dict(movement=["FUTURE_MOVE"], network=["FUTURE_NET"], combat=["WATCH_PRESSURE"],
+                    interface=["LAYOUT"], memory=["SCENARIO_LIMITS"])
+        items = checks.inventory({k: dict(execution="managed") for k in keys})
+        for path, area, expected in (
+                ("Crossing/Assets/Core/FormationSlots.cs", "formation", "FUTURE_MOVE FUTURE_NET SCALE DRILL_MANAGED SCENARIOS"),
+                ("Assets/Client/RidgeSight.cs", "sight", "SIGHT_SHOT RIDGE_ROLES WATCH_PRESSURE FUTURE_NET LAYOUT"),
+                ("Assets/Walkers/Resources/WalkerPose.hlsl", "walker", "Tools/test_lod.py Tools/test_watch_stops.py"),
+                ("Assets/Valley/Resources/Valley/ValleyRiver.shader", "water", "Tools/test_watch.py SCALE"),
+                ("Assets/Core/MatchState.cs", "codec", "SCENARIOS SCENARIO_LIMITS SAVE_HOST RECORDED_PAIR"),
+                ("Assets/Client/RidgeAdmin.cs", "admin", "RIDGE_MANAGED REACH SCENARIOS FUTURE_NET"),
+                (".agents/skills/crossing-simulation/SKILL.md", "guides", "skill-shell Tools/test_workflow.py"),
+                ("Tests/SCENARIOS.md", "guides", "scenario-examples skill-shell")):
+            with self.subTest(path=path):
+                plan = checks.affected.selection([path], caps, items)
+                self.assertEqual(plan["area"], area)
+                self.assertTrue(set(expected.split()) <= set(plan["checks"]))
+                self.assertEqual(plan["checks"], [k for k in items if k in plan["checks"]])
+                self.assertNotIn("UNKNOWN", plan["checks"])
+                if area == "guides":
+                    self.assertNotIn("spelling", plan["checks"])  # The launcher scans game sources.
+                if area in ("walker", "water"):
+                    self.assertIn("offscreen Watch", " ".join(plan["followup"]))
+        with self.assertRaisesRegex(ValueError, "cap:network"):
+            checks.affected.selection(["Assets/Core/FormationSlots.cs"], {}, items)
+        del items["DRILL_MANAGED"]
+        with self.assertRaisesRegex(ValueError, "DRILL_MANAGED"):
+            checks.affected.selection(["Assets/Core/FormationSlots.cs"], caps, items)
+
+    def test_unknown_changes_require_full_coverage_and_native_trust(self):
+        paths = ["Assets/Client/RidgeSight.cs", "Assets/Core/MatchState.cs"]
+        for changes in ([paths[0], "new.cs"], paths, ["Tools/compile.py"], ["other/RidgeSight.cs"]):
+            plan = checks.affected.selection(changes, {}, self.items)
+            self.assertEqual(plan["checks"], self.choose("full"))
+            opts = checks.options(["targeted", "--changed", changes[0]])
+            with self.assertRaisesRegex(ValueError, "trusted helper"):
+                checks.dispatch(opts, dict(inventory=self.items, selected=plan["checks"]))
+        for changes in ([], ["/tmp/source"], ["../Assets/Core/MatchState.cs"], ["file", "Crossing/file"]):
+            with self.assertRaises(ValueError):
+                checks.affected.selection(changes, {}, self.items)
+        with patch("sys.stderr"):
+            for args in (["integration", "--changed", "x"], ["targeted", "A", "--changed", "x"],
+                         ["targeted", "--audit-selection", "run"], ["full", "--changed", "x", "--audit-selection", "run"]):
+                with self.assertRaises(SystemExit):
+                    checks.options(args)
+
+    def test_match_against_full_and_detect_omitted_failures(self):
+        inventory = {k: dict(provider="shell") for k in ("one.sh", "two.sh", "three.sh")}
+        partial = self.root / "partial"
+        plan = dict(inventory=inventory, capabilities={}, profile="targeted", build="inputs", timeout=12,
+                    workspace="source", assembly="dll", selected=["one.sh"],
+                    affected=dict(changed=["file"], area="fixture", checks=["one.sh"], followup=[]))
+        def run(opts, spec, failures):
+            def worker(job):
+                code = int(job.name in failures)
+                job.log.write_text("ValueError: same cause\n" if code else "ok")
+                return [(job.name, code, job.log, dict(queue_s=1, run_s=2), None)]
+            with patch.object(checks, "execute", worker), patch.object(checks.affected, "workspace_id", return_value="source"):
+                return checks.dispatch(opts, spec)
+        opts = checks.options(["targeted", "--jobs", "1", "--out", str(partial)])
+        self.assertEqual(run(opts, plan, []), 0)
+        prior = checks.affected.reference(partial, plan)
+        full = dict(plan, profile="full", selected=list(inventory), baseline=prior)
+        out = self.root / "full"
+        opts = checks.options(["full", "--jobs", "1", "--audit-selection", str(partial), "--out", str(out)])
+        self.assertEqual(run(opts, full, ["two.sh", "three.sh"]), 1)
+        summary = checks.runner.read(out / "summary.json")
+        self.assertEqual(summary["missedFailures"], ["two.sh", "three.sh"])
+        self.assertEqual(summary["differentStatuses"], [])
+        self.assertEqual(summary["firstFailure"], "two.sh")
+        self.assertEqual(summary["causes"], {"ValueError: same cause": ["two.sh", "three.sh"]})
+        self.assertEqual((summary["passed"], summary["failed"], summary["timed"]), (1, 2, 3))
+        self.assertEqual((summary["queue_s"], summary["run_s"]), (3, 6))
+        for key in ("build", "assembly", "timeout", "workspace", "inventory", "affected"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                checks.affected.reference(partial, dict(plan, **{key: "changed"}))
+        opts.out = self.root / "all-pass"
+        self.assertEqual(run(opts, full, []), 0)
+        opts.out = self.root / "changed"
+        self.assertEqual(run(opts, full, ["one.sh"]), 1)
+        self.assertEqual(checks.runner.read(opts.out / "summary.json")["differentStatuses"], ["one.sh"])
+        (partial / "check-001.log").write_text("edited")
+        with self.assertRaisesRegex(ValueError, "evidence"):
+            checks.affected.reference(partial, plan)
+        (partial / "results.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "mismatched"):
+            checks.affected.reference(partial, plan)
+
     def test_disappeared_module_is_not_success(self):
         plan = self.root / "plan.json"
         plan.write_text(json.dumps(dict(inventory=self.items)))
@@ -107,7 +198,7 @@ while not (Path(root) / other).is_file():
 
     def test_nested_suite_budget_and_reverse_completion(self):
         plan = dict(selected=["Tools/test_scale.py", "Tools/test_fixture.py", "A", "B", "skill-shell"],
-                    assembly="fixture", inventory={**self.items, "Tools/test_scale.py": dict(provider="python"),
+                    assembly="fixture", build="inputs", inventory={**self.items, "Tools/test_scale.py": dict(provider="python"),
                                                    "skill-shell": dict(provider="control")})
         def reverse(execute, jobs, width):
             batch = jobs[0]
@@ -119,10 +210,10 @@ while not (Path(root) / other).is_file():
                 job = jobs[index]
                 if index == 0:
                     self.assertEqual(job.keys, ["A", "B"])
-                    yield index, [(key, 0, Path(__file__)) for key in job.keys]
+                    yield index, [(key, 0, Path(__file__), {}, None) for key in job.keys]
                 else:
                     job.log.touch()
-                    yield index, [(job.name, 0, job.log)]
+                    yield index, [(job.name, 0, job.log, {}, None)]
         def writer(job):
             self.assertTrue(job.writes_project)
             self.assertIn("A", checks.runner.read(job.log.parent / "results.json"))
@@ -130,7 +221,7 @@ while not (Path(root) / other).is_file():
                 checks.admission(job, job.log.parent)
                 slot.assert_called_once_with("managed", 600, project=checks.PROJECT.parent)
             job.log.touch()
-            return [(job.name, 0, job.log)]
+            return [(job.name, 0, job.log, {}, None)]
         for limit in (1, 3):
             out = self.root / str(limit)
             opts = checks.options(["integration", "--jobs", str(limit), "--allow-native", "1", "--out", str(out)])
@@ -140,17 +231,29 @@ while not (Path(root) / other).is_file():
             self.assertEqual(list(checks.runner.read(out / "results.json")), plan["selected"])
 
     def test_exact_suite_receipt(self):
-        batch = checks.Suites(["A", "B"], self.root, [], "fixture")
+        frozen = self.root / "build.json"
+        build = dict(source=dict(profile="Release", files={"source.cs": "current"}), outputs={"Checks.dll": "fixture"})
+        checks.atomic(frozen, build)
+        batch = checks.Suites(["A", "B"], self.root, [], "fixture", checks.build_id(build))
         a, b = [dict(key=k, args=["suite", k], status=0) for k in batch.keys]
-        receipt = dict(complete=True, assembly=batch.assembly, results=[a, b], failures=0)
-        with patch.object(checks.scenario, "batch", return_value=0), patch.object(checks.runner, "read") as read:
-            read.return_value = receipt
+        receipt = dict(complete=True, assembly=batch.assembly, results=[a, b], failures=0,
+                       builds=0, build=checks.scenario.digest(frozen))
+        with patch.object(checks.scenario, "batch", return_value=0):
+            checks.atomic(self.root / "receipt.json", receipt)
             self.assertEqual([r[0] for r in checks.execute(batch)], batch.keys)
             for edit in (dict(complete=False), dict(assembly="changed"), dict(failures=1),
                          dict(results=[]), dict(results=[a]), dict(results=[a, a]),
                          dict(results=[b, a]), dict(results=[a, dict(b, args=["suite", "A"])])):
-                read.return_value = {**receipt, **edit}
+                checks.atomic(self.root / "receipt.json", {**receipt, **edit})
                 with self.assertRaisesRegex(ValueError, "suite receipt"):
+                    checks.execute(batch)
+            checks.atomic(self.root / "receipt.json", dict(receipt, builds=1))
+            with self.assertRaisesRegex(ValueError, "shared build"):
+                checks.execute(batch)
+            for source in (dict(build["source"], profile="Debug"), dict(build["source"], files={"source.cs": "changed"})):
+                checks.atomic(frozen, dict(build, source=source))
+                checks.atomic(self.root / "receipt.json", dict(receipt, build=checks.scenario.digest(frozen)))
+                with self.assertRaisesRegex(ValueError, "shared build"):
                     checks.execute(batch)
 
     def test_setup_failure_stops_dependents_even_with_leftover_outputs(self):
@@ -164,7 +267,7 @@ while not (Path(root) / other).is_file():
                     worker = out / "preflight/Release/diagnostics/artifacts/bin/a/b/Diagnostics"
                     worker.parent.mkdir(parents=True)
                     worker.touch()
-                return [(job.name, int(job.name == failed), job.log)]
+                return [(job.name, int(job.name == failed), job.log, {}, None)]
             opts = checks.options(["integration", "--out", str(out)])
             with patch.object(checks, "execute", side_effect=fixture), self.assertRaisesRegex(ValueError, "failed"):
                 checks.dispatch(opts, plan)
@@ -177,7 +280,7 @@ while not (Path(root) / other).is_file():
         for fault in ("interrupted", "missing", "duplicate", "swapped"):
             def partial(execute, jobs, width):
                 jobs[1].log.touch()
-                result = [(jobs[1].name, 0, jobs[1].log)]
+                result = [(jobs[1].name, 0, jobs[1].log, {}, None)]
                 yield int(fault != "swapped"), result
                 if fault == "interrupted":
                     raise KeyboardInterrupt
@@ -188,6 +291,7 @@ while not (Path(root) / other).is_file():
             with patch.object(checks.submissions, "completed", partial), \
                     self.assertRaises(KeyboardInterrupt if fault == "interrupted" else ValueError):
                 checks.dispatch(opts, plan)
+            self.assertFalse(checks.runner.read(out / "summary.json")["complete"])
             if fault != "swapped":
                 self.assertEqual(list(checks.runner.read(out / "results.json")), ["b.sh"])
 
