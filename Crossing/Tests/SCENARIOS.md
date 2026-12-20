@@ -35,15 +35,17 @@ The `recorded` fork retains the original decisions inside a recorded interval. C
 
 Use the [project Python environment](../Tools/dependencies/README.md). Pick canonical keys and check host requirements with `Tools/scenario.sh list --json`. A listed alias also works for a single suite. For example, `Tools/scenario.sh suite CROSSING_SCALE_OPENING` and `Tools/scenario.sh suite SCALE_OPENING` select the same checks. Unknown selectors and incorrect case fail. Use only one spelling per case in a batch.
 
-The batch launcher builds the checks once, runs each case in a separate process and writes a sealed receipt with input and output hashes. Every output must be a fresh directory. Run these examples in the same shell as the first case.
+The batch launcher prepares one Checks build, freezes the executable and submits independent cases to the [scheduler](../Tools/Scheduling.md). Each case gets a separate process, working directory, temporary files, home, recordings and log. The scheduler sets the default concurrency. Use `--jobs N` to cap submissions or `--jobs 1` to reproduce the plan serially. Give each run a fresh output directory. Run these examples in the same shell as the first case.
 
 ```sh
 Tools/scenario.sh list --json >"$cases/selectors.json"
-Tools/scenario.sh batch --out "$cases/batch" BOARD_LIBRARY
-Tools/scenario.sh batch --out "$cases/again" --no-build --compare "$cases/batch/receipt.json" BOARD_LIBRARY
+Tools/scenario.sh batch --out "$cases/batch" BOARD_LIBRARY LAYOUT
+Tools/scenario.sh batch --jobs 1 --out "$cases/again" --no-build --compare "$cases/batch/receipt.json" BOARD_LIBRARY LAYOUT
 ```
 
-Use the same selectors in the same order to compare outcomes. To test a mixture of commands, pass `--plan FILE` with a JSON array of objects. For example, `[{"key":"opening","args":["suite","BOARD_LIBRARY"]}]` names one output. Check each expected key, command and status in `receipt.json`. A complete receipt can contain failures. The comparison checks the ordered workload and recorded outcomes. Review the dependencies in `build.json` and the relevant script, recording, scenario, seed and configuration before reusing evidence.
+Use the same selectors in the same order to compare outcomes. To mix commands, pass `--plan FILE` with a JSON array of objects. For example, `[{"key":"opening","args":["suite","BOARD_LIBRARY"]}]` names one output. All inputs must exist before launch and stay unchanged. Finish a recording in one batch before using it in another. Keep actions that share state in one scenario.
+
+Console output can arrive out of order. The sealed `receipt.json` lists results in plan order. Check `complete`, every expected key and command, and `failures`. Each row links its log by hash and reports admission and execution times under `timing` when it owns a reservation. The comparison checks ordered commands, input hashes, status, pass counts and recorded outcomes. New suite receipts also compare the retained simulator and managed Drill histories by content, preserving duplicate counts. Retention can rotate older histories. Live network boards and native Drill timing vary, so use a fixed recording for exact replay comparisons. Review the dependencies in `build.json` and the relevant script, recording, scenario, seed and configuration before reusing evidence.
 
 `--no-build` refuses stale managed inputs or outputs. Omit it to rebuild. A native selector also needs a matching helper built with `Tools/host.sh`. Review the local binary and inputs and pass `--allow-native 1` explicitly on each trusted batch. Set `--wait SECONDS` to bound [admission to the simulation queue](../Tools/Scheduling.md) and `--timeout SECONDS` for each case. For an interrupted paid order, run the registered `SCALE` suite and inspect its power settlement history. A completed but blocked ticket remains paid until release or cancellation.
 
@@ -107,7 +109,7 @@ For a schema change, declare the version, allowed additions, defaults, field ali
 
 ## Repeat a failed batch case
 
-Use `Tools/scenario.sh batch --retry "$receipt" --first --out "$new"` for a **completed, sealed** failed batch. Omit `--first` to retry every failed command. Preserve the original directory, logs and referenced inputs. Review the commands before running them. The retry reads the original paths and uses the current build. Check both input and build hashes. Use `regress` on an individual bundle to recheck its pinned assertions. A partial or altered batch needs investigation and a fresh run from the approved plan.
+Use `Tools/scenario.sh batch --retry "$receipt" --first --out "$new"` for a **completed, sealed** failed batch. The first failure is the earliest failed case in plan order. Omit `--first` to retry every failed command. Preserve the original directory, logs, histories and referenced inputs. Review the commands before running them. The retry reads the original paths and uses the current build. Check both input and build hashes. Use `regress` on an individual bundle to recheck its pinned assertions. After interruption, inspect the partial receipt and logs, then run the approved plan again in a fresh directory. Only a sealed batch can authorize a retry or comparison.
 
 This deliberate negative control expects tick 90 at tick 89. Both attempts must fail on that exact assertion. Use only the disposable recording from the first example.
 

@@ -2,10 +2,12 @@
 from argparse import Namespace
 from contextlib import nullcontext
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -57,6 +59,92 @@ class Batches(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.plan("M", "N", allow_native=1, compare=prior)
 
+    def test_completion_order_cannot_change_coverage_or_retry(self):
+        rows = [dict(row, inputs={}) for row in self.plan("M", "N", allow_native=1)]
+        failed = [dict(row, status=2, error="expected", pass_lines=0, native=i == 1)
+                  for i, row in enumerate(rows)]
+        receipt = self.root / "receipt.json"
+        def collect(*responses, prior=None):
+            status = dict(jobs=2, results=[], complete=False, workload=scenario.workload(rows))
+            with patch.object(scenario.submissions, "completed", return_value=responses), patch("builtins.print"):
+                return scenario.execute([], rows, status, receipt, prior, time.monotonic())
+        self.assertEqual(collect((1, failed[1]), (0, failed[0])), failed)
+        self.assertEqual(runner.read(receipt)["firstFailure"], "M")
+        self.assertEqual(self.plan(retry=receipt, first=True), self.plan("M"))
+        for calls in ((), ((0, failed[0]),), ((0, failed[0]), (0, failed[0])),
+                      ((0, failed[1]), (1, failed[0])), ((-1, failed[1]),),
+                      ((0, dict(failed[0], inputs={"game": "changed"})), (1, failed[1]))):
+            with self.assertRaises(ValueError):
+                collect(*calls)
+        current = [dict(row, status=0, pass_lines=1, simulation={"sha256": "same"}) for row in failed]
+        prior = [current[0], dict(current[1], simulation={"sha256": "different"})]
+        self.assertEqual([r["status"] for r in collect(*enumerate(current), prior=prior)], [0, 1])
+
+    def test_frozen_runtime_and_private_writes(self):
+        original = self.root / "original"
+        original.write_bytes(b"assembly")
+        frozen = self.root / "frozen" / "checks"
+        expected = scenario.digest(original)
+        scenario.freeze(original, frozen, expected)
+        original.write_bytes(b"new")
+        self.assertEqual(frozen.read_bytes(), b"assembly")
+        self.assertFalse(frozen.stat().st_mode & 0o222)
+        with self.assertRaisesRegex(ValueError, "changed"):
+            scenario.freeze(original, self.root / "stale", expected)
+        projects = []
+        def check(dll, args, native, timeout, wait, *, project, env, stdout, **kw):
+            self.assertTrue(project.is_dir())
+            self.assertEqual(Path(env["HOME"]), project)
+            self.assertEqual(Path(env["TMPDIR"]), project)
+            self.assertEqual(Path(env["CROSSING_RECORD_DIR"]), project.parent / "records")
+            self.assertNotIn("CROSSING_RIDGE_FOCUS", env)
+            self.assertNotIn("RIDGE_SEEDS", env)
+            projects.append(project)
+            stdout.write(b"PASS isolated\n")
+            return 0
+        with patch.object(scenario, "invoke", side_effect=check), \
+             patch.dict(os.environ, CROSSING_RIDGE_FOCUS="1", RIDGE_SEEDS="5"):
+            for key in ("one", "two"):
+                item = (frozen, dict(key=key, args=["suite", "M"]), self.root,
+                        Namespace(timeout=3, wait=5), self.names, {}, ["suite", "M"])
+                self.assertEqual(scenario.submit(item)["status"], 0)
+        self.assertNotEqual(projects[0].parent, projects[1].parent)
+        self.assertFalse(any(p.exists() for p in projects))
+
+    def test_shared_recording_frozen_once_and_original_arguments_retained(self):
+        match = self.root / "record.rcm"
+        script = self.root / "script.json"
+        match.write_bytes(b"archive")
+        script.write_bytes(b"script")
+        first = dict(args=["verify", str(match)])
+        second = dict(args=["replay", str(match), "--at", "89", "--case", str(script)])
+        copies = {}
+        verify = scenario.freeze_inputs(first, self.root / "inputs", copies)
+        replay = scenario.freeze_inputs(second, self.root / "inputs", copies)
+        self.assertEqual(len(copies), 2)
+        self.assertEqual(verify[1], replay[1])
+        self.assertEqual(replay[2:5], ["--at", "89", "--case"])
+        self.assertEqual(first["args"][1], str(match))
+        self.assertEqual(second["inputs"], scenario.case_inputs(second["args"]))
+        match.write_bytes(b"changed")
+        self.assertEqual(Path(replay[1]).read_bytes(), b"archive")
+        self.assertEqual(Path(replay[5]).read_bytes(), b"script")
+        self.assertNotEqual(first["inputs"], scenario.case_inputs(first["args"]))
+
+    def test_simulation_comparison_counts_repeated_histories(self):
+        folder = self.root / "records/simulator/completed"
+        folder.mkdir(parents=True)
+        first = folder / "a.rcm"
+        first.write_bytes(b"same")
+        original = scenario.simulation(self.root, False)
+        second = first.rename(folder / "b.rcm")
+        self.assertEqual(original, scenario.simulation(self.root, False))
+        first.write_bytes(second.read_bytes())
+        self.assertNotEqual(original, scenario.simulation(self.root, False))
+        second.unlink()
+        first.write_bytes(b"different")
+        self.assertNotEqual(original, scenario.simulation(self.root, False))
+
     def test_retries_never_inherit_native_trust(self):
         prior = self.root / "receipt.json"
         rows = [dict(row, status=code) for row, code in zip(self.plan("M", "N", allow_native=1), (0, 2))]
@@ -79,6 +167,16 @@ class Batches(unittest.TestCase):
                                        Namespace(timeout=1, wait=0), self.names)
         self.assertIn("no passing assertions", result["error"])
         self.assertNotEqual(result["status"], 0)
+
+    def test_inherited_measurement_has_one_queue_and_nested_execution_window(self):
+        timing = {}
+        with patch.object(scenario.isolation, "slot", return_value=nullcontext({})) as slot, \
+             patch.object(scenario.runner, "command", return_value=subprocess.CompletedProcess([], 0)):
+            scenario.invoke("Checks.dll", ["suite", "M"], False, project=self.root, timing=timing)
+        slot.assert_called_once_with("native", 600, project=self.root)
+        self.assertTrue(timing["inherited"])
+        self.assertNotIn("queue_s", timing)
+        self.assertEqual(timing["run_s"], timing["ended_s"] - timing["started_s"])
 
     def test_stale_sibling_and_profile(self):
         out = self.root / "bin"

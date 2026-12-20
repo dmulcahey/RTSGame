@@ -7,18 +7,22 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 PROJECT = Path(__file__).resolve().parents[1]
 TESTS = PROJECT / "Tests"
 CHECKS = TESTS / "Checks.csproj"
 HOST = PROJECT / "Builds/Host/CrossingServer"
+FIELD_RULES = Path("Assets/StreamingAssets/field-rules.json")
 sys.path.insert(0, str(PROJECT / "Diagnostics"))
 sys.path.insert(0, str(PROJECT.parent / "benchmark"))
 import discovery
 import isolation
+import submissions
 import runner
 import projections
 import managed
@@ -41,7 +45,7 @@ def hashes(files):
 def harness():
     return hashes([Path(__file__), PROJECT / "Tools/scenario.sh", PROJECT / "Tools/python.sh",
                    PROJECT / "Tools/dependencies/requirements.txt", PROJECT / "Tools/toolchain.py",
-                   Path(managed.__file__), Path(projections.__file__), Path(isolation.__file__),
+                   Path(managed.__file__), Path(projections.__file__), Path(isolation.__file__), Path(submissions.__file__),
                    PROJECT.parent / "benchmark/isolation_sensors.py",
                    *(PROJECT / "Diagnostics" / name for name in
                      ("runner.py", "batch.py", "discovery.py", "coverage_registry.py", "registry.json"))])
@@ -104,10 +108,13 @@ def host_for(args, names):
     return args[0] == "regress" and "--allow-native" in args
 
 
-def invoke(dll, args, native, timeout=3600, wait=600, **options):
+def invoke(dll, args, native, timeout=3600, wait=600, *, project=None, timing=None, **options):
     args = list(args)
     cwd = Path.cwd()
-    if args and args[0] == "suite":
+    if project is not None:
+        # Batch cases have an already qualified, private runtime and absolute inputs.
+        cwd = project
+    elif args and args[0] == "suite":
         cwd = PROJECT
     elif args and args[0] == "regress":
         # The built-in rerun needs the project's helper and field rules.
@@ -122,15 +129,27 @@ def invoke(dll, args, native, timeout=3600, wait=600, **options):
             else:
                 args[i] = str(Path(args[i]).absolute())
                 i += 1
-    with isolation.slot("native", wait) as lease:
-        if native:
-            managed.require_host(PROJECT)
-        lease["result"] = runner.command(["dotnet", dll, "scenario", *args], cwd=cwd,
-                                         timeout=timeout, **options).returncode
-        return lease["result"]
+    lease = {}
+    try:
+        with isolation.slot("native", wait, project=project) as lease:
+            # An exclusive comparison owns the queue receipt for the entire
+            # batch. Keep the nested execution window without charging it again.
+            if timing is not None and not lease:
+                timing.update(inherited=True, started_s=time.monotonic())
+            if native and project is None:
+                managed.require_host(PROJECT)
+            lease["result"] = runner.command(["dotnet", dll, "scenario", *args], cwd=cwd,
+                                             timeout=timeout, **options).returncode
+            return lease["result"]
+    finally:
+        if timing is not None:
+            timing.update({k: lease[k] for k in ("queue_s", "started_s", "ended_s", "run_s") if k in lease})
+            if timing.get("inherited"):
+                timing["ended_s"] = time.monotonic()
+                timing["run_s"] = timing["ended_s"] - timing["started_s"]
 
 
-def paths(args):
+def paths(args, prepare_file=None):
     """Pin caller-relative files so a retry works from a different directory."""
     args = args.copy()
     files = []
@@ -144,14 +163,19 @@ def paths(args):
             if pos == len(args):
                 raise ValueError(f"Missing value for {args[pos-1]}")
         file = Path(args[pos]).absolute()
-        args[pos] = str(file)
+        args[pos] = str(prepare_file(file) if prepare_file else file)
         if args[0] == "regress":
             files.extend(file / name for name in ("managed.json", "case.json", "review.json", "failure.json",
                          "original.json", "original.rcm", "baseline.json", "prior.json") if (file / name).exists())
+            if (file / "managed.json").is_file():
+                for directory in (file, *file.glob("related-*")):
+                    files.extend(directory / name for name in ("history.rcm", "checkpoint.rcm", "failure.json",
+                                 "divergence.json", "attempt.rcm", "history.txt", "recent.json", "observation-error.json")
+                                 if (directory / name).exists())
         else:
             files.append(file)
         pos += 1
-    return args, files
+    return args, sorted(set(files))
 
 
 def reference(path, target, retry=False):
@@ -172,6 +196,10 @@ def reference(path, target, retry=False):
                 or not Path(build["source"]["profile"]["TargetPath"]).is_absolute()
                 or not Path(build["source"]["profile"]["TargetPath"]).match(target)):
             raise ValueError("Incomplete, changed or incompatible batch receipt")
+        if "workload" in data:
+            first = next((r["key"] for r in rows if r["status"]), None)
+            if workload(rows) != data["workload"] or first != data.get("firstFailure"):
+                raise ValueError("Changed batch workload or failure order")
     elif data["schema"] != 1 or retry or not data.get("revision") or not data.get("stage"):
         raise ValueError("Unknown receipt schema or unsupported historical retry")
     keys = set()
@@ -184,6 +212,8 @@ def reference(path, target, retry=False):
         if (log.is_symlink() or log.parent.is_symlink() or digest(log) != row["log"]
                 or type(row["status"]) is not int or type(row["pass_lines"]) is not int):
             raise ValueError(f"Changed log or invalid result for {key}")
+        if "simulation" in row and row["simulation"] != simulation(log.parent, row["native"]):
+            raise ValueError(f"Changed simulated histories for {key}")
     if parent != digest(path):
         raise ValueError("Reference changed during validation")
     return parent, rows
@@ -238,26 +268,101 @@ def cohort(opts, names, prior=None):
     return rows
 
 
-def run_case(dll, row, folder, opts, names):
-    args = row["args"].copy()
+def workload(rows):
+    return fingerprint([{k: r[k] for k in ("key", "args", "inputs")} for r in rows])
+
+
+def simulation(folder, native):
+    # .rcm includes the verified authoritative marks. Ignore random filenames
+    # and preserve multiplicity. Live hosts draw fresh boards and start slots.
+    root = folder / "records"
+    files = list(root.glob("simulator/completed/*.rcm"))
+    if not native:
+        files.extend(root.glob("drill/completed/*.drill"))
+    return dict(count=len(files), sha256=fingerprint(sorted(digest(f) for f in files)))
+
+
+def freeze(source, target, expected, executable=False):
+    """A rebuild in the source tree must never swap code under a running case."""
+    if source.is_symlink() or not source.is_file():
+        raise ValueError(f"Missing or linked runtime file {source}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+    target.chmod(0o500 if executable else 0o400)
+    if digest(target) != expected:
+        raise ValueError(f"Runtime changed during preparation: {source}")
+
+
+def case_inputs(args):
+    return {} if args[0] == "suite" else hashes(paths(args)[1])
+
+
+def freeze_inputs(row, folder, copies):
+    """Share each read-only match or script once. Preserve original paths for retry."""
+    args = row["args"]
+    if args[0] in ("suite", "regress"):
+        # A regression bundle must retain its actual ownership, permissions,
+        # links and adjacent evidence for the CLI's provenance checks.
+        row["inputs"] = case_inputs(args)
+        return args
+    row["inputs"] = {}
+    def pin(file):
+        if file not in copies:
+            target = folder / str(len(copies)) / file.name
+            expected = projections.digest(file)
+            freeze(file, target, expected)
+            copies[file] = target, expected
+        target, expected = copies[file]
+        row["inputs"][os.path.relpath(file, PROJECT)] = expected
+        return target
+    return paths(args, pin)[0]
+
+
+def automatic(args):
+    return args[0] == "regress" and len(args) > 1 and (Path(args[1]) / "managed.json").is_file()
+
+
+def runtime_files(args, names, allow_native):
+    """Only the Drill profiles read loose rules. Other suites use compiled data."""
+    suite = args[1] if args[0] == "suite" else None
+    bundle = automatic(args)
+    if host_for(args, names) or bundle and allow_native:
+        yield HOST
+    # Leave the private bundle's suite resolution to the original verifier.
+    if (suite in names and names[suite]["recording"] in ("ManagedDrill", "NativeDrill")
+            or bundle and (PROJECT / FIELD_RULES).exists()):
+        yield PROJECT / FIELD_RULES
+
+
+def run_case(dll, row, folder, opts, names, runtime=None, command=None):
+    args = (command or row["args"]).copy()
     if args[0] in ("record", "fork"):
         args.extend(["--output", str(folder / "history.rcm")])
-    if args[0] == "regress" and opts.allow_native and len(args) > 1 and (Path(args[1]) / "managed.json").is_file():
+    if automatic(args) and opts.allow_native:
         args.extend(["--allow-native", "1"])
     native = host_for(args, names)
     env = {k: v for k, v in os.environ.items() if not k.startswith("CROSSING_") and k != "RIDGE_SEEDS"}
     env["CROSSING_RECORD_DIR"] = str(folder / "records")
     log = folder / "output.log"
     started = time.monotonic()
-    observed = {}
+    observed = row.get("inputs", {})
+    timing = {}
     with log.open("xb") as stream:
         try:
-            files = paths(row["args"])[1] if args[0] != "suite" else []
-            observed = hashes(files)
-            code = invoke(dll, args, native, opts.timeout, opts.wait, env=env,
-                          stdout=stream, stderr=subprocess.STDOUT)
-            if observed != hashes(files):
-                raise ValueError("Inputs changed during the case")
+            with tempfile.TemporaryDirectory(prefix=".work-", dir=folder) as temporary:
+                project = Path(temporary)
+                env.update(dict.fromkeys(("HOME", "DOTNET_CLI_HOME", "TMPDIR", "TEMP", "TMP",
+                                          "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"), temporary))
+                # A server is launched relative to the case. DuelSession asks
+                # the OS to bind port zero and uses private pipes and tokens.
+                for path, expected in (runtime or {}).items():
+                    freeze(path, project / path.relative_to(PROJECT), expected, path == HOST)
+                if args[0] == "regress" and case_inputs(row["args"]) != observed:
+                    raise ValueError("Inputs changed before the case")
+                code = invoke(dll, args, native, opts.timeout, opts.wait, project=project, timing=timing,
+                              env=env, stdout=stream, stderr=subprocess.STDOUT)
+                if args[0] == "regress" and case_inputs(row["args"]) != observed:
+                    raise ValueError("Inputs changed during the case")
         except subprocess.TimeoutExpired:
             code = 124
             stream.write(f"\nERROR check exceeded {opts.timeout:g}s wall bound. Simulation progress unknown.\n".encode())
@@ -279,7 +384,7 @@ def run_case(dll, row, folder, opts, names):
     if not code and args[0] == "suite" and not passed:
         code = 1
         errors.append("The requested suite produced no passing assertions")
-    result = dict(**row, inputs=observed, seconds=time.monotonic()-started, status=code, pass_lines=passed,
+    result = dict(row, inputs=observed, seconds=time.monotonic()-started, timing=timing, status=code, pass_lines=passed,
                   recorded=recorded, log=digest(log), native=native)
     if code:
         result["error"] = (errors or tail or [f"Exited with status {code}"])[0]
@@ -287,11 +392,57 @@ def run_case(dll, row, folder, opts, names):
                                     if p.name in ("case.json", "review.json", "rerun.json", "failure.json")})
     elif args[0] in ("replay", "verify", "record", "fork"):
         result["outcome"] = result["log"]
+    elif args[0] == "suite":
+        result["simulation"] = simulation(folder, native)
     else:
         for baseline in folder.glob("records/regressions/*/baseline.json"):
             state = runner.read(baseline)
             result["outcome"] = {k: state[k] for k in ("first", "last", "final", "assertions", "evidence")}
     return result
+
+
+def submit(item):
+    dll, row, out, opts, names, runtime, command = item
+    folder = out / row["key"]
+    folder.mkdir(mode=0o700)
+    return run_case(dll, row, folder, opts, names, runtime, command)
+
+
+def execute(items, rows, status, receipt, prior, start):
+    """Persist completed cases in planned order even on an interrupted run."""
+    results = {}
+    prefix = 0
+    for i, result in submissions.completed(submit, items, status["jobs"]):
+        if (type(i) is not int or not 0 <= i < len(rows) or i in results
+                or type(result["status"]) is not int or type(result["pass_lines"]) is not int
+                or any(result[k] != v for k, v in rows[i].items())
+                or result["args"][0] == "suite" and not result["status"] and result["pass_lines"] < 1):
+            raise ValueError("Duplicate, unexpected or substituted case result")
+        if prior:
+            for field in ("status", "pass_lines", "recorded", "inputs", "outcome", "simulation"):
+                if field in prior[i] and result.get(field) != prior[i][field]:
+                    result.setdefault("error", f"{field} differs from reference")
+                    result["status"] = result["status"] or 1
+        results[i] = result
+        status["results"] = [results[k] for k in sorted(results)]
+        # --first always means the first failed selector, not the fastest one.
+        while prefix in results:
+            row = results[prefix]
+            if row["status"] and "firstFailure" not in status:
+                status.update(firstFailure=row["key"], firstFailureSeconds=time.monotonic()-start)
+                log = receipt.parent / row["key"] / "output.log"
+                print(f"First failure {row['key']}: {row['error']}\n{log}", file=sys.stderr)
+                print(f"Tools/scenario.sh batch --retry {shlex.quote(str(receipt))} --first --out NEW_FOLDER",
+                      file=sys.stderr)
+                if row["native"]:
+                    print("This retry needs --allow-native 1. Review the local host and bundle before granting trust.",
+                          file=sys.stderr)
+            prefix += 1
+        atomic(receipt, status)
+        print(result["key"], result["status"], result["pass_lines"], flush=True)
+    if prefix != len(rows) or workload(status["results"]) != status["workload"]:
+        raise ValueError("Incomplete batch workload")
+    return status["results"]
 
 
 def batch(argv):
@@ -303,6 +454,7 @@ def batch(argv):
     parser.add_argument("--compare", type=Path, help="Verify the same ordered cohort and outcomes")
     parser.add_argument("--allow-native", type=int, choices=(0, 1), default=0)
     parser.add_argument("--no-build", action="store_true", help="Reject a stale or absent build")
+    parser.add_argument("--jobs", type=submissions.jobs, help="Maximum concurrent submissions. Use 1 for serial order.")
     parser.add_argument("--timeout", type=float, default=3600, help="Wall seconds per command")
     parser.add_argument("--wait", type=float, default=600, help="Maximum simulation queue wait in seconds")
     parser.add_argument("keys", nargs="*")
@@ -315,51 +467,60 @@ def batch(argv):
     dll, build = prepare(opts.no_build)
     build["harness"] = harness()
     build["catalogue"] = projections.check(PROJECT)[0]
-    atomic(out / "build.json", build)
-    names, _ = discovery.suites(dll)
+    with tempfile.TemporaryDirectory(prefix=".runtime-", dir=out) as temporary:
+        runtime = Path(temporary) / "checks"
+        for name, expected in build["outputs"].items():
+            file = PROJECT / name
+            freeze(file, runtime / file.relative_to(dll.parent), expected)
+        return run_batch(opts, start, out, dll, build, runtime / dll.name)
+
+
+def run_batch(opts, start, out, dll, build, frozen):
+    names, _ = discovery.suites(frozen)
     target = str(dll.relative_to(PROJECT))
     source = opts.retry or opts.compare
     parent, prior = reference(source, target, bool(opts.retry)) if source else (None, None)
+    plan = digest(opts.plan) if opts.plan else None
     rows = cohort(opts, names, prior)
-    results = []
+    copies = {}
+    commands = [freeze_inputs(row, frozen.parent.parent / "inputs", copies) for row in rows]
+    required = {r["key"]: tuple(runtime_files(r["args"], names, opts.allow_native)) for r in rows}
+    runtime = {file for files in required.values() for file in files}
+    if HOST in runtime:
+        managed.require_host(PROJECT)
+    build["runtime"] = hashes(runtime)
+    pinned = {file: build["runtime"][str(file.relative_to(PROJECT))] for file in runtime}
+    atomic(out / "build.json", build)
     receipt = out / "receipt.json"
-    status = dict(schema=2, source=fingerprint(build["source"]), assembly=digest(dll), target=target,
+    status = dict(schema=2, source=fingerprint(build["source"]), assembly=digest(frozen), target=target,
                   harness=digest(Path(__file__)), build=digest(out / "build.json"), builds=build["builds"],
-                  setupSeconds=time.monotonic()-start, requested=len(rows), results=results, complete=False)
+                  setupSeconds=time.monotonic()-start, requested=len(rows), results=[], complete=False,
+                  workload=workload(rows), jobs=min(len(rows), submissions.width(opts.jobs, "native")))
     if source:
         mode = "compare" if opts.compare else "retry-first" if opts.first else "retry-all"
         status["prior"] = dict(path=str(source.resolve()), sha256=parent, mode=mode)
-    if any(host_for(r["args"], names) or r["args"][0] == "regress" and opts.allow_native for r in rows):
-        if HOST.exists():
-            status["host"] = digest(HOST)
+    if HOST in runtime:
+        status["host"] = pinned[HOST]
     atomic(receipt, status)
-    for i, row in enumerate(rows):
-        if siblings(dll) != build["outputs"] or "host" in status and digest(HOST) != status["host"]:
-            raise ValueError("Build output changed during batch")
-        folder = out / row["key"]
-        folder.mkdir(mode=0o700)
-        result = run_case(dll, row, folder, opts, names)
-        if opts.compare:
-            for field in ("status", "pass_lines", "recorded", "inputs", "outcome"):
-                if field in prior[i] and result.get(field) != prior[i][field]:
-                    result.setdefault("error", f"{field} differs from reference")
-                    result["status"] = result["status"] or 1
-        results.append(result)
-        if result["status"] and "firstFailure" not in status:
-            status.update(firstFailure=row["key"], firstFailureSeconds=time.monotonic()-start)
-            print(f"First failure {row['key']}: {result['error']}\n{folder / 'output.log'}", file=sys.stderr)
-            print(f"Tools/scenario.sh batch --retry {shlex.quote(str(receipt))} --first --out NEW_FOLDER",
-                  file=sys.stderr)
-            if result["native"]:
-                print("This retry needs --allow-native 1. Review the local host and bundle before granting trust.",
-                      file=sys.stderr)
-        atomic(receipt, status)
-        print(row["key"], result["status"], result["pass_lines"], flush=True)
+    items = ((frozen, row, out, opts, names, {p: pinned[p] for p in required[row["key"]]}, command)
+             for row, command in zip(rows, commands, strict=True))
+    results = execute(items, rows, status, receipt, prior if opts.compare else None, start)
+    if HOST in runtime:
+        managed.require_host(PROJECT)
     if (inputs() != build["source"] or siblings(dll) != build["outputs"] or harness() != build["harness"]
             or projections.check(PROJECT)[0] != build["catalogue"]
             or source and parent != digest(source)
-            or "host" in status and digest(HOST) != status["host"]):
-        raise ValueError("Source, profile or binary changed during batch. Results remain unsealed.")
+            or opts.plan and plan != digest(opts.plan)
+            or digest(out / "build.json") != status["build"]
+            or hashes(runtime) != build["runtime"]
+            or any(projections.digest(file) != expected or projections.digest(copy) != expected
+                   for file, (copy, expected) in copies.items())
+            or any(digest(frozen.parent / (PROJECT / name).relative_to(dll.parent)) != expected
+                   for name, expected in build["outputs"].items())
+            or any(row["args"][0] == "regress" and case_inputs(row["args"]) != row["inputs"]
+                   or "simulation" in row and row["simulation"] != simulation(out / row["key"], row["native"])
+                   or digest(out / row["key"] / "output.log") != row["log"] for row in results)):
+        raise ValueError("Source, input, log, profile or binary changed during batch. Results remain unsealed.")
     status.update(complete=True, seconds=time.monotonic()-start,
                   failures=sum(bool(r["status"]) for r in results))
     atomic(receipt, status)
@@ -379,7 +540,7 @@ def main(argv):
         if not usage:
             raise ValueError("ScenarioCommand.Usage is missing")
         print(usage[1].replace('""', '"'))
-        print("Tools/scenario.sh batch --out NEW_FOLDER [--compare RECEIPT] SUITE... (batch --help for options)")
+        print("Tools/scenario.sh batch --out NEW_FOLDER [--jobs N] [--compare RECEIPT] SUITE... (batch --help for options)")
         return 0
     dll, _ = prepare()
     names = discovery.suites(dll)[0] if argv[:1] == ["suite"] else {}

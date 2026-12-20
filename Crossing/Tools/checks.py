@@ -1,7 +1,7 @@
 """Plan and dispatch Crossing checks. Suite names and policies come from Checks.dll."""
 import argparse
-from contextlib import nullcontext
-from collections import defaultdict
+from contextlib import ExitStack, nullcontext
+from dataclasses import dataclass
 import importlib
 import json
 import os
@@ -14,12 +14,16 @@ import unittest
 
 import scenario
 from scenario import PROJECT, atomic, discovery, isolation, runner
+import submissions
 
 TOOLS = PROJECT / "Tools"
 BENCH = PROJECT.parent / "benchmark/run-comparison.sh"
 DOC = PROJECT / "Tests/SCENARIOS.md"
 SKILLS = PROJECT.parent / ".agents/skills"
 ROOTS = ("Tools", "Diagnostics", "Tests")
+# Most modules use private fixtures. The scale resolver actually builds in
+# Builds/Tools/Scale and must reserve the source project for that operation.
+PROJECT_TESTS = {"Tools/test_scale.py": "managed"}
 
 
 def unit_checks(paths):
@@ -154,6 +158,8 @@ def options(argv):
     parser.add_argument("--plan", action="store_true", help="Print inventory and selected checks as JSON")
     parser.add_argument("--expect", type=Path, help="Reject checks missing from an earlier inventory")
     parser.add_argument("--out", type=Path, help="New private evidence directory")
+    parser.add_argument("--jobs", type=submissions.jobs,
+                        help="Limit simultaneous checks including suite cases (default: scheduler profile, 1: serial)")
     parser.add_argument("--atlas", action="store_true", help="Also run Atlas Python checks outside full")
     parser.add_argument("--blender", action="store_true", help="Also run background Blender controls outside full")
     parser.add_argument("--worker", type=Path, help="Existing trusted local Diagnostics worker")
@@ -166,75 +172,136 @@ def options(argv):
     return opts
 
 
-def jobs(opts, out, plan):
-    """Group Python imports by directory and interpreter, never across providers."""
-    groups = defaultdict(list)
-    checks = plan["selected"]
-    for name in checks:
+def independent(plan):
+    """One interpreter and private fixture directory per module."""
+    atlas = None
+    for name in plan["selected"]:
         kind = plan["inventory"][name]["provider"]
-        if kind in ("managed", "native"):
+        if kind in ("managed", "native", "diagnostic", "examples") or name.endswith("/test_route.py"):
             continue
         if kind in ("python", "atlas"):
-            if name.endswith("/test_route.py"):
-                yield [name], [sys.executable, "-B", Path(__file__).resolve(), "_unit", PROJECT / name]
-            else:
-                groups[(kind, (PROJECT / name).parent)].append(name)
+            if kind == "atlas" and not atlas:
+                import toolchain
+                atlas = toolchain.resolve("atlas")["paths"]["python"]
+            yield name, [atlas if kind == "atlas" else sys.executable, "-B",
+                         Path(__file__).resolve(), "_unit", PROJECT / name], PROJECT_TESTS.get(name, "light")
         elif kind == "shell":
-            yield [name], ["bash", "-n", PROJECT / name]
+            yield name, ["bash", "-n", PROJECT / name], "light"
         elif kind == "control":
-            yield [name], controls()[name]
-        elif kind == "examples":
-            # These are the maintained, local scenario recipes. They share
-            # one disposable shell context and create their own private cases.
-            parts = re.findall(r"^```sh\n(.*?)^```$", DOC.read_text(), re.M | re.S)
-            if not parts or not all(p.strip() for p in parts):
-                raise ValueError("No scenario command examples")
-            yield [name], ["bash", "-euo", "pipefail", "-c", "\n".join(parts)]
+            yield name, controls()[name], "light"
         elif kind == "blender":
-            from KitTransfer.Blender import background
-            with background.command(PROJECT / name, out / Path(name).stem) as command:
-                yield [name], command
-    for (kind, _), modules in groups.items():
-        python = sys.executable
-        if kind == "atlas":
-            import toolchain
-            python = toolchain.resolve("atlas")["paths"]["python"]
-        yield modules, [python, "-B", Path(__file__).resolve(), "_unit", *(PROJECT / k for k in modules)]
+            yield name, [PROJECT / name], "blender"
+        else:
+            raise ValueError(f"Unknown provider {kind} for {name}")
+
+
+def deferred(opts, out, checks, results):
+    """The examples reuse the build. Measurements and fixtures retain their ordering."""
+    if "scenario-examples" in checks:
+        parts = re.findall(r"^```sh\n(.*?)^```$", DOC.read_text(), re.M | re.S)
+        if not parts or not all(p.strip() for p in parts):
+            raise ValueError("No scenario command examples")
+        yield "scenario-examples", ["bash", "-euo", "pipefail", "-c", "\n".join(parts)], None
+    for name in checks:
+        if name.endswith("/test_route.py"):
+            yield name, [sys.executable, "-B", Path(__file__).resolve(), "_unit", PROJECT / name], "measure"
     if "scorecard" in checks:
         worker = opts.worker
         if worker is None:
             if not (TOOLS / "compile.py").is_file():
                 raise ValueError("Supply --worker or install the diagnostic preflight provider")
             build = out / "preflight"
-            yield ["diagnostic-build"], [TOOLS / "check.sh", "preflight", "--target", "diagnostics", "--output", build]
+            yield "diagnostic-build", [TOOLS / "check.sh", "preflight", "--target", "diagnostics", "--output", build], None
+            if results["diagnostic-build"]["status"]:
+                raise ValueError("Diagnostic preflight failed. Scorecard and dependent comparison were not run.")
             workers = list(build.glob("Release/diagnostics/artifacts/bin/*/*/Diagnostics"))
             if len(workers) != 1:
                 raise ValueError("No unique diagnostic worker after preflight")
             worker = workers[0]
-        yield ["scorecard"], [BENCH, "--scorecard", "--worker", worker.resolve(strict=True), "--out", out / "scorecard"]
+        yield "scorecard", [BENCH, "--scorecard", "--worker", worker.resolve(strict=True), "--out", out / "scorecard"], None
     if "compare" in checks:
+        if not opts.pair and results["scorecard"]["status"]:
+            raise ValueError("Scorecard failed. Its comparison was not run.")
         pair = opts.pair or [out / "scorecard" / name for name in ("none", "none-repeat")]
-        yield ["compare"], [sys.executable, "-B", PROJECT / "Diagnostics/compare.py",
-                            *(p.resolve(strict=True) for p in pair)]
+        yield "compare", [sys.executable, "-B", PROJECT / "Diagnostics/compare.py",
+                          *(p.resolve(strict=True) for p in pair)], "light"
 
 
-def admission(names, argv, plan):
-    if "--background" in argv:
-        return isolation.slot("blender", 600)
-    if any(name.endswith("/test_route.py") for name in names):
+@dataclass
+class Check:
+    name: str
+    argv: list
+    resource: str | None
+    log: Path
+    project: Path
+    timeout: float
+
+    @property
+    def writes_project(self):
+        return self.name in PROJECT_TESTS
+
+
+def admission(check, work):
+    if check.resource == "measure":
         return isolation.slot("measure", 1800)
-    # Do not let a preparation or test wrapper donate an unrelated lease to
-    # simulation, preflight, or a scorecard that measures execution time.
-    if (names[0] in ("diagnostic-build", "scorecard") or
-            plan["inventory"].get(names[0], {}).get("provider") == "examples"):
+    if not check.resource:
+        # These launchers take their own leases by phase.
         return nullcontext()
-    # Unit modules may exercise the managed compiler against fixture inputs.
-    if "_unit" in argv:
-        return isolation.slot("managed", 600)
-    return isolation.slot("light", 600)
+    project = check.project.parent if check.writes_project else work
+    return isolation.slot(check.resource, 600, project=project)
+
+
+@dataclass
+class Suites:
+    keys: list
+    folder: Path
+    argv: list
+    assembly: str
+
+
+def execute(check):
+    """Workers own their command environment. Only the parent publishes results."""
+    if isinstance(check, Suites):
+        code = scenario.batch(check.argv)
+        receipt = runner.read(check.folder / "receipt.json")
+        rows = receipt["results"]
+        if (receipt["complete"] is not True or receipt["assembly"] != check.assembly
+                or [r["key"] for r in rows] != check.keys
+                or [r["args"] for r in rows] != [["suite", k] for k in check.keys]
+                or receipt["failures"] != sum(bool(r["status"]) for r in rows)
+                or bool(code) != bool(receipt["failures"])):
+            raise ValueError("Incomplete or inconsistent suite receipt")
+        return [(r["key"], r["status"], check.folder / r["key"] / "output.log") for r in rows]
+    work = check.log.with_suffix("")
+    work.mkdir(mode=0o700)
+    with check.log.open("xb") as stream, ExitStack() as stack:
+        argv = check.argv
+        if check.resource == "blender":
+            from KitTransfer.Blender import background
+            argv = stack.enter_context(background.command(*argv, work / "output"))
+        try:
+            with admission(check, work) as receipt:
+                if check.resource == "blender":
+                    argv = background.scheduled(argv)
+                env = dict(os.environ, TMPDIR=str(work), TMP=str(work), TEMP=str(work))
+                process = runner.command(argv, cwd=check.project, timeout=check.timeout, stdout=stream,
+                                         stderr=subprocess.STDOUT, env=env)
+                code = process.returncode
+                if receipt is not None:
+                    receipt["result"] = code
+        except subprocess.TimeoutExpired:
+            stream.write(b"\nCheck exceeded its wall limit.\n")
+            code = 124
+    return [(check.name, code, check.log)]
 
 
 def dispatch(opts, plan):
+    selected = plan["selected"]
+    keys = [key for key in selected if plan["inventory"][key]["provider"] in ("managed", "native")]
+    if any(plan["inventory"][key]["provider"] == "native" for key in keys) and not opts.allow_native:
+        raise ValueError("Native suites require a trusted helper. Supply --allow-native 1.")
+    if "compare" in selected and "scorecard" not in selected and not opts.pair:
+        raise ValueError("Select scorecard or supply --pair LEFT RIGHT for compare")
     if opts.out:
         out = opts.out.resolve()
         out.mkdir(parents=True, mode=0o700)
@@ -242,46 +309,54 @@ def dispatch(opts, plan):
         out = Path(tempfile.mkdtemp(prefix="Crossing-checks-")).resolve()
     atomic(out / "plan.json", plan)
     print(f"Check evidence {out}", flush=True)
-    selected = plan["selected"]
+    order = selected.copy()
+    if "scorecard" in selected and opts.worker is None:
+        order.insert(order.index("scorecard"), "diagnostic-build")
     results = {}
-    def record(keys, code, evidence):
-        for key in keys:
-            if key in results:
-                raise ValueError(f"Duplicate execution {key}")
+    def record(job, rows):
+        expected = job.keys if isinstance(job, Suites) else [job.name]
+        if [key for key, _, _ in rows] != expected:
+            raise ValueError(f"Missing or substituted results for {expected}")
+        for key, code, evidence in rows:
+            if key not in order or key in results:
+                raise ValueError(f"Unexpected or duplicate execution {key}")
+            if type(code) is not int or not evidence.is_file():
+                raise ValueError(f"Invalid status or missing evidence for {key}")
             results[key] = dict(status=code, evidence=str(evidence))
-        print("PASS" if code == 0 else "FAIL", *keys, evidence, flush=True)
-        atomic(out / "results.json", results)
+            print("PASS" if code == 0 else "FAIL", key, evidence, flush=True)
+        atomic(out / "results.json", {k: results[k] for k in order if k in results})
 
-    keys = [key for key in selected if plan["inventory"][key]["provider"] in ("managed", "native")]
+    def task(index, spec):
+        return Check(*spec, out / f"check-{index:03d}.log", PROJECT, opts.timeout)
+
+    providers = [task(i, spec) for i, spec in enumerate(independent(plan), 1)]
+    # Avoid racing the batch's build verification for the project lease.
+    ready = [job for job in providers if not job.writes_project]
+    resources = {job.resource for job in ready}
     if keys:
+        resources.add("native")
+    width = submissions.width(opts.jobs, *resources)
+    if keys:
+        # Count the cases inside the batch against the same submission limit.
+        # Keep one lane for independent providers when the budget permits it.
+        cases = min(len(keys), submissions.width(opts.jobs, "native"), max(1, width - 1) if ready else width)
         folder = out / "suites"
-        code = scenario.batch(["--no-build", "--out", str(folder), "--allow-native", str(opts.allow_native),
-                               "--timeout", str(opts.timeout), *keys])
-        receipt = runner.read(folder / "receipt.json")
-        if not receipt["complete"] or [r["key"] for r in receipt["results"]] != keys:
-            raise ValueError("Incomplete suite receipt")
-        for row in receipt["results"]:
-            record([row["key"]], row["status"], folder / row["key"] / "output.log")
-        if bool(code) != bool(receipt["failures"]):
-            raise ValueError("Inconsistent suite exit")
-    for i, (names, argv) in enumerate(jobs(opts, out, plan), 1):
-        log = out / f"check-{i:03d}.log"
-        with log.open("xb") as stream:
-            try:
-                with admission(names, argv, plan) as receipt:
-                    if "--background" in argv:
-                        from KitTransfer.Blender import background
-                        argv = background.scheduled(argv)
-                    process = runner.command(argv, cwd=PROJECT, timeout=opts.timeout, stdout=stream,
-                                             stderr=subprocess.STDOUT, env={**os.environ, "TMPDIR": str(out)})
-                    code = process.returncode
-                    if receipt is not None:
-                        receipt["result"] = code
-            except subprocess.TimeoutExpired:
-                stream.write(b"\nCheck exceeded its wall limit.\n")
-                code = 124
-        record(names, code, log)
-    if any(key not in results for key in selected):
+        argv = ["--no-build", "--out", str(folder), "--allow-native", str(opts.allow_native),
+                "--timeout", str(opts.timeout), "--jobs", str(cases), *keys]
+        ready.insert(0, Suites(keys, folder, argv, plan["assembly"]))
+        width -= cases - 1
+    if ready:
+        for index, rows in submissions.completed(execute, ready, min(len(ready), width)):
+            if type(index) is not int or not 0 <= index < len(ready):
+                raise ValueError("Unexpected provider index")
+            record(ready[index], rows)
+    for job in providers:
+        if job.writes_project:
+            record(job, execute(job))
+    for i, spec in enumerate(deferred(opts, out, selected, results), len(providers) + 1):
+        job = task(i, spec)
+        record(job, execute(job))
+    if set(results) != set(order):
         raise ValueError("Mandatory checks were not dispatched")
     return int(any(row["status"] for row in results.values()))
 
