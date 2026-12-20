@@ -333,7 +333,11 @@ Shader "Crossing/ValleyRiver"
                 }
                 float through = LinearEyeDepth(FrontDepth(query), _ZBufferParams);
                 // Reject offsets that cross the silhouette of a foreground bank.
-                if (through <= depth + .025) { query = uv; through = bottom; }
+                // A shift sized for deep water can also land on a submerged
+                // foreground ledge. That short optical path cannot support
+                // the deep offset. Keep it from cloning the rim offshore.
+                float front = _Sheltered > .5 ? max(.025, min(6.,thickness) * .40) : .025;
+                if (through <= depth + front) { query = uv; through = bottom; }
                 path = clamp(through-depth,0,12);
                 if (_Sheltered > .5)
                 {

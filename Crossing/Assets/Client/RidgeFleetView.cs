@@ -187,6 +187,16 @@ namespace Crossing
 
         // These are exposed crowns above a wet seam. No stock indicator,
         // empty tray, ore or reflection persists once observation ends.
+        // Fraction of the surveyed radius along and across a broken vein,
+        // horizontal extent and exposed height in native metres. Keep the
+        // richest outcrop at the survey pin until the last load is gone.
+        private static readonly (float along,float across,float size,float height)[] Outcrops =
+        {
+            (0,0,1.26f,.239f), (-.77f,.09f,1.08f,.212f), (.79f,-.13f,.96f,.162f),
+            (.23f,.75f,.89f,.212f), (-.12f,-.79f,.99f,.188f), (-.57f,.19f,.82f,.115f),
+            (.18f,-.07f,.81f,.134f), (.11f,.57f,.74f,.086f), (.66f,-.31f,.68f,.105f)
+        };
+
         private void PresentShoals(DuelView v)
         {
             var map=v.Layout;
@@ -203,16 +213,18 @@ namespace Crossing
                 if(group==null)
                 {
                     group=shoals[n]=Child(root,"Wet seam "+n);
-                    // A boat stops on the seam centre. Keep the crowns fixed
-                    // around the working reach of its rake rather than moving
-                    // a pile out from under the bow when the boat arrives.
-                    const int clusters=9;
-                    for(int j=0;j<clusters;j++)
+                    // Use the cargo crystals as a shallow outcrop. Bed the
+                    // broad foot just below the surface so refraction cannot
+                    // split the mound into an island and a detached rim.
+                    const float rockTip=.599f, bed=.096f;
+                    var strike=Quaternion.Euler(0,13+53*n,0);
+                    for(int j=0;j<Outcrops.Length;j++)
                     {
-                        var direction=Quaternion.Euler(0,(j*135+37*n)%360,0)*Vector3.forward;
-                        float distance=j==0 ? 0 : RidgeIndustry.WetRadius-.70f-(j%3)*.09f;
-                        var node=RidgeKit.Place(group,"MarineOre",direction*distance+Vector3.down*.36f,works);
-                        node.localRotation=Quaternion.Euler(0,121*j+37*n,0);
+                        var (along,across,size,height)=Outcrops[j];
+                        var offset=strike*new Vector3(along,0,across)*RidgeIndustry.WetRadius;
+                        var node=RidgeKit.Place(group,"MarineOre",offset-Vector3.up*bed,works);
+                        node.localRotation=Quaternion.Euler(0,107*j+37*n,0);
+                        node.localScale=new Vector3(size,(height+bed)/rockTip,.87f*size);
                     }
                 }
                 var p=map.Site(i);
