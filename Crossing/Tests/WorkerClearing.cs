@@ -35,6 +35,7 @@ namespace Crossing
             }
             FellTerms();
             HiddenFelling();
+            PublicationChecks();
         }
 
         private static Duel CutBoard(RidgeMap map,bool solo=false,bool fog=true)
