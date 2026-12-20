@@ -30,15 +30,25 @@ namespace Crossing
     internal sealed class DuelOrders
     {
         internal const int Window = 2 * RidgeCapacity.Wire.Orders;
+        // Allow one completed window while the next is submitted. Stop at
+        // admission instead of discarding a decision already made by the host.
+        internal const int DecisionLimit = 2 * Window;
+        // Each order can produce a further transition. Allow for the jobs
+        // and routes already active before the client stopped draining too.
+        internal const int TransitionReserve = 3 * RidgeCapacity.Wire.Mobile;
+        internal const int OutcomeLimit = 2 * DecisionLimit + TransitionReserve;
         private readonly Queue<(long Sequence, Directive Order)> outgoing = new Queue<(long, Directive)>();
         private readonly Queue<OrderReceipt> receipts = new Queue<OrderReceipt>();
         private readonly (Directive Order, long Enqueued)[] waiting = new (Directive, long)[Window];
         private long received;
+        private int unreadDecisions;
         internal long Submitted { get; private set; }
         internal int Count => outgoing.Count;
 
         internal bool Fits(int count) => count > 0 && count <= RidgeCapacity.Wire.Orders - Count &&
-            count <= Window - (Submitted - received) && Submitted <= long.MaxValue - count;
+            count <= Window - (Submitted - received) && Submitted <= long.MaxValue - count &&
+            count <= DecisionLimit - unreadDecisions - (Submitted - received) &&
+            2 * (Submitted - received + count) <= OutcomeLimit - TransitionReserve - receipts.Count;
 
         internal long Enqueue(Directive order)
         {
@@ -61,6 +71,7 @@ namespace Crossing
         {
             if (receipts.Count == 0) { receipt = default; return false; }
             receipt = receipts.Dequeue();
+            if (receipt.Decision) unreadDecisions--;
             return true;
         }
 
@@ -84,7 +95,7 @@ namespace Crossing
                 }
                 additions++;
             }
-            if (additions > BattleEvent.Backlog - receipts.Count) throw new InvalidDataException();
+            if (additions > OutcomeLimit - receipts.Count) throw new InvalidDataException();
             foreach (var (sequence, result) in batch)
             {
                 if (sequence == 0) receipts.Enqueue(new OrderReceipt(0, default, 0, result));
@@ -92,6 +103,7 @@ namespace Crossing
                 {
                     var input = waiting[sequence % Window];
                     receipts.Enqueue(new OrderReceipt(sequence, input.Order, input.Enqueued, result));
+                    unreadDecisions++;
                     received = sequence;
                 }
             }

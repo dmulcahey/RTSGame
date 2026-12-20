@@ -764,21 +764,29 @@ internal static partial class NetworkChecks
         Wait(() => link.Closed, "volley stream did not close");
         var delivered = link.Consume() ?? throw new InvalidOperationException("terminal frame lost");
         PrivateView(delivered);
-        Require(delivered.Winner == 0 && delivered.Tick == 92 && delivered.Events.Length == expected.Count &&
-            delivered.EventSerial == expected.Count, "skipping snapshots lost the final view or unread impacts");
-        for (int i = 0; i < expected.Count; i++)
+        int retired = expected.FindLastIndex(e=>delivered.Tick-e.Tick>=BattleEvent.Lifetime)+1;
+        Require(retired>0 && retired<expected.Count && delivered.EffectsThrough==retired &&
+            delivered.Winner == 0 && delivered.Tick == 92 && delivered.Events.Length == expected.Count-retired &&
+            delivered.EventSerial == expected.Count, "lost final view or wrong event expiry");
+        var final = duel.View(0);
+        Require(final.Stock==delivered.Stock && final.Units.Length==delivered.Units.Length &&
+            Array.TrueForAll(final.Units, actor=>Actor(delivered,actor.Id).Health==actor.Health) &&
+            !Array.Exists(delivered.Units,c=>c.Id==expected[0].Target), "lost repair charge, health or destruction");
+        for (int i = retired; i < expected.Count; i++)
         {
             var a = expected[i];
-            var b = delivered.Events[i];
+            var b = delivered.Events[i-retired];
             Require(a.Serial == b.Serial && a.Tick == b.Tick && a.Source == b.Source && a.Target == b.Target &&
                 a.X == b.X && a.Y == b.Y && a.TX == b.TX && a.TY == b.TY && a.Damage == b.Damage &&
                 a.Lethal == b.Lethal && a.Repaired == b.Repaired,
                 $"event {i + 1} was changed, dropped or delivered out of order");
         }
         int repairs = Array.FindAll(delivered.Events, e => e.Repaired > 0).Length;
-        Require(repairs == 1, "paid service missing or replayed across skipped snapshots");
+        Require(expected.FindAll(e=>e.Repaired>0).Count==1 &&
+            repairs==expected.GetRange(retired,expected.Count-retired).FindAll(e=>e.Repaired>0).Count,
+            "paid service missing or replayed across skipped snapshots");
         Require(link.Consume() == null, "consumer replayed an unchanged terminal batch");
-        Console.WriteLine($"PASS 70 simultaneous shooters, first lethal retained, {expected.Count - repairs} impacts and one repair in order through both coalescers");
+        Console.WriteLine($"PASS 70 simultaneous shooters, destruction and paid repair preserved, {retired} cues expired, {delivered.Events.Length} delivered once");
     }
 
     // Repeat a recorded first volley with fresh serials to hit the transport
@@ -821,33 +829,27 @@ internal static partial class NetworkChecks
                     "sender rejected a batch within its advertised capacity");
             Require(serial == 1023 && writer.Send(Batch(1)) && serial == 1024, "last event slot lost");
             var extra = Batch(1);
-            if (server)
-            {
-                Require(!writer.Send(extra) && !writer.Send(extra), "saturated sender silently lost an impact");
-            }
-            else
+            extra.Winner = 0;
+            if (!server)
             {
                 gate.Release.TrySetResult();
                 Wait(() => link.Latest?.EventSerial == BattleEvent.Backlog, "inbox rejected its last valid event");
-                Require(!link.Closed && writer.Send(extra), "sender stopped before testing client saturation");
             }
+            Require(!link.Closed && writer.Send(extra), "lost winner on effect overflow");
         }
         finally
         {
             gate.Release.TrySetResult();
             writer.Complete();
         }
-        Wait(() => link.Closed, "combat overflow did not disconnect");
-        string reason = server ? "Match disconnected. Combat delivery failed." :
-            "Match disconnected. Too many unread combat events.";
-        Require(link.Status == reason, $"wrong combat overflow result: {link.Status}");
-        int last = server ? first.Events.Length : BattleEvent.Backlog;
-        var saved = link.Consume() ?? throw new InvalidOperationException("lost accepted volley on disconnect");
+        Wait(() => link.Closed, "missing terminal frame after overflow");
+        Require(link.Status == "Match complete", $"wrong combat overflow result: {link.Status}");
+        var saved = link.Consume() ?? throw new InvalidOperationException("lost final snapshot");
         PrivateView(saved);
-        Require(saved.EventSerial == last && saved.Events.Length == last && saved.Events[0].Serial == 1 &&
-            saved.Events[0].Lethal && saved.Winner == -1 && link.Consume() == null,
-            "overflow exposed a partial snapshot or discarded previously accepted events");
-        Console.WriteLine($"PASS explicit {(server ? "sender" : "client")} disconnect on event {BattleEvent.Backlog + 1}, {last} accepted impacts intact");
+        Require(saved.EventSerial==BattleEvent.Backlog+1 && saved.EffectsThrough==1 &&
+            saved.Events.Length==BattleEvent.Backlog && saved.Events[0].Serial==2 &&
+            saved.Winner==0 && link.Consume()==null, "overflow lost terminal state or replayed an expired event");
+        Console.WriteLine($"PASS {(server ? "sender" : "client")} pressure at {BattleEvent.Backlog+1}, oldest cue retired and winner delivered once");
     }
 
     // Hold the production writer inside its first write. All subsequent

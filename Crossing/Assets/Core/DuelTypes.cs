@@ -132,6 +132,13 @@ namespace Crossing
         // Reserve for a simultaneous volley from every mobile and structure.
         // Local previews retain a short history. Transport uses a separate bound.
         public const int Limit = RidgeCapacity.Contacts, Lifetime = 60, Backlog = 1024;
+        // A missing prefix is legal only when the complete seat state
+        // explicitly retires every omitted cue. Never accept overlap.
+        public static bool Follows(int previous, int through, int count, int retired)
+        {
+            int start = through - count;
+            return start == previous || (start > previous && start <= retired);
+        }
         public static int HistoryLimit(bool worldScale) => worldScale ? Limit :
             RidgeMap.Players*(RidgeEconomy.Capacity + RidgeConfig.MaxBuildingsPerSide);
         public int Serial, Tick, Source, Target, X, Y, TX, TY, Damage, Repaired;
@@ -171,7 +178,8 @@ namespace Crossing
         public bool Observed(int id) => (uint)id<Layout.SiteTotal && (ObservedSeams & (1UL<<id))!=0;
         public int[] Remaining = System.Array.Empty<int>();
         public int EventSerial;
-        // The seat still owns the history. Suppress these transient cues after sight narrows.
+        // Suppress transient cues through this serial after sight narrows,
+        // a replay cut, or expiration at either end of the live connection.
         public int EffectsThrough;
         public CampusReport HomeWorks, AwayWorks;
         public RidgeFeature[] Features = System.Array.Empty<RidgeFeature>();

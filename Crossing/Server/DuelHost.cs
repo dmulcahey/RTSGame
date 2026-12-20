@@ -250,7 +250,7 @@ namespace Crossing
 
             public void Notify(RidgeOrderResult change)
             {
-                if (deciding && transitions.Count < BattleEvent.Backlog) transitions.Add(change);
+                if (deciding && transitions.Count < DuelOrders.TransitionReserve) transitions.Add(change);
                 else views.Outcome(0, change);
             }
 
@@ -327,6 +327,9 @@ namespace Crossing
                     if (orders != 0) idle.Restart();
                     for (int i = 0; i < orders; i++)
                     {
+                        // Leave bytes on the socket while the writer drains.
+                        // Do not execute an order without room for its result.
+                        if (!views.CanDecide) break;
                         var (epoch, sequence, order) = DuelTransport.ReadCommand(input);
                         if ((byte)order.Action == DuelWire.Pulse)
                         {
@@ -378,8 +381,8 @@ namespace Crossing
 
         internal sealed class ViewWriter
         {
-            // Only state can be replaced. Every queued state fences the two
-            // ordered streams. Include in-flight records in the same bounds.
+            // A replaceable state fences reliable decisions and the newest
+            // authorized effects. Only the latter can expire under pressure.
             private readonly Channel<(DuelView? View, long Through, long At)> views =
                 Channel.CreateBounded<(DuelView?, long, long)>(new BoundedChannelOptions(1)
                 {
@@ -390,7 +393,7 @@ namespace Crossing
             private readonly Queue<(BattleEvent Event, long At)> pending = new Queue<(BattleEvent, long)>();
             private readonly Queue<(long Sequence, RidgeOrderResult Result)> outcomes =
                 new Queue<(long, RidgeOrderResult)>();
-            private int queuedSerial, sentSerial, eventTick;
+            private int queuedSerial, sentSerial, eventTick, expired;
             private long queuedOrders, sentOrders;
             private volatile byte failed;
             private Task? pump;
@@ -399,6 +402,11 @@ namespace Crossing
             internal string Failure { get; private set; } = "";
 
             public void Start(Stream stream, bool gzip = false) => pump = WriteViews(stream, gzip);
+
+            internal bool CanDecide
+            {
+                get { lock (pending) return failed == 0 && outcomes.Count < DuelOrders.OutcomeLimit - DuelOrders.TransitionReserve; }
+            }
 
             public void Resume(int serial)
             {
@@ -424,7 +432,7 @@ namespace Crossing
                 lock (pending)
                 {
                     if (failed != 0) return false;
-                    if (outcomes.Count == BattleEvent.Backlog) return Fail(DuelTransport.OrderFailure);
+                    if (outcomes.Count == DuelOrders.OutcomeLimit) return Fail(DuelTransport.OrderFailure);
                     outcomes.Enqueue((sequence, result));
                     queuedOrders++;
                     return true;
@@ -446,7 +454,7 @@ namespace Crossing
             private bool Append(DuelView view, long now)
             {
                 int through = view.EventSerial;
-                if (through < queuedSerial || through - sentSerial > BattleEvent.Backlog ||
+                if (through < queuedSerial || view.EffectsThrough < 0 || view.EffectsThrough > through ||
                     view.Events.Length > BattleEvent.Limit ||
                     (view.Events.Length != 0 && view.Events[view.Events.Length - 1].Serial != through)) return false;
                 int first = view.Events.Length - (through - queuedSerial);
@@ -456,19 +464,26 @@ namespace Crossing
                     var e = view.Events[i];
                     if (e.Serial != queuedSerial + 1 || e.Tick < eventTick || e.Tick > view.Tick ||
                         view.Tick - e.Tick >= BattleEvent.Lifetime) return false;
+                    if (pending.Count == BattleEvent.Backlog) expired = pending.Dequeue().Event.Serial;
                     pending.Enqueue((e, now));
                     queuedSerial = e.Serial;
                     eventTick = e.Tick;
                 }
+                while (pending.Count != 0 && view.Tick - pending.Peek().Event.Tick >= BattleEvent.Lifetime)
+                    expired = pending.Dequeue().Event.Serial;
                 return true;
             }
 
-            private void Batch(int serial, long through, out BattleEvent[] events,
+            private DuelView Batch(DuelView view, long through, out BattleEvent[] events,
                 out (long, RidgeOrderResult)[] decisions)
             {
                 lock (pending)
                 {
-                    int count = serial - sentSerial;
+                    // The main thread can retire an entire prefix after the
+                    // pump selects a view. Fence the cut to this view's serial.
+                    int serial = view.EventSerial;
+                    int cut = Math.Min(serial, expired);
+                    int count = serial - Math.Max(sentSerial,cut);
                     long orders = through - sentOrders;
                     if ((uint)count > pending.Count || orders < 0 || orders > outcomes.Count)
                         throw new InvalidDataException();
@@ -487,6 +502,10 @@ namespace Crossing
                         if (i == orders) break;
                         decisions[i++] = entry;
                     }
+                    if (cut <= view.EffectsThrough) return view;
+                    var packet = view.WithEvents(events);
+                    packet.EffectsThrough = cut;
+                    return packet;
                 }
             }
 
@@ -505,8 +524,8 @@ namespace Crossing
                         if (view == null) writer.Write(DuelWire.Waiting);
                         else
                         {
-                            Batch(view.EventSerial, through, out var events, out var decisions);
-                            DuelTransport.WriteReport(writer, Epoch, SentFrames + 1, view, events, through, decisions);
+                            var packet = Batch(view, through, out var events, out var decisions);
+                            DuelTransport.WriteReport(writer, Epoch, SentFrames + 1, packet, events, through, decisions);
                         }
                         var frame = view != null && encoded != null ? DuelTransport.Pack(output, encoded) : output;
                         deadline.CancelAfter(5000);
@@ -520,11 +539,11 @@ namespace Crossing
                             SentFrames++;
                             lock (pending)
                             {
-                                while (sentSerial < view.EventSerial)
+                                while (pending.Count != 0 && pending.Peek().Event.Serial <= view.EventSerial)
                                 {
                                     MaxEventAge = Math.Max(MaxEventAge, LastSend - pending.Dequeue().At);
-                                    sentSerial++;
                                 }
+                                sentSerial = view.EventSerial;
                                 while (sentOrders < through) { outcomes.Dequeue(); sentOrders++; }
                             }
                         }

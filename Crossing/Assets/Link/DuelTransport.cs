@@ -153,7 +153,7 @@ namespace Crossing
                 long revision = r.ReadInt64(), through = r.ReadInt64();
                 int count = r.ReadInt32();
                 if (epoch <= 0 || Epoch != 0 && epoch != Epoch || revision <= Revision ||
-                    (uint)count > BattleEvent.Backlog || through < count || through - count != received)
+                    (uint)count > DuelOrders.OutcomeLimit || through < count || through - count != received)
                     throw new InvalidDataException();
                 if (r.ReadByte() != DuelWire.Playing) throw new InvalidDataException();
                 DuelView view = DuelWire.ReadView(r, previous);

@@ -140,7 +140,8 @@ namespace Crossing
             w.Write(events.Length);
             foreach (var e in events)
             {
-                if (batch == null && v.Tick - e.Tick >= BattleEvent.Lifetime) throw new InvalidDataException();
+                if (e.Tick < 0 || e.Tick > v.Tick || v.Tick - e.Tick >= BattleEvent.Lifetime)
+                    throw new InvalidDataException();
                 if (!ValidEvent(e)) throw new InvalidDataException();
                 w.Write(e.Serial); w.Write(e.Tick); w.Write(e.Source); w.Write(e.Target);
                 w.Write(e.X); w.Write(e.Y); w.Write(e.TX); w.Write(e.TY);
@@ -1074,7 +1075,7 @@ namespace Crossing
                 throw new InvalidDataException();
             int count = r.ReadInt32();
             if ((uint)count > BattleEvent.Backlog || v.EventSerial < count ||
-                (previous != null && v.EventSerial - count != previous.EventSerial))
+                (previous != null && !BattleEvent.Follows(previous.EventSerial, v.EventSerial, count, v.EffectsThrough)))
                 throw new InvalidDataException();
             if (count == 0) return;
             v.Events = new BattleEvent[count];
@@ -1087,7 +1088,8 @@ namespace Crossing
                     X = r.ReadInt32(), Y = r.ReadInt32(), TX = r.ReadInt32(), TY = r.ReadInt32(),
                     Damage = r.ReadInt32(), Lethal = Flag(r), Repaired = r.ReadInt32()
                 };
-                if (e.Serial != serial + 1 || e.Tick < tick || e.Tick > v.Tick || !ValidEvent(e) ||
+                if (e.Serial != serial + 1 || e.Tick < tick || e.Tick > v.Tick ||
+                    v.Tick - e.Tick >= BattleEvent.Lifetime || !ValidEvent(e) ||
                     e.Y<v.Layout.Top || e.TY<v.Layout.Top)
                     throw new InvalidDataException();
                 serial = e.Serial;
@@ -1104,7 +1106,7 @@ namespace Crossing
         private readonly DuelTransport.Receiver reports = new DuelTransport.Receiver();
         private readonly Queue<BattleEvent> inbox = new Queue<BattleEvent>();
         private bool unread;
-        private int receivedSerial, receivedTick;
+        private int receivedSerial, receivedTick, expired;
         private readonly bool localBot, restored;
         internal long SubmittedOrders { get { lock (pending) return pending.Submitted; } }
         private volatile DuelView? latest;
@@ -1125,39 +1127,44 @@ namespace Crossing
                 var view = latest;
                 if (!unread || view == null) return null;
                 unread = false;
-                if (inbox.Count == 0) return view;
-                var batch = inbox.ToArray();
+                if (inbox.Count == 0 && view.Events.Length == 0 && expired <= view.EffectsThrough) return view;
+                var batch = view.WithEvents(inbox.ToArray());
                 inbox.Clear();
-                return view.WithEvents(batch);
+                // A local reader can fall behind even a healthy connection.
+                // Keep the wire baseline independent of this reader's cut.
+                batch.EffectsThrough = Math.Max(expired,view.EffectsThrough);
+                return batch;
             }
         }
 
-        private bool Publish(DuelView view, (long Sequence, RidgeOrderResult Result)[] outcomes)
+        private void Publish(DuelView view, (long Sequence, RidgeOrderResult Result)[] outcomes)
         {
             lock (inbox)
             {
                 // Only the owner's restored loopback seat can begin part way
                 // through a historical event stream. Later batches stay strict.
                 if (restored && latest == null) receivedSerial = view.EventSerial - view.Events.Length;
-                if (view.EventSerial - view.Events.Length != receivedSerial ||
+                if (!BattleEvent.Follows(receivedSerial,view.EventSerial,view.Events.Length,view.EffectsThrough) ||
                     (view.Events.Length > 0 && view.Events[0].Tick < receivedTick))
                     throw new InvalidDataException();
-                if (view.Events.Length > BattleEvent.Backlog - inbox.Count)
-                {
-                    status = "Match disconnected. Too many unread combat events.";
-                    return false;
-                }
                 lock (pending)
                 {
                     pending.Publish(outcomes, view);
-                    foreach (var e in view.Events) inbox.Enqueue(e);
+                    while (inbox.Count != 0 && (inbox.Peek().Serial <= view.EffectsThrough ||
+                        view.Tick - inbox.Peek().Tick >= BattleEvent.Lifetime))
+                        expired = inbox.Dequeue().Serial;
+                    foreach (var e in view.Events)
+                    {
+                        if (e.Serial <= view.EffectsThrough) continue;
+                        if (inbox.Count == BattleEvent.Backlog) expired = inbox.Dequeue().Serial;
+                        inbox.Enqueue(e);
+                    }
                     receivedSerial = view.EventSerial;
                     if (view.Events.Length > 0) receivedTick = view.Events[view.Events.Length - 1].Tick;
                     status = view.Winner == -1 ? "Connected" : "Match complete";
                     latest = view;
                     unread = true;
                 }
-                return true;
             }
         }
 
@@ -1272,7 +1279,8 @@ namespace Crossing
                             : reports.Read(reader, latest, out outcomes);
                         if (view.Own != side && !(view.Map == Arena.Ridge && view.Seat == 1)) throw new InvalidDataException();
                         if (view.Map == Arena.Ridge && view.Solo != localBot) throw new InvalidDataException();
-                        if (!Publish(view, outcomes) || view.Winner != -1) return;
+                        Publish(view, outcomes);
+                        if (view.Winner != -1) return;
                     }
                     else throw new InvalidDataException();
 

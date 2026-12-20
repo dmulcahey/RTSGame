@@ -294,7 +294,7 @@ internal static partial class NetworkChecks
             job:new Job{Id=1});
         using var stream = new MemoryStream();
         writer.Start(stream);
-        for (int i=0;i<BattleEvent.Backlog;i++) Require(writer.Outcome(0,ticket), "premature decision overflow");
+        for (int i=0;i<DuelOrders.OutcomeLimit;i++) Require(writer.Outcome(0,ticket), "premature decision overflow");
         Require(!writer.Outcome(0,ticket) && !writer.Send(last), "silent decision loss");
         writer.Complete();
         Require(stream.Length==1 && stream.GetBuffer()[0]==DuelTransport.OrderFailure,"missing order delivery failure");
@@ -356,6 +356,7 @@ internal static partial class NetworkChecks
         StateRecovery();
         AdmissionChecks();
         ReceiptConnection();
+        ReceiptPressure();
         VolleyConnection(LostTerminal);
         ZeroProgress();
     }
