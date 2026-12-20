@@ -384,7 +384,77 @@ namespace Crossing
                     }
                 }
             }
+            if (map.Wilds && map.WorldScale && map.FreePlacement) PlantMargins(map,leaves);
             return leaves;
+        }
+
+        // The survey leaves a bare band around every working face. Retain
+        // the worn approach, but allow small sheltered pockets at the two
+        // ends and along the quiet side. Keep these on the same instanced
+        // layer as the other low plants. Every candidate gets the same
+        // treatment, before a starting draw or a stock report is known.
+        private static void PlantMargins(RidgeMap map,ValleyMesh leaves)
+        {
+            void Border(int x,int y,int across,int depth,int away,int seed,bool court)
+            {
+                var draw=new Random(seed);
+                float Range(float a,float b) => Mathf.Lerp(a,b,(float)draw.NextDouble());
+                float h=court ? .43f : .25f;
+                void Pocket(int cx,int cy,int outward,bool lengthwise)
+                {
+                    bool flower=court && draw.Next(3)!=0;
+                    int count=draw.Next(5,court ? 14 : 9);
+                    float span=Range(.55f,1.15f)*count*114;
+                    float bend=Range(-230f,330f);
+                    float lift=Range(.72f,1.23f);
+                    for(int j=0;j<count;j++)
+                    {
+                        float t=(j==0) ? 0f : Range(-1f,1f);
+                        float heart=1-t*t;
+                        int along=Mathf.RoundToInt(span*t);
+                        int drift=outward*Mathf.Max(140,draw.Next(170,540)+Mathf.RoundToInt(t*bend));
+                        int px=cx+(lengthwise ? along : drift);
+                        int py=cy+(lengthwise ? drift : along);
+                        var root=RidgeField.World(px,py,map.Station);
+                        root.y=(map.Grade(px,py)-18)*.001f;
+                        float tall=lift*h*(.43f+.57f*heart)*Range(.76f,1.24f);
+                        float spread=(h+.19f)*Range(.69f,1.39f);
+                        var size=new Vector3(spread,tall,spread*.78f);
+                        bool bloom=flower && heart>.45f && draw.Next(3)!=0;
+                        leaves.AddStand(bloom ? "NurseryBloom" : "NurseryGreen",
+                            Matrix4x4.TRS(root,Quaternion.Euler(0,draw.Next(360),0),size));
+                    }
+                }
+
+                for(int end=-1;end<=1;end+=2)
+                {
+                    int side=x+end*across;
+                    float edge=depth*Range(-.1f,.85f);
+                    Pocket(side,y+away*Mathf.RoundToInt(edge),end,false);
+                    if(court && draw.Next(3)!=0)
+                        Pocket(side,y-away*Mathf.RoundToInt(depth*Range(.28f,.75f)),end,false);
+                    if(draw.Next(4)==0) continue;
+                    int corner=x+end*Mathf.RoundToInt(across*Range(.31f,.94f));
+                    Pocket(corner,y+away*depth,away,true);
+                }
+            }
+            for(int id=0;id<map.DrySites;id++)
+            {
+                var site=map.Site(id);
+                if(site.Type!=0) continue;
+                var ore=map.Scale.DryOre(site.Type);
+                int load=map.PickupAt(id,RidgeLayout.SlotCount/2).Y;
+                int seed=unchecked(map.Dress(site.Seat)*1223+id*937);
+                Border(site.X,site.Y,ore.HalfX,ore.HalfY,site.Y>load ? 1:-1,seed,false);
+            }
+            for(int bank=0;bank<RidgeMap.Players;bank++)
+            for(int i=0;i<map.WorkyardCount;i++)
+            {
+                var lot=map.Workyard(bank,i);
+                int entry=map.WorkyardEntrance(bank,i).Y;
+                int seed=unchecked(map.Dress(bank)*293+bank*647+i*1213);
+                Border(lot.X,lot.Y,lot.Width,lot.Depth,lot.Y>entry ? 1:-1,seed,true);
+            }
         }
 
         // Carry the surrounding watershed behind the long survey. The
