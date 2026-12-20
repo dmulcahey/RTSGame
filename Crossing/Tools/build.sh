@@ -7,6 +7,9 @@ if [[ "$#" -gt 0 ]]; then
   exit 2
 fi
 cd "$(dirname "$0")/.."
+# A Stage build always needs the Editor. Reject missing ownership access
+# before queuing the host build or creating a staging destination.
+./Tools/python.sh -B ../benchmark/isolation.py preflight editor
 # Serialize this build destination while each stage queues independently.
 # Exec into the pinned interpreter so interruption always releases the guard.
 exec ./Tools/python.sh -B - <<'PY'

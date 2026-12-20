@@ -38,6 +38,7 @@ EOF
      exit 2;;
 esac
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
+  ./Tools/python.sh -B ../benchmark/isolation.py preflight native
   ./Tools/python.sh -B Tools/toolchain.py check >/dev/null
   ./Tools/python.sh -B Tools/managed.py verify-host
   exec ./Tools/python.sh ../benchmark/isolation.py --resource native --wait 600 ./Tools/check.sh "$@"

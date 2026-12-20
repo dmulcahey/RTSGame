@@ -7,6 +7,7 @@ if [[ "$#" -gt 0 ]]; then
   exit 2
 fi
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
+  ./Tools/python.sh -B ../benchmark/isolation.py preflight managed
   ./Tools/python.sh -B Tools/toolchain.py host >/dev/null
   [[ -f Server/CrossingServer.csproj ]] || { echo 'Missing server project' >&2; exit 2; }
   exec ./Tools/python.sh ../benchmark/isolation.py --resource managed --wait 600 ./Tools/host.sh "$@"

@@ -8,6 +8,7 @@ if [[ "$#" -gt 0 ]]; then
 fi
 cd "$(dirname "$0")/.."
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
+  ./Tools/python.sh -B ../benchmark/isolation.py preflight managed
   ./Tools/python.sh -B Tools/toolchain.py native >/dev/null
   [[ -f Native/WindowPointer.m ]] || { echo 'Missing native pointer source' >&2; exit 2; }
   exec ./Tools/python.sh ../benchmark/isolation.py --resource managed --wait 600 ./Tools/pointer.sh "$@"

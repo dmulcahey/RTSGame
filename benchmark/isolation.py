@@ -459,10 +459,10 @@ def _request(resource, project, trial, experiment):
     return job
 
 
-def preflight(resource):
+def preflight(resource, *, descendants=False):
     # A sandbox may permit file locking while denying process inspection.
     # Do not spend a long wait on an engine check that cannot verify its owner.
-    if sys.platform == 'darwin' and resource in ('editor', 'player', 'gpu', 'blender', *EXCLUSIVE):
+    if sys.platform == 'darwin' and (descendants or resource in ('editor', 'player', 'gpu', 'blender', *EXCLUSIVE)):
         try:
             # Ask for the same view needed by the process and ownership checks.
             result = subprocess.run(['/bin/ps', '-axo', 'pid=,ppid=,comm='], text=True,
@@ -748,7 +748,9 @@ def _check(label, functional):
 
 def main(argv):
     if argv[:1] == ['preflight'] and len(argv) == 2 and argv[1] in (*INITIAL, *EXCLUSIVE):
-        preflight(argv[1])
+        # A shell launcher calling 'owned' from a grandchild must see the
+        # process tree even when the resource itself is an ordinary compiler.
+        preflight(argv[1], descendants=True)
         return 0
     if argv[:1] == ['owned'] and len(argv) == 4 and argv[2] == '--project':
         owned(argv[1], argv[3])

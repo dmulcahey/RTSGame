@@ -103,6 +103,18 @@ class Sessions(unittest.TestCase):
                     session.prepare()
                 launch.assert_not_called()
 
+    def test_prepare_checks_process_access_before_staging(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with patch.object(session, 'SEAL', root/'seal'), patch.object(session, 'INSPECTION', root/'overlay'), \
+                    patch('toolchain.resolve'), patch.object(session, 'launch') as launch, \
+                    patch.object(session.watch.isolation, 'preflight', side_effect=SystemExit('no ps')) as probe:
+                with self.assertRaisesRegex(SystemExit, 'no ps'):
+                    session.prepare()
+                probe.assert_called_once_with('editor')
+                launch.assert_not_called()
+                self.assertFalse(any(root.iterdir()))
+
     def test_publication_dependencies(self):
         with tempfile.TemporaryDirectory() as temp:
             project = Path(temp) / 'Crossing'

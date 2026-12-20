@@ -567,6 +567,19 @@ with m.slot('native'):
                     self.fail('Editor started without process inspection')
             opened.assert_not_called()
 
+    def test_nested_launcher_needs_process_tree_before_admission(self):
+        with mock.patch.object(sys, 'platform', 'darwin'), \
+             mock.patch.object(subprocess, 'run', side_effect=PermissionError()) as ps, \
+             mock.patch.object(isolation, '_open') as opened:
+            for resource in ('managed', 'native'):
+                with self.subTest(resource=resource):
+                    # A plain in-process operation has no descendant to check.
+                    isolation.preflight(resource)
+                    with self.assertRaisesRegex(SystemExit, 'access to ps'):
+                        isolation.main(['preflight', resource])
+            self.assertEqual(ps.call_count, 2)
+            opened.assert_not_called()
+
     def test_profile_and_exclusive_trial(self):
         row = dict(limit=5, workers=1, serial_per_min=11., parallel_per_min=25., matched=True)
         profile = dict(version=1, hardware=self.host, resources={'managed':row})

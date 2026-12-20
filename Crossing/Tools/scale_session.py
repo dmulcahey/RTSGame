@@ -55,6 +55,9 @@ def prepare():
     require(not SEAL.exists(), 'Use a fresh disposable checkout to prepare a new session.')
     import toolchain
     toolchain.resolve('editor', PROJECT)
+    # Check process access before writing the overlay. The Editor launcher
+    # checks again when this project reaches the front of the queue.
+    watch.isolation.preflight('editor')
     if not INSPECTION.exists():
         launch([sys.executable, '-B', stops.INSPECTION / 'stage.py', PROJECT, '--watch'])
     overlays = read(INSPECTION / 'staged.json')
