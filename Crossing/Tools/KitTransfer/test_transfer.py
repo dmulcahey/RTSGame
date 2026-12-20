@@ -473,5 +473,178 @@ class Guard(unittest.TestCase):
         self.assertEqual(len(list(self.case.glob('export-*/pending/receipt.json'))),1)
 
 
+class MasterExchange(unittest.TestCase):
+    """Exercise the adapter on real native levels. No Blender or Editor launch."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.source = self.root/'author'
+        self.source.mkdir(mode=0o700)
+        self.kits = self.source/t.editor.KITS
+        self.kits.mkdir(parents=True)
+        self.exchange = self.root/'exchange'
+        self.exchange.mkdir()
+        self.proof = self.root/'proof.json'
+        self.case = self.root/'case'
+        self.key = 'PublicLift_LOD0'
+        self.master = self.root/'PublicLift.blend'
+        self.master.write_bytes(b'BLENDER fixture')
+        self.manifest = self.master.with_suffix('.json')
+        levels = ['PublicLift_LOD0','PublicLift_LOD1']
+        paths = [k+'.asset' for k in levels]+['PublicLift.prefab']
+        for name in paths:
+            for suffix in ('','.meta'):
+                src = t.ROOT/t.editor.KITS/(name+suffix)
+                shutil.copyfile(src,self.kits/src.name)
+        for key in levels:
+            raw = t.blend.kit_buffers.native(self.kits/(key+'.asset'))
+            (self.exchange/(key+'.bin')).write_bytes(raw)
+        t.write(self.manifest,dict(version=1,name='PublicLift',levels=levels,
+                inputs=t.workspace.files(self.source),blend_sha256=t.sha(self.master)))
+        scripts = self.source/t.editor.TOOLS/'Editor'
+        scripts.mkdir(parents=True)
+        for name in ('RidgeBlenderMaster.cs','RidgeVertexLayout.cs'):
+            shutil.copyfile(t.HERE/'Editor'/name,scripts/name)
+        for name in ('Packages','ProjectSettings','Assets/Editor'):
+            (self.source/'Crossing'/name).mkdir()
+        self.update_proof()
+        st = self.source.stat()
+        t.write(self.source/t.workspace.SEAL,dict(path=str(self.source),version=1,device=st.st_dev,
+                inode=st.st_ino,revision='fixture',owner='test',files=t.workspace.files(self.source),executables=[]))
+
+    def update_proof(self,master=None):
+        self.proof.write_text(json.dumps(dict(name='PublicLift',blend_sha256=t.sha(master or self.master),
+                                             files=t.archive_files(self.exchange))))
+
+    def invoke(self,action,*args,exchange=None):
+        return t.main([action,str(self.source),'PublicLift',*([str(self.case)] if action!='inspect' else []),
+                       '--manifest',str(self.manifest),'--exchange',str(exchange or self.exchange),
+                       '--export-proof',str(self.proof),*args])
+
+    def edit(self):
+        path = self.exchange/(self.key+'.bin')
+        data = bytearray(path.read_bytes())
+        data[8+24] ^= 1
+        path.write_bytes(data)
+        changed = self.root/'edit'/self.master.name
+        changed.parent.mkdir()
+        changed.write_bytes(b'edited Blender fixture')
+        self.update_proof(changed)
+        return ['--master',str(changed),'--allow',self.key+'=color']
+
+    def test_noop_is_engine_free_and_recoverable(self):
+        with patch.object(t.editor,'batch',side_effect=AssertionError('unexpected engine')):
+            plan = self.invoke('inspect')
+            self.assertTrue(plan['unchanged'])
+            exported = self.invoke('export','--expect',plan['request'])
+            ready = self.case/'ready'
+            self.assertFalse(list((ready/'payload').iterdir()))
+            self.assertEqual(t.read(ready/'receipt.json')['export'],dict(engine='none',unchanged=True))
+            self.assertEqual('already complete',self.invoke('recover','--expect',plan['request'],
+                    '--receipt',exported['receipt'],exchange=ready/'exchange')['status'])
+
+    def test_missing_extra_stale_and_substituted_inputs(self):
+        target = self.exchange/(self.key+'.bin')
+        other = self.exchange/'Extra.bin'
+        target.rename(other)
+        self.update_proof()
+        with self.assertRaisesRegex(ValueError,'Incomplete or extra'):
+            self.invoke('inspect')
+        other.rename(target)
+        with self.assertRaisesRegex(ValueError,'export proof'):
+            self.invoke('inspect')
+        self.update_proof()
+        original = self.manifest.read_bytes()
+        for corrupt in ('missing','duplicate','reordered','wrong_native','wrong_master'):
+            data = json.loads(original)
+            if corrupt=='missing':
+                data['levels'].pop()
+            if corrupt=='duplicate':
+                data['levels'][-1] = data['levels'][0]
+            if corrupt=='reordered':
+                data['levels'].reverse()
+            if corrupt=='wrong_native':
+                data['inputs'][t.editor.KITS+'PublicLift.prefab.meta'] = '0'*64
+            if corrupt=='wrong_master':
+                data['blend_sha256'] = '0'*64
+            self.manifest.write_text(json.dumps(data))
+            with self.subTest(corrupt=corrupt),self.assertRaises(ValueError):
+                self.invoke('inspect')
+        self.manifest.write_bytes(original)
+        args = self.edit()
+        with self.assertRaisesRegex(ValueError,'export proof'):
+            self.invoke('inspect')
+        with self.assertRaisesRegex(ValueError,'Expected edits'):
+            self.invoke('inspect',*args[:2])
+        with self.assertRaisesRegex(ValueError,'Expected edits'):
+            self.invoke('inspect',*args[:2],'--allow',self.key+'=uv0')
+        with self.assertRaisesRegex(ValueError,'duplicate'):
+            self.invoke('inspect',*args,'--allow',self.key+'=color')
+        self.assertFalse(self.case.exists())
+
+    def test_malformed_streams_and_wrong_walker_channels(self):
+        target = self.exchange/(self.key+'.bin')
+        original = target.read_bytes()
+        for offset,fmt,value in [(0,'i',0),(-2,'H',65535),(8+28,'f',float('nan'))]:
+            data = bytearray(original)
+            struct.pack_into('<'+fmt,data,offset,value)
+            target.write_bytes(data)
+            self.update_proof()
+            with self.subTest(offset=offset),self.assertRaises(ValueError):
+                self.invoke('inspect','--allow',self.key+'=uv0')
+        key = 'WalkerCU_LOD2'
+        vertices,indices = t.blend.kit_buffers.decode(t.blend.kit_buffers.native(
+            t.ROOT/t.editor.KITS/(key+'.asset')),key)
+        base = t.blend.channels(key,vertices,indices)
+        for role,offset in [('position',0),('normal',12),('color',24),('uv0',40),('uv1',56),('uv2',72)]:
+            changed = bytearray(vertices)
+            changed[offset] ^= 1
+            now = t.blend.channels(key,changed,indices)
+            self.assertEqual([k for k in now if now[k]!=base[k]],[role])
+
+    def test_changed_native_cold_reopen_and_recovery(self):
+        args = self.edit()
+        plan = self.invoke('inspect',*args)
+        self.assertEqual(plan['changed'],{self.key:['color']})
+        self.assertNotEqual(plan['inputs']['inputs']['registered'],plan['inputs']['inputs']['master'])
+        seen = []
+        def engine(origin,root,folder,family,exchange,mode,wait):
+            self.assertTrue(all((root/'Crossing/Assets/Editor'/name).exists()
+                             for name in ('RidgeBlenderMaster.cs','RidgeVertexLayout.cs')))
+            seen.append((mode,root))
+            path = root/t.editor.KITS/(self.key+'.asset')
+            if mode=='Apply':
+                old,_ = t.blend.kit_buffers.decode(t.blend.kit_buffers.native(path),self.key)
+                new,_ = t.blend.kit_buffers.decode((exchange/(self.key+'.bin')).read_bytes(),self.key)
+                path.write_text(path.read_text().replace(old.hex(),new.hex()))
+                (root/'Crossing/Library').mkdir()
+            return {}
+        with patch.object(t.editor,'batch',side_effect=engine):
+            out = self.invoke('export',*args,'--expect',plan['request'],'--warm','--owner','test')
+            ready = self.case/'ready'
+            self.assertEqual(set(t.archive_files(ready/'payload')),{self.key+'.asset'})
+            with patch.object(t.editor,'batch',side_effect=ValueError('cold import failed')):
+                with self.assertRaisesRegex(ValueError,'cold import failed'):
+                    self.invoke('reopen',*args,'--receipt',out['receipt'])
+            self.assertEqual('reopened',self.invoke('reopen',*args,'--receipt',out['receipt'])['status'])
+            self.assertEqual([mode for mode,_ in seen],['Apply','Verify'])
+            self.assertNotEqual(seen[0][1],seen[1][1])
+            self.assertEqual(out['receipt'],t.sha(ready/'receipt.json'))
+
+    def test_exact_editor_report(self):
+        plan = self.invoke('inspect',*self.edit())
+        family = t.blend.family(plan['inputs'])
+        for mode in ('Apply','Verify'):
+            writes = int(mode=='Apply')
+            lines = [f"BLENDER MASTER {k} guid={m['guid']} changed={int(k==self.key)*writes}"
+                     for k,m in plan['levels'].items()]
+            lines.append(f'BLENDER MASTER PASS mode={mode.lower()} meshes={len(family.levels)} changed={writes}')
+            t.editor.master_result('\n'.join(lines),self.source,family,mode)
+            for bad in (lines[1:],lines+[lines[0]],[lines[1]]+lines[1:],lines[:-1]):
+                with self.assertRaisesRegex(ValueError,'master result'):
+                    t.editor.master_result('\n'.join(bad),self.source,family,mode)
+
+
 if __name__=='__main__':
     unittest.main()

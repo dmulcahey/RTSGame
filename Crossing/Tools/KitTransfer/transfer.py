@@ -6,8 +6,8 @@ recover COPY FAMILY CASE --expect SHA [inputs]            # preserve interrupted
 reopen COPY FAMILY CASE --receipt SHA [inputs]            # fresh COPY of the same inputs
 
 COPY is a sealed workspace.py export. Use absolute private paths and a fresh CASE.
-Heavy and Cutwater use Blender. Scout uses C#. PublicLift and Tower use
-native levels. Tower also accepts the explicit C# candidate. See TRANSFER.md.
+For registered kits pass NAME as FAMILY with --exchange DIR --export-proof JSON.
+Heavy and Cutwater have dedicated writers. See TRANSFER.md for recovery controls.
 """
 import argparse
 import fcntl
@@ -28,6 +28,7 @@ sys.path[:0] = [str(HERE.parent), str(HERE/'Blender'), str(ROOT/'benchmark')]
 import background
 import isolation
 import kit_editor as editor
+import blender_exchange as blend
 import workspace
 import toolchain
 from workspace import require, sha, input_path
@@ -57,9 +58,10 @@ def archive_files(folder):
 
 def changes(family, selections):
     result = {}
+    roles = blend.ATTRIBUTES if isinstance(family,editor.BlenderMaster) else ROLES
     for item in selections:
         key, sep, role = item.partition('=')
-        require(key in editor.keys(family) and sep and role in ROLES and
+        require(key in editor.keys(family) and sep and role in roles and
                 role not in result.get(key, []), 'Bad or duplicate expected edit '+item)
         result.setdefault(key, []).append(role)
     return {key:sorted(roles) for key,roles in result.items()}
@@ -77,8 +79,19 @@ def native_mesh(root, key, family, exchange=None):
         require(len(found)==1, f'Expected one {pattern} in {key}')
         return found[0]
 
-    require(one(r'  m_Name: (\w+)')==key and one(r'--- !u!43 &(\d+)')=='4300000' and
-            one(r'  mainObjectFileID: (\d+)', meta.read_text())=='4300000', 'Invalid identity '+key)
+    require(one(r'  mainObjectFileID: (\d+)', meta.read_text())=='4300000', 'Invalid identity '+key)
+    bounds = re.findall(r'^ +m_(?:Center|Extent): (\{.*\})$', data, re.M)
+    require(len(bounds)==4, 'Invalid bounds '+key)
+    common = dict(sha256=sha(asset), metadata=sha(meta), guid=one(r'guid: ([a-f0-9]{32})', meta.read_text()),
+                  local_id=4300000, bounds=bounds)
+    if isinstance(family,editor.BlenderMaster):
+        raw = blend.kit_buffers.native(asset)
+        if exchange:
+            require(input_path(exchange,key+'.bin').read_bytes()==raw,'Native bytes differ from Blender export '+key)
+        n,count = blend.kit_buffers.HEADER.unpack_from(raw)
+        attributes = blend.channels(key,*blend.kit_buffers.decode(raw,key))
+        return dict(common,vertices=n,triangles=count//3,attributes=attributes)
+    require(one(r'  m_Name: (\w+)')==key and one(r'--- !u!43 &(\d+)')=='4300000', 'Invalid identity '+key)
     n = int(one(r'    m_VertexCount: (\d+)'))
     count = int(one(r'    indexCount: (\d+)'))
     width = 2 if one(r'  m_IndexFormat: ([01])')=='0' else 4
@@ -101,10 +114,7 @@ def native_mesh(root, key, family, exchange=None):
                 h.update(vertices[i+a:i+b])
         return h.hexdigest()
 
-    bounds = re.findall(r'^ +m_(?:Center|Extent): (\{.*\})$', data, re.M)
-    require(len(bounds)==4, 'Invalid bounds '+key)
-    return dict(sha256=sha(asset), metadata=sha(meta), guid=one(r'guid: ([a-f0-9]{32})', meta.read_text()),
-                local_id=4300000, vertices=n, triangles=count//3, bounds=bounds,
+    return dict(common,vertices=n,triangles=count//3,
                 geometry=digest([channel((0,24)),hashlib.sha256(indices).hexdigest()]),
                 material=channel((24,40),(56,88)) if family=='Heavy' else channel((24,44)),
                 rig=channel((40,56)) if family=='Heavy' else None)
@@ -122,7 +132,12 @@ def difference(before, after, expected):
     for key, old in before.items():
         new = after[key]
         require(all(old[field]==new[field] for field in ('metadata','guid','local_id')), 'Identity changed '+key)
-        roles = sorted(name for name in ROLES if old[name]!=new[name])
+        if 'attributes' in old:
+            require(old['bounds']==new['bounds'] and old['attributes'].keys()==new['attributes'].keys(),
+                    'Changed authored bounds or attribute layout '+key)
+            roles = sorted(name for name,h in old['attributes'].items() if new['attributes'][name]!=h)
+        else:
+            roles = sorted(name for name in ROLES if old[name]!=new[name])
         require(bool(roles)==(old['sha256']!=new['sha256']), 'Unexplained serialized difference '+key)
         if roles:
             actual[key] = roles
@@ -133,7 +148,9 @@ def difference(before, after, expected):
 def exchange_files(folder, family):
     manifest = archive_files(folder)
     names = editor.keys(family)
-    if family in editor.NATIVE:
+    if isinstance(family,editor.BlenderMaster):
+        require(set(manifest)=={k+'.bin' for k in names}, 'Wrong Blender master inventory')
+    elif family in editor.NATIVE:
         if editor.native_master(family,folder):
             require(family!='Scout' and set(manifest)=={k+'.asset' for k in names}, 'Wrong native levels')
         else:
@@ -166,7 +183,16 @@ def dependencies(source, family, seal):
         selected.difference_update(editor.TOOLS+s for s in editor.AUTHORS.values())
     selected.add(editor.TOOLS+'Editor/RidgeVertexLayout.cs')
     valley = 'Crossing/Assets/Valley/Resources/Valley/'
-    parts = set((editor.FAMILIES | editor.NATIVE)[family])
+    registered = isinstance(family,editor.BlenderMaster)
+    if registered:
+        # Native inputs and prefab pins are in the registration itself.
+        parts = set()
+        selected.update(editor.TOOLS+'Blender/'+p for p in ('masters.py','kit_scene.py','kit_buffers.py','prefab.py'))
+        selected.update(('Crossing/Tools/Atlas/mesh_policy.py','Crossing/Tools/Atlas/retired-figures.json'))
+        if family.name in ('CombatPatrolCU','ScoutFanFS'):
+            selected.add('Crossing/Assets/Client/RidgeRigParts.cs')
+    else:
+        parts = set((editor.FAMILIES | editor.NATIVE)[family])
     if family in editor.FAMILIES:
         selected.update((editor.TOOLS+'Blender/'+family.lower()+'_export.py',
                          editor.TOOLS+'Blender/vertex_channels.py','Crossing/Tools/Atlas/mesh_policy.py'))
@@ -175,6 +201,12 @@ def dependencies(source, family, seal):
                          'Crossing/Tools/Atlas/motion/heavy_bounds.py','Crossing/Assets/Walkers/WalkerFactory.cs',
                          'Crossing/Assets/Walkers/Resources/WalkerPose.hlsl','Crossing/Assets/Client/RidgeMotion.cs',
                          'Crossing/Assets/Walkers/Resources/CrossingWalker.shader','Crossing/Assets/Client/RidgeRoles.cs'))
+    elif registered and family.name in blend.kit_buffers.WALKERS:
+        selected.update(('Crossing/Assets/Walkers/WalkerFactory.cs',valley+'metal_plate_02_Diffuse.jpg'))
+        selected.update('Crossing/Assets/Walkers/Resources/'+p for p in
+                        ('WalkerPose.hlsl','WalkerSurface.hlsl','CrossingWalker.shader'))
+    elif registered:
+        selected.update((valley+'RidgeGlass.shader',valley+'ValleySurface.shader'))
     else:
         selected.add('Crossing/Assets/Valley/ValleyMesh.cs')
         selected.update(valley+p for p in ('RidgeGlass.mat','RidgeWorks.mat','RidgeGlass.shader','ValleySurface.shader'))
@@ -212,7 +244,15 @@ def geometry(spec):
 
 def request(args, seal):
     family = args.family
-    if family=='PublicLift' or (family=='Tower' and (not args.master or args.master.is_dir())):
+    inputs, pins, registration = {}, {}, {}
+    adapters = [Path(__file__),Path(editor.__file__)]
+    if args.exchange:
+        master,pins,info = blend.registration(args,seal,archive_files(args.exchange))
+        family = editor.BlenderMaster(args.family,tuple(info['levels']),())
+        registration['blender'] = info
+        adapters.extend(Path(m.__file__) for m in (blend,blend.kit_buffers,blend.prefab,blend.mesh_policy))
+        adapters.append(blend.mesh_policy.REGISTRY)
+    elif family=='PublicLift' or (family=='Tower' and (not args.master or args.master.is_dir())):
         master = args.master or args.copy/editor.KITS
         inputs = {k+'.asset':master/(k+'.asset') for k in editor.keys(family)}
         if args.master:
@@ -225,26 +265,31 @@ def request(args, seal):
     require(bool(args.camera)==bool(args.position), 'Supply camera and position together')
     if args.camera:
         inputs.update(camera=args.camera,position=args.position)
-    pins = {}
     for name, path in inputs.items():
         require(path.is_absolute() and path.is_file() and path.stat().st_size and
                 input_path(path.parent,path.name)==path, 'Use an absolute regular input '+name)
         pins[name] = sha(path)
-    return master, dict(version=2, family=family, inputs=pins, edits=changes(family,args.allow),
+    if not args.exchange:
+        adapters.append(Path(background.__file__))
+    return master, dict(version=2, family=args.family, inputs=pins, edits=changes(family,args.allow),
                         dependencies=dependencies(args.copy,family,seal),
-                        adapter={p.name:sha(p) for p in (Path(__file__),Path(editor.__file__),
-                                                         Path(background.__file__))})
+                        adapter={p.name:sha(p) for p in adapters}, **registration)
 
 
-def build(args, spec, master, attempt, origin):
+def build(args, spec, master, attempt, origin, before=None):
     pending = attempt/'pending'
     pending.mkdir()
     exchange = pending/'exchange'
     payload = pending/'payload'
     payload.mkdir()
-    source, family = args.copy, args.family
-    before = cohort(source,family)
-    if family in editor.NATIVE:
+    source, family = args.copy, blend.family(spec)
+    before = before or cohort(source,family)
+    if args.exchange:
+        exchange.mkdir()
+        for name in spec['blender']['export']['files']:
+            shutil.copyfile(input_path(args.exchange,name),exchange/name)
+        require(archive_files(exchange)==spec['blender']['export']['files'],'Changed export before staging')
+    elif family in editor.NATIVE:
         exchange.mkdir()
         if family in editor.AUTHORS and master.is_file():
             shutil.copyfile(master,exchange/master.name)
@@ -264,9 +309,12 @@ def build(args, spec, master, attempt, origin):
                 isolation.command(background.scheduled(cmd),env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
     manifest = exchange_files(exchange,family)
     warm = {'owner':args.owner} if args.warm else {}
-    evidence = editor.native(source,attempt,family,exchange,wait=args.wait,**warm)
-    require(exchange_files(exchange,family)==manifest, 'Writer changed its exchange')
-    root = (editor.warm_path(source,family) if args.warm else attempt)/'editor'
+    if args.exchange and not spec['edits']:
+        root, evidence = source, dict(engine='none',unchanged=True)
+    else:
+        evidence = editor.native(source,attempt,family,exchange,wait=args.wait,**warm)
+        require(exchange_files(exchange,family)==manifest, 'Writer changed its exchange')
+        root = (editor.warm_path(source,family) if args.warm else attempt)/'editor'
     after = cohort(root,family,exchange)
     changed = difference(before,after,spec['edits'])
     for key in changed:
@@ -284,7 +332,11 @@ def validate(ready, expected, spec):
     record = read(receipt)
     require(set(record)=={'request','provenance','before','after','exchange','export'} and record['request']==spec,
             'Stale source, context or unexpected verdict')
-    require(exchange_files(ready/'exchange',spec['family'])==record['exchange'], 'Changed exchange')
+    family = blend.family(spec)
+    require(exchange_files(ready/'exchange',family)==record['exchange'], 'Changed exchange')
+    if 'blender' in spec:
+        require(record['exchange']==spec['blender']['export']['files'] and
+                set(record['before'])==set(family.levels), 'Changed Blender proof or inventory')
     selected = difference(record['before'],record['after'],spec['edits'])
     require(archive_files(ready/'payload')=={key+'.asset':record['after'][key]['sha256'] for key in selected},
             'Incomplete or unexpected native payload')
@@ -295,18 +347,25 @@ def execute(args, seal):
     source = args.copy
     workspace.verify(source,seal)
     master, spec = request(args,seal)
+    family = blend.family(spec)
+    before = None
+    if args.exchange:
+        before = cohort(source,family)
+        blend.check_exchange(args.exchange,spec,before)
     origin = provenance(seal)
     result = dict(request=digest(spec),geometry=geometry(spec),family=args.family)
+    if args.exchange:
+        result.update(changed=spec['edits'],unchanged=not spec['edits'])
     if args.action=='inspect':
-        return dict(result,inputs=spec,provenance=origin,levels=cohort(source,args.family))
+        return dict(result,inputs=spec,provenance=origin,levels=before or cohort(source,family))
     case = args.case
     require(case.is_absolute() and case.resolve()==case and case.name and case.parent.is_dir() and
             not any(case.is_relative_to(base) or base.is_relative_to(case) for base in (ROOT,source,Path.cwd())),
             'Use a private absolute folder outside the source and checkout')
     if args.action!='reopen':
         require(args.expect==result['request'], 'Wrong request digest. Inspect the reviewed inputs again.')
-    if args.warm and not (args.action=='recover' and os.path.lexists(case/'ready')):
-        editor.check_warm(source,args.family,args.owner)
+    if args.warm and (not args.exchange or spec['edits']) and not (args.action=='recover' and os.path.lexists(case/'ready')):
+        editor.check_warm(source,family,args.owner)
     if args.action=='export':
         case.mkdir(mode=0o700)
         write(case/'request.json',spec)
@@ -320,7 +379,7 @@ def execute(args, seal):
         if args.action=='recover' and os.path.lexists(ready):
             require(args.receipt, 'Already published. Supply --receipt from the completed transfer.')
             record = validate(ready,args.receipt,reviewed)
-            require(geometry(reviewed)==result['geometry'] and cohort(source,args.family)==record['before'],
+            require(geometry(reviewed)==result['geometry'] and (before or cohort(source,family))==record['before'],
                     'Different geometry inputs from first attempt')
             return dict(result,receipt=args.receipt,status='already complete' if reviewed==spec else 'geometry only',
                         view_changed=reviewed!=spec,original_request=digest(reviewed),
@@ -328,18 +387,18 @@ def execute(args, seal):
         require(reviewed==spec, 'Different inputs from first attempt')
         if args.action=='reopen':
             record = validate(ready,args.receipt,spec)
-            require(cohort(source,args.family)==record['before'], 'Source no longer matches review')
+            require((before or cohort(source,family))==record['before'], 'Source no longer matches review')
         else:
             require(not os.path.lexists(ready), 'Refusing to replace a complete transfer')
         attempt = Path(tempfile.mkdtemp(prefix=args.action+'-',dir=case))
         result['attempt'] = str(attempt)
         if args.action=='reopen':
-            report = editor.native(source,attempt,args.family,ready/'exchange',ready/'payload',wait=args.wait)
-            levels = cohort(attempt/'editor',args.family,ready/'exchange')
+            report = editor.native(source,attempt,family,ready/'exchange',ready/'payload',wait=args.wait)
+            levels = cohort(attempt/'editor',family,ready/'exchange')
             require(levels==record['after'], 'Reopened mesh mismatch')
             validate(ready,args.receipt,spec)
         else:
-            receipt = build(args,spec,master,attempt,origin)
+            receipt = build(args,spec,master,attempt,origin,before)
             validate(attempt/'pending',receipt,spec)
         workspace.verify(source,seal)
         require(request(args,seal)[1]==spec, 'Reviewed inputs changed during transfer')
@@ -357,12 +416,16 @@ def main(argv=None):
     for verb in ('inspect','export','recover','reopen'):
         sub = actions.add_parser(verb)
         sub.add_argument('copy',type=Path)
-        sub.add_argument('family',choices=editor.FAMILIES|editor.NATIVE)
+        sub.add_argument('family',help='Registered Blender name with --exchange, or '+
+                         ', '.join(editor.FAMILIES|editor.NATIVE))
         sub.set_defaults(warm=False,owner=None)
         for option in ('master','camera','position'):
             sub.add_argument('--'+option,type=Path)
+        sub.add_argument('--exchange',type=Path,help='Flat native .bin directory from masters.py export')
+        sub.add_argument('--export-proof',type=Path,help='Matching masters.py export --proof JSON')
+        sub.add_argument('--manifest',type=Path,help='Registration JSON beside the original Blender master')
         sub.add_argument('--allow',action='append',default=[],metavar='KEY=ROLE',
-                         help='Exact expected level change. Roles are '+', '.join(ROLES))
+                         help='For --exchange: '+', '.join(blend.ATTRIBUTES)+'. Other routes: '+', '.join(ROLES))
         if verb!='inspect':
             sub.add_argument('case',type=Path)
             sub.add_argument('--wait',type=int,default=5400,help='Maximum wait per engine phase in seconds')
@@ -373,6 +436,9 @@ def main(argv=None):
         if verb in ('reopen','recover'):
             sub.add_argument('--receipt',required=verb=='reopen',help='Export receipt SHA-256')
     args = p.parse_args(argv)
+    require(bool(args.exchange)==bool(args.export_proof) and (args.exchange or
+            (not args.manifest and args.family in editor.FAMILIES|editor.NATIVE)),
+            'A registered master requires --exchange DIR --export-proof FILE')
     require(args.copy.is_absolute() and args.copy.resolve()==args.copy and args.copy!=ROOT,
             'Use an absolute sealed source copy')
     require(args.warm==bool(args.owner),'Supply --warm and --owner together')

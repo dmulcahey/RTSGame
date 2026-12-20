@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from typing import NamedTuple
 
 from toolchain import resolve, CLI_ENV
 from workspace import PLUGIN, files, input_path, require, sha, unique
@@ -34,7 +35,19 @@ OFFLINE = '''(version 1)
 (deny network-inbound (require-all (remote ip) (require-not (remote ip "localhost:*"))))'''
 
 
+class BlenderMaster(NamedTuple):
+    """One complete, reviewed prefab (or one walker), in native Unity order."""
+    name: str
+    levels: tuple
+    changed: tuple
+
+    def __str__(self):
+        return 'Blender-'+self.name
+
+
 def keys(family):
+    if isinstance(family,BlenderMaster):
+        return family.levels
     parts = (FAMILIES | NATIVE)[family]
     return [f'{part}_LOD{i}' for part in parts for i in
             range({'PublicLift': 2, 'PublicLiftGlass': 1}.get(part,3))]
@@ -45,6 +58,8 @@ def native_master(family, exchange):
 
 
 def writer(family):
+    if isinstance(family,BlenderMaster):
+        return 'RidgeBlenderMaster'
     return 'Ridge'+('Native' if family in NATIVE else family)+'Transfer'
 
 
@@ -98,10 +113,24 @@ def phase(resource, folder, wait):
                 subprocess.run(preview, check=True)
 
 
+def master_result(text, origin, family, mode):
+    changed = set(family.changed) if mode=='Apply' else set()
+    expected = []
+    for key in keys(family):
+        meta = input_path(origin,KITS+key+'.asset.meta').read_text()
+        guid, = re.findall(r'^guid: ([0-9a-f]{32})$',meta,re.M)
+        expected.append(f'BLENDER MASTER {key} guid={guid} changed={int(key in changed)}')
+    expected.append(f'BLENDER MASTER PASS mode={mode.lower()} meshes={len(keys(family))} changed={len(changed)}')
+    rows = [line.strip() for line in text.splitlines() if line.startswith('BLENDER MASTER ')]
+    require(sorted(rows)==sorted(expected), 'Missing, extra or mismatched Blender master result')
+
+
 def batch(origin, root, folder, family, exchange, mode, wait):
     """Each invocation takes an Editor slot only for execution and drain."""
     import isolation
-    require(mode in ('Import', 'Export', 'Verify') and family in FAMILIES | NATIVE, 'Invalid native operation')
+    master = isinstance(family,BlenderMaster)
+    require(mode in ('Apply','Verify') if master else
+            mode in ('Import', 'Export', 'Verify') and family in FAMILIES | NATIVE, 'Invalid native operation')
     project = root / 'Crossing'
     require(not (project/'Temp/UnityLockfile').exists(), 'Active editor')
     info = resolve('editor', origin/'Crossing')
@@ -127,7 +156,11 @@ def batch(origin, root, folder, family, exchange, mode, wait):
             env.update(TMPDIR=short+'/', TMP=short, TEMP=short, DOTNET_CLI_HOME=short)
             env.pop('HEAVY_SOURCE', None)
             env.pop('CROSSING_KIT_BASE', None)
-            if family == 'Heavy':
+            env.pop('RIDGE_MASTER_SOURCE', None)
+            env.pop('RIDGE_MASTER_INPUT', None)
+            if master:
+                env.update(RIDGE_MASTER_SOURCE=str(origin),RIDGE_MASTER_INPUT=str(exchange))
+            elif family == 'Heavy':
                 env['HEAVY_SOURCE'] = str(exchange)
             elif mode == 'Export':
                 baseline = exchange if native_master(family,exchange) else origin/KITS
@@ -141,7 +174,9 @@ def batch(origin, root, folder, family, exchange, mode, wait):
     require(not (project/'Temp/UnityLockfile').exists(), 'Editor did not close')
     require(not os.path.lexists(root/PLUGIN), 'Unexpected window bundle')
     text = log.read_text(errors='replace')
-    if family == 'Heavy':
+    if master:
+        master_result(text,origin,family,mode)
+    elif family == 'Heavy':
         require(sorted(re.findall(r'^HEAVY (\w+) \d+ vertices ', text, re.M)) == sorted(keys(family)),
                 'Incomplete Heavy editor report')
     elif family in NATIVE:
@@ -194,7 +229,7 @@ def stage(origin, root, family, pending=None):
 
 def warm_path(origin, family):
     # The workspace lease owns this whole tree, including retirement.
-    return origin / 'Crossing/Builds/KitTransfer' / family
+    return origin / 'Crossing/Builds/KitTransfer' / str(family)
 
 
 def warm_state(root, family, owner, manifest):
@@ -202,7 +237,7 @@ def warm_state(root, family, owner, manifest):
         stat = path.stat()
         require(path.is_dir() and path.resolve()==path and stat.st_uid==os.getuid(), 'Unowned warm folder')
         return [stat.st_dev,stat.st_ino]
-    return dict(family=family, owner=owner, project=identity(root),
+    return dict(family=str(family), owner=owner, project=identity(root),
                 library=identity(root/'Crossing/Library'),
                 source=hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest())
 
@@ -257,7 +292,11 @@ def native(origin, folder, family, exchange, pending=None, *, wait, owner=None):
     require(all(before[k] == h for k, h in staged.items()), 'Staged writer mismatch')
     metas = {name+'.meta' for name in staged}
     method = 'Verify' if pending is not None else 'Export'
-    writes = {KITS+k+'.asset' for k in keys(family)} if method == 'Export' and not direct else set()
+    if isinstance(family,BlenderMaster) and pending is None:
+        method = 'Apply'
+        writes = {KITS+k+'.asset' for k in family.changed}
+    else:
+        writes = {KITS+k+'.asset' for k in keys(family)} if method == 'Export' and not direct else set()
     imports = {}
     if family == 'Cutwater' and method == 'Export':
         if not reused:
