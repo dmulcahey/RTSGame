@@ -229,7 +229,7 @@ namespace Crossing
                 bool Present(int id) => id>0 && id%stride==0 && id/stride<=rows.Length;
                 var expected=rows.Select(c=>(fire:Present(c.FiringAt) ? c.FiringAt : -1,
                     attack:Present(c.AttackId) ? c.AttackId : -1, repair:Present(c.RepairId))).ToArray();
-                var report=new DuelView { Units=rows };
+                var report=new DuelView { Units=rows }.WithRoster(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false));
                 var cold=report.WithEvents(Array.Empty<BattleEvent>());
                 report.RedactTargets();
                 Require(cold.ReportedContact(rows[0].Id)==rows[0],"Unread event copy lost a shared sighting");

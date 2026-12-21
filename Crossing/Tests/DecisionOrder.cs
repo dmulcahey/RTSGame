@@ -65,7 +65,7 @@ namespace Crossing
                 Require(events.Count(e => e.Tick == 2 && e.Source == shooter[s] && e.Target == victim[1-s] &&
                     e.Damage > 0 && e.Lethal == lethal) == 1 &&
                     game.View(s).Units.Any(u => u.Id == victim[s]) != lethal, label + " reciprocal volley");
-            Require(game.Winner == (kind == Hull.Base ? 2 : -1) && !game.View(0).DeadPosition,
+            Require(game.Winner == (kind == Hull.Base ? RidgeOutcome.Draw : RidgeOutcome.Playing) && !game.View(0).DeadPosition,
                 label + " elimination result");
             Console.WriteLine($"PASS {label}, reciprocal attacks, both evaluation orders through tick {end}");
         }

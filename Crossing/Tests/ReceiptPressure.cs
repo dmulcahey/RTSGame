@@ -24,6 +24,7 @@ internal static partial class NetworkChecks
         using var peer = new DuelHost.Peer(listener.AcceptTcpClient());
         var invite = Encoding.ASCII.GetBytes(token);
         Wait(() => peer.CheckInvite(invite) == true, "receipt pressure admission");
+        Require(peer.Bind(game, 0), "receipt pressure assignment");
         void Report()
         {
             var before = link.Latest;

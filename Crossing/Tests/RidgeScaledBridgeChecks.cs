@@ -123,7 +123,7 @@ namespace Crossing
         {
             const int id=RidgeMap.MaxPassages-1,bit=1<<id;
             var ground=survey.WithSites(Array.Empty<RidgeSite>());
-            var plan=new DuelView { Seat=seat, Layout=ground, Config=RidgeConfig.Standard };
+            var plan=new DuelView { Seat=seat, Layout=ground, Config=RidgeConfig.Standard }.WithRoster(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false));
             int booked=1<<2 | 1<<3 | 1<<4;
             Require(RidgeBridgePermit.Limit(ground,plan.Config)==ground.SpanCount-RidgeMap.PassageCount &&
                 RidgeBridgePermit.NextSpan(plan,booked)>=5,"Standard still restricts construction to the legacy rows");
@@ -165,7 +165,7 @@ namespace Crossing
                 survey.WithSites(new[]{clear}).CanBridge(id,west,east),
                 "The same broad box must permit only the clear oriented lot, including after collapse");
             var memory=survey.WithSites(new[]{penetrating});
-            var report=new DuelView { Seat=1-seat,Layout=memory };
+            var report=new DuelView { Seat=1-seat,Layout=memory }.WithRoster(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false));
             Require(memory.BridgeIssue(id,west,east,report).Length==0,"A stale address vetoed a remote order");
             report.Units=new[]{new Contact { Seat=seat,Id=penetrating.Id,Health=1,Kind=Hull.Tower }};
             Require(memory.BridgeIssue(id,west,east,report).Length!=0,"A disclosed obstruction was ignored");

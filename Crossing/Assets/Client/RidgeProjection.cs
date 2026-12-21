@@ -256,6 +256,10 @@ namespace Crossing
         internal RidgeProjection Primary => direct.View;
         internal RidgeProjection Reflection => mirror.View;
         internal int Count => count;
+#if UNITY_EDITOR
+        // Inject a failed second submission after the first reader owns its inputs.
+        internal Action? BeforeMirrorSchedule;
+#endif
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
         private static readonly string? Control = Environment.GetEnvironmentVariable("CROSSING_PROJECTION_CHECK");
         private readonly RidgeLod.Profile[]? references;
@@ -330,12 +334,23 @@ namespace Crossing
             if (stage != Stage.Collecting) throw new InvalidOperationException("Missing projection inputs.");
             stage = Stage.Scheduled;
             if (count == 0) return;
+            // A failed Schedule cannot hand the caller an untracked job.
+            // The direct handle remains in readers until the join succeeds.
+            try { ScheduleReaders(); }
+            catch { Clear(); throw; }
+        }
+
+        private void ScheduleReaders()
+        {
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             if (Control == "managed")
             {
                 for (int i = 0; i < count; ++i)
                 {
                     direct.Output[i] = direct.Reference(rows[i],references![i]);
+#if UNITY_EDITOR
+                    if (reflecting && i == 0) BeforeMirrorSchedule?.Invoke();
+#endif
                     if (reflecting) mirror.Output[i] = mirror.Reference(rows[i],references![i]);
                 }
                 return;
@@ -345,6 +360,9 @@ namespace Crossing
             readers = direct.Schedule(rows,thresholds,count);
             if (reflecting)
             {
+#if UNITY_EDITOR
+                BeforeMirrorSchedule?.Invoke();
+#endif
                 var other = mirror.Schedule(rows,thresholds,count);
                 try { readers = JobHandle.CombineDependencies(readers,other); }
                 catch { other.Complete(); throw; }

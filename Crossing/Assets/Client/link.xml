@@ -1,0 +1,15 @@
+<linker>
+  <!-- Preserve just the Core 17.7 renderer ID reader used by RidgeResidentProbe in IL2CPP diagnostics. -->
+  <assembly fullname="Unity.RenderPipelines.GPUDriven.Runtime">
+    <type fullname="UnityEngine.Rendering.GPUResidentDrawer">
+      <field name="s_Instance"/>
+      <field name="m_InstanceDataSystem"/>
+    </type>
+    <type fullname="UnityEngine.Rendering.InstanceDataSystem">
+      <field name="m_RenderWorld"/>
+    </type>
+    <type fullname="UnityEngine.Rendering.RenderWorld">
+      <property name="instanceIDs" accessors="get"/>
+    </type>
+  </assembly>
+</linker>

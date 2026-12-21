@@ -25,7 +25,7 @@ namespace Crossing
             length=double.PositiveInfinity;
             bool north=layout.Site(node).Type!=0,automatic=worker.Duty!=Duty.Off, direct=Committed(worker);
             var map=PassagePlan(worker,x,y);
-            DuelView? report=null;
+            FrontierCampus.Survey? report=null;
             // Only search the graph for producers which can beat the best
             // route so far, including the full span of their receiving lanes.
             var receivers=new List<(Unit Site,double Bound)>();
@@ -80,12 +80,8 @@ namespace Crossing
                         Stack<(int X,int Y)>? route;
                         if(!direct && !automatic && FrontierCampus.Applies(map,BankOf(worker.Seat),x,y,p.X,p.Y))
                         {
-                            if(report==null)
-                            {
-                                report=NorthReport(worker);
-                                report.Layout=map;
-                            }
-                            route=FrontierCampus.Plan(report,worker.Speed,x,y,p.X,p.Y);
+                            report??=NorthReport(worker,map);
+                            route=FrontierCampus.Plan(report.Value,worker.Speed,x,y,p.X,p.Y);
                             // Keep a destination for the visible warning and
                             // later retry only when no active leg is available.
                             if(route==null && id<=0 && map.Route(x,y,p.X,p.Y)!=null)

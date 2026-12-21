@@ -54,7 +54,7 @@ namespace Crossing
                     int radius=RidgeActions.ShopVision(view.Own,view.HomeWorks,view.Config,view.Tick);
                     if(radius>0)
                     {
-                        var p=view.HomeWorks.Point(view.Layout,view.Seat);
+                        var p=view.HomeWorks.Point(view.Layout,view.BankOf(view.Seat));
                         source=new Source(0,p.X,p.Y,radius);
                         return true;
                     }
@@ -95,10 +95,25 @@ namespace Crossing
         internal static bool Applies(RidgeMap map,int bank,double x,double y,int tx,int ty) =>
             map.Frontier && Math.Min(y,ty)<MinY && RidgeBridgePermit.BankOf(x)==bank && RidgeBridgePermit.BankOf(tx)==bank;
 
-        internal static bool Safe(DuelView view,int speed,double x,double y,Stack<(int X,int Y)> path) =>
-            Safe(view.Layout,view.Config,view.Seat,view.Units,speed,x,y,path);
+        // The route solver consumes the same terrain, bank and threat
+        // selection from an authorized report or directly from the host.
+        internal readonly struct Survey
+        {
+            internal readonly RidgeMap Layout;
+            internal readonly RidgeConfig Config;
+            internal readonly int Bank, Hostiles;
+            internal readonly Contact[] Units;
+            internal Survey(RidgeMap layout,RidgeConfig config,int bank,int hostiles,Contact[] units)
+            { Layout=layout; Config=config; Bank=bank; Hostiles=hostiles; Units=units; }
+            internal Survey(DuelView v):this(v.Layout,v.Config,v.BankOf(v.Seat),v.HostileMask,v.Units) { }
+            internal bool Safe(int speed,double x,double y,Stack<(int X,int Y)> path) =>
+                FrontierCampus.Safe(Layout,Config,Hostiles,Units,speed,x,y,path);
+        }
 
-        internal static bool Safe(RidgeMap layout,RidgeConfig config,int seat,Contact[] contacts,
+        internal static bool Safe(DuelView view,int speed,double x,double y,Stack<(int X,int Y)> path) =>
+            new Survey(view).Safe(speed,x,y,path);
+
+        internal static bool Safe(RidgeMap layout,RidgeConfig config,int hostiles,Contact[] contacts,
             int speed,double x,double y,Stack<(int X,int Y)> path)
         {
             foreach(var p in path)
@@ -106,7 +121,7 @@ namespace Crossing
                 double dx=p.X-x,dy=p.Y-y;
                 foreach(var enemy in contacts)
                 {
-                    if(enemy.Seat==seat || enemy.BuildTicks!=0 || enemy.Health<=0 ||
+                    if((hostiles & (1<<enemy.Seat))==0 || enemy.BuildTicks!=0 || enemy.Health<=0 ||
                         config.Damage(enemy.Kind)<=0) continue;
                     double a=enemy.X-x,b=enemy.Y-y;
                     int radius=config.Range(enemy.Kind)+speed*ReactionSeconds;
@@ -128,7 +143,10 @@ namespace Crossing
         internal static Stack<(int X,int Y)>? TryPlan(DuelView view,Contact worker,(int X,int Y) goal) =>
             Plan(view,worker.Speed,worker.X,worker.Y,goal.X,goal.Y);
 
-        internal static Stack<(int X,int Y)>? Plan(DuelView view,int speed,double x,double y,int tx,int ty,
+        internal static Stack<(int X,int Y)>? Plan(DuelView view,int speed,double x,double y,int tx,int ty) =>
+            Plan(new Survey(view),speed,x,y,tx,ty);
+
+        internal static Stack<(int X,int Y)>? Plan(Survey view,int speed,double x,double y,int tx,int ty,
             List<(int L,int T,int R,int B)>? traffic=null)
         {
             var board=view.Layout;
@@ -141,7 +159,7 @@ namespace Crossing
             if(board.Wilds)
             {
                 var free=board.Route(x,y,tx,ty,traffic);
-                if(free!=null && Safe(view,speed,x,y,free)) return free;
+                if(free!=null && view.Safe(speed,x,y,free)) return free;
                 if(!fork && !flank)return null;
             }
             for(int route=0;route<(board.Wilds && fork && flank ? 4 : fork || flank ? 2:1);route++)
@@ -151,7 +169,7 @@ namespace Crossing
                     new List<(int,int,int,int)>(traffic);
                 void Close(int a,int b,int row)
                 {
-                    int l=board.SurveyPoint(view.Seat,a,0).X,r=board.SurveyPoint(view.Seat,b,0).X;
+                    int l=board.SurveyPoint(view.Bank,a,0).X,r=board.SurveyPoint(view.Bank,b,0).X;
                     blocked.Add((Math.Min(l,r),row,Math.Max(l,r),row));
                 }
                 if(fork)
@@ -165,7 +183,7 @@ namespace Crossing
                     else Close(board.NearEdge,RidgeMap.BayInner,spine);
                 }
                 var path=board.Route(x,y,tx,ty,blocked);
-                if(path==null || !Safe(view,speed,x,y,path)) continue;
+                if(path==null || !view.Safe(speed,x,y,path)) continue;
                 double cost=0,sx=x,sy=y;
                 foreach(var point in path)
                 {
@@ -183,7 +201,7 @@ namespace Crossing
     {
         // Do not build a complete economy and roster packet during travel.
         // Only today's visible gun centres and the public survey are needed.
-        private DuelView NorthReport(Unit worker)
+        private FrontierCampus.Survey NorthReport(Unit worker,RidgeMap? roads=null)
         {
             var guns=new List<Contact>();
             foreach(var u in units)
@@ -191,7 +209,8 @@ namespace Crossing
                    RidgeVisible(worker.Seat,u))
                     guns.Add(new Contact { Seat=u.Seat,Kind=u.Kind,Health=u.Health,X=u.MapX,Y=u.MapY,
                         WorldScale=layout.WorldScale,Scale=Scale,Heading=u.Heading,FaceX=u.FaceX,FaceY=u.FaceY });
-            return new DuelView { Seat=worker.Seat,Config=Config,Layout=TravelFor(worker.Seat),Units=guns.ToArray() };
+            return new FrontierCampus.Survey(roads ?? TravelFor(worker.Seat),Config,BankOf(worker.Seat),
+                HostileMask(worker.Seat),guns.ToArray());
         }
 
         private bool NorthernJob(Unit u) => u.Kind==Hull.Worker && u.Duty==Duty.Off && !Committed(u) &&
@@ -237,7 +256,7 @@ namespace Crossing
             if((Tick+worker.Id)%(Rate/2)!=0 || !NorthernJob(worker) ||
                !worker.RouteHeld && !(worker.Path?.Count>0)) return;
             var report=NorthReport(worker);
-            if(!worker.RouteHeld && FrontierCampus.Safe(report,worker.Speed,worker.X,worker.Y,worker.Path!)) return;
+            if(!worker.RouteHeld && report.Safe(worker.Speed,worker.X,worker.Y,worker.Path!)) return;
             var alternate=FrontierCampus.Plan(report,worker.Speed,worker.X,worker.Y,worker.TargetX,worker.TargetY);
             if(alternate!=null) ResumeNorth(worker,alternate);
             else WaitNorth(worker,worker.TargetX,worker.TargetY);

@@ -695,6 +695,60 @@ namespace Crossing.Editor
             }
         }
 
+        private static void VerifyFinalSignal()
+        {
+            // Use a real successful camera marker before the final one fails.
+            // That earlier marker must never authorize release by itself.
+            var source=new GraphicsBuffer(GraphicsBuffer.Target.Structured,1,sizeof(uint));
+            try
+            {
+                source.SetData(new uint[]{1});
+                if(SystemInfo.supportsAsyncGPUReadback)
+                {
+                    int callbacks=0;
+                    var owned=new Stream.Readback(result=>{
+                        Check(result.done && !result.hasError && result.GetData<uint>()[0]==1,
+                            "An owned readback completed without the expected data.");
+                        callbacks++;
+                    });
+                    owned.Request(source,sizeof(uint));
+                    owned.Request(source,sizeof(uint));
+                    owned.Finish();
+                    owned.Finish();
+                    Check(callbacks==2,"A two-camera drain lost or repeated a callback.");
+                }
+                int released=0,issues=0,errors=0;
+                var generation=new Stream.Consumption(_=>{},()=>errors++);
+                Check(generation.Seal(source),"Could not issue the first camera marker.");
+                generation.FinishProbe(source);
+                Action<bool>? recovery=null;
+                generation.InspectFinal=complete=>{
+                    if(++issues==1) throw new InvalidOperationException("Rejected final GPU marker.");
+                    recovery=complete;
+                };
+                generation.Retire(source,false,()=>released++);
+                Check(issues==2 && errors==1 && recovery!=null && generation.Retired &&
+                    !generation.Complete && released==0 && source.IsValid(),
+                    "An earlier successful camera retired a failed final submission.");
+                recovery!(false);
+                generation.Retire(source,false,()=>released++);
+                Check(released==1 && !generation.Complete,"The successful recovery did not retire exactly once.");
+
+                // A failed callback and a rejected retry leave the generation
+                // quarantined, even after its last unrelated observer finishes.
+                var held=new Stream.Consumption(_=>{},()=>errors++);
+                var older=held.Hold();
+                held.InspectFinal=complete=>complete(true);
+                held.Retire(source,false,()=>released++);
+                older(false);
+                Check(released==1 && errors==3 && held.Pending==0 && held.Retired && !held.Complete,
+                    "A failed recovery released GPU storage without proof.");
+                held.FinishInspection();
+                Check(released==2 && !held.Complete,"A scoped final read did not release the quarantined generation.");
+            }
+            finally { source.Dispose(); }
+        }
+
         private static void VerifyRetirement(Material surface,Mesh mesh)
         {
             using var stream=new Stream(Stream.Preparation.Indirect,false);
@@ -909,6 +963,7 @@ namespace Crossing.Editor
                 Stream.DeviceCompletion!=Stream.Completion.Unsupported && SystemInfo.graphicsShaderLevel>=45,
                 "Requires graphics-enabled offscreen Metal or equivalent.");
             Stream.ProbePageCompletion();
+            VerifyFinalSignal();
             var root=new GameObject("Plant upload diagnostics");
             var surface=new Material(Resources.Load<Shader>("Valley/ValleySurface")) { enableInstancing=true };
             try

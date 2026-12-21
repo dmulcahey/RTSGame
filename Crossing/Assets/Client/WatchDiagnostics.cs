@@ -26,6 +26,12 @@ namespace Crossing
                 fieldOwner.enabled = false;
                 if (!Application.isBatchMode || SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null)
                     throw new InvalidOperationException("Diagnostics requires offscreen graphics.");
+#if ENABLE_IL2CPP
+                const string backend = "IL2CPP";
+#else
+                const string backend = "Mono";
+#endif
+                Debug.Log($"Watch runtime backend={backend} device={SystemInfo.graphicsDeviceType} graphics={SystemInfo.renderingThreadingMode} workers={Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerCount}");
                 var desk = new GameObject("Watch diagnostics").AddComponent<DuelDesk>();
                 desk.transform.SetParent(fieldOwner.transform, false);
                 desk.enabled = false;
@@ -49,14 +55,14 @@ namespace Crossing
             internal int Frame, Tick, Rendered, Collections;
             internal double Wall;
             internal double Step, Read, Update, Present, Submit;
-            internal double WorkerStep, WorkerReport, Publish;
+            internal double WorkerStep, WorkerReport, Publish, WorkerQueue, ReadyToPoll, ReportAge;
             internal int Contacts, Events;
             internal FrameTiming Native;
             internal long Draws, Triangles;
 
             internal void Write(StreamWriter file, int cycle)
             {
-                file.WriteLine(FormattableString.Invariant($"{cycle},{Frame},{Tick},{Wall:R},{Rendered},{(ulong)Native.frameStartTimestamp},{Native.cpuFrameTime:R},{Native.cpuMainThreadFrameTime:R},{Native.cpuRenderThreadFrameTime:R},{Native.gpuFrameTime:R},{Collections},{Draws},{Triangles},{Step:F5},{Read:F5},{Update:F5},{Present:F5},{Submit:F5},{Contacts},{Events},{WorkerStep:F5},{WorkerReport:F5},{Publish:F5}"));
+                file.WriteLine(FormattableString.Invariant($"{cycle},{Frame},{Tick},{Wall:R},{Rendered},{(ulong)Native.frameStartTimestamp},{Native.cpuFrameTime:R},{Native.cpuMainThreadFrameTime:R},{Native.cpuRenderThreadFrameTime:R},{Native.gpuFrameTime:R},{Collections},{Draws},{Triangles},{Step:F5},{Read:F5},{Update:F5},{Present:F5},{Submit:F5},{Contacts},{Events},{WorkerStep:F5},{WorkerReport:F5},{Publish:F5},{WorkerQueue:F5},{ReadyToPoll:F5},{ReportAge:F5}"));
             }
         }
 
@@ -64,6 +70,26 @@ namespace Crossing
 
         private static long ReadCounter(ProfilerRecorder recorder) =>
             recorder.Valid && recorder.Count > 0 ? recorder.LastValue : -1;
+
+        // Sample only after the last submission. Do not insert readback or a
+        // frame wait inside the measured update loop. Render requests own
+        // their resources through the final camera, including the river.
+        private IEnumerable FinishWalkers(string folder, string label)
+        {
+            var company = ridge?.Company;
+            if (company == null) yield break;
+            double deadline = Time.realtimeSinceStartupAsDouble + int.Parse(Setting("TIMEOUT"));
+            while (company.Metal.Pending != 0)
+            {
+                if (Time.realtimeSinceStartupAsDouble >= deadline)
+                    throw new TimeoutException("Outstanding Metal instance readers.");
+                yield return null;
+            }
+            var report = company.Metal;
+            File.WriteAllText(Path.Combine(folder, $"walkers-{label}.json"), JsonUtility.ToJson(report, true));
+            if (report.Errors != 0 || report.Pending != 0)
+                throw new InvalidDataException("Walker GPU reader failure.");
+        }
 
         // Compare ordinary private packets with the checks worker outside the timed loop.
         private static string PacketHash(DuelView report)
@@ -177,10 +203,12 @@ namespace Crossing
                                 texture, Submit, () => rendered, ref sequence);
                 if (sequence == null) throw new InvalidOperationException("Stage the Watch inspection overlay first.");
                 foreach (var frame in sequence) yield return frame;
+                foreach (var wait in FinishWalkers(folder,"sequence")) yield return wait;
             }
             else if (replay != null)
             {
                 foreach (var frame in ReplayFrames(replay, pov, texture, Render, () => rendered)) yield return frame;
+                foreach (var wait in FinishWalkers(folder,"stop")) yield return wait;
             }
             else
             {
@@ -208,7 +236,7 @@ namespace Crossing
                 {
                     states.WriteLine("cycle,tick,winner,seat,hash");
                     memory.WriteLine("cycle,stage,tick,allocated,reserved,monoUsed,collections");
-                    frames.WriteLine("cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,draws,triangles,stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs");
+                    frames.WriteLine("cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,draws,triangles,stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs,workerQueueMs,readyToPollMs,reportAgeMs");
                     // Cycle zero warms shaders and caches. No forced collections.
                     for (int cycle = 0; cycle <= cycles; cycle++)
                     {
@@ -272,6 +300,7 @@ namespace Crossing
                                 Frame = Time.frameCount, Tick = watch.Tick, Wall = Time.realtimeSinceStartupAsDouble,
                                 Step = watchStepMs, Read = watchReadMs, Update = (updated - begin) * 1000,
                                 WorkerStep = watch.WorkerStepMs, WorkerReport = watch.WorkerReportMs, Publish = watch.PublishMs,
+                                WorkerQueue = watch.WorkerQueueMs, ReadyToPoll = watch.ReadyToPollMs, ReportAge = watch.ReportAgeMs,
                                 Present = (prepared - updated) * 1000, Submit = (submittedAt - prepared) * 1000,
                                 Contacts = view!.Units.Length, Events = view.Events.Length,
                                 Rendered = rendered, Native = valid ? timing[0] : default,
@@ -299,6 +328,7 @@ namespace Crossing
                         states.Flush();
                         if (workload == null) PreserveWatch($"cycle-{cycle}.rcm");
                         else PreserveWorkload(workload, cycle, pov, receipts!);
+                        foreach (var wait in FinishWalkers(folder,cycle.ToString())) yield return wait;
                         Leave();
                         for (int idle = 0; idle < 30; idle++) { Render(); yield return null; }
                         MemoryPoint(memory, cycle, "idle", 0);

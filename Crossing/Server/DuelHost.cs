@@ -49,7 +49,6 @@ namespace Crossing
                 {
                     game = owner.Restored;
                     if (!game.Participants.Paired || !game.Solo || game.Participants[0].Faction != first) return 3;
-                    players[0].Resume(game.View(0).EventSerial);
                 }
                 else
                 {
@@ -61,14 +60,14 @@ namespace Crossing
                     int starts = Draw(0) + RidgeMap.StartsPerBank * Draw(1);
                     game = new Duel(Arena.Ridge, first, other, config, bot, survey, starts, worldScale:true);
                 }
+                // Only the public paired lobby assigns seats by invitation order.
+                using var peers = new MatchPeers(game);
+                for (int seat = 0; seat < players.Count; seat++)
+                    if (!peers.Bind(seat, players[seat])) return 3;
+                var local = players[0];
+                if (owner?.Restored != null) local.Resume(game.View(0).EventSerial);
                 using var recording = HostRecordings.Start(game, owner);
-                void Changed(RidgeOrderResult result)
-                {
-                    if ((uint)result.Seat < players.Count) players[result.Seat].Notify(result);
-                }
-                game.OrderChanged += Changed;
-                try { Play(game, players, recording, owner); }
-                finally { game.OrderChanged -= Changed; }
+                peers.Play(recording, owner == null ? null : () => owner.Poll(game, local.ReceivedOrders));
                 return 0;
             }
             catch (Exception e) when (DuelWire.NetworkError(e)) { return 3; }
@@ -127,50 +126,103 @@ namespace Crossing
             finally { foreach (Peer p in pending) p.Dispose(); }
         }
 
-        private static void Play(Duel duel, List<Peer> players, HostRecordings? recording, HostLibrary? owner)
+        // The host assigns authenticated peers, never a client-supplied seat or
+        // faction. Poll in roster order even when connections arrive out of order.
+        internal sealed class MatchPeers : IDisposable
         {
-            var clock = Stopwatch.StartNew();
-            var cadence = new HostCadence(Stopwatch.Frequency, Console.Error);
-            bool changed = true;
-            while (true)
+            private readonly Duel game;
+            private readonly Peer?[] bySeat;
+
+            internal MatchPeers(Duel game)
             {
-                // Finish private capture before the final report can trigger
-                // disposal of this short-lived host by the session owner.
-                if (duel.Winner != -1) recording?.Dispose();
-                // Poll input normally during a solo pause. Publish accepted
-                // changes even when Tick is frozen. The idle heartbeat is a
-                // normal Playing snapshot, never a return to the lobby.
-                for (int seat = 0; seat < players.Count; seat++)
+                this.game = game;
+                bySeat = new Peer?[game.SeatCount];
+                game.OrderChanged += Changed;
+            }
+
+            public void Dispose() => game.OrderChanged -= Changed;
+
+            internal bool Bind(int seat, Peer peer)
+            {
+                if (!game.Player(seat) || bySeat[seat] != null || !peer.Bind(game, seat)) return false;
+                bySeat[seat] = peer;
+                return true;
+            }
+
+            private void Changed(RidgeOrderResult result)
+            {
+                if (game.Player(result.Seat)) bySeat[result.Seat]?.Notify(result);
+            }
+
+            private bool Depart(int seat, Peer peer)
+            {
+                bySeat[seat] = null;
+                peer.Release();
+                return Commands.CanIssue(game, seat) &&
+                    game.Submit(seat, new Directive(Maneuver.Concede), InputOrigin.Host);
+            }
+
+            internal bool Publish(HostCadence cadence, Stopwatch clock, bool changed)
+            {
+                for (int seat = 0; seat < bySeat.Length; seat++)
                 {
-                    if (cadence.CanWait(duel, seat, clock.ElapsedTicks, changed) &&
-                        players[seat].CanDefer(duel.WatchSerial(seat))) continue;
-                    if (!players[seat].Send(duel.View(seat)) && duel.Winner == -1)
+                    if (bySeat[seat] is not Peer peer) continue;
+                    if (cadence.CanWait(game, seat, clock.ElapsedTicks, changed) &&
+                        peer.CanDefer(game.WatchSerial(seat))) continue;
+                    if (!peer.Send(game.View(seat)))
                     {
-                        duel.Submit(seat, new Directive(Maneuver.Concede), InputOrigin.Host);
-                        recording?.Dispose();
-                        for (int other = 0; other < players.Count; other++)
-                            if (other != seat) players[other].Send(duel.View(other));
-                        return;
+                        // A lost connection may change the result. Re-enter
+                        // publication through the recording fence in that case.
+                        if (Depart(seat, peer)) return false;
+                        continue;
                     }
-                    cadence.Reported(seat, duel.Tick, clock.ElapsedTicks);
+                    cadence.Reported(seat, game.Tick, clock.ElapsedTicks);
+                    if (!game.InPlay(seat)) Depart(seat, peer);
                 }
-                if (duel.Winner != -1) return;
-                long left = cadence.Next - clock.ElapsedTicks;
-                if (left > 0) Thread.Sleep((int)Math.Ceiling(left * 1000.0 / Stopwatch.Frequency));
-                cadence.Advance(clock.ElapsedTicks,left);
-                changed = false;
-                for (int seat = 0; seat < players.Count && duel.Winner == -1; seat++)
+                return true;
+            }
+
+            internal bool Receive()
+            {
+                bool changed = false;
+                for (int seat = 0; seat < bySeat.Length && game.Winner == RidgeOutcome.Playing; seat++)
                 {
-                    if (!players[seat].Receive(duel, seat, out bool accepted))
-                        changed |= duel.Submit(seat, new Directive(Maneuver.Concede), InputOrigin.Host);
+                    if (bySeat[seat] is not Peer peer || !game.InPlay(seat)) continue;
+                    if (!peer.Receive(game, seat, out bool accepted)) changed |= Depart(seat, peer);
                     changed |= accepted;
                 }
-                if (duel.Winner == -1 && (!duel.Paused || changed || duel.StepPending))
+                return changed;
+            }
+
+            internal void Advance(bool changed)
+            {
+                if (game.Winner != RidgeOutcome.Playing || game.Paused && !changed && !game.StepPending) return;
+                for (int seat = 0; seat < game.SeatCount; seat++)
+                    if (game.Participants[seat].Controller == RidgeController.Computer) game.Think(seat);
+                if (game.BothReady) game.Step();
+            }
+
+            internal void Play(HostRecordings? recording, Action? pollOwner)
+            {
+                var clock = Stopwatch.StartNew();
+                var cadence = new HostCadence(Stopwatch.Frequency, Console.Error);
+                bool changed = true;
+                while (true)
                 {
-                    if (players.Count == 1) duel.Think(1);
-                    if (duel.BothReady) duel.Step();
+                    // Finish private capture before the final report can trigger
+                    // disposal of this short-lived host by the session owner.
+                    if (game.Winner != RidgeOutcome.Playing) recording?.Dispose();
+                    if (!Publish(cadence, clock, changed)) { changed = true; continue; }
+                    if (game.Winner != RidgeOutcome.Playing) return;
+                    long left = cadence.Next - clock.ElapsedTicks;
+                    if (left > 0) Thread.Sleep((int)Math.Ceiling(left * 1000.0 / Stopwatch.Frequency));
+                    cadence.Advance(clock.ElapsedTicks, left);
+                    // A paused solo match still accepts orders and publishes
+                    // changed state and idle heartbeats at the frozen tick.
+                    changed = Receive();
+                    Advance(changed);
+                    pollOwner?.Invoke();
                 }
-                owner?.Poll(duel, players[0].ReceivedOrders);
             }
         }
 
@@ -185,13 +237,16 @@ namespace Crossing
             private int viewer;
             internal long Received { get; private set; }
 
+            internal static bool CanIssue(Duel game, int seat) =>
+                game.Winner == RidgeOutcome.Playing && game.InPlay(seat) &&
+                game.Participants[seat].Controller == RidgeController.Human;
+
             internal bool Decide(Duel game, int seat, long sequence, Directive order,
                 out bool changed, out RidgeOrderResult result)
             {
                 changed = false;
                 result = default;
-                if (!game.Participants.Paired || !game.Player(seat) ||
-                    game.Participants[seat].Controller != RidgeController.Human ||
+                if (!CanIssue(game, seat) ||
                     match != null && (match != game || seat != viewer) ||
                     sequence <= 0 || sequence <= Received - history.Length) return false;
                 ref var entry = ref history[sequence % history.Length];
@@ -242,6 +297,9 @@ namespace Crossing
             public Side Side { get; private set; }
             private readonly Commands commands = new Commands();
             private readonly List<RidgeOrderResult> transitions = new List<RidgeOrderResult>();
+            private Duel? match;
+            private int viewer;
+            private Task? release;
             private bool invited, deciding;
             private (long Sequence, Directive Order)? pairTail;
             public long ReceivedOrders => commands.Received;
@@ -255,8 +313,20 @@ namespace Crossing
             internal long LastDecision { get; private set; }
             internal string Disconnect { get; private set; } = "";
 
+            internal bool Bind(Duel game, int seat)
+            {
+                if (AdmittedAt == 0 || Disconnect.Length != 0 || match != null || release != null ||
+                    !Commands.CanIssue(game, seat) ||
+                    (!game.Participants.Paired || seat == 0) && game.Participants[seat].Faction != Side)
+                    return false;
+                match = game;
+                viewer = seat;
+                return true;
+            }
+
             public void Notify(RidgeOrderResult change)
             {
+                if (release != null || match == null || change.Seat != viewer) return;
                 if (deciding && transitions.Count < DuelOrders.TransitionReserve) transitions.Add(change);
                 else views.Outcome(0, change);
             }
@@ -326,6 +396,9 @@ namespace Crossing
             public bool Receive(Duel? duel, int seat, out bool changed)
             {
                 changed = false;
+                if (release != null || Disconnect.Length != 0) return false;
+                if (duel != match || duel != null &&
+                    (seat != viewer || !Commands.CanIssue(duel, seat))) return Stop("invalid command authority");
                 try
                 {
                     // A full window can arrive with delayed acknowledgements
@@ -388,7 +461,7 @@ namespace Crossing
                             if (!views.Outcome(0, transition)) return Stop("order overflow");
                         }
                         transitions.Clear();
-                        if (duel.Winner != -1) break;
+                        if (!Commands.CanIssue(duel, seat)) break;
                     }
                     return true;
                 }
@@ -397,17 +470,28 @@ namespace Crossing
 
             public bool Send(DuelView? view)
             {
-                if (view != null && !RidgeRoster.PairedLobby(view,Side,view.Solo)) return Stop("invalid lobby assignment");
+                if (release != null || Disconnect.Length != 0) return false;
+                if ((view == null) != (match == null) || view != null &&
+                    (view.PublicAudience || view.Seat != viewer || view.SeatCount != match!.SeatCount ||
+                     view.Paired != match.Participants.Paired || view.Own != match.Participants[viewer].Faction ||
+                     view.ActiveMask != match.ActiveMask || view.Winner != match.Winner ||
+                     view.Paired && !RidgeRoster.PairedLobby(view, Side, match.Solo)))
+                    return Stop("invalid viewer assignment");
                 ReportDue = false;
                 return views.Send(view) || Stop(views.Failure);
             }
 
-            public void Dispose()
+            // Drain a departing seat's final decision without blocking survivors
+            // on its socket. The owning lobby joins every drain on shutdown.
+            internal Task Release() => release ??= Close();
+
+            private async Task Close()
             {
-                views.Complete();
-                socket.Dispose();
-                input.Dispose();
+                try { await views.CompleteAsync().ConfigureAwait(false); }
+                finally { socket.Dispose(); input.Dispose(); }
             }
+
+            public void Dispose() => Release().GetAwaiter().GetResult();
         }
 
         internal sealed class ViewWriter
@@ -510,6 +594,14 @@ namespace Crossing
                 if (through < queuedSerial || view.EffectsThrough < 0 || view.EffectsThrough > through ||
                     view.Events.Length > BattleEvent.Limit ||
                     (view.Events.Length != 0 && view.Events[view.Events.Length - 1].Serial != through)) return false;
+                // A lost sight grant retires cues even if this peer skipped the
+                // report containing them. Drop any queued prefix at the same cut.
+                if (view.EffectsThrough > expired)
+                {
+                    expired = view.EffectsThrough;
+                    queuedSerial = Math.Max(queuedSerial, expired);
+                    while (pending.Count != 0 && pending.Peek().Event.Serial <= expired) pending.Dequeue();
+                }
                 int first = view.Events.Length - (through - queuedSerial);
                 if (first < 0) return false;
                 for (int i = first; i < view.Events.Length; i++)
@@ -624,11 +716,13 @@ namespace Crossing
                 }
             }
 
-            public void Complete()
+            public void Complete() => CompleteAsync().GetAwaiter().GetResult();
+
+            internal async Task CompleteAsync()
             {
                 long start = Stopwatch.GetTimestamp();
                 views.Writer.TryComplete();
-                pump?.GetAwaiter().GetResult();
+                if (pump != null) await pump.ConfigureAwait(false);
                 DrainTicks = Stopwatch.GetTimestamp() - start;
             }
         }

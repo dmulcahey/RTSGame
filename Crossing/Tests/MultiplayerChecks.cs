@@ -228,8 +228,55 @@ namespace Crossing
             Console.WriteLine($"PASS {count} simultaneous deployment sites, all viewers, rejected invalid roster and 3->5 origin transfer");
         }
 
+        private static void DelegatedOrders()
+        {
+            const int issuer=0,owner=1,rival=2;
+            var game=MatchFixtures.Create(4,teamSize:2,sight:true,control:true);
+            CommitRoster(game);
+            int source=game.StageRosterGun(owner,0);
+            int target=game.StageRosterGun(rival,game.Config.Reach(Hull.Patrol)/3);
+            var view=game.View(issuer);
+            var gun=view.ReportedContact(source)!;
+            var enemy=view.ReportedContact(target)!;
+            var worker=view.Units.First(c=>c.Seat==owner && c.Kind==Hull.Worker);
+            Require(!gun.HasOwnerFacts && gun.Damage==0 && gun.Reach==0 && gun.Speed==0 &&
+                !RidgeTargeting.CanAttack(view,worker,enemy) && !RidgeTargeting.CanAttack(view,gun,worker) &&
+                !game.Apply(issuer,new Directive(Maneuver.Stop,source)) &&
+                !game.Apply(issuer,new Directive(Maneuver.Attack,source,worker.Id)),
+                "Control exposed weapon facts or unlocked a protected command");
+            bool preview=RidgeTargeting.CanAttack(view,gun,enemy);
+            bool march=RidgeActions.MarchNeed(view,gun).Length==0;
+            var attack=new Directive(Maneuver.Attack,source,target);
+            Require(game.Apply(issuer,attack,out var started) && started.Stage==RidgeOrderStage.Accepted &&
+                game.View(owner).ReportedContact(source)!.AttackId==target &&
+                game.View(issuer).ReportedContact(source)!.AttackId<0,"Delegated attack did not stay private");
+
+            var append=new Directive(Maneuver.Attack,source,target,flags:OrderFlags.Append);
+            var before=SeatPacket(game.View(issuer));
+            bool privateResult=true;
+            for(int count=1;count<=DirectiveCodec.QueueLimit;count++)
+            {
+                int caller=count==1 ? owner : issuer;
+                Require(game.Apply(caller,append,out var result) && result.Seat==caller && result.Unit==source &&
+                    game.View(owner).ReportedContact(source)!.Orders.Length==count,
+                    "Authorized append failed to reach the owner queue");
+                if(caller==owner)
+                    Require(result.Stage==RidgeOrderStage.Queued && result.Pending==count,"Owner lost queue receipt");
+                else privateResult&=result.Stage==RidgeOrderStage.Accepted && result.Reason==RidgeReason.None &&
+                    (result.Pending|result.Actor|result.Ticket|result.Alloy|result.Rare)==0;
+            }
+            Require(!game.Apply(issuer,append,out var denied) && denied.Stage==RidgeOrderStage.Refused &&
+                !game.Apply(owner,append,out var full) && full.Reason==RidgeReason.QueueFull &&
+                before.SequenceEqual(SeatPacket(game.View(issuer))),"Queue boundary or report privacy changed");
+            privateResult&=denied.Reason==RidgeReason.Unavailable && denied.Pending==0;
+            Require(preview && march && privateResult,
+                $"Delegated controls failed: attack={preview} march={march} private receipt={privateResult}");
+        }
+
         internal static void RosterTeams()
         {
+            DelegatedOrders();
+            FrontierThreats();
             foreach(int count in new[] {4,RidgeCapacity.Participants})
             foreach(bool sight in new[] {false,true})
             foreach(bool control in new[] {false,true})
@@ -279,6 +326,35 @@ namespace Crossing
                     "Winning team or surviving representative lost");
             }
             Console.WriteLine("PASS 2v2 and 4v4 sight and control combinations, private reports, team survival and recovery");
+        }
+
+        private static void FrontierThreats()
+        {
+            // A participant in the third slot starts on the east bank.
+            // Co-locate each gun with the route to isolate permission checks.
+            const int viewer=2, ally=3, neutral=0, enemy=1;
+            var rows=MatchFixtures.People(4,teamSize:2);
+            foreach(int i in new[]{neutral,viewer})
+            {
+                var p=rows[i];
+                rows[i]=new RidgeParticipant(i,p.Team,p.Faction,p.Controller,p.Bank,
+                    neutral:1<<(i==neutral ? viewer : neutral));
+            }
+            var game=MatchFixtures.Open(new RidgeRoster(rows));
+            CommitRoster(game);
+            var v=game.View(viewer);
+            var origin=v.Units.First(a=>a.Seat==viewer && a.Kind==Hull.Lead);
+            var path=new System.Collections.Generic.Stack<(int,int)>();
+            path.Push((origin.X,origin.Y));
+            foreach(int who in new[]{ally,neutral,enemy})
+            {
+                v.Units=new[]{new Contact{Seat=who,Kind=Hull.Patrol,X=origin.X,Y=origin.Y,Health=1}};
+                var survey=new FrontierCampus.Survey(v);
+                Require(survey.Bank==rows[viewer].Bank && survey.Bank!=viewer &&
+                    survey.Safe(0,origin.X,origin.Y,path)==(who!=enemy) &&
+                    new RidgeHarvestFacts(v).Safe(0,origin.X,origin.Y,path)==(who!=enemy),
+                    "Northern route treated identity as geography or an ally as a threat");
+            }
         }
 
         internal static void RosterControllers()

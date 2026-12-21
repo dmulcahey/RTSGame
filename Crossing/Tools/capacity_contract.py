@@ -15,6 +15,10 @@ GRAPH = 'Crossing/Assets/Resources/RidgeTrace.vfx'
 # These are binding checks. Arithmetic and the actual allocation, codec,
 # shader and last-live-slot tests are independent of this source lint.
 BINDINGS = {
+    'Crossing/Server/HostCadence.cs': ('heartbeat=newlong[RidgeCapacity.Participants];',
+                                        'lastReport=newint[RidgeCapacity.Participants];',
+                                        'seat*Stride/duel.SeatCount'),
+    'Crossing/Server/DuelHost.cs': ('bySeat=newPeer?[game.SeatCount];',),
     'Crossing/Tests/ActiveRosterChecks.cs': ('RidgeCapacity.MobilePerSeat(participants,RidgeCapacity.Default)',
                                               'participants!=RidgeCapacity.PairedSeats&&participants!=RidgeCapacity.Participants'),
     'Crossing/Tests/ScenarioScript.cs': ('TrackSeat(Number(e,0,RidgeCapacity.Participants-1))',

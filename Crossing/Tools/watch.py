@@ -16,6 +16,9 @@ import sys
 from measure import ROOT, isolation, summary, values
 import submissions
 import toolchain
+import player_native
+import unity_log
+import watch_graphics
 import watch_experiment
 import watch_stops as stops
 from watch_stops import require
@@ -69,13 +72,20 @@ def live_windows(group, rate, speed):
             phases[field] = dict(summary(samples), mean=round(sum(samples) / len(samples), 4))
         # A publication can contain several ticks. A repeated view has
         # no completed batch and must not dilute the worker distribution.
-        published, gaps = [], []
+        published, gaps, ages = [], [], []
+        fields = ("workerStepMs", "workerReportMs", "publishMs", "workerQueueMs", "readyToPollMs")
         for count, row in zip(steps, rows):
-            times = tuple(float(row[k]) for k in ("workerStepMs", "workerReportMs", "publishMs"))
+            times = tuple(float(row[k]) for k in fields)
             require(all(isfinite(t) and t >= 0 for t in times), "Invalid worker timing")
+            age = float(row["reportAgeMs"])
+            require(isfinite(age) and (age >= times[4] or (age == -1 and not count and int(row["tick"]) == 1)),
+                    "Invalid state age at submission")
+            if age >= 0:
+                ages.append(age)
             if count:
-                require(times[2] > 0 and times[0] + times[1] <= times[2] + .00002,
-                        "Worker phases exceed the publication interval")
+                # Five independently formatted values at five fractional digits.
+                require(times[2] > 0 and abs(times[0]+times[1]+times[3]+times[4]-times[2]) <= .0000251,
+                        "Worker phases disagree with the publication interval")
                 published.append(times)
                 stamp = float(row["wallSeconds"])
                 if last_publication is not None:
@@ -83,10 +93,11 @@ def live_windows(group, rate, speed):
                 last_publication = stamp
             else:
                 require(not any(times), "Repeated Watch report counted worker time")
-        for i, field in enumerate(("workerStepMs", "workerReportMs", "publishMs")):
+        for i, field in enumerate(fields):
             samples = [p[i] for p in published]
             phases[field] = dict(summary(samples), mean=round(sum(samples) / len(samples), 4)) if samples else None
         windows.append(dict(minute=minute, fromTick=tick, throughTick=int(rows[-1]["tick"]),
+                            reportAgeMs=summary(ages) if ages else None, agesMeasured=len(ages),
                             seconds=elapsed, polls=len(rows), publications=len(published), pollsPerSecond=len(rows) / elapsed,
                             publicationsPerSecond=len(published) / elapsed,
                             publicationIntervalMs=summary(gaps) if gaps else None,
@@ -184,7 +195,8 @@ def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, functional
     return dict(cycles=results, memory=counters, notes=[
         "Offscreen camera, audio disabled. No displayed FPS measurement.",
         "Windows include whole frame intervals after load. presentMs is LateUpdate preparation. updateMs includes stepMs and reportMs.",
-        "Worker timings cover completed batches only. publishMs runs from scheduling to visibility, including both worker phases.",
+        "publishMs covers queue, step, report and ready-to-poll time for completed batches. "
+        "Report age runs from worker completion through submission, including repeated frames.",
         "Null native timing means under 90% positive unique coverage. Poll tick is not source tick.",
         "Persistent idle growth is a lead only. Confirm retention with snapshots."])
 
@@ -379,6 +391,10 @@ def parse_case(argv=None):
         return args
     parser = argparse.ArgumentParser(description=__doc__, epilog="For batch options use --batch PLAN --help.")
     parser.add_argument("--cycles", type=int, default=3)
+    parser.add_argument("--graphics", choices=tuple(watch_graphics.MODES), default="native",
+                        help="Verify actual Metal threading. The build control passes no override.")
+    parser.add_argument("--metal-walkers", choices=watch_graphics.WALKERS, default="production",
+                        help="Check indirect walker commands on a functional stop or short workload")
     parser.add_argument("--ticks", type=int, help="Live duration. A staged workload defaults to its exact duration.")
     parser.add_argument("--warmup-ticks", type=int, help="Tick window for the unmeasured first match only")
     source = parser.add_mutually_exclusive_group()
@@ -440,6 +456,9 @@ def parse_case(argv=None):
     if args.speed is not None and not re.fullmatch(r"(?:[1-7](?:[.][0-9])?|8(?:[.]0)?)", args.speed):
         parser.error("Live Watch speed must be 1.0 to 8.0 in tenths")
     args.speed = round(float(args.speed or "1") * 10)
+    if args.metal_walkers != "production" and (args.timing or not args.replay and
+            (not args.workload or args.ticks >= MIN_TIMING_TICKS)):
+        parser.error("Separate walker validation from timing. Use a functional replay or short staged workload.")
     if args.warmup_ticks is None:
         args.warmup_ticks = args.ticks
     if args.gpu and not args.replay:
@@ -544,6 +563,8 @@ def capture(args, folder, config, plan, available, leases=None):
     timed_replay = resource == "measure" and bool(args.replay)
     project = folder if leases is not None else None
     environment = player_environment(folder, config)
+    require("CROSSING_METAL_WALKERS" not in environment, "Use --metal-walkers for a recorded treatment")
+    environment["CROSSING_METAL_WALKERS"] = args.metal_walkers
     if args.sequence and (folder / "inspection.json").exists():
         environment["ATLAS_INSPECTION"] = str(folder / "inspection.json")
     log = folder / "unity.log"
@@ -551,7 +572,8 @@ def capture(args, folder, config, plan, available, leases=None):
         available()
         isolation.check("watch-start")
         try:
-            command = [PLAYER, "-batchmode", "-force-metal", "-noaudio", "-logFile", log]
+            command = [PLAYER, "-batchmode", "-force-metal", *watch_graphics.MODES[args.graphics][0],
+                       "-noaudio", "-logFile", log]
             settings = None
             if "CROSSING_EXPERIMENT" in environment:
                 require(args.sequence, "Experiments require a Watch sequence")
@@ -585,9 +607,11 @@ def capture(args, folder, config, plan, available, leases=None):
         watch_experiment.confirm(folder, settings, timing=timed_replay)
     elif timed_replay:
         require(watch_experiment.readback_matches(folder, text, "sync"), "Missing synchronous readback evidence")
-    if leases is not None:
-        observed = re.findall(r"^JobSystem: .*job-worker-count value (\d+)\s*$", text, re.M)
-        require(observed == [workers], f"Watch worker count mismatch in {log}")
+    watch_graphics.confirm(folder, args, text, player_backend(), workers)
+
+
+def player_backend():
+    return "Mono" if (PLAYER.parents[1] / "Resources/Data/Managed/Assembly-CSharp.dll").is_file() else "IL2CPP"
 
 
 def check_player(dry_run):
@@ -595,6 +619,15 @@ def check_player(dry_run):
         raise SystemExit("Use benchmark/run-comparison.sh --watch")
     if not PLAYER.is_file() or not os.access(PLAYER, os.X_OK):
         raise SystemExit("Run Crossing/Tools/editor.sh diagnostics first")
+    if player_backend() == "IL2CPP":
+        player_native.verify_player(PLAYER.parents[1])
+    else:
+        # Only a sealed backend control may request the managed player.
+        source = ROOT / "Crossing/Assets/Editor/Package.cs"
+        require((ROOT / ".crossing-source.json").is_file() and
+                "Backend = ScriptingImplementation.Mono2x;" in source.read_text() and
+                not (PLAYER.parents[1] / "Frameworks/GameAssembly.dylib").exists(),
+                "Expected an ARM64 IL2CPP diagnostic player")
 
 
 def player_stamp(contents=False):
@@ -818,7 +851,8 @@ def run_sequence(job):
 def harness():
     import numpy
     import PIL
-    files = (__file__, watch_experiment.__file__, stops.__file__, submissions.__file__, isolation.__file__, toolchain.__file__)
+    files = (__file__, watch_experiment.__file__, stops.__file__, submissions.__file__, isolation.__file__, toolchain.__file__,
+             watch_graphics.__file__, unity_log.__file__, player_native.__file__)
     return dict(inputs={p.name:digest(p) for p in map(Path, files)}, numpy=numpy.__version__,
                 pillow=PIL.__version__, python=sys.version)
 

@@ -41,6 +41,8 @@ namespace Crossing
             // then offset per seat. Exclude mandatory publications here.
             CheckDelayedWakeups();
             CadenceFences(clock);
+            RosterCadence(clock);
+            RevokedEffects();
             var game = Match(solo:true);
             for (int seat = 0; seat < game.SeatCount; seat++) clock.Reported(seat, game.Tick, clock.Next);
             Require(!clock.CanWait(game, 0, clock.Next, false), "Deferred readiness at tick zero");
@@ -92,6 +94,57 @@ namespace Crossing
             PressureTrace("reinforcements", 10, 210);
             PressureTrace("AI", 16, 145);
             PressureTrace("combat-checkpoint", 12, 250);
+        }
+
+        private static void RosterCadence(HostCadence clock)
+        {
+            var game = MatchFixtures.Create(RidgeCapacity.Participants);
+            CommitRoster(game);
+            for (int seat = 0; seat < game.SeatCount; seat++)
+            {
+                clock.Reported(seat, game.Tick, clock.Next);
+                bool due = game.Tick % clock.Stride == seat * clock.Stride / game.SeatCount;
+                Require(clock.CanWait(game, seat, clock.Next, true) == !due, $"Wrong cadence for seat {seat}");
+            }
+            int last = game.SeatCount - 1;
+            Require(clock.CanWait(game, last, clock.Next, false) &&
+                game.Apply(last, new Directive(Maneuver.Concede)) && game.Winner == RidgeOutcome.Playing &&
+                !clock.CanWait(game, last, clock.Next, false), "Deferred final report for a withdrawn viewer");
+            try { clock.CanWait(game, game.SeatCount, clock.Next, false); }
+            catch (ArgumentOutOfRangeException) { return; }
+            throw new InvalidOperationException("Cadence accepted an unknown viewer");
+        }
+
+        private static void RevokedEffects()
+        {
+            const int viewer = 0, ally = 1, enemy = 2;
+            var game = MatchFixtures.Create(4, teamSize:2, sight:true);
+            CommitRoster(game);
+            game.StageRosterGun(ally, 0, automatic:true);
+            game.StageRosterGun(enemy, game.Config.Reach(Hull.Patrol) / 2);
+            game.Step();
+            var shared = game.View(viewer);
+            Require(shared.Events.Length > 0 && game.Apply(ally, new Directive(Maneuver.Concede)),
+                "Missing shared impact or withdrawal");
+            var cut = game.View(viewer);
+            Require(cut.EffectsThrough == shared.EventSerial && cut.Events.Length == 0 &&
+                !game.CanSeeThrough(viewer, ally), "Missing sight cut");
+            foreach (bool queued in new[] { false, true })
+            {
+                var writer = new DuelHost.ViewWriter();
+                if (queued) Require(writer.Send(shared), "Failed to enqueue shared impact");
+                Require(writer.Send(cut), "A revoked cue gap disconnected a survivor");
+                using var packet = new MemoryStream();
+                writer.Start(packet);
+                writer.Complete();
+                packet.Position = 0;
+                using var reader = new BinaryReader(packet);
+                Require(reader.ReadByte() == DuelTransport.Report, "Missing sight cut report");
+                var decoded = new DuelTransport.Receiver().Read(reader, null, out _);
+                Require(decoded.Events.Length == 0 && decoded.EffectsThrough == shared.EventSerial &&
+                    decoded.EventSerial == shared.EventSerial && !decoded.InPlay(ally),
+                    "A retired impact crossed a revoked sight grant");
+            }
         }
 
         private static void CheckDelayedWakeups()

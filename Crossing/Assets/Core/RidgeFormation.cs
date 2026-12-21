@@ -65,7 +65,7 @@ namespace Crossing
             long sx=0,sy=0;
             foreach (var u in view.Units)
             {
-                if (u.Seat!=view.Seat || u.Health<=0 || !RidgeStats.Mobile(u.Kind) || RidgeStats.Marine(u.Kind))
+                if (!view.Controls(u.Seat) || u.Health<=0 || !RidgeStats.Mobile(u.Kind) || RidgeStats.Marine(u.Kind))
                     continue;
                 if (selected.Contains(u) && u.BuildTicks==0 && RidgeActions.MarchNeed(view,u).Length==0)
                 {
@@ -73,7 +73,7 @@ namespace Crossing
                     sx+=u.X;
                     sy+=u.Y;
                 }
-                else occupied.Add(new Member(u.Id,u.Kind,u.TargetX,u.TargetY));
+                else if (u.Seat==view.Seat) occupied.Add(new Member(u.Id,u.Kind,u.TargetX,u.TargetY));
             }
             if (members.Count!=eligible.Count)
                 throw new ArgumentException("Ineligible, repeated or stale formation member.",nameof(eligible));

@@ -468,7 +468,7 @@ namespace Crossing
                 Require(staged,"Last-gun free sites");
                 d.Step();
                 Require(d.View(0).DeadPosition==test.Dead && d.View(1).DeadPosition==test.Dead &&
-                    d.Winner==(test.Dead?2:-1),$"Last guns disagreed with range or sight at {test.Gap}");
+                    d.Winner==(test.Dead ? RidgeOutcome.Draw : RidgeOutcome.Playing),$"Last guns disagreed with range or sight at {test.Gap}");
             }
         }
 

@@ -290,7 +290,7 @@ namespace Crossing
                 Units = new[] { new Contact { Id=1, Health=1, Kind=Hull.Ferry },
                     new Contact { Id=2, Health=1, Kind=Hull.Base, Queued=1, Jobs=new[] {new Job { Id=1, Kind=Hull.Worker }} },
                     new Contact { Id=4, Health=1, Seat=1, Kind=Hull.Heavy } },
-                Residents = new[] { new Resident { Id=3, Host=1, Health=1, Kind=Hull.Patrol } } };
+                Residents = new[] { new Resident { Id=3, Host=1, Health=1, Kind=Hull.Patrol } } }.WithRoster(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false));
             var manifestCount = RidgeRecruitment.From(manifest);
             Require(manifestCount.Mobile == 1 && manifestCount.Housed == 1 && manifestCount.Queued == 1 &&
                 manifestCount.Occupied == 3 && Capacity.SiteCount(manifest) == 1, "Double-counted passenger or paid ticket");

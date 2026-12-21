@@ -261,7 +261,7 @@ namespace Crossing
                     return;
                 }
 #endif
-                try { AsyncGPUReadback.Request(source,size,offset,Receive); ++Readbacks; }
+                try { new RidgePlantSubmission.Readback(Receive).Request(source,size,offset); ++Readbacks; }
                 catch { bytes -= size; Finish(true); }
             }
             Submit(args,bins*Args.size,firstCommand*Args.size,request =>

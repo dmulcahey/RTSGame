@@ -12,6 +12,13 @@ from unittest.mock import patch
 import watch
 
 
+def native_startup():
+    count = os.getenv("MERIDIAN_JOB_WORKERS", "1")
+    return (f"JobSystem: Creating JobQueue using job-worker-count value {count}\n"
+            "GfxDevice: creating device client; kGfxThreadingModeClientWorkerNativeJobs\n"
+            f"Watch runtime backend=IL2CPP device=Metal graphics=NativeGraphicsJobs workers={count}\n")
+
+
 class ReplayTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -77,7 +84,7 @@ class ReplayTests(unittest.TestCase):
             args = watch.parse_case(self.command + ["--timing"])
             def fake_player(command, *, env, **kwargs):
                 self.assertEqual(env["CROSSING_READBACK"], "sync")
-                (folder/"unity.log").write_text(f"Ridge readback {readback}\n" if readback else "")
+                (folder/"unity.log").write_text(native_startup() + (f"Ridge readback {readback}\n" if readback else ""))
             with self.subTest(case=case), patch.dict(os.environ), \
                  patch.object(watch.isolation, "slot"), patch.object(watch.isolation, "check"), \
                  patch.object(watch.isolation, "command", side_effect=fake_player):
@@ -96,7 +103,7 @@ class ReplayTests(unittest.TestCase):
         def fake_player(command, *, env, **kwargs):
             self.assertEqual(env["CROSSING_READBACK"], "sync")
             self.assertEqual(env["CROSSING_PROCEDURAL_WALKERS"], "1")
-            (self.folder/"unity.log").write_text("Ridge readback sync\nRidge walker pose procedural class=1 instances=4\n")
+            (self.folder/"unity.log").write_text(native_startup() + "Ridge readback sync\nRidge walker pose procedural class=1 instances=4\n")
         with patch.dict(os.environ, CROSSING_EXPERIMENT=str(settings)), \
              patch.object(watch.isolation, "slot"), patch.object(watch.isolation, "check"), \
              patch.object(watch.isolation, "command", side_effect=fake_player):
@@ -327,7 +334,7 @@ class WorkloadTests(unittest.TestCase):
                     "moved,events,mobile,finalFingerprint,fullHash,canonicalHash,recordingSha256"]
         memory = ["cycle,stage,tick,allocated,reserved,monoUsed,collections"]
         frames = ["cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,"
-                  "stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs"]
+                  "stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs,workerQueueMs,readyToPollMs,reportAgeMs"]
         end = ref["endTick"]
         for cycle in range(args.cycles + 1):
             path = folder / f"cycle-{cycle}.rcm"
@@ -339,7 +346,7 @@ class WorkloadTests(unittest.TestCase):
                           for stage, tick in (("open", 1), ("active", end), ("idle", 0)))
             for tick in range(1, end+1):
                 frame = cycle * end + tick
-                frames.append(f"{cycle},{frame},{tick},{frame/30},{frame},{frame},10,6,3,2,0,1,2,4,2,3,90,2,.4,.6,3")
+                frames.append(f"{cycle},{frame},{tick},{frame/30},{frame},{frame},10,6,3,2,0,1,2,4,2,3,90,2,.4,.6,3,.2,1.8,2.5")
         for name, data in (("seats", states), ("workload", receipts), ("memory", memory), ("frames", frames)):
             (folder / (name + ".csv")).write_text("\n".join(data) + "\n")
         return args
@@ -570,8 +577,8 @@ class WatchTests(unittest.TestCase):
         self.frames = self.folder / "frames.csv"
         self.frames.write_text(
             "cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,"
-            "stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs\n" +
-            "".join(f"{c},{n},{n+1},{n/30},{n},{100*c+n},11,5,4,{7 if n == 12 else 0},0,1,2,4,2,3,90,2,.4,.6,3\n"
+            "stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs,workerQueueMs,readyToPollMs,reportAgeMs\n" +
+            "".join(f"{c},{n},{n+1},{n/30},{n},{100*c+n},11,5,4,{7 if n == 12 else 0},0,1,2,4,2,3,90,2,.4,.6,3,.2,1.8,2.5\n"
                     for c in range(4) for n in range(59)))
 
     def test_live_summary_retains_every_seat_and_validates_warmup(self):
@@ -624,11 +631,14 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(slow["ticksPerPoll"]["max"], 10)
         self.assertAlmostEqual(slow["stepMs"]["mean"], 1)
         self.assertEqual(slow["publications"], 2)
+        self.assertEqual(slow["workerQueueMs"]["mean"], .2)
+        self.assertEqual(slow["readyToPollMs"]["mean"], 1.8)
+        self.assertEqual(slow["reportAgeMs"]["median"], 2.5)
         self.assertAlmostEqual(slow["workerStepMs"]["mean"], .4)
         repeat = dict(rows[-1], tick=rows[-2]["tick"])
         with self.assertRaisesRegex(ValueError, "Repeated Watch report"):
             watch.live_windows(rows[:-1] + [repeat], rate=1, speed=80)
-        repeat.update(workerStepMs=0, workerReportMs=0, publishMs=0)
+        repeat.update(workerStepMs=0, workerReportMs=0, publishMs=0, workerQueueMs=0, readyToPollMs=0)
         held = watch.live_windows(rows[:-1] + [repeat], rate=1, speed=80)[-1]
         self.assertEqual(held["publications"], 1)
         self.assertAlmostEqual(held["workerReportMs"]["mean"], .6)
@@ -645,7 +655,8 @@ class WatchTests(unittest.TestCase):
         self.assertIsNone(silent["workerStepMs"])
         for field, value in (("tick", "0"), ("wallSeconds", "nan"), ("wallSeconds", "0"),
                              ("stepMs", "-1"), ("reportMs", "inf"), ("workerStepMs", "nan"),
-                             ("workerReportMs", "-.2"), ("publishMs", ".9")):
+                             ("workerReportMs", "-.2"), ("publishMs", ".9"), ("reportAgeMs", "1.5"),
+                             ("readyToPollMs", "inf"), ("workerQueueMs", ".4")):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 watch.live_windows(rows[:-1] + [dict(rows[-1], **{field: value})], rate=1, speed=80)
 

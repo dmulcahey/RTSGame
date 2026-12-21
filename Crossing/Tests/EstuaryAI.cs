@@ -55,7 +55,7 @@ namespace Crossing
         private static void EstuaryPriorities(int seat,RidgeMap chart,RidgeConfig setup)
         {
             int rival=(1-seat),sign=seat==0 ? 1 : -1,next=0;
-            var v=new DuelView{Seat=seat,Config=setup,Layout=chart.WithSites(Array.Empty<RidgeSite>())};
+            var v=new DuelView{Seat=seat,Config=setup,Layout=chart.WithSites(Array.Empty<RidgeSite>())}.WithRoster(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false));
             Contact Row(int owner,Hull kind,int offset) => new Contact
             {
                 Id=++next,Seat=owner,Kind=kind,Health=1,State=Work.Move,Reach=setup.Reach(kind),

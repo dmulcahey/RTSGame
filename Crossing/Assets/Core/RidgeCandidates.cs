@@ -58,11 +58,46 @@ namespace Crossing
                 internal int Next, Word;
                 internal uint Bits;
             }
-            private int[] heads = Array.Empty<int>();
+            // Heads address occupied words, not actors. Start narrow and
+            // promote a tier on its first larger one-based link. Existing
+            // chains retain their full indices, including across a move.
+            private sealed class CellHeads
+            {
+                internal ushort[] Short=Array.Empty<ushort>();
+                internal int[] Full=Array.Empty<int>();
+
+                internal void Reset(int count)
+                {
+                    if(Full.Length!=0)
+                    {
+                        if(Full.Length<count) Full=new int[count];
+                        else Array.Clear(Full,0,count);
+                    }
+                    else if(Short.Length<count) Short=new ushort[count];
+                    else Array.Clear(Short,0,count);
+                }
+
+                internal int this[int cell]
+                {
+                    get => Full.Length==0 ? Short[cell] : Full[cell];
+                    set
+                    {
+                        if(Full.Length==0)
+                        {
+                            if(value<=ushort.MaxValue) { Short[cell]=(ushort)value; return; }
+                            Full=new int[Short.Length];
+                            for(int i=0;i<Short.Length;i++) Full[i]=Short[i];
+                            Short=Array.Empty<ushort>();
+                        }
+                        Full[cell]=value;
+                    }
+                }
+            }
+            private readonly CellHeads heads=new();
             // Wide bodies use cells eight times as wide. Both tiers share
             // the same ordered word pool and return one deduplicated set.
             private const int TierShift=3;
-            private int[] coarse=Array.Empty<int>();
+            private readonly CellHeads coarse=new();
             private int coarseWidth;
             private bool hasCoarse;
             private Link[] links = Array.Empty<Link>();
@@ -137,9 +172,7 @@ namespace Crossing
                 int words=CandidateWords(count??game.units.Count);
                 summary=CandidateHeader(words,out roots);
                 Words=summary+words;
-                int length=width*height;
-                if (heads.Length<length) heads=new int[length];
-                else Array.Clear(heads,0,length);
+                heads.Reset(width*height);
                 used=0;
                 wide.Clear();
                 hasCoarse=false;
@@ -172,20 +205,25 @@ namespace Crossing
             // A private report indexes just the viewer's authorized sources.
             // A shared grid also records the exact owner and identity of each
             // slot. Deployment can change range without moving the origin.
-            private readonly struct OriginIdentity
+            // Keep full-width IDs in their own aligned column. Hull is a
+            // byte. The owner already fits a seat mask, so one additional
+            // eligibility bit fits beside it without struct padding.
+            private readonly struct OriginTraits
             {
-                private readonly int id, owner;
                 private readonly Hull kind;
-                private readonly bool eligible;
-                internal OriginIdentity(Unit actor)
+                private readonly byte ownerAndEligibility;
+
+                private static int Encode(Unit actor) => actor.Seat*2+(ObserverEligible(actor) ? 1 : 0);
+                internal OriginTraits(Unit actor)
                 {
-                    id=actor.Id; owner=actor.Seat; kind=actor.Kind;
-                    eligible=ObserverEligible(actor);
+                    kind=actor.Kind;
+                    ownerAndEligibility=checked((byte)Encode(actor));
                 }
-                internal bool Matches(Unit actor) => id==actor.Id && owner==actor.Seat &&
-                    kind==actor.Kind && eligible==ObserverEligible(actor);
+                internal bool Matches(Unit actor) => kind==actor.Kind && ownerAndEligibility==Encode(actor);
             }
-            private OriginIdentity[] identities=Array.Empty<OriginIdentity>();
+            private int[] originIds=Array.Empty<int>();
+            private OriginTraits[] originTraits=Array.Empty<OriginTraits>();
+            private bool MatchesOrigin(Unit actor,int i) => originIds[i]==actor.Id && originTraits[i].Matches(actor);
             private RidgeRoster? originRoster;
             private int originActive;
             private int[] sensorX=Array.Empty<int>(),sensorY=Array.Empty<int>(),ranges=Array.Empty<int>();
@@ -225,7 +263,7 @@ namespace Crossing
                 {
                     var actor=game.units[i];
                     if(actor.MapX!=sensorX[i] || actor.MapY!=sensorY[i] ||
-                        !identities[i].Matches(actor)) return false;
+                        !MatchesOrigin(actor,i)) return false;
                 }
                 return true;
             }
@@ -276,7 +314,8 @@ namespace Crossing
                     int length=Math.Max(count,Math.Max(sensorX.Length*2,MinRoster));
                     sensorX=new int[length];
                     sensorY=new int[length];
-                    identities=new OriginIdentity[length];
+                    originIds=new int[length];
+                    originTraits=new OriginTraits[length];
                 }
             }
 
@@ -284,7 +323,8 @@ namespace Crossing
             {
                 sensorX[i]=actor.MapX;
                 sensorY[i]=actor.MapY;
-                identities[i]=new OriginIdentity(actor);
+                originIds[i]=actor.Id;
+                originTraits[i]=new OriginTraits(actor);
                 if(!shared) return;
                 if(!originRoster!.Contains(actor.Seat))
                     throw new InvalidOperationException("Actor outside the participant roster.");
@@ -362,7 +402,7 @@ namespace Crossing
             {
                 var actor=game.units[slot];
                 return ranges[slot]>=0 && ObserverEligible(actor) && game.CanSeeThrough(seat,actor.Seat) &&
-                    identities[slot].Matches(actor) && sensorX[slot]==actor.MapX && sensorY[slot]==actor.MapY;
+                    MatchesOrigin(actor,slot) && sensorX[slot]==actor.MapX && sensorY[slot]==actor.MapY;
             }
 
             private bool ConfirmsSight(Duel game,int seat,int slot,Unit target,int x,int y,ref SightLine line)
@@ -786,9 +826,7 @@ namespace Crossing
                     {
                         coarseWidth=((width-1)>>TierShift)+1;
                         int coarseHeight=((height-1)>>TierShift)+1;
-                        int length=coarseWidth*coarseHeight;
-                        if(coarse.Length<length) coarse=new int[length];
-                        else Array.Clear(coarse,0,length);
+                        coarse.Reset(coarseWidth*coarseHeight);
                         hasCoarse=true;
                     }
                     cells=coarse;
@@ -800,7 +838,7 @@ namespace Crossing
                 for (int y=first;y<=last;++y)
                 for (int x=a;x<=b;++x)
                 {
-                    ref int head=ref cells[y*stride+x];
+                    int cell=y*stride+x,head=cells[cell];
                     if (head!=0 && links[head-1].Word==word)
                         links[head-1].Bits|=bit;
                     else
@@ -809,7 +847,7 @@ namespace Crossing
                         // Keep geometric growth without doubling the retained pool.
                         if (used==links.Length) Array.Resize(ref links,Math.Max(16,used+used/2));
                         links[used]=new Link { Next=head,Word=word,Bits=bit };
-                        head=++used;
+                        cells[cell]=++used;
                     }
                 }
             }
@@ -905,7 +943,7 @@ namespace Crossing
                         Include(rows,box.Index>>5,1u<<(box.Index&31));
             }
 
-            private void ReadCells(Span<uint> rows,int[] cells,int stride,int a,int first,int b,int last)
+            private void ReadCells(Span<uint> rows,CellHeads cells,int stride,int a,int first,int b,int last)
             {
                 CountTargetWork((b-a+1)*(last-first+1),0);
                 for (int y=first;y<=last;++y)

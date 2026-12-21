@@ -92,85 +92,314 @@ namespace Crossing
             }
         }
 
-        // Each instance owns one generation. An error disqualifies it for
-        // reuse. Even a failed callback must drain before disposing its source.
+        // Track only the requests we own. A normal frame never waits. The
+        // batch Editor probe and final application quit may have no later
+        // player loop in which Unity can deliver the completion callback.
+        internal sealed class Readback
+        {
+            private static readonly HashSet<Readback> pending=new();
+            private readonly Action<AsyncGPUReadbackRequest> consume,callback;
+            private AsyncGPUReadbackRequest request;
+            private Readback? other;
+            private bool active;
+
+            internal Readback(Action<AsyncGPUReadbackRequest> consume)
+            {
+                this.consume=consume;
+                callback=Complete;
+            }
+
+            internal void Request(GraphicsBuffer source,int size,int offset=0)
+            {
+                // Separate slots allow two cameras to complete out of order.
+                if(active)
+                {
+                    (other??=new Readback(consume)).Request(source,size,offset);
+                    return;
+                }
+                active=true;
+                pending.Add(this);
+                try { request=AsyncGPUReadback.Request(source,size,offset,callback); }
+                catch { active=false; pending.Remove(this); throw; }
+            }
+
+            private void Complete(AsyncGPUReadbackRequest result)
+            {
+                if(!active) return;
+                active=false;
+                pending.Remove(this);
+                consume(result);
+            }
+
+            internal void Finish()
+            {
+                if(active)
+                {
+                    request.WaitForCompletion();
+                    // WaitForCompletion can run the callback itself.
+                    if(active && request.done) Complete(request);
+                    if(active) throw new InvalidOperationException("GPU readback did not complete.");
+                }
+                other?.Finish();
+            }
+
+            internal static void FinishOwned()
+            {
+                foreach(var reader in new List<Readback>(pending))
+                    try { reader.Finish(); }
+                    catch(Exception error) { Debug.LogException(error); }
+            }
+        }
+
+        // One generation owns the last camera signal and every auxiliary
+        // readback. A failed signal poisons reuse. Disposal additionally needs
+        // a successful marker after the final draw, even if all older reads
+        // have finished. Keep failed generations alive until that proof.
         internal sealed class Consumption
         {
+            private static readonly HashSet<Consumption> retiring=new();
+            private static bool quitting;
             private readonly Completion method=DeviceCompletion;
-            private readonly Action<AsyncGPUReadbackRequest> resolved;
+            private readonly Action<Completion>? issued;
+            private readonly Action? fault;
+            private Readback? readers,terminal;
             private GraphicsFence fence;
             private Markers markers;
-            private bool fenced,retiring;
-            internal bool Retired=>retiring || markers.Failed;
-            internal bool Complete=>!retiring && markers.Complete && (!fenced || fence.passed);
+            private bool fenced,failedSignal,detached,retried;
+            private Action? release;
+            private GraphicsBuffer? last;
+            internal bool Retired=>detached || failedSignal || markers.Failed;
+            internal int Pending=>markers.Pending;
+            internal bool Complete=>!Retired && markers.Complete && (!fenced || fence.passed);
 
-            internal Consumption() => resolved=Resolve;
-
-#if UNITY_EDITOR
-            internal Action<bool> DeferReadback()
+            internal Consumption(Action<Completion>? issued=null,Action? fault=null)
             {
+                this.issued=issued;
+                this.fault=fault;
+            }
+
+            [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+            private static void Register()
+            {
+                quitting=false;
+                Application.quitting-=Quit;
+                Application.quitting+=Quit;
+            }
+
+            private static void Quit()
+            {
+                quitting=true;
+                Readback.FinishOwned();
+                // Includes cuts awaiting end-of-frame and generations for
+                // which even the independent recovery marker was rejected.
+                foreach(var holder in new List<Consumption>(retiring)) holder.FinishAtExit();
+            }
+
+            internal Action<bool> Hold()
+            {
+                if(detached) throw new ObjectDisposedException(nameof(Consumption));
                 markers.Submit();
-                return error=>markers.Resolve(error);
-            }
-#endif
-
-            internal void Seal(GraphicsBuffer source)
-            {
-                if (method==Completion.Fence)
-                {
-                    fence=Graphics.CreateGraphicsFence(GraphicsFenceType.AsyncQueueSynchronisation,
-                        SynchronisationStageFlags.AllGPUOperations);
-                    fenced=true;
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                    fences++;
-#endif
-                }
-                else if (method==Completion.Readback)
-                {
-                    markers.Submit();
-                    try { AsyncGPUReadback.Request(source,sizeof(uint),0,resolved); }
-                    catch { markers.Resolve(true); throw; }
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                    requested++;
-#endif
-                }
-                else throw new NotSupportedException("No plant completion signal.");
+                bool done=false;
+                return error=>{
+                    if(done) throw new InvalidOperationException("Repeated GPU reader completion.");
+                    done=true;
+                    if(error) fault?.Invoke();
+                    markers.Resolve(error);
+                };
             }
 
-            private void Resolve(AsyncGPUReadbackRequest request)
+            private void Issued(Completion kind)
             {
-                bool error=request.hasError;
+                if(issued!=null) { issued(kind); return; }
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                completed++;
-                if (error) failed++;
+                if(kind==Completion.Fence) fences++;
+                else requested++;
 #endif
-                markers.Resolve(error);
-                if (error) Debug.LogWarning("Plant readback failed. Retiring storage.");
             }
 
-            // RenderMesh* queues work for every camera. A cut detaches the
-            // owner immediately, but the last signal must follow those draws.
-            // Never block the render loop or wait for unrelated GPU requests.
-            internal async void Retire(GraphicsBuffer? unsealed,bool thisFrame,Action release)
+            private void Fault()
             {
-                if (retiring) return;
-                retiring=true;
+                failedSignal=true;
+                if(fault!=null) { fault(); return; }
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                failed++;
+#endif
+            }
+
+            private static bool SignalError(Exception issue) =>
+                issue is UnityException or ArgumentException or InvalidOperationException or
+                    NotSupportedException or OutOfMemoryException;
+
+            internal bool Seal(GraphicsBuffer source)
+            {
+                if(Retired || quitting) return false;
                 try
                 {
-                    var exit=Application.exitCancellationToken;
-                    if (thisFrame && Application.isPlaying) await Awaitable.EndOfFrameAsync(exit);
-                    if (unsealed!=null && !exit.IsCancellationRequested) Seal(unsealed);
-                    while (fenced && !exit.IsCancellationRequested && !fence.passed)
+                    if(method==Completion.Fence)
+                    {
+                        fence=Graphics.CreateGraphicsFence(GraphicsFenceType.AsyncQueueSynchronisation,
+                            SynchronisationStageFlags.AllGPUOperations);
+                        fenced=true;
+                    }
+                    else if(method==Completion.Readback)
+                    {
+                        markers.Submit();
+                        try { (readers??=new Readback(Resolve)).Request(source,sizeof(uint)); }
+                        catch { markers.Resolve(true); throw; }
+                    }
+                    else throw new NotSupportedException("No GPU completion signal.");
+                    Issued(method);
+                    return true;
+                }
+                catch(Exception error) when(SignalError(error))
+                {
+                    Fault();
+                    return false;
+                }
+            }
+
+            private bool ReadFailed(AsyncGPUReadbackRequest result)
+            {
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                if(issued==null) completed++;
+#endif
+                return !result.done || result.hasError;
+            }
+
+            private void Resolve(AsyncGPUReadbackRequest result)
+            {
+                bool error=ReadFailed(result);
+                if(error) Fault();
+                markers.Resolve(error);
+            }
+
+            internal void Retire(GraphicsBuffer? source,bool thisFrame,Action dispose)
+            {
+                if(detached) return;
+                detached=true;
+                if(source==null) { markers.Close(dispose); return; }
+                last=source;
+                release=dispose;
+                retiring.Add(this);
+                if(quitting) FinishAtExit();
+                else if(thisFrame && Application.isPlaying) AfterCameras();
+                else Prove();
+            }
+
+            private async void AfterCameras()
+            {
+                try { await Awaitable.EndOfFrameAsync(Application.exitCancellationToken); }
+                catch(OperationCanceledException) { FinishAtExit(); return; }
+                if(last!=null) Prove();
+            }
+
+            // Never reuse an older camera's successful fence after failure.
+            // Prefer a fresh readback when recovering from a failed fence.
+            private async void Prove()
+            {
+                try
+                {
+#if UNITY_EDITOR
+                    if(InspectFinal!=null) { InspectFinal(Final); return; }
+#endif
+                    if(method==Completion.Readback || (retried && SystemInfo.supportsAsyncGPUReadback))
+                    {
+                        (terminal??=new Readback(result=>Final(ReadFailed(result)))).Request(last!,sizeof(uint));
+                        Issued(Completion.Readback);
+                        return;
+                    }
+                    var final=Graphics.CreateGraphicsFence(GraphicsFenceType.AsyncQueueSynchronisation,
+                        SynchronisationStageFlags.AllGPUOperations);
+                    Issued(Completion.Fence);
+                    while(last!=null && !final.passed)
                     {
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                        deferredFrames++;
+                        if(issued==null) deferredFrames++;
 #endif
-                        await Awaitable.NextFrameAsync(exit);
+                        await Awaitable.NextFrameAsync(Application.exitCancellationToken);
                     }
                 }
-                catch (OperationCanceledException) { }
-                finally { markers.Close(release); }
+                catch(OperationCanceledException) { FinishAtExit(); return; }
+                catch(Exception error) when(SignalError(error)) { Final(true); return; }
+                Final(false);
             }
+
+            private void Final(bool error)
+            {
+                if(last==null) return;
+                if(error)
+                {
+                    Fault();
+                    if(!retried && !quitting)
+                    {
+                        retried=true;
+                        terminal=null;
+                        Prove();
+                        return;
+                    }
+#if UNITY_EDITOR
+                    if(InspectFinal!=null) return;
+#endif
+                    Debug.LogWarning("GPU completion failed twice. Retaining the detached page until shutdown.");
+                    return;
+                }
+                retiring.Remove(this);
+                last=null;
+                var dispose=release!;
+                release=null;
+                markers.Close(dispose);
+            }
+
+            // Only the explicit Editor probe and application shutdown may
+            // wait. On fence-only devices flush the buffer and check a new
+            // fence after the last draw, never the older camera's fence.
+            private static void Confirm(GraphicsBuffer source)
+            {
+                if(SystemInfo.supportsAsyncGPUReadback)
+                {
+                    var request=AsyncGPUReadback.Request(source,sizeof(uint),0);
+                    request.WaitForCompletion();
+                    if(request.done && !request.hasError) return;
+                }
+                else
+                {
+                    var final=Graphics.CreateGraphicsFence(GraphicsFenceType.AsyncQueueSynchronisation,
+                        SynchronisationStageFlags.AllGPUOperations);
+                    source.GetData(new uint[1],0,0,1);
+                    if(final.passed) return;
+                }
+                throw new InvalidOperationException("No final GPU completion proof.");
+            }
+
+            // If even this fails, retain ownership through graphics shutdown.
+            private void FinishAtExit()
+            {
+                if(last==null) return;
+                try { Confirm(last); }
+                catch(Exception error) when(SignalError(error))
+                {
+                    Fault();
+                    Debug.LogException(error);
+                    return;
+                }
+                Final(false);
+            }
+
+#if UNITY_EDITOR
+            internal Action<Action<bool>>? InspectFinal;
+            internal void FinishProbe(GraphicsBuffer source)
+            {
+                readers?.Finish();
+                if(fenced && !fence.passed) Confirm(source);
+                if(!Complete) throw new InvalidOperationException("Unconfirmed GPU page probe.");
+            }
+            internal void FinishInspection()
+            {
+                readers?.Finish();
+                terminal?.Finish();
+                FinishAtExit();
+            }
+#endif
         }
     }
 
@@ -429,7 +658,9 @@ namespace Crossing
             internal bool Released { get; private set; }
 #if UNITY_EDITOR
             internal bool Inspected;
-            internal Action<bool> DeferReadback()=>readers.DeferReadback();
+            internal Action<bool> DeferReadback()=>readers.Hold();
+            internal void FinishProbe()=>readers.FinishProbe(Args);
+            internal void FinishInspection()=>readers.FinishInspection();
 #endif
             internal readonly GraphicsBuffer Args;
             internal readonly Block?[] Storage=new Block?[PoolBlocks];
@@ -450,12 +681,12 @@ namespace Crossing
             internal void Seal()
             {
                 if (disposed) throw new ObjectDisposedException(nameof(Page));
-                readers.Seal(Args);
-                Span.Fenced=true;
+                Span.Fenced=readers.Seal(Args);
             }
 
             internal bool Open(int blocks)
             {
+                if (readers.Retired) { Dispose(); return false; }
                 if (disposed || !Span.Open(Span.Fenced && readers.Complete,blocks)) return false;
 #if UNITY_EDITOR
                 Inspected=false;
@@ -485,10 +716,10 @@ namespace Crossing
                 // All blocks, material copies and the shared identity buffer
                 // have the same GPU readers as the indirect arguments.
                 bool queued=owner!=null && owner.page==this && owner.frame==Time.frameCount;
+                bool seal=Span.Used>0 && (queued || !Span.Fenced || !readers.Complete);
 #if UNITY_EDITOR
-                if (Inspected) queued=false;
+                if (Inspected) seal=false;
 #endif
-                bool seal=Span.Used>0 && (queued || !Span.Fenced);
                 readers.Retire(seal ? Args : null,seal && queued,Release);
             }
 
@@ -676,13 +907,26 @@ namespace Crossing
         // A busy page is a valid outcome, an unsupported query is not.
         internal static void ProbePageCompletion()
         {
-            using var target=new Page();
-            target.Args.SetData(new GraphicsBuffer.IndirectDrawIndexedArgs[1]);
-            target.Open(1);
-            target.Span.Append(1,1);
-            target.Seal();
-            bool ready=target.Open(1);
-            if (ready!=(target.Span.Used==0)) throw new InvalidOperationException("Unsafe page reuse.");
+            var target=new Page();
+            try
+            {
+                target.Args.SetData(new GraphicsBuffer.IndirectDrawIndexedArgs[1]);
+                target.Open(1);
+                target.Span.Append(1,1);
+                target.Seal();
+                bool ready=target.Open(1);
+                if (ready!=(target.Span.Used==0)) throw new InvalidOperationException("Unsafe page reuse.");
+                // A batch Editor can exit before another callback or frame.
+                // Preserve the nonblocking poll, then finish this probe only.
+                target.FinishProbe();
+            }
+            finally
+            {
+                target.Dispose();
+                target.FinishInspection();
+            }
+            if (!target.Released || target.Args.IsValid())
+                throw new InvalidOperationException("Page probe retained its argument buffer.");
         }
 
         internal Action<RenderParams,Mesh,GraphicsBuffer,GraphicsBuffer,GraphicsBuffer,int,int>? Inspect;

@@ -111,18 +111,23 @@ namespace Crossing
 
         private static Order Water(DuelView v,IReadOnlyCollection<int> ids,Target target)
         {
-            int ships=0,docks=0;
+            int owners=MarchOwners(v,target.X,target.Y,true);
+            int ships=0,eligible=0,docks=0;
             foreach (var u in v.Units)
             {
                 if (!Commandable(v,ids,u)) continue;
-                if (RidgeStats.Marine(u.Kind)) ships++;
+                if (RidgeStats.Marine(u.Kind))
+                {
+                    ships++;
+                    if ((owners&(1<<u.Seat))!=0) eligible++;
+                }
                 if (u.Seat==v.Seat && u.Kind==Hull.Dock) docks++;
             }
             if (ships+docks==0) return new Order("Choose a vessel to sail or a dock to set a rally.");
-            if (!RidgeFleet.Navigable(v.Layout,target.X,target.Y,v.Seat))
+            if (ships>0 ? eligible==0 : (owners&(1<<v.Seat))==0)
                 return new Order("Point at clear water, or use Choose landing for a ferry ramp.");
-            return ships>0 ? new Order(target,Maneuver.March,target.X,target.Y,ships,
-                ships==1 ? "Sail" : $"Sail   ·   {ships} vessels") :
+            return ships>0 ? new Order(target,Maneuver.March,target.X,target.Y,eligible,
+                eligible==1 ? "Sail" : $"Sail   ·   {eligible} vessels") :
                 new Order(target,Maneuver.Rally,target.X,target.Y,docks,"Set a launch rally in open water");
         }
     }

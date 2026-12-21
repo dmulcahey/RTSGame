@@ -206,26 +206,6 @@ namespace Crossing
             return stored == draw ? RidgeOutcome.Draw : stored;
         }
 
-        private static int ParticipationState(MatchStream io, RidgeRoster roster, int active, int winner)
-        {
-            // Neither paired participant can be retired mid-match.
-            // Restore the same frozen observers as the terminal live packet.
-            if (roster.Paired) return roster.All;
-            int mask = io.Number(active);
-            MatchStream.Check((mask & ~roster.All) == 0, "Invalid active participants.");
-            if (roster.Contains(winner))
-                MatchStream.Check((mask & (1 << winner)) != 0 && (mask & ~roster.FriendlyMask(winner)) == 0,
-                    "Invalid victorious team.");
-            if (winner == RidgeOutcome.Playing)
-            {
-                int first = 0;
-                while (first < roster.Count && (mask & (1 << first)) == 0) ++first;
-                MatchStream.Check(first < roster.Count && (mask & ~roster.FriendlyMask(first)) != 0,
-                    "An ongoing match needs opposing teams.");
-            }
-            return mask;
-        }
-
         private static void ClockState(MatchStream io, Duel? game, RidgeRoster roster)
         {
             int tick = io.Number(game?.Tick ?? 0);
@@ -234,7 +214,10 @@ namespace Crossing
             bool paused = io.Flag(game?.Paused ?? false);
             var future = io.Rules(game?.futureStats);
             bool dead = io.Flag(game?.deadPosition ?? false);
-            int active = ParticipationState(io, roster, game?.ActiveMask ?? 0, winner);
+            // Paired checkpoints omit the mask and preserve both observers.
+            int active = roster.Paired ? game?.ActiveMask ?? roster.All : io.Number(game?.ActiveMask ?? 0);
+            MatchStream.Check(RidgeOutcome.Valid(roster, roster.Paired, roster.Count, active, winner, dead),
+                "Match result disagrees with active participants.");
             MatchStream.Check(tick >= 0 && revision >= 0, "Invalid simulation clock.");
             if (io.Reading && game != null)
             {

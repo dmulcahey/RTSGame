@@ -164,8 +164,11 @@ namespace Crossing
 
         public static string MarchNeed(DuelView v,Contact actor)
         {
-            if(actor.Seat!=v.Seat || !RidgeStats.Mobile(actor.Kind) || actor.Health<=0)
+            if(!CanDirect(v,actor) || !RidgeStats.Mobile(actor.Kind) || actor.BuildTicks>0)
                 return "Choose a mobile crew.";
+            // Lift, service and grid status are private. Only the host can
+            // check an allied crew's readiness beyond its visible condition.
+            if(actor.Seat!=v.Seat) return "";
             if(actor.Kind==Hull.Mover && actor.Detail.Mode is FieldOp.Pack or FieldOp.Unload)
                 return "Finish the lift first.";
             if(actor.Kind==Hull.Procession && (actor.Detail.Mode!=FieldOp.Service || actor.Detail.Offline || actor.GridHeld!=0))

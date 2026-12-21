@@ -266,7 +266,7 @@ namespace Crossing
             // Delegation is limited to the disclosed actor and tactical
             // commands. Never allow the delegate to spend another stockpile.
             int acting=seat;
-            if(order.Action is Maneuver.March or Maneuver.Attack && order.Unit>0 &&
+            if(RidgeActions.Delegable(order.Action) && order.Unit>0 &&
                 Find(order.Unit) is Unit source && source.Seat!=seat)
             {
                 if(!BothReady || !Controls(seat,source.Seat) || !RidgeVisible(seat,source) ||
@@ -274,6 +274,7 @@ namespace Crossing
                         !Hostile(seat,target.Seat) || !RidgeVisible(seat,target)))
                     return decision.Refuse(RidgeReason.Unavailable);
                 acting=source.Seat;
+                decision.Delegated=true;
             }
             bool accepted=RidgeIntent(acting,order,ref decision);
             if(accepted && !decision.Queued && (RidgeSiting.IsPlacement(order.Action) || order.Action is Maneuver.Gather or Maneuver.Build or Maneuver.ResumeSite or Maneuver.SiteWorks or Maneuver.Repair or Maneuver.March or Maneuver.Land or Maneuver.Shelter or Maneuver.Recover or Maneuver.Engineer or Maneuver.SiteBridge or Maneuver.Breach or Maneuver.Escort or Maneuver.Resupply or Maneuver.ClearSite))

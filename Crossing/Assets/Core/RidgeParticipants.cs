@@ -22,7 +22,14 @@ namespace Crossing
         }
     }
 
-    public sealed class RidgeRoster
+    // A private report exposes team identities, never the host's other grants.
+    // Both directories can answer which seats share a survivor's team.
+    internal interface IRidgeTeams
+    {
+        int FriendlyMask(int seat);
+    }
+
+    public sealed class RidgeRoster : IRidgeTeams
     {
         private readonly RidgeParticipant[] players;
         private readonly int[] teammates;
@@ -45,16 +52,21 @@ namespace Crossing
 
         // Only the two-bank lobby assigns a guest the opposite faction if
         // both players requested the same one. Private reports may be mixed.
-        public static bool PairedLobby(DuelView v,Side requested,bool solo)
+        public static bool PairedLobby(DuelView v,Side requested,bool solo) =>
+            PairedReport(v) && v.Solo==solo && (!solo || v.Seat==0) &&
+            (v.Seat!=0 || v.Own==requested);
+
+        // A private recording can include a solo bot's projection. The
+        // lobby and incoming network stream still require a human viewer.
+        public static bool PairedReport(DuelView v)
         {
             if(v.PublicAudience || !v.Paired || v.SeatCount!=RidgeCapacity.PairedSeats || !v.Player(v.Seat) ||
-                v.Solo!=solo || solo && v.Seat!=0 || v.Own!=v.FactionOf(v.Seat) ||
-                v.FactionOf(0)>Side.FarShore || v.FactionOf(1)!=RidgeSeats.OtherFaction(v.FactionOf(0)) ||
-                v.Seat==0 && v.Own!=requested) return false;
+                v.Own!=v.FactionOf(v.Seat) || v.FactionOf(0)>Side.FarShore ||
+                v.FactionOf(1)!=RidgeSeats.OtherFaction(v.FactionOf(0))) return false;
             for(int seat=0;seat<v.SeatCount;seat++)
             {
                 var row=v.Participants[seat];
-                var expected=RidgeRoster.PairedParticipant(seat,row.Faction,solo);
+                var expected=PairedParticipant(seat,row.Faction,v.Solo);
                 if(row.Team!=expected.Team || row.Bank!=expected.Bank || row.Controller!=expected.Controller)
                     return false;
             }
@@ -111,6 +123,28 @@ namespace Crossing
         public readonly RidgeFinish Finish;
         public readonly int Seat, Team;
 
+        // Resolve a simultaneous volley in stable roster order. Empty means
+        // mutual defeat, while two remaining teams must continue to play.
+        internal static int Settlement(IRidgeTeams teams,int survivors)
+        {
+            if(survivors==0) return Draw;
+            int first=0;
+            while((survivors & (1<<first))==0) ++first;
+            return (survivors & ~teams.FriendlyMask(first))==0 ? first : Playing;
+        }
+
+        internal static bool Valid(IRidgeTeams teams,bool paired,int count,int active,int winner,bool dead)
+        {
+            int all=(1<<count)-1;
+            if((active & ~all)!=0 || dead && winner!=Draw) return false;
+            // Paired settlement freezes both observation rights. Its mask
+            // cannot distinguish a concession from a simultaneous defeat.
+            if(paired) return active==all && (winner==Playing || winner==Draw || (uint)winner<count);
+            int result=Settlement(teams,active);
+            // The dead-position check runs only after a contested volley.
+            return dead ? result==Playing : winner==result;
+        }
+
         internal RidgeOutcome(int result,int team)
         {
             Finish=result==Playing ? RidgeFinish.Ongoing : result==Draw ? RidgeFinish.Draw : RidgeFinish.Victory;
@@ -132,11 +166,41 @@ namespace Crossing
         }
     }
 
-    public sealed partial class DuelView
+    public sealed partial class DuelView : IRidgeTeams
     {
         public bool Paired;
         public RidgeIdentity[] Participants=Array.Empty<RidgeIdentity>();
         public int SeatCount => Participants.Length;
+
+        // A projected directory contains everyone's identity and only
+        // this viewer's grants. Unseen locations start undisclosed.
+        public DuelView WithRoster(RidgeRoster roster,int? active=null)
+        {
+            int live=active ?? roster.All;
+            if(!roster.Contains(Seat) || (live & ~roster.All)!=0)
+                throw new ArgumentOutOfRangeException(nameof(roster));
+            Paired=roster.Paired;
+            ActiveMask=live;
+            Own=roster[Seat].Faction;
+            FriendlyMask=roster.FriendlyMask(Seat);
+            int visible=(live & (1<<Seat))!=0 ? live : 0;
+            HostileMask=roster.HostileMask(Seat)&visible;
+            SightMask=roster.SightMask(Seat)&visible;
+            ControlMask=roster.ControlMask(Seat)&visible;
+            Participants=new RidgeIdentity[roster.Count];
+            Campuses=new CampusReport[roster.Count];
+            HomePads=new int[roster.Count];
+            Array.Fill(HomePads,-1);
+            for(int i=0;i<roster.Count;i++)
+            {
+                var p=roster[i];
+                Participants[i]=new RidgeIdentity(p.Team,p.Bank,p.Faction,p.Controller);
+            }
+            HomePads[Seat]=HomePad;
+            Campuses[Seat]=HomeWorks;
+            return this;
+        }
+
         public int ActiveMask, FriendlyMask, HostileMask, SightMask, ControlMask;
         public int[] HomePads=Array.Empty<int>();
         public CampusReport[] Campuses=Array.Empty<CampusReport>();
@@ -149,6 +213,14 @@ namespace Crossing
         public Side FactionOf(int seat) => Participants[seat].Faction;
         public CampusReport WorksFor(int seat) => Campuses[seat];
         public int HomeFor(int seat) => HomePads[seat];
+        int IRidgeTeams.FriendlyMask(int seat)
+        {
+            int members=0;
+            for(int i=0;i<SeatCount;++i)
+                if(Participants[i].Team==Participants[seat].Team) members|=1<<i;
+            return members;
+        }
+        public bool HasValidOutcome => RidgeOutcome.Valid(this,Paired,SeatCount,ActiveMask,Winner,DeadPosition);
         public RidgeOutcome Outcome => new RidgeOutcome(Winner,Player(Winner) ? Participants[Winner].Team : -1);
     }
 
@@ -171,22 +243,12 @@ namespace Crossing
         private void DescribeParticipants(DuelView view,bool opening,bool all,MapSight sight)
         {
             int seat=view.Seat;
-            view.Participants=new RidgeIdentity[SeatCount];
-            view.Paired=Participants.Paired;
-            view.ActiveMask=ActiveMask;
-            view.FriendlyMask=Participants.FriendlyMask(seat);
-            view.HostileMask=HostileMask(seat);
-            view.SightMask=SightMask(seat);
-            view.ControlMask=InPlay(seat) ? Participants.ControlMask(seat)&ActiveMask : 0;
-            view.Campuses=new CampusReport[SeatCount];
-            view.HomePads=new int[SeatCount];
+            view.WithRoster(Participants,ActiveMask);
             for(int i=0;i<SeatCount;++i)
             {
-                var p=Participants[i];
-                view.Participants[i]=new RidgeIdentity(p.Team,p.Bank,p.Faction,p.Controller);
-                view.Campuses[i]=i==seat ? view.HomeWorks : opening ? default :
-                    all ? works[i] : ReportWorks(seat,i,sight);
-                view.HomePads[i]=i==seat || all || (!opening && !Config.Fog) ? homePads[i] :
+                if(i==seat) continue;
+                view.Campuses[i]=opening ? default : all ? works[i] : ReportWorks(seat,i,sight);
+                view.HomePads[i]=all || (!opening && !Config.Fog) ? homePads[i] :
                     !opening && Participants.Paired ? discovered[seat] : -1;
             }
         }

@@ -142,6 +142,23 @@ def findings(sources):
     return sorted(set(errors))
 
 
+def fixture_outcomes(name, text):
+    # Seats 0, 1 and 2 are valid winners in an FFA fixture. A test that
+    # alternates between 2 and the in-progress sentinel must name the seat
+    # or use RidgeOutcome.Draw. Include a locally computed expected result.
+    source = TRIVIA.sub(lambda m: ' ' + '\n' * m[0].count('\n'), text)
+    if not re.search(r'\bwinner\b', source, re.I):
+        return
+    expected = set(re.findall(r'\bwinner\s*[!=]=\s*(\w+)\b', source, re.I))
+    for _, _, start, code in statements(source):
+        if not (re.search(r'[?:]\s*2\b', code) and
+                re.search(r'[?:]\s*(?:-\s*1|RidgeOutcome\s*\.\s*Playing)\b', code)):
+            continue
+        target = re.search(r'\b(\w+)\s*=(?!=)', code)
+        if re.search(r'\bwinner\b', code, re.I) or (target and target[1] in expected):
+            yield f"{name}:{source.count(chr(10), 0, start) + 1} ambiguous draw in fixture (use RidgeOutcome)"
+
+
 def check(project, extra=()):
     def sources():
         for folder in ('Assets', 'Server'):
@@ -157,5 +174,13 @@ def check(project, extra=()):
                 yield path, path.read_text(encoding='utf-8-sig')
 
     issues = findings(sources())
+    for folder in ('Tests', 'Assets/Editor'):
+        for path in sorted((project/folder).rglob('*.cs')):
+            name = path.relative_to(project)
+            if {'obj', 'bin'}.intersection(name.parts):
+                continue
+            if path.is_symlink():
+                raise ValueError(f'Linked multiplayer input {name}')
+            issues.extend(fixture_outcomes(name, path.read_text(encoding='utf-8-sig')))
     if issues:
         raise ValueError('Multiplayer contract:\n' + '\n'.join(issues))

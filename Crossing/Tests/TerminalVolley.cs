@@ -40,7 +40,7 @@ namespace Crossing
                 if(work==0) Strike(seat);
                 int fire=d.Tick+1;
                 d.Step();
-                int expected=work==0 ? 2 : work==build ? -1 : other;
+                int expected=work==0 ? RidgeOutcome.Draw : work==build ? RidgeOutcome.Playing : other;
                 Require(d.Winner==expected,$"Wrong last-site decision, seat {seat}, completed ticks {work}, winner {d.Winner}");
                 for(int observer=0;observer<RidgeCapacity.PairedSeats;observer++)
                 {
@@ -52,6 +52,7 @@ namespace Crossing
                         Require(v.Events.Count(e=>e.Tick==fire && e.Target==home[other].Id && e.Lethal)==1,
                             "A simultaneous final blow was lost");
                 }
+                if(work==0) CheckResult(d);
                 if(work==build)
                 {
                     int depot=Own(d,seat,Hull.Depot).Id;

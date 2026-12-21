@@ -63,7 +63,7 @@ namespace Crossing
         }
 
         internal static bool CanSelect(DuelView view,Contact? unit) =>
-            !view.PublicAudience && unit!=null && unit.Health>0 && view.Controls(unit.Seat);
+            unit!=null && RidgeActions.CanDirect(view,unit);
 
         internal static void Prune(DuelView view,HashSet<int> selected) =>
             selected.RemoveWhere(id=>!CanSelect(view,Find(view,id)));

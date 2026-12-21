@@ -158,6 +158,7 @@ namespace Crossing
         // it to Unity. The observer reads borrowed arrays synchronously.
         private readonly Action<RenderParams,Mesh,int>? inspect;
         internal int InspectionFrame { get; set; }
+        internal Action? BeforeMirrorSchedule { set => projection.BeforeMirrorSchedule = value; }
         internal RidgeCompany(Action<RenderParams,Mesh,int> inspect) : this()
         {
             this.inspect = inspect ?? throw new ArgumentNullException(nameof(inspect));
@@ -296,9 +297,9 @@ namespace Crossing
         public void Draw()
         {
             if (!collecting) throw new InvalidOperationException("No active company sample.");
-            projection.Schedule();
             try
             {
+                projection.Schedule();
                 // Eligibility reads authorized poses while both jobs read
                 // sweeps. The inspection budget remains one ordered reduction
                 // across all bodies, including the indirect draws.
@@ -324,8 +325,8 @@ namespace Crossing
             }
             catch
             {
-                // A failed enrollment can leave scheduled projection readers.
-                // Drain them before returning a failed attempt to the caller.
+                // Scheduling, enrollment and submission belong to the same
+                // sample. A failure must retire every reader before retry.
                 Clear();
                 throw;
             }

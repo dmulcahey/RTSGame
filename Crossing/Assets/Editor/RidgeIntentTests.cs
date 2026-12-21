@@ -38,14 +38,87 @@ namespace Crossing.Editor
             Assert.AreEqual(units.Length-1,intents.Pending);
         }
 
+        private static RidgeRoster DelegatedRoster() => new RidgeRoster(
+            new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,0,sight:1<<1,control:1<<1),
+            new RidgeParticipant(1,0,Side.FarShore,RidgeController.Human,0),
+            new RidgeParticipant(2,1,Side.FarShore,RidgeController.Human,1));
+
+        [Test]
+        public void DelegatedClickIssuesAttackAndAppendsWithoutRevealingOrders()
+        {
+            var roster=DelegatedRoster();
+            var rules=RidgeConfig.Standard;
+            int limit=RidgeCapacity.MobilePerSeat(roster.Count,RidgeCapacity.Default);
+            Assert.IsTrue(rules.TrySet(RidgeConfig.IndexOf("capacity"),Math.Min(rules.Capacity,limit),out var sized));
+            Assert.IsTrue(sized.TrySet(RidgeConfig.IndexOf("fog"),0,out var open));
+            var game=new Duel(new RidgeDeployment(roster,RidgeMap.Reference,open));
+            for(int seat=0;seat<roster.Count;seat++)
+                Assert.IsTrue(game.Apply(seat,new Directive(Maneuver.Commit,1)));
+            game.Step();
+            var report=game.View(0);
+            var lead=Array.Find(report.Units,c=>c.Seat==1 && c.Kind==Hull.Lead)!;
+            var foe=Array.Find(report.Units,c=>c.Seat==2 && c.Kind==Hull.Lead)!;
+            var selected=new HashSet<int> { lead.Id };
+            var target=new RidgeSelection.Target(RidgeSelection.Subject.Unit,foe.Id);
+            var attack=RidgeOrders.Resolve(report,selected,target);
+            Assert.IsTrue(lead.Damage==0 && lead.Reach==0 && RidgeSelection.CanSelect(report,lead) &&
+                attack.Allowed && attack.Action==Maneuver.Attack && attack.Eligible==1);
+            Assert.IsTrue(RidgeOrders.Issue(report,selected,attack,d=>game.Apply(report.Seat,d))==1);
+            Assert.IsTrue(game.View(lead.Seat).ReportedContact(lead.Id)!.AttackId==foe.Id);
+            report=game.View(0);
+            var current=report.ReportedContact(lead.Id)!;
+            Assert.IsTrue(!RidgeOrders.CanAppend(report,current,
+                new Directive(Maneuver.Repair,lead.Id,foe.Id,flags:OrderFlags.Append)));
+            bool Append(Directive d)
+            {
+                if(!RidgeOrders.CanAppend(report,current,d) || !game.Apply(report.Seat,d,out var result)) return false;
+                return result.Stage==RidgeOrderStage.Accepted && result.Pending==0;
+            }
+            Assert.IsTrue(RidgeOrders.Issue(report,selected,attack.WithIntent(OrderFlags.Append),Append)==1);
+            var point=new RidgeSelection.Target(RidgeSelection.Subject.Ground,-1,current.X,current.Y);
+            var march=RidgeOrders.Resolve(report,selected,point);
+            Assert.IsTrue(march.Allowed && march.Action==Maneuver.March &&
+                RidgeOrders.Issue(report,selected,march.WithIntent(OrderFlags.Append),Append)==1);
+            var owner=game.View(lead.Seat).ReportedContact(lead.Id)!;
+            Assert.IsTrue(owner.Orders.Length==2 && owner.Orders[0].Action==Maneuver.Attack &&
+                owner.Orders[1].Action==Maneuver.March && game.View(0).ReportedContact(lead.Id)!.Orders.Length==0);
+            report.ControlMask&=~(1<<lead.Seat);
+            Assert.IsTrue(!RidgeSelection.CanSelect(report,current) &&
+                RidgeOrders.Issue(report,selected,attack,_=>true)==0 && RidgeOrders.Issue(report,selected,march,_=>true)==0);
+        }
+
+        [Test]
+        public void DelegatedSailChecksTheOwnersBerth()
+        {
+            Assert.IsTrue(RidgeMap.TryRollBoard(68231,false,RidgeConfig.Standard.CoverCount,null,out var chart));
+            var map=chart.AtScale();
+            var report=new DuelView { Seat=0,Tick=1,Map=Arena.Ridge }.WithRoster(DelegatedRoster());
+            foreach(var edge in map.Coast!.Shores)
+            {
+                var mid=edge.At(edge.Length/2);
+                if(!map.Coast.TryDock(mid.X,mid.Y,out var shore)) continue;
+                var berth=shore.Berth;
+                var dock=RidgeSiting.Site(map,1,1,Hull.Dock,shore.X,shore.Y,shore.Heading,report.BankOf(1));
+                report.Layout=map.WithSites(new[]{dock});
+                if(!RidgeFleet.Navigable(report.Layout,berth.X,berth.Y,1) ||
+                    RidgeFleet.Navigable(report.Layout,berth.X,berth.Y,0)) continue;
+                var ship=new Contact { Id=2,Seat=1,Kind=Hull.Cutter,Health=1,X=shore.Exit.X,Y=shore.Exit.Y };
+                var other=new Contact { Id=3,Seat=0,Kind=Hull.Cutter,Health=1,X=shore.Exit.X,Y=shore.Exit.Y };
+                report.Units=new[]{ship,other};
+                var ids=new HashSet<int> { ship.Id,other.Id };
+                var target=new RidgeSelection.Target(RidgeSelection.Subject.Water,-1,berth.X,berth.Y);
+                var order=RidgeOrders.Resolve(report,ids,target);
+                Assert.IsTrue(order.Eligible==1 && order.Action==Maneuver.March &&
+                    RidgeOrders.Issue(report,ids,order,d=>d.Unit==ship.Id)==1);
+                return;
+            }
+            Assert.Fail("No owner-exclusive dock berth on the test survey.");
+        }
+
         [Test]
         public void DelegatedPreviewBelongsToIssuerAndEndsWithGrant()
         {
-            var roster=new RidgeRoster(
-                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,0,sight:1<<1,control:1<<1),
-                new RidgeParticipant(1,0,Side.FarShore,RidgeController.Human,0),
-                new RidgeParticipant(2,1,Side.FarShore,RidgeController.Computer,1));
-            var v=View(Actor(seat:1),Actor(2,seat:2)).WithRoster(roster);
+            var v=View(Actor(seat:1),Actor(2,seat:2)).WithRoster(DelegatedRoster());
             var p=new RidgeIntent();
             p.Submit(v,1,March(),100,default);
             p.Submit(v,2,March(2),100,default);

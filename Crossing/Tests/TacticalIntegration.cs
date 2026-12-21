@@ -49,13 +49,6 @@ namespace Crossing
             finally { grid.Probes=-1; }
         }
 
-        // The last of three regular bridge volleys lands one turn before rain.
-        internal void StageBreachWeather()
-        {
-            using var edit = new Scenario.Edit(this);
-            Tick=Config.WeatherTicks-2-2*Config.Period(Hull.Heavy);
-        }
-
         // Only the starting tick, health and cooldown are staged. Damage,
         // repair and withdrawal still go through normal simulation turns.
         internal void StageRain(int gun,int health)
@@ -310,12 +303,17 @@ namespace Crossing
             string name=start.Name(d.View(bank).Own);
             Require(start.Rank>0 && start.Lineage==guard && start.Credits==cfg.VeteranKills,"No veteran");
             Order(d,bank,Maneuver.Stance,guard,(int)FirePolicy.Hold);
+            // Let the clock retire the veteran's earlier shots. Stage the
+            // bridge crews only when their third volley will precede rain.
+            int breach=cfg.WeatherTicks-2-2*cfg.Period(Hull.Heavy);
+            Advance(d,breach-d.Tick);
+            Require(d.Tick==breach && d.View(bank).Events.All(e=>e.Source!=guard),
+                "Earlier veteran shots survived until the breach");
             int gun=d.SpanFixture(bank,Hull.Heavy,0,-direction*6000);
             int enemy=d.SpanFixture(1-bank,Hull.Heavy,0,direction*6000);
             int fitter=d.SpanFixture(bank,Hull.Worker,0,-direction*RidgeMap.ApproachOffset);
             int load=d.SpanFixture(bank,Hull.Worker,0,-direction*17000,0,true);
             var goal=(OriginX+direction*20000,map.MainY);
-            d.StageBreachWeather();
             Order(d,bank,Maneuver.Escort,guard,load);
             March(d,bank,load,goal);
             Order(d,bank,Maneuver.Attack,gun,enemy);

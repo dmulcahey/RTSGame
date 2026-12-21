@@ -153,7 +153,7 @@ namespace Crossing
         // tick. Never store this on a unit, in a checkpoint or in a retry cache.
         private struct OrderDecision
         {
-            internal bool Queued, LocalSight;
+            internal bool Queued, LocalSight, Delegated;
             internal Unit? Scanner;
             internal int Pending;
             internal Job Job;
@@ -162,6 +162,12 @@ namespace Crossing
 
             internal RidgeOrderResult Result(int tick, int seat, Directive order, bool accepted)
             {
+                // Queued versus immediate, queue depth and refusal details
+                // belong to the owner. Keep Queued intact for simulation use.
+                if (Delegated)
+                    return new RidgeOrderResult(tick, seat, order.Unit,
+                        accepted ? RidgeOrderStage.Accepted : RidgeOrderStage.Refused,
+                        accepted ? RidgeReason.None : RidgeReason.Unavailable);
                 var stage = !accepted ? RidgeOrderStage.Refused : Queued ? RidgeOrderStage.Queued :
                     order.Action != Maneuver.CancelJob && (Job.Id > 0 || Job.Alloy > 0 || Job.Rare > 0) ?
                         RidgeOrderStage.Reserved : RidgeOrderStage.Accepted;

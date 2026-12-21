@@ -185,6 +185,12 @@ namespace Crossing
         private static bool CanAttack(DuelView v,Contact u,Contact target) =>
             RidgeTargeting.CanAttack(v,u,target);
 
+        internal static bool CanAppend(DuelView v,Contact actor,Directive order) =>
+            actor.Id==order.Unit && RidgeSelection.CanSelect(v,actor) && actor.BuildTicks==0 &&
+            RidgeStats.Mobile(actor.Kind) && RidgeStanding.Queueable(order.Action) &&
+            (actor.Seat==v.Seat || RidgeActions.Delegable(order.Action) && (order.Action!=Maneuver.Attack ||
+                RidgeSelection.Find(v,order.X) is Contact target && CanAttack(v,actor,target)));
+
         // One worker per job. Keep an existing repair assignment stable.
         private static Contact? Worker(DuelView v,IReadOnlyCollection<int> ids,int x,int y,
                                        int repair=-1,int alloy=0,int rare=0)
@@ -532,7 +538,9 @@ namespace Crossing
             bool exact=false,Action<RidgeFormation.Preview>? onFormation=null,Func<List<Directive>,int>? submit=null,
             RidgeLocalSettings? preferences=null)
         {
-            if (!Active(view) || view.PublicAudience || ids.Count==0 || MarchBlocked(view,x,y,water)) return 0;
+            if (!Active(view) || ids.Count==0) return 0;
+            int owners=MarchOwners(view,x,y,water);
+            if (owners==0) return 0;
             // Read once for this gesture. Recorded and queued orders retain
             // their absolute destinations when the player changes preferences.
             if (!view.Layout.WorldScale) preferences=null;
@@ -546,7 +554,8 @@ namespace Crossing
             {
                 if (!RidgeSelection.CanSelect(view,unit) || !RidgeStats.Mobile(unit.Kind) ||
                     RidgeStats.Marine(unit.Kind)!=water) continue;
-                if (Commandable(view,ids,unit) && (water || RidgeActions.MarchNeed(view,unit).Length==0))
+                if (Commandable(view,ids,unit) && (water ? (owners&(1<<unit.Seat))!=0 :
+                    RidgeActions.MarchNeed(view,unit).Length==0))
                 {
                     if (unit.Kind==Hull.Lead) pending.Insert(0,unit);
                     else pending.Add(unit);
@@ -610,8 +619,16 @@ namespace Crossing
             return sent;
         }
 
-        private static bool MarchBlocked(DuelView view,int x,int y,bool water) =>
-            water ? !RidgeFleet.Navigable(view.Layout,x,y,view.Seat) : view.Layout.Blocked(x,y);
+        // A dock admits its owner's ships. Test each controlled fleet once
+        // per destination, including slots offset from the clicked point.
+        private static int MarchOwners(DuelView view,int x,int y,bool water)
+        {
+            if (!water) return view.Layout.Blocked(x,y) ? 0 : view.ControlMask;
+            int owners=0;
+            for (int seat=0;seat<view.SeatCount;seat++)
+                if (view.Controls(seat) && RidgeFleet.Navigable(view.Layout,x,y,seat)) owners|=1<<seat;
+            return owners;
+        }
 
         private static int Reference(DuelView view,List<Contact> pending,List<(int x,int y,Hull kind)> reserved,
             int x,int y,bool water,bool exact,int pitch,int rings,long sx,long sy,Func<Directive,bool> send)
@@ -678,13 +695,15 @@ namespace Crossing
                     0=>(a,b),1=>(-b,a),2=>(-a,-b),_=>(b,-a)
                 };
                 int tx=x+(view.BankOf(view.Seat)==0 ? -dx : dx)*pitch,ty=y+dy*pitch;
-                if (MarchBlocked(view,tx,ty,water)) continue;
+                int owners=MarchOwners(view,tx,ty,water);
+                if (owners==0) continue;
                 Array.Clear(fit,0,fit.Length);
                 int best=-1;
                 long cost=long.MaxValue;
                 for (int j=0;j<pending.Count;j++)
                 {
                     var candidate=pending[j];
+                    if (water && (owners&(1<<candidate.Seat))==0) continue;
                     long d=candidate.Kind==Hull.Lead ? -1 : Distance2(candidate.X-originX-(tx-x),candidate.Y-originY-(ty-y));
                     if (d>=cost || !ClearSlot(candidate.Kind,tx,ty)) continue;
                     cost=d;

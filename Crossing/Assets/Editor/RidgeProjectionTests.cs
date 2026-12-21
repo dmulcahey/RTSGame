@@ -248,7 +248,91 @@ namespace Crossing.Editor
             }
             Pair(a,b,boxes,false);
             Continuity(a,b);
+            ScheduleFailure(a,b);
+            CompletedCameras(a,b);
             LastSlot(a,b);
+        }
+
+        private static void ScheduleFailure(Camera a,Camera b)
+        {
+            int failures = 0;
+            void FailMirror()
+            {
+                failures++;
+                throw new ApplicationException("Deliberate mirror schedule failure.");
+            }
+            // Exercise the scheduling owner independently of company cleanup.
+            using var jobs = new Jobs(1);
+            var row = Walker(new RidgeCompany.Chassis(false,false,"WorkerCU"),1);
+            void Prepare(RidgePresentationFrame sample)
+            {
+                jobs.Begin(sample,a,b);
+                jobs.Add(0,new Bounds(Vector3.zero,Vector3.one),1,row,default);
+            }
+            Prepare(Sample(1));
+            jobs.BeforeMirrorSchedule = FailMirror;
+            Reject<ApplicationException>(jobs.Schedule);
+            Check(failures == 1 && jobs.Count == 0,"Failed mirror left a primary reader or partial sample.");
+            Reject<InvalidOperationException>(jobs.Complete);
+            jobs.BeforeMirrorSchedule = null;
+            var recovered = Sample(2);
+            Prepare(recovered);
+            jobs.Schedule();
+            jobs.Complete();
+            Check(jobs.Read(recovered,0,row.Actor,false).Pass != Pass.Hidden &&
+                jobs.Read(recovered,0,row.Actor,true).Pass == Pass.Hidden,"Cannot reuse the drained projection.");
+
+            // A new Begin would itself clear an abandoned company, so prove
+            // retirement and rejected reuse before requesting another frame.
+            int direct = 0, reflected = 0;
+            using var company = new RidgeCompany((draw,mesh,count) =>
+            {
+                if (draw.camera == a) direct += count;
+                else if (draw.camera == b) reflected += count;
+            });
+            void Add(int id,Camera lens) => company.Add(new RidgeActorKey(id,0,Side.Custodians,Hull.Worker,1),
+                new Vector3(lens.transform.position.x,0,1),Quaternion.identity,0,0,default,false);
+            company.Begin(a,b,Sample(1));
+            Add(1,a);
+            company.BeforeMirrorSchedule = FailMirror;
+            Reject<ApplicationException>(company.Draw);
+            Check(failures == 2 && direct == 0 && reflected == 0 && company.Diagnostics.Rows == 0,
+                "A failed schedule published or retained company rows.");
+            Reject<InvalidOperationException>(() => Add(2,b));
+            Reject<InvalidOperationException>(company.Draw);
+            company.BeforeMirrorSchedule = null;
+            company.Begin(a,b,recovered);
+            Add(1,a);
+            Add(2,b);
+            company.Draw();
+            Check(direct == 1 && reflected == 1 && company.Diagnostics.DirtyRows == 2,
+                "Recovery inherited a failed reader or lost a lens.");
+        }
+
+        private static void CompletedCameras(Camera a,Camera b)
+        {
+            var readers = new RidgeCompany.CameraReaders();
+            var data = new RidgeCompany.MetalDiagnostics();
+            string first = a.GetEntityId().ToString(), second = b.GetEntityId().ToString();
+            readers.Issue(1,a,b);
+            readers.Rendered(0,b,ref data);
+            Check(data.MainRendered == 0 && data.MirrorRendered == 0 &&
+                data.MainCamera == null && data.MirrorCamera == null,"Unfinished cameras were counted.");
+            readers.Rendered(1,b,ref data);
+            readers.Rendered(1,b,ref data);
+            readers.Rendered(1,a,ref data);
+            readers.Issue(2,a,null);
+            readers.Rendered(2,b,ref data);
+            readers.Rendered(2,a,ref data);
+            Check(first != second && data.MainCamera == first && data.MirrorCamera == second &&
+                data.MainRendered == 2 && data.MirrorRendered == 1,"Inactive mirror lost or duplicated its reader.");
+            readers.Issue(3,b,a);
+            readers.Rendered(3,b,ref data);
+            Check(data.MainCamera == second && data.MirrorCamera == second && data.MirrorRendered == 1,
+                "Issuing a replacement lens rewrote a completed camera identity.");
+            readers.Rendered(3,a,ref data);
+            Check(data.MirrorCamera == first && data.MainRendered == 3 && data.MirrorRendered == 2,
+                "Replacement mirror failed to publish its completed identity.");
         }
 
         // Drive the real submission path to the last slot without filling

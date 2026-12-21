@@ -76,9 +76,11 @@ namespace Crossing
                 var v=view;
                 if (v==null || !v.Layout.WorldScale) return false;
                 var actor=RidgeSelection.Find(v,order.Unit);
-                if (actor==null || actor.Seat!=v.Seat || !RidgeStats.Mobile(actor.Kind) ||
-                    !RidgeStanding.Queueable(order.Action))
+                if (actor==null || !RidgeOrders.CanAppend(v,actor,order))
                 { Notice("Only mobile crews can queue this order."); return false; }
+                // Do not infer another owner's queue from redacted reports or
+                // local plans. The authority checks it on submission.
+                if (actor.Seat!=v.Seat) return Send(order);
                 int pending=actor.Orders.Length;
                 if (planning)
                     foreach (var row in plans)

@@ -5,12 +5,7 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
-        private bool Contested(int mask)
-        {
-            for(int i=0;i<SeatCount;++i)
-                if((mask & (1<<i))!=0) return (mask & ~Participants.FriendlyMask(i))!=0;
-            return false;
-        }
+        private bool Contested(int mask) => RidgeOutcome.Settlement(Participants,mask)==RidgeOutcome.Playing;
 
         private void Withdraw(int seat) => Settle(ActiveMask & ~(1<<seat));
 
@@ -20,11 +15,10 @@ namespace Crossing
         private void Settle(int survivors)
         {
             survivors &= ActiveMask;
-            if(!Contested(survivors))
+            int result=RidgeOutcome.Settlement(Participants,survivors);
+            if(result!=RidgeOutcome.Playing)
             {
-                Winner=RidgeOutcome.Draw;
-                for(int i=0;i<SeatCount;i++)
-                    if((survivors & (1<<i))!=0) { Winner=i; break; }
+                Winner=result;
                 // The paired match ends at the decision. Freeze both players'
                 // last observation rights, including pending paid tickets.
                 // Winner closes command admission and all future simulation.

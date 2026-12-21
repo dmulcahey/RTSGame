@@ -27,7 +27,7 @@ namespace Crossing
         internal readonly bool Observed, Closed;
         private readonly Contact[] contacts;
         private readonly Stand[]? stands;
-        private readonly int count;
+        private readonly int count, hostiles;
         private readonly Contact? carrier;
 
         internal RidgeHarvestFacts(DuelView report,int node=-1)
@@ -36,16 +36,18 @@ namespace Crossing
             HomePad=report.HomePad; Closed=RidgeActions.KilnClosed(report.HomeWorks);
             Observed=report.Observed(node);
             Amount=(uint)node<report.Remaining.Length ? report.Remaining[node] : -1;
+            hostiles=report.HostileMask;
             contacts=report.Units; count=contacts.Length; stands=null; carrier=null;
             Warnings=0;
             for(int i=0;i<report.Passages.Length;i++)
                 if(report.Passages[i].Warning>0) Warnings|=1<<i;
         }
 
-        internal RidgeHarvestFacts(int seat,Side own,RidgeMap layout,RidgeConfig config,int pad,
+        internal RidgeHarvestFacts(int seat,int bank,int hostileMask,Side own,RidgeMap layout,RidgeConfig config,int pad,
             bool closed,int warnings,bool observed,int amount,Stand[] positions,int used,Contact? target,Contact[] threats)
         {
-            Seat=seat; Bank=RidgeLayout.Owner(pad); Own=own; Layout=layout; Config=config; HomePad=pad; Closed=closed;
+            hostiles=hostileMask;
+            Seat=seat; Bank=bank; Own=own; Layout=layout; Config=config; HomePad=pad; Closed=closed;
             Warnings=warnings; Observed=observed; Amount=amount;
             stands=positions; count=used; carrier=target; contacts=threats;
         }
@@ -59,7 +61,7 @@ namespace Crossing
         }
 
         internal bool Safe(int speed,int x,int y,Stack<(int X,int Y)> path) =>
-            FrontierCampus.Safe(Layout,Config,Seat,contacts,speed,x,y,path);
+            FrontierCampus.Safe(Layout,Config,hostiles,contacts,speed,x,y,path);
 
         internal int Count => count;
         internal bool Receiver(int index,out RidgeSite site)
@@ -151,7 +153,7 @@ namespace Crossing
                         idle ? u.MapX : u.TargetX,idle ? u.MapY : u.TargetY);
                 }
             }
-            return new RidgeHarvestFacts(seat,sides[seat],roads,Config,homePads[seat],
+            return new RidgeHarvestFacts(seat,BankOf(seat),HostileMask(seat),sides[seat],roads,Config,homePads[seat],
                 RidgeActions.KilnClosed(works[seat]),warnings,observed,amount,stands,count,target,
                 threats?.ToArray() ?? Array.Empty<Contact>());
         }

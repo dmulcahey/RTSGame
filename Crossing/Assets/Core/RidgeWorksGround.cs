@@ -214,7 +214,7 @@ namespace Crossing
             var m=v.Layout;
             if(!m.FreePlacement || v.HomeWorks.Phase!=SitePhase.Cold) return false;
             bool shop=v.Own==Side.FarShore;
-            var start=v.HomeWorks.Point(m,v.Seat);
+            var start=v.HomeWorks.Point(m,v.BankOf(v.Seat));
             long best=long.MaxValue;
             int bx=0,by=0;
             void Consider(int px,int py)

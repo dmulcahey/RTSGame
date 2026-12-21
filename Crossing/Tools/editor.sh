@@ -80,3 +80,4 @@ if [[ -n "${MERIDIAN_JOB_WORKERS:-}" ]]; then
 fi
 "$engine" -batchmode "${graphics[@]}" -projectPath "$PWD" -logFile "$PWD/Logs/$1.log" "${opts[@]}"
 ./Tools/python.sh -B ../benchmark/isolation.py check crossing-editor-exit-preview
+./Tools/python.sh -B Tools/unity_log.py "Logs/$1.log"

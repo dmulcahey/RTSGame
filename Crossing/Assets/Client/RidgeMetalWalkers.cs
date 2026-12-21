@@ -66,6 +66,38 @@ namespace Crossing
         }
 
         internal MetalDiagnostics Metal => metal?.Snapshot ?? new MetalDiagnostics { Mode = MetalMode };
+
+        // Keep the last completed identity with each cumulative role count.
+        // Issuing a main-only frame cannot erase an earlier reflected reader.
+        internal struct CameraReaders
+        {
+            private int issued;
+            private Camera? main, mirror;
+
+            internal void Issue(int frame,Camera primary,Camera? reflection)
+            {
+                issued = frame;
+                main = primary;
+                mirror = reflection;
+            }
+
+            internal void Rendered(int frame,Camera camera,ref MetalDiagnostics data)
+            {
+                if (frame != issued || !camera) return;
+                if (camera == main)
+                {
+                    data.MainCamera = camera.GetEntityId().ToString();
+                    data.MainRendered++;
+                    main = null;
+                }
+                else if (camera == mirror)
+                {
+                    data.MirrorCamera = camera.GetEntityId().ToString();
+                    data.MirrorRendered++;
+                    mirror = null;
+                }
+            }
+        }
 #endif
 
         // One source slot per authorized input, shared by both lenses. The
@@ -238,14 +270,7 @@ namespace Crossing
                 data.Enrolled += cu.Count + fs.Count;
                 data.Sequence = company.frame.Sequence;
                 data.Session = session;
-                if (Verify)
-                {
-                    issued = Time.frameCount;
-                    main = company.main.Lens;
-                    mirror = company.reflecting ? company.river.Lens : null;
-                    data.MainCamera = main.GetEntityId().ToString();
-                    data.MirrorCamera = mirror == null ? "" : mirror.GetEntityId().ToString();
-                }
+                if (Verify) cameras.Issue(Time.frameCount,company.main.Lens,company.reflecting ? company.river.Lens : null);
 #endif
                 return true;
             }
@@ -272,7 +297,7 @@ namespace Crossing
                 if (held == null) owner.Clear();
                 else owner.Clear(held.Dispose);
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-                main = mirror = null;
+                cameras = default;
 #endif
             }
 
@@ -288,8 +313,7 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             private static readonly bool Verify = MetalMode is "verify" or "omit";
             private MetalDiagnostics data = new() { Mode = MetalMode };
-            private int issued = -1;
-            private Camera? main, mirror;
+            private CameraReaders cameras;
 
             internal MetalDiagnostics Snapshot
             {
@@ -317,12 +341,8 @@ namespace Crossing
             // A completed camera and GPU-authored command contents are distinct
             // witnesses. A matched image and an omission still have to prove
             // that the intended geometry contributed to that camera.
-            private void Rendered(ScriptableRenderContext context,Camera camera)
-            {
-                if (Time.frameCount != issued) return;
-                if (camera == main) { data.MainRendered++; main = null; }
-                else if (camera == mirror) { data.MirrorRendered++; mirror = null; }
-            }
+            private void Rendered(ScriptableRenderContext context,Camera camera) =>
+                cameras.Rendered(Time.frameCount,camera,ref data);
 
             private void Witness(in RidgePresentationFrame sample,View view,Side side,bool reflection,
                 Chassis body,GraphicsBuffer indices,GraphicsBuffer args,int count,int first,int omitted)

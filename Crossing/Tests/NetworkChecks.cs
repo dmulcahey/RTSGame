@@ -802,6 +802,16 @@ internal static partial class NetworkChecks
         Console.WriteLine($"PASS 70 simultaneous shooters, destruction and paid repair preserved, {retired} cues expired, {delivered.Events.Length} delivered once");
     }
 
+    // Synthetic snapshots share passage arrays with the source report.
+    // Stamp current observations without advancing hidden memories.
+    private static void StampPacket(DuelView view, int tick)
+    {
+        view.Tick = tick;
+        view.Passages = (RidgePassage[])view.Passages.Clone();
+        for (int i = 0; i < view.Passages.Length; ++i)
+            if (view.Passages[i].Seen) view.Passages[i].LastSeen = tick;
+    }
+
     // Repeat a recorded first volley with fresh serials to hit the transport
     // boundary exactly, independent of fire rate or which actors survive.
     // Count the first write against the backlog even while it is in flight.
@@ -814,12 +824,7 @@ internal static partial class NetworkChecks
         DuelView Batch(int count)
         {
             var view = first.WithEvents(new BattleEvent[count]);
-            view.Tick = ++tick;
-            // This synthetic packet advances only the event window. A visible
-            // span in that window must be stamped with the same snapshot tick.
-            view.Passages=(RidgePassage[])first.Passages.Clone();
-            for(int i=0;i<view.Passages.Length;i++)
-                if(view.Passages[i].Seen) view.Passages[i].LastSeen=view.Tick;
+            StampPacket(view, ++tick);
             for (int i = 0; i < count; i++)
             {
                 var hit = first.Events[i];
@@ -1178,8 +1183,12 @@ internal static partial class NetworkChecks
     {
         var duel = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians);
         var view = duel.View(0);
-        var mine = Opening(view, 6);
-        var rival = Opening(duel.View(1), 6);
+        var sites = view.Layout.Structures;
+        Require(view.Config.Fog && sites.Length == 1 && sites[0].Seat == view.Seat &&
+            sites[0].Id == Headquarters(view).Id, "missing private headquarters footprint");
+        const int guard = RidgeLayout.SlotCount + 1;
+        var mine = Opening(view, guard);
+        var rival = Opening(duel.View(1), guard);
         mine.Id = 201;
         rival.Id = 204;
         mine.X = RidgeLayout.OriginX - 3000;
@@ -1188,7 +1197,7 @@ internal static partial class NetworkChecks
         mine.AttackId = rival.Id;
         rival.AttackId = mine.Id;
         mine.State = rival.State = Work.Attack;
-        view.Tick = 4000;
+        StampPacket(view, 4000);
         view.Units = new[] { rival, mine };
         var impact = new BattleEvent
         {
@@ -1197,8 +1206,15 @@ internal static partial class NetworkChecks
         };
         view.EventSerial = impact.Serial;
         view.Events = new[] { impact };
+        // Removing the headquarters contact must also remove its footprint.
+        // Only foreign sites can remain as last-seen obstacles under fog.
+        Invalid(view, "accepted an owner-only building memory",
+            _ => throw new InvalidOperationException("wrote a retired private headquarters"));
+        view.Layout = view.Layout.WithSites(Array.Empty<RidgeSite>(), view.Layout.Supports);
         var copy = RoundTrip(view);
         PrivateView(copy);
+        Require(copy.Units.Length == view.Units.Length && copy.Layout.Structures.Length == 0,
+            "sparse report restored a destroyed headquarters");
         Require(Actor(copy, mine.Id).AttackId == rival.Id && Actor(copy, rival.Id).AttackId == -1 &&
             copy.Events.Length == 1 && copy.Events[0].Lethal && copy.Events[0].Target == 199 &&
             copy.Events[0].Serial == 117 && copy.Events[0].Source == -1, "sparse IDs or retained impact lost");
@@ -1211,7 +1227,7 @@ internal static partial class NetworkChecks
         view.EventSerial = 0;
         rival.Id = mine.Id;
         Invalid(view, "duplicate contact identity accepted");
-        Console.WriteLine("PASS DL30 sparse identities, private targets, retained impacts and malformed frame checks");
+        Console.WriteLine("PASS DL30 sparse identities, rejected own building memory, private targets, retained impacts and malformed frames");
     }
 
     private static void InvalidLaunch(string exe, string mode, string map, string? encoded = null)
@@ -1442,7 +1458,6 @@ internal static partial class NetworkChecks
         VolleyConnection(ReliableVolley);
         VolleyConnection((link, stream) => EventOverflow(link, stream, true));
         VolleyConnection((link, stream) => EventOverflow(link, stream, false));
-        SparseRoster();
         RidgeAdmission(exe);
         PresetLimits(exe);
         Frontier(exe); LiveCrossings(exe); CoastHost(exe); RoleHost(exe);

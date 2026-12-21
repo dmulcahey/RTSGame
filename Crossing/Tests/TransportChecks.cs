@@ -70,6 +70,177 @@ internal static partial class NetworkChecks
         Console.WriteLine($"PASS paused tick {lost.Tick}, lost acknowledgement, changed/gapped/expired retries, two paid tickets, neutral refusal");
     }
 
+    // The public link still negotiates paired games. Exercise the same host
+    // peers, frames and receiver below that lobby, with explicit assignments.
+    private sealed class HostSeat : IDisposable
+    {
+        internal readonly DuelHost.Peer Peer;
+        private readonly TcpClient client = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true, ReceiveTimeout = 5000 };
+        private readonly TcpClient socket;
+        private readonly BinaryReader reader;
+        private readonly BinaryWriter writer;
+        private readonly DuelTransport.Receiver receiver = new DuelTransport.Receiver();
+        private readonly int seat;
+        private DuelView? prior;
+
+        internal HostSeat(TcpListener listener, byte[] invite, Duel game, int seat)
+        {
+            this.seat = seat;
+            client.Connect((IPEndPoint)listener.LocalEndpoint);
+            socket = listener.AcceptTcpClient();
+            Peer = new DuelHost.Peer(socket);
+            var stream = client.GetStream();
+            reader = new BinaryReader(stream, Encoding.UTF8, true);
+            writer = new BinaryWriter(stream, Encoding.UTF8, true);
+            writer.Write(DuelWire.Version);
+            writer.Write(invite);
+            writer.Write((byte)game.Participants[seat].Faction);
+            DuelTransport.WriteCapabilities(writer, gzip:true);
+            Wait(() => Peer.CheckInvite(invite) == true, $"mixed admission {seat}");
+        }
+
+        internal void Write(long sequence, Directive order, bool retry = false)
+        {
+            DuelTransport.WriteCommand(writer, receiver.Epoch, sequence, order);
+            if (retry) DuelTransport.WriteCommand(writer, receiver.Epoch, sequence, order);
+            Wait(() => socket.Available >= (retry ? 2 : 1) * DuelTransport.CommandBytes, $"queued input {seat}");
+        }
+
+        internal void Ack(bool reset = false) =>
+            Write(0, new Directive((Maneuver)DuelWire.Pulse, 0, 0, reset ? 0 : checked((int)receiver.Acknowledge)));
+
+        internal DuelView Read(bool delta, params long[] sequences)
+        {
+            byte tag = reader.ReadByte();
+            (long Sequence, RidgeOrderResult Result)[] results = Array.Empty<(long, RidgeOrderResult)>();
+            var view = tag switch
+            {
+                DuelTransport.Report => receiver.Read(reader, prior, out results),
+                DuelTransport.Gzip => receiver.Unpack(reader, prior, out results),
+                DuelTransport.Changes => receiver.Update(reader, prior),
+                _ => throw new InvalidDataException($"Unexpected mixed report {tag}")
+            };
+            Require(view != null && view.Seat == seat && !view.PublicAudience && !view.Paired &&
+                (tag == DuelTransport.Changes) == delta && results.Select(x => x.Sequence).SequenceEqual(sequences) &&
+                results.All(x => x.Result.Seat == seat && x.Result.Stage != RidgeOrderStage.Refused),
+                $"Wrong viewer, delta or receipt sequence for {seat} at revision {receiver.Revision}");
+            return prior = view!;
+        }
+
+        internal void HangUp()
+        {
+            client.Client.Shutdown(SocketShutdown.Send);
+            Wait(() => socket.Client.Poll(0, SelectMode.SelectRead) && socket.Available == 0, "mixed half-close");
+        }
+
+        public void Dispose()
+        {
+            Peer.Dispose();
+            reader.Dispose();
+            writer.Dispose();
+            client.Dispose();
+        }
+    }
+
+    internal static void MixedPeers()
+    {
+        const int count = RidgeCapacity.Participants, last = count - 1;
+        var roles = MatchFixtures.People(count, computers:true);
+        var humans = MatchFixtures.People(count);
+        int other = Enumerable.Range(RidgeCapacity.PairedSeats, last - RidgeCapacity.PairedSeats)
+            .First(i => roles[i].Faction == roles[last].Faction);
+        roles[last] = humans[last];
+        roles[other] = humans[other];
+        var game = MatchFixtures.Open(new RidgeRoster(roles));
+        using var log = game.Record();
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        byte[] invite = Encoding.ASCII.GetBytes(Guid.NewGuid().ToString("N"));
+        using var high = new HostSeat(listener, invite, game, last);
+        using var low = new HostSeat(listener, invite, game, other);
+        using var peers = new DuelHost.MatchPeers(game);
+        Require(!peers.Bind(-1, high.Peer) && !peers.Bind(count, high.Peer) && !peers.Bind(0, high.Peer) &&
+            peers.Bind(last, high.Peer) && !peers.Bind(last, low.Peer) && !peers.Bind(other, high.Peer) &&
+            peers.Bind(other, low.Peer), "mixed assignment authorized a duplicate, invalid or AI seat");
+        var clock = Stopwatch.StartNew();
+        var cadence = new HostCadence(Stopwatch.Frequency);
+        void Publish() => Require(peers.Publish(cadence, clock, true), "lost a mixed peer");
+        Publish();
+        game.CheckViewerRows(high.Read(false));
+        game.CheckViewerRows(low.Read(false));
+        var commit = new Directive(Maneuver.Commit, 1, game.BoardAgreement, game.ConfigRevision);
+        high.Write(1, commit, retry:true);
+        low.Write(1, commit);
+        Require(peers.Receive() && log.InputCount == 2 && high.Peer.ReceivedOrders == 1, "duplicate mixed commit");
+        peers.Advance(true);
+        Require(game.Tick == 1 && game.BothReady && log.InputCount == count, "missing host controller");
+        Publish();
+        var active = high.Read(false, 1, 1);
+        low.Read(false, 1);
+        high.Ack();
+        low.Ack();
+        Require(!peers.Receive() && high.Peer.Acknowledged == 2 && low.Peer.Acknowledged == 2, "mixed ack");
+        Publish();
+        high.Read(true);
+        low.Read(true);
+        high.Ack(reset:true);
+        low.Ack();
+        Require(!peers.Receive() && high.Peer.Acknowledged == 0 && low.Peer.Acknowledged == 3, "shared recovery");
+        Publish();
+        high.Read(false);
+        low.Read(true);
+
+        int producer = Headquarters(active).Id;
+        high.Write(2, new Directive(Maneuver.Train, producer, (int)Hull.Worker), retry:true);
+        Require(peers.Receive() && log.InputCount == count + 1, "repeated mixed payment");
+        Publish();
+        var paid = Headquarters(high.Read(false, 2, 2)).Jobs.Single();
+        low.Read(true);
+        high.Write(3, new Directive(Maneuver.CancelJob, producer, paid.Id));
+        Require(peers.Receive(), "mixed cancellation");
+        Publish();
+        Require(high.Read(false, 3, 0).Stock == active.Stock, "missing private refund");
+        low.Read(true);
+
+        var history = new DuelHost.Commands();
+        var reserve = new Directive(Maneuver.Reserve, 0, RidgeStanding.ReserveStep);
+        Require(!history.Decide(game, 0, 1, reserve, out _, out _) &&
+            history.Decide(game, last, 1, reserve, out bool spent, out _) && spent &&
+            !history.Decide(game, other, 1, reserve, out _, out _), "forged command or retry");
+        high.HangUp();
+        Require(peers.Receive() && !game.InPlay(last) && game.InPlay(other) && game.Winner == RidgeOutcome.Playing &&
+            !history.Decide(game, last, 1, reserve, out _, out _) &&
+            !history.Decide(game, last, 2, reserve, out _, out _), "departed seat retained authority");
+        low.Write(2, reserve);
+        Require(peers.Receive(), "survivor lost command history");
+        Publish();
+        var survivor = low.Read(false, 2);
+        Require(!survivor.InPlay(last) && survivor.KeepAlloy == reserve.X, "stale survivor report");
+        for (int i = 0; i < count; i++)
+            if (game.InPlay(i) && i != other)
+                Require(game.Submit(i, new Directive(Maneuver.Concede), InputOrigin.Host), "AI departure");
+        Publish();
+        Require(low.Read(false).Winner == other && !low.Peer.Receive(game, other, out _), "terminal authority");
+        var replay = RecordedMatch.Read(log.Capture().Encode());
+        replay.Verify();
+        Require(replay.Input(0).Seat == other && replay.Input(1).Seat == last &&
+            replay.Fork(game.Tick).SaveState().SequenceEqual(game.SaveState()), "mixed recording order or replay drift");
+
+        // A host routing error must fail before writing a foreign view or
+        // consuming even the first input. Neither peer has a retry key here.
+        var control = MatchFixtures.Open(new RidgeRoster(roles));
+        using var routes = new DuelHost.MatchPeers(control);
+        using var first = new HostSeat(listener, invite, control, other);
+        using var second = new HostSeat(listener, invite, control, last);
+        Require(routes.Bind(other, first.Peer) && routes.Bind(last, second.Peer) &&
+            !first.Peer.Send(control.View(last)) && !second.Peer.Receive(control, other, out _) &&
+            control.Operation == 0 && !routes.Publish(cadence, clock, true) && !control.InPlay(other) &&
+            control.InPlay(last) && routes.Receive() && !control.InPlay(last) &&
+            control.Winner == RidgeOutcome.Playing && control.Operation == 2 && !routes.Receive(),
+            "forged assignment delivered a private report, issued an order or released the wrong seat");
+        Console.WriteLine($"PASS roster peers {last}, {other}, AI, retries, private decisions, delta recovery, departure and terminal replay");
+    }
+
     // Exercise the real peer and link, including a retry crossing the original
     // in flight, a refusal while paused and the last command before closure.
     private static void ReceiptConnection()
@@ -84,6 +255,7 @@ internal static partial class NetworkChecks
         using var peer = new DuelHost.Peer(listener.AcceptTcpClient());
         var invitation = Encoding.ASCII.GetBytes(token);
         Wait(() => peer.CheckInvite(invitation) == true, "receipt admission");
+        Require(peer.Bind(game, 0), "receipt assignment");
         game.OrderChanged += peer.Notify;
         try
         {
@@ -349,6 +521,7 @@ internal static partial class NetworkChecks
         using var peer = new DuelHost.Peer(socket);
         var invite = Encoding.ASCII.GetBytes(token);
         Wait(() => peer.CheckInvite(invite) == true,"formation admission");
+        Require(peer.Bind(game, 0), "formation assignment");
         Require(peer.Send(game.View(0)), "formation opening");
         Wait(() => {
             Require(peer.Receive(game,0,out _) && peer.ReceivedOrders == 0, "formation opening ack");
@@ -422,6 +595,7 @@ internal static partial class NetworkChecks
         writer.Write(DuelWire.Version); writer.Write(token); writer.Write((byte)game.View(0).Own);
         DuelTransport.WriteCapabilities(writer);
         Wait(()=>peer.CheckInvite(token)==true, "formation admission");
+        Require(peer.Bind(game, 0), "formation budget assignment");
         Require(peer.Send(game.View(0)),"initial formation view");
         using var reader=new BinaryReader(stream,Encoding.UTF8,true);
         Require(reader.ReadByte()==DuelTransport.Report,"initial formation report type");
@@ -530,6 +704,7 @@ internal static partial class NetworkChecks
     internal static void TransportChecks()
     {
         CommandHistory();
+        MixedPeers();
         StateRecovery();
         DuelChecks.SightShot();
         AdmissionChecks();

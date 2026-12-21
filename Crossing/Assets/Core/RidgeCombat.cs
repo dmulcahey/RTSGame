@@ -74,10 +74,16 @@ namespace Crossing
         // Only a mobile weapon may approach a visible target beyond reach.
         public static bool CanAttack(DuelView view,Contact source,Contact target)
         {
-            if(!view.Controls(source.Seat) || !view.Hostile(target.Seat) || source.Health<=0 ||
-                source.BuildTicks>0 || source.Reach<=0 || source.Damage<=0 || target.Health<=0) return false;
-            if(source.Speed>0) return true;
-            return Within(view.Layout,source,target,source.Reach);
+            if(!RidgeActions.CanDirect(view,source) || !view.Hostile(target.Seat) ||
+                source.BuildTicks>0 || target.Health<=0) return false;
+            // Weapon stats are owner-only. Preview a disclosed ally from public
+            // hull rules and leave actual reach and both sight checks to the host.
+            bool own=source.Seat==view.Seat;
+            if(!own && !ReferenceEquals(target,view.ReportedContact(target.Id))) return false;
+            int reach=own ? source.Reach : view.Config.Reach(source.Kind);
+            if(reach<=0 || (own ? source.Damage : view.Config.Damage(source.Kind))<=0) return false;
+            if(own ? source.Speed>0 : RidgeStats.Mobile(source.Kind)) return true;
+            return Within(view.Layout,source,target,reach);
         }
     }
 

@@ -95,7 +95,7 @@ namespace Crossing
 
             internal Unit RosterEntry(Unit u) => Actor(u, owned: true);
 
-            private Unit Actor(Unit? u, bool owned = false, bool donor = false)
+            private Unit Actor(Unit? u, bool owned = false, bool donor = false, bool historical = false)
             {
                 int id = u?.Id ?? 0;
                 if (!s.Reading)
@@ -114,7 +114,7 @@ namespace Crossing
                 MatchStream.Check(id > 0 && seen.Count < 200_000 && !seen.ContainsKey(id), "Invalid actor definition.");
                 MatchStream.Check(game.Participants.Paired || id < game.nextId[0], "Unissued actor identity.");
                 int seat = s.Number(u?.Seat ?? 0);
-                MatchStream.Check(game.Player(seat), "Invalid actor seat.");
+                MatchStream.Check(historical ? game.Player(seat) : game.InPlay(seat), "Invalid actor seat.");
                 Hull kind = u?.Kind ?? default;
                 s.Field(ref kind);
                 if (s.Reading) u = new Unit(id, seat, kind, 0, 0, game.Participants[seat].Faction);
@@ -264,8 +264,11 @@ namespace Crossing
 
             internal ClinicFeed Feed(ClinicFeed feed)
             {
-                feed.Site = Actor(feed.Site);
-                MatchStream.Check(feed.Site.Kind == Hull.Clinic, "Invalid clinic site.");
+                // Allocation precedes settlement. A clinic plan can still
+                // refer to a destroyed site until the next allocation.
+                feed.Site = Actor(feed.Site, historical: true);
+                MatchStream.Check(feed.Site.Kind == Hull.Clinic &&
+                    (game.InPlay(feed.Site.Seat) || feed.Site.Health <= 0), "Invalid clinic site.");
                 s.Field(ref feed.Staffed); s.Field(ref feed.Charge); s.Field(ref feed.Partner);
                 return feed;
             }

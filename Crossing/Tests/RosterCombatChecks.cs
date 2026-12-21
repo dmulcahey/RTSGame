@@ -185,6 +185,9 @@ namespace Crossing
                 full.Units.Length==0 && lethal.Length==pairs.Length &&
                 pairs.All(p=>lethal.Count(e=>e.Source==p.Gun && e.Target==p.Base)==1),
                 "Simultaneous destruction lost a final shot or awarded a seat the draw");
+            CheckResult(game);
+            RejectRecording(()=>Duel.RestoreState(game.CorruptResult(dead:true)),
+                "simultaneous defeat marked as a dead position");
         }
     }
 }

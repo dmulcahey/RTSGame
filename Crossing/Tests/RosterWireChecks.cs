@@ -6,6 +6,37 @@ using Crossing;
 
 internal static partial class NetworkChecks
 {
+    // Corrupt a genuine packet after encoding, then exercise the outgoing
+    // guard separately, so either direction can fail independently.
+    internal static void RejectParticipation(DuelView source,string label,int? winner=null,int? retired=null)
+    {
+        var changed=RoundTrip(source);
+        if(winner.HasValue) changed.Winner=winner.Value;
+        if(retired.HasValue)
+        {
+            int keep=~(1<<retired.Value);
+            changed.ActiveMask&=keep;
+            changed.HostileMask&=keep;
+            changed.SightMask&=keep;
+            changed.ControlMask&=keep;
+        }
+        Invalid(source,"decoded "+label,w=>
+        {
+            w.BaseStream.Position=sizeof(byte)+2*sizeof(int);
+            w.Write(changed.Winner);
+            w.BaseStream.Position=MasksOffset;
+            w.Write(changed.ActiveMask);
+            w.Write(changed.FriendlyMask);
+            w.Write(changed.HostileMask);
+            w.Write(changed.SightMask);
+            w.Write(changed.ControlMask);
+        });
+        using var sink=new BinaryWriter(Stream.Null);
+        try { DuelWire.WriteView(sink,changed); }
+        catch(InvalidDataException) { return; }
+        throw new InvalidOperationException("sent "+label);
+    }
+
     internal static void RejectRememberedOwner(DuelView view,RidgeSite site)
     {
         using var marker=new MemoryStream();
@@ -45,6 +76,31 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        // Follow the actual roster checkpoint reader to the clock. Alter
+        // single fields in the stored bytes without consulting the writer.
+        internal byte[] CorruptResult(int? winner=null,int? active=null,bool? dead=null)
+        {
+            var bytes=SaveState();
+            using var data=new MemoryStream(bytes,true);
+            using var reader=new BinaryReader(data);
+            var io=new MatchStream(reader);
+            int version=Header(io,null,Scale,out _);
+            Setup(io,null,version,out var roster,out _,out _);
+            if(roster.Paired) throw new InvalidOperationException("Expected an explicit roster");
+            RidgeMap.Layers.CheckSurvey(io,layout.Survey);
+            long result=data.Position+sizeof(int);
+            ClockState(io,null,roster);
+            long mask=data.Position-sizeof(int);
+            using var writer=new BinaryWriter(data);
+            if(winner.HasValue) { data.Position=result; writer.Write(winner.Value); }
+            if(active.HasValue) { data.Position=mask; writer.Write(active.Value); }
+            if(dead.HasValue) { data.Position=mask-sizeof(byte); writer.Write(dead.Value); }
+            return bytes;
+        }
+
+        internal bool RetiredClinicPlan(int seat,int id) => !InPlay(seat) &&
+            clinicFeeds[seat].Any(plan=>plan.Site.Id==id && plan.Site.Health==0);
+
         // Stage storage pressure without charging a match for hundreds of
         // build orders. The sites still need disjoint, supported footprints.
         internal void StageSiteRows(int excess=0)
@@ -170,6 +226,70 @@ namespace Crossing
             Console.WriteLine($"PASS {count*sites} live sites and {live} shared + {remembered} stale, saved and decoded");
         }
 
+        private static void CheckResult(Duel game)
+        {
+            var state=game.SaveState();
+            var restored=Duel.RestoreState(state);
+            Require(state.SequenceEqual(restored.SaveState()),"Result changed in a checkpoint");
+            for(int seat=0;seat<game.SeatCount;seat++)
+            {
+                var packet=SeatPacket(game.View(seat),out var view);
+                Require(view.Winner==game.Winner && view.ActiveMask==game.ActiveMask &&
+                    view.DeadPosition==game.View(seat).DeadPosition &&
+                    packet.SequenceEqual(SeatPacket(restored.View(seat))),"Result changed in a private packet");
+            }
+        }
+
+        private static void RejectResult(Duel game,int viewer,int winner,string label)
+        {
+            var bytes=game.CorruptResult(winner);
+            RejectRecording(()=>Duel.CheckpointFormat(bytes,game.Scale),label+" in a seek");
+            RejectRecording(()=>Duel.RestoreState(bytes),label+" in a restore");
+            NetworkChecks.RejectParticipation(game.View(viewer),label,winner);
+        }
+
+        private static void ResultAuthority()
+        {
+            var team=MatchFixtures.Create(4,teamSize:2);
+            CommitRoster(team);
+            var concede=new Directive(Maneuver.Concede);
+            const int representative=2,teammate=3;
+            Require(team.Apply(0,concede) && team.Apply(1,concede) && team.Winner==representative,"Team settlement");
+            CheckResult(team);
+            RejectResult(team,0,teammate,"higher surviving representative");
+            RejectResult(team,0,RidgeOutcome.Draw,"draw with a sole surviving team");
+            RejectResult(team,0,RidgeOutcome.Playing,"ongoing match with a sole surviving team");
+            RejectRecording(()=>Duel.RestoreState(team.CorruptResult(RidgeOutcome.Draw,dead:true)),
+                "dead position with a sole surviving team");
+
+            // Two explicitly deployed seats still retire normally. With only
+            // their bases left and no spending power they can draw by impasse.
+            var stalled=MatchFixtures.Create(RidgeCapacity.PairedSeats);
+            CommitRoster(stalled);
+            stalled.StageScaleDuel();
+            stalled.Step();
+            Require(stalled.Winner==RidgeOutcome.Draw && stalled.View(0).DeadPosition &&
+                stalled.ActiveMask==stalled.Participants.All,"Missing contested dead position");
+            CheckResult(stalled);
+            RejectRecording(()=>Duel.RestoreState(stalled.CorruptResult(dead:false)),"unexplained contested draw");
+
+            var fog=MatchFixtures.Create(4);
+            CommitRoster(fog);
+            var old=fog.StageHiddenRows(0,1).Single();
+            Require(fog.Apply(old.Seat,concede) && !fog.InPlay(old.Seat) &&
+                fog.View(0).Layout.Structures.Any(s=>s.Id==old.Id && s.Seat==old.Seat),
+                "Missing last-seen building of a retired participant");
+            CheckResult(fog);
+
+            // Concede immediately after an allocation. A retained plan is a
+            // reference to a destroyed clinic, never a live roster member.
+            var lot=ScaleLot(fog,Hull.Clinic,fog.Scale.Gap(Hull.Worker,Hull.Worker),seat:0);
+            int clinic=fog.StageScaleActor(0,Hull.Clinic,(lot.X,lot.Y));
+            Require(fog.Apply(0,concede) && fog.RetiredClinicPlan(0,clinic),
+                "Missing retired clinic allocation");
+            CheckResult(fog);
+        }
+
         internal static void RosterWire()
         {
             SiteRows();
@@ -186,6 +306,13 @@ namespace Crossing
                 !RidgeRoster.PairedLobby(decoded,decoded.Own,false),"mixed seat became a lobby peer or shared a faction's private view");
             game.CheckViewerRows(decoded);
             NetworkChecks.RejectRosterFields(opening,other);
+            RejectResult(game,viewer,viewer,"victory in a contested FFA");
+            int seen=opening.Units.First(u=>opening.Hostile(u.Seat)).Seat;
+            NetworkChecks.RejectParticipation(opening,"live contact from a retired seat",retired:seen);
+            RejectRecording(()=>Duel.RestoreState(game.CorruptResult(active:game.ActiveMask & ~(1<<seen))),
+                "saved live actor from a retired seat");
+            RejectResult(game,viewer,RidgeOutcome.Draw,"contested draw without a dead position");
+            ResultAuthority();
 
             const int epoch=47;
             using var sender=new ReportChanges();
@@ -282,6 +409,24 @@ namespace Crossing
             CommitRoster(paired);
             SeatPacket(paired.View(1),out var guest);
             Require(RidgeRoster.PairedLobby(guest,guest.Own,false) && guest.Hostile(0),"paired lobby control");
+            NetworkChecks.RejectParticipation(guest,"retired paired participant",retired:0);
+            Require(paired.Apply(0,new Directive(Maneuver.Concede)) && paired.Winner==1,"Paired settlement");
+            CheckResult(paired);
+            var solo=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,worldScale:true);
+            var bot=solo.View(1);
+            Require(RidgeRoster.PairedReport(bot) && !RidgeRoster.PairedLobby(bot,bot.Own,true),
+                "Solo report admission conflated a recording with a human connection");
+            using(var botBytes=new MemoryStream())
+            {
+                using(var writer=new BinaryWriter(botBytes,System.Text.Encoding.UTF8,true)) DuelWire.WriteView(writer,bot);
+                botBytes.Position=0;
+                using var reader=new BinaryReader(botBytes);
+                Require(reader.ReadByte()==DuelWire.Playing,"Missing bot report");
+                Reject(()=>DuelWire.ReadView(reader,scale:bot.Layout.Scale),"a solo bot on the human channel");
+            }
+            SeatPacket(solo.View(0),out var human);
+            Require(RidgeRoster.PairedLobby(human,human.Own,true),"Solo human admission failed");
+            Console.WriteLine("PASS active actor membership, team settlement, dead position, retired memory and paired freeze");
             Console.WriteLine($"PASS seat {viewer} full, delta, private grants, cross-seat rejection and elimination recovery");
         }
     }

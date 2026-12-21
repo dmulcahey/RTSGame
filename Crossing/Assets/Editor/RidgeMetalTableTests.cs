@@ -127,6 +127,31 @@ namespace Crossing.Editor
             finally { owner.Dispose(); }
         }
 
+        private static void RecoverLastCamera()
+        {
+            using var owner=new RidgeMetalFrame();
+            var input=new RidgeMetalTable<uint>(owner);
+            Check(owner.TryBegin(1),"Could not acquire a walker page.");
+            Check(input.TryUpload(new uint[]{7},1,1,out var buffer),"Walker upload failed.");
+            CheckRows(buffer,7);
+            var older=owner.HoldReadback();
+            int attempts=0,releases=0;
+            Action<bool>? recover=null;
+            owner.InspectFinal(done=>{
+                if(++attempts==1) throw new InvalidOperationException("Rejected final walker marker.");
+                recover=done;
+            });
+            owner.End();
+            owner.Dispose(()=>releases++);
+            older(false);
+            Check(attempts==2 && recover!=null && releases==0 && owner.Errors==1 &&
+                buffer.IsValid() && owner.Pending>0 && owner.Waits==0,
+                "A failed last marker returned a walker page to the pool.");
+            recover!(false);
+            Check(!buffer.IsValid() && owner.Pending==0 && releases==1,
+                "The recovered walker page did not release exactly once.");
+        }
+
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
         [NUnit.Framework.Explicit("Requires offscreen Metal graphics buffers.")]
@@ -135,6 +160,7 @@ namespace Crossing.Editor
         {
             Transfers();
             LastReader();
+            RecoverLastCamera();
         }
 
         public static void Run()

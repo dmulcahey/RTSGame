@@ -3,6 +3,17 @@ using System.Collections.Generic;
 
 namespace Crossing
 {
+    public static partial class RidgeActions
+    {
+        public static bool Delegable(Maneuver action) => action is Maneuver.March or Maneuver.Attack;
+
+        // A control grant alone never supplies a contact. An allied actor must
+        // come from the issuer's current report, even when vision is shared.
+        public static bool CanDirect(DuelView view,Contact actor) =>
+            !view.PublicAudience && view.InPlay(view.Seat) && actor.Health>0 && view.Controls(actor.Seat) &&
+            (actor.Seat==view.Seat || ReferenceEquals(actor,view.ReportedContact(actor.Id)));
+    }
+
     public sealed partial class Duel
     {
         private bool Committed(Unit u) => layout.WorldScale && (u.Flags & OrderFlags.Direct) != 0;

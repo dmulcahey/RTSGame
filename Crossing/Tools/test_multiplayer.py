@@ -122,6 +122,22 @@ class Multiplayer(unittest.TestCase):
         '''
         self.assertEqual([], multiplayer.findings([('Fixture.cs', good)]))
 
+    def test_mutual_defeat_is_not_a_third_seat(self):
+        with tempfile.TemporaryDirectory() as root:
+            project = Path(root)
+            path = project/'Tests'/'Volley.cs'
+            path.parent.mkdir()
+            for text in ('Check(d.Winner == (dead ? 2 : -1));',
+                         'Check(d.Winner == (dead ? RidgeOutcome.Playing : 2));',
+                         'int expected = both ? 2 : saved ? -1 : other; Check(d.Winner == expected);'):
+                path.write_text(text)
+                with self.assertRaisesRegex(ValueError, 'Volley.cs:1 ambiguous draw'):
+                    multiplayer.check(project)
+                path.write_text(text.replace('2', 'RidgeOutcome.Draw'))
+                multiplayer.check(project)
+            path.write_text('int cost = far ? 2 : -1; Check(d.Winner == 2);')
+            multiplayer.check(project)
+
     def test_preflight_rejects_before_scheduling(self):
         with tempfile.TemporaryDirectory() as root:
             project = Path(root).resolve()

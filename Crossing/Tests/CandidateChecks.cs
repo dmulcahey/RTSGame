@@ -198,6 +198,19 @@ namespace Crossing
                         throw new InvalidOperationException("Unstable low-bit order");
                 }
                 if(all!=0) throw new InvalidOperationException("Bit iteration did not terminate");
+                // A one-based link at the narrow limit, its first successor
+                // and a full index must survive promotion, reset and growth.
+                heads.Reset(3);
+                heads[0]=ushort.MaxValue;
+                heads[1]=ushort.MaxValue+1;
+                heads[2]=int.MaxValue;
+                if(heads[0]!=ushort.MaxValue || heads[1]!=ushort.MaxValue+1 || heads[2]!=int.MaxValue)
+                    throw new InvalidOperationException("Truncated an occupied word during head promotion");
+                heads.Reset(3);
+                if(heads[0]!=0 || heads[1]!=0 || heads[2]!=0)
+                    throw new InvalidOperationException("Promoted grid leaked a stale link");
+                heads.Reset(4);
+                if(heads[3]!=0) throw new InvalidOperationException("Lost promoted grid growth");
                 // Cross summary boundaries and a partial tail. Poison every
                 // borrowed word, then mix duplicate, out-of-order and masked rows.
                 foreach(int n in new[]{1,31,32,33,1024,1025,4096,4097,32768,32769,50000,65537,33,1})
@@ -230,7 +243,7 @@ namespace Crossing
                         if(scan.Next()!=-1) throw new InvalidOperationException("Stale sparse candidate");
                     }
                     width=height=1;
-                    heads=new int[1];
+                    heads.Reset(1);
                     Targets(rows,0,0,0);
                     Read();
                     for(int i=n-1;i>=0;i-=997) Fill(i,i%5==0);
@@ -249,15 +262,22 @@ namespace Crossing
             internal void CheckStorage(string label,int rectangles=0,int cornerCells=0)
             {
                 int cells=width*height, words=Words-summary;
-                int retained=(heads.Length+coarse.Length+sensorX.Length+sensorY.Length+ranges.Length)*sizeof(int)+
+                // Focus queries use a separate grid. Fail if their dictionary
+                // ever starts retaining storage in this comparison.
+                if(Focus.EnsureCapacity(0)!=0) throw new InvalidOperationException("Uncounted focus storage");
+                static long HeadBytes(CellHeads cells) =>
+                    cells.Short.LongLength*sizeof(ushort)+cells.Full.LongLength*sizeof(int);
+                long retained=HeadBytes(heads)+HeadBytes(coarse)+
+                    (sensorX.Length+sensorY.Length+ranges.Length+originIds.Length+opticsProfiles.Length)*sizeof(int)+
                     hints.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<SightLine>()+
-                    identities.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<OriginIdentity>()+
+                    originTraits.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<OriginTraits>()+
                     windows.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<AimWindow>()+
-                    targets.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<AimClass>()+(excluded.Length+selected.Length)*sizeof(uint)+
+                    targets.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<AimClass>()+
+                    (excluded.Length+selected.Length+pointTargets.Length)*sizeof(uint)+
                     links.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<Link>()+
                     routes.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<TravelBox>()+wide.Capacity*5*sizeof(int)+
                     passengers.Capacity*IntPtr.Size;
-                int prior=2*((width*Pitch+defaultPitch-1)/defaultPitch)*
+                long prior=2L*((width*Pitch+defaultPitch-1)/defaultPitch)*
                     ((height*Pitch+defaultPitch-1)/defaultPitch)*words*sizeof(uint);
                 Console.WriteLine($"Candidate storage {label} pitch={Pitch} cells={cells} words={words} " +
                     $"links={used}/{links.Length} rectangles={wide.Count} payload={retained} prior={prior}");
@@ -570,6 +590,18 @@ namespace Crossing
                 throw new InvalidOperationException("Transferred actor kept an earlier observer hint");
             Check(false,"owner 3->5 at unchanged slot and point");
             Check(true,"unchanged transferred actor");
+            void Substitute(int id,Hull kind,string stage)
+            {
+                roster.Remove(next);
+                var replacement=new Unit(id,after,kind,next.MapX,next.MapY,game.Participants[after].Faction);
+                roster.Add(replacement);
+                Check(false,stage);
+                roster.Remove(replacement);
+                roster.Add(next);
+                Check(false,"restored original actor");
+            }
+            Substitute(next.Id+(1<<16),next.Kind,"ID differs only above the low word");
+            Substitute(next.Id,Hull.Patrol,"same ID, owner and point with another hull");
             next.X+=1;
             Check(false,"movement within the cell");
             next.X=actor.X;

@@ -10,6 +10,7 @@ internal static partial class NetworkChecks
 {
     internal static (Duel Game,DuelView First,DuelView Second) ReportCodecChecks()
     {
+        SparseRoster();
         using var changes = new ReportChanges();
         var receiver = new DuelTransport.Receiver();
         var game = FrozenGame();
@@ -145,6 +146,7 @@ internal static partial class NetworkChecks
         using var peer = new DuelHost.Peer(listener.AcceptTcpClient());
         var invite = Encoding.ASCII.GetBytes(token);
         Wait(() => peer.CheckInvite(invite) == true, "change admission");
+        Require(peer.Bind(game, 0), "change assignment");
         void Deliver(DuelView view, int revision)
         {
             Require(peer.Send(view),"change send");
@@ -419,6 +421,7 @@ internal static partial class NetworkChecks
         using var peer = new DuelHost.Peer(socket);
         var invite = Encoding.ASCII.GetBytes(token);
         Wait(() => peer.CheckInvite(invite) == true,"window admission");
+        Require(peer.Bind(game, 0), "window assignment");
         Require(peer.Send(game.View(0)),"opening");
         Wait(() => {
             Require(peer.Receive(game,0,out var applied) && !applied,"initial ack");

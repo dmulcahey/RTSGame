@@ -63,7 +63,7 @@ namespace Crossing
             int all=(1<<v.SeatCount)-1, friendly=0;
             if(previous!=null && (previous.Paired!=v.Paired || previous.Seat!=v.Seat || previous.SeatCount!=v.SeatCount ||
                 (v.ActiveMask & ~previous.ActiveMask)!=0 ||
-                previous.Winner!=RidgeOutcome.Playing && v.Winner!=previous.Winner))
+                previous.Winner!=RidgeOutcome.Playing && (v.Winner!=previous.Winner || v.ActiveMask!=previous.ActiveMask)))
                 throw new InvalidDataException("Participant state changed.");
             for(int seat=0;seat<v.SeatCount;seat++)
             {
@@ -82,8 +82,6 @@ namespace Crossing
                 previous!=null && (v.HostileMask!=(previous.HostileMask & active) ||
                     v.SightMask!=(previous.SightMask & active) || v.ControlMask!=(previous.ControlMask & active)))
                 throw new InvalidDataException("Invalid participant permissions.");
-            if(v.Winner!=RidgeOutcome.Playing && v.Winner!=RidgeOutcome.Draw && !v.InPlay(v.Winner))
-                throw new InvalidDataException("Invalid match result.");
         }
 
         private static int ContactLimit(bool scaled,RidgeScaleSnapshot scale,int seats) =>
@@ -96,7 +94,8 @@ namespace Crossing
             if (v.Map != Arena.Ridge) throw new InvalidDataException("Unknown match map.");
             CheckViewer(v.SeatCount,v.Seat,v.Layout.WorldScale,v.Paired);
             CheckParticipants(v,null);
-            if((v.Paired ? !RidgeRoster.PairedLobby(v,v.Own,v.Solo) : v.Solo) ||
+            if(!v.HasValidOutcome) throw new InvalidDataException("Invalid match result.");
+            if((v.Paired ? !RidgeRoster.PairedReport(v) : v.Solo) ||
                 v.HomePads.Length!=v.SeatCount || v.Campuses.Length!=v.SeatCount ||
                 v.Own!=v.FactionOf(v.Seat) || v.HomePad!=v.HomeFor(v.Seat) ||
                 !v.HomeWorks.Equals(v.WorksFor(v.Seat)) ||
@@ -116,7 +115,7 @@ namespace Crossing
             }
             foreach (Contact c in v.Units)
             {
-                if(!v.Player(c.Seat) || c.Kind>RidgeDesigns.Last || !RidgeDesigns.Supports(v.FactionOf(c.Seat),c.Kind))
+                if(!v.InPlay(c.Seat) || c.Kind>RidgeDesigns.Last || !RidgeDesigns.Supports(v.FactionOf(c.Seat),c.Kind))
                     throw new InvalidDataException("Invalid contact owner.");
                 w.Write(c.Id); w.Write(c.Seat); w.Write((byte)c.Kind);
                 w.Write(c.X); w.Write(c.Y); w.Write(c.Health); w.Write(c.Maximum);
@@ -518,7 +517,7 @@ namespace Crossing
             buildings.Clear();
             foreach(var u in v.Units)
             {
-                if(!v.Player(u.Seat)) throw new InvalidDataException("Invalid building participant.");
+                if(!v.InPlay(u.Seat)) throw new InvalidDataException("Invalid building participant.");
                 bool mobile=RidgeStats.Mobile(u.Kind);
                 if(stale.Remove(u.Id,out int owner) && (owner!=u.Seat || mobile))
                     throw new InvalidDataException("A site has inconsistent ownership.");
@@ -867,7 +866,7 @@ namespace Crossing
                     Id = r.ReadInt32(), Seat = r.ReadInt32(), Kind = (Hull)r.ReadByte(),
                     X = r.ReadInt32(), Y = r.ReadInt32(), Health = r.ReadInt32(), Maximum = r.ReadInt32()
                 };
-                if (!v.Player(c.Seat) || c.Kind > RidgeDesigns.Last ||
+                if (!v.InPlay(c.Seat) || c.Kind > RidgeDesigns.Last ||
                     !RidgeDesigns.Supports(v.FactionOf(c.Seat),c.Kind) ||
                     c.Id <= 0 || !ids.Add(c.Id)) throw new InvalidDataException();
                 bool own = c.Seat == v.Seat;
@@ -1036,7 +1035,8 @@ namespace Crossing
         private static void ReadRules(BinaryReader r, DuelView v, DuelView? previous)
         {
             v.DeadPosition = Flag(r);
-            if (v.DeadPosition && v.Winner != RidgeOutcome.Draw) throw new InvalidDataException();
+            if (!v.HasValidOutcome || previous != null && previous.Winner != RidgeOutcome.Playing &&
+                previous.DeadPosition != v.DeadPosition) throw new InvalidDataException("Invalid match result.");
             v.Solo = Flag(r); v.Paused = Flag(r); v.ConfigRevision = r.ReadInt32();
             int hash = r.ReadInt32();
             if ((v.Paired ? !RidgeRoster.PairedLobby(v,v.Own,v.Solo) : v.Solo) || (!v.Solo && (v.Paused || v.ConfigRevision != 0)) ||

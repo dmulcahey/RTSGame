@@ -125,15 +125,14 @@ namespace Crossing
         // Only for synchronous editor inspection in lieu of a render. This
         // cannot bypass a real observer's outstanding readback.
         internal void CompleteInspection() => active!.Source=null;
+        internal void InspectFinal(Action<Action<bool>> issue) => active!.Readers.InspectFinal=issue;
 #endif
 
         private sealed class Page
         {
             private readonly RidgeMetalFrame owner;
-            private readonly Action<AsyncGPUReadbackRequest> complete;
-            private RidgePlantSubmission.Markers readers;
-            private GraphicsFence fence;
-            private bool signalled,signalFailed;
+            internal readonly RidgePlantSubmission.Consumption Readers;
+            private bool signalled;
             internal readonly IDisposable?[] Storage;
             internal GraphicsBuffer? Source;
             internal int? Frame;
@@ -144,18 +143,20 @@ namespace Crossing
             {
                 this.owner=owner;
                 Storage=new IDisposable?[columns];
-                complete=request=>Resolve(request.hasError);
+                Readers=new RidgePlantSubmission.Consumption(kind=>{
+                    if(kind==Completion.Fence) owner.Fences++;
+                    else owner.Readbacks++;
+                },()=>owner.Errors++);
             }
 
             internal bool TryOpen(int frame)
             {
                 if (Retiring || Frame==frame) return false;
-                if (signalFailed || readers.Failed) { Retire(); return false; }
                 // A camera-less frame may have dispatched compute without
                 // receiving an endContextRendering callback.
                 if (Source!=null && !signalled) Signal();
-                if (signalFailed || !readers.Complete || (signalled && owner.method==Completion.Fence && !fence.passed))
-                    return false;
+                if (Readers.Retired) { Retire(); return false; }
+                if (!Readers.Complete) return false;
                 signalled=false;
                 Frame=null;
                 Source=null;
@@ -165,78 +166,30 @@ namespace Crossing
             internal int Pending(int frame)
             {
                 if (Released) return 0;
-                if (Source==null) return readers.Pending;
+                if (Source==null) return Readers.Pending;
                 if (!Retiring && Frame.HasValue && Frame!=frame && !signalled) Signal();
-                bool queued=Frame==frame || (!signalled && !signalFailed) ||
-                    (signalled && owner.method==Completion.Fence && !fence.passed);
-                return Math.Max(Retiring ? 1 : 0,readers.Pending+(queued ? 1 : 0));
-            }
-
-            private void Resolve(bool error)
-            {
-                if (error) owner.Errors++;
-                readers.Resolve(error);
+                bool queued=Frame==frame || !signalled || Readers.Retired ||
+                    (owner.method==Completion.Fence && !Readers.Complete);
+                return Math.Max(Retiring ? 1 : 0,Readers.Pending+(queued ? 1 : 0));
             }
 
             internal Action<bool> Hold()
             {
-                readers.Submit();
                 owner.Witnesses++;
-                bool done=false;
-                return error=>{
-                    if (done) throw new InvalidOperationException("Repeated walker readback.");
-                    done=true;
-                    Resolve(error);
-                };
+                return Readers.Hold();
             }
 
-            internal void Signal()
-            {
-                if (signalFailed) return;
-                try
-                {
-                    if (owner.method==Completion.Fence)
-                    {
-                        fence=Graphics.CreateGraphicsFence(GraphicsFenceType.AsyncQueueSynchronisation,
-                            SynchronisationStageFlags.AllGPUOperations);
-                        owner.Fences++;
-                    }
-                    else
-                    {
-                        readers.Submit();
-                        AsyncGPUReadback.Request(Source!,sizeof(uint),0,complete);
-                        owner.Readbacks++;
-                    }
-                    signalled=true;
-                }
-                catch (Exception issue) when (issue is UnityException or ArgumentException or InvalidOperationException)
-                {
-                    // Never write to a page whose completion could not be
-                    // observed. Other cameras and the CPU path can continue.
-                    signalFailed=true;
-                    if (owner.method==Completion.Readback) Resolve(true);
-                    else owner.Errors++;
-                }
-            }
+            internal void Signal() => signalled=Readers.Seal(Source!);
 
-            internal async void Retire()
+            internal void Retire()
             {
                 if (Retiring) return;
                 Retiring=true;
-                try
-                {
-                    if (Source==null) return;
-                    var exit=Application.exitCancellationToken;
-                    // A cut between lenses detaches all columns immediately.
-                    // Issue a new last-reader marker after all queued cameras.
-                    bool queued=Frame==Time.frameCount;
-                    if (queued && Application.isPlaying) await Awaitable.EndOfFrameAsync(exit);
-                    if (!exit.IsCancellationRequested && (queued || !signalled)) Signal();
-                    while (signalled && owner.method==Completion.Fence && !exit.IsCancellationRequested && !fence.passed)
-                        await Awaitable.NextFrameAsync(exit);
-                }
-                catch (OperationCanceledException) { }
-                finally { readers.Close(Release); }
+                // Only an already completed marker after the final camera
+                // permits immediate release. A failed marker requires recovery.
+                bool queued=Frame==Time.frameCount;
+                bool seal=Source!=null && (queued || !signalled || !Readers.Complete);
+                Readers.Retire(seal ? Source : null,queued,Release);
             }
 
             private void Release()
