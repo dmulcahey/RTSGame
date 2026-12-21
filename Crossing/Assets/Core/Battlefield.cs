@@ -386,6 +386,31 @@ namespace Crossing
             double startX=x,startY=y;
             double direct=Math.Sqrt((x-tx)*(x-tx)+(y-ty)*(y-ty));
             double bound=estimate && points.Length>smallGraph ? direct*1.5+1 : double.PositiveInfinity;
+            // On an unrestricted retry, a destination may be sealed off by
+            // parked traffic even though the start reaches most of the map.
+            // Trace incoming edges in their forward direction. Only an
+            // exhausted component with no edge from the start proves a miss.
+            // Stop at a small fixed work budget and leave A* in charge.
+            bool Enclosed(ReadOnlySpan<Corner> graph,double sx,double sy)
+            {
+                Span<int> pocket=stackalloc int[8];
+                pocket[0]=0;
+                int end=1;
+                for(int j=0;j<end;j++)
+                {
+                    ref readonly var dest=ref graph[pocket[j]];
+                    if(j!=0 && Free(sx,sy,dest.X,dest.Y)) return false;
+                    for(int i=1;i<graph.Length;i++)
+                    {
+                        if(pocket.Slice(0,end).IndexOf(i)>=0) continue;
+                        ref readonly var source=ref graph[i];
+                        if(!Edge(source.Row,dest.Row,source.X,source.Y,dest.X,dest.Y)) continue;
+                        if(end==pocket.Length) return false;
+                        pocket[end++]=i;
+                    }
+                }
+                return true;
+            }
             while(true)
             {
                 bool limited=!double.IsPositiveInfinity(bound);
@@ -405,6 +430,7 @@ namespace Crossing
                         X=points[i].X,Y=points[i].Y,Remaining=remaining };
                 }
                 RoutePass(limited,count);
+                if(!limited && count>smallGraph && Enclosed(nodes.Slice(0,count),startX,startY)) return null;
                 int from=-1, source=-1;
                 x=startX; y=startY;
                 double cost=0;

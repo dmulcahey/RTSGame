@@ -22,6 +22,7 @@ namespace Crossing
             CornerPaths();
             CornerWork();
             LongerDetour();
+            EnclosedDestination();
             WallQueries();
             RouteClearance();
             RouteWithdrawal();
@@ -48,6 +49,41 @@ namespace Crossing
                     "A long detour lost the unrestricted search or changed tie order");
             }
             finally { Battlefield.PassSample=null; }
+        }
+
+        private static void EnclosedDestination()
+        {
+            const int x=OriginX-92000;
+            var map=RidgeMap.Reference.AtScale().WithSites(Array.Empty<RidgeSite>());
+            var divider=(x-3,-45,x+3,45);
+            var distant=Enumerable.Range(1,32).Select(i=>(x-400-i*40,300,x-390-i*40,310));
+            var walls=distant.Prepend(divider).ToArray();
+            var index=Battlefield.WallIndex.Build(walls);
+            var parked=new List<(int,int,int,int)>
+            {
+                (x-80,-85,x+80,-80),(x-80,80,x+80,85),(x+75,-85,x+80,85),(x-80,-85,x-75,85)
+            };
+            Stack<(int,int)>? Travel(int start) => Battlefield.Route(x+start,0,x+20,0,
+                parked,map,walls,halfX:0,halfY:0,index:index);
+            var expected=Battlefield.Route(x-20,0,x+20,0,null,map,new[]{divider},halfX:0,halfY:0);
+            bool retry=false;
+            int expanded=0;
+            Battlefield.PassSample=(limited,_)=>retry=!limited;
+            Battlefield.RoutingSample=hit=>{ if(retry && !hit) expanded++; };
+            try
+            {
+                // Four reachable interior corners, but no way in from the left.
+                Require(Travel(-140)==null && retry && expanded==0,
+                    "Sealed destination searched the rest of the map");
+                // Both endpoints are inside. Their only connection leaves
+                // the local ellipse, so the reverse check must test the start.
+                var inside=Travel(-20);
+                Require(retry && expected!=null && inside!=null && inside.SequenceEqual(expected),
+                    "Destination check cut a legal path inside a pocket");
+                parked.RemoveAt(parked.Count-1);
+                Require(Travel(-140)!=null,"Leaving traffic did not reopen the approach");
+            }
+            finally { Battlefield.PassSample=null; Battlefield.RoutingSample=null; }
         }
 
         private static void WallQueries()
