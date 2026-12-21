@@ -980,8 +980,7 @@ namespace Crossing
                 {
                     var u=units[i];
                     if(opening && u.Seat!=seat) continue;
-                    if(sensors!=null && u.Seat!=seat) sensors.Observers(this,i,sight.Rows);
-                    if(!RidgeVisible(seat,u,sight)) continue;
+                    if(!Disclosed(seat,u,sight,i)) continue;
                     active[i>>5]|=1u<<(i&31);
                     count++;
                 }

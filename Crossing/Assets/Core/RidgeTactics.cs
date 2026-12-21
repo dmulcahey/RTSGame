@@ -389,7 +389,7 @@ namespace Crossing
         {
             int x=u.MapX,y=u.MapY;
             if(!Config.Fog) return true;
-            if(layout.WorldScale && (!RidgeStats.Mobile(u.Kind) || RidgeDesigns.Added(u.Kind) || RidgeStats.Marine(u.Kind)))
+            if(layout.WorldScale && !RidgeBody.IsPoint(u.Kind))
                 return BodyVisible(seat,CombatBody(u),observers:observers);
             if(RidgeDesigns.Added(u.Kind)) return BodyVisible(seat,u.Kind,x,y,u.FaceX,u.FaceY);
             if(!Concealed(u)) return RidgeVisible(seat,x,y,observers);

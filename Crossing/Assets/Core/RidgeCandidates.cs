@@ -166,9 +166,22 @@ namespace Crossing
             internal void BuildSensors(Duel game,int? seat)
             {
                 Reset(game);
-                audience=seat;
                 if(seat.HasValue) BeginSensorRows(seat.Value);
                 else ResetMasks(RidgeMap.Players);
+                FillOrigins(game,seat,true);
+            }
+
+            // The combat index covers every actor's centre as well as its
+            // body. Reuse its cell rows and seat masks through the volley.
+            // Only a real disclosure needs the sensor columns.
+            internal void VolleyOrigins(Duel game)
+            {
+                if(sensorRevision!=game.Revision) FillOrigins(game,null,false);
+            }
+
+            private void FillOrigins(Duel game,int? seat,bool index)
+            {
+                audience=seat;
                 int count=game.units.Count;
                 if(sensorX.Length<count)
                 {
@@ -181,10 +194,21 @@ namespace Crossing
                 for (int i=0;i<game.units.Count;++i)
                 {
                     var o=game.units[i];
-                    if (seat.HasValue && o.Seat!=seat.Value || o.Health<=0 || o.BuildTicks!=0) continue;
-                    if(!seat.HasValue) Exclude(o.Seat,i);
-                    int x=Column(sensorX[i]=o.MapX),y=Row(sensorY[i]=o.MapY);
-                    Mark(i,x,y,x,y);
+                    if (seat.HasValue && o.Seat!=seat.Value) continue;
+                    if (o.Health<=0 || o.BuildTicks!=0)
+                    {
+                        // Foundations are valid targets but never observers.
+                        ranges[i]=-1;
+                        continue;
+                    }
+                    sensorX[i]=o.MapX;
+                    sensorY[i]=o.MapY;
+                    if(index)
+                    {
+                        if(!seat.HasValue) Exclude(o.Seat,i);
+                        int x=Column(sensorX[i]),y=Row(sensorY[i]);
+                        Mark(i,x,y,x,y);
+                    }
                     ranges[i]=game.FieldSight(o);
                     sight=Math.Max(sight,ranges[i]);
                 }
@@ -210,11 +234,34 @@ namespace Crossing
             partial void BeginSensorRows(int seat);
             partial void Partition(Duel game,int index,Span<uint> rows,ref bool completed);
 
-            internal void Observers(Duel game,int index,Span<uint> rows)
+            // One current observer can prove sight. Try the target cell
+            // first. A miss always runs the full ordered query, including
+            // larger bodies, concealed scouts and non-roster sensors.
+            internal bool LocalSight(Duel game,int seat,Unit target,int index,Span<uint> rows)
             {
                 bool completed=false;
-                Partition(game,index,rows,ref completed);
-                if (!completed) EvaluateSensor(game.SensorBounds(game.units[index]),rows);
+                if(index>=0) Partition(game,index,rows,ref completed);
+                if(RidgeBody.IsPoint(target.Kind))
+                {
+                    int x=target.MapX,y=target.MapY;
+                    var exclude=ExcludeObservers(seat);
+                    for(int link=heads[Row(y)*width+Column(x)];link!=0;)
+                    {
+                        ref readonly var entry=ref links[link-1];
+                        link=entry.Next;
+                        uint bits=entry.Bits;
+                        if(!exclude.IsEmpty) bits&=~exclude[entry.Word];
+                        if(bits==0) continue;
+                        var eye=Origin((entry.Word<<5)+RidgeBits.TakeBit(ref bits));
+                        // Even a stationary concealed scout is detectable
+                        // inside both limits, independently of interference.
+                        int cap=target.Kind==Hull.Scout ? Math.Min(game.Config.CloseDetect,game.Config.ScanRadius) : int.MaxValue;
+                        if(eye.Sight>=0 && game.GroundSight(eye,x,y,cap)) return true;
+                        break;
+                    }
+                }
+                if(!completed) EvaluateSensor(game.SensorBounds(target),rows);
+                return false;
             }
 
             // Only an empty hostile broad phase is reusable. The padded grid
@@ -713,9 +760,8 @@ namespace Crossing
         // pass, including after same-tick edits, deployment and research.
         private CandidateGrid? PrepareSensors(int? seat=null)
         {
-            bool eligible=seat.HasValue ? Phase==RidgePhase.Idle && units.Count>=CandidateGrid.MinRoster :
-                Phase is RidgePhase.Observation or RidgePhase.FinalObservation ||
-                Phase==RidgePhase.Engineering && units.Count>=CandidateGrid.MinRoster;
+            bool eligible=Phase is RidgePhase.Observation or RidgePhase.FinalObservation ||
+                (Phase is RidgePhase.Idle or RidgePhase.Engineering) && units.Count>=CandidateGrid.MinRoster;
             if (!Config.Fog || !layout.WorldScale || !eligible ||
                 !FitsCandidateGrid(units.Count) || candidates?.Sensors==false) return null;
             var grid=candidates??=new CandidateGrid();
@@ -777,6 +823,7 @@ namespace Crossing
                     if(grid!=null)
                     {
                         point=grid.Origin(index);
+                        if(point.Sight<0) continue;
 #if CROSSING_SPATIAL_SHADOW
                         var live=game.units[index];
                         if(live.Seat!=seat || live.Health<=0 || live.BuildTicks!=0 ||

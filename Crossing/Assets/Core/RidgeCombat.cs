@@ -142,6 +142,18 @@ namespace Crossing
         private bool RidgeVisible(int seat,Unit u,MapSight observers=default) =>
             u.Health > 0 && (u.Seat == seat || Detect(seat,u,observers));
 
+        private bool Disclosed(int seat,Unit actor,MapSight eyes,int reportIndex=-1)
+        {
+            if(eyes.Grid==null || actor.Seat==seat || actor.Health<=0) return RidgeVisible(seat,actor);
+            if(Phase==RidgePhase.Combat) eyes.Grid.VolleyOrigins(this);
+            bool visible=eyes.Grid.LocalSight(this,seat,actor,reportIndex,eyes.Rows) || Detect(seat,actor,eyes);
+#if CROSSING_SPATIAL_SHADOW
+            if(visible!=RidgeVisible(seat,actor))
+                throw new InvalidOperationException($"Disclosure mismatch for {actor.Id} at {Tick} during {Phase}.");
+#endif
+            return visible;
+        }
+
         // The sensor remains at its own origin. Seeing from a wall instead
         // would leak a unit beyond the sensor or behind another building.
         private bool BodyVisible(int seat,RidgeSite site,MapSight sight)
@@ -372,10 +384,10 @@ namespace Crossing
 
         // Explicit focus wins. Otherwise defend against nearby armed threats
         // first. Automatic fire never replaces a march or starts a pursuit.
-        private Unit? RidgeAim(Unit u,bool potential=false,int index=-1)
+        private Unit? RidgeAim(Unit u,bool potential=false,int index=-1,MapSight eyes=default)
         {
             var grid = candidates?.Ready(this,RidgePhase.Combat)==true ? candidates : null;
-            var target = AimRows(u,potential,grid,index);
+            var target = AimRows(u,potential,grid,index,eyes);
 #if CROSSING_SPATIAL_SHADOW
             if (grid!=null && target!=AimRows(u,potential,null))
                 throw new InvalidOperationException($"Aim mismatch for {u.Id} at {Tick}.");
@@ -383,7 +395,7 @@ namespace Crossing
             return target;
         }
 
-        private Unit? AimRows(Unit u,bool potential,CandidateGrid? grid,int slot=-1)
+        private Unit? AimRows(Unit u,bool potential,CandidateGrid? grid,int slot=-1,MapSight eyes=default)
         {
             Unit? best = null;
             long nearest = long.MaxValue;
@@ -428,7 +440,7 @@ namespace Crossing
                 if (!CurrentPassages.FireLine(shot.X,shot.Y,shot.TX,shot.TY) ||
                     !potential && (layout.WorldScale && (shot.X!=x || shot.Y!=y) || Concealed(other) ||
                         other.Kind==Hull.Dock && RidgeStats.Marine(u.Kind)) &&
-                    !Detect(u.Seat,other)) continue;
+                    !Disclosed(u.Seat,other,eyes)) continue;
                 if(potential && layout.WorldScale && Config.Fog &&
                     !BodyVisible(u.Seat,CombatBody(other),true)) continue;
                 if (focus) return other;
@@ -442,6 +454,11 @@ namespace Crossing
         private void RidgeCombat()
         {
             PrepareCandidates(RidgePhase.Combat);
+            // A sensor query can run inside the ordered target scan. Keep
+            // its selection separate so a failed detection cannot lose a hit.
+            var grid = Config.Fog && candidates?.Sensors==true && candidates.Ready(this,RidgePhase.Combat)
+                ? candidates : null;
+            var eyes = new MapSight(grid,stackalloc uint[grid?.Words ?? 0]);
             for (int slot=0;slot<units.Count;slot++)
             {
                 var u=units[slot];
@@ -452,7 +469,7 @@ namespace Crossing
                 if(!HasRound(u)) continue;
                 if(u.Kind==Hull.Eccentric && u.Detail.Charge>0) continue;
                 if(FireOnWorks(u) || FireOnFeature(u) || BreachVolley(u)) continue;
-                var target = u.Kind==Hull.Eccentric ? SweepAim(u) : RidgeAim(u,index:slot);
+                var target = u.Kind==Hull.Eccentric ? SweepAim(u,eyes) : RidgeAim(u,index:slot,eyes:eyes);
                 if (target == null) continue;
                 u.FiringAt = target.Id;
                 if (u.Cooldown != 0) continue;
@@ -463,7 +480,7 @@ namespace Crossing
                 if (lethal) GridSalvage(u,target);
                 if (lethal && RidgeStats.Mobile(u.Kind)) RidgeCredit(u);
                 u.Cooldown = u.Period;
-                RidgeShot(u, target, damage, lethal);
+                RidgeShot(u, target, damage, lethal, eyes);
             }
 
             // Every actor alive at the start of the volley can fire. One lethal
@@ -536,13 +553,13 @@ namespace Crossing
 
         // Capture disclosure before casualties are removed. Later fog changes
         // cannot reveal a redacted shooter or alter a past position.
-        private void RidgeShot(Unit source, Unit target, int damage, bool lethal)
+        private void RidgeShot(Unit source, Unit target, int damage, bool lethal,MapSight eyes)
         {
             AudienceEvent(source,target,damage,lethal,0);
             for (int seat = 0; seat < 2; seat++)
             {
-                if (!RidgeVisible(seat, target)) continue;
-                bool seen = RidgeVisible(seat, source);
+                if (!Disclosed(seat,target,eyes)) continue;
+                bool seen = Disclosed(seat,source,eyes);
                 var (tx,ty)=AimCentre(source,target);
                 // A nearest-face hit encodes the attacker's bearing. A
                 // redacted impact must remain neutral even on a long hull.

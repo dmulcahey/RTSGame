@@ -46,7 +46,7 @@ namespace Crossing
             // A publisher can skip an entire committed position, including
             // one between two commands while the clock is stopped.
             if (sightings != null && (phase is RidgePhase.Command or RidgePhase.Clock))
-                foreach (var observer in sightings) observer?.CheckSkipped(this);
+                CheckSkippedSightings();
             // A quiet field may skip the next grid build entirely.
             if(Phase==RidgePhase.Travel) candidates?.ReleasePassengers();
             Phase = phase;
@@ -58,6 +58,21 @@ namespace Crossing
         // report or hidden position. Only IDs disclosed by a contact or a
         // filtered event need another detection test during a gap.
         private Sightings?[]? sightings;
+        private void CheckSkippedSightings()
+        {
+            // All observers see the same committed world before this command
+            // or tick. Borrow one set of origins for the omitted publication.
+            CandidateGrid? sensors = null;
+            foreach (var observer in sightings!)
+                if (observer?.Pending(this)==true)
+                {
+                    sensors = PrepareSensors();
+                    break;
+                }
+            var eyes = new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
+            foreach (var observer in sightings) observer?.CheckSkipped(this,eyes);
+        }
+
         private sealed class Sightings
         {
             private readonly int seat;
@@ -76,14 +91,18 @@ namespace Crossing
                 through = game.shotSerial[seat];
             }
 
-            internal void CheckSkipped(Duel game)
+            internal bool Pending(Duel game) =>
+                (tick!=game.Tick || operation!=game.Operation) &&
+                (current.Count!=0 || through!=game.shotSerial[seat]);
+
+            internal void CheckSkipped(Duel game,MapSight eyes)
             {
                 if (tick == game.Tick && operation == game.Operation) return;
                 if (!game.layout.FreePlacement || game.BothReady)
                 {
                     foreach (var entry in current)
                         if (game.Find(entry.Key) is Unit actor && actor.Seat != seat &&
-                            actor.Kind == entry.Value.Kind && game.RidgeVisible(seat,actor))
+                            actor.Kind == entry.Value.Kind && game.Disclosed(seat,actor,eyes))
                             next.Add(entry.Key,entry.Value);
 
                     // A first volley can be the only disclosure before the
@@ -93,17 +112,17 @@ namespace Crossing
                         foreach (var shot in game.recentShots[seat])
                             if (shot.Serial > through)
                             {
-                                ObserveEndpoint(game,shot.Source);
-                                ObserveEndpoint(game,shot.Target);
+                                ObserveEndpoint(game,shot.Source,eyes);
+                                ObserveEndpoint(game,shot.Target,eyes);
                             }
                 }
                 Commit(game);
             }
 
-            private void ObserveEndpoint(Duel game,int id)
+            private void ObserveEndpoint(Duel game,int id,MapSight eyes)
             {
                 if (id > 0 && !next.ContainsKey(id) && game.Find(id) is Unit actor &&
-                    actor.Seat != seat && game.RidgeVisible(seat,actor))
+                    actor.Seat != seat && game.Disclosed(seat,actor,eyes))
                     next.Add(id,(actor.Kind,0,game.Tick,through));
             }
 

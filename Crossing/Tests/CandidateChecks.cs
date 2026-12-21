@@ -377,7 +377,12 @@ namespace Crossing
             // always reads the rows in the authoritative roster order.
             void Compare(int? filter,int seat,bool fullDay=false)
             {
-                grid.BuildSensors(this,filter);
+                if (Phase==RidgePhase.Combat)
+                {
+                    grid.Build(this,Phase);
+                    grid.VolleyOrigins(this);
+                }
+                else grid.BuildSensors(this,filter);
                 var mask=new uint[grid.Words];
                 grid.Targets(mask,0,0,int.MaxValue);
                 var sight=new MapSight(grid,mask);
@@ -410,6 +415,46 @@ namespace Crossing
             Compare(null,1);
             Compare(0,0,true);
             Compare(1,1,true);
+            // Dead actors and foundations are still in the combat rows.
+            // Neither can see, and a nested disclosure must leave the
+            // shooter's selected candidates intact.
+            EnterPhase(RidgePhase.Combat);
+            try
+            {
+                Compare(null,0);
+                Compare(null,1);
+                var targets=grid.Selection();
+                grid.Targets(targets,prior.MapX,prior.MapY,FieldSight(prior));
+                var saved=targets.ToArray();
+                var sight=new MapSight(grid,new uint[grid.Words]);
+                foreach(var actor in units)
+                {
+                    int seat=RidgeSeats.Rival(actor.Seat);
+                    if(Disclosed(seat,actor,sight)!=RidgeVisible(seat,actor))
+                        throw new InvalidOperationException("Volley disclosed the wrong actor");
+                }
+                if(!targets.SequenceEqual(saved)) throw new InvalidOperationException("Disclosure replaced target rows");
+            }
+            finally { EnterPhase(RidgePhase.Idle); }
+        }
+
+        internal (int Volley,int Gap) DisclosureProbes(bool scan)
+        {
+            var grid=candidates??=new CandidateGrid();
+            grid.Sensors=!scan;
+            try
+            {
+                for(int seat=0;seat<RidgeMap.Players;seat++) View(seat);
+                grid.Probes=0;
+                Step();
+                int volley=grid.Probes;
+                grid.Probes=0;
+                // Keep the volley unpublished until the next command.
+                if(!Apply(0,new Directive(Maneuver.Reserve,0)))
+                    throw new InvalidOperationException("Rejected gap control");
+                return (volley,grid.Probes);
+            }
+            finally { grid.Sensors=true; grid.Probes=-1; }
         }
 
         // Isolated deployments away from the sensor under test.
@@ -1281,6 +1326,23 @@ namespace Crossing
             field.StageScaleDuel();
             Require(field.StageMarchingLines(Limit.Walkers,false)==Limit.Walkers,"Sensor formation truncated");
             Duel.RestoreState(field.SaveState()).CheckObserverOrigins();
+            var ordered=Duel.RestoreState(field.SaveState());
+            var shared=Duel.RestoreState(field.SaveState());
+            var cost=ordered.DisclosureProbes(true);
+            var reduced=shared.DisclosureProbes(false);
+            Require(ordered.SaveState().SequenceEqual(shared.SaveState()),"Shared volley changed the field");
+            for(int seat=0;seat<RidgeMap.Players;seat++)
+            {
+                var a=ordered.View(seat);
+                var b=shared.View(seat);
+                Require(a.Events.Length>0 && SeatPacket(a).SequenceEqual(SeatPacket(b)) &&
+                    a.Units.Select(c=>(c.Sighting,c.SeenFrom,c.SeenAfter))
+                        .SequenceEqual(b.Units.Select(c=>(c.Sighting,c.SeenFrom,c.SeenAfter))),
+                    "Omitted volley changed an event or sighting");
+            }
+            Require(reduced.Volley<cost.Volley && reduced.Gap<cost.Gap,
+                $"Expected fewer sensor probes on fire and publication gaps {cost} -> {reduced}");
+            Console.WriteLine($"Volley and gap sight tests {cost} -> {reduced}");
             var reference=Duel.RestoreState(field.SaveState());
             int baseline=reference.MapProbes(RidgePhase.Engineering,true);
             int indexed=field.MapProbes(RidgePhase.Engineering,false);

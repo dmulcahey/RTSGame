@@ -370,10 +370,10 @@ namespace Crossing
                 RidgeRoute(u,p.X,p.Y);
         }
 
-        private Unit? SweepAim(Unit u)
+        private Unit? SweepAim(Unit u,MapSight eyes)
         {
             ref var d=ref u.Detail;
-            if(d.Mode!=FieldOp.Sweep) return RidgeAim(u);
+            if(d.Mode!=FieldOp.Sweep) return RidgeAim(u,eyes:eyes);
             if(u.State is not (Work.Move or Work.Idle) || u.AttackId>0) { CancelFarAction(u); return null; }
             if(u.Stalled>0) return null;
             Unit? best=null;
@@ -385,7 +385,7 @@ namespace Crossing
                 if(!focus && (u.Fire==FirePolicy.Hold ||
                     u.Fire==FirePolicy.ArmedOnly && (other.Damage==0 || other.BuildTicks!=0))) continue;
                 var shot=FiringLine(u,other);
-                if(!shot.Within(CurrentPassages,LiveReach(u)) || !RidgeVisible(u.Seat,other)) continue;
+                if(!shot.Within(CurrentPassages,LiveReach(u)) || !Disclosed(u.Seat,other,eyes)) continue;
                 long range=shot.Square;
                 if(focus && d.Partner==0) { best=other; break; }
                 if(range>distance || range==distance && best!=null && best.Id<other.Id) continue;
