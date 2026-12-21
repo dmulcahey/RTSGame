@@ -39,6 +39,7 @@ namespace Crossing
         }
 
         internal static void CheckAlertReport(DuelView view) => RidgeOpponent.CheckAlertReport(view);
+        internal static void CheckPickupSlots(DuelView view) => RidgeOpponent.CheckPickupSlots(view);
         internal static void CheckWatch(DuelView view,Contact site,Contact[] enemies) =>
             RidgeOpponent.CheckWatch(view,site,enemies);
 
@@ -46,6 +47,73 @@ namespace Crossing
         {
             [ThreadStatic] private static int alertSurfaces;
             static partial void AlertSurface() => alertSurfaces++;
+            [ThreadStatic] private static int pickupSurveys;
+            static partial void SurveyPickup() => pickupSurveys++;
+
+            // At one tick, replace the same seat's report across the cache
+            // threshold. Compare every reservation count with the direct rule.
+            internal static void CheckPickupSlots(DuelView view)
+            {
+                var map=view.Layout;
+                int node=RidgeLayout.HomeNode(view.HomePad);
+                const int slots=RidgeLayout.SlotCount;
+                var open=Enumerable.Range(0,slots).Select(i=>map.PickupAt(node,i))
+                    .Where(p=>!map.Blocked(p.X,p.Y)).ToArray();
+                if(open.Length==0) throw new Exception("No open pickup control");
+                var far=map.ServicePoint(RidgeSeats.Rival(view.Seat));
+                foreach(int count in new[]{CandidateGrid.MinRoster-1,CandidateGrid.MinRoster})
+                {
+                    var ai=new RidgeOpponent();
+                    var team=Enumerable.Range(1,count).Select(id=>new Contact(map.Scale) {
+                        Id=id,Seat=view.Seat,Kind=Hull.Worker,Health=1,TargetX=far.X,TargetY=far.Y }).ToArray();
+                    var a=team[0]; var b=team[^1];
+                    var enemy=new Contact(map.Scale) { Id=count+1,Seat=RidgeSeats.Rival(view.Seat),
+                        Kind=Hull.Worker,Health=1,TargetX=open[0].X,TargetY=open[0].Y };
+                    view.Units=team.Append(enemy).ToArray();
+                    void Check(int claims)
+                    {
+                        using var plan=new Decision(view,(_,_)=>false);
+                        ai.ObservePickups(plan.Team);
+                        var supply=new SupplyMap(plan,ai.exhausted,(_,_)=>false,ai.reconsider);
+                        if(ai.pickups.Values.Count(p=>p.Node==node)!=claims)
+                            throw new Exception("Wrong number of retained pickup claims");
+                        pickupSurveys=0;
+                        foreach(var worker in new[]{a,b,team[1]})
+                        {
+                            int free=open.Count(p=>!team.Any(other=>other!=worker &&
+                                (TargetOverlap(worker.Kind,p.X,p.Y,other.Kind,other.TargetX,other.TargetY,map.Scale) ||
+                                 other.State==Work.Return && ai.pickups.TryGetValue(other.Id,out var old) &&
+                                 PickupsOverlap(p,old.Point,map.Scale))));
+                            for(int assigned=0;assigned<=slots+claims;assigned++)
+                                if(supply.HasPickup(ai,worker,node,assigned)!=(free>Math.Max(0,assigned-claims)))
+                                    throw new Exception($"Pickup changed for seat {view.Seat}, worker {worker.Id}, " +
+                                        $"assigned {assigned}, known {claims}, free {free}");
+                        }
+                        if(count>=CandidateGrid.MinRoster ? pickupSurveys!=slots : pickupSurveys<=slots)
+                            throw new Exception($"Unexpected {pickupSurveys} pickup surveys for {count} allies");
+                    }
+                    Check(0); // Only an opponent targets this spot.
+                    (a.TargetX,a.TargetY)=open[0];
+                    Check(0);
+                    (b.TargetX,b.TargetY)=open[0];
+                    Check(0); // Two contacts block each other, even at identical positions.
+                    (a.TargetX,a.TargetY)=far;
+                    b.NodeId=node;
+                    b.State=Work.Gather;
+                    Check(1);
+                    b.State=Work.Return;
+                    (b.TargetX,b.TargetY)=far;
+                    Check(1);
+                    b.NodeId=(node+1)%map.SiteTotal;
+                    Check(0); // Changing jobs drops the previous claim.
+                    b.State=Work.Gather;
+                    (b.TargetX,b.TargetY)=open[0];
+                    Check(0);
+                    b.State=Work.Return;
+                    (b.TargetX,b.TargetY)=far;
+                    Check(0); // A different seam's remembered pickup still blocks by position.
+                }
+            }
 
             internal static void CheckRoundedAlerts(DuelView view,Contact a,Contact b)
             {
@@ -328,6 +396,7 @@ namespace Crossing
                 int home=Own(d,seat,Hull.Base).Id;
                 int rival=Own(d,other,Hull.Base).Id;
                 FireSearchChecks(cfg,seat);
+                Duel.CheckPickupSlots(d.View(seat));
                 var report=d.View(seat);
                 Duel.CheckAlertReport(report);
                 var packet=SeatPacket(report);

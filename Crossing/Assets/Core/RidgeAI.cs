@@ -618,7 +618,7 @@ namespace Crossing
                     {
                         if (assigned[node] >= limit || exhausted[node] || view.Remaining[node] <= 0) return false;
                         // A loaded worker can always request a delivery-only trip.
-                        if (free && worker.Cargo == 0 && !HasPickup(view.Layout, ours, worker, node, assigned[node]))
+                        if (logistics!=null && worker.Cargo == 0 && !logistics.HasPickup(this,worker,node,assigned[node]))
                             return false;
                         // The two northern faces share the same set of unload lanes.
                         if (!free && (node == reserve || node == mineral) && worker.NodeId != mineral &&

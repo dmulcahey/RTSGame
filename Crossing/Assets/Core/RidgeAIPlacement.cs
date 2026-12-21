@@ -106,34 +106,43 @@ namespace Crossing
                 }
             }
 
-            // A pickup can overlap another deposit or a friendly march target.
-            // Count known claims by position and reserve space for new orders
-            // whose exact lane will not appear until the next report.
-            private bool HasPickup(RidgeMap map, Contact[] team, Contact worker, int node, int assigned)
+            static partial void SurveyPickup();
+
+            private struct PickupSlot
             {
-                foreach (var claim in pickups.Values)
-                    if (claim.Node == node) assigned--;
-                for (int slot = 0; slot < SlotCount; slot++)
+                internal bool Known, Closed;
+                internal Contact? Only;
+            }
+
+            private struct PickupNode
+            {
+                internal int Claims;
+                internal PickupSlot[]? Slots;
+            }
+
+            // A returning pickup and a march target can block the same slot.
+            // One distinct blocker leaves it open to that worker alone. For a
+            // direct query skip the worker and stop at the first obstruction.
+            private PickupSlot InspectPickup(Decision plan,int node,int slot,Contact? skip)
+            {
+                SurveyPickup();
+                var map=plan.View.Layout;
+                var point=map.PickupAt(node,slot);
+                var lane=new PickupSlot { Known=true, Closed=map.Blocked(point.X,point.Y) };
+                if(lane.Closed) return lane;
+                var kind=skip?.Kind ?? Hull.Worker;
+                foreach(var other in plan.Team)
                 {
-                    var point = map.PickupAt(node, slot);
-                    if (map.Blocked(point.X, point.Y)) continue;
-                    bool blocked = false;
-                    foreach (var other in team)
+                    if(other==skip || other==lane.Only) continue;
+                    if(TargetOverlap(kind,point.X,point.Y,other.Kind,other.TargetX,other.TargetY,map.Scale) ||
+                        other.State==Work.Return && pickups.TryGetValue(other.Id,out var claim) &&
+                        PickupsOverlap(point,claim.Point,map.Scale))
                     {
-                        if (other == worker) continue;
-                        if (TargetOverlap(worker.Kind, point.X, point.Y, other.Kind, other.TargetX, other.TargetY,map.Scale) ||
-                            other.State == Work.Return && pickups.TryGetValue(other.Id, out var claim) &&
-                            PickupsOverlap(point, claim.Point,map.Scale))
-                        {
-                            blocked = true;
-                            break;
-                        }
+                        if(skip!=null || lane.Only!=null) { lane.Closed=true; break; }
+                        lane.Only=other;
                     }
-                    if (blocked) continue;
-                    if (assigned <= 0) return true;
-                    assigned--;
                 }
-                return false;
+                return lane;
             }
 
             // Compare consecutive private reports. A carrier can switch doors
@@ -166,6 +175,7 @@ namespace Crossing
                 private readonly Decision plan;
                 private readonly DuelView view;
                 private readonly Contact[] ours, safe;
+                private PickupNode[]? pickupNodes;
                 private readonly List<int> seams = new List<int>();
                 private readonly double[] haul;
                 private readonly int local;
@@ -175,6 +185,39 @@ namespace Crossing
                 internal readonly bool LocalAlloy;
                 internal readonly int Mills, Wanted;
                 internal readonly (int X, int Y) Forward;
+
+                // Only the report's claims and physical obstructions persist
+                // for this decision. Accepted orders still change assigned.
+                internal bool HasPickup(RidgeOpponent memory,Contact worker,int node,int assigned)
+                {
+                    PickupSlot[]? slots=null;
+                    if(ours.Length>=CandidateGrid.MinRoster && plan.Workers.Length>1 && worker.Kind==Hull.Worker)
+                    {
+                        if(pickupNodes==null)
+                        {
+                            pickupNodes=new PickupNode[view.Layout.SiteTotal];
+                            foreach(var claim in memory.pickups.Values)
+                                if((uint)claim.Node<pickupNodes.Length) pickupNodes[claim.Node].Claims++;
+                        }
+                        assigned-=pickupNodes[node].Claims;
+                        slots=pickupNodes[node].Slots??=new PickupSlot[SlotCount];
+                    }
+                    else
+                    {
+                        foreach(var claim in memory.pickups.Values)
+                            if(claim.Node==node) assigned--;
+                    }
+
+                    for(int i=0;i<SlotCount;i++)
+                    {
+                        var lane=slots==null ? memory.InspectPickup(plan,node,i,worker) : slots[i];
+                        if(!lane.Known) slots![i]=lane=memory.InspectPickup(plan,node,i,null);
+                        if(lane.Closed || lane.Only!=null && lane.Only!=worker) continue;
+                        if(assigned<=0) return true;
+                        assigned--;
+                    }
+                    return false;
+                }
 
                 internal SupplyMap(Decision plan, bool[] exhausted, Func<int,int,bool> overrunAt,
                     Dictionary<Hull,int> retry)
