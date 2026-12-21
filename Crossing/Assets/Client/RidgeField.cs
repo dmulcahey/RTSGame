@@ -552,7 +552,7 @@ namespace Crossing
             fleet.Clear();
             effects.CutView(through);
             campuses.Present(null); // Audience and west share seat 0. Retire the outgoing steering sample.
-            roles.Begin(null);
+            roles.Begin(null,motion.Groups);
             preserveLens=preserve;
             motion.Clear();
             Company.Clear();
@@ -687,7 +687,7 @@ namespace Crossing
             scenery.Present(UnitTime);
             weather.Present(match,Lens,valley.PublicCourts,workload.Rain,EffectsDetail);
             rig.Reflect();
-            roles.Begin(match);
+            roles.Begin(match,motion.Groups);
             if (match != null)
             {
                 Company.Begin(Lens,rig.DeckMirror,UnitTime,poseDelta);

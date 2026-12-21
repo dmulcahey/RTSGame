@@ -357,9 +357,13 @@ namespace Crossing
             internal readonly List<Contact> Company=new(),Fleet=new(),Industry=new(),Specialists=new();
             private readonly Dictionary<int,(Contact Mover,bool Crane)> lifts=new();
 
+            private readonly HashSet<int> restrained=new();
+            internal bool Restrained(int id) => restrained.Contains(id);
+
             internal void Clear()
             {
                 Company.Clear();
+                restrained.Clear();
                 Fleet.Clear();
                 Industry.Clear();
                 Specialists.Clear();
@@ -376,6 +380,12 @@ namespace Crossing
                 if(!mobile && unit.Kind!=Hull.Dock && !specialist) Industry.Add(unit);
                 if(!specialist) return;
                 Specialists.Add(unit);
+                // A visible Bailiff can have a private target. Only the
+                // current authorized report can clamp the scout's mast.
+                if(unit.Kind==Hull.Bailiff && view.Layout.WorldScale && unit.WorldScale &&
+                   unit.Detail.Deployed && unit.Detail.Mode==FieldOp.Dislodge &&
+                   view.Reports(unit) && unit.Detail.Target>0)
+                    restrained.Add(unit.Detail.Target);
                 if(unit.Kind!=Hull.Mover || !view.Reports(unit)) return;
 
                 // Keep the first eligible mover for each reported site. A

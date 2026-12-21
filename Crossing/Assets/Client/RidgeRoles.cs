@@ -20,8 +20,8 @@ namespace Crossing
         private readonly Material surface, bronze, winding;
         private readonly Dictionary<(Hull kind,Side side,bool world),ObjectPool<Fitting>> pools = new(16);
         private readonly RidgeRigParts parts = new();
-        private readonly HashSet<int> restrained = new();
-        private DuelView? restraintReport;
+        private Workers? workers;
+        private RidgeMotion.ReportGroups? groups;
         private Dictionary<int, Fitting> live = new(Limit), next = new(Limit);
         private int seat = -1;
         private bool audience;
@@ -58,22 +58,22 @@ namespace Crossing
             return pool;
         }
 
-        // Bind looks up both the current and prior fitting. Keep the factory's
-        // captured state on the miss path so neither warm lookup allocates.
+        // Keep the factory closure on the first use of a pool.
         private ObjectPool<Fitting> CreatePool(Hull kind,Side faction,bool worldScale)
         {
             if (kind is not (Hull.Worker or Hull.Heavy or Hull.Patrol or Hull.Scout))
                 throw new ArgumentOutOfRangeException(nameof(kind));
             bool metal = kind==Hull.Heavy && faction==Side.FarShore;
             var fit = RidgeWalkerFit.For(faction,kind,worldScale,scale);
+            var cargo = kind==Hull.Worker ? workers ??= new Workers(root,surface) : null;
             return new ObjectPool<Fitting>(
-                () => new Fitting(root,kind,faction,metal ? bronze : surface,metal ? winding : surface,fit,parts),
+                () => new Fitting(root,kind,faction,metal ? bronze : surface,metal ? winding : surface,fit,parts,cargo),
                 actionOnRelease: item => item.Hide(),
                 actionOnDestroy: item => DestroyOwned(item.Deck.gameObject),
                 defaultCapacity: 8, maxSize: Limit);
         }
 
-        public void Begin(DuelView? view)
+        public void Begin(DuelView? view,RidgeMotion.ReportGroups current)
         {
             if (view != null && scale.PhysicalRevision != view.Layout.Scale.PhysicalRevision)
             {
@@ -82,16 +82,7 @@ namespace Crossing
                 pools.Clear();
                 scale = view.Layout.Scale;
             }
-            // A Bailiff may be visible without authorization to see its
-            // target. Never derive the target from distance or past reports.
-            if (restraintReport!=view)
-            {
-                restraintReport = view;
-                restrained.Clear();
-                if (view?.Layout.WorldScale==true)
-                    foreach (var actor in view.Units)
-                        if (Holding(view,actor)) restrained.Add(actor.Detail.Target);
-            }
+            groups = current;
             if (view != null && (retired != view.EffectsThrough || seat != view.Seat || own != view.Own || audience!=view.PublicAudience))
             {
                 foreach (var item in live.Values) item.Reset();
@@ -108,10 +99,6 @@ namespace Crossing
             own = view.Own;
             time = Shader.GetGlobalFloat(FieldTime);
         }
-
-        internal static bool Holding(DuelView view,Contact unit) =>
-            unit.WorldScale && unit.Kind==Hull.Bailiff && unit.Health>0 && unit.Detail.Deployed &&
-            unit.Detail.Mode==FieldOp.Dislodge && view.Reports(unit) && unit.Detail.Target>0;
 
         public Vector4 Add(Contact unit, Side faction, Vector3 position, Quaternion heading,
                            float distance, float weight, Vector3 aim = default)
@@ -135,7 +122,7 @@ namespace Crossing
                 fitting.Load(amount, rare, reports ? unit.AmmoPack : 0);
             }
             var deck = fitting.Pose(unit.Id, position, heading, distance, weight, time);
-            bool clamped = unit.Kind==Hull.Scout && unit.WorldScale && restrained.Contains(unit.Id);
+            bool clamped = unit.Kind==Hull.Scout && unit.WorldScale && groups!.Restrained(unit.Id);
             if (clamped) fitting.Reset();
             fitting.Posture(unit.Detail.Deployed && !clamped,position,heading,time,surface);
             fitting.Weapon?.Track(position, aim,
@@ -150,9 +137,8 @@ namespace Crossing
             // stowed until the server returns a field contact on disembarkation.
             var fitting = Bind(passenger.Id, passenger.Kind, faction,worldScale);
             fitting.Sighting = 0;
-            if (passenger.Kind == Hull.Worker) fitting.Load(0, false, 0);
-            var deck = fitting.Pose(passenger.Id, position, heading, distance, weight, time);
             fitting.Reset();
+            var deck = fitting.Pose(passenger.Id, position, heading, distance, weight, time);
             fitting.Posture(false,position,heading,time,surface);
             fitting.Weapon?.Track(position, Vector3.zero, 0, time);
             return deck;
@@ -160,20 +146,20 @@ namespace Crossing
 
         private Fitting Bind(int id, Hull kind, Side faction,bool worldScale)
         {
-            var pool = PoolFor(kind,faction,worldScale);
+            // Most actors keep their fitting. Misses and role changes are
+            // the only paths that need the pool for this gauge.
             Fitting fitting;
-            if (live.TryGetValue(id, out var prior))
+            if (live.Remove(id, out var prior))
             {
-                live.Remove(id);
-                var previous = PoolFor(prior.Kind,prior.Faction,prior.Fit.Scaled);
-                if (previous == pool) fitting = prior;
+                if (prior.Kind==kind && prior.Faction==faction && prior.Fit.Scaled==worldScale)
+                    fitting = prior;
                 else
                 {
-                    previous.Release(prior);
-                    fitting = pool.Get();
+                    PoolFor(prior.Kind,prior.Faction,prior.Fit.Scaled).Release(prior);
+                    fitting = PoolFor(kind,faction,worldScale).Get();
                 }
             }
-            else fitting = pool.Get();
+            else fitting = PoolFor(kind,faction,worldScale).Get();
             next.Add(id, fitting);
             return fitting;
         }
@@ -242,9 +228,8 @@ namespace Crossing
         // retired lost IDs and bound both lenses to this frame's fittings.
         internal UnityEngine.Pose? SupplySocket(DuelView view, Contact receiver)
         {
-            if (!view.Reports(receiver) || view.PublicAudience!=audience || view.Seat != seat || view.Own != own || receiver.Health <= 0 ||
-                !live.TryGetValue(receiver.Id, out var item) || item.Kind != receiver.Kind ||
-                item.Faction != (receiver.Seat==seat ? own : view.Rival) || !item.Deck.gameObject.activeSelf) return null;
+            if (!view.Reports(receiver) || receiver.Health <= 0 ||
+                CurrentFitting(view,receiver) is not { } item) return null;
             var reel = item.Coupling;
             if (reel == null || !reel.gameObject.activeInHierarchy) return null;
             // The worker carries its reel upright. A Heavy can hold the
@@ -290,6 +275,37 @@ namespace Crossing
             Object.Destroy(item);
         }
 
+        // All five moving kits use the same finish and layer. Bind their
+        // renderers once per field. Clones retain the authored LOD groups.
+        private sealed class Workers
+        {
+            private readonly Transform shelf;
+            private readonly Material surface;
+            private Transform? cu, fs, alloy, rare, reel;
+
+            internal Workers(Transform parent, Material surface)
+            {
+                this.surface = surface;
+                shelf = new GameObject("Worker templates") {layer=MovingLayer}.transform;
+                shelf.gameObject.SetActive(false);
+                shelf.SetParent(parent,false);
+            }
+
+            internal Transform Tray(Transform parent, Side side) => side==Side.FarShore
+                ? Mount(parent,ref fs,"CollectorFS") : Mount(parent,ref cu,"CollectorCU");
+            internal Transform Ore(Transform parent, bool isRare) => isRare
+                ? Mount(parent,ref rare,"AssayRare") : Mount(parent,ref alloy,"AssayAlloy");
+            internal Transform Reel(Transform parent) => Mount(parent,ref reel,"QuayReel");
+
+            private Transform Mount(Transform parent,ref Transform? template,string key)
+            {
+                template ??= RidgeKit.Place(shelf,key,Vector3.zero,surface);
+                var part = Object.Instantiate(template,parent,false);
+                part.name=key;
+                return part;
+            }
+        }
+
         private sealed class Fitting
         {
             // Dimensions here are in the original WalkerMesh.BuildDeck space.
@@ -305,15 +321,16 @@ namespace Crossing
                 kind==Hull.Patrol && faction==Side.FarShore
                 ? Vector3.up*RidgeCombatMount.SeatHeight(false) : kind == Hull.Heavy
                 ? RidgeCombatMount.HeavySocket : RidgeWalkerFit.Clips;
-            private readonly Transform? alloy, rare, survey;
+            private readonly Transform? anchor, survey;
+            private readonly Workers? workers;
             private readonly Vector3 bearing;
             internal readonly RidgeWalkerFit Fit;
             private readonly RidgeScoutRig? scout;
             private Quaternion frame, pitchRotation;
             private float paddleClock = float.NaN, lift;
-            private readonly float reelRadius;
-            private Transform? secondAlloy, secondRare, pack, support;
-            private (int amount, bool rare, int rounds) displayed = (-1, false, 0);
+            private float reelRadius;
+            private Transform? alloy, rare, secondAlloy, secondRare, pack, support;
+            private (int amount, bool rare, int rounds) displayed;
             internal readonly Transform Deck;
             internal long Sighting;
             internal readonly RidgeCombatMount? Weapon;
@@ -334,7 +351,7 @@ namespace Crossing
             internal readonly Side Faction;
 
             internal Fitting(Transform parent, Hull kind, Side faction, Material surface, Material drum,
-                RidgeWalkerFit fit,RidgeRigParts parts)
+                RidgeWalkerFit fit,RidgeRigParts parts,Workers? workers)
             {
                 Fit = fit;
                 Kind = kind;
@@ -348,24 +365,19 @@ namespace Crossing
                 // layer to each LOD renderer, keeping it out of static probes.
                 if (kind == Hull.Worker)
                 {
-                    string key = faction == Side.FarShore ? "CollectorFS" : "CollectorCU";
-                    var tray = RidgeKit.Place(Deck, key, Vector3.zero, surface);
+                    this.workers = workers;
+                    var tray = workers!.Tray(Deck,faction);
                     tray.localScale = fit.Body;
-                    var anchor = tray.Find("Load");
+                    anchor = tray.Find("Load");
                     // The coupling neutralises chassis scale. Read the rail
                     // envelope on the mounted basket before that correction.
                     var basket = tray.GetComponentInChildren<MeshFilter>(true);
                     railRise = 1.8f * basket.sharedMesh.bounds.size.y * fit.Body.y;
-                    if (!anchor) throw new InvalidOperationException(key + " needs its Load anchor");
+                    if (!anchor) throw new InvalidOperationException(tray.name + " needs its Load anchor");
                     // The physical floor follows the tray. Keep the shared
                     // supply reels round and batches at their stock size.
                     anchor.gameObject.layer = MovingLayer;
                     anchor.localScale = new Vector3(Scale/fit.Body.x,Scale/fit.Body.y,Scale/fit.Body.z);
-                    alloy = RidgeKit.Place(anchor, "AssayAlloy", Vector3.zero, surface);
-                    rare = RidgeKit.Place(anchor, "AssayRare", Vector3.zero, surface);
-                    pack = RidgeKit.Place(anchor, "QuayReel", Vector3.zero, surface);
-                    pack.localRotation = Quaternion.Euler(0, 90, 0);
-                    reelRadius = -pack.GetComponentInChildren<MeshFilter>(true).sharedMesh.bounds.min.y;
                 }
                 else if (kind == Hull.Scout && faction == Side.Custodians)
                 {
@@ -506,19 +518,29 @@ namespace Crossing
                 FinishHandoff();
                 released = (displayed.amount, displayed.rare);
                 displayed = (amount, isRare, rounds);
-                pack!.gameObject.SetActive(rounds > 0);
                 if (rounds > 0)
                 {
+                    if (pack == null)
+                    {
+                        pack = workers!.Reel(anchor!);
+                        pack.localRotation = Quaternion.Euler(0, 90, 0);
+                        reelRadius = -pack.GetComponentInChildren<MeshFilter>(true).sharedMesh.bounds.min.y;
+                    }
                     // FS-M01 carries the reel across the tray. Both flanges
                     // must stay on its floor at every authorized pack size.
                     float size = ReelScale(rounds);
                     pack.localScale = Vector3.one * size;
                     pack.localPosition = Vector3.up * (reelRadius * size);
+                    pack.gameObject.SetActive(true);
                 }
-                rare!.gameObject.SetActive(amount > 0 && isRare);
-                alloy!.gameObject.SetActive(amount > 0 && !isRare);
-                if (secondRare) secondRare!.gameObject.SetActive(false);
-                if (secondAlloy) secondAlloy!.gameObject.SetActive(false);
+                else if (pack != null) pack.gameObject.SetActive(false);
+
+                // A worker that never carried this load needs no renderers
+                // for it. Keep each used kit for handoffs and the next load.
+                if (alloy != null && (isRare || amount <= 0)) alloy.gameObject.SetActive(false);
+                if (rare != null && (!isRare || amount <= 0)) rare.gameObject.SetActive(false);
+                if (secondRare != null) secondRare.gameObject.SetActive(false);
+                if (secondAlloy != null) secondAlloy.gameObject.SetActive(false);
                 if (amount <= 0) return;
 
                 // One centred bundle, then two side by side. Share the same
@@ -528,7 +550,10 @@ namespace Crossing
                 bool pair = fraction > .25f;
                 float volume = Mathf.Lerp(.12f, 1f, fraction) * (pair ? 1 : 2);
                 float scale = BatchScale * Mathf.Pow(volume, 1f / 3f);
-                var batch = isRare ? rare! : alloy!;
+                var batch = isRare
+                    ? rare ??= workers!.Ore(anchor!,true)
+                    : alloy ??= workers!.Ore(anchor!,false);
+                batch.gameObject.SetActive(true);
                 var point = batch.localPosition;
                 point.x = pair ? -HalfPitch : 0;
                 batch.localPosition = point;
@@ -675,6 +700,7 @@ namespace Crossing
 
             internal void Reset()
             {
+                if (Kind == Hull.Worker) Load(0, false, 0);
                 FinishHandoff();
                 released=default;
                 paddleClock = float.NaN;
@@ -686,7 +712,6 @@ namespace Crossing
                 Deck.gameObject.SetActive(false);
                 Sighting = 0;
                 Reset();
-                if (Kind == Hull.Worker) Load(0, false, 0);
             }
         }
     }
