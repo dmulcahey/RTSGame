@@ -663,7 +663,11 @@ namespace Crossing
             March(d,1,rival,lip);
             Until(d,5000,()=>At(Actor(d,0,eye),sensor) && At(Actor(d,1,rival),lip),"scout rendezvous");
             Order(d,0,Maneuver.Pause,1);
+            var original=Actor(d,0,rival);
+            March(d,0,eye,sensor);
+            Order(d,0,Maneuver.Stop,eye);
             var active=Actor(d,0,rival);
+            Require(!original.SameSighting(active) && active.SeenFrom==d.Tick,"paused scanner bridged a march");
             Order(d,0,Maneuver.Reserve,0,20,10);
             Order(d,0,Maneuver.Reserve,0);
             Require(active.Sighting>0 && active.SameSighting(Actor(d,0,rival)),"uninterrupted scout was reset");

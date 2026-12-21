@@ -141,7 +141,12 @@ namespace Crossing
                 var decision = new OrderDecision();
                 bool accepted = Execute(seat, order, ref decision);
                 result = decision.Result(Tick, seat, order, accepted);
-                if (accepted) Operation++;
+                if (accepted)
+                {
+                    Operation++;
+                    if (sightings!=null && (decision.Queued || decision.LocalSight))
+                        foreach (var observer in sightings) observer?.Retain(this,decision.Scanner);
+                }
                 recording?.Order(Tick, seat, order, origin, accepted);
                 return accepted;
             }

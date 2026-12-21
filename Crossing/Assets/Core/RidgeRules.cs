@@ -141,6 +141,7 @@ namespace Crossing
             if(order.Action==Maneuver.Reserve)
             {
                 if(!RidgeStanding.Valid(order.Action,order.Unit,order.X,order.Y)) return false;
+                decision.LocalSight=true;
                 keepAlloy[seat]=order.X;
                 keepRare[seat]=order.Y;
                 return true;
@@ -179,9 +180,11 @@ namespace Crossing
                 case Maneuver.Land:
                     return RidgeStanding.Valid(order.Action,u.Id,order.X,order.Y) && LandOrder(u,order);
                 case Maneuver.Stance:
-                case Maneuver.Duty:
                 case Maneuver.Maintain:
                 case Maneuver.RallyNode:
+                    decision.LocalSight=layout.WorldScale;
+                    return StandingOrder(u,order);
+                case Maneuver.Duty:
                     return StandingOrder(u,order);
                 case Maneuver.Research:
                     return order.Y == 0 && StartStudy(u,order.X);
@@ -195,11 +198,13 @@ namespace Crossing
                     if (u.Kind==Hull.Dock ? !RidgeFleet.Navigable(TravelFor(seat),order.X,order.Y,seat)
                                          : TravelFor(seat).Blocked(order.X,order.Y)) return false;
                     u.RallyNode=-1;
+                    decision.LocalSight=true;
                     u.HasRally = true;
                     u.RallyX = order.X;
                     u.RallyY = order.Y;
                     return true;
                 case Maneuver.Attack:
+                    RedirectSight(u,ref decision);
                     return order.Y == 0 && RidgeAttack(u, order.X);
                 case Maneuver.Gather:
                     if(RidgeDesigns.Industrial(u.Kind)) return order.Y==0 && HarvestStart(u,order.X);
@@ -221,12 +226,14 @@ namespace Crossing
                 case Maneuver.March:
                     if (!RidgeStats.Mobile(u.Kind) || !LandmarkReadyToMarch(u) ||
                         !RidgeRoute(u, order.X, order.Y)) return false;
+                    RedirectSight(u,ref decision);
                     ReleaseTask(u);
                     LandmarkMarch(u);
                     u.State = Work.Move;
                     return true;
                 case Maneuver.Stop:
                     if (order.X != 0 || order.Y != 0) return false;
+                    RedirectSight(u,ref decision);
                     u.AttackId = -1;
                     if(!layout.WorldScale || (order.Flags & OrderFlags.Reset)!=0) u.Fire=FirePolicy.Free;
                     if(layout.WorldScale && u.Kind==Hull.Ferry) CancelRamp(u);
@@ -251,6 +258,17 @@ namespace Crossing
                     return true;
                 default: return false;
             }
+        }
+
+        // A point unit changes neither origin nor hull before Travel.
+        // Force the full boundary check for deployment, interference and
+        // assignments whose cancellation can affect another source.
+        private void RedirectSight(Unit u,ref OrderDecision decision)
+        {
+            if (!RidgeBody.IsPoint(u.Kind) || u.Emitting || u.Detail.Deployed ||
+                u.Detail.Mode!=FieldOp.None || works[u.Seat].Builder==u.Id) return;
+            decision.LocalSight=true;
+            if (u.Kind==Hull.Scout) decision.Scanner=u;
         }
 
         private bool deadPosition;

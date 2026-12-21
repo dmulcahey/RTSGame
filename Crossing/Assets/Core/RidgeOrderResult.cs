@@ -153,7 +153,8 @@ namespace Crossing
         // tick. Never store this on a unit, in a checkpoint or in a retry cache.
         private struct OrderDecision
         {
-            internal bool Queued;
+            internal bool Queued, LocalSight;
+            internal Unit? Scanner;
             internal int Pending;
             internal Job Job;
             internal RidgeReason Reason;

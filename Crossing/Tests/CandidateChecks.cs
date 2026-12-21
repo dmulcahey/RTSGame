@@ -69,7 +69,7 @@ namespace Crossing
                 if(phase==RidgePhase.Travel) ++TravelBuilds;
             }
             internal RidgePhase LastBuild => pass;
-            internal int Probes=-1;
+            internal int Probes=-1, CombatProbes;
 
             private sealed class SensorBlock
             {
@@ -115,7 +115,7 @@ namespace Crossing
                 {
                     work.Next=work.Count=0;
                     for (int i=index;i<game.units.Count && work.Count<work.Targets.Length;++i)
-                        if (game.units[i].Seat!=work.Seat)
+                        if (game.units[i].Seat!=work.Seat && game.units[i].Health>0)
                             work.Targets[work.Count++]=game.SensorBounds(game.units[i]);
                     int size=work.Targets.Length*Words;
                     if (work.Rows.Length<size) work.Rows=new uint[size];
@@ -267,7 +267,11 @@ namespace Crossing
         internal bool HasSensorRun => candidates?.Run!=null;
         partial void CountSensorProbe()
         {
-            if (candidates is { Probes: >=0 } grid) ++grid.Probes;
+            if (candidates is { Probes: >=0 } grid)
+            {
+                ++grid.Probes;
+                if(Phase==RidgePhase.Combat) ++grid.CombatProbes;
+            }
             if (candidates?.Run is SensorRun run) { run.CheckOwner(); ++run.Probes; }
         }
 
@@ -281,7 +285,7 @@ namespace Crossing
             {
                 var report=View(seat);
                 if (!scan && !SensorsCurrent) throw new InvalidOperationException("Sensor grid not exercised");
-                if (run!=null && (run.Joined==0 || run.NumericRows!=units.Count(u=>u.Seat!=seat) ||
+                if (run!=null && (run.Joined==0 || run.NumericRows!=units.Count(u=>u.Seat!=seat && u.Health>0) ||
                     run.Fallback!=(run.NumericRows%SensorRun.BlockRows==1 ? 1 : 0)))
                     throw new InvalidOperationException("Incomplete partitioned sensor report");
                 return (report,grid.Probes);
@@ -370,6 +374,35 @@ namespace Crossing
             }
         }
 
+        internal void CheckGroupSight()
+        {
+            var grid=candidates??=new CandidateGrid();
+            var before=View(0);
+            View(1);
+            grid.Probes=0;
+            try
+            {
+                int sent=0;
+                foreach(var u in units)
+                {
+                    if(u.Kind!=Hull.Patrol) continue;
+                    var leg=new Directive(Maneuver.March,u.Id,u.TargetX,u.TargetY);
+                    Scenario.Order(this,u.Seat,leg);
+                    Scenario.Order(this,u.Seat,new Directive(Maneuver.March,u.Id,u.MapX,u.MapY,flags:OrderFlags.Append));
+                    Scenario.Order(this,u.Seat,new Directive(Maneuver.Stop,u.Id));
+                    ++sent;
+                }
+                Scenario.Order(this,0,new Directive(Maneuver.Reserve));
+                if(sent<CandidateGrid.MinRoster || grid.Probes!=0)
+                    throw new InvalidOperationException($"Group of {sent} rescanned {grid.Probes} sight lines");
+            }
+            finally { grid.Probes=-1; }
+            var after=View(0);
+            if(!before.Units.Any(c=>c.Seat!=0) ||
+                !before.Units.Select(c=>(c.Id,c.Sighting)).SequenceEqual(after.Units.Select(c=>(c.Id,c.Sighting))))
+                throw new InvalidOperationException("Group orders reset uninterrupted contacts");
+        }
+
         internal void CheckObserverOrigins()
         {
             var grid=new CandidateGrid();
@@ -411,6 +444,11 @@ namespace Crossing
             units[1].Health=0;
             units[units.Count-1].BuildTicks=1;
             StageSensorNight();
+            // A casualty inside a block must not lend its row to the next
+            // live opponent. Check each returned row as well as the count.
+            var fallen=units.Skip(units.Count/2).First(u=>u.Kind==Hull.Patrol);
+            fallen.Health=0;
+            SensorReport(RidgeSeats.Rival(fallen.Seat),false,true);
             Compare(null,0);
             Compare(null,1);
             Compare(0,0,true);
@@ -445,9 +483,9 @@ namespace Crossing
             try
             {
                 for(int seat=0;seat<RidgeMap.Players;seat++) View(seat);
-                grid.Probes=0;
+                grid.Probes=grid.CombatProbes=0;
                 Step();
-                int volley=grid.Probes;
+                int volley=grid.CombatProbes;
                 grid.Probes=0;
                 // Keep the volley unpublished until the next command.
                 if(!Apply(0,new Directive(Maneuver.Reserve,0)))
@@ -1326,6 +1364,7 @@ namespace Crossing
             field.StageScaleDuel();
             Require(field.StageMarchingLines(Limit.Walkers,false)==Limit.Walkers,"Sensor formation truncated");
             Duel.RestoreState(field.SaveState()).CheckObserverOrigins();
+            Duel.RestoreState(field.SaveState()).CheckGroupSight();
             var ordered=Duel.RestoreState(field.SaveState());
             var shared=Duel.RestoreState(field.SaveState());
             var cost=ordered.DisclosureProbes(true);
@@ -1380,10 +1419,37 @@ namespace Crossing
             edge.StageScaleDuel();
             edge.StageSensorReserve();
             int scout=edge.AtScreen(0,0,Hull.Scout,13500,0);
-            int hidden=edge.AtScreen(0,1,Hull.Scout,1000,0);
+            int hidden=edge.AtScreen(0,1,Hull.Scout,cfg.EdgeDepth,0);
             int emitter=edge.AtScreen(0,1,Hull.Scout,1000,3000);
             Require(CompareSensors(edge,0).Units.Any(c=>c.Id==hidden) &&
                 CompareSensors(edge,1).Units.Single(c=>c.Id==hidden).Concealed,"Unjammed fringe control failed");
+            // Lose a long scan and regain it without publishing or moving.
+            // Then stop the other scout first, changing which seat loses contact.
+            var initial=Actor(edge,0,hidden);
+            var observer=Actor(edge,0,scout);
+            void Depart(int seat,Contact c) => March(edge,seat,c.Id,(c.X,c.Y));
+            Depart(0,observer);
+            Order(edge,0,Maneuver.Stop,scout);
+            var rescan=Actor(edge,0,hidden);
+            Require(!rescan.SameSighting(initial),"March bridged an unpublished scan loss");
+            Depart(1,rescan);
+            Depart(0,observer);
+            Require(Actor(edge,0,hidden).SameSighting(rescan),"An exposed scout lost contact");
+            Order(edge,1,Maneuver.Stop,hidden);
+            Order(edge,0,Maneuver.Stop,scout);
+            var returned=Actor(edge,0,hidden);
+            Require(!returned.SameSighting(rescan),"Stopping in cover bridged a sighting");
+            // Populate the scanner's list with the rival out of cover.
+            // Re-conceal within the scan, then drop it before either seat
+            // publishes. The previous list must be rebuilt on that stop.
+            Depart(1,returned);
+            Depart(0,observer);
+            Order(edge,0,Maneuver.Stop,scout);
+            Order(edge,1,Maneuver.Stop,hidden);
+            Depart(0,observer);
+            Order(edge,0,Maneuver.Stop,scout);
+            Require(!Actor(edge,0,hidden).SameSighting(returned),"A new concealment reused the exposed list");
+
             Require(edge.Apply(1,new Directive(Maneuver.Signal,emitter,1)) && !edge.SensorsCurrent,
                 "Same-tick signal retained a sensor read");
             var jammed=CompareSensors(edge,0);

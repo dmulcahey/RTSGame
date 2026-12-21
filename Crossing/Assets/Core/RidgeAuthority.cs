@@ -84,11 +84,67 @@ namespace Crossing
 
             internal void Commit(Duel game)
             {
+                checkedScouts = false;
+                screened.Clear();
                 (current,next) = (next,current);
                 next.Clear();
                 tick = game.Tick;
                 operation = game.Operation;
                 through = game.shotSerial[seat];
+            }
+
+            // A contact cannot disappear between two destinations just
+            // because they were issued separately. Carry only confirmed
+            // history across the order, never a missed tick or volley.
+            private bool checkedScouts;
+            private readonly List<int> screened = new();
+
+            internal void Retain(Duel game,Unit? scanner)
+            {
+                if (tick!=game.Tick || operation+1!=game.Operation || through!=game.shotSerial[seat]) return;
+                if (scanner!=null && game.Config.Fog)
+                {
+                    if (scanner.Seat==seat)
+                    {
+                        if (!Stationary(scanner)) LoseScan(game,scanner);
+                    }
+                    else if (current.ContainsKey(scanner.Id) && game.Concealed(scanner))
+                    {
+                        // A rival coming to rest can hide, or remain just
+                        // visible to another stationary scan.
+                        if (!game.Detect(seat,scanner)) current.Remove(scanner.Id);
+                        checkedScouts=false;
+                    }
+                }
+                operation=game.Operation;
+            }
+
+            private void LoseScan(Duel game,Unit eye)
+            {
+                // Only disclosed scouts in cover between the two limits
+                // could have depended on this observer's long scan. Reuse
+                // their IDs until publication or a new concealment.
+                if (!checkedScouts)
+                {
+                    screened.Clear();
+                    foreach (var entry in current)
+                        if (entry.Value.Kind==Hull.Scout && game.Find(entry.Key) is Unit scout && game.Concealed(scout))
+                            screened.Add(entry.Key);
+                    checkedScouts=true;
+                }
+                long scan=game.Config.ScanRadius, close=game.Config.CloseDetect;
+                for (int i=screened.Count-1;i>=0;--i)
+                {
+                    int id=screened[i];
+                    if (game.Find(id) is Unit scout)
+                    {
+                        long distance=RidgeSpan(eye.MapX,eye.MapY,scout.MapX,scout.MapY);
+                        if (distance<=close*close || distance>scan*scan || game.RidgeVisible(seat,scout)) continue;
+                    }
+                    current.Remove(id);
+                    screened[i]=screened[screened.Count-1];
+                    screened.RemoveAt(screened.Count-1);
+                }
             }
 
             internal bool Pending(Duel game) =>
