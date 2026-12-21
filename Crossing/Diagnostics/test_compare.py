@@ -10,6 +10,8 @@ from verify import compare
 from compare import rendered
 import pairs
 import watch_stops as stops
+import watch_graphics
+from test_feature_evidence import BATCH
 
 
 class ParityTests(unittest.TestCase):
@@ -44,16 +46,44 @@ class ParityTests(unittest.TestCase):
         settings = dict(seed=68231, compact=False, lobby=True, west="FarShore", starts=0, ticks=85)
         case = dict(runner.read(core / "case.json"), **settings, code="B", scenario="live", fault="none")
         runner.save(core / "case.json", dict(case, rulesDigest="ABCD1234"))
+        settings.update(graphics="native", metal_walkers="production", replay=None)
         runner.save(player / "case.json", dict(settings, view=view, cycles=1, warmup_ticks=85))
-        metadata = (f"board=B pov={stops.viewpoint(view, True)} west=FarShore starts=0 rules=ABCD1234 "
-                    f"seats={roster['seats']} paired={roster['paired']} draw={roster['draw']}")
+        # Follow WatchDiagnostics.cs. Roster and ordinary lobby inputs are distinct lines.
+        metadata = (f"board=B pov={stops.viewpoint(view, True)} rules=ABCD1234 "
+                    f"seats={roster['seats']} paired={roster['paired']} draw={roster['draw']}\n"
+                    "lobby=True speedTenths=10 rate=30 warmupTicks=85 survey=13 west=FarShore starts=0 "
+                    "seed=68231 compact=0\ngraphics=NativeGraphicsJobs workers=3")
         seats = "cycle,tick,winner,seat,hash\n" + "".join(
             f"{cycle},85,{winner},{seat},{digest}\n" for cycle in range(2) for seat,digest in enumerate(self.hashes))
         (player / "player.txt").write_text(metadata)
         (player / "seats.csv").write_text(seats)
+        log = ("GfxDevice: creating device client; kGfxThreadingModeClientWorkerNativeJobs\n"
+               "Watch runtime backend=IL2CPP device=Metal graphics=NativeGraphicsJobs workers=3\n" + BATCH)
+        (player / "unity.log").write_text(log)
+        observed = watch_graphics.runtime(log, settings["graphics"], "IL2CPP")
         runner.save(player / "summary.json", dict(cycles=[{}], seats=list(csv.DictReader(seats.splitlines())),
-                    files={"seats.csv":stops.sha(seats.encode())}))
+                    features=observed["features"],
+                    files={name:stops.sha(stops.read(player / name))
+                           for name in ("seats.csv", "unity.log", "case.json", "player.txt")}))
         return case, settings, metadata, seats
+
+    def test_rendered_match_rechecks_feature_claims_with_raw_evidence(self):
+        self.live(pairs.fixture_roster())
+        core, player = self.paths
+        path = player / "summary.json"
+        original = path.read_bytes()
+        for name, key, bad in (("hdrPresentation", "capability", "unsupported"),
+                               ("hdrPresentation", "result", "verified"),
+                               ("graphicsThreading", "active", "SingleThreaded")):
+            altered = runner.read(path)
+            altered["features"][name][key] = bad
+            runner.save(path, altered)
+            with self.subTest(name=name, key=key), self.assertRaisesRegex(ValueError, "Misclassified"):
+                rendered(core, player)
+            path.write_bytes(original)
+        (player / "unity.log").write_text("DISPLAY Windowed 640x480 outputAvailable=false")
+        with self.assertRaisesRegex(ValueError, "Changed Watch"):
+            rendered(core, player)
 
     def test_live_control_requires_actual_rules_and_both_seats(self):
         case, settings, metadata, seats = self.live(pairs.fixture_roster())
@@ -69,9 +99,15 @@ class ParityTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "lobby"):
                 rendered(core, player)
         runner.save(player / "case.json", dict(settings, view="all", cycles=1, warmup_ticks=85))
-        for change in ("west=Custodians", "starts=1"):
-            (player / "player.txt").write_text(metadata + " " + change)
+        for field, changed in (("west=FarShore", "west=Custodians"), ("starts=0", "starts=1"),
+                               ("lobby=True", "lobby=False"), ("seed=68231", "seed=68232"), ("compact=0", "compact=1")):
+            (player / "player.txt").write_text(metadata.replace(field, changed))
             with self.assertRaisesRegex(ValueError, "faction"):
+                rendered(core, player)
+        for malformed in (metadata.replace("lobby=", "other="), metadata + "\nlobby=True",
+                          metadata.replace("board=B", "board=B west=FarShore")):
+            (player / "player.txt").write_text(malformed)
+            with self.assertRaises(ValueError):
                 rendered(core, player)
         (player / "player.txt").write_text(metadata)
         (player / "seats.csv").write_text(seats.replace(self.hashes[1], "C"*64))

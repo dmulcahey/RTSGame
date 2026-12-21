@@ -10,13 +10,57 @@ from pathlib import Path
 from unittest.mock import patch
 
 import watch
+import watch_defaults
+from test_feature_evidence import BATCH
 
 
 def native_startup():
     count = os.getenv("MERIDIAN_JOB_WORKERS", "1")
     return (f"JobSystem: Creating JobQueue using job-worker-count value {count}\n"
             "GfxDevice: creating device client; kGfxThreadingModeClientWorkerNativeJobs\n"
-            f"Watch runtime backend=IL2CPP device=Metal graphics=NativeGraphicsJobs workers={count}\n")
+            f"Watch runtime backend=IL2CPP device=Metal graphics=NativeGraphicsJobs workers={count}\n" + BATCH)
+
+
+QUIET = ("Watch combatAudio requested=disabled started=False status=disabled reason=fixed-control "
+         "rate=0 channels=0 pulls=0 samples=0 peak=0 voices=0 plays=0 nearby=0 full=0 "
+         "maxPlaying=0 maxMixed=0 signalPulls=0\n")
+SIGNAL = ("Watch combatAudio requested=offline started=True status=signal reason=none "
+          "rate=48000 channels=2 pulls=124 samples=182272 peak=0.13 voices=6 plays=9 nearby=2 full=1 "
+          "maxPlaying=5 maxMixed=5 signalPulls=25\n")
+
+
+def live_capture(folder, args, metadata):
+    """Exercise the production command, environment and receipts with a synthetic subprocess."""
+    config = {k: v for k, v in vars(args).items() if k not in ("gpu", "timing")}
+    (folder / "case.json").write_text(json.dumps(config))
+    defaults = args.configuration == "defaults"
+    width, height = args.width, args.height
+    def fake_player(command, *, env, **kwargs):
+        assert ("-noaudio" in command) != defaults
+        assert env["CROSSING_WATCH_DEFAULTS"] == str(int(defaults))
+        assert (env["CROSSING_WATCH_WIDTH"], env["CROSSING_WATCH_HEIGHT"]) == (str(width), str(height))
+        assert env["HOME"] == str(folder / "home")
+        (folder / "player.txt").write_text(
+            "Unity\nBuild\nModel\nDevice\nMetal\nHigh\n"
+            f"vSync=0 target=60 size={width}x{height}\n{metadata}\ngraphics=NativeGraphicsJobs workers=1\n")
+        device = (f"configuration={args.configuration} width={width} height={height} scale=1 fps=60 vsync=0 "
+                  "high=True dynamic=True profile=isolated input=none presentation=offscreen capture=linearFP16 "
+                  f"settings=hdr:0,pacing:{0 if defaults else 60},quality:1,dynamicResolution:1,"
+                  f"workload:{3 if defaults else 0},cpuSteps:2,gpuSteps:3,thermalSteps:3 locked=none\n")
+        samples = ("frames=120 polls=7 cpu=90 gpu=80 thermal=5 memory=7 warning=7 power=2 lowPower=1 trims=0 "
+                   "maxCpu=1 maxGpu=2 maxThermal=0 maxReclaim=0" if defaults else
+                   "frames=0 polls=0 cpu=0 gpu=0 thermal=0 memory=0 warning=0 power=0 lowPower=0 trims=0 "
+                   "maxCpu=0 maxGpu=0 maxThermal=0 maxReclaim=0")
+        (folder / "unity.log").write_text(native_startup() +
+            "Watch camera target R16G16B16A16_SFloat, Linear space\n"
+            f"Ridge workload adaptive={defaults} memory={defaults}\nWatch device phase=start {device}"
+            f"Watch scene requested=1 scale=1 width={width} height={height} format=R16G16B16A16_SFloat generation=1\n"
+            f"Watch device phase=end {device}Ridge workloadSamples {samples}\n" + (SIGNAL if defaults else QUIET))
+    with patch.dict(os.environ, {"CROSSING_WATCH_DEFAULTS": "stale"}, clear=True), \
+            patch.object(watch.isolation, "slot"), patch.object(watch.isolation, "check"), \
+            patch.object(watch, "player_backend", return_value="IL2CPP"), \
+            patch.object(watch.isolation, "command", side_effect=fake_player):
+        return watch.capture(args, folder, config, None, lambda: None)
 
 
 class ReplayTests(unittest.TestCase):
@@ -65,6 +109,60 @@ class ReplayTests(unittest.TestCase):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             watch.parse_case(stop + ["--timing", "--gpu"])
 
+    def test_configuration_and_resolution_belong_to_live_only(self):
+        live = self.base[:2]
+        width, height = watch.stops.SIZE
+        default = watch.parse_case(live)
+        self.assertEqual((default.width, default.height, default.configuration, default.graphics),
+                         (width, height, "fixed", "native"))
+        # A boot file requesting native jobs did not activate them under
+        # batch mode. Keep an explicit probe and reject the observed drift.
+        probe = watch.parse_case(live + ["--graphics", "build"])
+        self.assertEqual(probe.graphics, "build")
+        self.assertEqual(watch.watch_graphics.MODES[probe.graphics][0], ())
+        text = native_startup().replace("ClientWorkerNativeJobs", "NonThreaded").replace("NativeGraphicsJobs", "SingleThreaded")
+        with self.assertRaisesRegex(ValueError, "graphics mismatch"):
+            watch.watch_graphics.runtime(text, probe.graphics, "IL2CPP")
+        live_mode = watch.parse_case(live + ["--configuration", "defaults", "--resolution", "2048", "1152"])
+        self.assertEqual((live_mode.configuration, live_mode.width, live_mode.height), ("defaults", 2048, 1152))
+        self.assertEqual(live_mode.graphics, default.graphics)
+        self.assertEqual(watch.watch_graphics.MODES[default.graphics][0], ("-force-gfx-jobs", "native"))
+        same = [*self.command, "--configuration", "fixed", "--resolution", str(width), str(height)]
+        self.assertEqual(watch.parse_case(same).graphics, "native")
+        for args in (self.command + ["--configuration", "defaults"],
+                     self.command + ["--resolution", str(width+1), str(height)],
+                     live + ["--resolution", "1", "0"], live + ["--resolution", str(2**31), "1"]):
+            with self.subTest(args=args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                watch.parse_case(args)
+        args = watch.parse_case(live + ["--resolution", str(2**31-1), "1"])
+        self.assertEqual(args.width, 2**31-1)  # Actual texture admission is owned by the player.
+
+    def test_offline_mix_needs_samples_and_distinct_playing_sources(self):
+        observed = watch_defaults.audio(SIGNAL, True)
+        self.assertEqual(observed["evidence"]["result"], "verified")
+        self.assertTrue(observed["overlap"])
+        for field in ("maxMixed", "maxPlaying"):
+            self.assertFalse(watch_defaults.audio(SIGNAL.replace(field + "=5", field + "=1"), True)["overlap"])
+        for before, after in (("peak=0.13", "peak=nan"), ("peak=0.13", "peak=1"), ("maxMixed=5", "maxMixed=7"),
+                              ("signalPulls=25", "signalPulls=125"), ("samples=182272", "samples=1"),
+                              ("started=True", "started=False"), ("plays=9", "plays=0")):
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                watch_defaults.audio(SIGNAL.replace(before, after), True)
+        for bad in ("", QUIET, SIGNAL + SIGNAL):
+            with self.assertRaises(ValueError):
+                watch_defaults.audio(bad, True)
+        unavailable = QUIET.replace("requested=disabled", "requested=offline").replace(
+            "status=disabled reason=fixed-control", "status=unavailable reason=no-output-format")
+        untested = ("Watch combatAudio requested=offline started=True status=untested reason=no-combat "
+                    "rate=48000 channels=2 pulls=1 samples=1024 peak=0 voices=4 plays=0 nearby=0 full=0 "
+                    "maxPlaying=0 maxMixed=0 signalPulls=0\n")
+        failed = untested.replace("untested reason=no-combat", "failed reason=render-failed")
+        for row in (unavailable, untested, failed):
+            audio = watch_defaults.audio(row, True)
+            self.assertEqual(audio["evidence"]["result"], "untested")
+            self.assertFalse(audio["overlap"])
+        self.assertEqual(watch_defaults.audio(untested.replace("peak=0 ", "peak=0.2 "), True)["status"], "untested")
+
     def test_batches_are_only_for_bound_functional_sequences(self):
         args = ["--batch", "set.json", "--output", "new"]
         for flags in (["--timing"], ["--cycles", "3"], ["--gpu"], ["--view", "east"],
@@ -91,10 +189,33 @@ class ReplayTests(unittest.TestCase):
                 os.environ.pop("CROSSING_EXPERIMENT", None)
                 os.environ.pop("CROSSING_READBACK", None)
                 if case == "pass":
-                    watch.capture(args, folder, {}, None, lambda: None)
+                    features = watch.capture(args, folder, {}, None, lambda: None)
+                    self.assertEqual(features["hdrPresentation"]["result"], "untested")
+                    self.assertEqual(features["graphicsThreading"]["result"], "verified")
                 else:
                     with self.assertRaisesRegex(ValueError, "readback"):
                         watch.capture(args, folder, {}, None, lambda: None)
+
+    def test_single_stop_keeps_the_exact_record_and_separate_activation_evidence(self):
+        binary = self.folder / "TestPlayer"
+        binary.write_text("fixture")
+        binary.chmod(0o700)
+        def capture(args, folder, config, plan, available):
+            (folder / "stop.json").write_text(json.dumps(self.stop))
+            (folder / self.frame.name).write_bytes(self.frame.read_bytes())
+            text = native_startup()
+            (folder / "unity.log").write_text(text)
+            return watch.watch_graphics.confirm(folder, args, text, "IL2CPP", None)["features"]
+        output = self.folder / "captured"
+        command = ["watch.py", "--output", str(output), *self.command[2:]]
+        with patch("sys.argv", command), patch.object(watch, "PLAYER", binary), \
+                patch.object(watch, "capture", capture), patch.object(watch, "check_player"), \
+                patch.object(watch.toolchain, "scratch"), redirect_stdout(io.StringIO()):
+            watch.main()
+        self.assertEqual(json.loads((output / "summary.json").read_bytes()), self.stop)
+        evidence = json.loads((output / "features.json").read_bytes())
+        self.assertEqual(evidence["hdrPresentation"]["environment"], "unavailable")
+        self.assertEqual(evidence["graphicsThreading"]["active"], "NativeGraphicsJobs")
 
     def test_timed_experiment_proves_the_selected_walker_path_and_implicit_sync(self):
         settings = self.folder/"trial.json"
@@ -318,8 +439,8 @@ class WorkloadTests(unittest.TestCase):
                 watch.bind_workload(args, self.folder)
             item.write_bytes(original)
 
-    def stage(self, view):
-        args = watch.parse_case([*self.command, "--view", view])
+    def stage(self, view, *flags):
+        args = watch.parse_case([*self.command, "--view", view, *flags])
         folder = self.folder
         watch.prepare_case(args, folder, None, "player")
         ref = self.ref
@@ -327,8 +448,7 @@ class WorkloadTests(unittest.TestCase):
         fields = {key: ref[key] for key in ("seed", "board", "survey", "rules", "rate", "seats", "paired", "draw",
                                            "active", "startTick", "firstApplied", "openingFingerprint", "sourceSha256")}
         fields.update(pov=pov, lobby=False, speedTenths=10, warmupTicks=args.ticks)
-        (folder / "player.txt").write_text(" ".join(f"{k}={v}" for k, v in fields.items()))
-        (folder / "unity.log").touch()
+        self.features = live_capture(folder, args, " ".join(f"{k}={v}" for k, v in fields.items()))
         states = ["cycle,tick,winner,seat,hash"]
         receipts = ["cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,"
                     "moved,events,mobile,finalFingerprint,fullHash,canonicalHash,recordingSha256"]
@@ -400,6 +520,75 @@ class WorkloadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "full observation window"):
             watch.live_result(self.folder, args, "player")
 
+    def test_clean_pair_rechecks_raw_logs_controls_and_scoped_outcomes(self):
+        root = self.folder.parent
+        def retain(label, configuration, width):
+            self.folder = root / label
+            self.command[-1] = str(self.folder)
+            args = self.stage("all", "--configuration", configuration, "--resolution", str(width), "1024")
+            result = watch.live_result(self.folder, args, "A"*64)
+            watch.save_summary(self.folder, dict(result, features=self.features))
+            return self.folder
+        fixed = retain("fixed", "fixed", 1700)
+        defaults = retain("defaults", "defaults", 1700)
+        other = retain("other", "defaults", 1701)
+        report = watch_defaults.compare(fixed, defaults)
+        self.assertEqual(report["matchedPackets"], 2*self.maximum)
+        self.assertEqual((report["presentation"], report["speakerOutput"]), ("untested", "untested"))
+        self.assertEqual(report["fixed"]["device"]["combatAudio"]["status"], "disabled")
+        self.assertTrue(report["defaults"]["device"]["combatAudio"]["overlap"])
+        self.assertEqual(report["defaultsCoverage"]["reducedGenerations"], [])
+        self.assertEqual(report["defaultsCoverage"]["sensors"]["gpu"], "sampled")
+        self.assertEqual(report["defaultsCoverage"]["timing"], "functional-only")
+        self.assertNotIn("cycles", report["defaults"])
+        for pair in ((defaults, fixed), (fixed, other)):
+            with self.assertRaises(ValueError):
+                watch_defaults.compare(*pair)
+        path = defaults / "unity.log"
+        path.write_text(path.read_text().replace("peak=0.13", "peak=0.25"))
+        with self.assertRaisesRegex(ValueError, "raw inputs"):
+            watch_defaults.compare(fixed, defaults)
+
+    def test_recorded_defaults_need_complete_matching_device_evidence(self):
+        args = self.stage("all", "--configuration", "defaults")
+        def observe():
+            return watch.live_result(self.folder, args, "player")["device"]
+        path = self.folder / "unity.log"
+        raw = path.read_text()
+        for request in ("0.97", "0.75"):
+            path.write_text(raw.replace("requested=1 scale=1", f"requested={request} scale=1"))
+            self.assertEqual(observe()["scenes"][0]["outcome"], "retained-native")
+        changed = raw.replace("SFloat generation=1\n",
+                              "SFloat generation=1\nWatch scene requested=0.75 scale=0.75 "
+                              f"width={args.width*3//4} height={args.height*3//4} "
+                              "format=R16G16B16A16_SFloat generation=2\n")
+        path.write_text(changed)
+        with self.assertRaisesRegex(ValueError, "Last device scale"):
+            observe()
+        first, last = changed.split("phase=end")
+        path.write_text(first + "phase=end" + last.replace("scale=1", "scale=0.75"))
+        self.assertEqual(observe()["scenes"][-1]["outcome"], "reduced")
+        for before, after in (("phase=end", "phase=start"), ("profile=isolated", "profile=personal"),
+                              ("fps=60", "fps=30"), ("vsync=0", "vsync=1"),
+                              ("requested=1 scale=1", "requested=0.75 scale=0.8"),
+                              ("requested=1 scale=1", "requested=0.75 scale=0.75"),
+                              ("Watch camera", "bad camera"), ("cpu=90", "cpu=0"), ("polls=7", "polls=3"),
+                              ("maxGpu=2", "maxGpu=4"), ("generation=1", "generation=2"),
+                              ("memory=True", "memory=False"), ("input=none", "input=synthetic"),
+                              ("pacing:0", "pacing:60"), ("workload:3", "workload:0")):
+            with self.subTest(before=before):
+                self.assertIn(before, raw)
+                path.write_text(raw.replace(before, after))
+                with self.assertRaises(ValueError):
+                    observe()
+        path.write_text(raw)
+        launch = self.folder / "invocation.json"
+        record = json.loads(launch.read_text())
+        record["command"].append("-noaudio")
+        launch.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "invocation"):
+            observe()
+
 
 class RetryTests(unittest.TestCase):
     """Exercise packing, replay admission and completion with a fabricated diagnostics player."""
@@ -415,15 +604,15 @@ class RetryTests(unittest.TestCase):
         managed = self.player.parents[1] / "Resources/Data/Managed"
         managed.mkdir(parents=True)
         for name in ("Assembly-CSharp.dll", "Crossing.Core.dll", "Crossing.Link.dll", "Crossing.PlantCommands.dll"):
-            (managed / name).write_bytes(b"ReplaySequence CheckStopAudiences StopFingerprint PlantCommands")
+            (managed / name).write_bytes(b"ReplaySequence CheckStopAudiences WatchMetal ScaleSession StopFingerprint PlantCommands")
         overlays = {}
-        for name in ("Client/WatchSequence", "Client/AtlasInspection", "Client/AtlasDrawWitness",
-                     "Core/WatchSequenceCore", "Client/WatchDiagnostics", "Client/WatchReplayDiagnostics",
-                     "Client/WatchReadbacks", "Client/WatchReadbackOrder"):
-            path = project / "Crossing" / f"Assets/{name}.cs"
+        from Atlas.inspection.stage import WATCH_SOURCES
+        for name in (*WATCH_SOURCES, "Client/WatchDiagnostics.cs", "Client/WatchReplayDiagnostics.cs",
+                     "Client/WatchReadbacks.cs", "Client/WatchReadbackOrder.cs"):
+            path = project / "Crossing" / f"Assets/{name}"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(name)
-            overlays[f"Assets/{name}.cs"] = watch.digest(path)
+            overlays[f"Assets/{name}"] = watch.digest(path)
         (project / "AtlasInspection").mkdir()
         (project / "AtlasInspection/staged.json").write_text(json.dumps(overlays))
         self.enterContext(patch.multiple(watch, ROOT=project, PLAYER=self.player,
@@ -585,11 +774,9 @@ class WatchTests(unittest.TestCase):
         args = watch.parse_case(["--output", str(self.folder), "--no-record"])
         args.warmup_ticks = args.ticks = 59  # The synthetic observation window above.
         _, count = watch.stops.participant_limits()
-        (self.folder / "player.txt").write_text(
+        live_capture(self.folder, args,
             f"board=survey pov=-1 west=FarShore starts=0 rules=fixture seats={count} paired=False draw={count+1}\n"
             "lobby=False speedTenths=10 rate=30 warmupTicks=59 seed=68231 compact=0\n")
-        for name in ("case.json", "unity.log"):
-            (self.folder / name).touch()
         table = self.folder / "seats.csv"
         rows = [f"{cycle},59,-1,{seat},{seat:064X}\n" for cycle in range(args.cycles+1) for seat in range(count)]
         header = "cycle,tick,winner,seat,hash\n"

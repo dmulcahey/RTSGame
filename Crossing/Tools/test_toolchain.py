@@ -15,6 +15,17 @@ import toolchain
 
 
 class ProjectLaunch(unittest.TestCase):
+    def test_rejects_repeated_pins_before_editor(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"manifest.json"
+            pin = '"com.unity.modules.localizationruntime":"1.0.0"'
+            metal = '"com.unity.modules.metalfx":"1.0.0"'
+            path.write_text('{"dependencies":{' + ','.join((pin, metal, pin)) + '}}')
+            with self.assertRaisesRegex(ValueError, "Duplicate JSON key .*localizationruntime.*manifest.json"):
+                toolchain.read(path)
+            path.write_text('{"dependencies":{' + ','.join((pin, metal)) + '}}')
+            self.assertEqual(len(toolchain.read(path)['dependencies']), 2)
+
     def test_owned_output_space(self):
         with tempfile.TemporaryDirectory() as path:
             root = Path(path)

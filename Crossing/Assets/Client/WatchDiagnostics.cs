@@ -36,6 +36,7 @@ namespace Crossing
                 desk.transform.SetParent(fieldOwner.transform, false);
                 desk.enabled = false;
                 desk.Open(fieldOwner, "", () => {});
+                WatchCombatAudio.Begin(desk.gameObject, RidgeLocalSettings.OrdinaryDefaults);
                 desk.StartCoroutine(desk.CheckedWatch());
             }
             catch (Exception error) { Debug.LogException(error); Application.Quit(2); }
@@ -124,6 +125,21 @@ namespace Crossing
         partial void PrepareSequence(string source, RenderTexture target, Action submit,
                                      Func<int> rendered, ref IEnumerable? sequence);
 
+        private void DescribeDevice(string phase, RenderTexture texture)
+        {
+            var local = localSettings;
+            if (local.OrdinarySession != RidgeLocalSettings.OrdinaryDefaults)
+                throw new InvalidDataException("Watch loaded a different device configuration.");
+            string configuration = local.OrdinarySession ? "defaults" : "fixed";
+            bool high = local[RidgeLocalSettings.Quality] != 0;
+            bool dynamicScale = local[RidgeLocalSettings.DynamicResolution] != 0;
+            string input = Setting("VERIFY_LIVE_ISSUES") == "1" ? "synthetic" : "none";
+            string values = string.Join(",", RidgeLocalSettings.Fields.Select(f => $"{f.Key}:{local[f]}"));
+            string locked = string.Join(",", RidgeLocalSettings.Fields.Where(f => local.IsLocked(f.Key)).Select(f => f.Key));
+            if (locked.Length == 0) locked = "none";
+            Debug.Log(FormattableString.Invariant($"Watch device phase={phase} configuration={configuration} width={texture.width} height={texture.height} scale={RidgeOutput.Scale:R} fps={Application.targetFrameRate} vsync={QualitySettings.vSyncCount} high={high} dynamic={dynamicScale} profile=isolated input={input} presentation=offscreen capture=linearFP16 settings={values} locked={locked}"));
+        }
+
         private IEnumerator RecordWatch()
         {
             string folder = Setting("OUTPUT");
@@ -157,17 +173,17 @@ namespace Crossing
             var lens = ridge!.Lens;
             // URP inherits an offscreen target's format for the intermediate scene.
             // Match the ordinary PC camera so emission survives until grading.
-            var color = SystemInfo.GetGraphicsFormat(DefaultFormat.LDR);
-            if (lens.allowHDR && GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset pipeline
-                && pipeline.supportsHDR)
-            {
-                bool packed = !Graphics.preserveFramebufferAlpha
-                    && pipeline.hdrColorBufferPrecision == HDRColorBufferPrecision._32Bits
-                    && SystemInfo.IsFormatSupported(GraphicsFormat.B10G11R11_UFloatPack32, GraphicsFormatUsage.Blend);
-                color = packed ? GraphicsFormat.B10G11R11_UFloatPack32 : GraphicsFormat.R16G16B16A16_SFloat;
-            }
-            var texture = new RenderTexture(1440, 900, 24, color);
-            if (!texture.Create()) throw new InvalidOperationException("Could not allocate the Watch frame.");
+            if (!lens.allowHDR || QualitySettings.activeColorSpace != ColorSpace.Linear ||
+                !(GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset pipeline) ||
+                !pipeline.supportsHDR || pipeline.hdrColorBufferPrecision != HDRColorBufferPrecision._64Bits)
+                throw new InvalidOperationException("Watch requires the ordinary linear FP16 scene pipeline.");
+            int width = int.Parse(Setting("WIDTH")), height = int.Parse(Setting("HEIGHT"));
+            if (width < 1 || height < 1 || width > SystemInfo.maxTextureSize || height > SystemInfo.maxTextureSize)
+                throw new InvalidDataException("Watch surface exceeds the device texture dimensions.");
+            var texture = new RenderTexture(width, height, 24, ViewRig.SceneFormat);
+            if (!texture.Create() || texture.graphicsFormat != ViewRig.SceneFormat || texture.sRGB ||
+                texture.width != width || texture.height != height)
+                throw new InvalidOperationException("Could not allocate the requested linear FP16 Watch frame.");
             Debug.Log($"Watch camera target {texture.graphicsFormat}, {QualitySettings.activeColorSpace} space");
             lens.targetTexture = texture;
             lens.aspect = (float)texture.width / texture.height;
@@ -212,6 +228,7 @@ namespace Crossing
             }
             else
             {
+                DescribeDevice("start", texture);
                 int speed = int.Parse(Setting("SPEED"));
                 if (speed < RidgeWatch.Minimum || speed > RidgeWatch.Maximum)
                     throw new ArgumentOutOfRangeException("SPEED");
@@ -336,6 +353,8 @@ namespace Crossing
                         frames.Flush();
                     }
                 }
+                if (!RidgeOutput.Observed) throw new InvalidOperationException("No observed Watch scene dimensions.");
+                DescribeDevice("end", texture);
             }
             RenderPipelineManager.endCameraRendering -= Rendered;
             lens.targetTexture = null;

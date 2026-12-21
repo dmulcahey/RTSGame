@@ -200,7 +200,8 @@ namespace Crossing
             void Paint()
             {
                 ui.Begin(Vector2.zero);
-                DrawAdmin(null);
+                if (controlsOpen) DrawControls();
+                else DrawAdmin(null);
             }
             void Press(float x,float y)
             {
@@ -246,10 +247,53 @@ namespace Crossing
                 Press(x+1220,y+32);
                 if (localPanel || !adminOpen || adminNext.Digest!=rules || localSettings.EffectiveRows()!=initial)
                     throw new InvalidOperationException("Device settings changed the match or another field.");
+                // The Controls route never enters Admin, even in a fresh lobby.
+                // Exercise real hit ordering without consulting display availability
+                // or claiming that a requested mode reached the display.
+                SetAdmin(false);
+                ShowControls();
+                Paint();
+                var access=ControlsDeviceButton((ui.W-1100)*.5f,(ui.H-736)*.5f);
+                Press(access.center.x,access.center.y);
+                var hdr=RidgeLocalSettings.Hdr;
+                if (adminOpen || !controlsOpen || !localPanel || localField!=hdr)
+                    throw new InvalidOperationException("Controls could not enter Device settings independently.");
+                var pacing=RidgeLocalSettings.Pacing;
+                int target=localSettings[pacing];
+                foreach (var f in new[]{hdr,RidgeLocalSettings.Quality,RidgeLocalSettings.DynamicResolution})
+                {
+                    var area=LocalRow(x,y,f);
+                    int requested=localSettings[f];
+                    for (int choice=f.Min;choice<=f.Max;choice++)
+                    {
+                        var button=OutputOption(area,f,choice);
+                        Press(button.center.x,button.center.y);
+                        if (localSettings[f]!=(localSettings.IsLocked(f.Key) ? requested : choice) ||
+                            localSettings[pacing]!=target)
+                            throw new InvalidOperationException("Preference or pacing changed incorrectly at "+f.Key);
+                    }
+                }
+                var rowPacing=LocalRow(x,y,pacing);
+                Press(rowPacing.x+148,rowPacing.center.y);
+                int quality=localSettings[RidgeLocalSettings.Quality];
+                Press(x+588,y+666);
+                if (localField!=pacing || localSettings[pacing]!=(localSettings.IsLocked(pacing.Key) ?
+                    target : pacing.Adjust(target,1)) || localSettings[RidgeLocalSettings.Quality]!=quality)
+                    throw new InvalidOperationException("Frame pacing changed quality or lost a session lock.");
+                Press(x+1220,y+666);
+                if (!confirmLocalReset) throw new InvalidOperationException("Missing device reset confirmation.");
+                Press(x+1220,y+666);
+                Press(x+1220,y+32);
+                if (adminOpen || !controlsOpen || localPanel || adminNext.Digest!=rules ||
+                    localSettings.EffectiveRows()!=initial)
+                    throw new InvalidOperationException("Device reset changed controls, host rules or a launch override.");
+                Debug.Log("Controls verified HDR preference "+localSettings.HdrMode+" locked="+localSettings.IsLocked(hdr.Key));
+                Debug.Log("Controls verified frame pacing, quality and dynamic resolution");
                 Debug.Log("Device panel verified "+RidgeLocalSettings.Fields.Count+" fields");
             }
             finally
             {
+                if (controlsOpen) ShowControls();
                 ui.LayoutOnly=false;
                 SetAdmin(false);
             }
@@ -425,6 +469,8 @@ namespace Crossing
             var field = ridge!;
             var camera = field.CameraPath;
             var lens = field.Lens;
+            using var metal = Environment.GetEnvironmentVariable("CROSSING_METAL_ARM")==null
+                ? null : new WatchMetal(lens,target,folder);
             var industry = StopReader<RidgeIndustry>(field, "industry");
             var effects = StopReader<RidgeEffects>(field, "effects");
             var session = plan.shots[0].generation == 0 ? null : new ScaleSession();
@@ -520,7 +566,9 @@ namespace Crossing
                 void Render()
                 {
                     int prior = rendered();
+                    metal?.Prepare(shot,report,submitted);
                     submit();
+                    metal?.Finish(shot);
                     if (rendered() != prior + 1 || lens.targetTexture != target || !lens.enabled)
                         throw new InvalidDataException("Missing or repeated camera completion " + pending);
                     submitted++;

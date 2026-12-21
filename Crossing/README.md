@@ -157,7 +157,11 @@ Keep the whole `RidgeIssues` folder private. The description, camera, visible co
 
 ### Field rendering
 
-Open **Admin → Device settings** to adjust effects, graphics workload, memory response and quality on this Mac. The same page sets how you issue formation orders, including minimum land spacing, when to divide the group into regions, how far to search for positions and how long to show an order preview. These choices apply to your next orders. The host checks every destination. Shared rules and recorded orders stay intact.
+Open **Device settings** from **Controls** or **Admin**. You can change your own display settings while playing as a guest. **HDR** starts on **Auto**, which requests HDR whenever the current display can use it. **On** keeps an explicit request for HDR. **Off** requests SDR. If HDR is temporarily unavailable, the game keeps your choice for when the display is ready. Check the detected output, current mode and any restart message here. **Restore defaults** resets your device preferences.
+
+Choose **Frame pacing** separately from **Visual quality**. Auto follows the presenting display’s refresh rate and uses a 60 fps budget while the rate is unknown. A saved frame-rate target stays in effect up to the current display’s limit. **Dynamic resolution** starts on **Auto**. With adaptive workload enabled, it can lower scene resolution under GPU pressure and restore it as pressure eases. Choose **Off** to keep native scene resolution. The interface keeps its full resolution.
+
+Use the same panel to adjust effects, graphics workload and memory response on this Mac. The same page sets how you issue formation orders, including minimum land spacing, when to divide the group into regions, how far to search for positions and how long to show an order preview. These choices apply to your next orders. The host checks every destination. Shared rules and recorded orders stay intact.
 
 **Report history** and **Maximum patch** apply when you next connect. The first controls how many recent views your link can reuse. The second caps the cost of an update as a percentage of the last full report. Set it to zero to request full reports. Both ends can shorten the history to stay within the memory budget.
 

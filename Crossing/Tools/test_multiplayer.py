@@ -66,6 +66,7 @@ class Multiplayer(unittest.TestCase):
                 'return actor.Seat == view.Seat ? view.Own : OtherFaction(view.Own);'),
             'bank inferred': (
                 'int bank = actor.Seat;',
+                'var p = board.SurveyPoint(view.Seat, x, 0);',
                 'int forward = (seat == 0) ? -1 : 1;',
                 'return (p.X < OriginX) == (observer.Seat == 0);',
                 'return (Bank)seat;',
@@ -107,6 +108,7 @@ class Multiplayer(unittest.TestCase):
                     var direction = bank == 0 ? 1 : -1;
                     var oppositeBank = 1 - bank;
                     lane[BankOf(seat)] = axis[1];
+                    map.SurveyPoint(report.BankOf(actor.Seat), x, y);
                     dimensions[seat, 1] = reports[tick & 1].Tick;
                     foreach (var rival in enemies) Target(rival);
                     for (int seat = 0; seat < SeatCount; ++seat) {
@@ -121,6 +123,18 @@ class Multiplayer(unittest.TestCase):
             }
         '''
         self.assertEqual([], multiplayer.findings([('Fixture.cs', good)]))
+
+    def test_require_roster_on_synthetic_scenario(self):
+        with tempfile.TemporaryDirectory() as root:
+            project = Path(root)
+            path = project/'Tests'/'Report.cs'
+            path.parent.mkdir()
+            for ctor in ('new DuelView()', 'new DuelView { Seat=seat, Units=new[]{actor} }'):
+                path.write_text('var view = ' + ctor + ' /* .WithRoster(players) */ ;')
+                with self.assertRaisesRegex(ValueError, 'unbound fixture view'):
+                    multiplayer.check(project)
+                path.write_text('var page = new DuelView[capacity]; var view = ' + ctor + '.WithRoster(players);')
+                multiplayer.check(project)
 
     def test_mutual_defeat_is_not_a_third_seat(self):
         with tempfile.TemporaryDirectory() as root:

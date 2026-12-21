@@ -11,6 +11,10 @@ namespace Crossing
     // match rules, reports or recording. Checks uses this same file directly.
     internal sealed class RidgeLocalSettings
     {
+        // Local output preference. Auto follows the presenting display.
+        // A temporary SDR fallback never rewrites the saved intent.
+        internal enum HdrPreference { Auto=0, On=1, Off=2 }
+
         internal sealed class Field
         {
             internal readonly string Key, Label;
@@ -26,15 +30,24 @@ namespace Crossing
 
             internal bool Order => this==Pitch || this==regional || this==rings || this==Preview;
             internal bool Link => this==ReferenceDepth || this==PatchPercent;
-            internal bool ControlsWorkload => !Order && !Link && this!=EffectsDetail &&
+            internal bool Output => this==Pacing || this==Quality || this==DynamicResolution;
+            internal bool ControlsWorkload => !Output && !Order && !Link && this!=EffectsDetail && this!=Hdr &&
                 this!=Hitch && this!=History && this!=Recovery;
             // Step is the +/- control's stride. Exact input uses integer units.
-            internal bool Accepts(int value) => value>=Min && value<=Max;
-            internal string Format(int value) => this==Workload ? modes[value] : this==EffectsDetail ? details[value] :
-                value.ToString(CultureInfo.InvariantCulture)+suffix;
+            internal bool Accepts(int value) => value>=Min && value<=Max &&
+                (this!=Pacing || Array.BinarySearch(rates,value)>=0);
+            internal IReadOnlyList<string>? Choices => this==Workload ? modes : this==EffectsDetail ? details :
+                this==Hdr ? hdrNames : this==Quality ? qualities : this==DynamicResolution ? scaling : null;
+            internal IReadOnlyList<int>? AllowedValues => this==Pacing ? rates : null;
+            internal int Adjust(int value,int steps) => this==Pacing ?
+                rates[Math.Clamp(Array.BinarySearch(rates,value)+steps,0,rates.Length-1)] :
+                Math.Clamp(value+steps*Step,Min,Max);
+            internal string Format(int value) => this==Pacing && value==0 ? "Auto" :
+                Choices?[value-Min] ?? value.ToString(CultureInfo.InvariantCulture)+suffix;
             internal string Hint()
             {
-                if (this!=Workload && this!=EffectsDetail) return $"Enter a whole number from {Min} to {Max}";
+                if (this==Pacing) return "0 Auto   "+string.Join(" ",new ArraySegment<int>(rates,1,rates.Length-1));
+                if (Choices==null) return $"Enter a whole number from {Min} to {Max}";
                 var text=new StringBuilder();
                 for (int i=Min;i<=Max;i++) text.Append(i).Append(' ').Append(Format(i)).Append("   ");
                 return text.ToString();
@@ -45,6 +58,13 @@ namespace Crossing
         private static readonly Dictionary<string,Field> byKey=new(StringComparer.Ordinal);
         private static readonly string[] modes={ "fixed", "adaptive", "memory", "both" };
         private static readonly string[] details={ "Off", "Reduced", "Full" };
+        private static readonly string[] hdrNames=Enum.GetNames(typeof(HdrPreference));
+        private static readonly string[] qualities={ "Performance", "High" };
+        private static readonly string[] scaling={ "Off", "Auto" };
+        // Explicit pacing choices use whole frames per second. Auto follows
+        // the presenting display, including refresh rates outside this list.
+        internal const int ReferenceFps=60;
+        private static readonly int[] rates={ 0,30,40,45,48,50,ReferenceFps,72,75,90,100,120,144,165,180,200,240,360,480 };
 
         private static Field Define(string key,string label,int initial,int min,int max,int step=1,string unit="")
         {
@@ -54,6 +74,10 @@ namespace Crossing
             return field;
         }
 
+        internal static readonly Field Hdr=Define("hdr","HDR output",(int)HdrPreference.Auto,0,hdrNames.Length-1);
+        internal static readonly Field Pacing=Define("pacing","Frame pacing",0,0,rates[rates.Length-1],1," fps");
+        internal static readonly Field Quality=Define("quality","Visual quality",1,0,qualities.Length-1);
+        internal static readonly Field DynamicResolution=Define("dynamicResolution","Dynamic resolution",1,0,scaling.Length-1);
         internal static readonly Field Workload=Define("workload","Workload",3,0,modes.Length-1);
         internal static readonly Field EffectsDetail=Define("effectsDetail","Effects detail",2,0,details.Length-1);
         internal static readonly Field QualityFloor=Define("qualityFloor","Minimum quality",75,50,100,1,"%");
@@ -90,9 +114,19 @@ namespace Crossing
 
         private readonly int[] personal=new int[Fields.Count];
         private readonly int?[] launch=new int?[Fields.Count];
-        private readonly bool batch;
+        // A clean Watch session uses ordinary defaults without becoming a
+        // personal session. Keep the disk boundary independent of the preset.
+        private static readonly string? defaultsRequest=Environment.GetEnvironmentVariable("CROSSING_WATCH_DEFAULTS");
+        private static bool Batch(string[] args)=>Array.IndexOf(args,"-batchmode")>=0;
+        internal static bool UseOrdinaryDefaults(string[] args,string? request)=>request=="1" && Batch(args);
+        internal static bool OrdinaryDefaults { get; }=UseOrdinaryDefaults(Environment.GetCommandLineArgs(),defaultsRequest);
+        internal bool OrdinarySession { get; }
+        private readonly bool fixedReference;
         private readonly string? path;
         internal event Action? PresentationChanged;
+        internal event Action? HdrChanged;
+        internal event Action? OutputChanged;
+        internal HdrPreference HdrMode => (HdrPreference)this[Hdr];
         internal string Status { get; private set; }="";
         internal int this[Field field] => launch[field.Index] ?? personal[field.Index];
         internal int this[string key] => this[byKey[key]];
@@ -101,11 +135,25 @@ namespace Crossing
         internal int DiamondRings => this[rings];
         internal static bool TryField(string key,out Field field) => byKey.TryGetValue(key,out field!);
         internal bool IsLocked(string key) => launch[byKey[key].Index].HasValue;
-        internal int Initial(Field field) => batch && field==Workload ? 0 : field.Default;
+        internal int Initial(Field field) => fixedReference && field==Workload ? 0 :
+            fixedReference && field==Pacing ? ReferenceFps : field.Default;
+
+        // A temporary display ceiling is never saved over the user's request.
+        // Unknown refresh has a reference budget, not an inferred display mode.
+        internal int TargetFps(double refreshHz)
+        {
+            int requested=this[Pacing];
+            if (!double.IsFinite(refreshHz) || refreshHz<1 || refreshHz>int.MaxValue)
+                return requested==0 ? ReferenceFps : requested;
+            int ceiling=(int)Math.Round(refreshHz,MidpointRounding.AwayFromZero);
+            return requested==0 ? ceiling : Math.Min(requested,ceiling);
+        }
 
         internal RidgeLocalSettings(string[] args,string? profile=null)
         {
-            batch=Array.IndexOf(args,"-batchmode")>=0;
+            bool batch=Batch(args);
+            OrdinarySession=UseOrdinaryDefaults(args,defaultsRequest);
+            fixedReference=batch && !OrdinarySession;
             foreach (var f in Fields) personal[f.Index]=Initial(f);
 
             const string option="-ridge-local-settings";
@@ -181,20 +229,26 @@ namespace Crossing
             if (personal[f.Index]==value) return true;
             personal[f.Index]=value;
             if (f.ControlsWorkload) PresentationChanged?.Invoke();
+            if (f==Hdr) HdrChanged?.Invoke();
+            if (f.Output) OutputChanged?.Invoke();
             Save();
             return true;
         }
 
         internal void Reset()
         {
-            bool retune=false;
+            var previous=HdrMode;
+            bool retune=false,output=false;
             foreach (var f in Fields)
                 if (!IsLocked(f.Key) && personal[f.Index]!=Initial(f))
                 {
                     personal[f.Index]=Initial(f);
                     retune|=f.ControlsWorkload;
+                    output|=f.Output;
                 }
             if (retune) PresentationChanged?.Invoke();
+            if (previous!=HdrMode) HdrChanged?.Invoke();
+            if (output) OutputChanged?.Invoke();
             Save();
         }
 

@@ -7,6 +7,7 @@ using Local = Crossing.RidgeLocalSettings;
 using UnityEngine;
 using Object = UnityEngine.Object;
 using Stage = Crossing.RidgeWorkload.Stage;
+using Pressure = Crossing.RidgeWorkload.Pressure;
 
 namespace Crossing.Editor
 {
@@ -17,10 +18,34 @@ namespace Crossing.Editor
             if (!valid) throw new InvalidOperationException(reason);
         }
 
+        // The ordinary fresh profile and the fixed batch control use the
+        // same client path. No native sensors or real pressure are needed.
+        private const int Target=Local.ReferenceFps;
+        private static double Step => Local.SampleCap.Default/1000d;
+        private static int Steps(Local.Field delay) => (int)Math.Ceiling((double)delay.Default/Local.SampleCap.Default);
+        private static FrameTiming Timing(ulong stamp,double cpu,double gpu) => new FrameTiming
+            { frameStartTimestamp=stamp, cpuMainThreadFrameTime=cpu, gpuFrameTime=gpu };
+
         private static void Frames(RidgeWorkload control,int frames,double cpu=8,double gpu=8,
             int heat=0,ulong bytes=0,ulong advice=0,bool warning=false)
         {
-            for (int i=0;i<frames;i++) control.Observe(.125,cpu,gpu,60,heat,bytes,advice,warning);
+            for (int i=0;i<frames;i++)
+                control.Observe(Step,Timing(control.TimingStamp+1,cpu,gpu),Target,
+                    new Pressure(control.PressureFrame+1,heat,bytes,advice,warning ? 1 : 0,0));
+        }
+
+        public static void Run()
+        {
+            var tests=new RidgeWorkloadTests();
+            tests.SeparateSignalsProtectTheReferenceAndFloors();
+            tests.RepeatedTimingAndPresentWaitAreNotNewCpuWork();
+            tests.ChannelsLoseAndRecoverTimingIndependently();
+            tests.NativeReadingsExpireAndRecoverIndependently();
+            tests.MemoryStagesRespectHintsAndRebound();
+            tests.ResolutionFollowsConfirmedGpuPressure();
+            tests.ReceiptsCountRealSamplesOnly();
+            tests.ASlowPollCannotBackdatePressure();
+            Debug.Log("Ridge workload verified ordinary defaults, fixed controls, independent clocks, native pressure, floors and recovery with injected samples.");
         }
 
 #if UNITY_INCLUDE_TESTS
@@ -112,7 +137,7 @@ namespace Crossing.Editor
                 Frames(live,24,8,40,3,95,100,true);
                 Check(live.Reclaim==Stage.Uploads && live.Reflection==.75f && live.Foliage==.75f &&
                     live.Rain==.75f,"The live pressure safeguards were not enabled.");
-                Frames(live,120);
+                Frames(live,120,advice:100);
                 Check(live.Reclaim==Stage.Normal && live.Reflection==1 && live.Foliage==1 &&
                     live.Rain==1,"The live field did not recover.");
             }
@@ -122,7 +147,7 @@ namespace Crossing.Editor
                 control.Rain<1,"A CPU bottleneck reduced resolution.");
             Frames(control,48);
             Check(control.Rain==1,"CPU relief did not restore cosmetics.");
-            control.Observe(60,5,45,60,0,0,0,false);
+            control.Observe(60,Timing(control.TimingStamp+1,5,45),Target,null);
             Frames(control,2,8,30);
             Check(control.Gpu==0,"A hitch triggered a reduction.");
             Frames(control,1,8,double.NaN);
@@ -327,6 +352,176 @@ namespace Crossing.Editor
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
+        public void ChannelsLoseAndRecoverTimingIndependently()
+        {
+            int reduce=Steps(Local.Reduce), restore=Steps(Local.Restore);
+            const double busy=2000d/Target, idle=500d/Target;
+            foreach (double missing in new[]{0d,-1,double.NaN,double.PositiveInfinity})
+            {
+                using var c=new RidgeWorkload(new Local(Array.Empty<string>()));
+                Frames(c,reduce,busy,missing);
+                Check(c.CpuValid && !c.GpuValid && c.Cpu==1 && c.Gpu==0,"Unavailable GPU vetoed CPU work.");
+                Frames(c,reduce,missing,busy);
+                Check(!c.CpuValid && c.GpuValid && c.Cpu==1 && c.Gpu==1,"Unavailable CPU vetoed GPU work.");
+                Frames(c,restore,missing,idle);
+                Check(c.Cpu==1 && c.Gpu==0,"Missing CPU counted as headroom or blocked GPU recovery.");
+                Frames(c,restore,idle,missing);
+                Check(c.Cpu==0 && c.CpuValid && !c.GpuValid,"CPU recovery required GPU timestamps.");
+
+                Frames(c,reduce-1,busy,missing);
+                for (int i=0;i<restore;i++) c.Observe(Step,Timing(c.TimingStamp,busy,busy),Target,null);
+                Check(!c.CpuValid && !c.GpuValid && c.Cpu==0 && c.Gpu==0,"Repeated timing credited as fresh work.");
+                Frames(c,1,busy,missing);
+                Check(c.Cpu==0,"A stale clock bridged the required consecutive samples.");
+                for (int i=0;i<reduce;i++) c.Observe(Step,Timing(c.TimingStamp+1,busy,busy),0,null);
+                Check(c.Cpu==0 && c.Gpu==0,"Missing frame budget changed pressure.");
+                var render=Timing(c.TimingStamp+1,missing,missing);
+                render.cpuRenderThreadFrameTime=busy;
+                Check(c.Timing(render,out double cpu,out double gpu) && cpu==busy && gpu==0,
+                    "Bad main clock hid valid render work.");
+            }
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void NativeReadingsExpireAndRecoverIndependently()
+        {
+            var settings=new Local(Array.Empty<string>());
+            using var c=new RidgeWorkload(settings);
+            int reduce=Steps(Local.Reduce), restore=Steps(Local.Restore);
+            int hot=settings[Local.ThermalHigh], cool=settings[Local.ThermalLow];
+            ulong crowded=(ulong)settings[Local.MemoryHigh];
+            const ulong advice=100;
+            int stamp=0;
+            void Read(int heat,ulong bytes,ulong recommended,int warning,int power,int count)
+            {
+                for (int i=0;i<count;i++)
+                    c.Observe(Step,default,Target,new Pressure(++stamp,heat,bytes,recommended,warning,power));
+            }
+
+            Read(hot,crowded,advice,0,1,reduce);
+            Check(c.Thermal==1 && c.Reclaim==Stage.Speculation && c.PowerValid && c.LowPower &&
+                c.Allocated==crowded && c.Recommended==advice,"Ordinary defaults did not consume native readings.");
+            var sample=new MatchIssue.FlightFrame{frame=stamp};
+            c.Record(ref sample);
+            Check(sample.pressureSampled && sample.pressureFrame==stamp && sample.lowPower &&
+                !sample.memoryWarning && sample.thermalState==hot,"Complete poll absent from the flight.");
+            c.Observe(Step,default,Target,null);
+            sample.frame++;
+            c.Record(ref sample);
+            Check(sample.pressureSampled && sample.pressureFrame==stamp && !c.Trim,"Cached poll counted twice.");
+            c.Observe(settings[Local.PressurePoll]/1000d,default,Target,null);
+            c.Record(ref sample);
+            Check(!sample.pressureSampled && !c.ThermalValid && !c.MemoryValid && !c.PowerValid &&
+                !c.WarningValid && !c.LowPower && !c.Trim,"A missed poll was recorded as current.");
+            for (int i=0;i<restore;i++)
+            {
+                c.Observe(Step,default,Target,new Pressure(stamp,cool,0,advice,0,0));
+                c.Observe(Step,default,Target,new Pressure(stamp-1,hot,crowded,advice,1,1));
+                Check(!c.Trim && !c.MemoryValid && !c.ThermalValid,"Duplicate or older native sample admitted.");
+            }
+            Check(c.Thermal==1 && c.Reclaim==Stage.Speculation,"Stale data moved a completed level.");
+            Read(-1,0,0,0,0,restore);
+            Check(!c.ThermalValid && !c.MemoryValid && c.PowerValid && !c.LowPower &&
+                c.Thermal==1 && c.Reclaim==Stage.Speculation,"Missing heat or advice counted as relief.");
+            Read(Local.ThermalHigh.Max+1,0,advice,-1,-1,restore);
+            sample.frame=stamp;
+            c.Record(ref sample);
+            Check(!c.ThermalValid && !c.PowerValid && !c.WarningValid && !sample.pressureSampled &&
+                c.Thermal==1 && c.Speculate,"Missing OS source blocked independent Metal recovery.");
+            Read(cool,0,0,1,-1,reduce);
+            Check(c.WarningValid && !c.MemoryValid && c.Reclaim==Stage.Speculation,"No warning without Metal.");
+            Read(cool,0,advice,-1,1,restore);
+            Check(c.Thermal==0 && c.Reclaim==Stage.Speculation && c.LowPower,
+                "Fresh Metal data cleared an unobserved OS warning or blocked cooling.");
+            Read(cool,0,advice,0,0,restore);
+            Check(c.Speculate && c.ThermalValid && c.PowerValid && !c.LowPower,"Fresh native recovery failed.");
+            c.Dispose();
+            Check(!c.ThermalValid && !c.PowerValid && !c.MemoryValid && !c.WarningValid,"Retired poll remained live.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void ResolutionFollowsConfirmedGpuPressure()
+        {
+            var settings=new Local(Array.Empty<string>());
+            using var c=new RidgeWorkload(settings);
+            int reduce=Steps(Local.Reduce), restore=Steps(Local.Restore);
+            const double busy=2000d/Target, idle=500d/Target;
+            Frames(c,reduce,busy,0,settings[Local.ThermalHigh],warning:true);
+            Check(c.Cpu>0 && c.Thermal>0 && !c.Speculate && c.Resolution==1,"Non-GPU pressure lowered resolution.");
+            Frames(c,reduce-1,0,busy);
+            Check(c.Resolution==1,"A transient spike lowered resolution.");
+            Frames(c,1,0,busy);
+            float held=c.Resolution;
+            Check(held<1 && c.Gpu==1,"Ordinary GPU response was disabled.");
+            Frames(c,restore,0,0);
+            Check(!c.GpuValid && c.Resolution==held,"Stale GPU data changed the active scale.");
+            Check(settings.TrySet(Local.DynamicResolution.Key,0) && c.Resolution==1 &&
+                settings.TrySet(Local.DynamicResolution.Key,Local.DynamicResolution.Default) && c.Resolution==held,
+                "A local resolution override erased pressure or failed to restore native size.");
+            Frames(c,reduce*settings[Local.GpuSteps],0,busy);
+            Check(c.Gpu==settings[Local.GpuSteps] && c.Resolution==settings[Local.QualityFloor]/100f,
+                "GPU pressure escaped the local resolution floor.");
+            Frames(c,restore*settings[Local.GpuSteps],0,idle);
+            Check(c.Gpu==0 && c.Resolution==1,"Confirmed GPU headroom did not recover resolution.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void ReceiptsCountRealSamplesOnly()
+        {
+            using var c=new RidgeWorkload(new Local(Array.Empty<string>()));
+            using var fixedMode=new RidgeWorkload(new Local(new[]{"-batchmode"}));
+            var poll=new Pressure(1,Local.ThermalLow.Default,0,100,0,1);
+            var cpu=Timing(1,500d/Target,0);
+            fixedMode.Observe(Step,cpu,Target,poll);
+            Check(c.SampleLog()==fixedMode.SampleLog() && fixedMode.Resolution==1,"Fixed mode collected active readings.");
+            c.Observe(Step,cpu,Target,poll);
+            c.Observe(Step,cpu,Target,null); // Cached poll and repeated CPU timestamp.
+            c.Observe(Step,Timing(2,0,500d/Target),Target,new Pressure(2,-1,0,0,-1,-1));
+            c.Observe(Step,default,Target,poll); // Older native read.
+            Check(c.SampleLog()=="Ridge workloadSamples frames=4 polls=2 cpu=1 gpu=1 thermal=1 memory=1 warning=1 "+
+                "power=1 lowPower=1 trims=0 maxCpu=0 maxGpu=0 maxThermal=0 maxReclaim=0",
+                "Watch counted cached, repeated or unavailable signals.");
+            Frames(c,Steps(Local.Reduce),0,2000d/Target,Local.ThermalHigh.Default,warning:true);
+            Check(c.SampleLog().EndsWith("maxCpu=0 maxGpu=1 maxThermal=1 maxReclaim=1",StringComparison.Ordinal),
+                "Watch omitted a confirmed reduction.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void ASlowPollCannotBackdatePressure()
+        {
+            var settings=new Local(Array.Empty<string>());
+            Check(settings.TrySet(Local.PressurePoll.Key,Local.PressurePoll.Max),"Rejected valid sensor period.");
+            using var c=new RidgeWorkload(settings);
+            int span=(int)Math.Ceiling((double)settings[Local.PressurePoll]/settings[Local.SampleCap]);
+            void Interval(bool high)
+            {
+                for (int i=1;i<span;i++) c.Observe(Step,default,Target,null);
+                Frames(c,1,heat:high ? settings[Local.ThermalHigh] : settings[Local.ThermalLow],
+                    bytes:high ? (ulong)settings[Local.MemoryHigh] : 0,advice:100,warning:high);
+            }
+            Interval(false);
+            Interval(true);
+            Check(c.Thermal==0 && c.Speculate,"One fresh spike inherited time from an unrelated poll.");
+            Interval(true);
+            Check(c.Thermal==1 && c.Reclaim==Stage.Speculation,"Agreeing polls failed to establish pressure.");
+            Interval(false);
+            Interval(false);
+            Check(c.Thermal==1 && c.Reclaim==Stage.Speculation,"Recovery inherited time from pressure.");
+            Interval(false);
+            Check(c.Thermal==0 && c.Speculate,"Confirmed recovery never released pressure.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
         public void MemoryStagesRespectHintsAndRebound()
         {
             using var c=new RidgeWorkload(new Local(new[]{"-ridge-workload","memory"}));
@@ -348,7 +543,7 @@ namespace Crossing.Editor
             Check(c.Reclaim==Stage.Uploads,"The memory deadband churned.");
             for (int step=4;step>=0;step--)
             {
-                Frames(c,24);
+                Frames(c,24,advice:100);
                 Check((int)c.Reclaim==step,"A recovery stage was skipped.");
             }
             c.LowMemory();

@@ -1,10 +1,13 @@
 """Compare a recorded worker case with another case or an offscreen live run."""
 import argparse
 import json
+import re
 from pathlib import Path
 import runner
 import verify
 import watch_stops as stops
+import watch_graphics
+from workspace import unique
 
 
 def rendered(core, player):
@@ -18,8 +21,9 @@ def rendered(core, player):
         if expected[key] != actual[key]:
             raise ValueError("Input differs at " + key)
     metadata = (player / "player.txt").read_text().splitlines()
-    fingerprints, = [line for line in metadata if line.startswith("board=")]
-    fields = dict(item.split("=", 1) for item in fingerprints.split())
+    board, = [line for line in metadata if line.startswith("board=")]
+    lobby, = [line for line in metadata if line.startswith("lobby=")]
+    fields = unique(item.split("=", 1) for line in (board, lobby) for item in line.split())
     roster = stops.live_roster(fields)
     seats, draw = stops.case_roster(roster)
     if (seats, draw) != stops.case_roster(expected) or roster["paired"] != expected["paired"]:
@@ -29,8 +33,10 @@ def rendered(core, player):
         raise ValueError("Missing or different rendered rules digest")
     if (fields["board"] != expected["code"] or fields["pov"] != str(view) or view >= seats or
             not roster["paired"] and actual["view"] in ("west", "east") or
-            fields.get("west") != expected["west"] or fields.get("starts") != str(expected["starts"])):
-        raise ValueError("Rendered board, starts, faction or viewpoint differ")
+            fields.get("west") != expected["west"] or fields.get("starts") != str(expected["starts"]) or
+            fields["lobby"] != str(expected["lobby"]) or fields.get("seed") != str(expected["seed"]) or
+            fields.get("compact") != str(int(expected["compact"]))):
+        raise ValueError("Rendered board, starts, faction, lobby settings or viewpoint differ")
     verify.compare(core, core)
     with (core / "checkpoints.jsonl").open() as trace:
         checkpoints = {r["tick"]: r for r in map(json.loads, trace)}
@@ -49,6 +55,16 @@ def rendered(core, player):
             raise ValueError(f"Private reports differ at tick {tick}, cycle {row['cycle']}, seat {seat}")
     if summary.get("seats") != rows or summary.get("files", {}).get("seats.csv") != stops.sha(stops.read(player / "seats.csv")):
         raise ValueError("Player summary does not match its seat packets")
+    log = stops.read(player / "unity.log")
+    if (summary["files"].get("unity.log") != stops.sha(log) or
+            any(summary["files"].get(name) != stops.sha(stops.read(player / name))
+                for name in ("case.json", "player.txt"))):
+        raise ValueError("Changed Watch runtime evidence")
+    text = log.decode(errors="replace")
+    backend, = re.findall(r"^Watch runtime backend=(IL2CPP|Mono) ", text, re.M)
+    observed = watch_graphics.confirm(player, argparse.Namespace(**actual), text, backend, None)
+    if summary.get("features") != observed["features"]:
+        raise ValueError("Misclassified Watch feature evidence")
     return actual["cycles"]
 
 

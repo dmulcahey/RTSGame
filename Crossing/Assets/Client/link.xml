@@ -1,15 +1,57 @@
 <linker>
-  <!-- Preserve just the Core 17.7 renderer ID reader used by RidgeResidentProbe in IL2CPP diagnostics. -->
+  <!-- Preserve the Core 17.7 renderer ID and GPU counter readers used by RidgeResidentProbe in IL2CPP diagnostics. -->
   <assembly fullname="Unity.RenderPipelines.GPUDriven.Runtime">
     <type fullname="UnityEngine.Rendering.GPUResidentDrawer">
       <field name="s_Instance"/>
       <field name="m_InstanceDataSystem"/>
+      <field name="m_Culler"/>
+      <field name="m_DebugDisplaySettings"/>
     </type>
     <type fullname="UnityEngine.Rendering.InstanceDataSystem">
       <field name="m_RenderWorld"/>
     </type>
     <type fullname="UnityEngine.Rendering.RenderWorld">
       <property name="instanceIDs" accessors="get"/>
+    </type>
+    <type fullname="UnityEngine.Rendering.DebugDisplayGPUResidentDrawer">
+      <method name="set_displayBatcherStats"/>
+    </type>
+    <type fullname="UnityEngine.Rendering.InstanceCuller">
+      <field name="m_OcclusionEventDebugArray"/>
+    </type>
+    <type fullname="UnityEngine.Rendering.InstanceOcclusionEventDebugArray">
+      <field name="m_PendingInfo"/>
+      <field name="m_CounterBuffer"/>
+    </type>
+    <type fullname="UnityEngine.Rendering.InstanceOcclusionEventDebugArray/Info" preserve="fields"/>
+    <type fullname="UnityEngine.Rendering.InstanceOcclusionEventType" preserve="fields"/>
+    <type fullname="UnityEngine.Rendering.OcclusionTest" preserve="fields"/>
+  </assembly>
+  <assembly fullname="UnityEngine.ManagedKernelModule">
+    <type fullname="Unity.Collections.LowLevel.Unsafe.UnsafeList`1">
+      <method name="get_Length"/>
+      <method name="get_Item"/>
+    </type>
+  </assembly>
+  <!-- Pinned URP 17.7 diagnostics inspect the real per-camera context and mask settings. -->
+  <assembly fullname="Unity.RenderPipelines.Universal.Runtime">
+    <type fullname="UnityEngine.Rendering.Universal.UniversalRenderPipeline">
+      <field name="upscaling"/>
+    </type>
+    <type fullname="UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset">
+      <field name="m_OpaqueDownsampling"/>
+    </type>
+    <type fullname="UnityEngine.Rendering.Universal.UniversalResourceData">
+      <property name="cameraColorBeforePP" accessors="get"/>
+    </type>
+  </assembly>
+  <assembly fullname="Unity.RenderPipelines.Core.Runtime">
+    <type fullname="UnityEngine.Rendering.UpscalerOptions">
+      <field name="m_EnableReactiveMaskPass"/>
+    </type>
+    <type fullname="UnityEngine.Rendering.MetalFX.MetalFXTemporalContext" preserve="all"/>
+    <type fullname="UnityEngine.Rendering.PluginUpscalerContext`2">
+      <property name="hasNativeContext" accessors="get"/>
     </type>
   </assembly>
 </linker>

@@ -68,7 +68,11 @@ namespace Crossing
         private readonly Light[] flashes = new Light[LightCount];
         private readonly int[] lit = new int[LightCount];
         private readonly float[] coverage = new float[LightCount];
+        internal const int VoicesPerClass = 2, NearbyVoice = -2, FullVoices = -1;
         private readonly AudioSource[] voices;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+        private WatchCombatAudio? watchAudio;
+#endif
         private readonly AudioClip[] clips;
         private AudioSource? controls;
         private DuelView? previous;
@@ -125,14 +129,14 @@ namespace Crossing
             };
             // Two voices per class. A massed volley cannot consume the voices
             // reserved for losses or outrank the desk's order acknowledgements.
-            voices = new AudioSource[clips.Length * 2];
+            voices = new AudioSource[clips.Length * VoicesPerClass];
             for (int i = 0; i < voices.Length; i++)
             {
                 var source = Child("Report").AddComponent<AudioSource>();
                 source.playOnAwake = false;
                 source.spatialBlend = 0;
-                source.priority = i / 2 == 2 ? 140 : 180;
-                source.clip = clips[i / 2];
+                source.priority = i / VoicesPerClass == 2 ? 140 : 180;
+                source.clip = clips[i / VoicesPerClass];
                 voices[i] = source;
             }
         }
@@ -338,7 +342,13 @@ namespace Crossing
                 ClearParticles();
             }
             // DuelDesk adds the listener and control bus after constructing RidgeField.
-            if (controls == null) controls = desk.GetComponent<AudioSource>();
+            if (controls == null)
+            {
+                controls = desk.GetComponent<AudioSource>();
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                watchAudio = desk.GetComponentInParent<WatchCombatAudio>();
+#endif
+            }
             bool sound = controls != null && !controls.mute && voices.Length != 0;
             if (audible && !sound) Silence();
             audible = sound;
@@ -946,20 +956,32 @@ namespace Crossing
             }
         }
 
+        // Preserve the last-free slot policy and suppress nearby repeats
+        // even when the other slot in this pair is still available.
+        internal static int VoiceSlot(int kind, Vector3 point, Vector3? first, Vector3? second)
+        {
+            const float spacingMetres = 5;
+            bool Near(Vector3? p) => p.HasValue && (p.Value - point).sqrMagnitude < spacingMetres * spacingMetres;
+            if (Near(first) || Near(second)) return NearbyVoice;
+            int start = kind * VoicesPerClass;
+            if (!second.HasValue) return start + 1;
+            return first.HasValue ? FullVoices : start;
+        }
+
         private void Sound(int kind, Vector3 point)
         {
             if (!audible) return;
+            static Vector3? Playing(AudioSource source) => source.isPlaying ? source.transform.position : null;
+            int start = kind * VoicesPerClass;
+            int slot = VoiceSlot(kind, point, Playing(voices[start]), Playing(voices[start + 1]));
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            watchAudio?.Decision(slot);
+#endif
+            if (slot < 0) return;
+            var free = voices[slot];
             // The listener lives on DuelDesk, not the movable camera. Follow
             // the field mix's stereo approach and pan from the active lens.
             Vector3 p = field.Lens.WorldToViewportPoint(point);
-            AudioSource? free = null;
-            for (int i = kind * 2; i < kind * 2 + 2; i++)
-            {
-                var voice = voices[i];
-                if (!voice.isPlaying) free = voice;
-                else if ((voice.transform.position - point).sqrMagnitude < 25) return;
-            }
-            if (free == null) return;
             free.transform.position = point;
             free.panStereo = Mathf.Clamp((p.x - .5f) * 1.35f, -.85f, .85f) * (p.z < 0 ? -1 : 1);
             free.volume = p.z <= 0 || p.x < 0 || p.x > 1 || p.y < 0 || p.y > 1

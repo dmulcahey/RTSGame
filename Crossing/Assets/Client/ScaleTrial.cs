@@ -72,6 +72,7 @@ namespace Crossing
             internal int StartTick, IncidentTick, InsetAtStart, Width, Height, CameraFrame, CameraPing;
             internal bool Distinct, Done, Pending, VisualOnly;
             internal Vector2 Target;
+            internal double DisplayDeadline;
             internal double Start, Now, Uptime, SimBegin, DrawBegin, DrawEnd, Ordered, OrderDone, Closed, Planned, Rescheduled, Diverted;
             internal int InitialMoving, MovingAtFailure, WaitingAtFailure, DisplacedAtFailure;
             internal int InitialOrders, IncidentOrders, LocalSquads, Eligible;
@@ -170,6 +171,13 @@ namespace Crossing
             if (Time.unscaledTime < 2f || Time.frameCount < 65) return;
             if (t.Start == 0)
             {
+                if (t.DisplayDeadline == 0) t.DisplayDeadline = t.Now + RidgeDisplay.SwitchTimeoutSeconds;
+                if (display.Switching && t.Now < t.DisplayDeadline) return;
+                if (!display.Lock())
+                {
+                    RetireTrial(t, "Cannot establish a stable display mode.");
+                    return;
+                }
                 t.Start = t.Now;
                 t.StartTick = drill.Tick;
                 t.Width = Screen.width;
@@ -181,6 +189,11 @@ namespace Crossing
                 t.InitialMoving = drill.Moving;
                 t.InitialOrders = CountTrialOrders(t, out t.LocalSquads);
                 Select(new[] { t.ProbeSquad });
+            }
+            if (!display.Locked)
+            {
+                RetireTrial(t, "Display changed during scale trial.");
+                return;
             }
             if (Screen.width != t.Width || Screen.height != t.Height)
             {

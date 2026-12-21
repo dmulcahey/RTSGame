@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 import measure
+from test_feature_evidence import INCOMPATIBLE, WINDOW
 
 
 class LauncherTests(unittest.TestCase):
@@ -260,7 +261,7 @@ class IsolationTests(unittest.TestCase):
 
     def fake_player(self, folder, cmd, evidence):
         evidence.update(start=100, exit=0, samples=[self.sample])
-        (folder / "player.log").write_text("CROSSING FINISHED")
+        (folder / "player.log").write_text(WINDOW + "Crossing HDR locked\nCROSSING FINISHED")
         for name in measure.RAW_FILES:
             (self.output / name).write_text("fabricated")
 
@@ -313,11 +314,27 @@ class IsolationTests(unittest.TestCase):
             self.launch()
         self.assertEqual(json.loads((self.folder / "result.json").read_text()), report)
         evidence = json.loads((self.folder / "isolation.json").read_text())
+        self.assertEqual(report["features"]["hdrPresentation"]["result"], "untested")
         self.assertEqual(evidence["status"], "slow")
         self.assertEqual(evidence["backend"], "IL2CPP")
         self.assertEqual(evidence["sha256"], measure.hashlib.sha256(b"fixture").hexdigest())
         self.assertEqual(evidence["metadataSha256"], measure.hashlib.sha256(b"metadata").hexdigest())
         self.assertFalse((self.folder / "retired.txt").exists())
+
+    def test_river_rejects_resource_failures_but_allows_an_unavailable_output(self):
+        self.folder.mkdir()
+        log = self.folder / "player.log"
+        evidence = dict(exit=0, samples=[self.sample], cpus=12, rawFiles=["river.csv", "river-replay.csv"])
+        text = INCOMPATIBLE + "Crossing HDR locked\nRIVER CONTROL lit=False SSR=False planar=True\n" + "".join(
+            f"RIVER PROFILE low=False size=2560x1440 frames=696 incident=211 caught=24 diverted=36 pass={i} prime=True\n"
+            for i in (0, 1))
+        log.write_text(text)
+        with mock.patch.object(measure, "values"), mock.patch.object(measure, "river_cycle", return_value={}):
+            report = measure.read_river(self.folder, evidence, "command", "planar")
+        self.assertEqual(report["features"]["hdrPresentation"]["capability"], "unsupported")
+        log.write_text(text + "Ground survey textures unavailable.")
+        with self.assertRaisesRegex(RuntimeError, "River player failed"):
+            measure.read_river(self.folder, evidence, "command", "planar")
 
     def test_timeout_saves_partial_output_and_excludes_stale_data(self):
         def timeout(folder, cmd, evidence):

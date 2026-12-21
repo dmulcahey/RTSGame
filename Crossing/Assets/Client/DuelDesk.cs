@@ -13,6 +13,8 @@ namespace Crossing
         private readonly List<string> addresses = new List<string> { "127.0.0.1" };
         private readonly HashSet<int> selected = new HashSet<int>();
         private CommandPost field = null!;
+        private RidgeDisplay? display;
+        private void OnApplicationPause(bool paused) { if (!paused) display?.Invalidate(); }
         private Action toggle = null!;
         private string executable = "", message = "";
         private DuelSession? session;
@@ -43,7 +45,9 @@ namespace Crossing
             Application.runInBackground = true;
             field = owner;
             toggle = window;
-            ConfigureMatch(path, Environment.GetCommandLineArgs(), MatchProfile);
+            string[] args = Environment.GetCommandLineArgs();
+            ConfigureMatch(path, args, MatchProfile);
+            display = RidgeDisplay.Open(localSettings, args);
             ridge = new RidgeField(transform,localSettings);
             StartSound();
         }
@@ -132,6 +136,7 @@ namespace Crossing
 
         private void OnDestroy()
         {
+            display?.Dispose();
             Leave();
             if(monitor!=null) Destroy(monitor.gameObject);
             ridge?.Dispose();
@@ -182,6 +187,7 @@ namespace Crossing
 
         private void Update()
         {
+            display?.Update();
             var events=input.Events;
             try
             {

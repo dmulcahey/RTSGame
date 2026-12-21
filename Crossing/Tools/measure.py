@@ -3,6 +3,7 @@ import argparse
 import csv
 import hashlib
 import player_native
+import feature_evidence
 import json
 import os
 import shutil
@@ -367,6 +368,7 @@ def read_result(folder, evidence, count, groups, targets, mode):
     if len(evidence["rawFiles"]) != len(RAW_FILES):
         raise ValueError("Missing or stale timing files")
     report = evaluate(folder)
+    report["features"] = dict(hdrPresentation=feature_evidence.display(log, scope="window", measured=True))
     if int(report["individuals"]) != count or int(report["cohorts"]) != groups or report["mode"] != mode:
         raise ValueError("Player settings mismatch")
     if (report["distinct"] == "True") != (targets == "distinct"):
@@ -402,8 +404,10 @@ def read_river(folder, evidence, view, treatment):
     if overloaded(evidence):
         raise RuntimeError("Retire trial due to background load or overlap")
     text = (folder / "player.log").read_text(errors="replace")
-    if evidence["exit"] or any(issue in text for issue in
-                               ("Exception", "Shader error", "Error:", "stripped from the build", "unavailable")):
+    if (evidence["exit"] or any(issue in text for issue in
+                                ("Exception", "Shader error", "Error:", "stripped from the build")) or
+            any("unavailable" in line and not line.startswith(feature_evidence.HDR_PREFIX)
+                for line in text.splitlines())):
         raise RuntimeError(f"River player failed. Inspect {folder / 'player.log'}")
     if not evidence["samples"] or evidence["rawFiles"] != ["river.csv", "river-replay.csv"]:
         raise RuntimeError("Missing background evidence or timing data")
@@ -423,6 +427,7 @@ def read_river(folder, evidence, view, treatment):
         if f"{profile} incident=211 caught=24 diverted=36 pass={cycle} prime={treatment != 'unprimed'}" not in text:
             raise RuntimeError("Unmatched incident state")
     report = dict(view=view, treatment=treatment, frames=696, incident=211, status="valid")
+    report["features"] = dict(hdrPresentation=feature_evidence.display(text, scope="window", measured=True))
     report.update(river_cycle(values(folder / "river.csv")))
     report["replay"] = river_cycle(values(folder / "river-replay.csv"))
     return report

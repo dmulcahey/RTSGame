@@ -25,7 +25,15 @@ def require(ok, remedy):
 
 
 def read(path):
-    return json.loads(path.read_bytes())
+    # The Unity package resolver rejects duplicate keys. Python normally
+    # keeps the last value, letting an unusable manifest pass preflight.
+    def distinct(pairs):
+        result = {}
+        for key, value in pairs:
+            require(key not in result, f"Duplicate JSON key {key!r} in {path}")
+            result[key] = value
+        return result
+    return json.loads(path.read_bytes(), object_pairs_hook=distinct)
 
 
 def run(*args, cwd=None, **env):

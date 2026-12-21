@@ -126,6 +126,8 @@ namespace Crossing
         private readonly RidgeLocalSettings settings;
         internal int EffectsDetail => settings[RidgeLocalSettings.EffectsDetail];
         private readonly RidgeWorkload workload;
+        private readonly RidgeOutput output;
+        internal void ReleaseOutput() => output.Dispose();
         internal void RecordPressure(ref MatchIssue.FlightFrame sample) => workload.Record(ref sample);
         private readonly VolumeProfile skyProfile;
         private readonly ColorAdjustments skyGrade;
@@ -225,6 +227,7 @@ namespace Crossing
             };
             radiance = new RenderTexture?[probes.Length];
             for (int i=FirstWorkyard;i<probes.Length;i++) probes[i].customBakedTexture = null;
+            output=new RidgeOutput(rig,settings);
             workload=RidgeWorkload.Open(settings);
         }
 
@@ -646,6 +649,7 @@ namespace Crossing
         private bool preserveLens;
         internal void CutView(int through,bool preserve=false)
         {
+            RidgeMetalHistory.Cut(Lens);
             plants.Clear();
             // ReadWatch has collected the filtered reports for this tick.
             // Keep each observer’s history when removing the outgoing overlay.
@@ -671,11 +675,13 @@ namespace Crossing
             float dt = Mathf.Min(.1f,Time.unscaledDeltaTime);
             float time = Time.time;
             effects.LastContacts(match);
+            if (match==null && presented!=null) RidgeMetalHistory.Cut(Lens);
             BindPresentation(match);
             layout = match?.Layout ?? RidgeMap.Reference;
             CameraPath.Observe(match);
             Atmosphere(match);
             workload.Present(rig);
+            output.Update(workload.Resolution);
             if(workload.Trim && workload.Reclaim>=RidgeWorkload.Stage.Uploads) Company.ReclaimMetal();
             valley.Budget(workload);
             specialists.Budget(workload);
@@ -776,6 +782,7 @@ namespace Crossing
         public void Dispose()
         {
             plants.Clear();
+            output.Dispose();
             workload.Dispose();
             RenderSettings.ambientMode = oldAmbient;
             RenderSettings.ambientSkyColor = oldSky;

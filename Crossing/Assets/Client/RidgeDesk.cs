@@ -787,7 +787,11 @@ namespace Crossing
                 {
                     gameObject.SetActive(false);
                     Destroy(gameObject);
-                    field.enabled=true;
+                    // Destroy is deferred. Give up the pipeline now so the old
+                    // desk cannot restore its frame cap over the rescue view.
+                    ridge?.ReleaseOutput();
+                    display?.Dispose();
+                    field.StartRescue(localSettings);
                 });
             }
             else

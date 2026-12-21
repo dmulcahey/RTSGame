@@ -8,6 +8,7 @@ import sys
 import runner
 import scorecard
 import batch
+import coverage_registry
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmark"))
 import isolation
@@ -101,7 +102,9 @@ def exception_batch(worker, root):
     runner.save(root / "fixture.json", plan)
     if batch.execute(root, worker, plan):
         raise ValueError("Exception control failed")
-    groups = runner.read(root / "summary.json")["groups"]
+    summary = runner.read(root / "summary.json")
+    coverage_registry.verify(root, summary)
+    groups = summary["groups"]
     if len(groups) != 1:
         raise ValueError("Missing exception control")
     group = groups[0]

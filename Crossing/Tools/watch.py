@@ -19,6 +19,8 @@ import toolchain
 import player_native
 import unity_log
 import watch_graphics
+import watch_defaults
+import feature_evidence
 import watch_experiment
 import watch_stops as stops
 from watch_stops import require
@@ -193,7 +195,7 @@ def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, functional
                             simulationTicksPerSecond=(int(group[-1]["tick"]) - int(group[8]["tick"])) / elapsed,
                             collections=int(group[-1]["collections"]) - int(group[0]["collections"])))
     return dict(cycles=results, memory=counters, notes=[
-        "Offscreen camera, audio disabled. No displayed FPS measurement.",
+        "Offscreen camera. No displayed FPS or speaker output measurement.",
         "Windows include whole frame intervals after load. presentMs is LateUpdate preparation. updateMs includes stepMs and reportMs.",
         "publishMs covers queue, step, report and ready-to-poll time for completed batches. "
         "Report age runs from worker completion through submission, including repeated frames.",
@@ -280,7 +282,8 @@ def check_workload(folder, args, reference, seats, recordings):
 def live_result(folder, args, player):
     lines = (folder / "player.txt").read_text().splitlines()
     pairs = re.findall(r"\b(\w+)=(\S+)", "\n".join(lines))
-    fields = dict(pairs)
+    from workspace import unique
+    fields = unique(pairs)
     expected = dict(pov=stops.viewpoint(args.view, bool(args.workload)), lobby=args.lobby,
                     speedTenths=args.speed, warmupTicks=args.warmup_ticks)
     ticks, warmup = args.ticks, args.warmup_ticks
@@ -289,7 +292,6 @@ def live_result(folder, args, player):
         expected.update({key: reference[key] for key in (
             "seed", "board", "survey", "rules", "rate", "seats", "paired", "draw", "active", "startTick",
             "firstApplied", "openingFingerprint", "sourceSha256")})
-        require(sum(k in expected for k, _ in pairs) == len(expected), "Duplicated staged player input")
         ticks = warmup = reference["endTick"]
     else:
         expected.update(west=args.west, starts=args.starts, seed=args.seed, compact=int(args.compact))
@@ -297,7 +299,8 @@ def live_result(folder, args, player):
     result = analyze(folder, args.cycles, ticks, warmup, rate=int(fields["rate"]), speed=args.speed,
                      functional=bool(args.workload) and args.ticks < MIN_TIMING_TICKS)
     seats = stops.seat_rows(folder / "seats.csv", stops.live_roster(fields), args.cycles, ticks, warmup)
-    raw = ["case.json", "player.txt", "seats.csv", "memory.csv", "frames.csv", "unity.log"]
+    raw = ["case.json", "invocation.json", "player.txt", "seats.csv", "memory.csv", "frames.csv", "unity.log"]
+    result["device"] = watch_defaults.observe(folder, args, fields)
     result.update(player=lines, seats=seats, playerSha256=player, harness=harness())
     if args.record:
         recordings = [f"cycle-{i}.rcm" for i in range(args.cycles + 1)]
@@ -363,7 +366,7 @@ def check_stop(folder, args):
         header = file.read(24)
         file.seek(max(0, image.stat().st_size - 12))
         end = file.read()
-    if (header != b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", 1440, 900) or
+    if (header != b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", *stops.SIZE) or
             end != b"\0\0\0\0IEND\xaeB\x60\x82" or stop["frameSha256"] != digest(image)):
         raise ValueError("Wrong, incomplete or damaged Watch image")
     return stop
@@ -391,8 +394,12 @@ def parse_case(argv=None):
         return args
     parser = argparse.ArgumentParser(description=__doc__, epilog="For batch options use --batch PLAN --help.")
     parser.add_argument("--cycles", type=int, default=3)
-    parser.add_argument("--graphics", choices=tuple(watch_graphics.MODES), default="native",
-                        help="Verify actual Metal threading. The build control passes no override.")
+    parser.add_argument("--configuration", choices=("fixed", "defaults"), default="fixed",
+                        help="Live Watch reference or clean ordinary settings and offline audio")
+    parser.add_argument("--resolution", type=int, nargs=2, metavar=("WIDTH", "HEIGHT"), default=stops.SIZE,
+                        help="Live camera pixels. Replays keep the reference size.")
+    parser.add_argument("--graphics", choices=tuple(watch_graphics.MODES),
+                        help="Verify Metal threading (default native). The build control passes no mode switch.")
     parser.add_argument("--metal-walkers", choices=watch_graphics.WALKERS, default="production",
                         help="Check indirect walker commands on a functional stop or short workload")
     parser.add_argument("--ticks", type=int, help="Live duration. A staged workload defaults to its exact duration.")
@@ -425,6 +432,15 @@ def parse_case(argv=None):
     camera.add_argument("--camera", choices=["overview", "home"])
     camera.add_argument("--pose", type=float, nargs=6, metavar=("X", "Y", "Z", "RANGE", "PITCH", "YAW"))
     args = parser.parse_args(argv)
+    args.width, args.height = args.resolution
+    del args.resolution
+    if not all(0 < value < 2**31 for value in (args.width, args.height)):
+        parser.error("Resolution requires positive 32-bit dimensions")
+    if args.replay and (args.configuration != "fixed" or (args.width, args.height) != stops.SIZE):
+        parser.error("Replay requires the fixed configuration at the reference resolution")
+    # On this Mac even a player packaged for native jobs can start
+    # NonThreaded under -batchmode. Keep build as a separate unforced test.
+    args.graphics = args.graphics or "native"
     if args.workload is not None:
         if (args.verify_live_issues or not args.record or args.compact or
                 any(v is not None for v in (args.seed, args.starts, args.west))):
@@ -523,12 +539,7 @@ def player_environment(folder, config):
     tmp.mkdir(mode=0o700)
     env = {k: v for k, v in os.environ.items() if not k.startswith("CROSSING_WATCH_") and k != "ATLAS_INSPECTION"}
     env.update(HOME=str(home), CFFIXED_USER_HOME=str(home), TMPDIR=str(tmp) + "/", DOTNET_CLI_HOME=str(home))
-    for key, value in config.items():
-        if value is None:
-            continue
-        if isinstance(value, list):
-            value = ",".join(map(str, value))
-        env["CROSSING_WATCH_" + key.upper()] = str(int(value) if isinstance(value, bool) else value)
+    env.update(watch_defaults.controls(config))
     return env
 
 
@@ -572,8 +583,7 @@ def capture(args, folder, config, plan, available, leases=None):
         available()
         isolation.check("watch-start")
         try:
-            command = [PLAYER, "-batchmode", "-force-metal", *watch_graphics.MODES[args.graphics][0],
-                       "-noaudio", "-logFile", log]
+            command = watch_defaults.command(PLAYER, args, log)
             settings = None
             if "CROSSING_EXPERIMENT" in environment:
                 require(args.sequence, "Experiments require a Watch sequence")
@@ -584,6 +594,8 @@ def capture(args, folder, config, plan, available, leases=None):
             workers = os.getenv("MERIDIAN_JOB_WORKERS")
             if workers:
                 command.extend(["-job-worker-count", workers])
+            if not args.replay:
+                watch_defaults.invocation(folder, command, environment, player_backend())
             if leases is not None:
                 leases.append(lease)
                 require(isolation.owned(resource, project) == resource and workers
@@ -607,7 +619,7 @@ def capture(args, folder, config, plan, available, leases=None):
         watch_experiment.confirm(folder, settings, timing=timed_replay)
     elif timed_replay:
         require(watch_experiment.readback_matches(folder, text, "sync"), "Missing synchronous readback evidence")
-    watch_graphics.confirm(folder, args, text, player_backend(), workers)
+    return watch_graphics.confirm(folder, args, text, player_backend(), workers)["features"]
 
 
 def player_backend():
@@ -851,8 +863,9 @@ def run_sequence(job):
 def harness():
     import numpy
     import PIL
+    import watch_metal
     files = (__file__, watch_experiment.__file__, stops.__file__, submissions.__file__, isolation.__file__, toolchain.__file__,
-             watch_graphics.__file__, unity_log.__file__, player_native.__file__)
+             watch_graphics.__file__, watch_defaults.__file__, watch_metal.__file__, unity_log.__file__, player_native.__file__, feature_evidence.__file__)
     return dict(inputs={p.name:digest(p) for p in map(Path, files)}, numpy=numpy.__version__,
                 pillow=PIL.__version__, python=sys.version)
 
@@ -1019,7 +1032,7 @@ def main():
             stops.bound(folder, recording, plan)
     available()
     try:
-        capture(args, folder, config, plan, available)
+        features = capture(args, folder, config, plan, available)
         if args.sequence:
             available()
             result = stops.verify(folder, recording, plan)
@@ -1028,9 +1041,12 @@ def main():
                 result["comparison"] = stops.compare(Path(args.compare), folder)
         elif args.replay:
             result = check_stop(folder, args)
+            # Single-stop consumers compare summary.json to the exact player record.
+            (folder / "features.json").write_bytes(stops.canonical(features))
         else:
             available()
             result = live_result(folder, args, contents)
+            result["features"] = features
     except Exception as exc:
         if args.sequence:
             stops.failure(folder, exc)

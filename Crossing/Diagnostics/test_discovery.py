@@ -1,3 +1,4 @@
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,6 +23,41 @@ class ProofTests(unittest.TestCase):
             discovery.finish(root, discovery.analyze(root, paths), {})
             self.assertEqual(runner.read(root / "summary.json")["winners"], {str(third):1, "draw":1})
             self.assertIn(f"Seat {third} wins 1 · Draws 1", (root/"summary.md").read_text())
+
+    def test_reports_recheck_core_coverage_against_the_passing_receipts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            case = root / "first"
+            case.mkdir()
+            raw = case / "coverage.json"
+            runner.save(raw, dict(version=1, complete=True, ticks=10, counts={"damage":3}, first={"damage":4}))
+            runner.save(case / "report.json", dict(status="passed", kind="window", tick=10,
+                                                    coverageHash=hashlib.sha256(raw.read_bytes()).hexdigest()))
+            groups = discovery.analyze(root, [case])
+            collection = root / "collection.json"
+            original = collection.read_bytes()
+            for key, field, label in (("network", "status", "unsupported"), ("audio", "capability", "unsupported"),
+                                      ("rendering", "result", "verified"), ("combat", "events", 4),
+                                      ("memory", "events", 0), ("repair", "events", False)):
+                with self.subTest(key=key, field=field):
+                    altered = runner.read(collection)
+                    altered["coverage"][key][field] = label
+                    runner.save(collection, altered)
+                    with self.assertRaisesRegex(ValueError, "Misclassified"):
+                        discovery.finish(root, groups, {})
+                    self.assertFalse((root / "summary.md").exists())
+                    self.assertFalse((root / "summary.json").exists())
+                    collection.write_bytes(original)
+            discovery.finish(root, groups, {})
+            summary = runner.read(root / "summary.json")
+            discovery.coverage_registry.verify(root, summary)
+            text = (root / "summary.md").read_text()
+            self.assertIn("|network|uninstrumented|no Core signal|—|—|", text)
+            self.assertIn("|combat|exercised|activity recorded|1|3|", text)
+            self.assertNotIn("unsupported", text)
+            raw.write_bytes(raw.read_bytes() + b" ")
+            with self.assertRaisesRegex(ValueError, "Changed coverage receipt"):
+                discovery.coverage_registry.verify(root, summary)
 
     def test_blind_signal(self):
         alert = dict(status="incident", kind="invariant",

@@ -121,7 +121,7 @@ namespace Crossing.Editor
         public static void VerifyDeferredTargets()
         {
             RequireMetal();
-            var inset = new RenderTexture(64, 36, 24);
+            var inset = ViewRig.CreateInset();
             var root = new GameObject("Inactive river lens");
             var lens = root.AddComponent<Camera>();
             var command = new GameObject("Command lens").AddComponent<Camera>();

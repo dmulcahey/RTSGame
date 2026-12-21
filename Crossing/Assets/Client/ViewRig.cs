@@ -1,5 +1,6 @@
 #nullable enable
 using UnityEngine;
+using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.RenderGraphModule;
 using UnityEngine.Rendering.Universal;
@@ -9,6 +10,9 @@ namespace Crossing
 {
     internal sealed class ViewRig
     {
+        // The desktop URP asset uses 64-bit HDR. URP inherits an offscreen
+        // texture's format even for lighting *before* its SDR tone map.
+        internal const GraphicsFormat SceneFormat = GraphicsFormat.R16G16B16A16_SFloat;
         public readonly Camera Tactical, Close;
         internal Camera DeckMirror => commandMirror.Lens;
         public readonly RenderTexture Inset;
@@ -27,6 +31,7 @@ namespace Crossing
         private double nextInset;
         private bool cut;
         private readonly Volume lens;
+        private readonly Tonemapping tone;
         private readonly RiverMirror commandMirror, closeMirror;
         private readonly WaterDepth? waterDepth;
         private DepthOfField? depthOfField;
@@ -171,6 +176,32 @@ namespace Crossing
             }
         }
 
+        // URP updates the volume stack immediately after beginCameraRendering.
+        // Only the presenting lens can emit an HDR signal. The other lens,
+        // mirrors and Watch retain linear lighting and no display transfer.
+        private void BeginRendering(ScriptableRenderContext context, Camera camera)
+        {
+            if ((camera == Tactical || camera == Close) && camera.targetTexture == null)
+                ConfigureOutput(tone, RidgeDisplay.Active, RidgeDisplay.PaperWhite,
+                    RidgeDisplay.MinLuminance, RidgeDisplay.MaxLuminance);
+            BeginApertures(context,camera);
+        }
+
+        internal static void ConfigureOutput(Tonemapping grading, bool active, float paper, float low, float peak)
+        {
+            // URP divides by paper white. While a surface is switching, keep
+            // the volume's own defaults for missing or contradictory metadata.
+            bool range = active && low >= 0 && peak > low && !float.IsInfinity(peak);
+            bool white = active && paper > 0 && !float.IsInfinity(paper)
+                && (!range || (paper > low && paper <= peak));
+            grading.detectPaperWhite.Override(white);
+            grading.detectBrightnessLimits.Override(range);
+            // ACES exposes only these three fixed output transforms. Use the
+            // largest within the peak, falling back to its lowest preset.
+            grading.acesPreset.Override(range && peak >= 4000 ? HDRACESPreset.ACES4000Nits :
+                range && peak >= 2000 ? HDRACESPreset.ACES2000Nits : HDRACESPreset.ACES1000Nits);
+        }
+
         private void BeginApertures(ScriptableRenderContext context,Camera camera)
         {
             // A nested mirror or probe temporarily hides its caller's table.
@@ -207,6 +238,7 @@ namespace Crossing
                 var data = camera.GetUniversalAdditionalCameraData();
                 if (renderer >= 0) data.SetRenderer(renderer);
                 data.renderPostProcessing = true;
+                data.allowHDROutput = true;
                 data.antialiasing = AntialiasingMode.SubpixelMorphologicalAntiAliasing;
                 data.antialiasingQuality = AntialiasingQuality.High;
                 camera.allowHDR = true;
@@ -224,6 +256,8 @@ namespace Crossing
                 return volume;
             }
             var lighting = Layer("RiverLight", 0);
+            if (!lighting.profile.TryGet(out tone) || !tone.active || tone.mode.value != TonemappingMode.ACES)
+                throw new System.InvalidOperationException("RiverLight requires its ACES grade.");
             lighting.profile.TryGet(out occlusion);
             lens = Layer("FieldLens", 24);
             lens.profile.TryGet(out depthOfField);
@@ -232,7 +266,7 @@ namespace Crossing
             Close.GetUniversalAdditionalCameraData().volumeLayerMask = 1 | (1 << 24);
             commandMirror = new RiverMirror(Tactical, "A",renderer,landscape.WideRiver);
             closeMirror = new RiverMirror(Close, "B",renderer,landscape.WideRiver);
-            RenderPipelineManager.beginCameraRendering += BeginApertures;
+            RenderPipelineManager.beginCameraRendering += BeginRendering;
             RenderPipelineManager.endCameraRendering += EndApertures;
             if (landscape.WideRiver && GraphicsSettings.TryGetRenderPipelineSettings<UniversalRendererResources>(
                 out var resources) && resources.copyDepthPS)
@@ -241,8 +275,7 @@ namespace Crossing
                 RenderPipelineManager.beginCameraRendering += RefreshWaterDepth;
             }
             Close.farClipPlane = 260;
-            Inset = new RenderTexture(640, 360, 24, RenderTextureFormat.ARGB32)
-            { name = "Independent field feed", antiAliasing = 1 };
+            Inset = CreateInset();
             SetQuality(true);
             Track(false);
             Home();
@@ -326,7 +359,7 @@ namespace Crossing
 
         public void Dispose()
         {
-            RenderPipelineManager.beginCameraRendering -= BeginApertures;
+            RenderPipelineManager.beginCameraRendering -= BeginRendering;
             RenderPipelineManager.endCameraRendering -= EndApertures;
             apertureIndex.Dispose();
             RenderPipelineManager.beginCameraRendering -= RefreshWaterDepth;
@@ -340,12 +373,19 @@ namespace Crossing
             Object.Destroy(Feed);
         }
 
+        internal void CutHistory()
+        {
+            RidgeMetalHistory.Cut(Tactical);
+            RidgeMetalHistory.Cut(Close);
+            RidgeMetalHistory.Cut(commandMirror.Lens);
+            RidgeMetalHistory.Cut(closeMirror.Lens);
+        }
+
         public void SetQuality(bool high)
         {
+            if (Quality != high) CutHistory();
             Quality = high;
-            Application.targetFrameRate = high ? 60 : 120;
-            QualitySettings.vSyncCount = 0;
-            var pipeline = (UniversalRenderPipelineAsset)QualitySettings.renderPipeline;
+            var pipeline = (UniversalRenderPipelineAsset)GraphicsSettings.currentRenderPipeline;
             if (pipeline)
             {
                 pipeline.msaaSampleCount = 1;
@@ -359,6 +399,9 @@ namespace Crossing
             if (occlusion != null) occlusion.intensity = high ? 1.55f : 0;
         }
 
+        internal static RenderTexture CreateInset() => new RenderTexture(640, 360, 24, SceneFormat)
+            { name = "Independent field feed", antiAliasing = 1 };
+
         // Assigning a camera target can allocate it even while the camera is disabled.
         // Rescue primes the feed at startup. Ridge uses only the command lens.
         internal static void PrepareInset(Camera tactical, Camera close, RenderTexture inset,
@@ -367,6 +410,8 @@ namespace Crossing
             var target = wideRiver && !follow ? null : inset;
             if (target != null && !target.IsCreated() && !target.Create())
                 throw new System.InvalidOperationException("Cannot create " + target.name);
+            if (target != null && (target.graphicsFormat != SceneFormat || target.sRGB))
+                throw new System.InvalidOperationException("Field feed must retain linear FP16 lighting.");
             // An unbound camera renders to the display. Disable the inactive
             // lens before detaching its feed, including before the first Present.
             if (target == null) close.enabled = false;

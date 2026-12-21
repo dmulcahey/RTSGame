@@ -11,7 +11,14 @@ namespace Crossing
     {
         public static readonly Color Mint = Rgb(0x79F1CF), Amber = Rgb(0xFFD085),
             Ink = Rgb(0x07191F), White = Rgb(0xF2F5EF), Quiet = Rgb(0xB0C7CA),
-            Hair = Rgb(0x58777C, .7f), Panel = Rgb(0x0B1B22, .95f), Blue = Rgb(0x18323B);
+            Hair = Rgb(0x58777C, .7f), Blue = Rgb(0x18323B);
+        // URP composites IMGUI in display nits before the output transfer.
+        // Under HDR even a small leak of a bright reflection can wash out
+        // paper-white text. Only the text backings need to be opaque.
+        internal static Color PanelColor(bool hdr) => Rgb(0x0B1B22, hdr ? 1 : .95f);
+        internal static Color SlateColor(bool hdr) => Rgb(0x0A1820, hdr ? 1 : .91f);
+        public static Color Panel => PanelColor(RidgeDisplay.Active);
+        public static Color Slate => SlateColor(RidgeDisplay.Active);
         private readonly Dictionary<int, GUIStyle> styles = new Dictionary<int, GUIStyle>();
         private readonly List<(Rect box, Action? action)> hits = new List<(Rect, Action?)>(100);
         private Font sans = null!, mono = null!, title = null!;
@@ -234,7 +241,7 @@ namespace Crossing
 
         // Command surfaces leave the world visible between independent
         // groups. Only a painted rectangle can consume a pointer event.
-        public static readonly Color Slate=Rgb(0x0A1820,.91f), Rule=Rgb(0xABCED4,.24f);
+        public static readonly Color Rule=Rgb(0xABCED4,.24f);
         public void Surface(Rect area)
         {
             Fill(area,Slate);

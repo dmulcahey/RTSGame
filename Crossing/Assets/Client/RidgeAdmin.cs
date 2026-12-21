@@ -15,7 +15,7 @@ namespace Crossing
         private RidgePresets personalRules = null!;
         private Local localSettings=null!;
         private bool localPanel,confirmLocalReset;
-        private Local.Field localField=Local.Workload;
+        private Local.Field localField=Local.Hdr;
         private string? localEntry;
         private RidgeConfig adminNext = RidgeConfig.Standard;
         private bool WorldLimits => view == null || view.Layout.WorldScale;
@@ -61,7 +61,7 @@ namespace Crossing
         {
             adminPages.Clear();
             adminGroups.Clear();
-            if (!Application.isBatchMode) keys.Load(profile);
+            if (!Application.isBatchMode || Local.OrdinaryDefaults) keys.Load(profile);
             personalRules = new RidgePresets(Path.Combine(profile, "RidgeRules"), worldScale: true);
             library = new MatchLibrary(Path.Combine(profile, "RidgeMatches"));
             if (!personalRules.TryBoot(out adminNext, out adminError)) adminNext = RidgeConfig.Standard;
@@ -528,9 +528,10 @@ namespace Crossing
 
         private void SetLocalPanel(bool open)
         {
-            if (!adminOpen || adminClosing || open && (adminNaming || issueDraft!=null)) return;
+            if (open && ((!controlsOpen && (!adminOpen || adminClosing)) ||
+                adminNaming || issueDraft!=null || captureKey.HasValue)) return;
             localPanel=open;
-            localField=Local.Workload;
+            localField=Local.Hdr;
             localEntry=null;
             confirmLocalReset=false;
             ui.Blur();
@@ -557,7 +558,7 @@ namespace Crossing
         {
             if (!localPanel || !Local.TryField(key,out var field) || localSettings.IsLocked(key)) return;
             int stride=RidgeBindings.Shift ? 5 : 1;
-            int value=Mathf.Clamp(localSettings[field]+direction*stride*field.Step,field.Min,field.Max);
+            int value=field.Adjust(localSettings[field],direction*stride);
             localSettings.TrySet(key,value);
             SelectLocal(field);
         }
@@ -612,17 +613,79 @@ namespace Crossing
             return new Rect(right ? x+684 : x,y+119+index*step,660,step-3);
         }
 
+        internal static Rect OutputLine(float x,float y,bool detail)=>
+            new Rect(x+290,y+(detail ? 29 : 3),804,25);
+
+        internal static Rect OutputOption(Rect row,Local.Field field,int value)
+        {
+            const float start=440,gap=4;
+            float step=(row.width-start+gap)/(field.Max-field.Min+1);
+            return new Rect(row.x+start+(value-field.Min)*step,row.y,step-gap,row.height);
+        }
+
+        internal static Rect ScreenButton(float x,float y)=>new Rect(x+1144,y+527,200,39);
+
+        internal static string RefreshCaption(double nominal,double low,double high)
+        {
+            string rate=double.IsFinite(nominal) && nominal>0 ?
+                FormattableString.Invariant($"Refresh {nominal:0.##} Hz") : "Refresh unknown";
+            if (double.IsFinite(low) && low>0 && double.IsFinite(high) && high>low)
+                rate+=FormattableString.Invariant($"    /    Display range {low:0.##}–{high:0.##} Hz");
+            return rate;
+        }
+
+        private void DrawOutput(float x,float y,bool editable)
+        {
+            uint generation=RidgeDisplay.Generation;
+            ui.Fit(new Rect(x+684,y+527,448,39),RidgeDisplay.ScreenName,18,White,true);
+            LocalButton(ScreenButton(x,y),"Next display",()=>
+            {
+                if (generation==RidgeDisplay.Generation && RidgeDisplay.CanMove) RidgeDisplay.MoveNext();
+            },enabled:editable && RidgeDisplay.CanMove);
+            ui.Fit(new Rect(x+684,y+571,660,25),RefreshCaption(RidgeDisplay.RefreshHz,
+                RidgeDisplay.MinRefreshHz,RidgeDisplay.MaxRefreshHz),16,Mint);
+            float scale=RidgeOutput.Scale;
+            int cap=Application.targetFrameRate;
+            string render=scale>0 && float.IsFinite(scale) ? $"Render scale {scale*100:0.#}%" : "Render scale unknown";
+            string limit=cap>0 ? $"App target {cap} fps" : "App target automatic";
+            ui.Fit(new Rect(x+684,y+598,660,25),
+                render+"    /    "+limit+"    /    Auto scaling requires adaptive workload",16,Quiet);
+        }
+
+        // The Controls route is available in multiplayer, Watch and replays.
+        // Never enter Admin, pause a match or authorize a host edit from here.
+        private void LocalButton(Rect box,string text,Action action,bool primary=false,
+            bool enabled=true,int size=16,bool active=false)
+        {
+            if (!controlsOpen)
+            {
+                AdminButton(box,text,action,primary,enabled,size,active);
+                return;
+            }
+            int epoch=adminEpoch;
+            var owner=session;
+            var spectator=watch;
+            ui.Button(box,text,()=>
+            {
+                if (localPanel && controlsOpen && epoch==adminEpoch && owner==session &&
+                    spectator==watch && issueDraft==null) action();
+            },primary,enabled,active,size);
+        }
+
         private void DrawLocal(Rect full)
         {
             ui.Fill(full,new Color(.02f,.06f,.08f,.7f));
             ui.Block(full);
             float x=(ui.W-1344)*.5f,y=(ui.H-766)*.5f;
             ui.Card(new Rect(x-22,y,1388,766));
-            ui.Text(new Rect(x,y+11,400,43),"Device settings",28,White,true);
+            ui.Text(new Rect(x,y+11,282,43),"Device settings",28,White,true);
+            ui.Fit(OutputLine(x,y,false),RidgeDisplay.Output,18,Mint,true);
+            ui.Fit(OutputLine(x,y,true),RidgeDisplay.Detail,16,White);
             ui.Text(new Rect(x,y+54,1320,26),
-                "Presentation changes now. Orders use new preferences on the next request. Link settings apply on the next connection.",17,Quiet);
+                "Auto uses HDR when available. Order preferences apply to the next request. Link settings apply to the next connection.",17,Quiet);
             bool editable=localEntry==null && !confirmLocalReset;
-            AdminButton(new Rect(x+1112,y+12,232,39),"Back to Admin",()=>SetLocalPanel(false),enabled:editable);
+            LocalButton(new Rect(x+1112,y+12,232,39),controlsOpen ? "Back to controls" : "Back to Admin",
+                ()=>SetLocalPanel(false),enabled:editable);
             ui.Label(x,y+91,"PRESENTATION",Mint);
             ui.Label(x+684,y+91,"THERMAL, MEMORY AND DIAGNOSTICS",Mint,640);
             foreach (var f in Local.Fields)
@@ -633,11 +696,30 @@ namespace Crossing
                 if (f==Local.ReferenceDepth) ui.Label(left,top-28,"LINK    /    NEXT CONNECTION",Mint,520);
                 bool locked=localSettings.IsLocked(f.Key);
                 int value=localSettings[f];
-                AdminButton(new Rect(left,top,296,row.height),f.Label,()=>SelectLocal(f),enabled:editable,active:f==localField);
+                LocalButton(new Rect(left,top,296,row.height),f.Label,()=>SelectLocal(f),enabled:editable,active:f==localField);
                 ui.Fit(new Rect(left+310,top,123,row.height),f.Format(value),17,
                     value==localSettings.Initial(f) ? White : Amber,true);
-                ui.Label(left+440,top+8,locked ? "Launch override" : f.Min+" – "+f.Max,locked ? Amber : Quiet,196);
+                if ((f==Local.Hdr || f==Local.Quality || f==Local.DynamicResolution) && !locked)
+                {
+                    for (int i=f.Min;i<=f.Max;i++)
+                    {
+                        int choice=i;
+                        LocalButton(OutputOption(row,f,choice),f.Format(choice),()=>
+                        {
+                            if (localSettings.TrySet(f.Key,choice)) SelectLocal(f);
+                        },enabled:editable,active:value==choice,size:14);
+                    }
+                }
+                else if (f==Local.Pacing)
+                {
+                    string cap="Target "+localSettings.TargetFps(RidgeDisplay.RefreshHz)+" fps";
+                    ui.Fit(new Rect(left+440,top,220,row.height),locked ? "Locked   /   "+cap : cap,15,
+                        locked ? Amber : Mint);
+                }
+                else ui.Label(left+440,row.center.y-11,locked ? "Launch override" : f.Min+" – "+f.Max,
+                    locked ? Amber : Quiet,196);
             }
+            DrawOutput(x,y,editable);
             ui.Fill(new Rect(x,y+633,1344,1),Hair);
             var field=localField;
             int current=localSettings[field],initial=localSettings.Initial(field);
@@ -646,25 +728,26 @@ namespace Crossing
             if (confirmLocalReset)
             {
                 ui.Text(new Rect(x+305,y+646,579,41),"Reset all unlocked device settings?",18,Amber);
-                AdminButton(new Rect(x+884,y+646,175,41),"Cancel",BackLocal);
-                AdminButton(new Rect(x+1072,y+646,272,41),"Restore defaults",()=>{localSettings.Reset(); BackLocal();},true);
+                LocalButton(new Rect(x+884,y+646,175,41),"Cancel",BackLocal);
+                LocalButton(new Rect(x+1072,y+646,272,41),"Restore defaults",()=>{localSettings.Reset(); BackLocal();},true);
             }
             else if (localEntry!=null)
             {
                 bool valid=int.TryParse(localEntry,out int n) && field.Accepts(n);
-                ui.Text(new Rect(x+305,y+646,178,41),localEntry+"│",20,valid ? White : Amber);
-                ui.Fit(new Rect(x+486,y+646,381,41),field.Hint(),16,Quiet);
-                AdminButton(new Rect(x+884,y+646,175,41),"Cancel",BackLocal);
-                AdminButton(new Rect(x+1072,y+646,272,41),"Apply value",CommitLocal,true,valid);
+                float width=field==Local.Pacing ? 70 : 178;
+                ui.Fit(new Rect(x+305,y+646,width,41),localEntry+"│",20,valid ? White : Amber);
+                ui.Fit(new Rect(x+308+width,y+646,559-width,41),field.Hint(),16,Quiet);
+                LocalButton(new Rect(x+884,y+646,175,41),"Cancel",BackLocal);
+                LocalButton(new Rect(x+1072,y+646,272,41),"Apply value",CommitLocal,true,valid);
             }
             else
             {
-                AdminButton(new Rect(x+305,y+646,58,41),"−",()=>AdjustLocal(field.Key,-1),enabled:change && current>field.Min,size:22);
-                AdminButton(new Rect(x+371,y+646,180,41),field.Format(current),BeginLocalEntry,true,change);
-                AdminButton(new Rect(x+559,y+646,58,41),"+",()=>AdjustLocal(field.Key,1),enabled:change && current<field.Max,size:22);
-                AdminButton(new Rect(x+634,y+646,270,41),"Default   ·   "+field.Format(initial),
+                LocalButton(new Rect(x+305,y+646,58,41),"−",()=>AdjustLocal(field.Key,-1),enabled:change && current>field.Min,size:22);
+                LocalButton(new Rect(x+371,y+646,180,41),field.Format(current),BeginLocalEntry,true,change);
+                LocalButton(new Rect(x+559,y+646,58,41),"+",()=>AdjustLocal(field.Key,1),enabled:change && current<field.Max,size:22);
+                LocalButton(new Rect(x+634,y+646,270,41),"Default   ·   "+field.Format(initial),
                     ()=>localSettings.TrySet(field.Key,initial),enabled:change && current!=initial);
-                AdminButton(new Rect(x+1072,y+646,272,41),"Restore defaults…",()=>{confirmLocalReset=true; ++adminEpoch;});
+                LocalButton(new Rect(x+1072,y+646,272,41),"Restore defaults…",()=>{confirmLocalReset=true; ++adminEpoch;});
             }
             ui.Label(x,y+697,field.Key+"   /   "+localSettings.Status,Mint,1300);
             ui.Fit(new Rect(x,y+722,1310,28),localEntry!=null ? "Enter applies a valid value. Esc cancels." :

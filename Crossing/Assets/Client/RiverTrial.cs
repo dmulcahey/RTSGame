@@ -45,6 +45,7 @@ namespace Crossing
             var frame = new WaitForEndOfFrame();
             if (low) rig.Waterline();
             for (int i = 0; i < 60; i++) yield return frame;
+            if (display.Switching) { yield return AwaitDisplay(); yield return frame; }
             Shelter();
             Dispatch();
             int start = drill.Tick;
@@ -52,6 +53,12 @@ namespace Crossing
             {
                 FrameTimingManager.CaptureFrameTimings();
                 yield return frame;
+            }
+            if (!display.Lock())
+            {
+                Debug.LogError("Cannot establish a stable display mode for both river passes.");
+                Application.Quit(3);
+                yield break;
             }
             int width = Screen.width, height = Screen.height;
             double prior = Clock;
@@ -65,7 +72,7 @@ namespace Crossing
                 simulation[i] = drill.Tick - start;
                 if (FrameTimingManager.GetLatestTimings(1, latest) == 1) timings[i] = latest[0];
                 if (low) rig.Navigate(0, Vector2.zero, .0175f);
-                if (Screen.width != width || Screen.height != height)
+                if (!display.Locked || Screen.width != width || Screen.height != height)
                 {
                     Debug.LogError("Surface changed during river profile");
                     Application.Quit(3);

@@ -5,7 +5,7 @@ description: Record, restore, branch, upgrade and verify The Crossing's authorit
 
 # Investigate a simulation
 
-Start with the failing bundle or original recording and receipt. Preserve the executable, adjacent libraries, configuration and prior evidence. Histories expose both seats. Keep them private, outside Git, publications, player libraries and live messages.
+Start with the failing bundle or original recording and receipt. Preserve the executable, adjacent libraries, configuration and prior evidence. Histories can expose every participant, including private commands and sightings. Keep them private, outside Git, publications, player libraries and live messages.
 
 ## Choose the smallest check
 
@@ -34,6 +34,8 @@ Use exact `key` values from the suite list. Old command aliases and `CROSSING_<s
 When a measurement delays admission, set [`--wait SECONDS`](../../../Crossing/Tools/Scheduling.md#run-and-diagnose) on the profile, preflight or batch. Each request gets that wait, including build preparation. Keep `--timeout` for command execution on profiles and batches.
 
 Review `affected.checks`, `affected.followup` and the selected providers. Keep the `--changed` arguments and replace `--plan` with `--out "$run"`. Native selections such as RidgeFormation require the verified helper and `--allow-native 1`. Reuse shared compilation. For the [full backstop](../../../Crossing/README.md#project-checks) pass `--audit-selection "$run"` on the same sealed inputs. Inspect `summary.json` for missing coverage and changed results. Correct a missed dependency in the selector and exercise the original failure.
+
+For multiplayer changes, inspect the recording’s participant IDs, teams, banks, factions and controllers. Verify every authorized perspective and reject a viewer outside the roster. Preserve the paired behavior and add [private roster controls](../../../Crossing/Tools/Scale.md#use-a-private-active-roster). From `Crossing`, run `Tools/scenario.sh batch --out "$cases/roster" ROSTER_FFA ROSTER_TEAMS ROSTER_SITES ROSTER_AVAILABILITY ROSTER_AI_ORDERS ROSTER_WIRE`. Check three-seat free play for third-seat victory and independent knowledge. Verify eight legal starts, every private report, denied access and the refusal when only seven sites fit. Use the host’s validated deployment for successful starts. Reserve hand-authored invalid placements for rejection tests.
 
 ## Change a rule or limit
 

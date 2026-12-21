@@ -1,0 +1,115 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
+
+namespace Crossing
+{
+    // One history per real lens. Cuts survive frames without a drawable or a
+    // submission. Unity increments resetHistoryFrames on every true assignment,
+    // so coalesce all cuts and arm once, on the render that will consume them.
+    internal sealed class RidgeMetalHistory : IDisposable
+    {
+        private sealed class State
+        {
+            internal bool Pending=true;
+            internal RidgeMetalHistory? Reader;
+        }
+        private static readonly ConditionalWeakTable<Camera,State> Lenses=new();
+        internal static void Cut(Camera lens)
+        {
+            if (!lens) return;
+            var state=Lenses.GetValue(lens,static _ => new State());
+            state.Pending=true;
+            state.Reader?.Forget();
+        }
+
+        private readonly Camera lens;
+        private readonly State state;
+        private HashSet<RidgeActorKey> prior=new(), visible=new();
+        private DuelView? previous;
+        private RenderTexture? surface;
+        private int width, height;
+        private float scale;
+        private bool inFlight;
+        internal int Generation { get; private set; }
+        internal bool Reset { get; private set; }
+        internal const string Temporal="apple.metalfx-temporal";
+
+        internal RidgeMetalHistory(Camera camera)
+        {
+            lens=camera;
+            state=Lenses.GetValue(camera,static _ => new State());
+            if (state.Reader!=null) throw new InvalidOperationException("Overlapping temporal camera owners.");
+            state.Reader=this;
+            state.Pending=true;
+        }
+
+        private void Forget()
+        {
+            previous=null;
+            prior.Clear();
+            visible.Clear();
+        }
+
+        internal void Prepare(DuelView report, bool cut, float requestedScale)
+        {
+            if (state.Reader!=this || inFlight)
+                throw new InvalidOperationException("Stale or overlapping camera history.");
+            int w=lens.pixelWidth,h=lens.pixelHeight;
+            bool reset=state.Pending || cut || previous==null || !RidgeSelection.SameSession(previous,report) ||
+                previous.PublicAudience!=report.PublicAudience || previous.Seat!=report.Seat ||
+                previous.Tick>report.Tick || surface!=lens.targetTexture || w!=width || h!=height || requestedScale!=scale;
+            visible.Clear();
+            foreach (var actor in report.Units)
+                if (actor.Health>0 && !actor.Concealed) visible.Add(new RidgeActorKey(report,actor));
+            reset |= !prior.IsSubsetOf(visible);
+            (prior,visible)=(visible,prior);
+            visible.Clear();
+            previous=report;
+            surface=lens.targetTexture;
+            width=w;
+            height=h;
+            scale=requestedScale;
+            Reset=reset;
+            state.Pending=false;
+            inFlight=true;
+        }
+
+        internal void Arm(UniversalAdditionalCameraData data)
+        {
+            if (!inFlight || state.Pending || data.gameObject!=lens.gameObject)
+                throw new InvalidOperationException("Cut or lens changed during temporal submission.");
+            if (Reset && !data.resetHistory) data.resetHistory=true;
+        }
+
+        internal void Complete(bool observedReset)
+        {
+            if (!inFlight || state.Pending || Reset && !observedReset)
+                throw new InvalidOperationException("Temporal history failed to reset at the camera boundary.");
+            if (observedReset) Generation=checked(Generation+1);
+            inFlight=false;
+        }
+
+        public void Dispose()
+        {
+            if (state.Reader!=this) return;
+            state.Reader=null;
+            state.Pending=true;
+            Forget();
+        }
+
+        // Select on the owning camera only. The graph witness separately
+        // validates context creation, actual output, resolution and reset.
+        internal static void Select(UniversalRenderPipeline urp, UniversalRenderPipelineAsset asset,
+                                    string id,float renderScale)
+        {
+            asset.renderScale=renderScale;
+            if (asset.renderScale!=renderScale || !urp.SetUpscaler(id))
+                throw new InvalidOperationException($"Requested upscaler {id} or scale {renderScale} unavailable.");
+        }
+    }
+}

@@ -9,6 +9,10 @@ namespace Crossing
     public sealed partial class CommandPost : MonoBehaviour
     {
         private Drill drill = null!;
+        private RidgeDisplay display = null!;
+        private RidgeLocalSettings preferences = null!;
+        private uint displayGeneration;
+        private void OnApplicationPause(bool paused) { if (!paused) display?.Invalidate(); }
         private LocalLink? server;
         private ValleyScene valley = null!;
         private ViewRig rig = null!;
@@ -41,7 +45,10 @@ namespace Crossing
         {
             Application.runInBackground = true;
             RiverMirror.Configure();
-            checkPointer = Array.IndexOf(Environment.GetCommandLineArgs(), "-crossing-click-check") >= 0;
+            string[] args = Environment.GetCommandLineArgs();
+            preferences ??= new RidgeLocalSettings(args, Application.isBatchMode ? null : Application.persistentDataPath);
+            display = RidgeDisplay.Open(preferences, args);
+            checkPointer = Array.IndexOf(args, "-crossing-click-check") >= 0;
             if (checkPointer) WindowPointer.Start();
             var rules = JsonUtility.FromJson<Rules>(File.ReadAllText(
                 Path.Combine(Application.streamingAssetsPath, "field-rules.json")));
@@ -50,6 +57,9 @@ namespace Crossing
             sounds = gameObject.AddComponent<FieldAudio>();
             valley = new ValleyScene(transform);
             rig = new ViewRig(transform, valley);
+            displayGeneration = RidgeDisplay.Generation;
+            RidgeOutput.Pace(preferences, RidgeDisplay.RefreshHz);
+            rig.SetQuality(preferences[RidgeLocalSettings.Quality] != 0);
             sounds.PrepareImpacts(ValleySpray.Contacts);
             formation = new FormationView(valley);
             guide = new Guide();
@@ -58,8 +68,25 @@ namespace Crossing
             StartExercise();
         }
 
+        internal void StartRescue(RidgeLocalSettings local)
+        {
+            preferences = local;
+            // Normally Awake deferred the first Start. A previously started
+            // drill needs a fresh window owner when it resumes.
+            if (rig != null)
+            {
+                display = RidgeDisplay.Open(preferences, Environment.GetCommandLineArgs());
+                displayGeneration = RidgeDisplay.Generation;
+                RidgeOutput.Pace(preferences, RidgeDisplay.RefreshHz);
+                rig.SetQuality(preferences[RidgeLocalSettings.Quality] != 0);
+                rig.CutHistory();
+            }
+            enabled = true;
+        }
+
         private void OnDestroy()
         {
+            display?.Dispose();
             server?.Dispose();
             if (checkPointer || trial != null) WindowPointer.Stop();
             valley?.Dispose();
@@ -137,6 +164,13 @@ namespace Crossing
         private void Update()
         {
             double now = Time.realtimeSinceStartupAsDouble;
+            display.Update();
+            if (displayGeneration != RidgeDisplay.Generation)
+            {
+                displayGeneration = RidgeDisplay.Generation;
+                rig.CutHistory();
+                if (trial == null && !scriptedReview) RidgeOutput.Pace(preferences, RidgeDisplay.RefreshHz);
+            }
             if (scriptedReview || checkPointer || trial != null) RecordDisplay();
             double elapsed = recordRiver ? 1.0 / Drill.Hz :
                 profileRiver ? .5 / Drill.Hz : Math.Min(.25, now - lastTime);
@@ -370,27 +404,16 @@ namespace Crossing
         private bool checkPointer;
         private int loggedWidth, loggedHeight;
         private FullScreenMode? loggedMode;
-        private bool loggedHDR;
 
         private void RecordDisplay()
         {
-            var output = HDROutputSettings.main;
-            bool active = output.available && output.active;
-            if (loggedMode == Screen.fullScreenMode && loggedWidth == Screen.width &&
-                loggedHeight == Screen.height && loggedHDR == active) return;
+            if (loggedMode == Screen.fullScreenMode && loggedWidth == Screen.width && loggedHeight == Screen.height) return;
             loggedMode = Screen.fullScreenMode;
             loggedWidth = Screen.width;
             loggedHeight = Screen.height;
-            loggedHDR = active;
-            if (!output.available)
-            {
-                Debug.Log($"DISPLAY {loggedMode} {loggedWidth}x{loggedHeight} outputAvailable=false");
-                return;
-            }
-            Debug.Log($"DISPLAY {loggedMode} {loggedWidth}x{loggedHeight} outputAvailable={output.available} " +
-                $"active={output.active} format={output.graphicsFormat} paperWhite={output.paperWhiteNits} " +
-                $"gamut={output.displayColorGamut} support={SystemInfo.hdrDisplaySupportFlags}");
+            Debug.Log($"DISPLAY {loggedMode} {loggedWidth}x{loggedHeight}");
         }
+
         private Vector2 Mouse => new Vector2(cursor.x, Screen.height - cursor.y);
 
         private void Pointer()

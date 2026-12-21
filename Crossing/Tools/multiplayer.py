@@ -97,7 +97,7 @@ def violation(scope, owner_method, code):
         return 'opponent faction inference'
     if CAST_SIDE.search(code):
         return 'faction inferred from participant ID'
-    if BANK.search(code):
+    if BANK.search(code) or re.search(r'\.\s*SurveyPoint\s*\(\s*[\w.]+\s*\.\s*Seat\s*,', code):
         return 'bank inferred from participant ID (use BankOf)'
     if BOUND.search(code) and not geography:
         return 'hardcoded participant bound (use SeatCount or Player)'
@@ -142,6 +142,17 @@ def findings(sources):
     return sorted(set(errors))
 
 
+def fixture_reports(name, text):
+    # The host publishes a complete participant directory. A synthetic
+    # scenario should fail in preflight even if it never reaches a bank query.
+    source = TRIVIA.sub(lambda m: ' ' + '\n' * m[0].count('\n'), text)
+    for match in re.finditer(r'\bnew\s+DuelView\s*(?=[({])', source):
+        end = source.find(';', match.end())
+        statement = source[match.end():end if end != -1 else len(source)]
+        if not re.search(r'\.\s*WithRoster\s*\(', statement):
+            yield f"{name}:{source.count(chr(10), 0, match.start()) + 1} unbound fixture view (use WithRoster)"
+
+
 def fixture_outcomes(name, text):
     # Seats 0, 1 and 2 are valid winners in an FFA fixture. A test that
     # alternates between 2 and the in-progress sentinel must name the seat
@@ -181,6 +192,9 @@ def check(project, extra=()):
                 continue
             if path.is_symlink():
                 raise ValueError(f'Linked multiplayer input {name}')
-            issues.extend(fixture_outcomes(name, path.read_text(encoding='utf-8-sig')))
+            text = path.read_text(encoding='utf-8-sig')
+            issues.extend(fixture_outcomes(name, text))
+            if folder == 'Tests':
+                issues.extend(fixture_reports(name, text))
     if issues:
         raise ValueError('Multiplayer contract:\n' + '\n'.join(issues))

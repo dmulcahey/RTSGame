@@ -9,7 +9,7 @@ from mesh_policy import KITS
 
 # The same partials are type-checked alongside the client before a player build.
 WATCH_SOURCES = ('Client/AtlasInspection.cs', 'Client/AtlasDrawWitness.cs',
-                 'Client/WatchSequence.cs', 'Client/WatchScale.cs', 'Core/WatchSequenceCore.cs')
+                 'Client/WatchSequence.cs', 'Client/WatchScale.cs', 'Client/WatchMetal.cs', 'Core/WatchSequenceCore.cs')
 
 common = """
 float _AtlasChannel, _AtlasEnvironment;

@@ -7,6 +7,8 @@ from math import isfinite, isclose
 from pathlib import Path
 import re
 
+import feature_evidence
+
 SIZE = (1440, 900)
 INSPECTION = Path(__file__).resolve().parent / 'Atlas/inspection'
 CAMERA = ('camera', 'eye', 'rotation', 'centre', 'distance', 'fov', 'near', 'far', 'projection', 'worldToCamera')
@@ -311,16 +313,17 @@ def backend_inputs(contents):
     native = contents/'Frameworks/GameAssembly.dylib'
     metadata = data/'il2cpp_data/Metadata/global-metadata.dat'
     missing = 'Rebuild with the Watch overlay first'
+    client_witnesses = (b'ReplaySequence', b'CheckStopAudiences', b'WatchMetal', b'ScaleSession')
     if native.exists() or metadata.exists():
         require(not any(p.exists() for p in mono), 'Ambiguous player backend')
         payload = read(metadata)
         require(native.is_file() and not native.is_symlink() and native.stat().st_size > 0
                 and payload.startswith(b'\xaf\x1b\xb1\xfa')
-                and all(symbol in payload for symbol in (b'ReplaySequence', b'CheckStopAudiences', b'StopFingerprint',
+                and all(symbol in payload for symbol in (*client_witnesses, b'StopFingerprint',
                                                           *(name.encode('ascii') for name in assemblies))), missing)
         return [native, metadata]
     client = read(mono[0])
-    require(b'ReplaySequence' in client and b'CheckStopAudiences' in client and b'StopFingerprint' in read(mono[1])
+    require(all(symbol in client for symbol in client_witnesses) and b'StopFingerprint' in read(mono[1])
             and read(mono[2]) and b'PlantCommands' in read(mono[3]), missing)
     return mono
 
@@ -333,10 +336,11 @@ def bind(folder, request_path, source, player, root, player_hash):
     require(player.is_file(), 'Build the disposable diagnostics player')
     require(valid_hash(player_hash), 'Missing diagnostic player identity')
     receipt = root / 'AtlasInspection/staged.json'
-    overlays = json.loads(read(receipt))
-    require({'Assets/Client/WatchSequence.cs','Assets/Client/AtlasInspection.cs',
-             'Assets/Client/AtlasDrawWitness.cs','Assets/Core/WatchSequenceCore.cs'} <= set(overlays),
-            'Stage the Watch inspection overlay first')
+    from Atlas.inspection.stage import WATCH_SOURCES
+    require(receipt.is_file(), 'Stage the Watch inspection overlay before building diagnostics')
+    overlays = json.loads(read(receipt), object_pairs_hook=unique)
+    missing = {'Assets/'+source for source in WATCH_SOURCES} - overlays.keys()
+    require(not missing, f'Incomplete Watch overlay. Missing {sorted(missing)}')
     for path, digest in overlays.items():
         candidate = root / 'Crossing' / path
         require(candidate.resolve().is_relative_to(root / 'Crossing') and sha(read(candidate)) == digest,
@@ -349,7 +353,10 @@ def bind(folder, request_path, source, player, root, player_hash):
     if 'inspection' in spec:
         (folder/'inspection.json').write_bytes(canonical(spec['inspection']))
     inputs = [player, receipt, Path(__file__), Path(__file__).with_name('watch.py'),
-              INSPECTION/'stop_geometry.py', INSPECTION/'verify.py', INSPECTION/'check_workers.py',
+              Path(__file__).with_name('watch_graphics.py'), Path(__file__).with_name('feature_evidence.py'),
+              Path(__file__).with_name('watch_metal.py'), Path(__file__).with_name('watch_defaults.py'),
+              Path(__file__).with_name('unity_log.py'),
+              INSPECTION/'stage.py', INSPECTION/'stop_geometry.py', INSPECTION/'verify.py', INSPECTION/'check_workers.py',
               INSPECTION.parent/'regions/atlas_regions.py',
               INSPECTION.parent/'motion/envelope.py', INSPECTION.parents[1]/'KitTransfer/conifers.py',
               root/'Crossing/Assets/Client/WatchDiagnostics.cs',root/'Crossing/Assets/Client/WatchReplayDiagnostics.cs',
@@ -655,6 +662,8 @@ def verify(folder, source, plan=None):
     frames = [r['frame'] for r in records]
     require(frames == sorted(set(frames)), 'Duplicate or non-monotonic frame number')
     log = read(folder/'unity.log').decode(errors='replace')
+    import watch_graphics
+    features = watch_graphics.retained(folder, log, identity)
     readback = readback_evidence(folder, log, expected['shots'], records)
     pres = spec.get('inspection',{}).get('cases',[])
     if pres:
@@ -707,6 +716,14 @@ def verify(folder, source, plan=None):
             (p['group'],p['tier']) for p in rows[name]['parts'] if p['group']}))
     for group in spec.get('privacy',[]):
         check_privacy(group, rows)
+    metal = None
+    request = folder/'experiment.json'
+    if request.exists() or (folder/'metal').exists():
+        config = json.loads(read(request), object_pairs_hook=unique)
+        if 'arm' in config or (folder/'metal').exists():
+            import watch_metal
+            require('arm' in config, 'Unexpected MetalFX output')
+            metal = watch_metal.verify(folder, rows, expected['shots'], spec.get('identical',[]), config)
     for group in spec.get('identical',[]):
         a = rows[group[0]]
         for n in group[1:]:
@@ -721,6 +738,8 @@ def verify(folder, source, plan=None):
             require(rows[a]['tick'] < rows[b]['tick'] and rows[a]['authority'] != rows[b]['authority'] and
                     rows[a]['pixelsSha256'] != rows[b]['pixelsSha256'], f'{b} stale motion frame', Inconclusive)
     extra = {}
+    if metal is not None:
+        extra['metal'] = metal
     if expected.get('staged'):
         extra['staged'] = True
     if 'session' in spec:
@@ -730,6 +749,7 @@ def verify(folder, source, plan=None):
         require(valid_hash(identity['player']), 'Invalid diagnostic player identity')
         extra['identity'] = sha(canonical(identity))
     return dict(**extra, version=2 if 'player' in identity else 1, build=records[0]['build'], readback=readback,
+                features=features,
                 sequence=identity['sequence'], source=source,
                 metadata=sha(read(folder/'frames.jsonl')), frames=len(rows), positions=len(positions),
                 uniqueImages=len({r['pixelsSha256'] for r in records}), coverage=coverage, tiers=tiers)
@@ -759,7 +779,8 @@ def retained(folder, batch=None):
     import watch_experiment
     require(not (folder/'failure.json').exists(), 'Retained run failed')
     saved = read(folder/'summary.json')
-    report = json.loads(saved)
+    from workspace import unique
+    report = json.loads(saved, object_pairs_hook=unique)
     raw = read(folder/'identity.json')
     identity = json.loads(raw)
     pin = folder/'summary.sha256'
@@ -829,7 +850,12 @@ def compare(previous, folder):
     def frames(path):
         return [json.loads(line) for line in read(path/'frames.jsonl').splitlines()]
     a,b = frames(previous),frames(folder)
-    mode = readback_evidence(folder, read(folder/'unity.log').decode(errors='replace'), records=b)['mode']
+    import watch_graphics
+    log = read(folder/'unity.log').decode(errors='replace')
+    features = watch_graphics.retained(folder, log, json.loads(read(folder/'identity.json')))
+    require(feature_evidence.fixed(result['features']) == feature_evidence.fixed(features),
+            'Different Watch graphics or display mode', Inconclusive)
+    mode = readback_evidence(folder, log, records=b)['mode']
     require(result['readback']['mode'] == mode, 'Different Watch readback paths', Inconclusive)
     require(len(a) == len(b), 'Different numbers of frames')
     for old,new in zip(a,b):

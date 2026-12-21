@@ -2,6 +2,7 @@ import unittest
 
 import watch_graphics as graphics
 from unity_log import check_shutdown
+from test_feature_evidence import BATCH
 
 
 class GraphicsReceipt(unittest.TestCase):
@@ -10,9 +11,13 @@ class GraphicsReceipt(unittest.TestCase):
         for key, (flags, device, api) in graphics.MODES.items():
             text = ("JobSystem: Creating JobQueue using job-worker-count value 3\n"
                     f"GfxDevice: creating device client; kGfxThreadingMode{device}\n"
-                    f"Watch runtime backend=IL2CPP device=Metal graphics={api} workers=3\n")
+                    f"Watch runtime backend=IL2CPP device=Metal graphics={api} workers=3\n" + BATCH)
             self.assertEqual(bool(flags), key != "build")
-            self.assertEqual(graphics.runtime(text, key, "IL2CPP", "3")["graphics"], api)
+            observed = graphics.runtime(text, key, "IL2CPP", "3")
+            self.assertEqual(observed["graphics"], api)
+            threading = observed["features"]["graphicsThreading"]
+            self.assertEqual((threading["requested"], threading["active"], threading["result"]),
+                             (key, api, "verified"))
             for altered in (text + text, text.replace(f"Mode{device}", "ModeOther"),
                             text.replace("graphics=", "graphics=Wrong"), text.replace("IL2CPP", "Mono"),
                             text.replace("workers=3", "workers=1"), text.replace("device=Metal", "device=Null")):

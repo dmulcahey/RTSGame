@@ -49,8 +49,14 @@ namespace Crossing
             hud.Label(x, y + 463, "SESSION   /   SWITCHING HOST RESTARTS", Quiet, 410);
             hud.Button(new Rect(x, y + 490, 195, 38), "Offline", () => Session(false), active: server == null);
             hud.Button(new Rect(x + 206, y + 490, 196, 38), "Local dedicated", () => Session(true), active: server != null);
-            hud.Button(new Rect(x, y + 537, 195, 38), "Quality    60", () => rig.SetQuality(true), active: rig.Quality);
-            hud.Button(new Rect(x + 206, y + 537, 196, 38), "Performance    120", () => rig.SetQuality(false), active: !rig.Quality);
+            var quality = RidgeLocalSettings.Quality;
+            bool editable = !preferences.IsLocked(quality.Key);
+            void Quality(bool high)
+            {
+                if (preferences.TrySet(quality.Key, high ? quality.Max : quality.Min)) rig.SetQuality(high);
+            }
+            hud.Button(new Rect(x, y + 537, 195, 38), "High quality", () => Quality(true), enabled: editable, active: rig.Quality);
+            hud.Button(new Rect(x + 206, y + 537, 196, 38), "Performance", () => Quality(false), enabled: editable, active: !rig.Quality);
             hud.Label(x, y + 584, $"TICK {drill.Tick:N0}   MOVING {drill.Moving:N0}   HELD {drill.Holding:N0}", Mint, 408);
             hud.Label(x, y + 608, server == null ? $"SQUADS {drill.Squads.Length:N0}   QUEUED {drill.Waiting:N0}" :
                 $"SERVER {server.ServerPid}    VERIFIED {server.Verified:N0}    REJECTS {server.Rejected}", Quiet, 408);

@@ -31,7 +31,7 @@ def verify_player(contents):
 
 def check(root=ROOT, record=False):
     paths = [root / "Tools/pointer.sh", root / "Tools/player_native.py",
-             *sorted((root / "Native").glob("*.[cm]")), root / BUNDLE]
+             *sorted((root / "Native").glob("*.[cm]")), *sorted((root / "Native").glob("*.mm")), root / BUNDLE]
     if any(p.is_symlink() or not p.is_file() for p in paths):
         raise ValueError("Missing native player dependency")
     digest = "".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(root)}\n" for p in paths)

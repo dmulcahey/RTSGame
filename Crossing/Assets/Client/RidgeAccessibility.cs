@@ -28,6 +28,7 @@ namespace Crossing
         private void ResetControls()
         {
             issueDraft=null;
+            if (controlsOpen && localPanel) SetLocalPanel(false);
             controlsOpen=keyboardAim=stickyQueue=false;
             nextContact=0;
             captureKey=null;
@@ -37,6 +38,7 @@ namespace Crossing
         private void ShowControls()
         {
             dragging=keyboardAim=sliding=seeking=false;
+            if (localPanel) SetLocalPanel(false);
             controlsOpen=!controlsOpen;
             captureKey=null;
             painted=Sheet.None;
@@ -74,7 +76,11 @@ namespace Crossing
                 return false;
             if(!historyOpen && keys.Down(RidgeKey.History)) { ToggleHistory(); return true; }
             if(!historyOpen && keys.Down(RidgeKey.Controls)) { ShowControls(); return true; }
-            if(controlsOpen && keys.Down(RidgeKey.Cancel)) { ShowControls(); return true; }
+            if(controlsOpen && keys.Down(RidgeKey.Cancel))
+            {
+                if (localPanel) BackLocal(); else ShowControls();
+                return true;
+            }
             if(!SheetReady) { ui.Blur(); return controlsOpen || historyOpen; }
             if(keys.Down(RidgeKey.Browse) || keys.Down(RidgeKey.MenuNext) ||
                 (ui.Browsing || historyOpen) && Input.GetKeyDown(KeyCode.Tab))
@@ -92,6 +98,7 @@ namespace Crossing
                 else if(Input.GetKeyDown(KeyCode.RightArrow) || Input.GetKeyDown(KeyCode.DownArrow)) ui.Traverse(1);
                 return true;
             }
+            if (controlsOpen && localPanel && LocalInput()) return true;
             if(controlsOpen || historyOpen)
             {
                 if(Input.GetMouseButtonDown(0)) ui.Hit(Pointer,true);
@@ -163,8 +170,11 @@ namespace Crossing
         private static readonly KeyCode[] CandidateKeys=Array.FindAll((KeyCode[])Enum.GetValues(typeof(KeyCode)),
             k=>RidgeBindings.Bindable(k) || k is KeyCode.Return or KeyCode.KeypadEnter or KeyCode.Backspace);
 
+        internal static Rect ControlsDeviceButton(float x,float y)=>new Rect(x+642,y+663,222,48);
+
         private void DrawControls()
         {
+            if (localPanel) { DrawLocal(new Rect(0,0,ui.W,ui.H)); return; }
             float x=(ui.W-1100)*.5f,y=(ui.H-736)*.5f;
             ui.Card(new Rect(x,y,1100,736));
             void Line(int dy,string text,int size,Color color)=>ui.Fit(new Rect(x+24,y+dy,1052,34),text,size,color,true);
@@ -193,7 +203,8 @@ namespace Crossing
             ui.Button(new Rect(x+24,y+663,234,48),"‹  Previous",()=>keyPage=(keyPage+pages-1)%pages);
             ui.Text(new Rect(x+268,y+663,118,48),$"{keyPage+1} / {pages}",18,White,true,TextAnchor.MiddleCenter);
             ui.Button(new Rect(x+396,y+663,234,48),"Next  ›",()=>keyPage=(keyPage+1)%pages);
-            ui.Button(new Rect(x+746,y+663,330,48),"Done   /   Esc",ShowControls,true);
+            ui.Button(ControlsDeviceButton(x,y),"Device settings",()=>SetLocalPanel(true),enabled:!captureKey.HasValue);
+            ui.Button(new Rect(x+876,y+663,200,48),"Done   /   Esc",ShowControls,true);
         }
     }
 }

@@ -26,9 +26,11 @@ namespace Crossing
                 key = field.Key, label = field.Label,
                 min = field.Min, max = field.Max, step = field.Step,
                 initial = defaults[field.Key], value = settings[field.Key],
-                display = field.Format(settings[field.Key]), locked = settings.IsLocked(field.Key)
+                display = field.Format(settings[field.Key]), choices = field.Choices,
+                allowedValues = field.AllowedValues, locked = settings.IsLocked(field.Key)
             });
-            Console.Write(ScenarioFiles.Json(new { batch, fields, effective = settings.EffectiveRows() }));
+            Console.Write(ScenarioFiles.Json(new { batch, ordinaryDefaults=settings.OrdinarySession,
+                fields, effective = settings.EffectiveRows() }));
         }
     }
 }

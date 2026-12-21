@@ -14,16 +14,39 @@ namespace Crossing
     {
         internal enum Stage { Normal, Speculation, Spares, Distant, Inactive, Uploads }
 
+        // One synchronous native read per poll. The frame identifies the read,
+        // including when its values happen to be unchanged. Negative states
+        // and a zero working-set recommendation are unavailable sensors.
+        internal readonly struct Pressure
+        {
+            internal readonly int Frame, Heat, Warning, Power;
+            internal readonly ulong Bytes, Advice;
+            internal Pressure(int frame,int heat,ulong bytes,ulong advice,int warning,int power)
+            {
+                Frame=frame; Heat=heat; Bytes=bytes; Advice=advice; Warning=warning; Power=power;
+            }
+        }
+
         // Seconds of consecutive evidence. Cap the contribution from a
         // single hitch and never turn missing samples into idle headroom.
         private struct Band
         {
             internal int Level;
             private double held;
+            private int priorSignal;
             internal void Configure(int maximum)
             {
                 Level=Math.Min(Level,maximum);
                 held=0;
+                priorSignal=0;
+            }
+            internal void Poll(Local settings,double dt,double interval,bool high,bool low,int maximum)
+            {
+                // Only two agreeing endpoints can cover the time between
+                // polls. Never backdate the first high or recovered reading.
+                int signal=high ? 1 : low ? -1 : 0;
+                Update(settings,signal==priorSignal ? interval : dt,high,low,maximum);
+                priorSignal=signal;
             }
             internal void Update(Local settings,double dt,bool high,bool low,int maximum)
             {
@@ -44,9 +67,23 @@ namespace Crossing
         private readonly Local settings;
         private readonly bool live;
         private bool adaptive, memory, disposed;
-        private Band cpu,gpu,hot,pressure;
+        private Band cpu,gpu,hot,residency,warning,pulse;
+        private Pressure last=new Pressure(-1,-1,0,0,-1,-1);
+        private bool current;
+        private double age,pollSeconds;
+        private double PollInterval => settings[Local.PressurePoll]/1000d;
         private FrameTiming[]? samples;
-        private ulong previous;
+        internal ulong TimingStamp { get; private set; }
+        internal int PressureFrame => last.Frame;
+        internal bool CpuValid { get; private set; }
+        internal bool GpuValid { get; private set; }
+        internal bool ThermalValid => current && last.Heat>=Local.ThermalLow.Min && last.Heat<=Local.ThermalHigh.Max;
+        internal bool MemoryValid => current && last.Advice>0;
+        internal bool WarningValid => current && last.Warning is 0 or 1;
+        internal bool PowerValid => current && last.Power is 0 or 1;
+        internal bool LowPower => PowerValid && last.Power==1;
+        internal ulong Allocated => MemoryValid ? last.Bytes : 0;
+        internal ulong Recommended => MemoryValid ? last.Advice : 0;
         private int frame=-1;
         private double trim,lowMemory;
         private bool listening;
@@ -55,12 +92,15 @@ namespace Crossing
         internal int Cpu => cpu.Level;
         internal int Gpu => gpu.Level;
         internal int Thermal => hot.Level;
-        internal Stage Reclaim => (Stage)pressure.Level;
+        // Never let a clear OS warning release a missing Metal reading, or
+        // vice versa. A Unity low-memory notification has its own expiry.
+        internal Stage Reclaim => (Stage)Math.Max(residency.Level,Math.Max(warning.Level,pulse.Level));
         internal bool Trim { get; private set; }
         internal bool Speculate => Reclaim==Stage.Normal;
-        // No reduction of unit detail, aperture masks, foreground geometry,
-        // the command camera's resolution or the configured combat cues.
+        // Preserve unit detail, aperture masks, foreground geometry and
+        // combat cues. Only GPU pressure may lower the scene resolution.
         private float Scale(int steps) => Math.Max(settings[Local.QualityFloor]/100f,1-settings[Local.QualityStep]*steps/1000f);
+        internal float Resolution => adaptive && settings[Local.DynamicResolution]!=0 ? Scale(Gpu) : 1f;
         internal float Rain => Scale(Math.Max(Cpu,Math.Max(Gpu,Thermal)));
         internal float Foliage => Scale(Math.Max(0,Math.Max(Gpu,Thermal)-settings[Local.FoliageGrace]));
         internal float Reflection => Scale(Math.Max(0,Gpu-settings[Local.MirrorGrace]));
@@ -77,10 +117,54 @@ namespace Crossing
         {
             var control=new RidgeWorkload(settings,true);
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            Application.quitting+=control.FlushSamples;
             Debug.Log($"Ridge workload adaptive={control.adaptive} memory={control.memory}");
 #endif
             return control;
         }
+
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+        // Count accepted readings, never frames reusing a poll. Keep the
+        // request line separate so a zero count cannot imply incompatibility.
+        private int frames,polls,cpuCount,gpuCount,heatCount,memoryCount,warningCount,powerCount,lowPowerCount,trims;
+        private int maxCpu,maxGpu,maxThermal,maxReclaim;
+        private void CountSamples(bool polled)
+        {
+            frames++;
+            if (CpuValid) cpuCount++;
+            if (GpuValid) gpuCount++;
+            if (polled)
+            {
+                polls++;
+                if (ThermalValid) heatCount++;
+                if (MemoryValid) memoryCount++;
+                if (WarningValid) warningCount++;
+                if (PowerValid) powerCount++;
+                if (LowPower) lowPowerCount++;
+            }
+            if (Trim) trims++;
+            maxCpu=Math.Max(maxCpu,Cpu);
+            maxGpu=Math.Max(maxGpu,Gpu);
+            maxThermal=Math.Max(maxThermal,Thermal);
+            maxReclaim=Math.Max(maxReclaim,(int)Reclaim);
+        }
+
+        internal string SampleLog() =>
+            $"Ridge workloadSamples frames={frames} polls={polls} cpu={cpuCount} gpu={gpuCount} "+
+            $"thermal={heatCount} memory={memoryCount} warning={warningCount} power={powerCount} "+
+            $"lowPower={lowPowerCount} trims={trims} maxCpu={maxCpu} maxGpu={maxGpu} "+
+            $"maxThermal={maxThermal} maxReclaim={maxReclaim}";
+#endif
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+        private bool flushed;
+        private void FlushSamples()
+        {
+            if (flushed || !live) return;
+            flushed=true;
+            Application.quitting-=FlushSamples;
+            Debug.Log(SampleLog());
+        }
+#endif
 
         private void Configure()
         {
@@ -90,7 +174,12 @@ namespace Crossing
             cpu.Configure(adaptive ? settings[Local.CpuSteps] : 0);
             gpu.Configure(adaptive ? settings[Local.GpuSteps] : 0);
             hot.Configure(adaptive ? settings[Local.ThermalSteps] : 0);
-            pressure.Configure(memory ? (int)Stage.Uploads : 0);
+            int stages=memory ? (int)Stage.Uploads : 0;
+            residency.Configure(stages);
+            warning.Configure(stages);
+            pulse.Configure(stages);
+            CpuValid=GpuValid=current=false;
+            age=pollSeconds=0;
             Trim=false;
             if (!memory) lowMemory=trim=0;
             if (!adaptive) samples=null;
@@ -103,7 +192,6 @@ namespace Crossing
                 listening=memory;
             }
 #if UNITY_STANDALONE_OSX && !UNITY_EDITOR
-            poll=0;
             if (!adaptive && !memory) StopMonitor();
             else if (monitor==IntPtr.Zero && SystemInfo.graphicsDeviceType==UnityEngine.Rendering.GraphicsDeviceType.Metal)
                 monitor=CrossingPressureStart();
@@ -112,15 +200,9 @@ namespace Crossing
 
 #if UNITY_STANDALONE_OSX && !UNITY_EDITOR
         private IntPtr monitor;
-        private double poll;
-        private int thermal,warning,lowPower,pressureFrame=-1;
-        private ulong allocated,advice;
         private void StopMonitor()
         {
             if (monitor!=IntPtr.Zero) { CrossingPressureStop(monitor); monitor=IntPtr.Zero; }
-            thermal=warning=lowPower=0;
-            pressureFrame=-1;
-            allocated=advice=0;
         }
         [DllImport("CrossingWindow")] private static extern IntPtr CrossingPressureStart();
         [DllImport("CrossingWindow")] private static extern void CrossingPressureStop(IntPtr handle);
@@ -136,16 +218,16 @@ namespace Crossing
             sample.gpuLevel=Gpu;
             sample.thermalLevel=Thermal;
             sample.reclaimLevel=(int)Reclaim;
-#if UNITY_STANDALONE_OSX && !UNITY_EDITOR
-            if (pressureFrame<0 || pressureFrame>sample.frame) return;
-            sample.pressureSampled=true;
-            sample.pressureFrame=pressureFrame;
-            sample.thermalState=thermal;
-            sample.lowPower=lowPower!=0;
-            sample.memoryWarning=warning!=0;
-            sample.metalAllocated=allocated;
-            sample.metalRecommended=advice;
-#endif
+            // The flight format represents a complete native poll. Never
+            // turn a missing warning or power reading into false.
+            sample.pressureSampled=ThermalValid && PowerValid && WarningValid && MemoryValid && last.Frame<=sample.frame;
+            if (!sample.pressureSampled) return;
+            sample.pressureFrame=last.Frame;
+            sample.thermalState=last.Heat;
+            sample.lowPower=LowPower;
+            sample.memoryWarning=last.Warning==1;
+            sample.metalAllocated=Allocated;
+            sample.metalRecommended=Recommended;
         }
 
         internal void LowMemory()
@@ -154,42 +236,78 @@ namespace Crossing
         }
 
         // Ordinary and injected samples enter through the same controller.
-        // Metal's recommendation is advisory and can be absent or zero.
-        internal void Observe(double elapsed,double cpuMs,double gpuMs,int fps,int heat,
-                              ulong bytes,ulong recommended,bool osWarning)
+        internal void Observe(double elapsed,in FrameTiming timing,int fps,Pressure? read)
         {
-            if (disposed) return;
-            double dt=elapsed>0 && double.IsFinite(elapsed) ? Math.Min(settings[Local.SampleCap]/1000d,elapsed) : 0;
+            Trim=false;
+            if (disposed || (!adaptive && !memory)) return;
+            if (!double.IsFinite(elapsed) || elapsed<=0) elapsed=0;
+            double dt=Math.Min(settings[Local.SampleCap]/1000d,elapsed);
             if (adaptive)
             {
+                Timing(timing,out double cpuMs,out double gpuMs);
+                CpuValid=dt>0 && cpuMs>0;
+                GpuValid=dt>0 && gpuMs>0;
                 double budget=fps>0 ? 1000d/fps : 0;
-                bool valid=budget>0 && cpuMs>0 && gpuMs>0 && double.IsFinite(cpuMs) && double.IsFinite(gpuMs);
                 double highMs=settings[Local.OverBudget]/100d*budget, lowMs=settings[Local.UnderBudget]/100d*budget;
-                bool cpuLimited=valid && cpuMs>highMs && cpuMs>gpuMs;
-                bool gpuLimited=valid && gpuMs>highMs && gpuMs>=cpuMs;
-                cpu.Update(settings,dt,cpuLimited,valid && cpuMs<lowMs,settings[Local.CpuSteps]);
-                gpu.Update(settings,dt,gpuLimited,valid && gpuMs<lowMs,settings[Local.GpuSteps]);
-                hot.Update(settings,dt,heat>=settings[Local.ThermalHigh],heat<=settings[Local.ThermalLow],settings[Local.ThermalSteps]);
+                // Keep the dominant bottleneck when both timings are known.
+                // A missing channel can neither veto its peer nor recover itself.
+                bool cpuLimited=CpuValid && budget>0 && cpuMs>highMs && (!GpuValid || cpuMs>gpuMs);
+                bool gpuLimited=GpuValid && budget>0 && gpuMs>highMs && (!CpuValid || gpuMs>=cpuMs);
+                cpu.Update(settings,dt,cpuLimited,CpuValid && cpuMs<lowMs,settings[Local.CpuSteps]);
+                gpu.Update(settings,dt,gpuLimited,GpuValid && gpuMs<lowMs,settings[Local.GpuSteps]);
             }
-            if (!memory) return;
-            double ratio=recommended>0 ? (double)bytes/recommended : 0;
-            bool high=osWarning || lowMemory>0 || ratio>=settings[Local.MemoryHigh]/100d;
-            lowMemory=Math.Max(0,lowMemory-dt);
-            pressure.Update(settings,dt,high,!high && ratio<settings[Local.MemoryLow]/100d,(int)Stage.Uploads);
-            trim=Math.Max(0,trim-dt);
-            Trim=high && trim<=0;
-            if (Trim) trim=settings[Local.TrimInterval]/1000d; // Bound destruction and upload work during a long warning.
+
+            // Poll states last until the next scheduled read. Credit bounded
+            // frame time only once, at the next distinct poll. A dropped or
+            // stale read breaks the streak without erasing a completed level.
+            age+=elapsed;
+            pollSeconds+=dt;
+            bool urgent=false;
+            if (read.HasValue || age>=PollInterval || dt==0)
+            {
+                current=dt>0 && read.HasValue && read.Value.Frame>last.Frame;
+                if (current) last=read.GetValueOrDefault();
+                if (adaptive)
+                    hot.Poll(settings,dt,pollSeconds,ThermalValid && last.Heat>=settings[Local.ThermalHigh],
+                        ThermalValid && last.Heat<=settings[Local.ThermalLow],settings[Local.ThermalSteps]);
+                if (memory)
+                {
+                    double ratio=MemoryValid ? (double)last.Bytes/last.Advice : 0;
+                    bool crowded=MemoryValid && ratio>=settings[Local.MemoryHigh]/100d;
+                    bool warned=WarningValid && last.Warning==1;
+                    residency.Poll(settings,dt,pollSeconds,crowded,MemoryValid && ratio<settings[Local.MemoryLow]/100d,(int)Stage.Uploads);
+                    warning.Poll(settings,dt,pollSeconds,warned,WarningValid && !warned,(int)Stage.Uploads);
+                    urgent=crowded || warned;
+                }
+                age=pollSeconds=0;
+            }
+            if (memory)
+            {
+                bool low=lowMemory>0;
+                pulse.Update(settings,dt,low && dt>0,!low && dt>0,(int)Stage.Uploads);
+                lowMemory=Math.Max(0,lowMemory-elapsed);
+                trim=Math.Max(0,trim-elapsed);
+                Trim=dt>0 && (urgent || low) && trim<=0;
+                if (Trim) trim=settings[Local.TrimInterval]/1000d;
+            }
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            CountSamples(read.HasValue && current);
+#endif
         }
 
         internal bool Timing(in FrameTiming t,out double main,out double render)
         {
             main=render=0;
-            if (t.frameStartTimestamp==0 || t.frameStartTimestamp<=previous) return false;
-            previous=t.frameStartTimestamp;
-            // cpuFrameTime includes pacing. Use active thread times only.
-            main=Math.Max(t.cpuMainThreadFrameTime-t.cpuMainThreadPresentWaitTime,t.cpuRenderThreadFrameTime);
-            render=t.gpuFrameTime;
-            return true;
+            if (t.frameStartTimestamp<=TimingStamp) return false;
+            TimingStamp=t.frameStartTimestamp;
+            // cpuFrameTime includes pacing. Use finite active thread times
+            // only. A broken main-thread clock need not hide render work.
+            static double Work(double ms) => ms>0 && double.IsFinite(ms) ? ms : 0;
+            double wait=t.cpuMainThreadPresentWaitTime;
+            double active=wait>=0 ? Work(t.cpuMainThreadFrameTime-wait) : 0;
+            main=Math.Max(active,Work(t.cpuRenderThreadFrameTime));
+            render=Work(t.gpuFrameTime);
+            return main>0 || render>0;
         }
 
         internal void Present(ViewRig rig)
@@ -202,24 +320,21 @@ namespace Crossing
             if (!adaptive && mirrorWidth!=0) ResizeMirror(rig.DeckMirror);
             if (!adaptive && !memory) return;
             float dt=Time.unscaledDeltaTime;
-            double cpuMs=0,gpuMs=0;
+            FrameTiming timing=default;
             if (samples!=null)
             {
                 FrameTimingManager.CaptureFrameTimings();
-                if (FrameTimingManager.GetLatestTimings(1,samples)==1) Timing(samples[0],out cpuMs,out gpuMs);
+                if (FrameTimingManager.GetLatestTimings(1,samples)==1) timing=samples[0];
             }
+            Pressure? read=null;
 #if UNITY_STANDALONE_OSX && !UNITY_EDITOR
-            poll-=dt;
-            if (monitor!=IntPtr.Zero && poll<=0)
+            if (monitor!=IntPtr.Zero && (!current || age+dt>=PollInterval))
             {
-                CrossingPressureRead(monitor,out allocated,out advice,out thermal,out warning,out lowPower);
-                pressureFrame=frame;
-                poll=settings[Local.PressurePoll]/1000d;
+                CrossingPressureRead(monitor,out ulong bytes,out ulong advice,out int heat,out int warn,out int saving);
+                read=new Pressure(frame,heat,bytes,advice,warn,saving);
             }
-            Observe(dt,cpuMs,gpuMs,Application.targetFrameRate,thermal,allocated,advice,warning!=0);
-#else
-            Observe(dt,cpuMs,gpuMs,Application.targetFrameRate,0,0,0,false);
 #endif
+            Observe(dt,timing,Application.targetFrameRate,read);
             if (adaptive) ResizeMirror(rig.DeckMirror);
             if (Trim && Reclaim>=Stage.Inactive && !rig.Close.isActiveAndEnabled &&
                 rig.Tactical.targetTexture!=rig.Inset && rig.Inset.IsCreated() && RenderTexture.active!=rig.Inset)
@@ -268,6 +383,10 @@ namespace Crossing
         {
             if (disposed) return;
             disposed=true;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            FlushSamples();
+#endif
+            CpuValid=GpuValid=current=Trim=false;
             settings.PresentationChanged-=Configure;
             if (listening) { Application.lowMemory-=LowMemory; listening=false; }
 #if UNITY_STANDALONE_OSX && !UNITY_EDITOR

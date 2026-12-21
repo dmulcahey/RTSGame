@@ -972,9 +972,16 @@ namespace Crossing
         private Texture2D? roadMask, parcels, soil;
         private RenderTexture? parcelTint, parcelRelief;
         private bool speculate=true;
+        private ValleyResidency residency;
         internal void Budget(RidgeWorkload workload)
         {
             speculate=workload.Speculate;
+            bool retired=ValleyResidency.Retire(workload.Reclaim,workload.Trim,pavement,fieldStone,
+                ref parcels,ref soil,owned);
+#if CROSSING_DIAGNOSTICS
+            residency.Record(workload.Reclaim,fieldStone,rock,parcels,soil,retired);
+#endif
+            if (retired) return;
             if (!workload.Trim || workload.Reclaim<RidgeWorkload.Stage.Distant) return;
             // Only retired lots. The seat's standing flags, matrices and
             // replanting data survive and drawing resumes on the next report.
@@ -1125,8 +1132,8 @@ namespace Crossing
         private void ComposeParcels(RidgeMap layout)
         {
             // Under pressure avoid speculative distant survey bakes.
-            var mode=speculate ? ValleyComposite.Select(Environment.GetCommandLineArgs(),SystemInfo.copyTextureSupport)
-                : ValleyComposite.Mode.Detail;
+            var mode=residency.Select(ValleyComposite.Select(Environment.GetCommandLineArgs(),
+                SystemInfo.copyTextureSupport),layout.Wilds,speculate);
             ValleyComposite.Compose(mode,layout,fieldStone,parcels,soil,ridges,owned,ref parcelTint,ref parcelRelief);
         }
 
@@ -1291,6 +1298,10 @@ namespace Crossing
                     features[RidgeFeature.Service(side)]=post;
                 }
             }
+            // A survey entered under pressure can remain unchanged for an
+            // entire match. Restore its deferred distant pair once, after
+            // resolving any same-frame survey switch.
+            if (speculate && residency.Deferred && pavement!=null) ComposeParcels(pavement);
             BindHomes(state);
             if(drivesReady) PresentWardDrives();
             Span<float> cutting=stackalloc float[RidgeFeature.Limit];

@@ -32,18 +32,40 @@ class RegistryTests(unittest.TestCase):
         # Issuing Gather did not establish work or receipt of rare ore.
         self.assertEqual(report["harvest"]["status"], "unexercised")
         self.assertEqual(report["rare"]["status"], "unexercised")
-        self.assertEqual(report["rendering"]["status"], "unsupported")
+        self.assertEqual(report["rendering"]["status"], "uninstrumented")
+        self.assertEqual(report["combat"]["result"], "untested")
+        self.assertEqual(report["combat"]["active"], "observed")
+        self.assertEqual(report["harvest"]["events"], 0)
+
+    def test_empty_coverage_is_not_a_capability_test(self):
+        for cases in ([], [self.case("passing", {"damage":1})]):
+            report = summarize(cases)
+            for key in ("network", "rendering", "audio", "interface", "memory"):
+                with self.subTest(key=key, cases=cases):
+                    row = report[key]
+                    self.assertEqual(row["status"], "uninstrumented")
+                    self.assertEqual(row["target"], "Core/" + key)
+                    self.assertEqual(row["reason"], "no Core signal")
+                    self.assertEqual(row["capability"], "unknown")
+                    self.assertEqual(row["environment"], "unavailable")
+                    self.assertEqual(row["result"], "untested")
+                    self.assertIsNone(row["cases"])
+                    self.assertIsNone(row["events"])
+            self.assertTrue(all(r["capability"] == "unknown" for r in report.values()))
+        self.assertEqual(summarize([])["combat"]["reason"], "no passing runs")
 
     def test_missing_and_incomplete(self):
         self.assertEqual(summarize([])["combat"]["status"], "unknown")
         cases = [self.root, self.case("bad", {"damage": -1}),
                  self.case("lite", {}, complete=False),
                  self.case("partial", {"damage": 4}, first={}),
-                 self.case("future", {}, version=2)]
+                 self.case("future", {}, version=2), self.case("bool", {}, version=True)]
         report = summarize(cases + [self.case("known", {"damage": 3})])
         self.assertEqual(report["combat"]["events"], 3)
         self.assertEqual(report["combat"]["missing"], len(cases))
         self.assertEqual(report["repair"]["status"], "unknown")
+        self.assertIsNone(report["repair"]["events"])
+        self.assertEqual(report["repair"]["reason"], "missing or invalid coverage")
 
     def test_registry_documents_checks_and_gaps(self):
         for key, meta in REGISTRY.items():

@@ -17,6 +17,11 @@ import watch
 import watch_experiment
 import watch_stops as stops
 import compare_measurements as pairs
+from test_feature_evidence import BATCH
+
+
+RUNTIME = ("GfxDevice: creating device client; kGfxThreadingModeClientWorkerNativeJobs\n"
+           "Watch runtime backend=Mono device=Metal graphics=NativeGraphicsJobs workers=3\n" + BATCH)
 
 
 class StopTests(unittest.TestCase):
@@ -40,9 +45,10 @@ class StopTests(unittest.TestCase):
         native.parent.mkdir(parents=True)
         metadata.parent.mkdir(parents=True)
         native.write_bytes(b'arm64')
-        payload = b'\xaf\x1b\xb1\xfaReplaySequence CheckStopAudiences StopFingerprint Assembly-CSharp Crossing.Core Crossing.Link Crossing.PlantCommands'
+        payload = b'\xaf\x1b\xb1\xfaReplaySequence CheckStopAudiences WatchMetal ScaleSession StopFingerprint Assembly-CSharp Crossing.Core Crossing.Link Crossing.PlantCommands'
         for invalid in (None, payload[4:], payload.replace(b'CheckStopAudiences', b''),
                         payload.replace(b'Crossing.PlantCommands', b''),
+                        payload.replace(b'WatchMetal', b''), payload.replace(b'ScaleSession', b''),
                         payload.replace(b'StopFingerprint', b''), payload.replace(b'ReplaySequence', b'')):
             if invalid is not None:
                 metadata.write_bytes(invalid)
@@ -66,7 +72,7 @@ class StopTests(unittest.TestCase):
         paths = [folder/name for name in ('Assembly-CSharp.dll','Crossing.Core.dll','Crossing.Link.dll',
                                           'Crossing.PlantCommands.dll')]
         for path in paths[:3]:
-            path.write_bytes(b'ReplaySequence CheckStopAudiences StopFingerprint')
+            path.write_bytes(b'ReplaySequence CheckStopAudiences WatchMetal ScaleSession StopFingerprint')
         with self.assertRaises(ValueError):
             stops.backend_inputs(self.out)
         paths[3].write_bytes(b'unrelated native assembly')
@@ -74,6 +80,23 @@ class StopTests(unittest.TestCase):
             stops.backend_inputs(self.out)
         paths[3].write_bytes(b'PlantCommands')
         self.assertEqual(stops.backend_inputs(self.out), paths)
+        client = paths[0].read_bytes()
+        for marker in (b'WatchMetal', b'ScaleSession'):
+            paths[0].write_bytes(client.replace(marker, b''))
+            with self.subTest(missing=marker), self.assertRaisesRegex(ValueError, 'Watch overlay'):
+                stops.backend_inputs(self.out)
+
+    def test_watch_overlay_requires_every_staged_source(self):
+        from Atlas.inspection.stage import WATCH_SOURCES
+        expected = {'Assets/'+source: self.source for source in WATCH_SOURCES}
+        player = self.out/'player'
+        player.write_bytes(b'fixture')
+        receipt = self.out/'AtlasInspection/staged.json'
+        receipt.parent.mkdir()
+        for missing in expected:
+            receipt.write_bytes(stops.canonical({k:v for k,v in expected.items() if k != missing}))
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, 'Incomplete Watch overlay'):
+                stops.bind(self.out, self.out/'request', self.source, player, self.out, self.source)
 
     def test_cursor_and_pinned_count(self):
         self.assertEqual(self.ready()['shots'][0]['actor'],3)
@@ -206,7 +229,9 @@ class StopTests(unittest.TestCase):
     def synthetic(self):
         plan = self.ready()
         request, payload = stops.canonical(self.spec), stops.canonical(plan)
-        identity = dict(request=stops.sha(request),sequence=stops.sha(payload),source=self.source)
+        identity = dict(request=stops.sha(request), sequence=stops.sha(payload), source=self.source,
+                        inputs={'Assembly-CSharp.dll':'a'*64})
+        (self.out/'case.json').write_bytes(stops.canonical(dict(graphics='native')))
         (self.out/'request.json').write_bytes(request)
         (self.out/'sequence.json').write_bytes(payload)
         (self.out/'identity.json').write_bytes(stops.canonical(identity))
@@ -224,7 +249,7 @@ class StopTests(unittest.TestCase):
                     m_MeshCompression=0,_typelessdata=vertices.hex(),m_IndexBuffer='000001000200000002000300')
         (self.out/'hq_LOD1.asset').write_text(''.join(f'  {k}: {value}\n' for k,value in mesh.items()))
         zero = dict(x=0,y=0,z=0)
-        (self.out/'unity.log').write_text('Ridge readback sync\n')
+        (self.out/'unity.log').write_text(RUNTIME + 'Ridge readback sync\n')
         self.rows = []
         for i,name in enumerate(self.spec['expected'],1):
             image=Image.new('RGB',stops.SIZE,'black')
@@ -260,7 +285,7 @@ class StopTests(unittest.TestCase):
     def test_readback_with_no_explicit_experiment(self):
         self.synthetic()
         log = self.out/'unity.log'
-        log.write_text('Ridge readback async\n')
+        log.write_text(RUNTIME + 'Ridge readback async\n')
         entries = [dict(mode='async', generation=1, name=r['name'], frame=r['frame'], published=r['frame']+1,
                         width=stops.SIZE[0], height=stops.SIZE[1], format='B8G8R8A8_UNorm',
                         frameSha256=r['frameSha256'], pixelsSha256=r['pixelsSha256'],
@@ -273,7 +298,7 @@ class StopTests(unittest.TestCase):
         self.assertEqual(stops.recheck(self.out, self.source)['readback']['mode'], 'async')
         with tempfile.TemporaryDirectory() as root:
             sync = shutil.copytree(self.out, Path(root)/"sync", ignore=shutil.ignore_patterns("summary.json", "readback.jsonl"))
-            (sync/'unity.log').write_text('Ridge readback sync\n')
+            (sync/'unity.log').write_text(RUNTIME + 'Ridge readback sync\n')
             with self.assertRaisesRegex(stops.Inconclusive, 'Different Watch readback'):
                 stops.compare(self.out, sync)
         entries[-1]['published'] += 1
@@ -295,6 +320,25 @@ class StopTests(unittest.TestCase):
         write()
         with self.assertRaisesRegex(ValueError, 'crossed a reset'):
             stops.readback_evidence(self.out, log.read_text(), shots, self.rows)
+
+    def test_changed_or_forged_presentation_cannot_enter_watch_comparisons(self):
+        report = self.synthetic()
+        watch.save_summary(self.out, report)
+        self.assertEqual(stops.recheck(self.out, self.source)['features']['hdrPresentation']['result'], 'untested')
+        with tempfile.TemporaryDirectory() as root:
+            other = shutil.copytree(self.out, Path(root)/'other')
+            log = other/'unity.log'
+            log.write_text(log.read_text().replace('requested=Auto', 'requested=Off'))
+            with self.assertRaisesRegex(stops.Inconclusive, 'Different Watch graphics or display'):
+                stops.compare(self.out, other)
+        for feature, key, value in (('hdrPresentation', 'result', 'verified'),
+                                    ('hdrPresentation', 'capability', 'unsupported'),
+                                    ('graphicsThreading', 'capability', 'unsupported')):
+            altered = copy.deepcopy(report)
+            altered['features'][feature][key] = value
+            watch.save_summary(self.out, altered)
+            with self.subTest(feature=feature, key=key), self.assertRaisesRegex(ValueError, 'metadata changed'):
+                stops.recheck(self.out, self.source)
 
     def test_decode_visibility_and_recovery(self):
         result=self.synthetic()
@@ -350,8 +394,9 @@ class StopTests(unittest.TestCase):
         request, payload = stops.canonical(self.spec), stops.canonical(self.ready())
         (self.out/'request.json').write_bytes(request)
         (self.out/'sequence.json').write_bytes(payload)
-        (self.out/'identity.json').write_bytes(stops.canonical(dict(
-            request=stops.sha(request),sequence=stops.sha(payload),source=self.source)))
+        identity = self.out/'identity.json'
+        identity.write_bytes(stops.canonical(dict(json.loads(identity.read_bytes()),
+            request=stops.sha(request), sequence=stops.sha(payload))))
         (self.out/'progress.jsonl').write_text(json.dumps(dict(tick=3,applied=7,lastStep='move',
                                                            pending='',acknowledgement='completed')))
         (self.out/'move.png').write_bytes((self.out/'west.png').read_bytes())
@@ -413,11 +458,11 @@ class StopTests(unittest.TestCase):
         harness = watch.harness()
         identity = self.out/'identity.json'
         identity.write_bytes(stops.canonical(dict(json.loads(identity.read_bytes()), player=batch['player'],
-            inputs=harness['inputs'], numpy=harness['numpy'], pillow=harness['pillow'])))
+            inputs={**harness['inputs'], 'Assembly-CSharp.dll':'a'*64}, numpy=harness['numpy'], pillow=harness['pillow'])))
         summary = watch.save_summary(self.out, self.check())
         row.update(identity=watch.digest(identity), summary=watch.digest(summary))
-        (self.out/'case.json').write_bytes(stops.canonical(dict(replay=str(root/'game.rcm'))))
-        (self.out/'unity.log').write_text('Initialize engine version: test\nGfxDevice: test\n'
+        (self.out/'case.json').write_bytes(stops.canonical(dict(replay=str(root/'game.rcm'), graphics='native')))
+        (self.out/'unity.log').write_text(RUNTIME + 'Initialize engine version: test\n'
                                          'Initializing Metal device caps: test\nDevice panel verified 2 fields\nRidge readback sync\n')
         manifest = root/'trial.json'
         manifest.write_bytes(stops.canonical(dict(version=1,device='verify',local=dict(qualityFloor=90))))
@@ -607,9 +652,9 @@ class StopTests(unittest.TestCase):
         player = project/'Diagnostics.app/Contents/MacOS/The Crossing'
         managed = player.parents[1]/'Resources/Data/Managed'
         overlays = {}
-        for path in ['Client/WatchSequence.cs', 'Client/AtlasInspection.cs', 'Client/AtlasDrawWitness.cs',
-                     'Core/WatchSequenceCore.cs','Client/WatchDiagnostics.cs','Client/WatchReplayDiagnostics.cs',
-                     'Client/WatchReadbacks.cs','Client/WatchReadbackOrder.cs']:
+        from Atlas.inspection.stage import WATCH_SOURCES
+        for path in (*WATCH_SOURCES, 'Client/WatchDiagnostics.cs', 'Client/WatchReplayDiagnostics.cs',
+                     'Client/WatchReadbacks.cs', 'Client/WatchReadbackOrder.cs'):
             f = project/'Crossing/Assets'/path
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text(path)
@@ -621,7 +666,7 @@ class StopTests(unittest.TestCase):
         player.chmod(0o700)
         managed.mkdir(parents=True)
         for name in ('Assembly-CSharp.dll','Crossing.Core.dll','Crossing.Link.dll','Crossing.PlantCommands.dll'):
-            (managed/name).write_bytes(b'ReplaySequence CheckStopAudiences StopFingerprint PlantCommands')
+            (managed/name).write_bytes(b'ReplaySequence CheckStopAudiences WatchMetal ScaleSession StopFingerprint PlantCommands')
 
         def capture(args, folder, config, plan, available):
             available()

@@ -21,6 +21,7 @@ from statistics import median
 import sys
 
 import measure
+import feature_evidence
 import scenario
 from scenario import fingerprint
 from workspace import unique
@@ -84,7 +85,8 @@ def capture(folder, source, shot=None):
     # travel together when the player is the explicitly tested factor.
     binaries = {k: identity["inputs"].pop(k) for k in list(identity["inputs"])
                 if k.endswith(".dll") or k == "The Crossing"}
-    fixed = dict(binding=identity, viewport=stops.SIZE, frames={}, machine=machine(folder / "unity.log"))
+    fixed = dict(binding=identity, viewport=stops.SIZE, frames={}, machine=machine(folder / "unity.log"),
+                 features=feature_evidence.fixed(report["features"]))
     claim = report["binding"].get("experiment")
     factors = {}
     if claim:
@@ -264,6 +266,7 @@ def scale(path, data):
                                   "distinct" if data["distinct"] == "True" else "shared", data["mode"])
     require(checked == data, "Changed scale result")
     fixed = dict(kind="scale", machine=machine(folder / "player.log"), cpus=job["cpus"],
+                 features=feature_evidence.fixed(data["features"]),
                  **pick(data, ("individuals", "cohorts", "distinct", "mode", "width", "height", "cpuHz", "vsync")))
     start = int(data["startTick"])
     fixed["incident"] = int(data["incidentTick"]) - start

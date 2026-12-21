@@ -162,6 +162,7 @@ def population_cases(summary):
 
 def finish(root, groups, repeats, reference=None):
     summary = runner.read(root / "collection.json")
+    coverage_registry.verify(root, summary)
     outcomes = ", ".join(f"{n} {kind}" for kind, n in summary["outcomes"].items())
     winners = summary["winners"]
     wins = [f"Seat {seat} wins {winners[seat]}" for seat in sorted(winners) if seat != "draw"]
@@ -241,10 +242,13 @@ def finish(root, groups, repeats, reference=None):
                      f"{len(case['signals']) if case.get('samples') else '—'}|"
                      f"{case.get('tickMs',{}).get('p99','—')}|{case.get('comparison','—')}|")
     lines += ["", "## Coverage", "", f"Exposure across {summary['passed']} passing runs, including windows. "
-              "Exercise does not prove correctness.", "", "|System|Status|Runs|Events|Unit|Next scenario|",
-              "|---|---|---:|---:|---|---|"]
+              "These counts describe Core activity only. Capability and correctness remain unverified.",
+              "", "|System|Exposure|Reason|Runs|Events|Missing receipts|Unit|Next scenario|",
+              "|---|---|---|---:|---:|---:|---|---|"]
     for name, row in summary["coverage"].items():
-        lines.append(f"|{name}|{row['status']}|{row['cases']}|{row['events']}|{row.get('unit','—')}|{row['scenario']}|")
+        runs, events = ("—" if row[key] is None else row[key] for key in ("cases", "events"))
+        lines.append(f"|{name}|{row['status']}|{row['reason']}|{runs}|{events}|{row['missing']}|"
+                     f"{row.get('unit','—')}|{row['scenario']}|")
     runner.save(root / "summary.json", dict(summary, groups=groups, replays=repeats))
     (root / "summary.md").write_text("\n".join(lines)+"\n")
     return sum("mismatch" in row["sampleReplays"].values()
