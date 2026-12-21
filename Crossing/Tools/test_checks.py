@@ -267,6 +267,16 @@ while not (Path(root) / other).is_file():
         for index, key in enumerate(keys, 1):
             self.assertEqual(Path((self.root / key).read_text()), output.resolve() / f"check-{index:03d}")
 
+    def test_compiler_reserves_managed_work_without_exclusive_project_access(self):
+        key = "Tools/test_compile.py"
+        path = self.root / "private"
+        plan = dict(selected=[key], inventory={key: dict(provider="python")})
+        (job,) = checks.independent(plan)
+        check = checks.Check(*job, self.root / "log", checks.PROJECT, 60, 30)
+        with patch.object(checks.isolation, "slot") as slot:
+            checks.admission(check, path)
+            slot.assert_called_once_with("managed", 30, project=path)
+
     def test_nested_suite_budget_and_reverse_completion(self):
         plan = dict(selected=["Tools/test_scale.py", "Tools/test_fixture.py", "A", "B", "skill-shell"],
                     assembly="fixture", build="inputs", inventory={**self.items, "Tools/test_scale.py": dict(provider="python"),

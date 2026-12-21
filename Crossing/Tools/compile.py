@@ -76,14 +76,11 @@ def check_variants(sources):
                 raise ValueError(f'{path}:{line} UAC0009: obsolete DEVELOPMENT_BUILD condition')
 
 
-def check_player_calls(assembly, data):
-    # Check the compiled branch, including aliases and partial types. Both calls
-    # compile against netstandard but are stubs in the pinned IL2CPP runtime.
-    for name in (b'ProcessStartInfo', b'GetAllocatedBytesForCurrentThread'):
-        if name + b'\0' in data:
-            raise ValueError(f'{assembly}: unimplemented IL2CPP API {name.decode()}')
-    if assembly == 'Crossing.Link' and b'CrossingServerSpawn\0' not in data:
-        raise ValueError('Crossing.Link: missing native CrossingServerSpawn binding')
+def check_player_calls(paths, checker, players, env):
+    # Run on cache hits too. The checker reads metadata without loading the player.
+    runtime = paths['csc'].with_suffix('.runtimeconfig.json')
+    run([paths['dotnet'], 'exec', '--runtimeconfig', runtime, checker, *players],
+        checker.parent, checker.with_suffix('.log'), env)
 
 
 def include_watch(project, product):
@@ -175,7 +172,8 @@ def unity(project, target, output, extra, references, defines, env, profile):
             return {**fingerprints(inputs), 'defines':list(flags), 'profile':profile,
                     'versions':tools['versions'], 'sourceOrder':[str(p) for p in sources]}
         before = state()
-        out = output/(assembly+'.dll')
+        checker = name == 'PlayerCalls'
+        out = output/(assembly + ('.exe' if checker else '.dll'))
         receipt = output/(assembly+'.json')
         previous = {}
         try:
@@ -189,7 +187,7 @@ def unity(project, target, output, extra, references, defines, env, profile):
             receipt.unlink(missing_ok=True)
             check_variants(sources)
             args = [paths['dotnet'], paths['csc'], '-nologo', '-noconfig', '-nostdlib+', '-deterministic+',
-                    '-target:library', '-langversion:9.0', '-optimize'+('+' if profile=='Release' else '-'),
+                    '-target:exe' if checker else '-target:library', '-langversion:9.0', '-optimize'+('+' if profile=='Release' else '-'),
                     '-define:'+','.join(flags), '-out:'+str(out)]
             if name == 'PlantCommands':
                 args.append('-unsafe+')
@@ -201,8 +199,8 @@ def unity(project, target, output, extra, references, defines, env, profile):
             write_json(receipt, dict(inputs=before, digest=projections.digest(out)))
         else:
             duration=0
-        if target != 'editor':
-            check_player_calls(assembly, out.read_bytes())
+        if checker:
+            return out
         info[name] = dict(sources=len(sources), compiled=bool(reasons), seconds=duration, invalidated=reasons)
         print(f"{target} {assembly} {len(sources)} files · {reasons[0] if reasons else 'unchanged'}")
         return out
@@ -212,6 +210,12 @@ def unity(project, target, output, extra, references, defines, env, profile):
     app = build('Client','Assembly-CSharp',[core,link,commands],True)
     if target == 'editor':
         build('Editor','Assembly-CSharp-Editor',[core,link,commands,app],True)
+    else:
+        extensions = root/'BCLExtensions/TargetingPacks/netstandard2.1/ref'
+        product['PlayerCalls'] = [Path(__file__).with_name('PlayerCalls.cs')]
+        checker = build('PlayerCalls', 'PlayerCalls', [extensions/'System.Reflection.Metadata.dll',
+                                                        extensions/'System.Collections.Immutable.dll'])
+        check_player_calls(paths, checker, [core,link,commands,app], env)
     return dict(versions=tools['versions'], assemblies=info)
 
 

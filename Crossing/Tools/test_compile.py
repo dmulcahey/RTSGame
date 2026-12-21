@@ -69,14 +69,50 @@ class Catalogue(unittest.TestCase):
         for target in ('client', 'diagnostic-client'):
             self.assertIn('ENABLE_IL2CPP', preflight.DEFINES[target])
         self.assertNotIn('ENABLE_IL2CPP', preflight.DEFINES['editor'])
-        native = b'CrossingServerSpawn\0'
-        preflight.check_player_calls('Crossing.Link', native)
-        preflight.check_player_calls('Crossing.Core', b'GetTotalMemory\0')
-        for call in (b'ProcessStartInfo', b'GetAllocatedBytesForCurrentThread'):
-            with self.assertRaisesRegex(ValueError, call.decode()):
-                preflight.check_player_calls('Crossing.Link', native + call + b'\0')
+        # Use the project SDK and private fixtures. No Editor installation or package import.
+        tools = preflight.toolchain.resolve('scenario')
+        paths = {k: Path(v) for k,v in tools['paths'].items()}
+        runtime = paths['dotnet_root']/'shared/Microsoft.NETCore.App'/tools['versions']['runtime']
+        env = dict(os.environ, DOTNET_PROCESSOR_COUNT='1', DOTNET_CLI_HOME=str(self.project))
+        compiler = [paths['dotnet'], paths['csc'], '-nologo', '-noconfig', '-nostdlib+',
+                    *('-r:'+str(p) for p in runtime.glob('*.dll'))]
+        checker = self.project/'PlayerCalls.exe'
+        player = self.project/'Crossing.Link.dll'
+        source = self.project/'Fixture.cs'
+        preflight.run([*compiler, '-target:exe', '-out:'+str(checker), preflight.PROJECT/'Tools/PlayerCalls.cs'],
+                      self.project, self.project/'checker.log', env)
+        def check(body, module='CrossingWindow'):
+            source.write_text(f"""
+using P = System.Diagnostics.Process;
+class Process {{ public static void Start() {{ }} }}
+class ServerProcess {{
+    [System.Runtime.InteropServices.DllImport("{module}")] static extern int CrossingServerSpawn();
+    public static void OtherStart() {{
+#if UNITY_EDITOR
+        P.Start("editor");
+#endif
+        // P.Start("comment");
+        Process.Start();
+        {body}
+    }}
+}}
+""")
+            preflight.run([*compiler, '-target:library', '-out:'+str(player), source],
+                          self.project, self.project/'fixture.log', env)
+            preflight.check_player_calls(paths, checker, [player], env)
+        check('P.GetCurrentProcess();')
+        for body, expected in (('P.Start("x");', 'Process.Start'), ('P.Start("x", "y");', 'Process.Start'),
+                               ('new P().Start();', 'Process.Start'),
+                               ('new System.Diagnostics.ProcessStartInfo();', 'ProcessStartInfo'),
+                               ('System.GC.GetAllocatedBytesForCurrentThread();', 'GetAllocatedBytesForCurrentThread')):
+            with self.subTest(body=body), self.assertRaisesRegex(ValueError, expected):
+                check(body)
+            if body.startswith('P.Start'):
+                # Roslyn shares string-heap suffixes with ServerProcess and OtherStart.
+                self.assertNotIn(b'\0Process\0', player.read_bytes())
+                self.assertNotIn(b'\0Start\0', player.read_bytes())
         with self.assertRaisesRegex(ValueError, 'missing native'):
-            preflight.check_player_calls('Crossing.Link', b'Unused\0')
+            check('', module='WrongPlugin')
 
     def test_deprecated_unity_build_condition_fails_before_import(self):
         path = self.project/'Example.cs'

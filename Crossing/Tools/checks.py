@@ -24,7 +24,9 @@ DOC = PROJECT / "Tests/SCENARIOS.md"
 ROOTS = ("Tools", "Diagnostics", "Tests")
 # Most modules use private fixtures. The scale resolver actually builds in
 # Builds/Tools/Scale and must reserve the source project for that operation.
-PROJECT_TESTS = {"Tools/test_scale.py": "managed"}
+PROJECT_TESTS = {"Tools/test_scale.py"}
+# The preflight test runs Roslyn, but writes only in its own fixture.
+MANAGED_TESTS = PROJECT_TESTS | {"Tools/test_compile.py"}
 
 
 def unit_checks(paths):
@@ -247,7 +249,7 @@ def independent(plan):
                 import toolchain
                 atlas = toolchain.resolve("atlas")["paths"]["python"]
             yield name, [atlas if kind == "atlas" else sys.executable, "-B",
-                         Path(__file__).resolve(), "_unit", PROJECT / name], PROJECT_TESTS.get(name, "light")
+                         Path(__file__).resolve(), "_unit", PROJECT / name], "managed" if name in MANAGED_TESTS else "light"
         elif kind == "shell":
             yield name, ["bash", "-n", PROJECT / name], "light"
         elif kind == "control":
