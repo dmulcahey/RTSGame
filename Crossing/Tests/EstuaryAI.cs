@@ -24,7 +24,7 @@ namespace Crossing
                     targets.Add(order.X);
                     return true;
                 }
-                var plan=new Decision(view,Issue);
+                using var plan=new Decision(view,Issue);
                 new RidgeOpponent().FleetOrders(plan,view.Layout.Coast!,plan.Army,plan.Issue);
                 foreach(var guard in plan.Army) targets.Add(plan.Target(guard,true)?.Id ?? -1);
                 return (targets.ToArray(),classified);

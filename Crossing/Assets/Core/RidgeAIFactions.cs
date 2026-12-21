@@ -364,10 +364,10 @@ namespace Crossing
 
             // Only posture disclosed on a current contact may change the
             // target order. Never infer an unseen landmark or its operator.
-            private static int PriorityTarget(Contact gun,Contact target,int ordinary)
+            private static int PriorityTarget(Hull gun,Contact target,int ordinary)
             {
                 if (target.BuildTicks!=0 || target.Detail.Offline) return ordinary;
-                if (gun.Kind==Hull.Heavy && target.Kind is Hull.Substation or Hull.Crane)
+                if (gun==Hull.Heavy && target.Kind is Hull.Substation or Hull.Crane)
                     return -1;
                 if (target.Kind is Hull.Eccentric or Hull.Bailiff && target.Detail.Mode!=FieldOp.None ||
                     target.Kind is Hull.Ward or Hull.Parasol && target.Detail.Deployed ||

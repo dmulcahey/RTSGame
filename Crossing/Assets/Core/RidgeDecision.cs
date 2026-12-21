@@ -12,7 +12,7 @@ namespace Crossing
         // to an order. Both Watch seats plan from the same tick.
         private sealed partial class RidgeOpponent
         {
-            internal sealed class Decision
+            internal sealed class Decision : IDisposable
             {
                 internal readonly DuelView View;
                 internal readonly Contact[] Team, Seen, Workers, Scouts, Army, Guns, Producers;
@@ -23,8 +23,10 @@ namespace Crossing
                 internal RidgeRecruitment Roster;
                 internal int Alloy, Rare;
                 private readonly Func<int,Directive,bool> submit;
-                private Contact[]? defended;
-                private HashSet<int>? jammers;
+                private bool[]? defended;
+                private int nearby;
+                private FireSearch search;
+                private readonly int gunLeft,gunTop,gunRight,gunBottom;
                 private ILookup<int,Hull>? occupants;
                 private int quotedAlloy, quotedRare, quotedLab;
                 internal bool Priced { get; private set; }
@@ -51,7 +53,7 @@ namespace Crossing
                         var c=contacts[i];
                         if(c.Seat==rival)
                         {
-                            bool gun=c.BuildTicks==0 && view.Config.Damage(c.Kind)>0;
+                            bool gun=Armed(view,c);
                             groups[i]=gun ? Group.Gun : 0;
                             if(gun) guns++;
                             continue;
@@ -88,13 +90,24 @@ namespace Crossing
                     int seen=contacts.Length-team;
                     Seen=Slots(seen);
                     Workers=Slots(workers); Scouts=Slots(scouts); Army=Slots(army); Guns=Slots(guns);
+                    gunLeft=gunTop=int.MaxValue;
+                    gunRight=gunBottom=int.MinValue;
                     for(int i=contacts.Length-1;i>=0;i--)
                     {
                         var c=contacts[i];
                         var group=groups[i];
                         if((group&Group.Team)!=0) Team[--team]=c;
                         else Seen[--seen]=c;
-                        if((group&Group.Gun)!=0) Guns[--guns]=c;
+                        if((group&Group.Gun)!=0)
+                        {
+                            Guns[--guns]=c;
+                            if(Guns.Length>=CandidateGrid.MinRoster)
+                            {
+                                int r=view.Config.Reach(c.Kind)+(c.WorldScale ? RidgeBody.Bound(c.Kind,c.Scale) : 0);
+                                gunLeft=Math.Min(gunLeft,c.X-r); gunTop=Math.Min(gunTop,c.Y-r);
+                                gunRight=Math.Max(gunRight,c.X+r); gunBottom=Math.Max(gunBottom,c.Y+r);
+                            }
+                        }
                         if((group&Group.Producer)!=0) Producers[--producers]=c;
                         if((group&Group.Worker)!=0) Workers[--workers]=c;
                         if((group&Group.Scout)!=0) Scouts[--scouts]=c;
@@ -116,24 +129,53 @@ namespace Crossing
                 internal ILookup<int,Hull> Occupants =>
                     occupants??=View.Residents.ToLookup(r=>r.Host,r=>r.Kind);
 
-                private Contact[] Defended => defended??=Array.FindAll(Seen,enemy=>
-                {
-                    ClassifiedTarget();
-                    return HomeBank(View.Seat,enemy.X) || View.Layout.FreePlacement &&
-                        Producers.Any(c=>CombatGap(c,enemy)<=Squared(AlertRange));
-                });
+                internal static bool Armed(DuelView v,Contact c) => c.BuildTicks==0 && v.Config.Damage(c.Kind)>0;
 
-                internal Contact? Target(Contact unit,bool defend) =>
-                    RidgeOpponent.Target(unit,defend ? Defended : Seen,defend,View,ref jammers);
+                private bool[] Defended()
+                {
+                    if(defended!=null) return defended;
+                    defended=new bool[Seen.Length];
+                    for(int i=0;i<Seen.Length;i++)
+                    {
+                        ClassifiedTarget();
+                        var enemy=Seen[i];
+                        bool close=HomeBank(View.Seat,enemy.X);
+                        if(!close && View.Layout.FreePlacement)
+                            foreach(var c in Producers)
+                                if(CombatGap(c,enemy)<=Squared(AlertRange)) { close=true; break; }
+                        if(!close) continue;
+                        defended[i]=true;
+                        nearby++;
+                    }
+                    return defended;
+                }
+
+                internal Contact? Target(Contact unit,bool defend)
+                {
+                    var allowed=defend ? Defended() : null;
+                    if(defend && nearby==0) return null;
+                    return search.Target(unit,Seen,defend,View,allowed);
+                }
+
+                public void Dispose() => search.Dispose();
 
                 internal bool UnderFire(int x,int y,int buffer=0)
                 {
-                    foreach(var gun in Guns)
+                    if(Guns.Length>=CandidateGrid.MinRoster && buffer>=0)
                     {
+                        if((long)x+buffer<gunLeft || (long)y+buffer<gunTop ||
+                            (long)x-buffer>gunRight || (long)y-buffer>gunBottom) return false;
+                        if(search.Prepare(View,Seen,false) is FireIndex tree) return tree.UnderFire(View,x,y,buffer);
+                    }
+                    for(int i=0;i<Guns.Length;i++)
+                    {
+                        var gun=Guns[i];
                         var shot=RidgeTargeting.PointLine(gun,x,y);
                         if(shot.Square<=Squared(View.Config.Reach(gun.Kind)+buffer) &&
-                            (buffer>0 || View.Layout.FireLine(shot.X,shot.Y,x,y))) return true;
+                            (buffer>0 || View.Layout.FireLine(shot.X,shot.Y,x,y)))
+                        { search.Probed(i+1); return true; }
                     }
+                    search.Probed(Guns.Length);
                     return false;
                 }
 

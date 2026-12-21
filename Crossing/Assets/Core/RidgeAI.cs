@@ -120,20 +120,24 @@ namespace Crossing
                 var intruders = Array.FindAll(view.Units, c => c.Seat == rival && HomeBank(seat, c.X) &&
                     RidgeStats.Mobile(c.Kind) && RidgeStanding.Armed(c.Kind) && !RidgeStats.Marine(c.Kind));
                 if (intruders.Length == 0) return;
-                HashSet<int>? jammers=null;
-                foreach (var unit in view.Units)
+                var search=new FireSearch();
+                try
                 {
-                    if (!HomePatrol(seat, unit)) continue;
-                    var foe = Target(unit, intruders, true, view, ref jammers);
-                    if (foe != null && unit.AttackId != foe.Id)
-                        apply(seat, new Directive(Maneuver.Attack, unit.Id, foe.Id));
+                    foreach (var unit in view.Units)
+                    {
+                        if (!HomePatrol(seat, unit)) continue;
+                        var foe = search.Target(unit,intruders,true,view);
+                        if (foe != null && unit.AttackId != foe.Id)
+                            apply(seat, new Directive(Maneuver.Attack, unit.Id, foe.Id));
+                    }
                 }
+                finally { search.Dispose(); }
             }
 
             internal void Think(DuelView view, Func<int, Directive, bool> apply)
             {
                 int seat = view.Seat;
-                var plan=new Decision(view,apply);
+                using var plan=new Decision(view,apply);
                 apply=plan.Issue;
                 Contact[] ours=plan.Team, seen=plan.Seen;
                 var threatened=Threatened(plan);
@@ -1007,42 +1011,6 @@ namespace Crossing
                 foreach(var c in view.Units)
                     if(c.Seat==view.Seat && c.JammerId>0) ids.Add(c.JammerId);
                 return ids;
-            }
-
-            private static Contact? Target(Contact unit, Contact[] seen, bool defend, DuelView view,
-                ref HashSet<int>? jammers)
-            {
-                int reach = unit.Reach;
-                Contact? best = null;
-                int bestPriority = int.MaxValue;
-                long nearest = long.MaxValue;
-                foreach (var enemy in seen)
-                {
-                    bool building = !RidgeStats.Mobile(enemy.Kind);
-                    var shot=RidgeTargeting.Line(unit,enemy);
-                    long distance = shot.Square;
-                    if ((RidgeStats.Marine(enemy.Kind) || enemy.Kind==Hull.Dock) &&
-                        (distance>Squared(reach) || !(view.Layout.WorldScale
-                            ? view.Layout.FireLine(shot.X,shot.Y,shot.TX,shot.TY)
-                            : view.Layout.FireLine(unit.X,unit.Y,enemy.X,enemy.Y)))) continue;
-                    if (enemy.Kind == Hull.Scout && distance > (long)reach * reach) continue;
-                    if (defend && distance > Squared(RidgeAdvance.Sight(view,unit.Kind)+ChaseSeconds*unit.Speed)) continue;
-                    int priority = building && unit.Kind == Hull.Heavy || unit.Kind == Hull.Patrol && enemy.Kind == Hull.Heavy ? 0 :
-                        view.Config.Damage(enemy.Kind) > 0 && !building ? 1 : building ? 2 : 3;
-                    priority=PriorityTarget(unit,enemy,priority);
-                    // Guards can suppress an identified jammer instead of
-                    // firing on a closer decoy. Never chase a lost signal.
-                    if(unit.Kind==Hull.Patrol && enemy.Kind==Hull.Scout &&
-                        (jammers??=Jammers(view)).Contains(enemy.Id)) priority=2;
-                    bool canFire = shot.Within(view.Layout,reach);
-                    if (canFire) priority -= 4;
-                    if (priority > bestPriority || (priority == bestPriority &&
-                        (distance > nearest || (distance == nearest && best != null && !WinsTargetTie(enemy,best,canFire))))) continue;
-                    best = enemy;
-                    bestPriority = priority;
-                    nearest = distance;
-                }
-                return best;
             }
         }
     }
