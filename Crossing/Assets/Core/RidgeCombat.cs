@@ -121,16 +121,10 @@ namespace Crossing
             int ox=o.X,oy=o.Y;
             long distance=RidgeSpan(ox,oy,x,y);
             if(distance>(long)cap*cap) return false;
-            int sight=o.Sight;
-            if(distance>(long)sight*sight)
-            {
-                int maximum=RidgeTactics.MaximumSight(Config,sight);
-                if(distance>(long)maximum*maximum) return false;
-                CountGradeProbe();
-                int reach=RidgeTactics.Elevated(Config,layout,ox,oy,x,y,sight);
-                if(distance>(long)reach*reach) return false;
-            }
-            return CurrentPassages.FireLine(ox,oy,x,y);
+            var range=new RidgeTactics.SightRange(Config,o.Sight);
+            bool within=range.Contains(layout,ox,oy,x,y,distance,out bool sampled);
+            if(sampled) CountGradeProbe();
+            return within && CurrentPassages.FireLine(ox,oy,x,y);
         }
 
         private bool SeesPoint(int seat,int x,int y,MapSight sight) =>

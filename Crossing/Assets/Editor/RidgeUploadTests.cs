@@ -310,9 +310,9 @@ namespace Crossing.Editor
                 Seat=0, Paused=true, Units=new[]{scout,other} };
             int columns=(2*terrain.Margin+step-1)/step, rows=(terrain.Bottom-terrain.Top+step-1)/step;
             var states=new int[columns*rows];
-            void Sample(string label,bool change=true)
+            void Sample(string label,bool change=true,bool advance=true)
             {
-                report.Tick++;
+                if(advance) report.Tick++;
                 shroud.Observe(report);
                 bool changed=false;
                 for(int row=0;row<rows;row++)
@@ -338,7 +338,7 @@ namespace Crossing.Editor
             Check(shroud.SurveyRays==0,"Stationary observers retested their rays.");
             // Mirrored bearings keep the same ID, centre and enclosing box.
             report.Layout=Wall(3150);
-            Sample("Rotated wall");
+            Sample("Rotated wall at the same tick",advance:false);
             scout.X-=20*step;
             Sample("Previously covered cells");
             scout.Health=0;
@@ -350,6 +350,10 @@ namespace Crossing.Editor
             report.Config=rules;
             report.ConfigRevision++;
             Sample("Downhill bonus");
+            other.Kind=Hull.Worker;
+            Sample("Replacement observer at the same centre and tick",advance:false);
+            other.Kind=Hull.Scout;
+            Sample("Scout restored",advance:false);
             other.Detail.Deployed=true;
             Sample("Optics");
             other.BuildTicks=1;

@@ -58,23 +58,23 @@ namespace Crossing
             // different slot or an exhausted grid only costs a fresh test.
             private byte[] cells=Array.Empty<byte>();
             private readonly List<(int X,int Y,int Radius,bool Elevated,int Start)> windows=new();
-            private int used,slot,highSight;
-            private RidgeMap? terrain;
+            private int used,slot;
+            internal int HighSight;
             private bool free;
             private readonly List<RidgeSite> walls=new();
             private Dictionary<int,Footprint> prior=new(RidgeCapacity.Render.Remembered),
                 next=new(RidgeCapacity.Render.Remembered);
             internal readonly List<Footprint> Buildings=new(RidgeCapacity.Render.Remembered);
-            internal int Last=-1, Sample=-1, Revision, Phase, Spans, Fit, Service, Sources;
+            internal int Last=-1, Sample=-1, Revision, Phase, Spans, Fit;
             internal ulong Cleared;
             internal bool Linked;
 
-            internal void Reset(int size)
+            internal void Reset(int size,bool keepSources=false)
             {
                 Last=Sample=-1;
                 windows.Clear();
                 walls.Clear();
-                terrain=null;
+                if(!keepSources) Sources.Clear();
                 if(Seen.Length!=size) { Seen=new byte[size]; Sight=new byte[size]; cells=new byte[size]; }
                 else
                 {
@@ -86,20 +86,69 @@ namespace Crossing
                 Buildings.Clear();
             }
 
-            internal void BeginSample(DuelView v)
+            // Keep the exact, seat-authorized sample inputs. A digest cannot
+            // stand in for observer membership, optics or a rotated wall.
+            internal readonly List<(int Id,int X,int Y,int Radius,bool Elevated,bool Deployed)> Sources=new();
+
+            internal bool RefreshSources(DuelView v,int left,int bottom)
+            {
+                int count=0;
+                bool changed=false;
+                void Add(int id,int x,int y,int radius,bool elevated,bool deployed=false)
+                {
+                    var source=(id,x,y,radius,elevated,deployed);
+                    if(count==Sources.Count)
+                    {
+                        Sources.Add(source);
+                        changed=true;
+                    }
+                    else
+                    {
+                        var old=Sources[count];
+                        if(!changed && (old.Id!=id || old.Radius!=radius || old.Elevated!=elevated ||
+                            old.Deployed!=deployed ||
+                            (old.X-left)/Cell!=(x-left)/Cell || (bottom-old.Y)/Cell!=(bottom-y)/Cell))
+                            changed=true;
+                        Sources[count]=source;
+                    }
+                    count++;
+                }
+                foreach(var c in v.Units)
+                    if(c.Seat==v.Seat && c.Health>0 && c.BuildTicks==0)
+                        Add(c.Id,c.X,c.Y,RidgeAdvance.Sight(v,c),true,c.Kind==Hull.Scout && c.Detail.Deployed);
+                int shop=RidgeActions.ShopVision(v.Own,v.HomeWorks,v.Config,v.Tick);
+                if(shop>0)
+                {
+                    var p=v.HomeWorks.Point(v.Layout,v.Seat);
+                    Add(0,p.X,p.Y,shop,false);
+                }
+                int service=RidgeFeature.Service(v.Seat);
+                if(service<v.Features.Length && v.Features[service].Health>0)
+                {
+                    var p=v.Layout.ServicePoint(v.Seat);
+                    Add(service,p.X,p.Y,RidgeTactics.Ambient(v.Config,v.Tick,v.Config.RelaySight),false);
+                }
+                if(count==Sources.Count) return changed;
+                Sources.RemoveRange(count,Sources.Count-count);
+                return true;
+            }
+
+            internal bool SameWalls(RidgeMap map)
+            {
+                if(free!=map.FreePlacement || walls.Count!=map.Structures.Length) return false;
+                for(int i=0;i<walls.Count;i++) if(!walls[i].SameOccupancy(map.Structures[i])) return false;
+                return true;
+            }
+
+            internal void BeginSample(DuelView v,bool sameWalls)
             {
                 var map=v.Layout;
                 used=slot=0;
-                // Reports detach the site array. Preserve an independent
-                // snapshot including local extents, bearing and scale.
-                bool same=terrain==map.Survey && free==map.FreePlacement && Cleared==map.ClearedMask &&
-                    Spans==map.OpenMask && highSight==v.Config.HighSight && walls.Count==map.Structures.Length;
-                for(int i=0;same && i<walls.Count;i++) same=walls[i].SameOccupancy(map.Structures[i]);
-                if(same) return;
+                if(sameWalls && Cleared==map.ClearedMask && Spans==map.OpenMask &&
+                    HighSight==v.Config.HighSight) return;
                 windows.Clear();
-                terrain=map.Survey;
                 free=map.FreePlacement;
-                highSight=v.Config.HighSight;
+                HighSight=v.Config.HighSight;
                 walls.Clear();
                 walls.AddRange(map.Structures);
             }
@@ -176,7 +225,8 @@ namespace Crossing
         private Texture2D? mask, ground, ink;
         private readonly Material? overlay;
         private byte[] image=Array.Empty<byte>();
-        private int width,height,left,bottom,survey;
+        private int width,height,left,bottom;
+        private RidgeMap? survey;
         private bool bound;
         private DuelView? displayed;
         internal static Color32 Unknown => RidgeSurveyMask.Unknown;
@@ -264,7 +314,8 @@ namespace Crossing
 #endif
         private void Reveal(Survey sheet,DuelView v,int ox,int oy,int radius,bool elevated)
         {
-            int bound=elevated ? (radius*(100+v.Config.HighSight)+99)/100 : radius;
+            var range=new RidgeTactics.SightRange(v.Config,radius,elevated);
+            int bound=range.Limit;
             var sight=sheet.Sight;
             var patch=sheet.Window(ox,oy,radius,elevated,bound);
             bool started=false;
@@ -289,9 +340,7 @@ namespace Crossing
                     }
                     int x=left+i*Cell+Cell/2;
                     long dx=x-ox, d2=dx*dx+dy2;
-                    if(d2>(long)bound*bound) continue;
-                    int reach=elevated ? RidgeTactics.Elevated(v.Config,v.Layout,ox,oy,x,y,radius) : radius;
-                    if(d2<=(long)reach*reach)
+                    if(range.Contains(v.Layout,ox,oy,x,y,d2))
                     {
                         if(!started) { rays.Begin(v.Layout,ox,oy,bound); started=true; }
 #if UNITY_EDITOR
@@ -384,71 +433,42 @@ namespace Crossing
             if(v.PublicAudience || !v.Config.Fog || (uint)v.Seat>=surveys.Length) return;
             var map=v.Layout;
             var sheet=surveys[v.Seat];
-            if(!bound || survey!=map.Fingerprint || v.Tick<sheet.Last)
+            if(!bound || !map.SameSurvey(survey) || v.Tick<sheet.Last)
             {
-                if(mask==null || survey!=map.Fingerprint) Size(map);
+                if(mask==null || !map.SameSurvey(survey)) Size(map);
                 foreach(var s in surveys) s.Reset(image.Length);
-                bound=true; survey=map.Fingerprint;
+                bound=true; survey=map.Survey;
                 CutDisplay();
             }
+            // A small move within a cell keeps the established game-tick
+            // cadence. Changed observers or obstacles take effect immediately,
+            // including same-tick edits on the deployment desk.
+            bool moved=sheet.RefreshSources(v,left,bottom);
+            bool sameWalls=sheet.SameWalls(map);
+            if(v.Tick==0 && sheet.Last==0 && (moved || !sameWalls))
+            {
+                sheet.Reset(image.Length,keepSources:true);
+                sameWalls=false;
+            }
             int light=RidgeTactics.Phase(v.Config,v.Tick);
-            int service=RidgeFeature.Service(v.Seat);
-            int active=service<v.Features.Length && v.Features[service].Health>0 ? 1 : 0;
-            // Rebuild immediately on a change of observers, optical rules,
-            // passage, or coarse position. Sample smaller motion by game
-            // tick so an equal report sequence is independent of wall time.
-            int sources=0;
-            int shopRadius=RidgeActions.ShopVision(v.Own,v.HomeWorks,v.Config,v.Tick);
-            var shop=v.HomeWorks.Point(map,v.Seat);
-            if(shopRadius>0) unchecked
-            {
-                sources=(sources*397)^shopRadius;
-                sources=(sources*397)^((shop.X-left)/Cell);
-                sources=(sources*397)^((bottom-shop.Y)/Cell);
-            }
-            foreach(var c in v.Units)
-                if(c.Seat==v.Seat && c.Health>0 && c.BuildTicks==0)
-                    unchecked
-                    {
-                        sources=(sources*397)^c.Id;
-                        if(c.Kind==Hull.Scout) sources=(sources*397)^(c.Detail.Deployed?1:0);
-                        sources=(sources*397)^((c.X-left)/Cell);
-                        sources=(sources*397)^((bottom-c.Y)/Cell);
-                    }
-            // A new foundation can interrupt a stationary observer's view
-            // even at the same paused tick. Include known walls in the key.
-            foreach(var site in map.Structures) unchecked
-            {
-                sources=(sources*397)^site.Id;
-                sources=(sources*397)^site.X;
-                sources=(sources*397)^site.Y;
-            }
-            if(v.Tick==0 && sheet.Last==0 && sheet.Sources!=sources) sheet.Reset(image.Length);
-            bool reset=sheet.Sample<0 || sheet.Revision!=v.ConfigRevision ||
-                sheet.Phase!=light || sheet.Spans!=map.OpenMask || sheet.Cleared!=map.ClearedMask || sheet.Fit!=v.Fit ||
-                sheet.Linked!=v.NetworkActive || sheet.Service!=active || sheet.Sources!=sources;
+            bool reset=sheet.Sample<0 || moved || !sameWalls || sheet.Revision!=v.ConfigRevision ||
+                sheet.Phase!=light || sheet.Fit!=v.Fit || sheet.Linked!=v.NetworkActive ||
+                sheet.Spans!=map.OpenMask || sheet.Cleared!=map.ClearedMask || sheet.HighSight!=v.Config.HighSight;
             bool update=reset || (v.Tick!=sheet.Sample && (v.Paused || v.Winner>=0 ||
                 v.Tick-sheet.Sample>=Math.Max(1,Duel.Rate/10)));
             if(update)
             {
-                sheet.BeginSample(v);
+                sheet.BeginSample(v,sameWalls);
 #if UNITY_EDITOR
                 SurveyRays=0;
 #endif
-                sheet.Revision=v.ConfigRevision; sheet.Phase=light; sheet.Spans=map.OpenMask; sheet.Cleared=map.ClearedMask;
-                sheet.Fit=v.Fit; sheet.Linked=v.NetworkActive; sheet.Service=active; sheet.Sources=sources;
+                sheet.Revision=v.ConfigRevision; sheet.Spans=map.OpenMask; sheet.Cleared=map.ClearedMask;
+                sheet.Phase=light; sheet.Fit=v.Fit; sheet.Linked=v.NetworkActive;
                 sheet.Sample=v.Tick;
                 var sight=sheet.Sight;
                 Array.Clear(sight,0,sight.Length);
-                foreach(var c in v.Units)
-                    if(c.Seat==v.Seat && c.Health>0 && c.BuildTicks==0)
-                        Reveal(sheet,v,c.X,c.Y,RidgeAdvance.Sight(v,c),true);
-                if(shopRadius>0) Reveal(sheet,v,shop.X,shop.Y,shopRadius,false);
-                if(active!=0)
-                {
-                    var p=map.ServicePoint(v.Seat);
-                    Reveal(sheet,v,p.X,p.Y,RidgeTactics.Ambient(v.Config,v.Tick,v.Config.RelaySight),false);
-                }
+                foreach(var p in sheet.Sources)
+                    Reveal(sheet,v,p.X,p.Y,p.Radius,p.Elevated);
                 rays.Clear();
                 sheet.EndSample();
             }
@@ -464,7 +484,7 @@ namespace Crossing
 
         internal int State(DuelView v,int x,int y)
         {
-            if(!bound || v.PublicAudience || !v.Config.Fog || survey!=v.Layout.Fingerprint ||
+            if(!bound || v.PublicAudience || !v.Config.Fog || !v.Layout.SameSurvey(survey) ||
                 (uint)v.Seat>=surveys.Length ||
                 x<left || x>OriginX+v.Layout.Margin || y>bottom || y<v.Layout.Top) return 0;
             int i=Math.Min(width-1,(x-left)/Cell),j=Math.Min(height-1,(bottom-y)/Cell);

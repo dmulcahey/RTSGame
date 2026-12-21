@@ -22,6 +22,39 @@ namespace Crossing
         private static int Raised(RidgeConfig c,int sight,int rise) =>
             sight+(int)(((long)sight*c.HighSight*rise+50L*FirstRise)/(100L*FirstRise));
         internal static int MaximumSight(RidgeConfig c,int sight) => Raised(c,sight,FirstRise);
+        // Weather and optics have already set the base radius. Height can
+        // only extend it, up to one full rise. All readers share the same
+        // integer bound and only ambiguous samples need terrain lookups.
+        public readonly struct SightRange
+        {
+            private readonly RidgeConfig config;
+            private readonly int radius;
+            private readonly long inner, outer;
+            public readonly int Limit;
+            public SightRange(RidgeConfig config,int radius,bool elevated=true)
+            {
+                this.config=config;
+                this.radius=radius;
+                Limit=elevated ? MaximumSight(config,radius) : radius;
+                inner=(long)radius*radius;
+                outer=(long)Limit*Limit;
+            }
+
+            public bool Contains(RidgeMap map,int x,int y,int tx,int ty,long distanceSquared) =>
+                Contains(map,x,y,tx,ty,distanceSquared,out _);
+
+            internal bool Contains(RidgeMap map,int x,int y,int tx,int ty,long distanceSquared,
+                out bool sampled)
+            {
+                sampled=false;
+                if(distanceSquared<=inner) return true;
+                if(distanceSquared>outer) return false;
+                sampled=true;
+                int reach=Elevated(config,map,x,y,tx,ty,radius);
+                return distanceSquared<=(long)reach*reach;
+            }
+        }
+
         public static int Downhill(RidgeConfig c,int x,int tx,int sight)
         {
             int rise=Math.Clamp(Ground(x)-Ground(tx),0,FirstRise);
@@ -166,6 +199,27 @@ namespace Crossing
             }
         }
 
+        // Bench height is monotone in distance from the centre. If the
+        // entire line stays on a bench and the end heights differ by less
+        // than the sensor height, the higher end bounds every sample.
+        private bool ClearsBench(int x,int y,int tx,int ty)
+        {
+            if(Math.Max(y,ty)>SouthY-ShelfEntry ||
+                Coastal && (OnReturn(x) || OnReturn(tx) || Math.Min(y,ty)<=ShelfTop)) return false;
+            return !Flanks || Math.Abs(Bench(Math.Abs(x-OriginX))-Bench(Math.Abs(tx-OriginX)))<
+                RidgeTactics.SensorHeight;
+        }
+
+        // Both endpoints in the water are insufficient. The entire box
+        // must use the coastal grade and exclude every island or headland.
+        private bool CrossesOpenWater(int x,int y,int tx,int ty)
+        {
+            if(!Coastal) return false;
+            if(Math.Max(y,ty)>ShelfTop && !(OnReturn(x) && OnReturn(tx) && (x<OriginX)==(tx<OriginX)))
+                return false;
+            return Coast!.OpenWater(Math.Min(x,tx),Math.Min(y,ty),Math.Max(x,tx),Math.Max(y,ty));
+        }
+
         // A straight ray over a piecewise planar shelf can intersect the ground
         // only if an intervening crest reaches it. Keep real solids under fog-off.
         public bool FireLine(int x,int y,int tx,int ty) =>
@@ -175,6 +229,7 @@ namespace Crossing
         {
             if(Extended && (Math.Min(y,ty)<MinY || OnReturn(x) || OnReturn(tx)))
             {
+                if(ClearsBench(x,y,tx,ty) || CrossesOpenWater(x,y,tx,ty)) return true;
                 // New transition spans are bilinear. Evaluate the two lips
                 // exactly and sample the grade between them in both axes.
                 int a0=Grade(x,y)+RidgeTactics.SensorHeight, b0=Grade(tx,ty)+RidgeTactics.SensorHeight;
@@ -191,10 +246,13 @@ namespace Crossing
                 return true;
             }
             if(tx<x) (x,tx)=(tx,x);
-            if(x==tx) return true;
+            // The south slope can only obstruct at an interior crest.
+            if(!Between(OriginX-OuterCrest) && !Between(OriginX-InnerCrest) &&
+               !Between(OriginX+InnerCrest) && !Between(OriginX+OuterCrest)) return true;
+            bool Between(int edge) => edge>x && edge<tx;
             int a=RidgeTactics.Ground(x)+RidgeTactics.SensorHeight;
             int b=RidgeTactics.Ground(tx)+RidgeTactics.SensorHeight;
-            bool Pass(int edge) => edge<=x || edge>=tx ||
+            bool Pass(int edge) => !Between(edge) ||
                 (long)(a-RidgeTactics.Ground(edge))*(tx-x)+(long)(b-a)*(edge-x)>0;
             return Pass(OriginX-OuterCrest) && Pass(OriginX-InnerCrest) &&
                    Pass(OriginX+InnerCrest) && Pass(OriginX+OuterCrest);

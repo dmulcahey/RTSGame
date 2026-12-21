@@ -56,11 +56,11 @@ namespace Crossing
 
         internal static int InlandGrade(int x,int y,bool extended,bool flanks)
         {
-            int ground=RidgeTactics.Ground(x);
-            if(!extended || y>=MinY) return ground;
+            if(!extended || y>=MinY) return RidgeTactics.Ground(x);
             int n=SouthY-y;
             int terrace=flanks ? Bench(Math.Abs(x-OriginX)) : ShelfRise;
             if(n>=ShelfEntry) return terrace;
+            int ground=RidgeTactics.Ground(x);
             return ((ShelfEntry-n)*ground+(n-OldNorth)*terrace+(ShelfEntry-OldNorth)/2)/(ShelfEntry-OldNorth);
         }
         // Both ends must work from each district without using the other gate.

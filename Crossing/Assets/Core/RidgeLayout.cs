@@ -318,6 +318,12 @@ namespace Crossing
             return Revised(plan,scale:scale);
         }
 
+        // Compare the actual survey if a detached copy reaches a renderer.
+        // Site occupancy, passages and clearings are separate seat layers.
+        public bool SameSurvey(RidgeMap? other) => other!=null && (Survey==other.Survey ||
+            Fingerprint==other.Fingerprint && WorldScale==other.WorldScale &&
+            Scale.PhysicalRevision==other.Scale.PhysicalRevision && plan.AsSpan().SequenceEqual(other.plan));
+
         public RidgeMap AtScale(bool enabled = true)
         {
             if (enabled == WorldScale) return this;

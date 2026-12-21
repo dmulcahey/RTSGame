@@ -153,6 +153,49 @@ namespace Crossing
             }
         }
 
+        // Independent closed-box oracle. A one-millimetre strip along a
+        // rock, a last-cell corner or an island between two wet points can
+        // change both sight and travel without moving the camera.
+        private static void ShoreIndexChecks(RidgeCoast sea)
+        {
+            bool Open(int l,int t,int r,int b)
+            {
+                if(l<sea.Left || t<sea.Top || r>sea.Right || b>sea.Bottom) return false;
+                foreach(var land in sea.Land)
+                    if(land.L<=r && land.R>=l && land.T<=b && land.B>=t) return false;
+                return true;
+            }
+            void Point(int x,int y)
+            {
+                bool wet=Open(x,y,x,y);
+                Require(sea.Wet(x,y)==wet && sea.OpenWater(x,y,x,y)==wet,"Shore point missed a closed edge");
+            }
+            void Line(int l,int t,int r,int b)
+            {
+                Require(sea.OpenWater(l,t,r,b)==Open(l,t,r,b),"Shore interval crossed a headland");
+            }
+            Point(sea.Left,sea.Top);
+            Point(sea.Right,sea.Bottom);
+            Point(sea.Right+1,sea.Bottom);
+            Line(sea.Left-1,sea.Top,sea.Right,sea.Bottom);
+            Line(sea.Left,sea.Top,sea.Right,sea.Top);
+            foreach(var land in sea.Land)
+            {
+                int x=(land.L+land.R)/2,y=(land.T+land.B)/2;
+                for(int d=-1;d<=1;d++)
+                {
+                    Point(land.L+d,y); Point(land.R+d,y);
+                    Point(x,land.T+d); Point(x,land.B+d);
+                    Point(land.R+d,land.B+d);
+                    Line(sea.Left,land.T+d,sea.Right,land.T+d);
+                    Line(land.R+d,sea.Top,land.R+d,sea.Bottom);
+                }
+                Line(land.L-1,y,land.R+1,y);
+                Line(x,land.T-1,x,land.B+1);
+            }
+            foreach(var p in sea.Shoals) Require(sea.OpenWater(p.X,p.Y,p.X,p.Y),"Missing open water");
+        }
+
         public static void CoastChecks()
         {
             var seeds=new[]{68231,615,972,25619}.AsEnumerable();
@@ -166,6 +209,8 @@ namespace Crossing
                 var origin=RidgeMap.Generate(seed,compact).WithFrontier(true,true);
                 var old=origin.WithWilds();
                 var both=old.WithCoast();
+                foreach(var shape in new[]{both,both.WithFlanks(),both.WithBights()})
+                    ShoreIndexChecks(shape.Coast!);
                 Require(old.BoardVersion==10 && old.Coast==null && origin.Coast==null &&
                     origin.WithCoast().Blueprint()==both.Blueprint() &&
                     old.Code!=both.Code && both.WithCoast()==both,"coast version drift");

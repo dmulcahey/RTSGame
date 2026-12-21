@@ -203,6 +203,12 @@ namespace Crossing
         private readonly (int L,int T,int R,int B)[] land,wet,rocks,islands,sailing;
         private readonly (int X,int Y)[] seams=new (int,int)[SeamCount],shoals=new (int,int)[ShoalCount];
         private readonly ShoreEdge[] shores;
+        // Static shoreline. Each cell owns a slice of original land rows.
+        // The shift controls storage only. Every point still tests the
+        // original inclusive millimetre edges, including the final cell.
+        private const int ShoreShift=14; // 16,384 mm
+        private readonly int stride;
+        private readonly int[] offsets,shoreRows;
         private readonly bool worldScale;
         private readonly RidgeScaleSnapshot scale;
         internal RidgePier Pier { get; }
@@ -529,6 +535,7 @@ namespace Crossing
             shores=edges.ToArray();
             rocks=stone.ToArray();
             land=boxes.ToArray();
+            (stride,offsets,shoreRows)=IndexShore();
             wet=WaterRects(map.Bights);
             sailing=new (int,int,int,int)[land.Length];
             for(int i=0;i<land.Length;i++) sailing[i]=Inflate(land[i],Marine.StandOff);
@@ -536,6 +543,33 @@ namespace Crossing
 
         private static (int L,int T,int R,int B) Inflate((int L,int T,int R,int B) b,int d)=>
             (b.L-d,b.T-d,b.R+d,b.B+d);
+
+        private (int Stride,int[] Offsets,int[] Rows) IndexShore()
+        {
+            int stride=((Right-Left)>>ShoreShift)+1;
+            int cells=stride*(((Bottom-Top)>>ShoreShift)+1);
+            var offsets=new int[cells+1];
+            void Fill(int[]? rows)
+            {
+                for(int i=0;i<land.Length;i++)
+                {
+                    var p=land[i];
+                    int l=(Math.Max(Left,p.L)-Left)>>ShoreShift, r=(Math.Min(Right,p.R)-Left)>>ShoreShift;
+                    int t=(Math.Max(Top,p.T)-Top)>>ShoreShift, b=(Math.Min(Bottom,p.B)-Top)>>ShoreShift;
+                    for(int j=t;j<=b;j++)
+                        for(int k=j*stride+l;k<=j*stride+r;k++)
+                            if(rows==null) offsets[k]++;
+                            else rows[--offsets[k]]=i;
+                }
+            }
+            // Count, prefix sum, then fill backwards from each cell's
+            // end. These rows answer membership, never order or priority.
+            Fill(null);
+            for(int i=1;i<=cells;i++) offsets[i]+=offsets[i-1];
+            var shoreRows=new int[offsets[cells]];
+            Fill(shoreRows);
+            return (stride,offsets,shoreRows);
+        }
 
         // Exact inclusive millimetre complement. Islands are accessible on
         // foot only after a real landing. These water boxes never block sight.
@@ -585,10 +619,28 @@ namespace Crossing
         private static bool Meets((int L,int T,int R,int B) p,(int L,int T,int R,int B) q)=>
             p.L<=q.R && p.R>=q.L && p.T<=q.B && p.B>=q.T;
         private bool InBounds(int x,int y)=>x>=Left && x<=Right && y>=Top && y<=Bottom;
+        // A whole rectangle inside open water is level. Any land row
+        // touching the closed bounds requires the ordinary height samples.
+        internal bool OpenWater(int l,int t,int r,int b)
+        {
+            if(!InBounds(l,t) || !InBounds(r,b)) return false;
+            int start=(l-Left)>>ShoreShift, end=(r-Left)>>ShoreShift;
+            int last=(b-Top)>>ShoreShift;
+            for(int j=(t-Top)>>ShoreShift;j<=last;j++)
+                for(int i=offsets[j*stride+start];i<offsets[j*stride+end+1];i++)
+                    if(Meets(land[shoreRows[i]],(l,t,r,b))) return false;
+            return true;
+        }
+
         public bool Wet(int x,int y)
         {
             if(!InBounds(x,y)) return false;
-            foreach(var p in land) if(x>=p.L && x<=p.R && y>=p.T && y<=p.B) return false;
+            int k=((y-Top)>>ShoreShift)*stride+((x-Left)>>ShoreShift);
+            for(int i=offsets[k];i<offsets[k+1];i++)
+            {
+                var p=land[shoreRows[i]];
+                if(x>=p.L && x<=p.R && y>=p.T && y<=p.B) return false;
+            }
             return true;
         }
         public bool Dry(int x,int y,int halfX,int halfY)

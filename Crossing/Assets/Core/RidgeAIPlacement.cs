@@ -67,15 +67,15 @@ namespace Crossing
             int total=0;
             var lot=new RidgeSite(tower);
             var gun=RidgeBody.From(tower);
-            int sight=RidgeAdvance.Sight(view,tower);
+            var sight=new RidgeTactics.SightRange(view.Config,RidgeAdvance.Sight(view,tower));
             foreach(var p in lanes)
             {
                 if(lot.Blocks(p.X,p.Y) || !gun.To(RidgeBody.Point(p.X,p.Y)).Within(view.Layout,tower.Reach)) continue;
                 if(view.Config.Fog)
                 {
-                    int radius=RidgeTactics.Elevated(view.Config,view.Layout,tower.X,tower.Y,p.X,p.Y,sight);
                     long x=tower.X-p.X,y=tower.Y-p.Y;
-                    if(x*x+y*y>(long)radius*radius || !view.Layout.FireLine(tower.X,tower.Y,p.X,p.Y)) continue;
+                    if(!sight.Contains(view.Layout,tower.X,tower.Y,p.X,p.Y,x*x+y*y) ||
+                        !view.Layout.FireLine(tower.X,tower.Y,p.X,p.Y)) continue;
                 }
                 total+=p.Weight;
             }
