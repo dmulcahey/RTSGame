@@ -807,6 +807,13 @@ namespace Crossing
             }
         }
 
+        // These grades feed the rendered floor and its picking collider.
+        // At a full blend the rated height must survive bit for bit, even
+        // when subtracting the natural height would discard low bits.
+        internal static float BlendHeight(float natural, float target, float grade) =>
+            grade <= 0 ? natural : grade >= 1 ? target :
+            (float)(natural + ((double)target - natural) * grade);
+
         private static float Smooth(float lo, float hi, float value)
         {
             float t = Mathf.Clamp01((value - lo) / (hi - lo));
@@ -2477,7 +2484,7 @@ namespace Crossing
                         // The river-side cells do not carry a feeder. Flatten
                         // their last unwalkable row to meet the level site edge.
                         float sampleZ = r < snapFrom && z >= crest-Pitch ? Mathf.Max(z,crest) : z;
-                        heights[a,b] = Mathf.Lerp(heights[a,b], shelfMap!.Terrace(x,sampleZ),grade);
+                        heights[a,b] = BlendHeight(heights[a,b], shelfMap!.Terrace(x,sampleZ),grade);
                         // The solid shoulders separating both survey entries
                         // should read as cut hillsides. Keep the full grade up
                         // to and past every legal edge, including the tile seam.
@@ -2500,7 +2507,7 @@ namespace Crossing
                             // The new coast is playable out to the full bank
                             // width. Blend the old, inaccessible flank into the
                             // shelf before handing off to the dry tidal slope.
-                            heights[a,b]=Mathf.Lerp(heights[a,b],shelfMap!.Terrace(x,mouth),
+                            heights[a,b]=BlendHeight(heights[a,b],shelfMap!.Terrace(x,mouth),
                                 Smooth(mouth-24,mouth,z));
                             occupied[a,b]=true;
                         }
@@ -2536,12 +2543,12 @@ namespace Crossing
                             bankWidth+=tail*(17+33*spur);
                         }
                         float depth=Smooth(seam,seam+bankWidth,r)*Smooth(-100,-76,z);
-                        float h=Mathf.Lerp(heights[a,b],land,band);
+                        float h=BlendHeight(heights[a,b],land,band);
                         if (r>=seam)
                         {
                             float heel=TidalReturn(shelfMap,x,z);
                             float edge=Smooth(EstuaryFlank*.001f-20,EstuaryFlank*.001f,r);
-                            h=Mathf.Lerp(h,heel,Mathf.Max(edge,depth));
+                            h=BlendHeight(h,heel,Mathf.Max(edge,depth));
                         }
                         // The first sample beyond the cut is used only by
                         // the normal at the inner edge. Sample the adjoining

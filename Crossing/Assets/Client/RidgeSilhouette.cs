@@ -213,7 +213,7 @@ namespace Crossing
                     foreach(var (box,inverse,mesh) in parts)
                         if(box.Contains(start) || box.IntersectRay(ray,out var near) && near<depth)
                             Intersect(ray,inverse,mesh,default,ref depth);
-                    return depth<float.PositiveInfinity ? ray.GetPoint(depth) : aim;
+                    return depth<float.PositiveInfinity ? ValleyScene.RayPoint(ray, depth) : aim;
                 }
             }
 

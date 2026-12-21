@@ -28,7 +28,8 @@ MANAGED = {'checks':'Tests/Checks.csproj', 'diagnostics':'Diagnostics/Diagnostic
 UNITY = ('client', 'diagnostic-client', 'editor')
 PLANTS = Path('Valley/PlantCommands/Crossing.PlantCommands.asmdef')
 BASE = ('UNITY_STANDALONE', 'UNITY_STANDALONE_OSX', 'UNITY_6000_0_OR_NEWER')
-DEFINES = {'client': (), 'diagnostic-client': ('CROSSING_DIAGNOSTICS',), 'editor': ('UNITY_EDITOR',)}
+DEFINES = {'client': ('ENABLE_IL2CPP',), 'diagnostic-client': ('ENABLE_IL2CPP', 'CROSSING_DIAGNOSTICS'),
+           'editor': ('UNITY_EDITOR',)}
 
 
 def write_json(path, record):
@@ -73,6 +74,16 @@ def check_variants(sources):
             code = raw.partition('//')[0]
             if re.match(r'^\s*#\s*(if|elif)\b', code) and re.search(r'\bDEVELOPMENT_BUILD\b', code):
                 raise ValueError(f'{path}:{line} UAC0009: obsolete DEVELOPMENT_BUILD condition')
+
+
+def check_player_calls(assembly, data):
+    # Check the compiled branch, including aliases and partial types. Both calls
+    # compile against netstandard but are stubs in the pinned IL2CPP runtime.
+    for name in (b'ProcessStartInfo', b'GetAllocatedBytesForCurrentThread'):
+        if name + b'\0' in data:
+            raise ValueError(f'{assembly}: unimplemented IL2CPP API {name.decode()}')
+    if assembly == 'Crossing.Link' and b'CrossingServerSpawn\0' not in data:
+        raise ValueError('Crossing.Link: missing native CrossingServerSpawn binding')
 
 
 def include_watch(project, product):
@@ -190,6 +201,8 @@ def unity(project, target, output, extra, references, defines, env, profile):
             write_json(receipt, dict(inputs=before, digest=projections.digest(out)))
         else:
             duration=0
+        if target != 'editor':
+            check_player_calls(assembly, out.read_bytes())
         info[name] = dict(sources=len(sources), compiled=bool(reasons), seconds=duration, invalidated=reasons)
         print(f"{target} {assembly} {len(sources)} files · {reasons[0] if reasons else 'unchanged'}")
         return out

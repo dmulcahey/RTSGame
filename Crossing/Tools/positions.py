@@ -282,7 +282,7 @@ def issue_flight(note, start=0):
     """Keep command clocks independent and count polls once across repeated frames."""
     frames = note.get('flight', [])
     require(isinstance(frames, list), 'Invalid flight history')
-    clocks = ('previewMs', 'decisionMs', 'acceptanceMs', 'movementMs')
+    clocks = ('pointerQueueMs', 'previewMs', 'decisionMs', 'acceptanceMs', 'movementMs')
     before = tick = applied = -1
     wall = -1
     samples, peaks = {}, {}

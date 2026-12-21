@@ -390,6 +390,11 @@ namespace Crossing.Editor
             sample.cpuTimeFrameComplete=0;
             Check(c.Timing(sample,out cpu,out gpu) && cpu==busy && gpu==longMs &&
                 c.GpuTiming==GpuEvidence.Unbounded,"A missing completion was mistaken for a clock contradiction.");
+            sample.firstSubmitTimestamp=sample.frameStartTimestamp++;
+            Check(c.Timing(sample,out cpu,out gpu) && cpu==busy && gpu==0 &&
+                c.GpuTiming==GpuEvidence.Contradictory,"A stale submit was credited to a new frame.");
+            sample.frameStartTimestamp++;
+            sample.firstSubmitTimestamp=sample.frameStartTimestamp;
             using var unknown=new RidgeWorkload(settings);
             sample.cpuTimeFrameComplete=sample.frameStartTimestamp+1;
             Check(unknown.Timing(sample,out _,out gpu) && gpu==longMs &&

@@ -138,15 +138,16 @@ namespace Crossing
             public int tick, unit, ticket;
             public string action, stage, reason;
         }
-        // Local LateUpdate samples. The HUD clocks measure input to repaint,
-        // receipt and the first visible pose submitted, never display latency.
+        // Local LateUpdate samples. Pointer queue time covers event to dispatch.
+        // The other clocks measure submission to repaint, receipt and the first
+        // visible pose submitted. None measure display latency.
         // A live seat has local sequence numbers but no private AI input cursor.
         [Serializable] public struct FlightFrame
         {
             public int frame, viewer, tick, applied, revision, contacts, events, eventSerial, effectsThrough;
             public int pendingOrders, collections;
             public long submitted, decided, march;
-            public double previewMs, decisionMs, acceptanceMs, movementMs;
+            public double pointerQueueMs, previewMs, decisionMs, acceptanceMs, movementMs;
             public int cpuLevel, gpuLevel, thermalLevel, reclaimLevel;
             public int pressureFrame, thermalState;
             public bool pressureSampled, memoryWarning, lowPower;

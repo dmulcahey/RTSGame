@@ -148,6 +148,9 @@ namespace Crossing
         private readonly RidgeMotion motion = new RidgeMotion();
         internal RidgeCompany Company { get; }
         public Camera Lens => rig.Tactical;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+        internal bool AppliedQuality => rig.Quality;
+#endif
         internal Camera EffectMirror => rig.DeckMirror;
         internal float UnitTime { get; private set; }
         public int Mode => CameraPath.Mode;
@@ -478,7 +481,7 @@ namespace Crossing
             float level=(shore ? RidgeCoast.BankHeight : RidgeCoast.Water)*.001f;
             float distance=(level-ray.origin.y)/ray.direction.y;
             if (distance<0 || distance>Lens.farClipPlane) return false;
-            var hit=ray.GetPoint(distance);
+            var hit=ValleyScene.RayPoint(ray, distance);
             x=RidgeLayout.OriginX+Mathf.RoundToInt(hit.x*1000);
             y=layout.MainY-Mathf.RoundToInt(hit.z*1000);
             if (shore) return x>=coast.Left && x<=coast.Right && y>=coast.Top && y<=coast.Bottom;

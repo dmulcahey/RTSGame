@@ -18,6 +18,7 @@ namespace Crossing
         internal struct Sample
         {
             internal long Sequence,InputAt,PreviewAt,DecisionAt,MovementAt,Keep;
+            internal double PointerQueueMs;
             internal int Issuer,X,Y,RequestedX,RequestedY,InputTick,DecisionTick;
             internal Contact Start;
             internal Vector3 Origin;
@@ -52,7 +53,7 @@ namespace Crossing
         }
 
         internal void Submit(DuelView v,long sequence,Directive order,long inputAt,Vector3 origin,
-            RidgeLocalSettings? settings=null)
+            RidgeLocalSettings? settings=null,double pointerQueueMs=-1)
         {
             if(sequence<=0 || order.Action!=Maneuver.March || v.Winner>=0 || v.PublicAudience ||
                 v.Tick<=0 || RidgeSelection.Find(v,order.Unit) is not Contact u ||
@@ -71,6 +72,7 @@ namespace Crossing
             units.Add(u.Id,i);
             latest=i;
             slots[i]=new Sample { Issuer=v.Seat,Sequence=sequence,Start=u,Origin=origin,InputAt=inputAt,
+                PointerQueueMs=pointerQueueMs,
                 InputTick=v.Tick,X=order.X,Y=order.Y,RequestedX=order.X,RequestedY=order.Y,
                 Keep=settings==null ? Lifetime : Duration(settings[RidgeLocalSettings.Preview]) };
             Pending++;
@@ -160,6 +162,7 @@ namespace Crossing
             long input=s.InputAt;
             double Elapsed(long stamp) => stamp==0 || stamp<input ? -1 : (stamp-input)*1000d/Clock.Frequency;
             sample.march=s.Sequence;
+            sample.pointerQueueMs=s.PointerQueueMs;
             sample.previewMs=Elapsed(s.PreviewAt);
             sample.decisionMs=Elapsed(s.DecisionAt);
             sample.acceptanceMs=Elapsed(s.AcceptedAt);
@@ -184,7 +187,7 @@ namespace Crossing
             }
             var actor=RidgeSelection.Find(view,order.Unit);
             if(actor!=null && RidgeSelection.CanSelect(view,actor))
-                marchIntent.Submit(view,sequence,order,inputAt,ridge.Member(view,actor),localSettings);
+                marchIntent.Submit(view,sequence,order,inputAt,ridge.Member(view,actor),localSettings,pointerQueueMs);
         }
 
         partial void OrderObserved(OrderReceipt receipt,long inputAt)

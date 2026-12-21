@@ -190,7 +190,7 @@ namespace Crossing
                 if(hit)
                 {
                     if(depth<0 || depth>=nearest || building && field.CameraPath.CutThrough(v,ray,depth)) return;
-                    float z=Vector3.Dot(ray.GetPoint(depth)-lens.transform.position,lens.transform.forward);
+                    float z=Vector3.Dot(ValleyScene.RayPoint(ray, depth)-lens.transform.position,lens.transform.forward);
                     if(z<lens.nearClipPlane || z>lens.farClipPlane) return;
                     nearest=depth;
                     best=new Target(Subject.Unit,unit.Id);

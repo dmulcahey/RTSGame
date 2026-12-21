@@ -296,10 +296,12 @@ namespace Crossing.Editor
             Assert.AreEqual(Milliseconds(9),sample.previewMs);
             Assert.AreEqual(Milliseconds(30),sample.acceptanceMs);
             Assert.AreEqual(Milliseconds(80),sample.movementMs);
-            p.Submit(latest,2,March(),200,default);
+            Assert.AreEqual(-1d,sample.pointerQueueMs);
+            p.Submit(latest,2,March(),200,default,pointerQueueMs:2500);
             p.Decide(2,March(),Decision(RidgeOrderStage.Refused,tick:12),201);
             Assert.IsTrue(p.RecordTiming(latest,ref sample));
             Assert.AreEqual(2,sample.march);
+            Assert.AreEqual(2500d,sample.pointerQueueMs);
             Assert.AreEqual(Milliseconds(1),sample.decisionMs);
             Assert.AreEqual(-1d,sample.previewMs);
             Assert.AreEqual(-1d,sample.acceptanceMs);

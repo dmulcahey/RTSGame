@@ -127,7 +127,7 @@ From `Crossing` in a disposable copy, choose the affected `Tools/check.sh prefli
 | Target | Scope |
 | --- | --- |
 | `checks`, `diagnostics`, `server` | .NET projects using the selected SDK. Server compilation leaves native publication to `Tools/host.sh`. |
-| `client`, `diagnostic-client`, `editor` | Unity source compilation without opening the Editor. Use the pinned Editor and package assemblies from a matching import. |
+| `client`, `diagnostic-client`, `editor` | Unity source compilation without opening the Editor. Use the pinned Editor and package assemblies from a matching import. Both client targets define `ENABLE_IL2CPP`. Preflight checks the compiled assemblies for the Mac server launcher and rejects references to the unimplemented process-start and per-thread allocation APIs. |
 
 ```sh
 Tools/check.sh preflight --target checks

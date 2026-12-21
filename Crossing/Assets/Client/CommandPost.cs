@@ -8,6 +8,19 @@ namespace Crossing
 {
     public sealed partial class CommandPost : MonoBehaviour
     {
+#if UNITY_STANDALONE_OSX && !UNITY_EDITOR
+        [System.Runtime.InteropServices.DllImport("CrossingWindow")]
+        private static extern int CrossingOnMainThread();
+
+        // An asynchronous issue or match save can be the first native call.
+        // Load the bundle after graphics initialization and before any scene.
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+        private static void PrepareMacPlayer()
+        {
+            if (CrossingOnMainThread()!=1)
+                throw new InvalidOperationException("Mac plug-in initialization requires the main thread.");
+        }
+#endif
         private Drill drill = null!;
         private RidgeDisplay display = null!;
         private RidgeLocalSettings preferences = null!;

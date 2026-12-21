@@ -207,40 +207,43 @@ namespace Crossing
             if (retiring?.IsCompleted == true) FinishRetiring();
             PollLibrary();
             if (watch!=null) { WatchUpdate(); return; }
-            if (session != null)
-            {
-                try { session.Poll(); }
-                catch (Exception e) { Leave(); Notice(e.Message); return; }
-                var link = session.Link;
-                // The reader publishes its terminal view before it closes.
-                // Reading in reverse order cannot mistake a win for a drop.
-                bool closed = link?.Closed == true;
-                // Single drain for this desk. Present and HUD share this authorized snapshot.
-                var latest = link?.Consume();
-                if (latest != null && latest != view)
-                {
-                    if (view == null) side = latest.Own;
-                    if (latest.Winner >= 0 && (view == null || view.Winner < 0))
-                    {
-                        matchNaming=false;
-                        resultTime = Time.unscaledTime;
-                        dragging = confirming = false;
-                        selected.Clear();
-                    }
-                    bool first = view == null;
-                    view = latest;
-                    RidgeSnapshot(latest, first);
-                    if (first && continuedFrom!=null) AnnouncePosition(latest);
-                }
-                ReadOrders(link);
-                if (closed && (view == null || view.Winner < 0))
-                {
-                    string reason = link!.Status;
-                    Leave(); Notice(reason); return;
-                }
-            }
+            if (session != null && !PollSession(session)) return;
             if (ui.W == 0 || Scale <= 0 || (view != null && view.Winner >= 0 && Time.unscaledTime-resultTime < 1)) return;
             if (input.Focused) RidgeInput(Pointer);
+        }
+
+        private bool PollSession(DuelSession current)
+        {
+            try { current.Poll(); }
+            catch (Exception e) { Leave(); Notice(e.Message); return false; }
+            var link = current.Link;
+            // The reader publishes its terminal view before it closes.
+            // Reading in reverse order cannot mistake a win for a drop.
+            bool closed = link?.Closed == true;
+            // Single drain for this desk. Present and HUD share this authorized snapshot.
+            var latest = link?.Consume();
+            if (latest != null && latest != view)
+            {
+                if (view == null) side = latest.Own;
+                if (latest.Winner >= 0 && (view == null || view.Winner < 0))
+                {
+                    matchNaming=false;
+                    resultTime = Time.unscaledTime;
+                    dragging = confirming = false;
+                    selected.Clear();
+                }
+                bool first = view == null;
+                view = latest;
+                RidgeSnapshot(latest, first);
+                if (first && continuedFrom!=null) AnnouncePosition(latest);
+            }
+            ReadOrders(link);
+            if (closed && (view == null || view.Winner < 0))
+            {
+                string reason = link!.Status;
+                Leave(); Notice(reason); return false;
+            }
+            return true;
         }
 
         private static Rect Box(Vector2 a, Vector2 b) => Rect.MinMaxRect(

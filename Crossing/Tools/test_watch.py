@@ -42,20 +42,25 @@ def live_capture(folder, args, metadata):
         assert env["HOME"] == str(folder / "home")
         (folder / "player.txt").write_text(
             "Unity\nBuild\nModel\nDevice\nMetal\nHigh\n"
-            f"vSync=0 target=60 size={width}x{height}\n{metadata}\ngraphics=NativeGraphicsJobs workers=1\n")
+            f"vSync=0 target=60 size={width}x{height}\n{metadata}\ngraphics=NativeGraphicsJobs workers=1\ncpuTimerFrequency=1000\n")
         device = (f"configuration={args.configuration} width={width} height={height} scale=1 fps=60 vsync=0 "
-                  "high=True dynamic=True profile=isolated input=none presentation=offscreen capture=linearFP16 "
+                  "high=True aa=SubpixelMorphologicalAntiAliasing dynamic=True profile=isolated input=none presentation=offscreen capture=linearFP16 "
                   f"settings=hdr:0,pacing:{0 if defaults else 60},quality:1,dynamicResolution:1,"
                   f"workload:{3 if defaults else 0},cpuSteps:2,gpuSteps:3,thermalSteps:3 locked=none\n")
         samples = ("frames=120 polls=7 cpu=90 gpu=80 thermal=5 memory=7 warning=7 power=2 lowPower=1 trims=0 "
                    "maxCpu=1 maxGpu=2 maxThermal=0 maxReclaim=0" if defaults else
                    "frames=0 polls=0 cpu=0 gpu=0 thermal=0 memory=0 warning=0 power=0 lowPower=0 trims=0 "
                    "maxCpu=0 maxGpu=0 maxThermal=0 maxReclaim=0")
+        timing = ("fresh=105 missing=5 repeated=8 older=2 main=90 render=70 wait=60 waitExceedsMain=20 "
+                  "gpu=85 gpuLongerThanReduction=1 gpuUnbounded=50 gpuConsistent=30 gpuContradictory=5 gpuInvalid=1"
+                  if defaults else
+                  "fresh=0 missing=0 repeated=0 older=0 main=0 render=0 wait=0 waitExceedsMain=0 "
+                  "gpu=0 gpuLongerThanReduction=0 gpuUnbounded=0 gpuConsistent=0 gpuContradictory=0 gpuInvalid=0")
         (folder / "unity.log").write_text(native_startup() +
             "Watch camera target R16G16B16A16_SFloat, Linear space\n"
             f"Ridge workload adaptive={defaults} memory={defaults}\nWatch device phase=start {device}"
             f"Watch scene requested=1 scale=1 width={width} height={height} format=R16G16B16A16_SFloat generation=1\n"
-            f"Watch device phase=end {device}Ridge workloadSamples {samples}\n" + (SIGNAL if defaults else QUIET))
+            f"Watch device phase=end {device}Ridge workloadSamples {samples}\nRidge timing {timing}\n" + (SIGNAL if defaults else QUIET))
     with patch.dict(os.environ, {"CROSSING_WATCH_DEFAULTS": "stale"}, clear=True), \
             patch.object(watch.isolation, "slot"), patch.object(watch.isolation, "check"), \
             patch.object(watch, "player_backend", return_value="IL2CPP"), \
@@ -81,6 +86,23 @@ class ReplayTests(unittest.TestCase):
                          seats=watch.stops.participant_limits()[0], paired=True,
                          first=6, applied=6, last=13, rate=30, rendered=3, seconds=23/30, distance=40,
                          centre=dict(x=1, y=2, z=3), pitch=45, yaw=336, frameSha256=watch.digest(self.frame))
+
+    def test_input_to_motion_receipt(self):
+        host, opening, saved = "a"*64, "b"*32, "c"*32
+        line = ("Watch drill verified tick=4 checkpoints=2\n"
+                f"Watch input verified host={host} id={saved} board=1234ABCD unit=42 x=49000 y=3000 "
+                f"accepted=8 moved=9 end=11 queueMs=16.2 acceptedMs=27 movedMs=50 fingerprint={'F'*64}\n")
+        def check(text):
+            return watch.input_receipt(text, opening, "1234ABCD", host)
+        receipt = check(line)
+        self.assertEqual((receipt["id"], receipt["unit"], receipt["pointerQueueMs"]), (saved, 42, 16.2))
+        for bad in ("", line*2, line.replace("checkpoints=2", "checkpoints=1"),
+                    line.replace(host, "0"*64), line.replace(saved, opening),
+                    line.replace("1234ABCD", "other"), line.replace("moved=9", "moved=8"),
+                    line.replace("end=11", "end=8"), line.replace("16.2", "0"), line.replace("27", "nan"),
+                    line.replace("movedMs=50", "movedMs=12")):
+            with self.subTest(line=bad), self.assertRaisesRegex(ValueError, "field input receipt"):
+                check(bad)
 
     def test_private_match_permissions(self):
         self.source.chmod(0o600)
@@ -176,7 +198,8 @@ class ReplayTests(unittest.TestCase):
                 watch.parse_case([*args, "--retry", "run", *flags])
 
     def test_timed_replays_force_and_check_sync_without_an_experiment(self):
-        for case, readback in (("pass", "sync"), ("wrong", "async"), ("absent", "")):
+        for case, readback in (("pass", "sync"), ("wrong", "async"), ("absent", ""),
+                               ("plugin", "sync\nFailed to load plugin. Plugin loading is only allowed on main thread.")):
             folder = self.folder/case
             folder.mkdir()
             args = watch.parse_case(self.command + ["--timing"])
@@ -192,6 +215,9 @@ class ReplayTests(unittest.TestCase):
                     features = watch.capture(args, folder, {}, None, lambda: None)
                     self.assertEqual(features["hdrPresentation"]["result"], "untested")
                     self.assertEqual(features["graphicsThreading"]["result"], "verified")
+                elif case == "plugin":
+                    with self.assertRaisesRegex(RuntimeError, "Unity reported a failure"):
+                        watch.capture(args, folder, {}, None, lambda: None)
                 else:
                     with self.assertRaisesRegex(ValueError, "readback"):
                         watch.capture(args, folder, {}, None, lambda: None)
@@ -464,7 +490,7 @@ class WorkloadTests(unittest.TestCase):
                     "moved,events,damage,mobile,finalFingerprint,fullHash,canonicalHash,recordingSha256"]
         memory = ["cycle,stage,tick,allocated,reserved,monoUsed,collections"]
         frames = ["cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,"
-                  "stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs,workerQueueMs,readyToPollMs,reportAgeMs"]
+                  "stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs,workerQueueMs,readyToPollMs,reportAgeMs,completeStamp,firstSubmitStamp,gpuEvidence," + ",".join(watch.ALLOCATION_FIELDS)]
         end = ref["endTick"]
         for cycle in range(args.cycles + 1):
             path = folder / f"cycle-{cycle}.rcm"
@@ -476,7 +502,8 @@ class WorkloadTests(unittest.TestCase):
                           for stage, tick in (("open", 1), ("active", end), ("idle", 0)))
             for tick in range(1, end+1):
                 frame = cycle * end + tick
-                frames.append(f"{cycle},{frame},{tick},{frame/30},{frame},{frame},10,6,3,2,0,1,2,4,2,3,90,2,.4,.6,3,.2,1.8,2.5")
+                frames.append(f"{cycle},{frame},{tick},{frame/30},{frame},{frame},10,6,3,2,0,1,2,4,2,3,90,2,.4,.6,3,.2,1.8,2.5,{frame+2},{frame},Consistent,"
+                              + ("-1,-1,-1,-1" if tick == 1 else "100,300,0,20"))
         for name, data in (("seats", states), ("workload", receipts), ("memory", memory), ("frames", frames)):
             (folder / (name + ".csv")).write_text("\n".join(data) + "\n")
         return args
@@ -602,6 +629,9 @@ class WorkloadTests(unittest.TestCase):
         path.write_text(first + "phase=end" + last.replace("scale=1", "scale=0.75"))
         self.assertEqual(observe()["scenes"][-1]["outcome"], "reduced")
         for before, after in (("phase=end", "phase=start"), ("profile=isolated", "profile=personal"),
+                              ("high=True", "high=False"), ("aa=SubpixelMorphologicalAntiAliasing", "aa=FastApproximateAntialiasing"),
+                              ("gpuConsistent=30", "gpuConsistent=29"), ("older=2", "older=4"),
+                              ("gpu=80", "gpu=81"), ("Ridge timing", "No timing"),
                               ("fps=60", "fps=30"), ("vsync=0", "vsync=1"),
                               ("requested=1 scale=1", "requested=0.75 scale=0.8"),
                               ("requested=1 scale=1", "requested=0.75 scale=0.75"),
@@ -799,8 +829,9 @@ class WatchTests(unittest.TestCase):
         self.frames = self.folder / "frames.csv"
         self.frames.write_text(
             "cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,"
-            "stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs,workerQueueMs,readyToPollMs,reportAgeMs\n" +
-            "".join(f"{c},{n},{n+1},{n/30},{n},{100*c+n},11,5,4,{7 if n == 12 else 0},0,1,2,4,2,3,90,2,.4,.6,3,.2,1.8,2.5\n"
+            "stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs,workerQueueMs,readyToPollMs,reportAgeMs,completeStamp,firstSubmitStamp,gpuEvidence," + ",".join(watch.ALLOCATION_FIELDS) + "\n" +
+            "".join(f"{c},{n},{n+1},{n/30},{n},{100*c+n},11,5,4,{7 if n == 12 else 0},0,1,2,4,2,3,90,2,.4,.6,3,.2,1.8,2.5,{100*c+n+7},{100*c+n},{'Consistent' if n == 12 else 'Missing'},"
+                    + ("100,300,0,20" if n else "-1,-1,-1,-1") + "\n"
                     for c in range(4) for n in range(59)))
 
     def test_live_summary_retains_every_seat_and_validates_warmup(self):
@@ -824,8 +855,56 @@ class WatchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 watch.live_result(self.folder, args, "player")
 
+    def test_recorded_lobby_checks_inputs_cursor_full_and_every_packet(self):
+        args = watch.parse_case(["--output", str(self.folder), "--lobby", "--seed", "76039", "--starts", "7",
+                                 "--west", "Custodians", "--view", "east", "--speed", "1.1",
+                                 "--warmup-ticks", "60", "--ticks", "75"])
+        count, limit = watch.stops.participant_limits()
+        live_capture(self.folder, args,
+            f"board=1234ABCD pov=1 rules=5678CDEF seats={count} paired=True draw={limit+1}\n"
+            "lobby=True speedTenths=11 rate=30 warmupTicks=60 survey=13 west=Custodians starts=7 seed=76039 compact=0")
+        # Reuse the observation windows with distinct warmup and measured endpoints.
+        memory = self.folder / "memory.csv"
+        memory.write_text(memory.read_text().replace("0,active,59,", "0,active,60,").replace(",active,59,", ",active,75,"))
+        self.frames.write_text(self.frames.read_text().replace("0,58,59,", "0,58,60,").replace(",58,59,", ",58,75,"))
+        columns = ("cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,seed,"
+                   "rolledSeed,starts,west,board,survey,rules,finalFingerprint,fullHash,seatHashes,recordingSha256")
+        rows, seats = [], ["cycle,tick,winner,seat,hash"]
+        for cycle in range(args.cycles+1):
+            tick = args.ticks if cycle else args.warmup_ticks
+            archive = self.folder / f"cycle-{cycle}.rcm"
+            archive.write_text(f"synthetic recording to tick {tick}")
+            packets = [f"{seat + tick:064X}" for seat in range(count)]
+            seats.extend(f"{cycle},{tick},-1,{seat},{packet}" for seat, packet in enumerate(packets))
+            rows.append(f"{cycle},0,{tick},12,-1,1,11,False,Watch,4,8,76039,76040,7,Custodians,"
+                        f"1234ABCD,13,5678CDEF,{'A'*64},{'B'*64},{'|'.join(packets)},{watch.digest(archive)}")
+        (self.folder / "seats.csv").write_text("\n".join(seats))
+        table = self.folder / "ordinary.csv"
+        def check(values):
+            table.write_text("\n".join([columns, *values]))
+            return watch.live_result(self.folder, args, "player")
+        result = check(rows)
+        self.assertEqual(result["ordinary"][0]["endTick"], "60")
+        self.assertEqual(result["ordinary"][-1]["endTick"], "75")
+        self.assertEqual(result["files"]["ordinary.csv"], watch.digest(table))
+        for altered in (rows[1:], rows[1::-1]+rows[2:], rows+[rows[-1]]):
+            with self.assertRaises(ValueError):
+                check(altered)
+        for index, name in enumerate(columns.split(",")):
+            with self.subTest(column=name):
+                parts = rows[-1].split(",")
+                parts[index] = {"fullHash":"C"*64, "finalFingerprint":"D"*64, "rolledSeed":"76041",
+                                "board":"1234ABCE", "starts":"6", "applied":"11"}.get(name, "wrong")
+                with self.assertRaises(ValueError):
+                    check(rows[:-1]+[",".join(parts)])
+        with self.assertRaises(ValueError):
+            check([rows[0].replace(",12,-1,", ",13,-1,"), *rows[1:]])
+        (self.folder / "cycle-0.rcm").write_text("replaced opening")
+        with self.assertRaises(ValueError):
+            check(rows)
+
     def test_incomplete_gpu_coverage_and_transient_memory(self):
-        result = watch.analyze(self.folder, 3, 59, rate=30, speed=10)
+        result = watch.analyze(self.folder, 3, 59, rate=30, speed=10, frequency=1000)
         self.assertTrue(result["memory"]["allocated"]["persistentRise"])
         self.assertFalse(result["memory"]["monoUsed"]["persistentRise"])
         self.assertEqual(3, len(result["cycles"]))
@@ -834,6 +913,26 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(1, cycle["native"]["gpuMs"]["valid"])
             self.assertIsNone(cycle["native"]["gpuMs"]["timing"])
             self.assertAlmostEqual(30, cycle["simulationTicksPerSecond"])
+
+    def test_gpu_clock_bounds_and_old_unseen_stamp(self):
+        raw = self.frames.read_text()
+        # Poll 12 originally has a 7 ms duration and a seven-tick completion.
+        for clocks, expected in (("0,112", "Unbounded"), ("119,120", "Contradictory"),
+                                 ("0,111", "Contradictory"), ("119,111", "Contradictory"),
+                                 ("117,112", "Contradictory"), ("118,112", "Consistent")):
+            self.frames.write_text(raw.replace("119,112,Consistent", clocks + "," + expected))
+            gpu = watch.analyze(self.folder, 3, 59, rate=30, speed=10, frequency=1000)["cycles"][0]["native"]["gpuMs"]
+            self.assertEqual(gpu["valid"], int(expected == "Consistent"))
+            self.assertEqual(gpu["evidence"][expected], 1)
+            self.assertEqual(gpu["unboundedReadings"] is not None, expected == "Unbounded")
+        self.frames.write_text(raw.replace("119,112,Consistent", "0,112,Consistent"))
+        with self.assertRaisesRegex(ValueError, "source clocks"):
+            watch.analyze(self.folder, 3, 59, rate=30, speed=10, frequency=1000)
+        self.frames.write_text(raw)
+        stats = self.samples({112: (99, 11)})[0]["native"]
+        self.assertEqual(stats["cpuMs"]["valid"], 50)
+        self.assertEqual(stats["gpuMs"]["valid"], 0)
+        self.assertEqual(stats["gpuMs"]["evidence"]["Stale"], 1)
 
     def test_slow_window_is_visible_despite_fast_opening(self):
         rows = watch.values(self.frames)[:15]
@@ -855,11 +954,29 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(slow["readyToPollMs"]["mean"], 1.8)
         self.assertEqual(slow["reportAgeMs"]["median"], 2.5)
         self.assertAlmostEqual(slow["workerStepMs"]["mean"], .4)
+        self.assertEqual(slow["allocations"]["attributedBytes"], 840)
+        self.assertEqual(slow["allocations"]["totals"]["nestedStepBytes"], 0)
+        missing = dict(rows[-1], nestedReportBytes="-1")
+        partial = watch.live_windows(rows[:-1] + [missing], rate=1, speed=80)[-1]["allocations"]
+        self.assertEqual(partial["valid"]["nestedReportBytes"], 1)
+        self.assertEqual(partial["totals"]["producerReportBytes"], 600)
+        self.assertIsNone(partial["totals"]["nestedReportBytes"])
+        self.assertIsNone(partial["attributedBytes"])
+        absent = watch.allocation_coverage([dict(rows[-1], **dict.fromkeys(watch.ALLOCATION_FIELDS, "-1"))])
+        self.assertTrue(all(v is None for v in absent["totals"].values()))
+        self.assertEqual(sum(absent["valid"].values()), 0)
+        del missing["nestedReportBytes"]
+        with self.assertRaisesRegex(ValueError, "nestedReportBytes"):
+            watch.live_windows(rows[:-1] + [missing], rate=1, speed=80)
         repeat = dict(rows[-1], tick=rows[-2]["tick"])
         with self.assertRaisesRegex(ValueError, "Repeated Watch report"):
             watch.live_windows(rows[:-1] + [repeat], rate=1, speed=80)
         repeat.update(workerStepMs=0, workerReportMs=0, publishMs=0, workerQueueMs=0, readyToPollMs=0)
+        with self.assertRaisesRegex(ValueError, "Repeated Watch report counted allocations"):
+            watch.live_windows(rows[:-1] + [repeat], rate=1, speed=80)
+        repeat.update(dict.fromkeys(watch.ALLOCATION_FIELDS, -1))
         held = watch.live_windows(rows[:-1] + [repeat], rate=1, speed=80)[-1]
+        self.assertEqual(held["allocations"]["attributedBytes"], 420)
         self.assertEqual(held["publications"], 1)
         self.assertAlmostEqual(held["workerReportMs"]["mean"], .6)
         self.assertAlmostEqual(held["publicationsPerSecond"], held["pollsPerSecond"] / 2)
@@ -873,10 +990,13 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(silent["publicationsPerSecond"], 0)
         self.assertIsNone(silent["publicationIntervalMs"])
         self.assertIsNone(silent["workerStepMs"])
+        self.assertIsNone(silent["allocations"]["attributedBytes"])
         for field, value in (("tick", "0"), ("wallSeconds", "nan"), ("wallSeconds", "0"),
                              ("stepMs", "-1"), ("reportMs", "inf"), ("workerStepMs", "nan"),
                              ("workerReportMs", "-.2"), ("publishMs", ".9"), ("reportAgeMs", "1.5"),
-                             ("readyToPollMs", "inf"), ("workerQueueMs", ".4")):
+                             ("readyToPollMs", "inf"), ("workerQueueMs", ".4"),
+                             ("nestedStepBytes", "-2"), ("producerReportBytes", "1.2"),
+                             ("producerStepBytes", str(2**63))):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 watch.live_windows(rows[:-1] + [dict(rows[-1], **{field: value})], rate=1, speed=80)
 
@@ -886,7 +1006,7 @@ class WatchTests(unittest.TestCase):
 
     def test_transition_is_reported_separately(self):
         self.frames.write_text(self.frames.read_text().replace(",104,11,5,", ",104,233,5,"))
-        cycle = watch.analyze(self.folder, 3, 59, rate=30, speed=10)["cycles"][0]
+        cycle = watch.analyze(self.folder, 3, 59, rate=30, speed=10, frequency=1000)["cycles"][0]
         self.assertEqual(cycle["transitionCpuHitches"]["peak"]["cpuMs"], 233)
         self.assertEqual(cycle["cpuHitches"]["over33ms"], 0)
 
@@ -895,7 +1015,7 @@ class WatchTests(unittest.TestCase):
         for original, (stamp, ms) in changes.items():
             data = data.replace(f",{original},11,5,", f",{stamp},{ms},5,")
         self.frames.write_text(data)
-        return watch.analyze(self.folder, 3, 59, rate=30, speed=10)["cycles"]
+        return watch.analyze(self.folder, 3, 59, rate=30, speed=10, frequency=1000)["cycles"]
 
     def test_transition_owns_delayed_sample(self):
         cycles = self.samples({107: (107, 85), 108: (107, 85), 200: (107, 85)})
@@ -925,18 +1045,18 @@ class WatchTests(unittest.TestCase):
         rows = self.frames.read_text().splitlines()
         self.frames.write_text("\n".join(row for row in rows if not row.startswith("1,11,")))
         with self.assertRaisesRegex(ValueError, "Missing or reordered poll"):
-            watch.analyze(self.folder, 3, 59, rate=30, speed=10)
+            watch.analyze(self.folder, 3, 59, rate=30, speed=10, frequency=1000)
 
     def test_no_camera(self):
         rows = self.frames.read_text().splitlines()
         self.frames.write_text(rows[0] + "\n" + "".join(
             ",".join(row.split(",")[:4] + ["0"] + row.split(",")[5:]) + "\n" for row in rows[1:]))
         with self.assertRaisesRegex(ValueError, "Offscreen camera missing"):
-            watch.analyze(self.folder, 3, 59, rate=30, speed=10)
+            watch.analyze(self.folder, 3, 59, rate=30, speed=10, frequency=1000)
 
     def test_missing_cycle(self):
         with self.assertRaisesRegex(ValueError, "Incomplete match lifecycle"):
-            watch.analyze(self.folder, 4, 59, rate=30, speed=10)
+            watch.analyze(self.folder, 4, 59, rate=30, speed=10, frequency=1000)
 
 
 if __name__ == "__main__":

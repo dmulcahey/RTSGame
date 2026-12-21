@@ -18,6 +18,10 @@ namespace Crossing
             internal readonly Vector2 Pixel;
             internal readonly Button Down, Up;
             internal readonly Chord Keys;
+            // InputEvent.time and realtimeSinceStartup share a clock. An invalid
+            // sample has no age, but never changes the command or its ordering.
+            internal double DelayMs(double now) =>
+                Time>=0 && Time<=now && now<double.PositiveInfinity ? (now-Time)*1000 : -1;
             internal Edge(int device,double time,Vector2 pixel,int display,int clicks,Button before,Button after,Chord keys)
             {
                 Device=device; Time=time; Pixel=pixel; Display=display; Clicks=clicks;

@@ -100,7 +100,7 @@ namespace Crossing
                 int level=i==0 ? RidgeMap.ShelfRise : 0;
                 float distance=(level*.001f-ray.origin.y)/ray.direction.y;
                 if (distance<0 || distance>ridge.Lens.farClipPlane) continue;
-                var hit=ray.GetPoint(distance);
+                var hit=ValleyScene.RayPoint(ray, distance);
                 int at=map.MainY-Mathf.RoundToInt(hit.z*1000);
                 if (at<map.ShelfTop || at>map.Bottom || map.DeckHeight(at)!=level ||
                     Mathf.Abs(hit.x)*1000>RidgeLayout.Bank+RidgeMap.BridgeHalfWidth) continue;

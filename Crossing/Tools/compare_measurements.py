@@ -140,16 +140,47 @@ def machine(log):
     return result
 
 
+# Shot holds skip the first eight transition polls, including any warmup.
+SHOT_TRANSITION = 8
+SHOT_TIMING = ("stamp", "cpuMs", "mainMs", "renderMs", "gpuMs", "presentWaitMs",
+               "presentCalledStamp", "completeStamp", "firstSubmitStamp", "gpuEvidence")
+SHOT_CHANNELS = dict(cpu="cpuMs", main="mainMs", gpu="gpuMs", thread="renderMs")
+
+
+def shot_samples(selected, after=0):
+    """One evidence rule for the private shot readout and independent CSV recheck."""
+    values = {key: [] for key in SHOT_CHANNELS}
+    frequency, = {measure.frame_clock(row["cpuHz"]) for row in selected}
+    evidence = dict(Consistent=0, Unbounded=0, Contradictory=0, Invalid=0, Missing=0, Stale=0)
+    for index, (row, stamp, fresh) in enumerate(measure.fresh_stamps(selected, after)):
+        state = measure.verify_gpu_sample(row, frequency)
+        if index < SHOT_TRANSITION or int(row["i"]) < 0:
+            continue
+        if not fresh:
+            evidence["Stale" if stamp else "Missing"] += 1
+            continue
+        evidence[state] += 1
+        for key, column in SHOT_CHANNELS.items():
+            if key == "gpu" and state != "Consistent":
+                continue
+            value = float(row[column])
+            if math.isfinite(value) and value > 0:
+                values[key].append(value)
+    return values, frequency, evidence
+
+
 def window(folder, label, sample, observation):
     """Recompute the selected window. A derived JSON statistic alone cannot prove a shift."""
-    seen, selected = set(), []
-    values = {k: [] for k in ("cpu", "main", "gpu", "thread")}
+    selected, after = [], 0
     with (folder / "samples.csv").open(encoding="utf-8-sig", newline="") as f:
-        for row in csv.DictReader(f):
-            stamp = int(row["timestamp"])
-            fresh = stamp > 0 and stamp not in seen
-            seen.add(stamp)
+        reader = csv.DictReader(f)
+        require(reader.fieldnames and {"cpuHz", *SHOT_TIMING} <= set(reader.fieldnames)
+                and len(set(reader.fieldnames)) == len(reader.fieldnames), "Missing or ambiguous shot timing fields")
+        for row in reader:
+            require(measure.frame_clock(row["cpuHz"]) == sample["cpuHz"], "Changed shot CPU clock")
             if row["name"] != label:
+                if not selected:
+                    after = max(after, measure.frame_clock(row["stamp"]))
                 continue
             i = int(row["i"])
             require(i == len(selected) - sample["warmup"] and
@@ -157,15 +188,12 @@ def window(folder, label, sample, observation):
                     int(row["primaryCount"]) == 1 and int(row["mirrorCount"]) == int(observation["mirrorEnabled"]),
                     "Incomplete or mismatched hold")
             selected.append(row)
-            if fresh and i >= 0 and len(selected) > 8:
-                for key, points in values.items():
-                    value = float(row[key])
-                    if math.isfinite(value) and value > 0:
-                        points.append(value)
     rows = selected[sample["warmup"]:]
     n = len(rows)
     require(n == sample["window"] and n >= 2 and int(rows[0]["frame"]) == sample["startFrame"]
             and int(rows[-1]["frame"]) == sample["endFrame"], "Incorrect frame window")
+    values, _, evidence = shot_samples(selected, after)
+    require(evidence == sample["gpuEvidence"], "Changed shot GPU evidence")
     times = [float(row["time"]) for row in rows]
     require(all(a < b for a, b in zip(times, times[1:])), "Invalid clock")
     values["wall"] = [(b-a)*1000 for a, b in zip(times, times[1:])]
@@ -177,7 +205,7 @@ def window(folder, label, sample, observation):
         else:
             texture = key == "texBytes"
             summary = sample["readings" if texture else "timings"][key]
-            eligible = n if texture else n - max(0, 8 - sample["warmup"])
+            eligible = n if texture else n - max(0, SHOT_TRANSITION - sample["warmup"])
             reported = sample["counterCoverage" if texture else "coverage"][key]
             require((reported["valid"], reported["eligiblePolls"]) == (len(points), eligible),
                     f"Changed {key} coverage")
@@ -192,7 +220,7 @@ def window(folder, label, sample, observation):
                 abs(observed[k]-summary[k]) <= .000051 for k in ("median", "p95", "p99")),
                 f"Changed {key} readings")
         else:
-            require(summary is None, f"Unsupported {key} reading")
+            require(summary is None, f"Insufficient coverage for {key} reading")
         for stat in ("median", "p95", "p99"):
             metrics[key + "." + stat] = summary[stat] if valid else None
     return metrics, coverage, times
@@ -244,6 +272,7 @@ def probe(path, data, label):
                 and config["timed"] == sample["window"] and config["warm"] == sample["warmup"],
                 "Instrumented or incompatible hold")
         metrics, coverage, times = window(folder, label, sample, observation)
+        fixed["cpuHz"] = sample["cpuHz"]
         log = read(path.parent / (data["name"] + ".log")).decode(errors="replace")
         job, = (json.loads(line.removeprefix("MERIDIAN_JOB ")) for line in log.splitlines()
                 if line.startswith("MERIDIAN_JOB "))

@@ -18,7 +18,7 @@ namespace Crossing
         private readonly BlockingCollection<byte[]> requests = new BlockingCollection<byte[]>(LinkProtocol.QueueSize);
         private readonly BlockingCollection<Message> replies = new BlockingCollection<Message>(LinkProtocol.QueueSize);
         private readonly Stopwatch idle = Stopwatch.StartNew();
-        private readonly Process? child;
+        private readonly ServerProcess? child;
         private readonly Thread? sender;
         private readonly Thread? receiver;
         private int closed;
@@ -49,18 +49,10 @@ namespace Crossing
 
             try
             {
-                child = Process.Start(new ProcessStartInfo
-                {
-                    FileName = Path.GetFullPath(executablePath),
-                    Arguments = "--stdio",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardInput = true,
-                    RedirectStandardOutput = true
-                }) ?? throw new InvalidOperationException("Server did not start.");
+                child = new ServerProcess(executablePath, new[]{"--stdio"});
                 ServerPid = child.Id;
-                StreamWriter input = child.StandardInput;
-                StreamReader output = child.StandardOutput;
+                Stream input = child.Input;
+                StreamReader output = child.Output;
                 sender = new Thread(() => Send(input, hello)) { IsBackground = true, Name = "Send orders" };
                 receiver = new Thread(() => Receive(output)) { IsBackground = true, Name = "Receive simulation" };
                 sender.Start();
@@ -175,12 +167,12 @@ namespace Crossing
             }
         }
 
-        private void Send(StreamWriter input, byte[] hello)
+        private void Send(Stream input, byte[] hello)
         {
             try
             {
                 using var pipe = input;
-                using var writer = new BinaryWriter(pipe.BaseStream, Encoding.UTF8, true);
+                using var writer = new BinaryWriter(pipe, Encoding.UTF8, true);
                 writer.Write(hello);
                 writer.Flush();
                 foreach (byte[] request in requests.GetConsumingEnumerable())
@@ -231,19 +223,12 @@ namespace Crossing
             {
                 try
                 {
-                    if (!child.WaitForExit(350))
-                    {
-                        child.Kill();
-                        if (!child.WaitForExit(500))
-                            error = "Local server did not exit in time.";
-                    }
+                    if (!child.Stop(350)) error = "Local server did not exit in time.";
                 }
-                catch (InvalidOperationException) { } // Already exited.
-                catch (Win32Exception failure)
+                catch (Exception failure) when (failure is IOException or Win32Exception)
                 {
                     error = "Could not stop the local server. " + failure.Message;
                 }
-                child.Dispose();
             }
             if ((sender?.Join(100) ?? true) && (receiver?.Join(100) ?? true))
             {

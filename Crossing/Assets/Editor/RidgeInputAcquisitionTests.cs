@@ -19,6 +19,9 @@ namespace Crossing.Editor
         public static void Run()
         {
             var input=new RidgeInputAcquisition();
+            var edge=new RidgeInputAcquisition.Edge(1,4,default,0,1,Button.None,Button.Right,Chord.None);
+            Require(edge.DelayMs(6.5)==2500 && edge.DelayMs(3)==-1 && edge.DelayMs(double.NaN)==-1 &&
+                edge.DelayMs(double.PositiveInfinity)==-1,"queue time independent of dispatch lifetime");
             void Send(int ms,int x,Button buttons,Chord keys=Chord.None,int device=1) =>
                 input.Capture(device,ms*.001,new Vector2(x,x+1),1,2,buttons,keys);
 

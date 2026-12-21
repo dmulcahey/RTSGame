@@ -13,6 +13,7 @@ import plistlib
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ from check_inputs import read_manifest
 
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "Crossing/Tools"))
+import player_native
 import toolchain
 from workspace import input_path, relative, require, sha, unique
 
@@ -29,8 +31,20 @@ GUIDE = {"settings.html", "review.html", "rules.txt", "catalogue.tsv"}
 PLAYER, HOST, PLUGIN = "MacOS/The Crossing", "Helpers/CrossingServer", "PlugIns/CrossingWindow.bundle"
 BINARIES = (PLAYER, HOST, PLUGIN)
 BUNDLE = "games.meridian.crossing"
-MANAGED = "Resources/Data/Managed/"
 BOOT = "Resources/Data/boot.config"
+SETTINGS = {"gfx-enable-gfx-jobs": "1", "gfx-enable-native-gfx-jobs": "1", "gfx-threading-mode": "4",
+            "wait-for-native-debugger": "0", "hdr-display-enabled": "1"}
+MODULES = ("Assembly-CSharp.dll", "Crossing.Core.dll", "Crossing.Link.dll", "Crossing.PlantCommands.dll")
+BINDINGS = ("CrossingPrivateOpen", "CrossingServerSpawn", "CrossingServerWait", "CrossingServerRead",
+            "CrossingServerWrite", "CrossingServerClose")
+REQUIRED = ("OpenLibrary", "RidgeFabrication", "RecordedMatch", "RidgeScale", "RidgeCapacity",
+            "DirectiveCodec", "RidgeGangway")
+GPU_PROBES = ("CrossingGpuEvent", "CrossingGpuRead", "CrossingGpuReserve")
+PRIVATE = ("RidgeReview HarborProof OperationProof RouteProof PairProof SoloProof DiagnosticPacket "
+           "WatchProof Rehearsal PlayerArchive ProbeHistory MatchLibraryProof ScenarioCommand "
+           "Atlas12Scale Atlas12Capture Atlas12Boarding Atlas12Stops ProofStage RidgeScaleProof "
+           "WatchDigest WatchStop ReplayFrames RidgeWatchWorkload ReplaySequence CheckStopAudiences "
+           "WatchMetal ScaleSession StopFingerprint").split()
 
 
 def private(path):
@@ -153,29 +167,54 @@ def signature(app, tools):
     return hashes[0]
 
 
+def player_markers(native, metadata):
+    # Unity 6000.7 GlobalMetadataFileInternals.h, v112. Read identifiers, never user-facing literals.
+    blob = metadata.read_bytes()
+    header = 8 + 45 * 12  # magic, version, then 45 (offset, size, count) sections
+    require(len(blob) >= header and struct.unpack_from("<I", blob, 4)[0] == 112,
+            "Unsupported IL2CPP metadata header")
+    sections = list(struct.iter_unpack("<III", blob[8:header]))
+    end = header
+    for start, size, _ in sections:
+        require(end <= start <= len(blob) - size, "Invalid IL2CPP metadata section")
+        end = start + size
+    start, size, count = sections[2]
+    require(size and count and blob[start + size - 1] == 0, "Invalid IL2CPP identifiers")
+    names = set(blob[start:start + size].split(b"\0"))
+    for marker in (*MODULES, *BINDINGS, *REQUIRED):
+        require(marker.encode() in names, f"Missing {marker} in IL2CPP metadata")
+    for marker in (*PRIVATE, *GPU_PROBES):
+        require(marker.encode() not in names, f"Private overlay {marker} in IL2CPP metadata")
+
+    # The stripped GameAssembly still names each generated module and native binding.
+    # GpuClock.cs imports these probes only in diagnostics. The plugin exports them in both builds.
+    code = native.read_bytes()
+    for marker in (*MODULES, *BINDINGS):
+        require(b"\0" + marker.encode() + b"\0" in code, f"Missing {marker} in GameAssembly")
+    for marker in GPU_PROBES:
+        require(marker.encode() + b"\0" not in code, f"Private overlay {marker} in GameAssembly")
+
+
 def inspect(app, tools):
     data = app / "Contents"
     files = inventory(app)
     info = plistlib.loads((data / "Info.plist").read_bytes())
     require(info["CFBundleIdentifier"] == BUNDLE and info["CFBundleName"] == APP[:-4] and
             info["CFBundleExecutable"] == APP[:-4], "Wrong application identity")
+    lines = (data / BOOT).read_text().splitlines()
     require(info.get("LSEnvironment") == {"MTL_HUD_ENABLED": "1"} and
-            "gfx-threading-mode=4" in (data / BOOT).read_text().splitlines(), "Wrong release settings")
-    for key in BINARIES:
+            all([s for s in lines if s.partition("=")[0].strip() == key] == [f"{key}={value}"]
+                for key, value in SETTINGS.items()), "Wrong release settings")
+    native, metadata = player_native.verify_player(data)
+    require(not (data / "Resources/Data/Managed/Crossing.PlantCommands.dll").exists(), "Ambiguous player backend")
+    for key in (*BINARIES, "Frameworks/UnityPlayer.dylib", "Frameworks/GameAssembly.dylib"):
         path = data / key
         kind = "bundle" if key == PLUGIN else "executable"
-        require(os.access(path, os.X_OK) and f"Mach-O 64-bit {kind} arm64" in
-                toolchain.run(tools["file"], "-b", path), f"Wrong native binary {key}")
-    for assembly, required in {"Assembly-CSharp": ["OpenLibrary"], "Crossing.Link": [],
-                               "Crossing.Core": ["RidgeFabrication", "RecordedMatch", "RidgeScale",
-                                                 "RidgeCapacity", "DirectiveCodec", "RidgeGangway"]}.items():
-        blob = (data / MANAGED / (assembly + ".dll")).read_bytes()
-        for marker in required:
-            require(marker.encode() in blob, f"Missing {marker} in {assembly}")
-        for marker in ("RidgeReview HarborProof OperationProof RouteProof PairProof SoloProof DiagnosticPacket "
-                       "WatchProof Rehearsal PlayerArchive ProbeHistory MatchLibraryProof ScenarioCommand "
-                       "Atlas12Scale Atlas12Capture Atlas12Boarding Atlas12Stops ProofStage RidgeScaleProof").split():
-            require(marker.encode() + b"\0" not in blob, f"Private overlay {marker} in {assembly}")
+        if key.endswith(".dylib"):
+            kind = "dynamically linked shared library"
+        require(os.access(path, os.X_OK) and toolchain.run(tools["file"], "-b", path) ==
+                f"Mach-O 64-bit {kind} arm64", f"Wrong native binary {key}")
+    player_markers(native, metadata)
     return files, signature(app, tools)
 
 

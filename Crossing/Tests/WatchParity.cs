@@ -10,6 +10,7 @@ namespace Crossing
         // reference consumes neither playback time nor observer requests.
         internal static void WatchParity()
         {
+            OrdinaryRecording();
             foreach (Side west in new[] { Side.FarShore, Side.Custodians })
             {
                 bool compact = west == Side.Custodians;
@@ -68,6 +69,46 @@ namespace Crossing
                 for (int speed = 10; speed <= 80; speed++) Check(speed, 13789);
                 Check(10, 0);
                 Console.WriteLine($"PASS Observer parity {west} board={Board().Code} ticks={watch.Tick} pairedReports={pairs} rates=71");
+            }
+        }
+
+        private static void OrdinaryRecording()
+        {
+            const int seed=76039;
+            int last=RidgeMap.StartsPerBank*RidgeMap.StartsPerBank-1;
+            foreach(bool lobby in new[] {false,true})
+            {
+                var west=lobby ? Side.Custodians : Side.FarShore;
+                int starts=lobby ? last : 0;
+                var board=RidgeMap.Generate(seed);
+                if(lobby) Require(RidgeMap.TryRollBoard(seed,false,RidgeConfig.Standard.CoverCount,null,out board),
+                    "Missing paired Watch survey.");
+                var live=new RidgeWatch(west,RidgeConfig.Standard,board,starts);
+                using var owner=Scenario.Record(live.WatchFixture,watch:true);
+                live.Advance((1_000_000L+Duel.Rate-1)/Duel.Rate);
+                live.PollLive(RidgeWatch.MaxGap);
+                live.DrainLive();
+                live.PollLive(1);
+                var bytes=live.CaptureAfterBatch(owner).Encode();
+                var saved=RecordedMatch.Decode(bytes);
+                var replay=live.VerifyOrdinary(saved,board,west,starts,out int decisions,out string full);
+                Require(decisions>=live.SeatCount && full==RidgeWatchWorkload.ObservationHash(replay.AudienceView()),
+                    "Unverified Watch endpoint.");
+                for(int seat=0;seat<live.SeatCount;seat++)
+                    Require(SeatPacket(live.WatchFixture.View(seat)).SequenceEqual(SeatPacket(replay.View(seat))),
+                        "Replay changed a private packet.");
+                void Refuse(RecordedMatch candidate,string label) =>
+                    RejectRecording(()=>live.VerifyOrdinary(candidate,board,west,starts,out _,out _),label);
+                RejectRecording(()=>live.VerifyOrdinary(saved,board,west,last-starts,out _,out _),"wrong starting draw");
+                RejectRecording(()=>live.VerifyOrdinary(saved,RidgeMap.Generate(seed+1),west,starts,out _,out _),
+                    "wrong live survey");
+                Refuse(saved.Window(1,saved.EndTick),"shifted Watch opening");
+                var human=RecordedMatch.Decode(bytes);
+                var first=human.Inputs[0];
+                human.Inputs[0]=new MatchInput(first.Tick,first.Seat,first.Order,InputOrigin.Player,first.Accepted);
+                Refuse(human,"player-driven Watch command");
+                live.Observe(RidgeWatch.All).Units=Array.Empty<Contact>();
+                Refuse(saved,"missing Full publication");
             }
         }
     }

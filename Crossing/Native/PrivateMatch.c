@@ -2,10 +2,17 @@
 // No window, input monitor, Cocoa run loop or Unity handle is involved.
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+// Unity may only load a native plug-in on its main thread. The player
+// resolves the bundle before any worker can start a private recording.
+int CrossingOnMainThread(void) {
+    return pthread_main_np();
+}
 
 int CrossingPrivateOpen(const char *path) {
     return open(path, O_WRONLY | O_CLOEXEC | O_EXCL | O_CREAT | O_NOFOLLOW, S_IRUSR | S_IWUSR);

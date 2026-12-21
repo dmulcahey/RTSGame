@@ -210,6 +210,9 @@ namespace Crossing
             internal int SeatCount => reports.Length-1;
             internal readonly int Applied;
             internal readonly string? Error;
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+            internal (long Producer,long Nested) StepBytes,ReportBytes;
+#endif
 #if CROSSING_DIAGNOSTICS
             internal readonly string? Verified;
             internal double StepMs, ReportMs, QueueMs;
@@ -255,11 +258,22 @@ namespace Crossing
         private static double Ms(long ticks) => 1000.0*ticks/System.Diagnostics.Stopwatch.Frequency;
 #endif
 
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+        private (long Producer,long Nested) stepBytes=(-1,-1),reportBytes=(-1,-1);
+        public long ProducerStepBytes => stepBytes.Producer;
+        public long NestedStepBytes => stepBytes.Nested;
+        public long ProducerReportBytes => reportBytes.Producer;
+        public long NestedReportBytes => reportBytes.Nested;
+#endif
+
         private Publication Produce()
         {
             // A failed recorder detaches itself. Retain its error for the
             // returning frame, without handing mutable history to the reader.
             var journal=game.Recording;
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+            using var allocations=RidgePreparation.Allocations.Begin();
+#endif
 #if CROSSING_DIAGNOSTICS
             long start=Stamp();
 #endif
@@ -267,7 +281,14 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS
             long stepped=Stamp();
 #endif
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+            var step=allocations.Split();
+#endif
             var ready=new Publication(this,journal);
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+            ready.StepBytes=step;
+            ready.ReportBytes=allocations.Split();
+#endif
 #if CROSSING_DIAGNOSTICS
             ready.StepMs=Ms(stepped-start);
             ready.ReportMs=Ms(ready.ReadyAt-stepped);
@@ -299,6 +320,9 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS
             WorkerStepMs=WorkerReportMs=PublishMs=WorkerQueueMs=ReadyToPollMs=0;
 #endif
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+            stepBytes=reportBytes=(-1,-1);
+#endif
             if(paused || elapsedMicros==0 || Finished) return 0;
             credit=checked(credit+elapsedMicros*speed*Duel.Rate);
             int before=Tick;
@@ -309,6 +333,10 @@ namespace Crossing
                 // partly mutated game if a scheduled tick failed.
                 shown=advancing.GetAwaiter().GetResult();
                 advancing=null;
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+                stepBytes=shown.StepBytes;
+                reportBytes=shown.ReportBytes;
+#endif
 #if CROSSING_DIAGNOSTICS
                 WorkerStepMs=shown.StepMs;
                 WorkerReportMs=shown.ReportMs;

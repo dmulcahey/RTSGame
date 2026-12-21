@@ -153,14 +153,28 @@ def adaptation(text, settings):
             all(counters["max" + name.title()] <= (settings[name + "Steps"] if active & 1 and counters[name] else 0)
                 for name in ("cpu", "gpu", "thermal")),
             "Inconsistent controller sample counts")
-    return dict(adaptive=bool(active & 1), memory=bool(active & 2), samples=counters)
+    timing, = probes(text, "Ridge timing ",
+                     "fresh missing repeated older main render wait waitExceedsMain gpu gpuLongerThanReduction "
+                     "gpuUnbounded gpuConsistent gpuContradictory gpuInvalid")
+    numbers(timing, timing)
+    usable = timing["gpuUnbounded"] + timing["gpuConsistent"]
+    require(sum(timing[k] for k in ("fresh", "missing", "repeated", "older")) ==
+            (counters["frames"] if active & 1 else 0) and
+            max(timing[k] for k in ("main", "render", "wait", "waitExceedsMain")) <= timing["fresh"] and
+            timing["gpuLongerThanReduction"] <= timing["gpu"] and
+            timing["gpu"] == usable + timing["gpuContradictory"] and
+            timing["gpu"] + timing["gpuInvalid"] <= timing["fresh"] and
+            counters["gpu"] <= usable and
+            counters["cpu"] <= min(timing["fresh"], timing["main"] + timing["render"]),
+            "Inconsistent workload timing evidence")
+    return dict(adaptive=bool(active & 1), memory=bool(active & 2), samples=counters, timing=timing)
 
 
 def observe(folder, args, fields):
     run, extras = launched(folder, args)
     text = read(folder / "unity.log").decode(errors="replace")
     defaults = args.configuration == "defaults"
-    phases = probes(text, "Watch device ", "phase configuration width height scale fps vsync high dynamic "
+    phases = probes(text, "Watch device ", "phase configuration width height scale fps vsync high aa dynamic "
                     "profile input presentation capture settings locked")
     require([row["phase"] for row in phases] == ["start", "end"], "Missing or reordered device lifecycle")
     expected = dict(configuration=args.configuration, width=args.width, height=args.height,
@@ -181,6 +195,8 @@ def observe(folder, args, fields):
                 and all(key in settings and (key in locks or settings[key] == value) for key, value in preset.items())
                 and row["fps"] == (settings["pacing"] or 60)
                 and row["high"] == str(settings["quality"] == 1)
+                and row["aa"] == ("SubpixelMorphologicalAntiAliasing" if settings["quality"] else
+                                  "FastApproximateAntialiasing")
                 and row["dynamic"] == str(settings["dynamicResolution"] == 1),
                 "Device configuration disagrees with the live request")
         row.update(settings=settings, locked=locks)
@@ -247,6 +263,7 @@ def compare(fixed, defaults):
             and feature_evidence.fixed(a["features"]) == feature_evidence.fixed(b["features"]),
             "Different Watch input, executable, host, workers or output mode")
     require(a["seats"] == b["seats"] and a.get("workload") == b.get("workload")
+            and a.get("ordinary") == b.get("ordinary")
             and a.get("recordings") == b.get("recordings"), "Different simulation outcome")
     for result in (a, b):
         require(not result["device"]["start"]["locked"] and not result["device"]["overrides"],

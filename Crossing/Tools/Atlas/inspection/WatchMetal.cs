@@ -380,15 +380,16 @@ namespace Crossing
                     unity=Application.unityVersion, outputW=target.width, outputH=target.height, reversed=SystemInfo.usesReversedZBuffer };
             }
 
-            // This witness brackets URP's AfterRenderingOpaques effects and
-            // skybox with the actual opaque texture consumed by the mask.
+            // URP records the entire BeforeRenderingOpaques interval before
+            // drawing the scene. Use the first event after those draws, before
+            // the skybox and the copy consumed by the reactive mask.
             private sealed class OpaquePass : ScriptableRenderPass
             {
                 private readonly WatchMetal owner;
                 internal OpaquePass(WatchMetal study)
                 {
                     owner=study;
-                    renderPassEvent=RenderPassEvent.AfterRenderingOpaques-1;
+                    renderPassEvent=RenderPassEvent.AfterRenderingOpaques;
                 }
                 private sealed class Data
                 {
@@ -575,7 +576,11 @@ namespace Crossing
                 var depth=Read("depth");
                 Require(depth.Length==4*proof.motionW*proof.motionH,"Unexpected R32 depth byte count.");
                 proof.depthSha=Store(id+".r32f",depth);
-                proof.preEffectsSha=WatchDigest(Read("preEffects"));
+                var beforeSky=copies["preEffects"];
+                Require(beforeSky.width==proof.inputW && beforeSky.height==proof.inputH &&
+                    beforeSky.graphicsFormat==GraphicsFormat.R16G16B16A16_SFloat,
+                    "Unexpected opaque draw surface.");
+                proof.preEffectsSha=Store(id+".presky.rgba16f",Read("preEffects"));
                 var motion=Read("motion");
                 Require(motion.Length==4*proof.motionW*proof.motionH,"Velocity byte count mismatch.");
                 proof.velocitySha=Store(id+".rg16f",motion);

@@ -37,7 +37,7 @@ class MetalHistory(TestCase):
                           worldToCamera=[0]*16, projection=[1]*16, allocated=temporal, dispatchReady=temporal,
                           requested=masked, produced=masked, contextMask=masked, jitterX=0., jitterY=0.,
                           preExposure=1., postExposure=0., exposureTexture=False, hdrInput=True, tonemap='ACES',
-                          preEffectsSha=metal.sha(bytes([east])), resolvedSha=metal.sha(b'linear') if temporal else '',
+                          resolvedSha=metal.sha(b'linear') if temporal else '',
                           interpolationSourceSha=metal.sha(b'real') if generated else '', maskSha='', alphaCopySha='',
                           mapping='NDC/PreviousFrameToCurrentFrame', source='Color', scale=1., threshold=False,
                           componentMax=False, reactiveThreshold=.2, reactiveBinaryValue=1.,
@@ -50,6 +50,8 @@ class MetalHistory(TestCase):
                 for key, suffix, stride in (('depthSha', 'r32f', 4), ('velocitySha', 'rg16f', 4),
                                             ('opaqueSha', 'opaque.rgba16f', 8), ('prePostSha', 'alpha.rgba16f', 8)):
                     self.plane(event, key, suffix, bytes(dims[0]*dims[1]*stride))
+                self.plane(event, 'preEffectsSha', 'presky.rgba16f',
+                           bytes([east, 0x3c])+bytes(dims[0]*dims[1]*8-2))
                 if masked:
                     # Half float one in red tonemaps to 0.5 in the HDR shader.
                     self.plane(event, 'opaqueSha', 'opaque.rgba16f', b'\x00\x3c'+bytes(14))
@@ -113,6 +115,24 @@ class MetalHistory(TestCase):
     def test_changed_depth(self):
         self.plane(self.events[-3], 'depthSha', 'r32f', b'\1'+bytes(7))
         with self.assertRaisesRegex(ValueError, '1/10 in depthSha'):
+            self.verify()
+
+    def test_witness_before_opaque_draws(self):
+        # A background may vary with the viewer even on a misplaced pass.
+        for event in self.events:
+            pixel = bytes([event['pov'], 0x3c]) + bytes(6)
+            self.plane(event, 'preEffectsSha', 'presky.rgba16f', pixel*2)
+        with self.assertRaisesRegex(ValueError, 'No opaque draw observed'):
+            self.verify()
+
+    def test_changed_opaque_draw_before_matching_mask_source(self):
+        self.plane(self.events[-3], 'preEffectsSha', 'presky.rgba16f', bytes(16))
+        with self.assertRaisesRegex(ValueError, '1/10 in preEffectsSha'):
+            self.verify()
+
+    def test_corrupt_draw_evidence(self):
+        self.events[0]['preEffectsSha'] = metal.sha(b'clear')
+        with self.assertRaisesRegex(ValueError, 'preEffectsSha differs'):
             self.verify()
 
     def test_corrupt_motion(self):

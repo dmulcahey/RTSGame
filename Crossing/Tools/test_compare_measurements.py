@@ -118,12 +118,24 @@ class Comparisons(unittest.TestCase):
                        timings={k: data(n, 1) if n >= 9 else None for k, n in native.items()},
                        readings=dict(texBytes=data(10, 900)), counterCoverage=dict(texBytes=dict(valid=10, eligiblePolls=10)))
         obs = dict(frame=1, mirrorEnabled=True)
-        def rows():
+        samples.update(cpuHz=1000, gpuEvidence=dict(Consistent=9, Missing=1, Stale=0,
+                                                     Contradictory=0, Invalid=0, Unbounded=0))
+        def rows(changes=None, prior=None, header=None):
             with (self.root / "samples.csv").open("w", newline="") as f:
-                writer = csv.writer(f)
-                writer.writerow("name i timestamp time frame primaryCount mirrorCount cpu main gpu thread texBytes".split())
+                writer = csv.DictWriter(f, header or [*"name i time frame primaryCount mirrorCount texBytes cpuHz".split(),
+                                                       *pairs.SHOT_TIMING], extrasaction="ignore")
+                writer.writeheader()
+                if prior:
+                    writer.writerow(dict(name="prior", stamp=prior, cpuHz=1000))
                 for i in range(18):
-                    writer.writerow(["shot", i-8, i+1, i, i+2, 1, 1, 1, 1, int(i < 17), int(i < 16), 900])
+                    stamp = 10*(i+1)
+                    row = dict(name="shot", i=i-8, time=i, frame=i+2, primaryCount=1, mirrorCount=1,
+                               texBytes=900, cpuHz=1000, stamp=stamp, cpuMs=1, mainMs=1, gpuMs=int(i < 17),
+                               renderMs=int(i < 16), presentWaitMs=0, presentCalledStamp=stamp+1,
+                               completeStamp=stamp+2, firstSubmitStamp=stamp,
+                               gpuEvidence="Consistent" if i < 17 else "Missing")
+                    row.update((changes or {}).get(i, {}))
+                    writer.writerow(row)
             return pairs.window(self.root, "shot", samples, obs)
         metrics, coverage, _ = rows()
         self.assertEqual(coverage["gpu"], [9, 10])
@@ -133,10 +145,31 @@ class Comparisons(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "readings"):
             rows()
         samples["timings"]["cpu"]["p99"] = 1
-        path = self.root / "samples.csv"
-        path.write_text(path.read_text().replace("shot,0,9,", "shot,0,8,"))
+        for change in (dict(firstSubmitStamp=89, completeStamp=0), dict(completeStamp=0),
+                       dict(completeStamp=89), dict(gpuMs=4), dict(gpuMs="nan")):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "source clocks"):
+                rows({8: change})
+        with self.assertRaisesRegex(ValueError, "shot CPU clock"):
+            rows({9: dict(cpuHz=999)})
+        with self.assertRaisesRegex(ValueError, "timing fields"):
+            rows(header=["name", "i", "timestamp", "gpu"])
+        for stamp in (80, 79, 0):
+            with self.assertRaisesRegex(ValueError, "GPU evidence"):
+                rows({8: dict(stamp=stamp)})
+        with self.assertRaisesRegex(ValueError, "GPU evidence"):
+            rows(prior=90)
+        samples["gpuEvidence"].update(Consistent=8, Contradictory=1)
+        bad = {8: dict(firstSubmitStamp=89, completeStamp=0, gpuEvidence="Contradictory")}
         with self.assertRaisesRegex(ValueError, "coverage"):
-            pairs.window(self.root, "shot", samples, obs)
+            rows(bad)
+        samples["coverage"]["gpu"]["valid"] = 8
+        with self.assertRaisesRegex(ValueError, "Insufficient coverage"):
+            rows(bad)
+        samples["timings"]["gpu"] = None
+        metrics, coverage, _ = rows(bad)
+        self.assertIsNone(metrics["gpu.p99"])
+        self.assertEqual(coverage["gpu"], [8, 10])
+        self.assertEqual(metrics["cpu.median"], 1)
 
     def test_actual_scenario_reader_and_cli_reject_changed_evidence(self):
         def receipt(name):

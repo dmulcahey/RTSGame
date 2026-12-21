@@ -66,11 +66,12 @@ namespace Crossing
             int start = d.Tick, events = 0, lastDamage = -1, lastPressure = 0, lastEvent = 0;
             int[] serial = { d.View(0).EventSerial, d.View(1).EventSerial };
             int drain = -1;
-            long allocated = 0, high = 0, baseline = GC.GetTotalMemory(false), maxHeap = baseline;
+            long producer = 0, nested = 0, producerMax = 0, nestedMax = 0;
+            long baseline = GC.GetTotalMemory(false), maxHeap = baseline;
             for (int t = 1; t <= End; ++t)
             {
                 peak.Sample = samples?[t - 1];
-                long bytes = GC.GetAllocatedBytesForCurrentThread();
+                using var meter = samples == null ? RidgePreparation.Allocations.Begin() : null;
                 bool waiting = peak.Pending != 0;
                 peak.Before(t);
                 using (peak.Time(Part.Step))
@@ -86,9 +87,14 @@ namespace Crossing
                 }
                 peak.After(t, west, east);
                 if (peak.Sample != null) peak.Sample.Pending = peak.Pending;
-                long delta = GC.GetAllocatedBytesForCurrentThread() - bytes;
-                allocated += delta;
-                high = Math.Max(high,delta);
+                if (meter != null)
+                {
+                    var bytes = meter.Split();
+                    producer = RidgePreparation.Allocations.Sum(producer,bytes.Producer);
+                    nested = RidgePreparation.Allocations.Sum(nested,bytes.Nested);
+                    producerMax = producer < 0 ? -1 : Math.Max(producerMax,bytes.Producer);
+                    nestedMax = nested < 0 ? -1 : Math.Max(nestedMax,bytes.Nested);
+                }
                 maxHeap = Math.Max(maxHeap,GC.GetTotalMemory(false));
                 Require(d.Tick == start + t && d.Winner < 0, $"Pair {pair} lost step {t} after {start}");
                 foreach (var view in new[]{west,east})
@@ -147,7 +153,8 @@ namespace Crossing
                 $"deliveries={events} lastDamage={(lastDamage < 0 ? -1 : lastDamage+start)} pendingEnd={peak.Pending} " +
                 $"backlog={peak.Backlog} drain={drain} quiet={quiet} " +
                 $"payloadBytes={peak.Bytes} stateBytes={arm.Frames[^1].state.Length} recordingBytes={bytesOnDisk.Length} " +
-                $"threadAllocated={allocated} threadMaxTick={high} heapStart={baseline} heapHigh={maxHeap} " +
+                $"producerAllocated={producer} nestedAllocated={nested} producerMaxTick={producerMax} nestedMaxTick={nestedMax} " +
+                $"heapStart={baseline} heapHigh={maxHeap} " +
                 $"hash={history.FinalFingerprint} archive={arm.Archive} {peak.Detail}");
             return arm;
         }

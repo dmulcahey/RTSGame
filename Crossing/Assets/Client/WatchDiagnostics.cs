@@ -60,10 +60,11 @@ namespace Crossing
             internal int Contacts, Events;
             internal FrameTiming Native;
             internal long Draws, Triangles;
+            internal long ProducerStepBytes, ProducerReportBytes, NestedStepBytes, NestedReportBytes;
 
-            internal void Write(StreamWriter file, int cycle)
+            internal void Write(StreamWriter file, int cycle, ulong frequency)
             {
-                file.WriteLine(FormattableString.Invariant($"{cycle},{Frame},{Tick},{Wall:R},{Rendered},{(ulong)Native.frameStartTimestamp},{Native.cpuFrameTime:R},{Native.cpuMainThreadFrameTime:R},{Native.cpuRenderThreadFrameTime:R},{Native.gpuFrameTime:R},{Collections},{Draws},{Triangles},{Step:F5},{Read:F5},{Update:F5},{Present:F5},{Submit:F5},{Contacts},{Events},{WorkerStep:F5},{WorkerReport:F5},{Publish:F5},{WorkerQueue:F5},{ReadyToPoll:F5},{ReportAge:F5},{Native.cpuMainThreadPresentWaitTime:R},{(ulong)Native.cpuTimePresentCalled},{(ulong)Native.cpuTimeFrameComplete}"));
+                file.WriteLine(FormattableString.Invariant($"{cycle},{Frame},{Tick},{Wall:R},{Rendered},{(ulong)Native.frameStartTimestamp},{Native.cpuFrameTime:R},{Native.cpuMainThreadFrameTime:R},{Native.cpuRenderThreadFrameTime:R},{Native.gpuFrameTime:R},{Collections},{Draws},{Triangles},{Step:F5},{Read:F5},{Update:F5},{Present:F5},{Submit:F5},{Contacts},{Events},{WorkerStep:F5},{WorkerReport:F5},{Publish:F5},{WorkerQueue:F5},{ReadyToPoll:F5},{ReportAge:F5},{Native.cpuMainThreadPresentWaitTime:R},{(ulong)Native.cpuTimePresentCalled},{(ulong)Native.cpuTimeFrameComplete},{Native.firstSubmitTimestamp},{RidgeWorkload.InspectGpu(Native,frequency)},{ProducerStepBytes},{ProducerReportBytes},{NestedStepBytes},{NestedReportBytes}"));
             }
         }
 
@@ -101,6 +102,24 @@ namespace Crossing
             return WatchDigest(bytes.ToArray()).ToUpperInvariant();
         }
 
+        private void PreserveOrdinary(int cycle, int pov, RidgeMap board, int starts, string[] packets, StreamWriter receipts)
+        {
+            var live = watch ?? throw new InvalidOperationException("Missing live Watch.");
+            if (watchPov != pov || view == null || view.Tick != live.Tick ||
+                (view.PublicAudience ? RidgeWatch.All : view.Seat) != pov)
+                throw new InvalidDataException("The displayed live perspective changed.");
+            PreserveWatch($"cycle-{cycle}.rcm", verify: (saved, bytes) =>
+            {
+                var replay = live.VerifyOrdinary(saved, board, side, starts, out int decisions, out string fullHash);
+                for (int seat = 0; seat < replay.SeatCount; seat++)
+                    if (PacketHash(replay.View(seat)) != packets[seat])
+                        throw new InvalidDataException($"Watch packet disagrees with the replay at seat {seat}.");
+                receipts.WriteLine(FormattableString.Invariant(
+                    $"{cycle},{saved.StartTick},{saved.EndTick},{live.Applied},{live.Winner},{watchPov},{live.SpeedTenths},{saved.Staged},Watch,{decisions},{saved.InputCount-decisions},{Setting("SEED")},{saved.Seed},{starts},{side},{board.Code},{board.BoardVersion},{replay.Config.Digest},{saved.FinalFingerprint},{fullHash},{string.Join("|", packets)},{WatchDigest(bytes)}"));
+                receipts.Flush();
+            });
+        }
+
         private void PreserveWorkload(RidgeWatchWorkload workload, int cycle, int pov, StreamWriter receipts)
         {
             var live = watch ?? throw new InvalidOperationException("Missing staged Watch.");
@@ -131,13 +150,14 @@ namespace Crossing
             if (local.OrdinarySession != RidgeLocalSettings.OrdinaryDefaults)
                 throw new InvalidDataException("Watch loaded a different device configuration.");
             string configuration = local.OrdinarySession ? "defaults" : "fixed";
-            bool high = local[RidgeLocalSettings.Quality] != 0;
+            bool high = ridge!.AppliedQuality;
+            var aa = ridge.Lens.GetUniversalAdditionalCameraData().antialiasing;
             bool dynamicScale = local[RidgeLocalSettings.DynamicResolution] != 0;
             string input = Setting("VERIFY_LIVE_ISSUES") == "1" ? "synthetic" : "none";
             string values = string.Join(",", RidgeLocalSettings.Fields.Select(f => $"{f.Key}:{local[f]}"));
             string locked = string.Join(",", RidgeLocalSettings.Fields.Where(f => local.IsLocked(f.Key)).Select(f => f.Key));
             if (locked.Length == 0) locked = "none";
-            Debug.Log(FormattableString.Invariant($"Watch device phase={phase} configuration={configuration} width={texture.width} height={texture.height} scale={RidgeOutput.Scale:R} fps={Application.targetFrameRate} vsync={QualitySettings.vSyncCount} high={high} dynamic={dynamicScale} profile=isolated input={input} presentation=offscreen capture=linearFP16 settings={values} locked={locked}"));
+            Debug.Log(FormattableString.Invariant($"Watch device phase={phase} configuration={configuration} width={texture.width} height={texture.height} scale={RidgeOutput.Scale:R} fps={Application.targetFrameRate} vsync={QualitySettings.vSyncCount} high={high} aa={aa} dynamic={dynamicScale} profile=isolated input={input} presentation=offscreen capture=linearFP16 settings={values} locked={locked}"));
         }
 
         private IEnumerator RecordWatch()
@@ -241,6 +261,7 @@ namespace Crossing
                     foreach (var frame in VerifyLiveIssues(folder, board, starts, speed, Render)) yield return frame;
                 using var clock = GpuClock.Open(folder, lens, ridge!.EffectMirror);
                 var timing = new FrameTiming[1];
+                ulong frequency = FrameTimingManager.GetCpuTimerFrequency();
                 // Reserve the entire cycle at the requested frame rate, with
                 // one second for startup. Formatting during play stalls the
                 // observer and distorts the next update's catch-up work.
@@ -251,6 +272,9 @@ namespace Crossing
                 using var draws = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Draw Calls Count");
                 using var triangles = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Triangles Count");
                 using var receipts = workload == null ? null : new StreamWriter(Path.Combine(folder, "workload.csv"));
+                using var ordinary = workload == null && Setting("RECORD") == "1" ?
+                    new StreamWriter(Path.Combine(folder, "ordinary.csv")) : null;
+                ordinary?.WriteLine("cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,seed,rolledSeed,starts,west,board,survey,rules,finalFingerprint,fullHash,seatHashes,recordingSha256");
                 receipts?.WriteLine("cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,moved,events,damage,mobile,finalFingerprint,fullHash,canonicalHash,recordingSha256");
                 using (var states = new StreamWriter(Path.Combine(folder, "seats.csv")))
                 using (var memory = new StreamWriter(Path.Combine(folder, "memory.csv")))
@@ -258,7 +282,7 @@ namespace Crossing
                 {
                     states.WriteLine("cycle,tick,winner,seat,hash");
                     memory.WriteLine("cycle,stage,tick,allocated,reserved,monoUsed,collections");
-                    frames.WriteLine("cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,draws,triangles,stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs,workerQueueMs,readyToPollMs,reportAgeMs,presentWaitMs,presentCalledStamp,completeStamp");
+                    frames.WriteLine("cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,draws,triangles,stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs,workerQueueMs,readyToPollMs,reportAgeMs,presentWaitMs,presentCalledStamp,completeStamp,firstSubmitStamp,gpuEvidence,producerStepBytes,producerReportBytes,nestedStepBytes,nestedReportBytes");
                     // Cycle zero warms shaders and caches. No forced collections.
                     for (int cycle = 0; cycle <= cycles; cycle++)
                     {
@@ -293,7 +317,7 @@ namespace Crossing
                                 $"board={board.Code} pov={pov} rules={watch.RulesDigest} seats={watch.SeatCount} paired={watch.Paired} draw={RidgeOutcome.Draw}",
                                 $"lobby={lobby} speedTenths={speed} rate={Duel.Rate} warmupTicks={warmup} survey={board.BoardVersion} {origin}",
                                 $"graphics={SystemInfo.renderingThreadingMode} workers={Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerCount}",
-                                $"cpuTimerFrequency={FrameTimingManager.GetCpuTimerFrequency()}"
+                                $"cpuTimerFrequency={frequency}"
                             });
                         }
                         if (workload == null)
@@ -322,6 +346,8 @@ namespace Crossing
                                 Frame = Time.frameCount, Tick = watch.Tick, Wall = Time.realtimeSinceStartupAsDouble,
                                 Step = watchStepMs, Read = watchReadMs, Update = (updated - begin) * 1000,
                                 WorkerStep = watch.WorkerStepMs, WorkerReport = watch.WorkerReportMs, Publish = watch.PublishMs,
+                                ProducerStepBytes = watch.ProducerStepBytes, ProducerReportBytes = watch.ProducerReportBytes,
+                                NestedStepBytes = watch.NestedStepBytes, NestedReportBytes = watch.NestedReportBytes,
                                 WorkerQueue = watch.WorkerQueueMs, ReadyToPoll = watch.ReadyToPollMs, ReportAge = watch.ReportAgeMs,
                                 Present = (prepared - updated) * 1000, Submit = (submittedAt - prepared) * 1000,
                                 Contacts = view!.Units.Length, Events = view.Events.Length,
@@ -338,23 +364,26 @@ namespace Crossing
                             yield return null;
                         }
                         MemoryPoint(memory, cycle, "active", watch.Tick);
+                        string[]? packets = ordinary == null ? null : new string[watch.SeatCount];
                         for (int seat = 0; seat < watch.SeatCount; ++seat)
                         {
                             var report = watch.PrivateReport(seat);
                             if (report.PublicAudience || report.Seat != seat || report.Tick != watch.Tick ||
                                 report.Winner != watch.Winner || report.SeatCount != watch.SeatCount)
                                 throw new InvalidDataException("Mismatched final Watch report.");
+                            string hash = PacketHash(report);
+                            if (packets != null) packets[seat] = hash;
                             states.WriteLine(FormattableString.Invariant(
-                                $"{cycle},{report.Tick},{report.Winner},{seat},{PacketHash(report)}"));
+                                $"{cycle},{report.Tick},{report.Winner},{seat},{hash}"));
                         }
                         states.Flush();
-                        if (workload == null) PreserveWatch($"cycle-{cycle}.rcm");
-                        else PreserveWorkload(workload, cycle, pov, receipts!);
+                        if (workload != null) PreserveWorkload(workload, cycle, pov, receipts!);
+                        else if (ordinary != null) PreserveOrdinary(cycle, pov, board, starts, packets!, ordinary);
                         foreach (var wait in FinishWalkers(folder,cycle.ToString())) yield return wait;
                         Leave();
                         for (int idle = 0; idle < 30; idle++) { Render(); yield return null; }
                         MemoryPoint(memory, cycle, "idle", 0);
-                        for (int i = 0; i < used; i++) samples[i].Write(frames, cycle);
+                        for (int i = 0; i < used; i++) samples[i].Write(frames, cycle, frequency);
                         frames.Flush();
                     }
                 }

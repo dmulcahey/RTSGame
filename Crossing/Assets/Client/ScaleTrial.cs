@@ -18,11 +18,23 @@ namespace Crossing
                                            System.Diagnostics.Stopwatch.Frequency;
         private static string Invariant(FormattableString text) => text.ToString(CultureInfo.InvariantCulture);
 
+        // Scale and River retain the entire timing record until serialization.
+        // Round-trip the raw duration so the parser can check clock boundaries.
+        internal const string TimingColumns = "stamp,cpuMs,mainMs,renderMs,gpuMs,presentWaitMs," +
+            "presentCalledStamp,completeStamp,firstSubmitStamp,gpuEvidence";
+
+        internal static void WriteTiming(StreamWriter output, in FrameTiming sample, ulong frequency)
+        {
+            output.Write(Invariant($"{sample.frameStartTimestamp},{sample.cpuFrameTime:R},{sample.cpuMainThreadFrameTime:R},"));
+            output.Write(Invariant($"{sample.cpuRenderThreadFrameTime:R},{sample.gpuFrameTime:R},{sample.cpuMainThreadPresentWaitTime:R},"));
+            output.WriteLine(Invariant($"{sample.cpuTimePresentCalled},{sample.cpuTimeFrameComplete},{sample.firstSubmitTimestamp},{RidgeWorkload.InspectGpu(sample,frequency)}"));
+        }
+
         private struct Interval
         {
             internal int Frame, Tick, Moving, Waiting, Displaced, Rendered, Inset;
-            internal double Start, Main, Cpu, Gpu, Sim, Draw, AckReady, Uptime;
-            internal ulong TimingStamp, PresentCalled, Complete;
+            internal double Start, Sim, Draw, AckReady, Uptime;
+            internal FrameTiming Native;
         }
 
         private struct Probe
@@ -395,16 +407,7 @@ namespace Crossing
             };
             // A poll may return the same or a delayed frame. Preserve its own
             // timestamp for the parser, independently of this Update's frame.
-            if (FrameTimingManager.GetLatestTimings(1, t.Timings) > 0)
-            {
-                FrameTiming timing = t.Timings[0];
-                item.TimingStamp = (ulong)timing.frameStartTimestamp;
-                item.Cpu = timing.cpuFrameTime;
-                item.Gpu = timing.gpuFrameTime;
-                item.Main = timing.cpuMainThreadFrameTime;
-                item.PresentCalled = (ulong)timing.cpuTimePresentCalled;
-                item.Complete = (ulong)timing.cpuTimeFrameComplete;
-            }
+            if (FrameTimingManager.GetLatestTimings(1, t.Timings) > 0) item.Native = t.Timings[0];
             t.Intervals.Add(item);
         }
 
@@ -412,16 +415,16 @@ namespace Crossing
         {
             string directory = Path.GetFullPath("Logs/Scale");
             Directory.CreateDirectory(directory);
+            ulong frequency = FrameTimingManager.GetCpuTimerFrequency();
             using (var output = new StreamWriter(Path.Combine(directory, "frames.csv")))
             {
-                output.WriteLine("frame,tick,startSec,stepMs,drawMs,readyMs,engineCpuMs,engineGpuMs,engineMainMs," +
-                    "presentClock,completeClock,inTransit,queued,submitted,insets,timingStamp,displaced,updateUptimeSec");
+                output.WriteLine("frame,tick,startSec,stepMs,drawMs,readyMs,inTransit,queued,submitted,insets," +
+                    "displaced,updateUptimeSec," + TimingColumns);
                 foreach (Interval row in t.Intervals)
                 {
                     output.Write(Invariant($"{row.Frame},{row.Tick},{row.Start:F8},{1000*row.Sim:F6},{1000*row.Draw:F6},"));
-                    output.Write(Invariant($"{1000*row.AckReady:F6},{row.Cpu:F6},{row.Gpu:F6},{row.Main:F6},"));
-                    output.Write(Invariant($"{row.PresentCalled},{row.Complete},{row.Moving},{row.Waiting},"));
-                    output.WriteLine(Invariant($"{row.Rendered},{row.Inset},{row.TimingStamp},{row.Displaced},{row.Uptime:F9}"));
+                    output.Write(Invariant($"{1000*row.AckReady:F6},{row.Moving},{row.Waiting},{row.Rendered},{row.Inset},{row.Displaced},{row.Uptime:F9},"));
+                    WriteTiming(output, row.Native, frequency);
                 }
             }
             using (var output = new StreamWriter(Path.Combine(directory, "orders.csv")))
@@ -450,7 +453,7 @@ namespace Crossing
                 output.Write(Invariant($"{1000*(t.Rescheduled-t.Closed):F6},{1000*(t.Diverted-t.Closed):F6},"));
                 output.Write(Invariant($"{t.InitialMoving},{t.MovingAtFailure},{t.WaitingAtFailure},{drill.AffectedOrders},"));
                 output.Write(Invariant($"{drill.Rerouted},{drill.Caught},{drill.Lost},{drill.LongestWait},"));
-                output.Write(Invariant($"{FrameTimingManager.GetCpuTimerFrequency()},{FrameTimingManager.GetVSyncsPerSecond()},"));
+                output.Write(Invariant($"{frequency},{FrameTimingManager.GetVSyncsPerSecond()},"));
                 output.Write(Invariant($"{t.InitialOrders},{t.IncidentOrders},{t.Eligible},{t.DisplacedAtFailure},"));
                 output.WriteLine(Invariant($"{drill.Clamped},{t.LocalSquads}"));
             }

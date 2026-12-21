@@ -101,7 +101,7 @@ namespace Crossing
             if(rig.Apertures==0 || coverageReport==null || report.PublicAudience ||
                 !RidgeSelection.SamePerspective(coverageReport,report) || coverageReport.Tick>report.Tick ||
                 coverageReport.Layout.Survey!=report.Layout.Survey) return false;
-            var hit=lens.transform.InverseTransformPoint(ray.GetPoint(distance));
+            var hit=lens.transform.InverseTransformPoint(ValleyScene.RayPoint(ray, distance));
             return rig.ThroughAperture(hit);
         }
     }

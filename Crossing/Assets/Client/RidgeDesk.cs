@@ -13,6 +13,7 @@ namespace Crossing
         private RidgeField? ridge;
         private static readonly Color Copper=new Color(1,.59f,.34f);
         private RidgeInputAcquisition.Edge? dispatchEdge;
+        private double pointerQueueMs=-1;
         private bool HeldAtEdge(RidgeInputAcquisition.Chord key)=>(dispatchEdge!.Value.Keys&key)!=0;
         private bool RidgeShift=>stickyQueue || (dispatchEdge.HasValue ?
             HeldAtEdge(RidgeInputAcquisition.Chord.Shift) : RidgeBindings.Shift);
@@ -629,14 +630,27 @@ namespace Crossing
                 RidgeSelection.Apply(fieldView,v,pixel,pixel,RidgeShift,selected,target);
                 return;
             }
-            while (FieldPointer && SheetReady && view==v && input.Events.TryTake(out var edge))
+            DrainFieldPointer(v,fieldView,input.Events);
+        }
+
+        private void DrainFieldPointer(DuelView v,RidgeField fieldView,RidgeInputAcquisition events)
+        {
+            while (FieldPointer && SheetReady && view==v && events.TryTake(out var edge))
             {
+                // Display indices refer to Unity render surfaces. The optional
+                // read-only inspector must never issue orders on the tactical lens.
+                if (edge.Display!=fieldView.Lens.targetDisplay)
+                {
+                    dragging=false;
+                    continue;
+                }
                 dispatchEdge=edge;
+                pointerQueueMs=edge.DelayMs(Time.realtimeSinceStartupAsDouble);
                 try
                 {
                     if (!ApplyPointer(v,fieldView,edge)) return;
                 }
-                finally { dispatchEdge=null; }
+                finally { dispatchEdge=null; pointerQueueMs=-1; }
             }
         }
 

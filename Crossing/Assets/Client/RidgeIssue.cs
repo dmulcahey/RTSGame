@@ -9,6 +9,8 @@ using static Crossing.FieldHud;
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
 using System.Collections;
 using System.IO;
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.LowLevel;
 #endif
 
 namespace Crossing
@@ -515,6 +517,8 @@ namespace Crossing
                     loaded.FinalFingerprint!=saved.FinalFingerprint)
                     throw new InvalidDataException("Private library round trip changed the solo position.");
                 Debug.Log($"Private solo save verified id={entry.Id} tick={loaded.EndTick}");
+                Leave();
+                foreach (var frame in VerifyFieldOrder(entry,render)) yield return frame;
             }
             finally
             {
@@ -523,6 +527,194 @@ namespace Crossing
                 keys.Context=context;
                 ui.LayoutOnly=false;
             }
+        }
+
+        // The host resumes the IL2CPP save over the normal private pipe. Only
+        // the mouse is virtual. The player has to read the resulting host save.
+        private IEnumerable VerifyFieldOrder(MatchEntry opening, Action render)
+        {
+            var project=new FileInfo(Environment.GetCommandLineArgs()[0]).Directory!.Parent!.Parent!.Parent!.Parent!;
+            var helper=Path.Combine(project.FullName,"Host","CrossingServer");
+            string binary=WatchDigest(File.ReadAllBytes(helper));
+            foreach (var frame in VerifyDrill(helper)) yield return frame;
+            var local=library!;
+            var fieldView=ridge!;
+            var lens=fieldView.Lens;
+            var priorSolo=solo;
+            var mouse=InputSystem.AddDevice<Mouse>();
+            try
+            {
+                if (mouse.native || !Application.isBatchMode) throw new InvalidOperationException("Virtual mouse required.");
+                using var source=new RidgeInputSystem(keys,true);
+                var events=source.Events;
+                var host=session=new DuelSession(helper,opening.West,Arena.Ridge,true,"127.0.0.1",
+                    library:local,resumeId:opening.Id,reports:localSettings.Reports);
+                solo=true;
+                double until=Time.realtimeSinceStartupAsDouble+60;
+                void Poll()
+                {
+                    if (!PollSession(host) || Time.realtimeSinceStartupAsDouble>until)
+                        throw new InvalidDataException($"Input host failed at tick={view?.Tick} submitted={submitted} decided={decided} {message}");
+                }
+                while (view==null)
+                {
+                    Poll();
+                    if (view==null) yield return null;
+                }
+                var start=view;
+                if (!start.Solo || start.Seat!=0 || start.Tick<opening.EndTick || start.Paused || !CanCommand)
+                    throw new InvalidDataException("The restored input seat cannot issue orders.");
+                render();
+                yield return null;
+                ui.Begin(Vector2.zero);
+                clean=true;
+                DrawRidge();
+                var (actor,select,press,target)=PickMarch(fieldView,start);
+                // RidgeSnapshot selects the living crew on the opening report.
+                // A cancelled gesture must preserve that exact selection.
+                var crew=start.Units.Where(u=>u.Seat==start.Seat && u.Kind==Hull.Worker && u.Health>0)
+                    .Select(u=>u.Id).ToArray();
+                void CheckOpening(string phase)
+                {
+                    if (dragging || !selected.SetEquals(crew) || submitted!=0 || marchIntent.Count!=0)
+                        throw new InvalidDataException($"Unexpected input on {phase}: selected={selected.Count}/{crew.Length} orders={submitted}.");
+                }
+                CheckOpening("opening");
+                int display=lens.targetDisplay;
+                void MouseAt(Vector2 point,int screen,MouseButton? button=null)
+                {
+                    var state=new MouseState{position=point,displayIndex=checked((ushort)screen),clickCount=1};
+                    if (button.HasValue) state=state.WithButton(button.Value);
+                    InputSystem.QueueStateEvent(mouse,state);
+                }
+                void Drain(int expected)
+                {
+                    if (events.Count!=expected || events.Overflow)
+                        throw new InvalidDataException($"Expected {expected} virtual edges, got {events.Count}.");
+                    if (events.Interrupted) CancelPointer();
+                    DrainFieldPointer(start,fieldView,events);
+                    if (events.Count!=0) throw new InvalidDataException("Undelivered field edges.");
+                    events.EndFrame();
+                }
+                MouseAt(press,display,MouseButton.Right);
+                MouseAt(press,display);
+                yield return null;
+                if (events.Count!=2) throw new InvalidDataException("Missing loss-of-focus control.");
+                source.Focus(false);
+                source.Focus(true);
+                Drain(0);
+                CheckOpening("focus loss");
+                MouseAt(press,display+1,MouseButton.Right);
+                MouseAt(press,display+1);
+                yield return null;
+                Drain(2);
+                CheckOpening("other display");
+                MouseAt(select,display,MouseButton.Left);
+                MouseAt(select,display);
+                double queued=Time.realtimeSinceStartupAsDouble;
+                MouseAt(press,display,MouseButton.Right);
+                MouseAt(select,display);
+                yield return null;
+                // Drain after a second frame. The pointer is back on the actor.
+                double heldUntil=Time.realtimeSinceStartupAsDouble;
+                yield return null;
+                double stalledMs=(Time.realtimeSinceStartupAsDouble-heldUntil)*1000;
+                Drain(4);
+                if (selected.Count!=1 || !selected.Contains(actor.Id) || submitted!=1 || marchIntent.Count!=1)
+                    throw new InvalidDataException($"Input dispatch mismatch selected={selected.Count} sent={submitted} {message}");
+                MatchIssue.FlightFrame timing=default;
+                do
+                {
+                    Poll();
+                    render();
+                    ui.Begin(Vector2.zero);
+                    DrawMarchIntent(view!);
+                    if (!marchIntent.RecordTiming(view!,ref timing) || timing.march!=submitted ||
+                        timing.decisionMs>=0 && timing.acceptanceMs<0)
+                        throw new InvalidDataException($"Unconfirmed march tick={view!.Tick} actor={actor.Id} selected={selected.Count} {message}");
+                    yield return null;
+                } while (timing.movementMs<0);
+                if (timing.pointerQueueMs<=0 || timing.pointerQueueMs>(Time.realtimeSinceStartupAsDouble-queued)*1000 ||
+                    timing.pointerQueueMs<stalledMs || timing.acceptanceMs<0 || timing.movementMs<timing.acceptanceMs)
+                    throw new InvalidDataException("Invalid pointer, decision or movement clock.");
+                int moved=view!.Tick;
+                var observed=RidgeSelection.Find(view,actor.Id);
+                host.Save("Virtual field order");
+                while (host.Saving) { Poll(); yield return null; }
+                var saved=local.List().SingleOrDefault(e=>e.Id!=opening.Id);
+                if (saved==null || !saved.CanResume || saved.EndTick<moved)
+                    throw new InvalidDataException("Host input save failed. "+host.SaveStatus);
+                var result=local.Read(saved.Id);
+                result.Verify();
+                var input=Enumerable.Range(0,result.InputCount).Select(result.Input).Single(r=>
+                    r.Origin==InputOrigin.Player && r.Seat==start.Seat && r.Order.Action==Maneuver.March);
+                var end=RidgeSelection.Find(result.Fork(moved).View(start.Seat),actor.Id);
+                if (!input.Accepted || input.Tick>=moved || input.Order.Unit!=actor.Id ||
+                    input.Order.X!=target.X || input.Order.Y!=target.Y || end==null ||
+                    end.X==actor.X && end.Y==actor.Y || observed==null || end.X!=observed.X || end.Y!=observed.Y)
+                    throw new InvalidDataException("Replay disagrees with the virtual press or observed movement.");
+                Debug.Log(FormattableString.Invariant($"Watch input verified host={binary} id={saved.Id} board={opening.Board} unit={actor.Id} x={target.X} y={target.Y} accepted={input.Tick} moved={moved} end={saved.EndTick} queueMs={timing.pointerQueueMs:R} acceptedMs={timing.acceptanceMs:R} movedMs={timing.movementMs:R} fingerprint={result.FinalFingerprint}"));
+            }
+            finally
+            {
+                InputSystem.RemoveDevice(mouse);
+                Leave();
+                FinishRetiring();
+                solo=priorSolo;
+            }
+        }
+
+        private static IEnumerable VerifyDrill(string helper)
+        {
+            var rules=JsonUtility.FromJson<Rules>(File.ReadAllText(
+                Path.Combine(Application.streamingAssetsPath,"field-rules.json")));
+            var drill=new Drill(rules);
+            using (var missing=new LocalLink(Path.Combine(Setting("OUTPUT"),"missing","CrossingServer"),drill))
+                if (missing.Error==null || missing.ServerPid!=0)
+                    throw new InvalidDataException("Missing local server counted as running.");
+            var link=new LocalLink(helper,drill);
+            using (link)
+            {
+                double deadline=Time.realtimeSinceStartupAsDouble+10;
+                bool sent=false;
+                while (!drill.Paused || link.LastVerifiedTick!=drill.Tick)
+                {
+                    link.Pump(drill);
+                    if (link.Error!=null || Time.realtimeSinceStartupAsDouble>deadline)
+                        throw new IOException($"Native drill failed tick={drill.Tick} verified={link.Verified} {link.Error}");
+                    if (!sent && link.Ready && drill.Tick>0)
+                        sent=link.Submit(new Order(Command.Pause));
+                    yield return null;
+                }
+                if (!sent || link.Accepted!=1 || link.Rejected!=0 || link.Verified<2)
+                    throw new InvalidDataException("Native drill pause was not acknowledged exactly once.");
+            }
+            if (link.Error!=null) throw new IOException(link.Error);
+            Debug.Log($"Watch drill verified tick={drill.Tick} checkpoints={link.Verified}");
+        }
+
+        private static (Contact,Vector2,Vector2,RidgeSelection.Target) PickMarch(RidgeField field,DuelView report)
+        {
+            // Pick from the real mounted geometry, then find nearby permitted
+            // ground. Never inject an actor id or a model-space destination.
+            for (int i=0;i<report.Units.Length;i++)
+            {
+                var u=report.Units[i];
+                if (u.Kind!=Hull.Worker || u.Seat!=report.Seat || !RidgeSelection.CanSelect(report,u)) continue;
+                var p=RidgeSelection.Pixel(field,report,i);
+                var pick=RidgeSelection.TargetAt(field,report,p);
+                if (p.z<=0 || pick.What!=RidgeSelection.Subject.Unit || pick.Id!=u.Id || field.CameraPath.Covered(report,u.Id)) continue;
+                var one=new[]{u.Id};
+                foreach (var direction in new[]{Vector2.right,Vector2.left,Vector2.up,Vector2.down})
+                {
+                    var pixel=(Vector2)p+direction*(field.Lens.pixelHeight/12f);
+                    var t=RidgeSelection.TargetAt(field,report,pixel);
+                    if (t.What!=RidgeSelection.Subject.Ground) continue;
+                    var order=RidgeOrders.Resolve(report,one,t);
+                    if (order.Allowed && order.Action==Maneuver.March) return (u,p,pixel,t);
+                }
+            }
+            throw new InvalidDataException($"No visible worker with a legal ground pick on {report.Layout.Code}.");
         }
 #endif
     }

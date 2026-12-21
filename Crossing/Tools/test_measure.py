@@ -104,9 +104,10 @@ class ParserTests(unittest.TestCase):
                              startTick=4, incidentTick=204, observedTick=204, detourTick=205, cpuHz=1000,
                              launchMs=2, resolveMs=1, scheduleMs=4, divertMs=4)
         self.frames = [dict(frame=i, tick=4+i//2, startSec=i / 60, insets=i // 2, submitted=4000,
-                            inTransit=4000, queued=500, displaced=3500, timingStamp=1000+i*16,
-                            stepMs=.01, drawMs=2, engineCpuMs=16.66, engineGpuMs=5,
-                            engineMainMs=4, presentClock=1005+i*16, completeClock=1007+i*16)
+                            inTransit=4000, queued=500, displaced=3500, stamp=1000+i*16,
+                            stepMs=.01, drawMs=2, cpuMs=16.66, gpuMs=5, mainMs=4,
+                            firstSubmitStamp=1001+i*16, presentCalledStamp=1005+i*16,
+                            completeStamp=1007+i*16, gpuEvidence="Consistent")
                        for i in range(661)]
         self.orders = [dict(tick=tick+4, actionTick=tick+5, members=12, sequence=i+2,
                             pingSequence=i+2, actionSequence=i+2, dispatchMs=.5, hudMs=1, readyMs=3,
@@ -151,19 +152,49 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(report["displacedAtIncidentFraction"], 1 / 4000)
 
     def test_repeated_and_missing_engine_samples(self):
-        self.frames[0].update(timingStamp=0, engineCpuMs=999)
-        self.frames[1].update(timingStamp=self.frames[2]["timingStamp"], engineCpuMs=888)
-        self.frames[2].update(engineMainMs=0)
-        self.frames[3].update(engineCpuMs=0)
+        self.frames[0].update(stamp=0, cpuMs=999)
+        self.frames[2].update(stamp=self.frames[1]["stamp"], cpuMs=888, mainMs=0)
+        self.frames[3].update(cpuMs=0)
         for row in self.frames:
-            row["engineGpuMs"] = 0
+            row.update(gpuMs=0, gpuEvidence="Missing")
         report = self.assess()
-        self.assertEqual(report["engineSamples"]["uniqueStamps"], 659)
+        self.assertEqual(report["engineSamples"]["freshStamps"], 659)
         self.assertEqual(report["engineSamples"]["engineCpuMs"], 658)
         self.assertEqual(report["engineSamples"]["engineMainMs"], 659)
         self.assertEqual(report["engineCpuMs"]["max"], 16.66)
         self.assertIsNone(report["engineGpuMs"])
         self.assertEqual(report["engineSamples"]["engineGpuMs"], 0)
+
+    def test_clock_proof_is_required_even_for_positive_gpu_values(self):
+        # The Metal incident retained an older submit with no completion.
+        for row in self.frames:
+            row.update(firstSubmitStamp=row["stamp"]-1, completeStamp=0, gpuEvidence="Contradictory")
+        report = self.assess()
+        self.assertEqual(report["gpuEvidence"]["Contradictory"], len(self.frames))
+        self.assertIsNone(report["engineGpuMs"])
+        self.assertEqual(report["engineCpuMs"]["median"], self.frames[0]["cpuMs"])
+        for label in ("Consistent", "Unbounded"):
+            self.frames[0]["gpuEvidence"] = label
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, "GPU evidence"):
+                self.assess()
+
+    def test_valid_long_frames_and_stale_or_malformed_clocks(self):
+        long_ms = 900
+        rows = self.frames[:10]
+        rows[0].update(gpuMs=long_ms, completeStamp=rows[0]["stamp"]+long_ms)
+        rows[2].update(stamp=rows[1]["stamp"]-1, cpuMs=999, gpuMs=999, completeStamp=3000)
+        report = measure.engine_timings(rows, self.incident["cpuHz"])
+        self.assertEqual(report["gpuEvidence"]["Stale"], 1)
+        self.assertEqual(report["engineGpuMs"]["max"], long_ms)
+        self.assertEqual(report["engineCpuMs"]["max"], rows[0]["cpuMs"])
+        rows[3].update(gpuMs=float("nan"), gpuEvidence="Invalid")
+        report = measure.engine_timings(rows, self.incident["cpuHz"])
+        self.assertEqual(report["engineSamples"]["engineGpuMs"], 8)
+        self.assertIsNone(report["engineGpuMs"])
+        self.assertEqual(report["gpuEvidence"]["Invalid"], 1)
+        for key, value in (("stamp", -1), ("completeStamp", 2**64), ("firstSubmitStamp", -1)):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "frame clock"):
+                measure.engine_timings([dict(rows[0], **{key: value})], self.incident["cpuHz"])
 
     def test_slow_complete_run_preserves_stall_and_activity_coverage(self):
         self.frames = self.frames[::10]
@@ -329,7 +360,8 @@ class IsolationTests(unittest.TestCase):
             f"RIVER PROFILE low=False size=2560x1440 frames=696 incident=211 caught=24 diverted=36 pass={i} prime=True\n"
             for i in (0, 1))
         log.write_text(text)
-        with mock.patch.object(measure, "values"), mock.patch.object(measure, "river_cycle", return_value={}):
+        with (mock.patch.object(measure, "values", return_value=[dict(stamp=1)]),
+              mock.patch.object(measure, "river_cycle", return_value=dict(cpuHz=1000))):
             report = measure.read_river(self.folder, evidence, "command", "planar")
         self.assertEqual(report["features"]["hdrPresentation"]["capability"], "unsupported")
         log.write_text(text + "Ground survey textures unavailable.")
@@ -370,7 +402,7 @@ class PresentationChecks(unittest.TestCase):
     def setUp(self):
         # Poll returns engine data for two frames earlier.
         self.frames = [dict(frame=i, updateUptimeSec=1+i*.016+.002,
-                            timingStamp=968+i*16, engineCpuMs=16, presentClock=978+i*16)
+                            stamp=968+i*16, cpuMs=16, presentCalledStamp=978+i*16)
                        for i in range(11)]
         self.order = dict(frame=2, clickUptimeSec=1.018, dispatchMs=16.1, readyMs=20,
                           motionReadyMs=38, ackFrame=2, motionFrame=3, sequence=11)
@@ -384,11 +416,11 @@ class PresentationChecks(unittest.TestCase):
         self.assertEqual(evidence["updateMatches"], 8)
 
     def test_missing_stamp_never_rolls_forward_to_next_frame(self):
-        self.frames[5].update(timingStamp=self.frames[4]["timingStamp"], presentClock=1042)
+        self.frames[5].update(stamp=self.frames[4]["stamp"], presentCalledStamp=1042)
         self.assertFalse(self.measure()["samples"])
 
     def test_missing_or_different_epoch_yields_no_presentation_claim(self):
-        self.frames[4]["presentClock"] = 0
+        self.frames[4]["presentCalledStamp"] = 0
         self.assertIsNone(self.measure()["ping"])
         for frame in self.frames:
             frame["updateUptimeSec"] += 300
@@ -423,8 +455,10 @@ class QuietLaunch(unittest.TestCase):
 
 class RiverChecks(unittest.TestCase):
     def setUp(self):
-        self.records = [dict(sample=i, tick=146+(i+1)//2, frameStamp=1000+i,
-                             deltaMs=4, cpuMs=2, renderMs=1, gpuMs=3) for i in range(696)]
+        self.records = [dict(sample=i, tick=146+(i+1)//2, stamp=1000+4*i,
+                             deltaMs=4, cpuMs=2, renderMs=1, gpuMs=3, cpuHz=1000,
+                             firstSubmitStamp=1001+4*i, presentCalledStamp=1002+4*i,
+                             completeStamp=1003+4*i, gpuEvidence="Consistent") for i in range(696)]
 
     def test_keep_hitches_even_when_p99_is_low(self):
         self.records[129]["deltaMs"] = 155
@@ -436,14 +470,42 @@ class RiverChecks(unittest.TestCase):
         self.assertEqual(report["contactMaxMs"], 162)
 
     def test_engine_timestamps_are_independent(self):
-        self.records[2]["frameStamp"] = self.records[1]["frameStamp"]
-        self.records[3]["gpuMs"] = 0
+        self.records[2]["stamp"] = self.records[1]["stamp"]
+        self.records[3].update(gpuMs=0, gpuEvidence="Missing")
         report = measure.river_cycle(self.records)
         self.assertEqual(report["gpuMsCount"], 694)
         self.assertEqual(report["cpuMsCount"], 695)
         for record in self.records:
-            record["frameStamp"] = 0
+            record["stamp"] = 0
         self.assertIsNone(measure.river_cycle(self.records)["gpuMs"])
+
+    def test_unbounded_and_contradictory_readings_cannot_establish_gpu_time(self):
+        for row in self.records:
+            row.update(completeStamp=0, gpuEvidence="Unbounded")
+        self.records[0].update(firstSubmitStamp=self.records[0]["stamp"]-1, gpuEvidence="Contradictory")
+        self.records[1].update(completeStamp=self.records[1]["stamp"]+1, gpuEvidence="Contradictory")
+        report = measure.river_cycle(self.records)
+        self.assertEqual(report["gpuEvidence"]["Unbounded"], len(self.records)-2)
+        self.assertEqual(report["gpuEvidence"]["Contradictory"], 2)
+        self.assertIsNone(report["gpuMs"])
+        self.assertEqual(report["gpuMsCount"], 0)
+        self.assertEqual(report["renderMsCount"], len(self.records))
+        self.records[1]["gpuEvidence"] = "Consistent"
+        with self.assertRaisesRegex(ValueError, "GPU evidence"):
+            measure.river_cycle(self.records)
+
+    def test_river_replay_does_not_recount_previous_pass_or_invent_frequency(self):
+        report = measure.river_cycle(self.records, after=self.records[-1]["stamp"])
+        self.assertEqual(report["gpuEvidence"]["Stale"], len(self.records))
+        self.assertIsNone(report["gpuMs"])
+        self.records[0]["cpuHz"] = 0
+        with self.assertRaisesRegex(ValueError, "frequency"):
+            measure.river_cycle(self.records)
+        for row in self.records:
+            row.update(cpuHz=0, gpuEvidence="Unbounded")
+        report = measure.river_cycle(self.records)
+        self.assertEqual(report["gpuEvidence"]["Unbounded"], len(self.records))
+        self.assertIsNone(report["gpuMs"])
 
     def test_reject_wrong_ticks_and_nonmonotonic_data(self):
         for change in [dict(tick=888), dict(sample=999), dict(deltaMs=-1), dict(deltaMs=float("nan"))]:

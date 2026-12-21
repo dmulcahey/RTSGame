@@ -139,6 +139,7 @@ def verify(folder, rows, shots, identical, request):
     dims = tuple(n//2 for n in SIZE) if up else SIZE
     opaque = tuple(n//2 for n in dims) if request['opaque'] == '2x' else dims
     require(not use_mask or up and opaque == dims, 'Reactive mask requires matched temporal inputs')
+    observed_draw = False
     for event in events:
         name = event['shot']
         group = groups.setdefault(name, [])
@@ -168,6 +169,10 @@ def verify(folder, rows, shots, identical, request):
         velocity = plane(root, event, 'velocitySha', 'rg16f', dims, 4)
         require(np.isfinite(np.frombuffer(depth, dtype='<f4')).all() and
                 np.isfinite(np.frombuffer(velocity, dtype='<f2')).all(), 'Nonfinite depth or motion')
+        before_sky = plane(root, event, 'preEffectsSha', 'presky.rgba16f', dims, 8)
+        pixels = np.frombuffer(before_sky, dtype='<f2').reshape(-1, 4)[:, :3]
+        require(np.isfinite(pixels).all(), 'Nonfinite opaque draw color')
+        observed_draw |= bool(np.any(pixels != pixels[0]))
         color = plane(root, event, 'opaqueSha', 'opaque.rgba16f', opaque, 8)
         alpha = plane(root, event, 'prePostSha', 'alpha.rgba16f', dims, 8)
         if use_mask:
@@ -182,6 +187,9 @@ def verify(folder, rows, shots, identical, request):
         if event['candidateSha']:
             rgb(root, event, 'candidate')
     require(list(groups) == [s['name'] for s in shots], 'Missing or unexpected MetalFX shot')
+    # A sky-only frame can legitimately be uniform. A sequence of clear
+    # colors never establishes that the witness saw any opaque draws.
+    require(observed_draw, 'No opaque draw observed before skybox')
     for shot in shots:
         name = shot['name']
         group = groups[name]

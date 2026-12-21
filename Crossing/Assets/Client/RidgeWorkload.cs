@@ -384,13 +384,17 @@ namespace Crossing
 
         private static double Work(double ms) => ms>0 && double.IsFinite(ms) ? ms : 0;
 
-        private GpuEvidence InspectGpu(in FrameTiming t)
+        internal static GpuEvidence InspectGpu(in FrameTiming t,ulong cpuFrequency)
         {
             if (t.gpuFrameTime==0) return GpuEvidence.Missing;
             if (Work(t.gpuFrameTime)==0) return GpuEvidence.Invalid;
             // Metal can span CPU frames and polling can be late. Use only
             // the same record's CPU clock envelope, never a frame budget,
             // expected delivery delay or a separate clock's epoch.
+            // A nonzero submit carried over from an earlier frame cannot
+            // describe this one, even when completion was never reported.
+            if (t.firstSubmitTimestamp!=0 && t.firstSubmitTimestamp<t.frameStartTimestamp)
+                return GpuEvidence.Contradictory;
             ulong complete=t.cpuTimeFrameComplete;
             if (complete==0) return GpuEvidence.Unbounded;
             if (complete<t.frameStartTimestamp || complete<t.firstSubmitTimestamp)
@@ -415,7 +419,7 @@ namespace Crossing
             // counters already exclude presentation waits. Total frame time
             // includes pacing. Never subtract the separate wait a second time.
             cpuMs=Math.Max(Work(t.cpuMainThreadFrameTime),Work(t.cpuRenderThreadFrameTime));
-            GpuTiming=InspectGpu(t);
+            GpuTiming=InspectGpu(t,cpuFrequency);
             if (GpuTiming is GpuEvidence.Consistent or GpuEvidence.Unbounded) gpuMs=t.gpuFrameTime;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             switch (GpuTiming)

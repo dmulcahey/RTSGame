@@ -9,6 +9,7 @@ namespace Crossing
     {
         internal static void WatchPressure()
         {
+            ProducerAllocationChecks();
             foreach (Side west in new[] { Side.FarShore, Side.Custodians })
             {
                 Duel Opening()

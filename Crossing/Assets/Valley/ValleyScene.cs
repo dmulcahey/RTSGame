@@ -877,18 +877,32 @@ namespace Crossing
             return y;
         }
 
+        // A distant ray can almost cancel the camera origin. Rounding the
+        // product before the sum can move an otherwise identical hit across a
+        // command millimetre. Widen the operands before the multiply.
+        internal static float RayCoordinate(float origin, float direction, float distance) =>
+            (float)((double)origin + (double)direction * distance);
+
+        internal static Vector3 RayPoint(Ray ray, float distance)
+        {
+            Vector3 start = ray.origin, unit = ray.direction;
+            return new Vector3(RayCoordinate(start.x, unit.x, distance),
+                               RayCoordinate(start.y, unit.y, distance),
+                               RayCoordinate(start.z, unit.z, distance));
+        }
+
         public Vector3 Ground(Ray ray)
         {
             float distance = -ray.origin.y / Mathf.Min(ray.direction.y, -.001f);
             if (shelfMap?.Coast is { } coast && ray.direction.y<-.001f)
             {
                 float plane=(RidgeCoast.Water*.001f-ray.origin.y)/ray.direction.y;
-                var point=ray.GetPoint(plane);
+                var point=RayPoint(ray, plane);
                 int sx=RidgeLayout.OriginX+Mathf.RoundToInt(point.x*1000);
                 int sy=shelfMap.MainY-Mathf.RoundToInt(point.z*1000);
                 // Let the nearer dry triangles win. The historical zero
                 // plane would otherwise mask the entire negative apron.
-                if (plane>=0 && (distance<0 || ray.GetPoint(distance).z>=riverEnd ||
+                if (plane>=0 && (distance<0 || RayPoint(ray, distance).z>=riverEnd ||
                     (OnSeaChart(coast,sx,sy))))
                     distance=plane;
             }
@@ -899,10 +913,10 @@ namespace Crossing
                 ref readonly var surface = ref elevatedDecks[i];
                 float at=(surface.deck.Origin.y-ray.origin.y)/ray.direction.y;
                 if(at<0 || at>=distance)continue;
-                Vector3 point=ray.GetPoint(at);
+                Vector3 point=RayPoint(ray, at);
                 if(surface.deck.Supports(point.x,point.z,surface.halfWidth))distance=at;
             }
-            return ray.GetPoint(distance);
+            return RayPoint(ray, distance);
         }
 
         private static void Active(Transform item, bool enabled)

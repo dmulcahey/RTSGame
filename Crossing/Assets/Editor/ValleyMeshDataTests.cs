@@ -89,6 +89,28 @@ namespace Crossing.Editor
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
+        public void DistantHitsAndFullGradesKeepCommandPrecision()
+        {
+            // Basin overview ray through a level shelf. Rounding the product
+            // first yields 9474 mm from exactly the same three binary32 inputs.
+            static float Float(uint bits) => BitConverter.Int32BitsToSingle(unchecked((int)bits));
+            float z = ValleyScene.RayCoordinate(Float(0xc3fe6604), Float(0x3f147c01), Float(0x445f62c7));
+            Check(Mathf.RoundToInt(z * 1000) == 9473, "Distant ray changed the command coordinate");
+            var map = RidgeMap.Generate(68231, false).WithFrontier(true,true).WithCoast().WithBights()
+                .AtScale().WithSites(Array.Empty<RidgeSite>());
+            float level = map.Terrace(RidgeMap.OuterGate * .001f, (RidgeMap.ShelfEntry + 1000) * .001f);
+            foreach (float natural in new[] { 14.6f, 15.3f })
+            {
+                Check(ValleyTerrain.BlendHeight(natural,level,1) == level, "Full grade missed rated elevation");
+                Check(ValleyTerrain.BlendHeight(natural,level,0) == natural, "Ungraded ground moved");
+                Check(ValleyTerrain.BlendHeight(natural,level,.5f) == (float)(((double)level+natural)*.5),
+                      "Interior grade lost precision");
+            }
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
         public void WatershedBatchesPreserveTerrainAndPicking()
         {
             var map = RidgeMap.Generate(68231, false).WithFrontier(true,true).WithCoast().WithBights()

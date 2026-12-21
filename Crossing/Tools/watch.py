@@ -13,10 +13,11 @@ import struct
 import subprocess
 import sys
 
-from measure import ROOT, isolation, summary, values
+from measure import ROOT, isolation, summary, values, verify_gpu_sample
 import submissions
 import toolchain
 import player_native
+import measure
 import unity_log
 import watch_graphics
 import watch_defaults
@@ -26,6 +27,7 @@ import watch_stops as stops
 from watch_stops import require
 
 PLAYER = ROOT / "Crossing/Builds/Diagnostics/The Crossing.app/Contents/MacOS/The Crossing"
+HOST = ROOT / "Crossing/Builds/Host/CrossingServer"
 MIN_TIMING_TICKS = 60
 
 
@@ -45,10 +47,40 @@ def hitches(samples):
     return dict(over33ms=over, longestRun=worst, peak=peak)
 
 
+ALLOCATION_FIELDS = ("producerStepBytes", "producerReportBytes", "nestedStepBytes", "nestedReportBytes")
+
+
+def allocation_coverage(rows, previous=1):
+    """A repeated report never owns a sample. Keep unsupported counters explicit."""
+    totals = {name: 0 for name in ALLOCATION_FIELDS}
+    valid = dict(totals)
+    publications = 0
+    for row in rows:
+        tick = int(row["tick"])
+        if tick > previous:
+            publications += 1
+        for name in ALLOCATION_FIELDS:
+            raw = row.get(name)
+            require(raw is not None and re.fullmatch(r"-1|[0-9]+", str(raw)), f"Invalid {name} allocation")
+            value = int(raw)
+            require(value < 2**63, f"Overflowed {name} allocation")
+            if value >= 0:
+                require(tick > previous, "Repeated Watch report counted allocations")
+                valid[name] += 1
+                totals[name] += value
+        previous = tick
+    for name in ALLOCATION_FIELDS:
+        if not publications or valid[name] != publications:
+            totals[name] = None
+    return dict(valid=valid, totals=totals,
+                attributedBytes=sum(totals.values()) if None not in totals.values() else None)
+
+
 def live_windows(group, rate, speed):
     """Assign each whole update to its starting game minute. Include the last crossing frame."""
     windows = []
     first = 8  # post-load boundary shared with the steady throughput measurement
+    allocation_coverage(group[:first + 1])
     # Keep the last publication across minute boundaries. Count complete
     # intervals inside the steady sample only, even when a poll repeats.
     last_publication = (float(group[first]["wallSeconds"]) if first < len(group) and
@@ -99,6 +131,7 @@ def live_windows(group, rate, speed):
             samples = [p[i] for p in published]
             phases[field] = dict(summary(samples), mean=round(sum(samples) / len(samples), 4)) if samples else None
         windows.append(dict(minute=minute, fromTick=tick, throughTick=int(rows[-1]["tick"]),
+                            allocations=allocation_coverage(rows, tick),
                             reportAgeMs=summary(ages) if ages else None, agesMeasured=len(ages),
                             seconds=elapsed, polls=len(rows), publications=len(published), pollsPerSecond=len(rows) / elapsed,
                             publicationsPerSecond=len(published) / elapsed,
@@ -112,7 +145,7 @@ def live_windows(group, rate, speed):
     return windows
 
 
-def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, functional=False):
+def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, frequency, functional=False):
     memory = values(folder / "memory.csv")
     frames = values(folder / "frames.csv")
     if [(int(r["cycle"]), r["stage"]) for r in memory] != [
@@ -122,12 +155,15 @@ def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, functional
                                   idle=0)[r["stage"]] for r in memory):
         raise ValueError("Match stopped at a different tick")
     require(rate > 0 and speed > 0, "Invalid live Watch rate")
+    allocation_coverage(row for row in frames if int(row["cycle"]) == 0)
     if functional:
         require([int(row["cycle"]) for row in frames] == sorted(int(row["cycle"]) for row in frames)
                 and all(0 <= int(row["cycle"]) <= cycles for row in frames), "Unexpected functional cycle")
         prior = 0
         for cycle in range(cycles + 1):
             group = [row for row in frames if int(row["cycle"]) == cycle]
+            if cycle:
+                allocation_coverage(group)
             positions = [int(row["tick"]) for row in group]
             require(positions and positions[0] == 1 and positions[-1] == ticks and positions == sorted(positions)
                     and all(int(row["pollFrame"]) == int(group[0]["pollFrame"]) + i
@@ -147,7 +183,7 @@ def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, functional
     # timestamps. Skip the transition period, never attribute a poll to its tick.
     results = []
     # Assign each native frame to its first poll, including the warm-up.
-    seen = {int(row["stamp"]) for row in frames if int(row["cycle"]) == 0}
+    latest = max((int(row["stamp"]) for row in frames if int(row["cycle"]) == 0), default=0)
     for c in range(1, cycles + 1):
         group = [r for r in frames if int(r["cycle"]) == c]
         if len(group) < 12 or int(group[0]["tick"]) != 1 or int(group[-1]["tick"]) != ticks:
@@ -164,17 +200,27 @@ def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, functional
         # Keep one slot per poll. Duplicate or invalid samples reduce coverage
         # and break hitch streaks even across the transition/steady boundary.
         cpu = []
+        gpu = dict(Consistent=0, Unbounded=0, Contradictory=0, Invalid=0, Missing=0, Stale=0)
+        unbounded = []
         samples = {name: [] for name in ("cpuMs", "mainMs", "renderMs", "gpuMs")}
         for i, row in enumerate(group):
             stamp = int(row["stamp"])
-            if stamp <= 0 or stamp in seen:
+            state = verify_gpu_sample(row, frequency)
+            if stamp <= latest:
                 cpu.append((stamp, 0))
+                if i >= 8:
+                    gpu["Stale" if stamp else "Missing"] += 1
                 continue
-            seen.add(stamp)
+            latest = stamp
             ms = float(row["cpuMs"])
             cpu.append((stamp, ms if isfinite(ms) and ms > 0 else 0))
             if i >= 8:
+                gpu[state] += 1
+                if state == "Unbounded":
+                    unbounded.append(float(row["gpuMs"]))
                 for name, data in samples.items():
+                    if name == "gpuMs" and state != "Consistent":
+                        continue
                     value = float(row[name])
                     if isfinite(value) and value > 0:
                         data.append(value)
@@ -184,6 +230,7 @@ def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, functional
         for name, data in samples.items():
             measurements[name] = dict(valid=len(data), eligiblePolls=len(steady),
                                       timing=summary(data) if len(data) >= .9*len(steady) else None)
+        measurements["gpuMs"].update(evidence=gpu, unboundedReadings=summary(unbounded) if unbounded else None)
         for name in ("draws", "triangles"):
             data = [int(row[name]) for row in group[8:] if int(row.get(name, -1)) > 0]
             measurements[name] = dict(valid=len(data), eligiblePolls=len(group)-8,
@@ -199,7 +246,10 @@ def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, functional
         "Windows include whole frame intervals after load. presentMs is LateUpdate preparation. updateMs includes stepMs and reportMs.",
         "publishMs covers queue, step, report and ready-to-poll time for completed batches. "
         "Report age runs from worker completion through submission, including repeated frames.",
-        "Null native timing means under 90% positive unique coverage. Poll tick is not source tick.",
+        "Managed allocation totals cover completed batches only. Producer includes inline work. "
+        "Nested counts off-thread preparation bodies. Missing counters or no publications suppress totals.",
+        "Native timing requires 90% fresh coverage. GPU timing also requires consistent completion bounds.",
+        "Unbounded GPU readings lack a completion bound. Poll tick can differ from source tick.",
         "Persistent idle growth is a lead only. Confirm retention with snapshots."])
 
 
@@ -216,6 +266,25 @@ def private_file(path):
         status = item.lstat()
         require(status.st_uid == os.getuid() and status.st_mode == mode,
                 "Expected owner-only private storage")
+
+
+def input_receipt(log, opening, board, host):
+    drills = re.findall(r"^Watch drill verified tick=(\d+) checkpoints=(\d+)$", log, re.M)
+    require(len(drills) == 1 and int(drills[0][0]) > 0 and int(drills[0][1]) >= 2,
+            "Missing native drill before field input receipt")
+    rows = re.findall(r"^Watch input verified host=([0-9a-f]{64}) id=([0-9a-f]{32}) board=(\S+) "
+                      r"unit=(\d+) x=(-?\d+) y=(-?\d+) accepted=(\d+) moved=(\d+) end=(\d+) "
+                      r"queueMs=(\S+) acceptedMs=(\S+) movedMs=(\S+) fingerprint=([0-9A-F]{64})$", log, re.M)
+    require(len(rows) == 1, "Missing or repeated field input receipt")
+    binary, saved, survey, unit, x, y, accepted, moved, end, queued, receipt, shown, state = rows[0]
+    queued, receipt, shown = map(float, (queued, receipt, shown))
+    require(binary == host and opening != saved and board == survey and int(unit) > 0 and
+            0 < int(accepted) < int(moved) <= int(end) and all(map(isfinite, (queued, receipt, shown))) and
+            queued > 0 and 0 <= receipt <= shown, "Invalid field input receipt")
+    return dict(hostSha256=binary, drillTick=int(drills[0][0]), drillCheckpoints=int(drills[0][1]),
+                id=saved, board=board, unit=int(unit), x=int(x), y=int(y),
+                acceptedTick=int(accepted), movedTick=int(moved), endTick=int(end), pointerQueueMs=queued,
+                acceptanceMs=receipt, movementMs=shown, fingerprint=state)
 
 
 def workload_reference(source):
@@ -281,6 +350,46 @@ def check_workload(folder, args, reference, seats, recordings):
     return receipts
 
 
+def check_ordinary(folder, args, fields, seats, recordings):
+    """The player replays every input and compares Full and each private packet after the timed loop."""
+    roster = stops.live_roster(fields)
+    count, _ = stops.case_roster(roster)
+    require(roster["paired"] and all(re.fullmatch("[0-9A-F]{8}", fields.get(k, "")) for k in ("board", "rules"))
+            and re.fullmatch("[1-9][0-9]*", fields.get("survey", "")), "Invalid paired Watch survey")
+    columns = ("cycle startTick endTick applied winner pov speedTenths staged controller decisions controllers seed "
+               "rolledSeed starts west board survey rules finalFingerprint fullHash seatHashes recordingSha256").split()
+    path = folder / "ordinary.csv"
+    require(path.is_file() and not path.is_symlink(), "Missing ordinary Watch endpoints")
+    with path.open(newline="") as stream:
+        reader = csv.DictReader(stream, strict=True)
+        require(reader.fieldnames == columns, "Unexpected ordinary Watch columns")
+        rows = list(reader)
+    require(len(rows) == args.cycles + 1, "Incomplete ordinary Watch lifecycle")
+    seen = {}
+    for cycle, row in enumerate(rows):
+        packets = seats[cycle*count:(cycle+1)*count]
+        expected = dict(cycle=cycle, startTick=0, endTick=args.ticks if cycle else args.warmup_ticks,
+                        winner=packets[0]["winner"], pov=stops.viewpoint(args.view, False), speedTenths=args.speed,
+                        staged=False, controller="Watch", seed=args.seed, starts=args.starts, west=args.west,
+                        board=fields["board"], survey=fields["survey"], rules=fields["rules"],
+                        seatHashes="|".join(packet["hash"] for packet in packets), recordingSha256=recordings[cycle])
+        require(None not in row and all(row[k] == str(v) for k, v in expected.items())
+                and all(re.fullmatch("[0-9A-F]{64}", row[k] or "") for k in ("finalFingerprint", "fullHash"))
+                and all(re.fullmatch("0|[1-9][0-9]{0,9}", row[k] or "") and int(row[k]) < 2**31
+                        for k in ("rolledSeed", "applied", "decisions", "controllers"))
+                and min(int(row["decisions"]), int(row["controllers"])) >= count
+                and int(row["applied"]) == int(row["decisions"]) + int(row["controllers"]),
+                f"Malformed or mismatched ordinary Watch endpoint in cycle {cycle}")
+        # A coastal survey can advance the requested seed until a playable
+        # board is found. The player checks the actual seed against that map.
+        require(row["rolledSeed"] == (rows[0]["rolledSeed"] if args.lobby else str(args.seed)),
+                "Ordinary Watch changed its survey seed")
+        endpoint = {key: value for key, value in row.items() if key != "cycle"}
+        require(seen.setdefault(row["endTick"], endpoint) == endpoint,
+                f"Ordinary Watch diverged at the same tick in cycle {cycle}")
+    return rows
+
+
 def live_result(folder, args, player):
     lines = (folder / "player.txt").read_text().splitlines()
     pairs = re.findall(r"\b(\w+)=(\S+)", "\n".join(lines))
@@ -298,7 +407,9 @@ def live_result(folder, args, player):
     else:
         expected.update(west=args.west, starts=args.starts, seed=args.seed, compact=int(args.compact))
     require(all(fields.get(k) == str(v) for k, v in expected.items()), "Live player disagrees with the request")
+    require(fields.get("cpuTimerFrequency", "").isdigit(), "Missing CPU timer frequency")
     result = analyze(folder, args.cycles, ticks, warmup, rate=int(fields["rate"]), speed=args.speed,
+                     frequency=int(fields["cpuTimerFrequency"]),
                      functional=bool(args.workload) and args.ticks < MIN_TIMING_TICKS)
     seats = stops.seat_rows(folder / "seats.csv", stops.live_roster(fields), args.cycles, ticks, warmup)
     raw = ["case.json", "invocation.json", "player.txt", "seats.csv", "memory.csv", "frames.csv", "unity.log"]
@@ -322,10 +433,13 @@ def live_result(folder, args, player):
         result["workload"] = check_workload(folder, args, reference, seats, result["recordings"])
         raw.extend(["workload.json", "workload.csv"])
         result["notes"].append("Staged live AI. Duration starts at tick 1 before any recorded decisions.")
+    elif args.record:
+        result["ordinary"] = check_ordinary(folder, args, fields, seats, result["recordings"])
+        raw.append("ordinary.csv")
     if args.verify_live_issues:
+        log = (folder / "unity.log").read_text(errors="replace")
         receipts = re.findall(r"^Live issue panel verified tick=(\d+) applied=(\d+) viewer=(-?\d+) "
-                              r"test=(True|False) frames=(\d+) id=([a-f0-9]{32})$",
-                              (folder / "unity.log").read_text(errors="replace"), re.M)
+                              r"test=(True|False) frames=(\d+) id=([a-f0-9]{32})$", log, re.M)
         require([(int(v), test == "True") for _, _, v, test, _, _ in receipts] ==
                 [(-1, False), (0, False), (1, False), (1, True)], "Missing live issue control")
         for tick, applied, viewer, test, count, key in receipts:
@@ -341,10 +455,11 @@ def live_result(folder, args, player):
             raw.extend([root / "issue.json", root / "match.rcm"])
             if test == "True":
                 raw.append(steps)
-        saves = re.findall(r"^Private solo save verified id=([a-f0-9]{32}) tick=1$",
-                           (folder / "unity.log").read_text(errors="replace"), re.M)
+        saves = re.findall(r"^Private solo save verified id=([a-f0-9]{32}) tick=1$", log, re.M)
         require(len(saves) == 1, "Missing private solo save control")
-        raw.append(Path("live-issues/RidgeMatches") / (saves[0] + ".crossing-match"))
+        result["input"] = input_receipt(log, saves[0], fields["board"], digest(HOST))
+        for key in (saves[0], result["input"]["id"]):
+            raw.append(Path("live-issues/RidgeMatches") / (key + ".crossing-match"))
         for item in raw:
             if Path(item).parts[0] == "live-issues":
                 private_file(folder / item)
@@ -627,7 +742,8 @@ def capture(args, folder, config, plan, available, leases=None):
             isolation.check("watch-exit")
     text = log.read_text(errors="replace")
     if any(fragment in text for fragment in
-           ("Exception:", "Assertion failed", "Failed to initialize graphics", "Shader error")):
+           ("Exception:", "Assertion failed", "Failed to initialize graphics", "Shader error",
+            "Failed to load plugin", "Plugin loading is only allowed on main thread")):
         raise RuntimeError(f"Unity reported a failure. Inspect {log}")
     if settings is not None:
         watch_experiment.confirm(folder, settings, timing=timed_replay)
@@ -878,7 +994,7 @@ def harness():
     import numpy
     import PIL
     import watch_metal
-    files = (__file__, watch_experiment.__file__, stops.__file__, submissions.__file__, isolation.__file__, toolchain.__file__,
+    files = (__file__, measure.__file__, watch_experiment.__file__, stops.__file__, submissions.__file__, isolation.__file__, toolchain.__file__,
              watch_graphics.__file__, watch_defaults.__file__, watch_metal.__file__, unity_log.__file__, player_native.__file__, feature_evidence.__file__)
     return dict(inputs={p.name:digest(p) for p in map(Path, files)}, numpy=numpy.__version__,
                 pillow=PIL.__version__, python=sys.version)
@@ -1016,6 +1132,10 @@ def main():
         print(folder / "workload.json")
         return
     check_player(args.dry_run)
+    if args.verify_live_issues:
+        import managed
+        managed.require_host(ROOT / "Crossing")
+        native_host = digest(HOST)
     recording = digest(Path(args.replay)) if args.replay else None
     stamp = player_stamp() if args.sequence or not args.replay else None
     contents = player_stamp(contents=True) if stamp else None
@@ -1027,6 +1147,8 @@ def main():
     binding = digest(folder / "identity.json") if args.sequence else None
     case = digest(folder / "case.json")
     def available():
+        if args.verify_live_issues:
+            require(not HOST.is_symlink() and digest(HOST) == native_host, "Input host changed during capture")
         if args.workload:
             bind_workload(args, folder)
         required = Path(args.replay).stat().st_size if args.replay else 1

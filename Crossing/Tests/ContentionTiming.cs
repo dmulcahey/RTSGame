@@ -43,7 +43,9 @@ namespace Crossing
             public long Views { get; internal set; }
             public long Operation { get; internal set; }
             public long Fixture { get; internal set; }
-            public long ThreadBytes { get; internal set; }
+            public long ProducerBytes { get; internal set; }
+            public long NestedBytes { get; internal set; }
+            public long AttributedBytes => RidgePreparation.Allocations.Sum(ProducerBytes,NestedBytes);
             public int Pending { get; internal set; }
             public long Service => Step + Views + Operation;
         }
@@ -56,19 +58,26 @@ namespace Crossing
         {
             private readonly Cost? cost;
             private readonly Part part;
-            private readonly long start, allocated;
+            private readonly long start;
+            private readonly RidgePreparation.Allocations? meter;
             internal Segment(Cost? row,Part kind)
             {
                 cost = row;
                 part = kind;
-                allocated = row == null ? 0 : GC.GetAllocatedBytesForCurrentThread();
+                meter = row == null || kind == Part.Fixture ? null : RidgePreparation.Allocations.Begin();
                 start = row?.Timed == true ? Stopwatch.GetTimestamp() : 0;
             }
             public void Dispose()
             {
                 if (cost == null) return;
                 long elapsed = cost.Timed ? Stopwatch.GetTimestamp() - start : 0;
-                if (part != Part.Fixture) cost.ThreadBytes += GC.GetAllocatedBytesForCurrentThread() - allocated;
+                if (meter != null)
+                using (meter)
+                {
+                    var bytes = meter.Split();
+                    cost.ProducerBytes = RidgePreparation.Allocations.Sum(cost.ProducerBytes,bytes.Producer);
+                    cost.NestedBytes = RidgePreparation.Allocations.Sum(cost.NestedBytes,bytes.Nested);
+                }
                 switch (part)
                 {
                     case Part.Step: cost.Step += elapsed; cost.Steps++; break;
@@ -77,6 +86,54 @@ namespace Crossing
                     case Part.Fixture: cost.Fixture += elapsed; cost.Fixtures++; break;
                 }
             }
+        }
+
+        private static void ProducerAllocationChecks()
+        {
+            var cost = new Cost(false);
+            const int ranges = 2;
+            var blocks = new byte[ranges+1][];
+            const int payload = 4096;
+            int owner = Environment.CurrentManagedThreadId;
+            long remote = 0;
+            using var ready = new ManualResetEventSlim();
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            using (new Segment(cost,Part.Step))
+            {
+                // Force at least one off-thread range. Measure only the escaped
+                // payload there so an inline range cannot satisfy the assertion.
+                RidgePreparation.Allocations.Track(i => blocks[i] = new byte[payload])(ranges);
+                RidgePreparation.Run(ranges,i =>
+                {
+                    bool worker = Environment.CurrentManagedThreadId != owner;
+                    if (!worker) Require(ready.Wait(TimeSpan.FromSeconds(10)),"No preparation worker");
+                    long start = GC.GetAllocatedBytesForCurrentThread();
+                    blocks[i] = new byte[payload];
+                    if (worker)
+                    {
+                        Interlocked.Add(ref remote,GC.GetAllocatedBytesForCurrentThread()-start);
+                        ready.Set();
+                    }
+                },() => throw new InvalidOperationException("Unexpected allocation control retry"));
+            }
+            long upper = GC.GetAllocatedBytesForCurrentThread()-before;
+            Require(remote >= payload && cost.NestedBytes >= remote && cost.NestedBytes < remote + payload &&
+                cost.ProducerBytes >= payload && cost.ProducerBytes <= upper &&
+                cost.AttributedBytes == cost.ProducerBytes + cost.NestedBytes &&
+                RidgePreparation.Allocations.Sum(-1,cost.NestedBytes) == -1,
+                $"Preparation allocations producer={cost.ProducerBytes}/{upper} nested={cost.NestedBytes}/{remote}");
+            GC.KeepAlive(blocks);
+
+            var game = Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians);
+            Scenario.Audience(game);
+            var watch = new RidgeWatch(game);
+            bool Empty() => watch.ProducerStepBytes == -1 && watch.ProducerReportBytes == -1 &&
+                watch.NestedStepBytes == -1 && watch.NestedReportBytes == -1;
+            Require(watch.PollLive((1000000L+Duel.Rate-1)/Duel.Rate) == 0 && Empty(),"Pending allocation sample");
+            watch.DrainLive();
+            Require(watch.PollLive(1) == 1 && watch.ProducerStepBytes >= 0 && watch.ProducerReportBytes > 0 &&
+                watch.NestedStepBytes >= 0 && watch.NestedReportBytes >= 0,"Missing publication allocations");
+            Require(watch.PollLive(0) == 0 && Empty(),"Repeated allocation sample");
         }
 
         private static void SamplePair(int pair,Arm same,Arm offset,bool timed)
@@ -125,7 +182,10 @@ namespace Crossing
                     using var read = JsonDocument.Parse(sample);
                     var rows = read.RootElement.GetProperty("costs");
                     Require(rows.GetArrayLength() == End && rows[0].GetProperty("Service").GetInt64() == 0 &&
-                        rows[0].GetProperty("ThreadBytes").GetInt64() > 0,"Invalid untimed contention receipt");
+                        rows.EnumerateArray().All(row => row.GetProperty("ProducerBytes").GetInt64() > 0 &&
+                            row.GetProperty("NestedBytes").GetInt64() >= 0 &&
+                            row.GetProperty("AttributedBytes").GetInt64() == row.GetProperty("ProducerBytes").GetInt64() +
+                                row.GetProperty("NestedBytes").GetInt64()),"Invalid untimed contention receipt");
                 }
             }
             if (pair == 5) PressureRecovery(timed);

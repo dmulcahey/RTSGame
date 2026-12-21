@@ -236,7 +236,7 @@ namespace Crossing
             {
                 var plane=new Plane(Vector3.up,Vector3.up*(map.DeckHeight(reach.Min)*.001f));
                 if (!plane.Raycast(ray,out float depth) || depth>=nearest) continue;
-                var hit=ray.GetPoint(depth);
+                var hit=ValleyScene.RayPoint(ray, depth);
                 if (Mathf.Abs(hit.x)*1000>RidgeLayout.Bank+.5f) continue;
                 int at=map.MainY-Mathf.RoundToInt(hit.z*1000);
                 if (at<reach.Min || at>reach.Max || !map.BridgeCoordinate(span,at) || !map.CanBridge(span,at)) continue;

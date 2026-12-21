@@ -19,6 +19,52 @@ namespace Crossing
     {
         public long WorkloadDamage => !Playback && advancing==null ? game.WatchDamage :
             throw new InvalidOperationException("Wait for the final live Watch publication.");
+
+        // Paired Watch drives both seats independently of the lobby's role labels.
+        // Prove that from the journal, then replay from the original checkpoint.
+        public Duel VerifyOrdinary(RecordedMatch saved,RidgeMap board,Side west,int starts,
+            out int decisions,out string fullHash)
+        {
+            Check(!Playback && advancing==null && game.Participants.Paired && !saved.Staged &&
+                saved.StartTick==0 && saved.EndTick==Tick && saved.InputCount==Applied &&
+                saved.Seed.HasValue && saved.Seed==board.SourceSeed &&
+                saved.FinalFingerprint==RecordedMatch.Hex(MatchRecording.Fingerprint(game)),
+                "Wrong live Watch recording or cursor.");
+            var cursor=saved.Open(0,0);
+            var replay=cursor.Game;
+            Check(replay.Participants.Paired && !replay.Solo && replay.CanWatch && replay.West==west &&
+                replay.StartDraw==starts && replay.BoardCode==board.Code && replay.Config.Digest==game.Config.Digest,
+                "Wrong recorded Watch deployment.");
+            decisions=0;
+            int committed=0, planned=0;
+            foreach(var input in saved.Inputs)
+            {
+                Check(replay.Player(input.Seat) && input.Tick<Tick &&
+                    input.Origin is InputOrigin.Controller or InputOrigin.Decision,
+                    "Unexpected live Watch input.");
+                if(input.Tick==0)
+                {
+                    Check(input.Origin==InputOrigin.Controller && input.Accepted &&
+                        input.Order.Action==Maneuver.Commit,"Expected a Watch controller commitment.");
+                    committed|=1<<input.Seat;
+                }
+                if(input.Origin!=InputOrigin.Decision) continue;
+                decisions++;
+                if(input.Tick==1) planned|=1<<input.Seat;
+            }
+            Check(committed==replay.Participants.All && planned==committed,
+                "Missing opening Watch controller decisions.");
+            // Same traversal as RecordedMatch.Verify. Keep the result for the
+            // independent Full and private packet comparisons, without a seek.
+            cursor.Advance(Tick,Applied);
+            var full=Observe(All);
+            fullHash=RidgeWatchWorkload.ObservationHash(full);
+            Check(replay.Winner==Winner && replay.WatchDamage==WorkloadDamage &&
+                full.Paired && full.Layout.Code==board.Code && full.Config.Digest==game.Config.Digest &&
+                fullHash==RidgeWatchWorkload.ObservationHash(replay.WatchReport(All)),
+                "Live Watch Full observation differs from the verified replay.");
+            return replay;
+        }
     }
 
     public sealed partial class RecordedMatch
@@ -210,9 +256,15 @@ namespace Crossing
         public string FullDigest(DuelView full)
         {
             RequireFull(full);
+            return ObservationHash(full);
+        }
+
+        internal static string ObservationHash(DuelView full)
+        {
+            Check(full.PublicAudience,"Expected a Full Watch observation.");
             return Digest(w=>{
                 w.Write(full.Tick); w.Write(full.Winner); w.Write(full.ActiveMask);
-                w.Write(Board); w.Write(Rules); w.Write(full.SeatCount);
+                w.Write(full.Layout.Code); w.Write(full.Config.Digest); w.Write(full.SeatCount);
                 foreach(var p in full.Participants)
                 {
                     w.Write(p.Team); w.Write(p.Bank); w.Write((int)p.Faction); w.Write((int)p.Controller);

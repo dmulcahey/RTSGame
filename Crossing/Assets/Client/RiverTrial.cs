@@ -82,11 +82,12 @@ namespace Crossing
             Directory.CreateDirectory("Logs");
             using (var output = new StreamWriter(pass == 0 ? "Logs/river.csv" : "Logs/river-replay.csv"))
             {
-                output.WriteLine("sample,tick,deltaMs,frameStamp,cpuMs,gpuMs,renderMs");
+                ulong frequency = FrameTimingManager.GetCpuTimerFrequency();
+                output.WriteLine("sample,tick,deltaMs,cpuHz," + TimingColumns);
                 for (int i = 0; i < count; i++)
                 {
-                    FrameTiming t = timings[i];
-                    output.WriteLine(Invariant($"{i},{simulation[i]},{intervals[i]:F6},{t.frameStartTimestamp},{t.cpuFrameTime:F6},{t.gpuFrameTime:F6},{t.cpuRenderThreadFrameTime:F6}"));
+                    output.Write(Invariant($"{i},{simulation[i]},{intervals[i]:R},{frequency},"));
+                    WriteTiming(output, timings[i], frequency);
                 }
             }
             Debug.Log($"RIVER PROFILE low={low} size={width}x{height} frames={count} incident={drill.SeenAt-start} caught={drill.Caught} diverted={drill.Rerouted} pass={pass} prime={ValleyScene.PrimeEffects}");

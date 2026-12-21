@@ -120,32 +120,82 @@ def activity(frames, army, start_tick):
     return result
 
 
-def engine_timings(frames, frequency):
-    # GetLatestTimings can repeat an earlier frame. Keep raw polls in the CSV,
-    # but give each engine timestamp one vote and omit unavailable counters.
-    unique = {}
-    counters = ("engineCpuMs", "engineGpuMs", "engineMainMs")
-    clocks = ("presentClock", "completeClock")
-    for row in frames:
-        stamp = int(row["timingStamp"])
-        if not 0 <= stamp < 2**64:
-            raise ValueError("Invalid engine timestamp")
-        if not stamp:
+def frame_clock(value):
+    value = int(value)
+    if not 0 <= value < 2**64:
+        raise ValueError("Invalid frame clock")
+    return value
+
+
+def verify_gpu_sample(row, frequency):
+    """Independently check RidgeWorkload.InspectGpu against the raw clocks in every trial."""
+    start, first, end = (frame_clock(row[k]) for k in ("stamp", "firstSubmitStamp", "completeStamp"))
+    frequency = frame_clock(frequency)
+    ms = float(row["gpuMs"])
+    if ms == 0:
+        status = "Missing"
+    elif not isfinite(ms) or ms < 0:
+        status = "Invalid"
+    elif 0 < first < start:
+        status = "Contradictory"
+    elif not end:
+        status = "Unbounded"
+    elif end < max(start, first):
+        status = "Contradictory"
+    elif not frequency:
+        status = "Unbounded"
+    else:
+        status = "Consistent" if ms <= (end - start + 1.) * 1000 / frequency else "Contradictory"
+    if row["gpuEvidence"] != status:
+        raise ValueError("GPU evidence disagrees with the source clocks")
+    return status
+
+
+def fresh_stamps(rows, latest=0):
+    """Only a newer positive timestamp gets a vote. Never merge different polls."""
+    for row in rows:
+        stamp = frame_clock(row["stamp"])
+        fresh = stamp > latest
+        if fresh:
+            latest = stamp
+        yield row, stamp, fresh
+
+
+def native_timings(rows, frequency, counters, after=0):
+    evidence = dict(Consistent=0, Unbounded=0, Contradictory=0, Invalid=0, Missing=0, Stale=0)
+    available = {key: [] for key in counters}
+    clocks = []
+    for row, stamp, fresh in fresh_stamps(rows, after):
+        state = verify_gpu_sample(row, frequency)
+        if not fresh:
+            evidence["Stale" if stamp else "Missing"] += 1
             continue
-        sample = unique.setdefault(stamp, {})
-        for key in counters + clocks:
-            value = int(row[key]) if key in clocks else float(row[key])
+        evidence[state] += 1
+        for key, samples in available.items():
+            if key == "gpuMs" and state != "Consistent":
+                continue
+            value = float(row[key])
             if isfinite(value) and value > 0:
-                sample[key] = value
-    samples = [unique[stamp] for stamp in sorted(unique)]
-    counts = {"uniqueStamps": len(samples)}
-    report = {"engineSamples": counts}
-    for key in counters:
-        available = [row[key] for row in samples if key in row]
-        counts[key] = len(available)
-        report[key] = summary(available) if available else None
-    for key in clocks:
-        clock = [row.get(key, 0) for row in samples]
+                samples.append(value)
+        present = frame_clock(row["presentCalledStamp"])
+        clocks.append((present if present >= stamp else 0,
+                       int(row["completeStamp"]) if state == "Consistent" else 0))
+    # Match the Watch and scale comparison coverage requirement. Retain
+    # counts for sparse channels even when no distribution is supportable.
+    stats = {key: summary(samples) if len(samples)*10 >= len(rows)*9 else None
+             for key, samples in available.items()}
+    return stats, {key: len(samples) for key, samples in available.items()}, evidence, clocks
+
+
+def engine_timings(frames, frequency):
+    counters = dict(cpuMs="engineCpuMs", gpuMs="engineGpuMs", mainMs="engineMainMs")
+    stats, totals, evidence, clocks = native_timings(frames, frequency, counters)
+    counts = {name: totals[key] for key, name in counters.items()}
+    counts["freshStamps"] = len(clocks)
+    report = {name: stats[key] for key, name in counters.items()}
+    report.update(engineSamples=counts, gpuEvidence=evidence)
+    for i, key in enumerate(("presentClock", "completeClock")):
+        clock = [pair[i] for pair in clocks]
         intervals = [(b - a) * 1000 / frequency for a, b in zip(clock, clock[1:]) if frequency > 0 and b > a > 0]
         counts[key] = len(intervals)
         if len(intervals) > .9 * (len(frames) - 1) and 1 < statistics.median(intervals) < 100:
@@ -163,8 +213,8 @@ def submitted_orders(frames, orders, frequency):
     if not frequency or "updateUptimeSec" not in frames[0]:
         return {}
     updates = {int(row["frame"]): float(row["updateUptimeSec"]) for row in frames}
-    by_stamp = {int(row["timingStamp"]): row for row in frames if int(row["timingStamp"]) > 0}
-    starts = sorted(by_stamp)
+    by_stamp = {stamp: row for row, stamp, fresh in fresh_stamps(frames) if fresh}
+    starts = list(by_stamp)
     matches = {}
     first, last = min(updates), max(updates)
     for frame, update in updates.items():
@@ -174,14 +224,14 @@ def submitted_orders(frames, orders, frequency):
         start, following = starts[index:index+2]
         row = by_stamp[start]
         duration = (following - start) * 1000 / frequency
-        if not 0 < duration or not abs(duration - float(row["engineCpuMs"])) <= .15:
+        if not 0 < duration or not abs(duration - float(row["cpuMs"])) <= .15:
             continue
         # Exactly one captured Update belongs to the engine timestamp.
         if frame > first and updates[frame-1] * frequency >= start:
             continue
         if frame < last and updates[frame+1] * frequency < following:
             continue
-        present = int(row["presentClock"]) / frequency
+        present = frame_clock(row["presentCalledStamp"]) / frequency
         if update <= present <= update + 1:
             matches[frame] = present
     result = {"updateMatches": len(matches), "samples": []}
@@ -428,12 +478,16 @@ def read_river(folder, evidence, view, treatment):
             raise RuntimeError("Unmatched incident state")
     report = dict(view=view, treatment=treatment, frames=696, incident=211, status="valid")
     report["features"] = dict(hdrPresentation=feature_evidence.display(text, scope="window", measured=True))
-    report.update(river_cycle(values(folder / "river.csv")))
-    report["replay"] = river_cycle(values(folder / "river-replay.csv"))
+    initial = values(folder / "river.csv")
+    replay = values(folder / "river-replay.csv")
+    report.update(river_cycle(initial))
+    report["replay"] = river_cycle(replay, after=max(frame_clock(r["stamp"]) for r in initial))
+    if report["cpuHz"] != report["replay"]["cpuHz"]:
+        raise ValueError("River clock frequency changed across passes")
     return report
 
 
-def river_cycle(rows):
+def river_cycle(rows, *, after=0):
     if (len(rows) != 696 or int(rows[0]["tick"]) != 146 or int(rows[-1]["tick"]) != 494 or
             any(int(row["sample"]) != i or int(row["tick"]) != 146 + (i + 1)//2 for i, row in enumerate(rows))):
         raise RuntimeError("Unmatched simulation sample sequence")
@@ -444,13 +498,14 @@ def river_cycle(rows):
     report["above33"] = [int(row["sample"]) for row in rows if float(row["deltaMs"]) > 1000/30]
     report["breakMaxMs"] = max(float(row["deltaMs"]) for row in rows if 126 <= int(row["sample"]) <= 135)
     report["contactMaxMs"] = max(float(row["deltaMs"]) for row in rows if 159 <= int(row["sample"]) <= 194)
-    # Graphics telemetry arrives several frames late. Use whole-sequence
-    # distributions and deduplicate timestamps, without assigning to impacts.
-    unique = {int(row["frameStamp"]): row for row in rows if int(row["frameStamp"]) > 0}
-    for key in ("cpuMs", "gpuMs", "renderMs"):
-        times = [float(row[key]) for row in unique.values() if float(row[key]) > 0]
-        report[key] = summary(times) if times else None
-        report[key + "Count"] = len(times)
+    # Delayed timings describe the full pass, never an individual impact.
+    rates = {frame_clock(row["cpuHz"]) for row in rows}
+    if len(rates) != 1:
+        raise ValueError("River clock frequency changed within a pass")
+    frequency, = rates
+    stats, totals, evidence, _ = native_timings(rows, frequency, ("cpuMs", "gpuMs", "renderMs"), after)
+    report.update(stats, cpuHz=frequency, gpuEvidence=evidence)
+    report.update({key+"Count": count for key, count in totals.items()})
     return report
 
 

@@ -36,8 +36,8 @@ class Catalogue(unittest.TestCase):
 
     def test_native_writer_required_before_package(self):
         root = self.project
-        for item in ("Tools/pointer.sh", "Tools/player_native.py", "Native/PrivateMatch.c",
-                     "Assets/Core/MatchLibrary.cs", "Assets/Client/WindowPointer.cs"):
+        for item in ("Tools/pointer.sh", "Tools/player_native.py", "Native/PrivateMatch.c", "Native/ServerProcess.c",
+                     "Assets/Core/MatchLibrary.cs", "Assets/Client/WindowPointer.cs", "Assets/Link/ServerProcess.cs"):
             (root/item).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(preflight.PROJECT/item, root/item)
         (root/player_native.RECEIPT).parent.mkdir(parents=True)
@@ -52,15 +52,31 @@ class Catalogue(unittest.TestCase):
             exports.return_value = symbols.replace("_CrossingPrivateOpen", "")
             with self.assertRaisesRegex(ValueError, "CrossingPrivateOpen"):
                 player_native.check(root, record=True)
+            exports.return_value = symbols.replace("_CrossingServerSpawn", "")
+            with self.assertRaisesRegex(ValueError, "CrossingServerSpawn"):
+                player_native.check(root, record=True)
             exports.return_value = symbols
             player_native.check(root, record=True)
             player_native.check(root)
-            for item in (root/"Native/PrivateMatch.c", plugin):
+            for item in (root/"Native/PrivateMatch.c", root/"Native/ServerProcess.c", plugin):
                 saved = item.read_bytes()
                 item.write_bytes(saved+b"changed")
                 with self.assertRaisesRegex(ValueError, "Stale native"):
                     player_native.check(root)
                 item.write_bytes(saved)
+
+    def test_mac_preflight_rejects_unimplemented_player_calls(self):
+        for target in ('client', 'diagnostic-client'):
+            self.assertIn('ENABLE_IL2CPP', preflight.DEFINES[target])
+        self.assertNotIn('ENABLE_IL2CPP', preflight.DEFINES['editor'])
+        native = b'CrossingServerSpawn\0'
+        preflight.check_player_calls('Crossing.Link', native)
+        preflight.check_player_calls('Crossing.Core', b'GetTotalMemory\0')
+        for call in (b'ProcessStartInfo', b'GetAllocatedBytesForCurrentThread'):
+            with self.assertRaisesRegex(ValueError, call.decode()):
+                preflight.check_player_calls('Crossing.Link', native + call + b'\0')
+        with self.assertRaisesRegex(ValueError, 'missing native'):
+            preflight.check_player_calls('Crossing.Link', b'Unused\0')
 
     def test_deprecated_unity_build_condition_fails_before_import(self):
         path = self.project/'Example.cs'
@@ -163,10 +179,12 @@ class Catalogue(unittest.TestCase):
                 ("Client/WatchDiagnostics.cs", "RidgeWatch.LiveControl"),
                 ("Client/WatchDiagnostics.cs", "watch.RulesDigest"),
                 ("Client/WatchDiagnostics.cs", "watch.PrivateReport"),
+                ("Client/WatchDiagnostics.cs", "seat < replay.SeatCount"),
                 ("Client/WatchReplayDiagnostics.cs", "player.CanObserve"),
                 ("../Tools/Atlas/inspection/WatchSequence.cs", "player.CanObserve"),
                 ("../Tools/watch_stops.py", 'limits["participants"]'),
                 ("../Tools/watch.py", "stops.seat_rows"),
+                ("../Tools/watch.py", "stops.case_roster(roster)"),
                 ("../Tools/watch_experiment.py", "participant_limits()"),
                 ("../Tools/positions.py", "stops.declared_roster"),
                 ("../Diagnostics/compare.py", "stops.seat_rows"),

@@ -24,7 +24,7 @@ namespace Crossing
         private volatile string saveStatus = "";
         private volatile bool disposed;
         private readonly Side side;
-        private readonly Process? host;
+        private readonly ServerProcess? host;
         private readonly Task<string?>? ready;
         private readonly Stopwatch startup = Stopwatch.StartNew();
         private readonly string address, token;
@@ -64,34 +64,23 @@ namespace Crossing
             string mode = solo ? "--bot" : "--duel";
             // Only the process owner supplies a versioned list of validated integers.
             // An invitation contains neither settings nor administrative privileges.
-            string rules = config != null ? " " + config.Encode() : "";
-            if(board!=null)
+            var args=new List<string>{mode,this.address,"0",token,RidgeArgument};
+            if (config!=null) args.Add(config.Encode());
+            if (board!=null)
             {
                 if(config==null || board.CoverCount!=config.CoverCount || !board.Playable())
                     throw new ArgumentException("Choose a valid board with matching cover.");
-                rules+=" "+board.Blueprint();
+                args.Add(board.Blueprint());
             }
-            var info = new ProcessStartInfo
+            void Status(string line)
             {
-                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
-                RedirectStandardInput = localLibrary, RedirectStandardError = localLibrary,
-                FileName = Path.GetFullPath(path), Arguments = $"{mode} {this.address} 0 {token} {RidgeArgument}{rules}"
-            };
-            if (localLibrary) info.EnvironmentVariables[LibraryPipe] = "1";
-            else info.EnvironmentVariables.Remove(LibraryPipe);
-            host = Process.Start(info) ?? throw new IOException("Server unavailable.");
-            if (localLibrary)
-            {
-                host.ErrorDataReceived += (_, line) =>
-                {
-                    if (line.Data == RecordingLow)
-                        saveStatus = solo ? "Replay space is running low. Save your game soon." : "Replay space is running low.";
-                    else if (line.Data == RecordingStopped)
-                        saveStatus = solo ? "Recording stopped. You can still save this position." : "Replay recording stopped.";
-                    else if (line.Data == ReplayUnavailable) saveStatus = "Could not save the completed replay.";
-                };
-                host.BeginErrorReadLine();
+                if (line==RecordingLow)
+                    saveStatus = solo ? "Replay space is running low. Save your game soon." : "Replay space is running low.";
+                else if (line==RecordingStopped)
+                    saveStatus = solo ? "Recording stopped. You can still save this position." : "Replay recording stopped.";
+                else if (line==ReplayUnavailable) saveStatus = "Could not save the completed replay.";
             }
+            host=new ServerProcess(path,args.ToArray(),localLibrary ? Status : null);
             ready = Task.Run(() =>
             {
                 try
@@ -106,7 +95,7 @@ namespace Crossing
                         writer.Write(practiceTick);
                         writer.Write(practiceApplied);
                     }
-                    return host.StandardOutput.ReadLine();
+                    return host.Output.ReadLine();
                 }
                 catch (Exception e) when (e is IOException or InvalidOperationException)
                 {
@@ -116,8 +105,8 @@ namespace Crossing
             });
         }
 
-        private static BinaryWriter Requests(Process child) =>
-            new BinaryWriter(child.StandardInput.BaseStream, Encoding.UTF8, leaveOpen:true);
+        private static BinaryWriter Requests(ServerProcess child) =>
+            new BinaryWriter(child.Input, Encoding.UTF8, leaveOpen:true);
 
         // Shares the save fence and owner pipe, never a network channel. Only
         // the helper can freeze the recording and assign its exact cursor.
@@ -139,7 +128,7 @@ namespace Crossing
                             writer.Write(tick);
                             writer.Write(revision);
                         }
-                        string? reply = host.StandardOutput.ReadLine();
+                        string? reply = host.Output.ReadLine();
                         return reply != null && Guid.TryParseExact(reply, "N", out _) ? reply : null;
                     }
                     catch (Exception e) when (e is IOException or InvalidOperationException) { return null; }
@@ -183,7 +172,7 @@ namespace Crossing
                             writer.Write(title);
                             writer.Write(draft);
                         }
-                        saveStatus = host.StandardOutput.ReadLine() switch
+                        saveStatus = host.Output.ReadLine() switch
                         {
                             "SAVED" => "Saved to your library.",
                             "TITLE" => "Choose a short, single-line title.",
@@ -253,16 +242,8 @@ namespace Crossing
         private void StopHost()
         {
             if (host == null) return;
-            try
-            {
-                // Before connection there is no peer to signal a graceful
-                // exit. Stop only the process started by this session.
-                if (host.HasExited || (Link != null && host.WaitForExit(localLibrary ? 2000 : 250))) return;
-                host.Kill();
-                if (!host.WaitForExit(500)) throw new TimeoutException("Match server did not exit.");
-            }
-            catch (InvalidOperationException) { }
-            finally { host.Dispose(); }
+            if (!host.Stop(Link == null ? 0 : localLibrary ? 2000 : 250))
+                throw new TimeoutException("Match server did not exit.");
         }
     }
 }

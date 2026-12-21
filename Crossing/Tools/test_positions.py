@@ -219,19 +219,20 @@ class PositionTests(unittest.TestCase):
                      liveWatch=False, requestedX=0, achievedX=0,
                      pressureSampled=True, thermalState=0, lowPower=True, memoryWarning=False,
                      metalAllocated=4350, metalRecommended=8000, march=3, submitted=3, decided=2,
-                     previewMs=13, decisionMs=-1, acceptanceMs=-1, movementMs=-1)
+                     pointerQueueMs=125, previewMs=13, decisionMs=-1, acceptanceMs=-1, movementMs=-1)
         second = dict(first, frame=10, wall=3.6, decided=3, gapMs=100, decisionMs=45, acceptanceMs=45)
         last = dict(second, frame=14, tick=2, wall=4, gapMs=10, pressureFrame=14, march=4, submitted=4,
-                    previewMs=12, decisionMs=-1, acceptanceMs=-1)
+                    pointerQueueMs=-1, previewMs=12, decisionMs=-1, acceptanceMs=-1)
         note = dict(flight=[first, second, last], replay=False, tick=2, viewer=0, applied=5, hitchFrame=9)
         summary = p.issue_flight(note)
         self.assertEqual((summary['frames'], summary['pressurePolls'], summary['longestGapMs']), (3, 2, 130))
         self.assertEqual(summary['localMaxima']['previewMs'], dict(ms=13, sequence=3, frame=9))
+        self.assertEqual(summary['localMaxima']['pointerQueueMs'], dict(ms=125, sequence=3, frame=9))
         self.assertEqual(summary['localMaxima']['acceptanceMs']['sequence'], 3)
         self.assertIsNone(summary['localMaxima']['movementMs'])
         for edit in (dict(frame=9), dict(viewer=1), dict(tick=3), dict(applied=0), dict(wall=3.4),
                      dict(pressureFrame=11), dict(metalAllocated=4351), dict(movementMs=-0.1),
-                     dict(gapMs=float('nan')), dict(decisionMs=float('inf'))):
+                     dict(gapMs=float('nan')), dict(decisionMs=float('inf')), dict(pointerQueueMs=-2)):
             with self.subTest(edit=edit), self.assertRaises(ValueError):
                 p.issue_flight(dict(note, flight=[first, dict(second, **edit), last]))
         replay = dict(first, applied=2, submitted=0, decided=0, march=0, requestedX=1)

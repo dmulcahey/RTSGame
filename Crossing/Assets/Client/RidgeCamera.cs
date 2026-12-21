@@ -40,7 +40,7 @@ namespace Crossing
             if(upperWorks) aim=kit.UpperAim(lens,presentation,aim);
             var ray=new Ray(start,aim-start);
             if(!kit.Hit(lens,presentation,ray,out var depth,solidOnly:true)) return false;
-            point=ray.GetPoint(depth);
+            point=ValleyScene.RayPoint(ray, depth);
             return true;
         }
 

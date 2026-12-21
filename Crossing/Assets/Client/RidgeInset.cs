@@ -47,7 +47,7 @@ namespace Crossing
                 var ray=lens.ViewportPointToRay(new Vector3(i==1 || i==2 ? 1 : 0,i>=2 ? 1 : 0,0));
                 float distance=ray.direction.y>=0 ? lens.farClipPlane :
                     Mathf.Clamp((altitude-ray.origin.y)/ray.direction.y,0,lens.farClipPlane);
-                corners[i]=InsetWorld(map,box,ray.GetPoint(distance));
+                corners[i]=InsetWorld(map,box,ValleyScene.RayPoint(ray, distance));
             }
         }
 

@@ -4,7 +4,9 @@ import gzip
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
+import struct
 import sys
 import tempfile
 import unittest
@@ -13,6 +15,96 @@ from unittest.mock import patch
 import check_guide
 import check_inputs
 import release as rel
+
+
+class StagePlayer(unittest.TestCase):
+    """Use small Mach-O and IL2CPP fixtures. Only the independent signed-copy tests accept real signatures."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.app = Path(temp.name).resolve() / rel.APP
+        self.data = self.app / "Contents"
+        self.native = self.data / "Frameworks/GameAssembly.dylib"
+        self.metadata = self.data / "Resources/Data/il2cpp_data/Metadata/global-metadata.dat"
+        self.native.parent.mkdir(parents=True)
+        self.metadata.parent.mkdir(parents=True)
+        self.code = b"\0" + b"".join(name.encode() + b"\0" for name in (*rel.MODULES, *rel.BINDINGS))
+        self.native.write_bytes(self.code)
+        self.identifiers = self.code + b"".join(name.encode() + b"\0" for name in rel.REQUIRED)
+        self.metadata.write_bytes(self.payload(self.identifiers))
+
+    @staticmethod
+    def payload(names):
+        # A literal and a longer identifier must not stand in for an exact identifier.
+        literals = b"DiagnosticPacket\0OpenLibrary\0"
+        start = 548 + len(literals)
+        other = struct.pack("<III", start + len(names), 0, 0)
+        return (struct.pack("<11I", 0xFAB11BAF, 112, 548, 0, 0, 548, len(literals), 2,
+                            start, len(names), names.count(b"\0")) + other * 42 + literals + names)
+
+    def test_markers(self):
+        rel.player_markers(self.native, self.metadata)
+        for marker in (*rel.PRIVATE, *rel.GPU_PROBES):
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "Private overlay"):
+                self.metadata.write_bytes(self.payload(self.identifiers + marker.encode() + b"\0"))
+                rel.player_markers(self.native, self.metadata)
+        self.metadata.write_bytes(self.payload(self.identifiers))
+        self.native.write_bytes(self.code + b"CrossingGpuEvent\0")
+        with self.assertRaisesRegex(ValueError, "Private overlay CrossingGpuEvent in GameAssembly"):
+            rel.player_markers(self.native, self.metadata)
+        self.native.write_bytes(self.code.replace(b"CrossingServerSpawn", b"OldCrossingServerSpawn"))
+        with self.assertRaisesRegex(ValueError, "Missing CrossingServerSpawn in GameAssembly"):
+            rel.player_markers(self.native, self.metadata)
+
+    def test_metadata(self):
+        for name in (*rel.MODULES, *rel.BINDINGS, *rel.REQUIRED):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Missing " + name):
+                self.metadata.write_bytes(self.payload(self.identifiers.replace(name.encode(), b"Old" + name.encode())))
+                rel.player_markers(self.native, self.metadata)
+        blob = self.payload(self.identifiers)
+        for bad in (blob[:8], blob[:-1], blob[:4] + bytes(4) + blob[8:]):
+            self.metadata.write_bytes(bad)
+            with self.assertRaisesRegex(ValueError, "IL2CPP metadata"):
+                rel.player_markers(self.native, self.metadata)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS package tools")
+    def test_stage(self):
+        def binary(kind, cpu=0x0100000C):
+            return struct.pack("<8I", 0xFEEDFACF, cpu, 0, kind, 0, 0, 0, 0)
+
+        for key, kind in ((rel.PLAYER, 2), (rel.HOST, 2), (rel.PLUGIN, 8), ("Frameworks/UnityPlayer.dylib", 6),
+                          ("Frameworks/GameAssembly.dylib", 6)):
+            path = self.data / key
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(binary(kind) + (self.code if path == self.native else b""))
+            path.chmod(0o700)
+        (self.data / "Info.plist").write_bytes(plistlib.dumps(dict(
+            CFBundleIdentifier=rel.BUNDLE, CFBundleName="The Crossing", CFBundleExecutable="The Crossing",
+            LSEnvironment={"MTL_HUD_ENABLED": "1"})))
+        boot = self.data / rel.BOOT
+        valid = ("gfx-enable-gfx-jobs=1\ngfx-enable-native-gfx-jobs=1\ngfx-threading-mode=4\n"
+                 "wait-for-native-debugger=0\nhdr-display-enabled=1\n")
+        boot.write_text(valid)
+        tools = {"file": "/usr/bin/file"}
+        with patch.object(rel, "signature", return_value="fixture") as signature:
+            self.assertEqual(rel.inspect(self.app, tools)[1], "fixture")
+            signature.assert_called_once_with(self.app, tools)
+        for bad in (valid + "gfx-threading-mode=0\n", valid.replace("native-gfx-jobs=1", "native-gfx-jobs=0"),
+                    valid.replace("gfx-threading-mode=4", "gfx-threading-mode=0")):
+            boot.write_text(bad)
+            with self.assertRaisesRegex(ValueError, "Wrong release settings"):
+                rel.inspect(self.app, tools)
+        boot.write_text(valid)
+        managed = self.data / "Resources/Data/Managed/Assembly-CSharp.dll"
+        managed.parent.mkdir()
+        managed.write_bytes(self.code)
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            rel.inspect(self.app, tools)
+        managed.unlink()
+        self.native.write_bytes(binary(6, 0x01000007) + self.code)
+        with self.assertRaisesRegex(ValueError, "arm64"):
+            rel.inspect(self.app, tools)
 
 
 class Fixtures(unittest.TestCase):
