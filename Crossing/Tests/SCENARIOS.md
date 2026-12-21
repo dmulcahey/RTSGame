@@ -58,6 +58,8 @@ In a replay case that needs only a perspective, omit the optional `actors` field
 
 For private multiplayer checks, start with the [active roster instructions](../Tools/Scale.md#use-a-private-active-roster). A staged recording includes all perspectives and stays outside player libraries. Compare the roster and every authorized projection after restore. A Full observation and a private seat on the same team have different access. Use the recorded result and participant directory to interpret the winner. Seat 2 can win.
 
+When a test replaces an actor with the same ID, record the edit through the scenario fixture boundary. A new attachment ends the old sighting even if the serialized actor fields match. Preserve earlier fixture histories with their original executable. Regenerate recordings containing fixture edits for the new reader. Ordinary command recordings and saves keep their existing formats.
+
 ## Inspect rules and device settings
 
 From `Crossing`, `Tools/scenario.sh rules` reports every host setting with its exact key, label, range, step, unit and scope. Check `live`, `actor` and `future` before requesting an edit. Use `--key capacity` for one field. Even with a key filter, `--output` writes the entire editable preset to a new path. Edit a copy and validate with `rules --rules FILE`. Pass that same file to `record --rules FILE` and compare the returned digest with the replay cursor. AI recordings require fog enabled. Staged units use a separate setup. In a batch, include the preset as an input and keep it unchanged.

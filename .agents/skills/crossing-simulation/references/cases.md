@@ -37,14 +37,14 @@ For a freeze, compare the final completed tick, phase and exit code. The supervi
 
 ```sh
 for speed in 1 8 10 0; do
-  benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/rate-$speed" -- --speed "$speed" --ticks 54000 --interval 300 --pace 0
+  benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/rate-$speed" -- --speed "$speed" --ticks 54000 --interval 300 --pace 0 --observe 1
 done
 for speed in 8 10 0; do
   Crossing/Tools/python.sh Crossing/Diagnostics/compare.py "$cases/rate-1" "$cases/rate-$speed"
 done
 ```
 
-This shortens wall time by feeding virtual elapsed intervals. A speed of 0 skips intermediate audience reads. For actual pacing, run fresh cases with `--pace 1` and nonzero speeds. Check `achieved` against ticks / (30 × elapsed seconds), including checkpoint overhead. Keep per-tick work separate. Match all other inputs, especially starts, rules, interval, audit and tracing. Compare both final winner and tick only for terminal results. The comparator also checks hidden state, both seat packets and cumulative command and event history. Require each scheduled checkpoint and the exact terminal or budget tick once, even when both traces look alike. Compare uncompressed traces. For compact archives decompress a copy of the trace into a separate analysis directory with its case and result. Preserve the original evidence. To localize hidden state changes add `--fields 1` to both worker commands after the separator. This records per-field hashes and can substantially enlarge traces. Use short windows. A reported field is the first differing path in sorted order at the first differing checkpoint. Other differences may precede its cause.
+These runs feed virtual elapsed intervals. The matrix requests an intermediate audience read after each advance at every speed. Without `--observe 1`, only checkpoint projections run. Speed 0 advances up to 75 ticks per group. For actual pacing use fresh cases with `--pace 1` and nonzero speeds. Check `achieved` against completed ticks divided by the product of `case.json`’s `rate` and elapsed seconds, including checkpoint overhead. Keep per-tick work separate. Match all other inputs, including starts, rules, interval, observation, audit and tracing. Compare both final winner and tick only for terminal results. The comparator also checks hidden state, both seat packets and cumulative command and event history. Require each scheduled checkpoint and the exact terminal or budget tick once, even when both traces look alike. Compare uncompressed traces. For compact archives decompress a copy of the trace into a separate analysis directory with its case and result. Preserve the original evidence. To localize hidden state changes add `--fields 1` to both worker commands after the separator. This records per-field hashes and can substantially enlarge traces. Use short windows. A reported field is the first differing path in sorted order at the first differing checkpoint. Other differences may precede its cause.
 
 Narrow a disagreement by rerunning both sides with smaller checkpoint spacing around the first mismatch. Each rerun starts at zero.
 
