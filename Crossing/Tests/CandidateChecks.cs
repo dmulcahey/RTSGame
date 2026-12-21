@@ -206,7 +206,7 @@ namespace Crossing
             finally { grid.Sensors=true; grid.Probes=-1; }
         }
 
-        internal int BuildingProbes(RidgePhase phase,bool scan)
+        internal int MapProbes(RidgePhase phase,bool scan)
         {
             var grid=candidates??=new CandidateGrid();
             grid.Sensors=!scan;
@@ -214,7 +214,8 @@ namespace Crossing
             try
             {
                 EnterPhase(phase);
-                ObserveBuildings();
+                if(phase==RidgePhase.Engineering) ObservePassages();
+                else ObserveBuildings();
                 return grid.Probes;
             }
             finally
@@ -770,7 +771,7 @@ namespace Crossing
             {
                 var point=service ? wing.ToWorld(wing.LocalHalfX+gap,0) : Position(gap);
                 foreach(var d in new[]{grid,scan}) d.SetObserverFixture(eye,point);
-                int full=scan.BuildingProbes(phase,true), tested=grid.BuildingProbes(phase,false);
+                int full=scan.MapProbes(phase,true), tested=grid.MapProbes(phase,false);
                 Require(tested<full,$"Building observers scanned the full reserve at {phase}: {tested}/{full}");
                 Require(grid.SaveState().SequenceEqual(scan.SaveState()),"Building memory changed the simulation");
                 for(int seat=0;seat<RidgeMap.Players;seat++)
@@ -808,6 +809,11 @@ namespace Crossing
             CapacityStart(field);
             field.StageScaleDuel();
             Require(field.StageMarchingLines(Limit.Walkers,false)==Limit.Walkers,"Sensor formation truncated");
+            var reference=Duel.RestoreState(field.SaveState());
+            int baseline=reference.MapProbes(RidgePhase.Engineering,true);
+            int indexed=field.MapProbes(RidgePhase.Engineering,false);
+            Require(indexed<baseline,$"Passage observation scanned every origin {indexed}/{baseline}");
+            Require(field.SaveState().SequenceEqual(reference.SaveState()),"Indexed passage memory changed");
             for (int seat=0;seat<RidgeMap.Players;++seat) CompareSensors(field,seat,true);
             var brute=Duel.RestoreState(field.SaveState());
             brute.UseCandidateScans(blockers:true,shooters:true);

@@ -74,15 +74,15 @@ namespace Crossing
 
             // Index only observer origins. A large detector should enlarge
             // the search, never turn into a sensor at its nearest wall.
-            internal void BuildSensors(Duel game,int seat)
+            internal void BuildSensors(Duel game,int? seat)
             {
                 Reset(game);
-                BeginSensorRows(seat);
+                if(seat.HasValue) BeginSensorRows(seat.Value);
                 sight=0;
                 for (int i=0;i<game.units.Count;++i)
                 {
                     var o=game.units[i];
-                    if (o.Seat!=seat || o.Health<=0 || o.BuildTicks!=0) continue;
+                    if (seat.HasValue && o.Seat!=seat.Value || o.Health<=0 || o.BuildTicks!=0) continue;
                     int x=Column(Round(o.X)), y=Row(Round(o.Y));
                     Mark(i,x,y,x,y);
                     sight=Math.Max(sight,game.FieldSight(o));
@@ -369,19 +369,38 @@ namespace Crossing
         private (int X,int Y,int Rim) SensorBounds(int x,int y,Hull kind) =>
             (x,y,RidgeBody.Bound(kind,Scale)+1);
 
-        // The scratch is borrowed for just this filtered report. A fresh
-        // build also covers staged edits made at the same tick and revision.
-        private CandidateGrid? PrepareSensors(int seat,bool buildings=false)
+        // A map observation has a single immutable set of origins for both
+        // seats. Each exact sight test still checks the observer's owner.
+        // Reports borrow just the issuing seat's origins. Rebuild on every
+        // pass, including after same-tick edits, deployment and research.
+        private CandidateGrid? PrepareSensors(int? seat=null)
         {
-            // Buildings test an actual face and its elevation for every
-            // observer. This pays for the grid even in the opening roster.
-            bool eligible=buildings ? Phase is RidgePhase.Observation or RidgePhase.FinalObservation :
-                Phase==RidgePhase.Idle && units.Count>=CandidateGrid.MinRoster;
+            bool eligible=seat.HasValue ? Phase==RidgePhase.Idle && units.Count>=CandidateGrid.MinRoster :
+                Phase is RidgePhase.Observation or RidgePhase.FinalObservation ||
+                Phase==RidgePhase.Engineering && units.Count>=CandidateGrid.MinRoster;
             if (!Config.Fog || !layout.WorldScale || !eligible ||
                 units.Count>RidgeCapacity.Contacts || candidates?.Sensors==false) return null;
             var grid=candidates??=new CandidateGrid();
             grid.BuildSensors(this,seat);
             return grid;
+        }
+
+        // Each result lasts until the next query on this scratch span.
+        // Empty rows select the ordered scan for a short or unindexed field.
+        private readonly ref struct MapSight
+        {
+            private readonly CandidateGrid? grid;
+            private readonly Span<uint> rows;
+            internal MapSight(CandidateGrid? grid,Span<uint> rows)
+            {
+                this.grid=grid;
+                this.rows=rows;
+            }
+            internal ReadOnlySpan<uint> Near((int X,int Y,int Rim) point)
+            {
+                grid?.EvaluateSensor(point,rows);
+                return rows;
+            }
         }
 
         private void PrepareCandidates(RidgePhase phase,int moving=0)

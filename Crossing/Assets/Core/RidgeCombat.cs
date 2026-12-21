@@ -108,6 +108,9 @@ namespace Crossing
                 CurrentPassages.FireLine(ox, oy, x, y);
         }
 
+        private bool SeesPoint(int seat,int x,int y,MapSight sight) =>
+            RidgeVisible(seat,x,y,sight.Near((x,y,0)));
+
         private bool RidgeVisible(int seat,int x,int y,ReadOnlySpan<uint> observers=default)
         {
             if (!Config.Fog) return true;

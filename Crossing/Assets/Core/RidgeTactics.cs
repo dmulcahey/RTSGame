@@ -230,10 +230,25 @@ namespace Crossing
         public static int Strength(RidgeConfig config,int id)=>Relay(id)?config.RelayHealth:config.TreeHealth;
         public static bool Exists(RidgeMap map,int id)=>(uint)id<Limit &&
             (IsGrove(id)? map.Wilds && GroveIndex(id)<map.GroveCount : Relay(id)||id%PerBank<map.CoverCount);
+        private static (int X,int Y,int Width,int Depth) CoverBox(RidgeMap map,int id) =>
+            IsGrove(id)?Woodlot(map,id):map.Cover(id/PerBank,id%PerBank);
+
+        internal static (int X,int Y,int Rim) Bounds(RidgeMap map,int id)
+        {
+            if(Relay(id))
+            {
+                var relay=map.ServicePoint(id/PerBank);
+                return (relay.X,relay.Y,0);
+            }
+            var p=CoverBox(map,id);
+            // Point projects the visible face one millimetre beyond cover.
+            return (p.X,p.Y,Math.Max(p.Width,p.Depth)+1);
+        }
+
         public static (int X,int Y) Point(RidgeMap map,int id,int x,int y)
         {
             if(Relay(id)) return map.ServicePoint(id/PerBank);
-            var p=IsGrove(id)?Woodlot(map,id):map.Cover(id/PerBank,id%PerBank);
+            var p=CoverBox(map,id);
             int dx=x-p.X, dy=y-p.Y;
             int px=Math.Clamp(dx,-p.Width,p.Width),py=Math.Clamp(dy,-p.Depth,p.Depth);
             if(Math.Abs(dx)-p.Width>Math.Abs(dy)-p.Depth) px=(dx>0?1:-1)*(p.Width+1);
@@ -365,11 +380,13 @@ namespace Crossing
             return RidgeSpan(p.X,p.Y,x,y)<=(long)reach*reach &&
                 CurrentPassages.FireLine(p.X,p.Y,x,y);
         }
-        private bool SeesFeature(int seat,int id)
+        private bool SeesFeature(int seat,int id,MapSight sight=default)
         {
             if(!Config.Fog || id==RidgeFeature.Service(seat)) return true;
-            foreach(var u in units)
+            var scan=new CandidateRows(sight.Near(RidgeFeature.Bounds(layout,id)),units.Count);
+            for(int i=scan.Next();i>=0;i=scan.Next())
             {
+                var u=units[i];
                 if(u.Seat!=seat||u.Health<=0||u.BuildTicks>0) continue;
                 var p=RidgeFeature.Point(layout,id,Round(u.X),Round(u.Y));
                 if(RidgeSees(u,p.X,p.Y,ObserverSight(u,p.X,p.Y))) return true;
@@ -412,9 +429,9 @@ namespace Crossing
                     if(witnessed[s,i]!=siteHits[i] && SeesFeature(s,i)) witnessed[s,i]=siteHits[i];
             }
         }
-        private RidgeFeature ReportedFeature(int seat,bool all,int id)
+        private RidgeFeature ReportedFeature(int seat,bool all,int id,MapSight sight)
         {
-            bool seen=all || SeesFeature(seat,id);
+            bool seen=all || SeesFeature(seat,id,sight);
             return new RidgeFeature
             {
                 Seen=seen,
@@ -422,11 +439,11 @@ namespace Crossing
             };
         }
 
-        private RidgeFeature[] SurveyFeatures(int seat,bool all)
+        private RidgeFeature[] SurveyFeatures(int seat,bool all,MapSight sight)
         {
             var state=new RidgeFeature[RidgeFeature.Limit];
             for(int id=0;id<state.Length;id++)
-                if(RidgeFeature.Exists(layout,id)) state[id]=ReportedFeature(seat,all,id);
+                if(RidgeFeature.Exists(layout,id)) state[id]=ReportedFeature(seat,all,id,sight);
             return state;
         }
     }

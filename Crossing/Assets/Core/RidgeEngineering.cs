@@ -46,15 +46,15 @@ namespace Crossing
         private RidgeMap TravelFor(int seat) => reports[seat] ?? layout;
         private bool PassageHazard(int seat, int span) => lastSpan[seat, span]?.Warning > 0;
 
-        private bool SeeSpan(int seat, int i)
+        private bool SeeSpan(int seat,int i,MapSight sight)
         {
             // The visible edge of the missing section suffices, even at
             // minimum sight. Water is impassable but does not occlude it.
             if(layout.Wilds && i>=2 && (CurrentPassages.BuiltMask&(1<<i))==0) return !Config.Fog;
             int y=CurrentPassages.SpanY(i),r=RidgeMap.GapHalf(i);
-            return RidgeVisible(seat,OriginX,y) ||
-                RidgeVisible(seat,OriginX-r,Round(CurrentPassages.SpanYAt(i,OriginX-r))) ||
-                RidgeVisible(seat,OriginX+r,Round(CurrentPassages.SpanYAt(i,OriginX+r)));
+            return SeesPoint(seat,OriginX,y,sight) ||
+                SeesPoint(seat,OriginX-r,Round(CurrentPassages.SpanYAt(i,OriginX-r)),sight) ||
+                SeesPoint(seat,OriginX+r,Round(CurrentPassages.SpanYAt(i,OriginX+r)),sight);
         }
 
         private RidgePassage SurveySpan(int i, bool seen)
@@ -78,6 +78,8 @@ namespace Crossing
         // as if the abandoned site were still being observed.
         private void ObservePassages()
         {
+            var sensors=PrepareSensors();
+            var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
             Span<int> sites=stackalloc int[layout.SpanCount];
             Span<int> farSites=stackalloc int[layout.FreeSpans ? layout.SpanCount : 0];
             for (int seat = 0; seat < RidgeMap.Players; seat++)
@@ -88,7 +90,7 @@ namespace Crossing
                 ulong changedTrees=CurrentPassages.ClearedMask&~cleared;
                 if(changedTrees!=0)
                     for(int id=RidgeFeature.Fixed;id<RidgeFeature.Limit;id++)
-                        if((changedTrees&(1UL<<id))!=0 && (witnessed[seat,id]==RidgeFeature.Strength(Config,id) || SeesFeature(seat,id)))
+                        if((changedTrees&(1UL<<id))!=0 && (witnessed[seat,id]==RidgeFeature.Strength(Config,id) || SeesFeature(seat,id,sight)))
                         {
                             witnessed[seat,id]=siteHits[id];
                             cleared|=1UL<<id;
@@ -99,7 +101,7 @@ namespace Crossing
                     sites[i]=known.SpanNearY(i);
                     if(layout.FreeSpans) farSites[i]=known.SpanFarY(i);
                     int bit = 1 << i;
-                    if ((sawBreak[seat] & bit) == 0 && !SeeSpan(seat, i)) continue;
+                    if ((sawBreak[seat] & bit) == 0 && !SeeSpan(seat,i,sight)) continue;
                     var report = SurveySpan(i, true);
                     if (PassageHazard(seat, i) != (report.Warning > 0)) warningChanges |= bit;
                     lastSpan[seat, i] = report;
@@ -432,7 +434,7 @@ namespace Crossing
         // A route and a full report use the same last-seen spans and
         // clearings. Builder overlays below never move the route map.
         private RidgeMap ReportedPassages(int seat,bool all,RidgePassage[]? passages,
-            RidgeFeature[]? features,out int warnings)
+            RidgeFeature[]? features,out int warnings,MapSight sight=default)
         {
             var map=all ? CurrentPassages : TravelFor(seat);
             int mask=0,built=0,cables=0;
@@ -441,7 +443,7 @@ namespace Crossing
             Span<int> farSites=stackalloc int[layout.FreeSpans ? layout.SpanCount : 0];
             for (int i = 0; i < layout.SpanCount; i++)
             {
-                bool seen = all || SeeSpan(seat, i);
+                bool seen = all || SeeSpan(seat,i,sight);
                 var info = seen ? SurveySpan(i, true) : lastSpan[seat, i] ?? SurveySpan(i, false);
                 info.Seen = seen;
                 if(passages!=null) passages[i] = info;
@@ -461,16 +463,16 @@ namespace Crossing
                     // route has no need to query sight at the grove.
                     if(features==null && Math.Max(siteHits[id],witnessed[seat,id])<RidgeFeature.Strength(Config,id))
                         continue;
-                    if((features!=null ? features[id] : ReportedFeature(seat,all,id)).Health==0)
+                    if((features!=null ? features[id] : ReportedFeature(seat,all,id,sight)).Health==0)
                         cleared|=1UL<<id;
                 }
             return map.WithReportedWorks(mask,sites,built,cleared,cables,farSites);
         }
 
-        private void EngineeringView(DuelView v,bool all)
+        private void EngineeringView(DuelView v,bool all,MapSight sight)
         {
             v.Passages = new RidgePassage[layout.SpanCount];
-            v.Layout=ReportedPassages(v.Seat,all,v.Passages,v.Features,out _);
+            v.Layout=ReportedPassages(v.Seat,all,v.Passages,v.Features,out _,sight);
             foreach (var c in v.Units)
             {
                 if (!RidgeBridgePermit.Builder(c.Kind) && c.State != Work.Breach) continue;

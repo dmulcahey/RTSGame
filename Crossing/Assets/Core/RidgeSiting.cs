@@ -322,13 +322,11 @@ namespace Crossing
         private void ObserveBuildings()
         {
             if(!layout.FreePlacement) return;
+            var sensors=BothReady ? PrepareSensors() : null;
             for(int seat=0;seat<RidgeMap.Players;seat++) Observe(seat);
 
             void Observe(int seat)
             {
-                // Work and research can change the eyes between these two
-                // passes. Rebuild per seat, even within the same tick.
-                var sensors=BothReady ? PrepareSensors(seat,buildings:true) : null;
                 Span<uint> observers=stackalloc uint[sensors?.Words ?? 0];
                 var known=TravelFor(seat);
                 siteBuffer.Clear();

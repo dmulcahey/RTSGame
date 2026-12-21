@@ -859,13 +859,13 @@ namespace Crossing
 
         // A hidden home-bank claim quotes the public survey budget. A
         // remote or coastal deposit discloses no quantity until observed.
-        private int ReportedSeam(int seat,int node,bool opening,bool all,out bool observed)
+        private int ReportedSeam(int seat,int node,bool opening,bool all,out bool observed,MapSight sight=default)
         {
             var site=layout.Site(node);
             observed=false;
             if(all && site.Type==0 && node!=RidgeLayout.HomeNode(homePads[site.Seat]) ||
                 opening && site.Seat!=seat) return -1;
-            observed=all || RidgeVisible(seat,site.X,site.Y);
+            observed=all || SeesPoint(seat,site.X,site.Y,sight);
             if(observed) return remaining[node];
             if(site.Seat!=seat || layout.CoastNode(node)) return -1;
             return layout.Active(Config,node) && (site.Type!=0 ||
@@ -952,10 +952,11 @@ namespace Crossing
                 visible.Add(c);
             }
             ulong observed=0;
+            var sight=new MapSight(sensors,observers);
             var amounts = new int[remaining.Length];
             for (int i = 0; i < amounts.Length; i++)
             {
-                amounts[i]=ReportedSeam(seat,i,opening,all,out bool seen);
+                amounts[i]=ReportedSeam(seat,i,opening,all,out bool seen,sight);
                 if(seen) observed|=1UL<<i;
             }
             var result = new DuelView
@@ -973,15 +974,15 @@ namespace Crossing
                 ResearchTicks = study[seat].Left, ResearchTotal = study[seat].Total,
                 Own = sides[seat], Rival = sides[1 - seat], Stock = stock[seat], Rare = rare[seat],
                 Units = DuelView.RedactTargets(visible.ToArray()), Remaining = amounts, ObservedSeams=observed, Events = all ? Array.Empty<BattleEvent>() : RidgeEvents(seat),
-                HomeWorks=ReportWorks(seat,seat),AwayWorks=opening ? default : all ? works[1-seat] : ReportWorks(seat,1-seat),
-                Features=SurveyFeatures(seat,all), EventSerial = shotSerial[seat], EffectsThrough = retiredEffects[seat],
+                HomeWorks=ReportWorks(seat,seat),AwayWorks=opening ? default : all ? works[1-seat] : ReportWorks(seat,1-seat,sensors,observers),
+                Features=SurveyFeatures(seat,all,sight), EventSerial = shotSerial[seat], EffectsThrough = retiredEffects[seat],
                 Config = Config, FutureStats=futureStats??Config, Solo = Solo, Paused = Paused, DeadPosition = deadPosition, ConfigRevision = ConfigRevision
             };
             result.Cancelled=cancelledJobs[seat];
             CrewHistory(result);
             ShelterView(result);
             GridView(result,all);
-            EngineeringView(result,all);
+            EngineeringView(result,all,sight);
             return result;
         }
     }
