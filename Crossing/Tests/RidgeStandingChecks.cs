@@ -74,8 +74,8 @@ namespace Crossing
             first.Duty=Duty.Service;
             if(!(ammunition ? RidgeResupply(second,a.Id) : RidgeRepair(second,a.Id)))
                 throw new Exception("Could not prepare a claimed service trip");
-            second.Path=new();
-            second.Path.Push(layout.BuildAt(homePads[1-seat]));
+            second.SetPath(new());
+            second.Path!.Push(layout.BuildAt(homePads[1-seat]));
             first.CheckAt=second.CheckAt=last.CheckAt=0;
             StandingStep();
             if(first.Standby!=Standby.NoWork || second.Standby!=Standby.Unsafe ||

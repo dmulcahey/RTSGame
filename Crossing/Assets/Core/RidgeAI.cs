@@ -11,11 +11,64 @@ namespace Crossing
 
         partial void PreparedController(DuelView view);
 
-        private DuelView ControllerView(int seat)
+        private readonly RidgeOpponent.Columns controllerScratch=new();
+
+        // A controller consumes a committed rule input, never a live query
+        // after the previous seat has submitted. The rules share DuelView's
+        // authorized contact and terrain interfaces with human previews.
+        private readonly struct ControllerInput
         {
-            var view = PublishedRidgeView(seat,controller:true);
+            internal readonly DuelView Rules;
+            internal readonly bool Patrol;
+            internal readonly int Foreign;
+            internal ControllerInput(DuelView rules,bool patrol,int foreign)
+            { Rules=rules; Patrol=patrol; Foreign=foreign; }
+        }
+
+        private ControllerInput ControllerView(int seat)
+        {
+            PrepareKnowledge();
+            var knowledge=sightings![seat]!;
+            bool patrol=Config.ReactionTicks!=0 && !Config.PlanDue(Tick);
+            var sensors=PublicationSensors(seat,controller:true);
+            var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
+            var clock=new WorldClock(this);
+            var view=patrol ? new DuelView
+            {
+                Tick=Tick,Map=map,Config=Config,Seat=seat,Fit=study[seat].Fit,NetworkActive=NetworkOn(seat),
+                Layout=ReportedPassages(seat,false,null,null,out _,sight)
+            }.WithRoster(Participants,ActiveMask) : new PlanningBalance(this,seat).Rules(clock);
+
+            // Committed disclosure words avoid a second visibility pass.
+            // Ordered set bits preserve the original target tie order.
+            int pages=(units.Count+PublicationWidth-1)/PublicationWidth;
+            int count=0;
+            for(int p=0;p<pages;p++) count+=WorldGeneration.Rank(knowledge.Members(p));
+            var rows=count==0 ? Array.Empty<Contact>() : new Contact[count];
+            int dst=0;
+            for(int p=0;p<pages;p++)
+            {
+                ulong bits=knowledge.Members(p);
+                while(bits!=0)
+                {
+                    var u=units[p*PublicationWidth+WorldGeneration.Take(ref bits)];
+                    rows[dst++]=DescribeActor(u,seat,patrol ? ActorUse.Patrol : ActorUse.Planning);
+                }
+            }
+            view.Select(new DuelView.ContactRows(rows,count));
+            view.RedactTargets();
+            if(!patrol)
+            {
+                var ground=new GroundSurvey(this,seat,false,layout.FreePlacement && !BothReady,sight);
+                ground.Resolve(this,seat,false,sight,units,view);
+                ground.Apply(view,clock);
+                new GridForecast(this,seat,null,false).Apply(view,false);
+            }
+            // Preserve acquisition identity for diagnostics and apply the
+            // same disclosure consistency check as the player projection.
+            knowledge.Publish(view);
             PreparedController(view);
-            return view;
+            return new ControllerInput(view,patrol,knowledge.Current.Active.Length);
         }
 
         // Only paired Watch drives both seats regardless of role.
@@ -44,7 +97,7 @@ namespace Crossing
         {
             if (Winner >= 0 || Paused && !StepPending || Tick != 0 && !Config.AIDue(Tick)) return;
             bool both = watch && Participants.Paired;
-            var inputs = Array.Empty<DuelView>();
+            var inputs = Array.Empty<ControllerInput>();
             int count = 0;
             int total = selected?.Length ?? SeatCount;
             for (int i = 0; i < total; i++)
@@ -53,14 +106,15 @@ namespace Crossing
                 if (!InPlay(seat) || selected == null && !both && Participants[seat].Controller != RidgeController.Computer)
                     continue;
                 if (Tick == 0) { Think(seat); continue; }
-                if (count == 0) inputs = new DuelView[SeatCount];
+                if (count == 0) inputs = new ControllerInput[SeatCount];
                 inputs[count++] = ControllerView(seat);
             }
             for (int i = 0; i < count; i++) RidgeThink(inputs[i]);
         }
 
-        private void RidgeThink(DuelView view)
+        private void RidgeThink(ControllerInput input)
         {
+            var view=input.Rules;
             if (!view.Player(view.Seat)) throw new ArgumentOutOfRangeException(nameof(view));
             if (!view.InPlay(view.Seat)) return;
             var opponent = opponents[view.Seat] ??= new RidgeOpponent();
@@ -77,9 +131,13 @@ namespace Crossing
 #endif
             // A shared tick runs one plan. An intervening patrol check cannot
             // spend stock, update raid memory or move the planning clock.
-            if (view.Config.ReactionTicks != 0 && !view.Config.PlanDue(view.Tick))
-                RidgeOpponent.React(view, Issue);
-            else opponent.Think(view, Issue);
+            controllerScratch.Begin(this,input);
+            try
+            {
+                if(input.Patrol) RidgeOpponent.React(view,Issue,controllerScratch);
+                else opponent.Think(view,Issue,controllerScratch);
+            }
+            finally { controllerScratch.End(); }
             // React and Think may change memory even when no order was issued.
             recording?.Decision(view.Seat);
         }
@@ -88,6 +146,30 @@ namespace Crossing
         // snapshot and command validator used by a player. No live Unit refs.
         private sealed partial class RidgeOpponent
         {
+            // One seat at a time borrows numeric memory. No actor references
+            // or authority object cross into the planner through this lease.
+            internal sealed class Columns
+            {
+                internal readonly PhaseColumn<byte> Tags=new(ColumnUse.Planning);
+                internal readonly PhaseColumn<uint> Areas=new(ColumnUse.Planning,bits:true);
+                internal readonly PhaseColumn<FireIndex.Branch> Branches=new(ColumnUse.Planning);
+                private bool active;
+
+                internal void Begin(Duel owner,ControllerInput input)
+                {
+                    if(active) throw new InvalidOperationException("Controller scratch is already in use.");
+                    if(!input.Patrol)
+                    {
+                        Tags.Reserve(owner,input.Rules.Contacts.Length);
+                        Areas.Reserve(owner,CandidateWords(input.Foreign));
+                    }
+                    if(input.Foreign>=CandidateGrid.MinRoster && input.Rules.Layout.WorldScale)
+                        Branches.Reserve(owner,checked(2*input.Foreign));
+                    active=true;
+                }
+                internal void End() => active=false;
+            }
+
             private readonly int[] inspected = new int[RidgeLayout.PadCount];
             private readonly bool[] lastOccupied = new bool[RidgeLayout.PadCount];
             private readonly bool[] exhausted = new bool[RidgeLayout.MaxSites];
@@ -159,13 +241,13 @@ namespace Crossing
                 (unit.State is Work.Idle or Work.Attack ||
                     unit.State == Work.Move && HomeBank(view.BankOf(view.Seat), unit.TargetX));
 
-            internal static void React(DuelView view, Func<int, Directive, bool> apply)
+            internal static void React(DuelView view, Func<int, Directive, bool> apply,Columns scratch)
             {
                 int seat = view.Seat;
                 var intruders = view.Units.FindAll(c => view.Hostile(c.Seat) && HomeBank(view.BankOf(seat), c.X) &&
                     RidgeStats.Mobile(c.Kind) && RidgeStanding.Armed(c.Kind) && !RidgeStats.Marine(c.Kind));
                 if (intruders.Length == 0) return;
-                var search=new FireSearch();
+                var search=new FireSearch { Scratch=scratch };
                 try
                 {
                     foreach (var unit in view.Units)
@@ -179,11 +261,11 @@ namespace Crossing
                 finally { search.Dispose(); }
             }
 
-            internal void Think(DuelView view, Func<int, Directive, bool> apply)
+            internal void Think(DuelView view, Func<int, Directive, bool> apply,Columns? scratch=null)
             {
                 int seat = view.Seat;
                 int homeBank = view.BankOf(seat);
-                using var plan=new Decision(view,apply);
+                using var plan=new Decision(view,apply,scratch);
                 apply=plan.Issue;
                 Contact[] ours=plan.Team, seen=plan.Seen;
                 var threatened=Threatened(plan);

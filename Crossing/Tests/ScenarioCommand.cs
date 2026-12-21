@@ -26,8 +26,9 @@ namespace Crossing
                   rules [--key KEY] [--rules FILE] [--output NEW_FILE]
                   local-settings [--file PATH] [--batch 1]
                   record --output FILE [--seed N] [--ticks N] [--starts N] [--rules FILE | --stage-unit KEY[,NEIGHBOUR]]
-                  record --output FILE --active-roster TOTAL --participants N --ticks N
+                  record --output FILE --active-roster TOTAL --participants N --ticks N [--crossfire 1]
 --active-roster is a private staged workload. It requires an admitted population, two or eight AI seats and positive ticks.
+--crossfire 1 stages damaged Heavies among opposing patrols. It requires two or more ticks and verified automatic targeting.
 It also writes FILE.json with the verified opening, final state, AI inputs, Full observation and all private packet hashes.
 rules lists the selected preset's fields as JSON. --key filters by exact name. --output writes the full editable preset.
 --rules reads a copy of Admin rules.txt. The default is Standard. AI vs AI recording requires fog enabled.
@@ -139,11 +140,12 @@ All artifacts are private. Exports require new files. Successful migrations and 
                         if (active>=0)
                         {
                             int participants = a.Number("participants", -1), steps = a.Number("ticks", -1, 1_000_000);
+                            bool crossfire = a.Number("crossfire", 0, 1) == 1;
                             a.End();
                             string reference=destination+".json";
                             if(File.Exists(reference) || Directory.Exists(reference))
                                 throw new IOException("Supply a new workload reference path.");
-                            var match=DuelChecks.ActiveRoster(active,participants,steps);
+                            var match=DuelChecks.ActiveRoster(active,participants,steps,crossfire);
                             var bytes=match.Encode();
                             var workload=new RidgeWatchWorkload(bytes,active,participants,steps,out var end);
                             var evidence=DuelChecks.WorkloadReference(workload,end);

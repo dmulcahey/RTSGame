@@ -362,32 +362,61 @@ namespace Crossing
         private bool Concealed(Unit u)=>u.Kind==Hull.Scout && !u.Emitting && Stationary(u) && Fringe(u)>=0;
         // Only acknowledge interference from an emitter already detected by
         // this side. A warning must never become a sensor through night fog.
-        private int KnownJammer(Unit scout) => Config.Fog && scout.Kind==Hull.Scout &&
-            Stationary(scout) && !scout.Emitting ? Jammer(scout,knownOnly:true) : 0;
-        private int Jammer(Unit observer,bool knownOnly=false)
+        private int KnownJammer(Unit scout,SurveyCost? cost) => Config.Fog && scout.Kind==Hull.Scout &&
+            Stationary(scout) && !scout.Emitting ? Jammer(scout,knownOnly:true,cost:cost) : 0;
+        private int Jammer(Unit observer,bool knownOnly=false,SurveyCost? cost=null)
         {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+            if(!knownOnly) cost??=RefreshCost;
+#endif
             int hostile=HostileMask(observer.Seat);
             for(int owner=0;owner<SeatCount;owner++)
             {
                 if((hostile & (1<<owner))==0) continue;
-                int jammer=JammerFrom(observer,owner,knownOnly);
+                int jammer=JammerFrom(observer,owner,knownOnly,cost);
                 if(jammer!=0) return jammer;
             }
             return 0;
         }
-        private int JammerFrom(Unit observer,int owner,bool knownOnly)
+        private int JammerFrom(Unit observer,int owner,bool knownOnly,SurveyCost? cost)
         {
-            var sources=units.ForSeat(owner);
-            var emitters=sources.Emitters();
-            if(emitters.Count==0) return 0;
+            var sources=units.ForSeat(owner,cost);
             int x=observer.MapX,y=observer.MapY,reach=Config.JamRadius;
-            bool Heard(Unit e) => e.Health>0 && RidgeSees(e,x,y,reach) &&
-                (!knownOnly || RidgeVisible(observer.Seat,e));
+            bool Heard(Unit e)
+            {
+                if(cost!=null) CountQuery(ref cost.Queries.Emitters);
+                if(e.Health<=0) return false;
+                if(cost!=null) CountQuery(ref cost.Queries.RangeTests);
+                if(!RidgeSees(e,x,y,reach)) return false;
+                if(!knownOnly) return true;
+                // Only the publication writer has just committed the roster
+                // selection. The independent direct reader still computes
+                // sight. Opening proposals use a different personal map.
+                if(cost==null) return RidgeVisible(observer.Seat,e);
+                if(layout.FreePlacement && !BothReady)
+                {
+                    CountQuery(ref cost.Queries.OpeningChecks);
+                    return RidgeVisible(observer.Seat,e,new MapSight(null,default,cost:cost));
+                }
+                CountQuery(ref cost.Queries.KnownReads);
+                return sightings![observer.Seat]!.Visible(units.Hot.Rank(e.Row));
+            }
 
+            // A direct report can arrive before the writer's next pass.
+            // Keep that independent read from priming a dirty signal list
+            // or point index. The order is the same as Team.Emitters.
+            if(knownOnly && cost==null && sources.SignalWorkPending)
+            {
+                foreach(var source in sources.Actors)
+                    if(source.Emitting && Heard(source)) return source.Id;
+                return 0;
+            }
+            var emitters=sources.Emitters(cost);
+            if(emitters.Count==0) return 0;
             // A nearby group often hears its first source immediately.
             if(Heard(emitters[0])) return emitters[0].Id;
             if(emitters.Count==1) return 0;
-            var grid=sources.Signals(this);
+            var grid=sources.Signals(this,cost);
             if(grid!=null && grid.Distant(x,y,reach)) return 0;
             Span<uint> rows=grid==null ? default : grid.Selection();
             grid?.Targets(rows,x,y,reach);

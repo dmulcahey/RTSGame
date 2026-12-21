@@ -733,6 +733,92 @@ class WorkloadTests(unittest.TestCase):
         launch.write_text(json.dumps(record))
         self.assertTrue(check()["configurationComparison"]["diagnostic"])
 
+    def test_native_activation_bound_to_live_request_and_observed_work(self):
+        args = self.stage("all")
+        path = self.folder/"unity.log"
+        original = path.read_text()
+        launch = self.folder/"invocation.json"
+        run = watch_defaults.load(launch)
+        def capture(text):
+            path.write_text(original + text)
+            launch.write_text(json.dumps(run))
+            result = watch.live_result(self.folder, args, "player")
+            return result["configurationComparison"]["executions"].get("native")
+
+        # Synthetic producer labels. Mask values are intentionally unrelated
+        # to production bit assignments. They do not identify any particular use.
+        def lifetime(combat, reservations=True):
+            labels = "Due|Spatial|Movement|Routing|Knowledge|Planning|Reservations|Impacts|Publication"
+            lists = "Knowledge|Reservations" if reservations else "Knowledge"
+            if combat:
+                labels += "|Combat"
+                lists += "|Combat"
+            mask = lambda names: (1 << len(names.split("|"))) - 1
+            return ("Watch native actors playback=False worlds=1 rows=91 positionWrites=33 vitalWrites=3 "
+                    "allocations=5 releases=5 peakBytes=40 liveBytes=0 bitSets=3 nativeLists=4 appends=8 "
+                    f"columns={mask(labels)} writtenLists={mask(lists)} phaseCopyBytes=0 "
+                    f"attachedUses={labels} appendedUses={lists}\n")
+        directed = lifetime(False)
+        storage = lifetime(True)
+        lens = "PROJECTION control=1 checked=7 primaryBurst=True mirror=True mirrorBurst=True\n"
+        streams = "Watch projection streams partitions=4 merged=6 pending=False primary=2 reflection=2\n"
+        ready = "Candidate processor Burst ready=True\n"
+        targets = "candidate serial=False failed=False scalarWords=4 vectorWords=0 "
+        sight = targets + "burstWords=2 combatWords=0 sightWords=6 burstCombatWords=0 burstSightWords=2\n"
+        auto = targets + "burstWords=3 combatWords=3 sightWords=4 burstCombatWords=1 burstSightWords=2\n"
+        self.assertIsNone(capture(directed*2 + streams))
+        with self.assertRaisesRegex(ValueError, "Unrequested"):
+            capture(ready+sight)
+        run["environment"]["CROSSING_CANDIDATE_TRACE"] = "1"
+        observed = capture(ready+sight+directed*2)
+        with self.assertRaisesRegex(ValueError, "Missing native"):
+            watch_defaults.require_activation(observed)
+        run["environment"]["CROSSING_PROJECTION_CHECK"] = "1"
+        observed = capture(ready+sight+directed*2+lens+streams)
+        self.assertEqual([r["cycle"] for r in observed["actors"]], [0, 1])
+        self.assertEqual(observed["candidates"]["burstCombatWords"], 0)
+        watch_defaults.require_activation(observed)
+        with self.assertRaisesRegex(ValueError, "crossfire list"):
+            watch_defaults.require_activation(observed, crossfire=True)
+        with self.assertRaisesRegex(ValueError, "auto-combat"):
+            watch_defaults.require_activation(capture(ready+sight+storage*2+lens+streams), crossfire=True)
+
+        valid = ready + auto + storage*2 + lens + streams
+        watch_defaults.require_activation(capture(valid), crossfire=True)
+        historical = "".join(line.split(" attachedUses=")[0] + "\n" for line in valid.splitlines())
+        with self.assertRaisesRegex(ValueError, "Raw masks"):
+            capture(historical)
+        missing_warmup = valid.replace(storage, lifetime(True, reservations=False), 1)
+        partial = capture(missing_warmup)
+        with self.assertRaisesRegex(ValueError, "column or list"):
+            watch_defaults.require_activation(partial)
+        for before, after in ((storage, ""), ("allocations=5", "allocations=4"), ("liveBytes=0", "liveBytes=3"),
+                              ("attachedUses=", "old="), ("Publication", "Unknown"), ("Due|Spatial", "Due|Due"),
+                              ("appends=8", "appends=0"), ("pending=False", "pending=True"),
+                              ("reflection=2", "reflection=1"), (streams, ""), (lens, ""),
+                              ("primaryBurst=True", "primaryBurst=False"), ("mirrorBurst=True", "mirrorBurst=False"),
+                              (ready, ""), (auto, auto*2), ("ready=True","ready=False"),
+                              ("serial=False", "serial=True"), ("failed=False", "failed=True"),
+                              ("burstWords=3", "burstWords=4"), ("scalarWords=4","scalarWords=2"),
+                              ("combatWords=3 sightWords=4", "combatWords=0 sightWords=7")):
+            with self.subTest(change=before), self.assertRaises(ValueError):
+                capture(valid.replace(before,after,1))
+        # Trace integrity and execution coverage have distinct failure modes.
+        empty = targets + "burstWords=0 combatWords=4 sightWords=0 burstCombatWords=0 burstSightWords=0\n"
+        no_views = "Watch projection streams partitions=0 merged=0 pending=False primary=0 reflection=0\n"
+        for sample in (ready+empty+directed*2+lens+streams, ready+sight+directed*2+no_views,
+                       valid.replace("vitalWrites=3", "vitalWrites=0", 1),
+                       valid.replace("Publication", "Threats", 1)):
+            partial = capture(sample)
+            with self.assertRaises(ValueError):
+                watch_defaults.require_activation(partial)
+        run["environment"]["CROSSING_PROJECTION_CHECK"] = "managed"
+        run["environment"]["CROSSING_CANDIDATE_SERIAL"] = "1"
+        partial = capture(ready.replace("True","False")+empty.replace("serial=False","serial=True")+directed*2+
+                          lens.replace("control=1","control=managed").replace("Burst=True","Burst=False")+no_views)
+        with self.assertRaises(ValueError):
+            watch_defaults.require_activation(partial)
+
     def test_metal_tag_request_requires_matching_complete_raw_pair(self):
         args = self.stage("all")
         def check():

@@ -251,9 +251,10 @@ namespace Crossing
 
         // Allocate from the same ledger as the home producers, after the
         // residential feeder. Parked concourses have no running charge.
-        private void LandmarkBudget(int seat, GridBudget budget)
+        private void LandmarkBudget(int seat, GridBudget budget,SurveyCost? cost)
         {
             if (!ServiceSupported(seat)) return;
+            if(cost!=null) cost.SpecialSites+=units.ForSeat(seat).Landmarks.Count;
             foreach (var u in units.ForSeat(seat).Landmarks)
                 if (u.Kind == Hull.Procession && u.Health > 0 && u.Detail.Mode == FieldOp.Service)
                     budget.Request(u.Id, Config.TrainPower, Config.TrainCompute);
@@ -271,8 +272,7 @@ namespace Crossing
 
         private void ConcourseStep(Unit u)
         {
-            ref var d = ref u.Detail;
-            if (d.Mode != FieldOp.Service) return;
+            if (u.Detail.Mode != FieldOp.Service) return;
             if (!ServiceSupported(u.Seat) || !GridRuns(u))
             {
                 ParkConcourse(u, true);
@@ -282,7 +282,7 @@ namespace Crossing
             // cancels the interval before payment. Keep evacuation open.
             if (u.Path?.Count > 0)
             {
-                d.Left = d.Total = d.Target = 0;
+                u.FieldLeft = u.FieldTotal = u.FieldTarget = 0;
                 u.RepairTerms = null;
                 u.Standby = Standby.Ready;
                 return;
@@ -291,22 +291,22 @@ namespace Crossing
             bool InBay(Unit c) => c.Seat == u.Seat && c != u && c.Health > 0 && c.Health < c.Maximum &&
                 RidgeStats.Mobile(c.Kind) && !RidgeStats.Marine(c.Kind) && !(c.Path?.Count > 0) &&
                 RidgeSees(u, c.MapX, c.MapY, reach);
-            var patient = Find(d.Target);
+            var patient = Find(u.Detail.Target);
             if (patient == null || !InBay(patient))
             {
-                d.Target = d.Left = d.Total = 0;
+                u.FieldTarget = u.FieldLeft = u.FieldTotal = 0;
                 u.RepairTerms = null;
                 u.Standby = Standby.Ready;
                 patient = units.Find(InBay);
                 if (patient == null) return;
-                d.Target = patient.Id;
+                u.FieldTarget = patient.Id;
                 u.RepairTerms = Config;
-                d.Total = d.Left = Config.RepairTicks;
+                u.FieldTotal = u.FieldLeft = Config.RepairTicks;
             }
-            if (d.Left > 1) { d.Left--; return; }
+            if (u.Detail.Left > 1) { u.FieldLeft--; return; }
             if (!CivicPatch(u, patient, u.RepairTerms ?? Config, u)) return;
             u.RepairTerms = null;
-            d.Left = d.Total = d.Target = 0;
+            u.FieldLeft = u.FieldTotal = u.FieldTarget = 0;
         }
 
         // Keep the original instance, including scoped stats, damage, rally
@@ -356,14 +356,14 @@ namespace Crossing
         private static void LandmarkMarch(Unit u)
         {
             if (u.Kind == Hull.Procession)
-                u.Detail.Target = u.Detail.Left = u.Detail.Total = 0;
+                u.FieldTarget = u.FieldLeft = u.FieldTotal = 0;
             if (u.Kind != Hull.Mover) return;
             if (u.Detail.Load == 0) u.Detail = default;
             else
             {
                 // A manual turn changes the route, never the cargo or claim.
-                u.Detail.Mode = FieldOp.None;
-                u.Detail.Offline = false;
+                u.FieldMode = FieldOp.None;
+                u.FieldOffline = false;
             }
         }
 
@@ -383,9 +383,9 @@ namespace Crossing
             RidgeStop(u);
             u.State = Work.Idle;
             u.Standby = reason;
-            u.RouteHeld = u.Detail.Offline = true;
-            u.Detail.Mode = FieldOp.None;
-            u.Detail.Left = u.Detail.Total = 0;
+            u.RouteHeld = u.FieldOffline = true;
+            u.FieldMode = FieldOp.None;
+            u.FieldLeft = u.FieldTotal = 0;
         }
 
         private static bool AtHook(Unit mover, Unit crane) =>
@@ -485,12 +485,11 @@ namespace Crossing
         private bool LandmarkOrder(Unit u, FieldOp op, int target, Directive order)
         {
             // Operate already validated this request against the owner's report.
-            ref var d = ref u.Detail;
             if (u.Kind == Hull.Procession)
             {
                 if (op == FieldOp.Service)
                 {
-                    d = new FieldDetail { Mode = FieldOp.Service };
+                    u.Detail = new FieldDetail { Mode = FieldOp.Service };
                     u.RouteHeld = false;
                     u.Standby = Standby.Ready;
                 }
@@ -505,66 +504,64 @@ namespace Crossing
                 var away = LiftCrane(u.Seat, pair.Away);
                 if (origin == null || !layout.WorldScale && (away == null || Denied(away)) ||
                     !ApproachCrane(u, origin)) return false;
-                d = new FieldDetail { Mode = op, Target = target, Partner = origin.Id, Destination = away?.Id ?? origin.Id,
+                u.Detail = new FieldDetail { Mode = op, Target = target, Partner = origin.Id, Destination = away?.Id ?? origin.Id,
                     OriginX = lot.MapX, OriginY = lot.MapY };
                 u.RouteHeld = false;
                 u.Standby = Standby.Ready;
                 return true;
             }
-            if (d.Mode == FieldOp.Pack)
+            if (u.Detail.Mode == FieldOp.Pack)
             {
                 ReverseLift(u);
                 return true;
             }
             if (op == FieldOp.Unload)
             {
-                var receiver = LiftCrane(u.Seat, d.Destination);
+                var receiver = LiftCrane(u.Seat, u.Detail.Destination);
                 if (receiver == null || WatchFreight(u) && Denied(receiver)) return false;
                 if(layout.WorldScale && (order.Flags&OrderFlags.Exact)!=0)
                 {
-                    d.Returning=false;
-                    return BeginUnload(u,receiver,new RidgeSite(true,d.Load,u.Seat,d.Payload,
+                    u.FieldReturning=false;
+                    return BeginUnload(u,receiver,new RidgeSite(true,u.Detail.Load,u.Seat,u.Detail.Payload,
                         order.X2,order.Y2,order.Heading,Scale,BankOf(u.Seat)));
                 }
                 return BeginUnload(u, receiver);
             }
-            int crane = op == FieldOp.Return ? RidgeActions.CranePair(new RuleQuery(this,u.Seat), d.OriginX, d.OriginY).Origin : target;
-            if (!layout.WorldScale && d.Destination == crane && d.Mode == FieldOp.Unload) return true;
+            int crane = op == FieldOp.Return ? RidgeActions.CranePair(new RuleQuery(this,u.Seat), u.Detail.OriginX, u.Detail.OriginY).Origin : target;
+            if (!layout.WorldScale && u.Detail.Destination == crane && u.Detail.Mode == FieldOp.Unload) return true;
             RidgeSite? drop=null;
             if(layout.WorldScale && op==FieldOp.Return)
             {
                 var lift=houseLifts.Find(l=>l.Mover==u);
                 if(lift==null) return false;
-                drop=new RidgeSite(true,d.Load,u.Seat,d.Payload,d.OriginX,d.OriginY,lift.Lot.Heading,Scale,BankOf(u.Seat));
+                drop=new RidgeSite(true,u.Detail.Load,u.Seat,u.Detail.Payload,u.Detail.OriginX,u.Detail.OriginY,lift.Lot.Heading,Scale,BankOf(u.Seat));
             }
             else if(layout.WorldScale && (order.Flags&OrderFlags.Exact)!=0)
-                drop=new RidgeSite(true,d.Load,u.Seat,d.Payload,order.X2,order.Y2,order.Heading,Scale,BankOf(u.Seat));
-            if(drop is RidgeSite same && d.Mode==FieldOp.Unload && crane==d.Destination &&
-                same.X==d.SurveyX && same.Y==d.SurveyY && same.Heading==u.PlannedHeading)
+                drop=new RidgeSite(true,u.Detail.Load,u.Seat,u.Detail.Payload,order.X2,order.Y2,order.Heading,Scale,BankOf(u.Seat));
+            if(drop is RidgeSite same && u.Detail.Mode==FieldOp.Unload && crane==u.Detail.Destination &&
+                same.X==u.Detail.SurveyX && same.Y==u.Detail.SurveyY && same.Heading==u.PlannedHeading)
                 return true;
-            return SendFreight(u, crane, op == FieldOp.Return || !layout.WorldScale && crane == d.Partner,drop);
+            return SendFreight(u, crane, op == FieldOp.Return || !layout.WorldScale && crane == u.Detail.Partner,drop);
         }
 
         private void ReverseLift(Unit u)
         {
             // Before departure the building is still physically present.
             // Undo only the work actually done. The remote crane is irrelevant.
-            ref var d = ref u.Detail;
-            d.Mode = FieldOp.Unload;
-            d.Returning = true;
+            u.FieldMode = FieldOp.Unload;
+            u.FieldReturning = true;
             // Preserve the original lifting rate while reversing exactly
             // the fraction already packed. Only the owner receives Charge.
-            if(layout.WorldScale) d.Charge=d.Total;
-            d.Total = d.Left = Math.Max(1, d.Total - d.Left);
-            d.Destination = d.Partner;
+            if(layout.WorldScale) u.FieldCharge=u.Detail.Total;
+            u.FieldTotal = u.FieldLeft = Math.Max(1, u.Detail.Total - u.Detail.Left);
+            u.FieldDestination = u.Detail.Partner;
         }
 
         private void PickupStep(Unit u)
         {
-            ref var d = ref u.Detail;
-            var origin = LiftCrane(u.Seat, d.Partner);
-            var away = LiftCrane(u.Seat, d.Destination);
-            var lot = Find(d.Target);
+            var origin = LiftCrane(u.Seat, u.Detail.Partner);
+            var away = LiftCrane(u.Seat, u.Detail.Destination);
+            var lot = Find(u.Detail.Target);
             bool travelling = u.Path?.Count > 0;
             if (travelling && origin != null && away != null && lot != null && (Tick + u.Id) % Rate != 0) return;
             if (origin == null || !layout.WorldScale && (away == null || Denied(away)) || WatchFreight(u) && Denied(origin) ||
@@ -581,27 +578,26 @@ namespace Crossing
             }
             if (travelling) return;
             houseLifts.Add(new HouseLift(u, lot));
-            lot.Detail.Offline = true;
-            lot.Detail.Mode = FieldOp.Pack;
-            lot.Detail.Partner = u.Id;
-            d.Mode = FieldOp.Pack;
-            d.Total = d.Left = Faster(u.Seat, Side.FarShore, 1, Config.Duration(lot.Kind));
+            lot.FieldOffline = true;
+            lot.FieldMode = FieldOp.Pack;
+            lot.FieldPartner = u.Id;
+            u.FieldMode = FieldOp.Pack;
+            u.FieldTotal = u.FieldLeft = Faster(u.Seat, Side.FarShore, 1, Config.Duration(lot.Kind));
         }
 
         private bool SendFreight(Unit u, int craneId, bool home, RidgeSite? drop=null)
         {
             var crane = LiftCrane(u.Seat, craneId);
             if (crane == null || !ApproachCrane(u, crane, home,drop)) return false;
-            ref var d = ref u.Detail;
-            if (home) d.Partner = craneId;
-            d.Destination = craneId;
-            d.Mode = home ? FieldOp.Return : FieldOp.Relocate;
-            d.Returning = home;
-            d.Left = d.Total = 0;
-            d.SurveyX = drop?.X ?? 0;
-            d.SurveyY = drop?.Y ?? 0;
+            if (home) u.FieldPartner = craneId;
+            u.FieldDestination = craneId;
+            u.FieldMode = home ? FieldOp.Return : FieldOp.Relocate;
+            u.FieldReturning = home;
+            u.FieldLeft = u.FieldTotal = 0;
+            u.FieldSurveyX = drop?.X ?? 0;
+            u.FieldSurveyY = drop?.Y ?? 0;
             if(layout.WorldScale) u.PlannedHeading=drop?.Heading ?? 0;
-            d.Offline = u.RouteHeld = false;
+            u.FieldOffline = u.RouteHeld = false;
             u.Standby = home ? Standby.Returning : Standby.Carrying;
             return true;
         }
@@ -631,28 +627,27 @@ namespace Crossing
 
         private bool BeginUnload(Unit u, Unit receiver, RidgeSite? exact=null)
         {
-            ref var d = ref u.Detail;
-            if(layout.WorldScale && exact==null && (d.Returning || (u.Flags&OrderFlags.Exact)!=0))
-                exact=new RidgeSite(true,d.Load,u.Seat,d.Payload,d.SurveyX,d.SurveyY,u.PlannedHeading,Scale,BankOf(u.Seat));
+            if(layout.WorldScale && exact==null && (u.Detail.Returning || (u.Flags&OrderFlags.Exact)!=0))
+                exact=new RidgeSite(true,u.Detail.Load,u.Seat,u.Detail.Payload,u.Detail.SurveyX,u.Detail.SurveyY,u.PlannedHeading,Scale,BankOf(u.Seat));
             var pads = exact.HasValue ? new[] { exact.Value } :
-                d.Returning ? new[] { new RidgeSite(d.Load, u.Seat, d.Payload, d.OriginX, d.OriginY,BankOf(u.Seat)) } :
-                RidgeActions.DropSites(SiteOf(receiver), d.Payload, d.Load);
+                u.Detail.Returning ? new[] { new RidgeSite(u.Detail.Load, u.Seat, u.Detail.Payload, u.Detail.OriginX, u.Detail.OriginY,BankOf(u.Seat)) } :
+                RidgeActions.DropSites(SiteOf(receiver), u.Detail.Payload, u.Detail.Load);
             foreach (var lot in pads)
             {
                 if (!RidgeActions.LiftReach(receiver.MapX, receiver.MapY, lot.X, lot.Y)) continue;
-                if (!d.Returning && RidgeActions.CoversReturnPad(d, lot)) continue;
+                if (!u.Detail.Returning && RidgeActions.CoversReturnPad(u.Detail, lot)) continue;
                 if (!exact.HasValue && !FreeApron(u, lot)) continue;
-                bool resume=layout.WorldScale && d.Mode==FieldOp.Unload && d.SurveyX==lot.X &&
-                    d.SurveyY==lot.Y && u.PlannedHeading==lot.Heading;
+                bool resume=layout.WorldScale && u.Detail.Mode==FieldOp.Unload && u.Detail.SurveyX==lot.X &&
+                    u.Detail.SurveyY==lot.Y && u.PlannedHeading==lot.Heading;
                 RidgeStop(u);
                 u.State = Work.Idle;
                 u.Standby = Standby.Ready;
-                u.RouteHeld = d.Offline = false;
-                d.Mode = FieldOp.Unload;
-                d.SurveyX = lot.X;
-                d.SurveyY = lot.Y;
+                u.RouteHeld = u.FieldOffline = false;
+                u.FieldMode = FieldOp.Unload;
+                u.FieldSurveyX = lot.X;
+                u.FieldSurveyY = lot.Y;
                 if(layout.WorldScale) u.PlannedHeading=lot.Heading;
-                if(!resume) d.Total = d.Left = Config.Duration(d.Payload);
+                if(!resume) u.FieldTotal = u.FieldLeft = Config.Duration(u.Detail.Payload);
                 return true;
             }
             return false;
@@ -674,35 +669,34 @@ namespace Crossing
         {
             var u = lift.Mover;
             var lot = lift.Lot;
-            ref var d = ref u.Detail;
             if (lot.Health <= 0)
             {
                 ClearLift(u);
                 return true;
             }
-            var origin = LiftCrane(u.Seat, d.Partner);
-            if (!d.Returning)
+            var origin = LiftCrane(u.Seat, u.Detail.Partner);
+            if (!u.Detail.Returning)
             {
-                var destination = LiftCrane(u.Seat, d.Destination);
+                var destination = LiftCrane(u.Seat, u.Detail.Destination);
                 if (u.Health <= 0 || !layout.WorldScale && (origin == null || Denied(origin) ||
                     destination == null || Denied(destination))) ReverseLift(u);
             }
-            if (origin == null && (!layout.WorldScale || d.Returning))
+            if (origin == null && (!layout.WorldScale || u.Detail.Returning))
             {
                 origin = units.Find(c => c.Seat == u.Seat && c.Kind == Hull.Crane &&
                     c.Health > 0 && c.BuildTicks == 0 && !c.Detail.Offline && AtHook(lot, c));
-                if (origin != null) d.Partner = d.Destination = origin.Id;
+                if (origin != null) u.FieldPartner = u.FieldDestination = origin.Id;
             }
             if (origin == null || WatchFreight(u) && Denied(origin))
             {
                 u.Standby = Standby.NoReceiver;
-                d.Offline = u.RouteHeld = true;
+                u.FieldOffline = u.RouteHeld = true;
                 return false;
             }
             u.Standby = Standby.Ready;
-            d.Offline = u.RouteHeld = false;
-            if (--d.Left > 0) return false;
-            if (d.Returning)
+            u.FieldOffline = u.RouteHeld = false;
+            if (--u.FieldLeft > 0) return false;
+            if (u.Detail.Returning)
             {
                 lot.Detail = lift.Before;
                 ClearLift(u);
@@ -711,19 +705,19 @@ namespace Crossing
 
             // Hand off from the physical site to exactly one carrier.
             // Withdraw the footprint before finding the route away.
-            d.Load = lot.Id;
-            d.Payload = lot.Kind;
-            d.Health = lot.Health;
-            d.Maximum = lot.Maximum;
+            u.FieldLoad = lot.Id;
+            u.FieldPayload = lot.Kind;
+            u.FieldHealth = lot.Health;
+            u.FieldMaximum = lot.Maximum;
             units.Remove(lot);
             RefreshBuildings();
             if (layout.WorldScale && (u.Flags&(OrderFlags.Direct|OrderFlags.Cautious))!=0)
             {
                 // A lift alone never picks the player's delivery address.
-                d.Destination=d.Partner;
+                u.FieldDestination=u.Detail.Partner;
                 HoldFreight(u,Standby.Carrying);
             }
-            else if (!SendFreight(u, d.Destination, false)) HoldFreight(u, Standby.Unsafe);
+            else if (!SendFreight(u, u.Detail.Destination, false)) HoldFreight(u, Standby.Unsafe);
             return false;
         }
 
@@ -733,7 +727,7 @@ namespace Crossing
             // while waiting for the same crane or the same ground to clear.
             RidgeStop(u);
             u.State=Work.Idle;
-            u.RouteHeld=u.Detail.Offline=true;
+            u.RouteHeld=u.FieldOffline=true;
             u.Standby=reason;
         }
 
@@ -741,18 +735,17 @@ namespace Crossing
         {
             var u = lift.Mover;
             if (u.Health <= 0) return true; // the detached cargo was lost with its carrier
-            ref var d = ref u.Detail;
             // A manual detour belongs to the driver. An old receiver may
             // disappear while the player is steering the same load.
-            if (d.Mode == FieldOp.None && (layout.WorldScale || d.Offline)) return false;
-            var receiver = LiftCrane(u.Seat, d.Destination);
+            if (u.Detail.Mode == FieldOp.None && (layout.WorldScale || u.Detail.Offline)) return false;
+            var receiver = LiftCrane(u.Seat, u.Detail.Destination);
             if (receiver == null || WatchFreight(u) && Denied(receiver))
             {
-                if(layout.WorldScale && d.Mode==FieldOp.Unload) SuspendUnload(u,Standby.NoReceiver);
+                if(layout.WorldScale && u.Detail.Mode==FieldOp.Unload) SuspendUnload(u,Standby.NoReceiver);
                 else ReturnOrHold(u);
                 return false;
             }
-            if (d.Mode == FieldOp.None) return false; // manual detour
+            if (u.Detail.Mode == FieldOp.None) return false; // manual detour
             if (u.Path?.Count > 0)
             {
                 if (u.Stalled >= LiftStallLimit) HoldFreight(u, Standby.Stalled);
@@ -760,18 +753,18 @@ namespace Crossing
                     HoldFreight(u, Standby.Unsafe);
                 return false;
             }
-            if (u.RouteHeld && (!layout.WorldScale || d.Mode!=FieldOp.Unload) || !AtHook(u, receiver))
+            if (u.RouteHeld && (!layout.WorldScale || u.Detail.Mode!=FieldOp.Unload) || !AtHook(u, receiver))
             {
                 HoldFreight(u, Standby.Unsafe);
                 return false;
             }
-            if (d.Mode != FieldOp.Unload)
+            if (u.Detail.Mode != FieldOp.Unload)
             {
                 if (!BeginUnload(u, receiver)) HoldFreight(u, Standby.NoLane);
                 return false;
             }
-            if (!layout.WorldScale && --d.Left > 0) return false;
-            var pad = new RidgeSite(layout.WorldScale,d.Load,u.Seat,d.Payload,d.SurveyX,d.SurveyY,
+            if (!layout.WorldScale && --u.FieldLeft > 0) return false;
+            var pad = new RidgeSite(layout.WorldScale,u.Detail.Load,u.Seat,u.Detail.Payload,u.Detail.SurveyX,u.Detail.SurveyY,
                 layout.WorldScale ? u.PlannedHeading : 0,Scale,BankOf(u.Seat));
             if (!FreeApron(u, pad) || layout.WorldScale &&
                 !RidgeActions.LiftReach(receiver.MapX,receiver.MapY,pad.X,pad.Y))
@@ -782,9 +775,9 @@ namespace Crossing
             }
             if(layout.WorldScale)
             {
-                u.RouteHeld=d.Offline=false;
+                u.RouteHeld=u.FieldOffline=false;
                 u.Standby=Standby.Ready;
-                if(--d.Left>0) return false;
+                if(--u.FieldLeft>0) return false;
             }
 
             // No creation, health reset, free refill or new stats roll.

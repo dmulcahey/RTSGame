@@ -67,14 +67,36 @@ class RosterStorage(unittest.TestCase):
         # Packed query words have one bit per actor. Other variable sizes
         # here are bounded bridge arrays. Review new shapes before raising
         # the profile, including indirect counts and tuple element types.
+        # Accept compact wire records made entirely of primitive widths.
+        # A name alone cannot establish the size of a stack allocation.
+        def primitive_record(source, name):
+            if not re.fullmatch(r'\w+', name):
+                return False
+            definitions = re.findall(r'^\s*private const int ' + name + r'\s*=\s*([^;]+);', source, re.M)
+            if len(definitions) != 1:
+                return False
+            width = 0
+            for term in definitions[0].split('+'):
+                part = re.fullmatch(r'(?:(\d+)\s*\*\s*)?sizeof\((int|long)\)', term.strip())
+                if not part:
+                    return False
+                width += int(part[1] or 1) * {'int': 4, 'long': 8}[part[2]]
+            return 0 < width <= 64  # One small record on the stack.
+
         def unsafe(source):
             for match in re.finditer(r'\bstackalloc\s+([^;{]+?)\[([^;{]*?)\]', source):
                 kind, count = (''.join(part.split()) for part in match.groups())
-                if count.isdecimal() or (kind, count) == ('byte', 'ChangeHeader'):
+                if count.isdecimal() or (kind == 'byte' and (count == 'ChangeHeader' or primitive_record(source, count))):
                     continue
                 if kind == 'int' and count in {
                         'SpanCount', 'survey.SpanCount', 'layout.SpanCount', 'MaxPassages', 'RidgeCapacity.Participants',
                         'FreeSpans?SpanCount:0', 'layout.FreeSpans?layout.SpanCount:0', 'v.Passages.Length'}:
+                    continue
+                # The native bounds probe intentionally skips one full
+                # word. Both slices have a fixed bit width.
+                if kind == 'int' and count == '2*Width' and (
+                        'public const int Width=sizeof(uint)*8;' in source and
+                        'public sealed class RidgeCandidateKernel' in source):
                     continue
                 # Exactly one stamp per bit of a 64-bit membership word.
                 if kind == '(long,int,int)' and count == 'Width' and (
@@ -85,13 +107,18 @@ class RosterStorage(unittest.TestCase):
                     continue
                 yield match.group()
 
-        for sample in ('(long,int,int)[Width]', '(double,double)[count]', 'Group[contacts.Length]', 'int[assigned.Count]', 'bool[graph.Length]',
+        for sample in ('int[2*Width]', '(long,int,int)[Width]', '(double,double)[count]', 'Group[contacts.Length]', 'int[assigned.Count]', 'bool[graph.Length]',
                        'int[v.SeatCount]', 'int[game.SeatCount*hulls*2]', 'int[game.SeatCount*units.Count*2]', 'GridLoad[Math.Min(units.Count,RidgeCapacity.Sites)]'):
             self.assertTrue(list(unsafe('stackalloc ' + sample)))
         self.assertEqual([],list(unsafe('stackalloc int[RidgeCapacity.Participants]')))
+        record = 'private const int Row = {};\nstackalloc byte[Row]'
+        self.assertEqual([], list(unsafe(record.format('sizeof(long) + 2 * sizeof(int)'))))
+        for size in ('units.Count', 'Words', 'sites * sizeof(int)', '17 * sizeof(int)'):
+            self.assertTrue(list(unsafe(record.format(size))))
         for directory in ('Core', 'Client', 'Link'):
             for path in (scale.ROOT / 'Crossing/Assets' / directory).rglob('*.cs'):
-                self.assertEqual([], list(unsafe(path.read_text())), str(path))
+                with self.subTest(source=path):
+                    self.assertEqual([], list(unsafe(path.read_text())), str(path))
 
 
 class ScaleEdits(unittest.TestCase):

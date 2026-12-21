@@ -53,6 +53,8 @@ namespace Crossing
             Require(current.Exploration!=null && current.Exploration.SameCoverage(past.Exploration) &&
                 current.Exploration.SameCoverage(warm.Observe(last).Exploration) &&
                 SeatPacket(current).SequenceEqual(SeatPacket(past)) && cold.RestoredTick==journal.LastCheckpoint &&
+                cold.RestoredWorlds==1 && warm.RestoredWorlds==1 &&
+                cold.Applied==warm.Applied && cold.Game.SaveState().SequenceEqual(warm.Game.SaveState()) &&
                 warm.Game.SaveState().SequenceEqual(game.SaveState()) && Reject(()=>cold.Seek(after)),
                 "Cold seek, checkpoint reuse or match stamp isolation drifted");
             cold.Seek(opening.Tick,opening.Applied);
@@ -64,8 +66,89 @@ namespace Crossing
             reader.Seek(opening);
             Require(SeatPacket(early).SequenceEqual(SeatPacket(reader.Observe(last))),
                 "Closing the journal invalidated an independent reader");
+            WindowKnowledgeChecks();
             Console.WriteLine("PASS timeline operation fences, held readers, seat knowledge, cold seek and byte parity");
         });
+
+        private static void WindowKnowledgeChecks()
+        {
+            var game=MatchFixtures.Create(4,teamSize:2,sight:true);
+            using var journal=game.Record(2,1,watch:true);
+            CommitRoster(game);
+            game.Step();
+            var observed=game.WatchReport(0);
+            var ally=observed.Units.First(c=>c.Seat==1);
+            Require(ally.SeenFrom<game.Tick,"Expected an earlier allied sighting");
+            game.Step();
+            var played=journal.Capture();
+            var full=played.Encode();
+            var cut=RecordedMatch.Decode(full).Window(observed.Tick,game.Tick);
+            var file=cut.Encode();
+            var opened=RecordedMatch.Decode(file);
+            opened.Verify();
+            var cursor=opened.Open(opened.StartTick,0);
+            var report=cursor.Observe(0);
+            Require(ally.SameSighting(report.ReportedContact(ally.Id)) &&
+                observed.Exploration!.SameCoverage(report.Exploration) &&
+                observed.Exploration!.Buildings.ToArray().SequenceEqual(report.Exploration!.Buildings.ToArray()) &&
+                cut.FinalFingerprint==played.FinalFingerprint && opened.Encode().SequenceEqual(file) &&
+                journal.Capture().Encode().SequenceEqual(full) && cursor.RestoredWorlds==1,
+                "Window lost contact continuity, changed replay bytes or restored a duplicate world");
+            var continued=opened.Fork(opened.EndTick);
+            using(var next=continued.Continue(opened))
+                Require(next.Capture().Encode().SequenceEqual(file),"Continuation dropped the window opening");
+
+            // A closed private clip keeps neither pre-cut orders nor a way to
+            // open an earlier cursor. A later exploration cannot backfill it.
+            var observer=observed.Units.First(c=>c.Seat==0 && c.Kind==Hull.Lead);
+            var before=game.View(0).Exploration!;
+            var map=observed.Layout;
+            int x=0,y=0;
+            bool found=false;
+            const int cell=RidgeExploration.Cell;
+            for(int row=0;row<RidgeExploration.Rows(map) && !found;row++)
+            for(int col=0;col<RidgeExploration.Columns(map);col++)
+            {
+                x=RidgeLayout.OriginX-map.Margin+col*cell+cell/2;
+                y=map.Bottom-row*cell-cell/2;
+                if(before.Explored(x,y) || !map.Contains(x,y) || !RidgeConvoy.Fits(map,observer.Kind,x,y)) continue;
+                found=true;
+                break;
+            }
+            Require(found,"Missing an unexplored clip control");
+            game.KnowledgePose(observer.Id,x,y);
+            game.KnowledgePose(observer.Id,observer.X,observer.Y);
+            var learned=game.View(0).Exploration!;
+            var single=journal.Capture().Window(game.Tick,game.Tick);
+            var reopened=RecordedMatch.Read(single.Encode());
+            var held=reopened.Open(game.Tick).Observe(0);
+            Require(!before.Explored(x,y) && learned.Explored(x,y) && learned.SameCoverage(held.Exploration) &&
+                !Duel.RestoreState(game.SaveState()).View(0).Exploration!.Explored(x,y) &&
+                !cursor.Observe(0).Exploration!.Explored(x,y) &&
+                reopened.InputCount==0 && reopened.StartTick==game.Tick && reopened.EndTick==game.Tick &&
+                reopened.Window(game.Tick,game.Tick).Encode().SequenceEqual(single.Encode()),
+                "Window did not retain exclusively its pre-cut observations");
+
+            using var data=new MemoryStream();
+            using var writer=new BinaryWriter(data);
+            cut.Timeline.Knowledge.WriteWindow(writer);
+            var mark=cut.Marks[0];
+            var facts=data.ToArray();
+            void Refuse(int offset,int value,string label)
+            {
+                var altered=facts.ToArray();
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(altered.AsSpan(offset),value);
+                RejectRecording(()=>MatchKnowledge.ReadWindow(altered,mark,cut.Scale),label);
+            }
+            int seat=3*sizeof(int)+mark.Hash.Length;
+            int contact=seat+4*sizeof(int)+sizeof(ulong);
+            Refuse(sizeof(int),mark.Tick+1,"wrong clip cursor");
+            Refuse(seat,1,"foreign clip perspective");
+            Refuse(contact,observer.Id,"undisclosed contact in clip");
+            Refuse(contact+sizeof(int)+sizeof(ulong),mark.Tick+1,"future sighting in clip");
+            RejectRecording(()=>MatchKnowledge.ReadWindow(facts,single.Marks[0],cut.Scale),"foreign opening state");
+            Console.WriteLine("PASS private window exploration, contact continuity, opening validation and continuation");
+        }
 
         internal static void ReplayWatchChecks()
         {

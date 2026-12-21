@@ -25,7 +25,7 @@ namespace Crossing
                 return PriorityTarget(gun,enemy,priority);
             }
 
-            private struct Aim
+            internal struct Aim
             {
                 internal readonly Contact Unit;
                 internal readonly Contact[] Seen;
@@ -98,6 +98,7 @@ namespace Crossing
                 // On small or short plans sorting costs more than walking
                 // the rows. A gun-to-point test is cheaper than a hull pair.
                 private const int TargetPasses=2, GunPasses=6;
+                internal Columns? Scratch;
                 private int scans;
                 private long gunWork;
                 private FireIndex? index;
@@ -112,19 +113,19 @@ namespace Crossing
                     if(index!=null || seen.Length<CandidateGrid.MinRoster || !view.Layout.WorldScale) return index;
                     if(scans<0 || (targeting ? ++scans<=TargetPasses : gunWork<(long)GunPasses*seen.Length))
                         return null;
-                    if(Array.TrueForAll(seen,c=>c.WorldScale)) index=new FireIndex(view,seen,ref jammers);
+                    if(Array.TrueForAll(seen,c=>c.WorldScale)) index=new FireIndex(view,seen,ref jammers,Scratch);
                     else scans=-1;
                     return index;
                 }
 
-                internal Contact? Target(Contact unit,Contact[] seen,bool defend,DuelView view,bool[]? allowed=null)
+                internal Contact? Target(Contact unit,Contact[] seen,bool defend,DuelView view,ReadOnlySpan<uint> allowed=default)
                 {
                     if(seen.Length==0) return null;
                     var aim=new Aim(unit,seen,defend,view);
                     if(unit.WorldScale && Prepare(view,seen,true) is FireIndex tree) return tree.Select(ref aim,allowed);
                     for(int i=0;i<seen.Length;i++)
                     {
-                        if(allowed!=null && !allowed[i]) continue;
+                        if(!allowed.IsEmpty && !InArea(allowed,i)) continue;
                         var enemy=seen[i];
                         aim.Consider(i,Rank(unit.Kind,enemy,view,ref jammers),RidgeTargeting.Line(unit,enemy),null);
                     }
@@ -137,9 +138,9 @@ namespace Crossing
             // Every contact comes from this seat's committed report. The
             // tree is disposable broad phase only. Never give an AI access to
             // the simulation's live rows, or persist it across a report cut.
-            private sealed class FireIndex : IDisposable
+            internal sealed class FireIndex : IDisposable
             {
-                private readonly struct Box
+                internal readonly struct Box
                 {
                     private readonly int left,top,right,bottom;
 
@@ -172,15 +173,18 @@ namespace Crossing
                     }
                 }
 
-                private readonly struct Branch
+                internal struct Branch
                 {
                     internal readonly Box Bounds;
                     internal readonly int Reach,MinId;
                     internal readonly bool Limited;
+                    internal bool Defended;
+                    internal int Row;
                     private readonly int heavy,patrol,ordinary;
 
                     internal Branch(in RidgeBody body,DuelView view,Contact c,ref HashSet<int>? jammers)
                     {
+                        Defended=false; Row=-1;
                         Bounds=Box.Of(body);
                         MinId=c.Id;
                         Limited=RidgeStats.Marine(c.Kind) || c.Kind is Hull.Dock or Hull.Scout;
@@ -192,6 +196,7 @@ namespace Crossing
 
                     internal Branch(in Branch a,in Branch b)
                     {
+                        Defended=false; Row=-1;
                         Bounds=new Box(a.Bounds,b.Bounds);
                         Reach=Math.Max(a.Reach,b.Reach);
                         MinId=Math.Min(a.MinId,b.MinId);
@@ -217,25 +222,32 @@ namespace Crossing
                 }
 
                 private readonly int count;
-                private bool[]? defense;
-                private readonly ulong[] keys;
-                private readonly Branch[] nodes;
+                private bool defense;
+                private readonly Columns? scratch;
+                private readonly Branch[]? localNodes;
+                private Span<Branch> Nodes => scratch!=null
+                    ? scratch.Branches.Span.Slice(0,2*count) : localNodes.AsSpan(0,2*count);
                 private readonly RidgeBody[] bodies;
                 private List<(int Row,bool Fires)>? ties;
 
-                internal FireIndex(DuelView view,Contact[] seen,ref HashSet<int>? jammers)
+                internal FireIndex(DuelView view,Contact[] seen,ref HashSet<int>? jammers,Columns? scratch)
                 {
                     count=seen.Length;
-                    keys=ArrayPool<ulong>.Shared.Rent(count);
+                    this.scratch=scratch;
                     bodies=ArrayPool<RidgeBody>.Shared.Rent(count);
-                    nodes=ArrayPool<Branch>.Shared.Rent(checked(2*count));
-                    try { Build(view,seen,ref jammers); }
+                    if(scratch==null) localNodes=ArrayPool<Branch>.Shared.Rent(checked(2*count));
+                    // Array.Sort takes a managed array in the Unity profile.
+                    // Retain only the ordered leaf index during search.
+                    var keys=ArrayPool<ulong>.Shared.Rent(count);
+                    try { Build(view,seen,ref jammers,keys); }
                     catch { Dispose(); throw; }
+                    finally { ArrayPool<ulong>.Shared.Return(keys,clearArray:true); }
                 }
 
-                private void Build(DuelView view,Contact[] seen,ref HashSet<int>? jammers)
+                private void Build(DuelView view,Contact[] seen,ref HashSet<int>? jammers,ulong[] keys)
                 {
                     var map=view.Layout;
+                    var nodes=Nodes;
                     for(int i=0;i<count;i++)
                     {
                         var c=seen[i];
@@ -250,9 +262,10 @@ namespace Crossing
                     Array.Sort(keys,0,count);
                     for(int i=0;i<count;i++)
                     {
-                        var c=seen[Row(i)];
+                        int row=unchecked((int)keys[i]);
+                        var c=seen[row];
                         bodies[i]=RidgeBody.From(c);
-                        nodes[count+i]=new Branch(bodies[i],view,c,ref jammers);
+                        nodes[count+i]=new Branch(bodies[i],view,c,ref jammers){Row=row};
                     }
                     for(int i=count-1;i>0;i--)
                         nodes[i]=new Branch(nodes[2*i],nodes[2*i+1]);
@@ -260,49 +273,44 @@ namespace Crossing
 
                 public void Dispose()
                 {
-                    ArrayPool<ulong>.Shared.Return(keys,clearArray:true);
-                    if(defense!=null) ArrayPool<bool>.Shared.Return(defense,clearArray:true);
                     ArrayPool<RidgeBody>.Shared.Return(bodies,clearArray:true);
-                    ArrayPool<Branch>.Shared.Return(nodes,clearArray:true);
+                    if(localNodes!=null) ArrayPool<Branch>.Shared.Return(localNodes,clearArray:true);
                 }
-
-                // Each leaf occupies [count, 2*count). The low word is
-                // the original contact row for exact ties and defence masks.
-                private int Row(int i) => unchecked((int)keys[i]);
 
                 internal bool UnderFire(DuelView view,int x,int y,int buffer)
                 {
                     IndexedQuery(true);
                     var point=new Box(x,y);
-                    return Hits(view,1,point,x,y,buffer);
+                    return Hits(view,1,point,x,y,buffer,Nodes);
                 }
 
-                private bool Hits(DuelView view,int i,in Box point,int x,int y,int buffer)
+                private bool Hits(DuelView view,int i,in Box point,int x,int y,int buffer,ReadOnlySpan<Branch> nodes)
                 {
                     ref readonly var node=ref nodes[i];
                     if(node.Reach<0 || node.Bounds.Gap(point)>Squared(node.Reach+buffer)) return false;
-                    if(i<count) return Hits(view,2*i,point,x,y,buffer) || Hits(view,2*i+1,point,x,y,buffer);
+                    if(i<count) return Hits(view,2*i,point,x,y,buffer,nodes) || Hits(view,2*i+1,point,x,y,buffer,nodes);
                     IndexedSurface(true);
                     var shot=bodies[i-count].To(RidgeBody.Point(x,y));
                     return shot.Square<=Squared(node.Reach+buffer) && (buffer>0 || view.Layout.FireLine(shot.X,shot.Y,x,y));
                 }
 
-                internal Contact? Select(ref Aim aim,bool[]? allowed)
+                internal Contact? Select(ref Aim aim,ReadOnlySpan<uint> allowed)
                 {
                     IndexedQuery(false);
+                    var nodes=Nodes;
                     var body=RidgeBody.From(aim.Unit);
                     var box=Box.Of(body);
                     ties?.Clear();
                     // The protected set is fixed by this report, even if
                     // offence and defence are interleaved. Exclude a whole
                     // branch only if every contact is outside that set.
-                    if(allowed!=null && defense==null)
+                    if(!allowed.IsEmpty && !defense)
                     {
-                        defense=ArrayPool<bool>.Shared.Rent(2*count);
-                        for(int i=0;i<count;i++) defense[count+i]=allowed[Row(i)];
-                        for(int i=count-1;i>0;i--) defense[i]=defense[2*i] || defense[2*i+1];
+                        defense=true;
+                        for(int i=count;i<2*count;i++) nodes[i].Defended=InArea(allowed,nodes[i].Row);
+                        for(int i=count-1;i>0;i--) nodes[i].Defended=nodes[2*i].Defended || nodes[2*i+1].Defended;
                     }
-                    Visit(1,body,box,ref aim,allowed==null ? null : defense,nodes[1].Bounds.Gap(box));
+                    Visit(1,body,box,ref aim,!allowed.IsEmpty,nodes[1].Bounds.Gap(box),nodes);
                     // An active fabrication bay breaks some same-kind ties.
                     // Apply the policy in original report order even when it
                     // is not a transitive comparison across different kinds.
@@ -320,14 +328,14 @@ namespace Crossing
                     return aim.Winner;
                 }
 
-                private void Visit(int i,in RidgeBody body,in Box box,ref Aim aim,bool[]? allowed,long gap)
+                private void Visit(int i,in RidgeBody body,in Box box,ref Aim aim,bool defend,long gap,ReadOnlySpan<Branch> nodes)
                 {
-                    if((allowed!=null && !allowed[i]) || (gap>aim.Range && nodes[i].Limited)) return;
+                    if((defend && !nodes[i].Defended) || (gap>aim.Range && nodes[i].Limited)) return;
                     int rank=nodes[i].Priority(aim.Unit.Kind);
                     if(!aim.MayWin(rank,gap,ties==null ? nodes[i].MinId : int.MinValue)) return;
                     if(i>=count)
                     {
-                        int leaf=i-count,row=Row(leaf);
+                        int leaf=i-count,row=nodes[i].Row;
                         IndexedSurface(false);
                         aim.Consider(row,rank,body.To(bodies[leaf]),ties);
                         return;
@@ -338,8 +346,8 @@ namespace Crossing
                     int rb=aim.Potential(nodes[b].Priority(aim.Unit.Kind),db);
                     if(rb<ra || rb==ra && (db<da || db==da && nodes[b].MinId<nodes[a].MinId))
                     { (a,b)=(b,a); (da,db)=(db,da); }
-                    Visit(a,body,box,ref aim,allowed,da);
-                    Visit(b,body,box,ref aim,allowed,db);
+                    Visit(a,body,box,ref aim,defend,da,nodes);
+                    Visit(b,body,box,ref aim,defend,db,nodes);
                 }
             }
         }

@@ -204,7 +204,7 @@ namespace Crossing
                     unsafeTrip = true;
                     continue;
                 }
-                guard.Path = route;
+                guard.SetPath(route);
                 guard.TargetX = px;
                 guard.TargetY = py;
                 guard.State = Work.Move;

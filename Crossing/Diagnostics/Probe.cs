@@ -199,11 +199,66 @@ namespace Crossing
         }
 
         internal static string Hash(byte[] data)=>Convert.ToHexString(SHA256.HashData(data));
-        private static void Checkpoint(Duel game,StreamWriter trace)
+
+        // These synchronous spans run outside the individual gameplay timer.
+        // The wall-clock result still includes them. Do not subtract them
+        // from end-to-end latency or claim they include other threads' work.
+        internal sealed class Cost
         {
+            public int Calls { get; private set; }
+            public long ThreadBytes { get; private set; }
+            public double Milliseconds { get; private set; }
+            private long start, bytes;
+
+            internal void Begin()
+            {
+                bytes=GC.GetAllocatedBytesForCurrentThread();
+                start=Stopwatch.GetTimestamp();
+            }
+            internal void End()
+            {
+                Milliseconds+=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                ThreadBytes+=GC.GetAllocatedBytesForCurrentThread()-bytes;
+                Calls++;
+            }
+        }
+
+        internal sealed class Projection
+        {
+            public Cost Intermediate { get; }=new();
+            public Cost SeatViews { get; }=new();
+            public Cost PacketChecks { get; }=new();
+            public Cost CheckpointsIncludingSeats { get; }=new();
+
+            internal void Observe(RidgeWatch watch)
+            {
+                Intermediate.Begin();
+                watch.Observe(RidgeWatch.All);
+                Intermediate.End();
+            }
+
+            internal string[] Oracle(Duel game)
+            {
+                var seats=new string[game.SeatCount];
+                for(int seat=0;seat<seats.Length;seat++)
+                {
+                    SeatViews.Begin();
+                    var view=game.View(seat);
+                    SeatViews.End();
+                    PacketChecks.Begin();
+                    seats[seat]=Hash(Snapshot(view));
+                    PacketChecks.End();
+                }
+                return seats;
+            }
+        }
+
+        private static void Checkpoint(Duel game,StreamWriter trace,Projection projection)
+        {
+            projection.CheckpointsIncludingSeats.Begin();
             var state=Digest.Capture(game);
             string digest=Hash(JsonSerializer.SerializeToUtf8Bytes(state));
-            var seats=Enumerable.Range(0,game.SeatCount).Select(i=>Hash(Snapshot(game.View(i)))).ToArray();
+            var seats=projection.Oracle(game);
             Log($"state {game.Tick} {game.Winner} {digest} {string.Join(" ",seats)}");
             trace.WriteLine(JsonSerializer.Serialize(new {tick=game.Tick,winner=game.Winner,digest,seats,fieldHashes=fields?state:null,
                 history=Convert.ToHexString(history.GetCurrentHash()),orders,events,missed,
@@ -214,6 +269,7 @@ namespace Crossing
             Write("coverage.json",Coverage.Report());
             if(Audit!=null) Write("audit.json",Audit.Report(game.Tick));
             Write("recent.json",recent);
+            projection.CheckpointsIncludingSeats.End();
         }
 
         public static int Main(string[] args)
@@ -276,6 +332,8 @@ namespace Crossing
             bool lobby=Number("lobby",0,0,1)==1;
             fields=Number("fields",0,0,1)==1;
             lite=Number("lite",0,0,1)==1;
+            bool observe=Number("observe",0,0,1)==1;
+            if (lite && observe) throw new ArgumentException("Lite excludes intermediate observer projections");
             int interval=Number("interval",300,1,1800);
             scenario=Read("scenario","live");
             if (lobby && scenario!="live") throw new ArgumentException("Lobby generation requires a live case.");
@@ -305,7 +363,7 @@ namespace Crossing
             recording = new ProbeHistory(game, scenario + "/" + fault, args, folder);
             Write("case.json",new {seed,compact,lobby,starts,west=west.ToString(),board=map.Blueprint(),code=map.Code,
                 seats=game.SeatCount, paired=game.Participants.Paired, draw=RidgeOutcome.Draw,
-                rules=game.Config.Encode(),rulesDigest=game.Config.Digest,scenario,fault,trigger,ticks,speed,pace,interval,fields,lite,audit,rate=Duel.Rate,thinkTicks=game.Config.ThinkTicks,
+                rules=game.Config.Encode(),rulesDigest=game.Config.Digest,scenario,fault,trigger,ticks,speed,pace,interval,fields,lite,audit,observe,rate=Duel.Rate,thinkTicks=game.Config.ThinkTicks,
                 runtime=Environment.Version.ToString(),freePlacement=true,measurementVersion=1});
             using var trace=new StreamWriter(PathOf("checkpoints.jsonl"));
             // Share the last completed step even when the next one never returns.
@@ -314,6 +372,7 @@ namespace Crossing
             progress=counter;
             active=true;
             watch.ProbeRate(speed==0?1:speed);
+            var projection=new Projection();
             clock.Start();
             Beat(0,"step");
             long micros=0;
@@ -332,9 +391,9 @@ namespace Crossing
                 watch.Advance(target-micros);
                 micros=target;
                 if(game.Tick!=next && game.Winner<0 && !Failed) throw new InvalidOperationException("Clock mismatch");
-                if(speed!=0 && !lite) watch.Observe(RidgeWatch.All);
+                if(observe) projection.Observe(watch);
                 if(game.Tick%interval==0 || game.Tick==ticks || game.Winner>=0 || problem!=null)
-                    Checkpoint(game,trace);
+                    Checkpoint(game,trace,projection);
             }
             clock.Stop();
             if(missed!=0) problem??="event serial gap";
@@ -344,7 +403,7 @@ namespace Crossing
             Write("result.json",new {status=problem==null?"passed":"incident",
                 kind=problem!=null?"invariant":game.Winner<0?"window":"terminal",detail=problem??"",signal=Signal,denied=Denied,
                 tick=game.Tick,winner=game.Winner,orders,events,missed,stateHash=Convert.ToHexString(history.GetCurrentHash()),
-                seconds=clock.Elapsed.TotalSeconds,achieved=game.Tick/(Duel.Rate*clock.Elapsed.TotalSeconds),
+                seconds=clock.Elapsed.TotalSeconds,achieved=game.Tick/(Duel.Rate*clock.Elapsed.TotalSeconds),projection,
                 tickMs=new {median=Quantile(.50),p95=Quantile(.95),p99=Quantile(.99),peak,peakTick,
                     warmupTicks=WarmupTicks,postWarmupPeak,postWarmupPeakTick,overBudget,firstOverBudgetTick},
                 allocatedBytes=GC.GetTotalAllocatedBytes()-allocated});

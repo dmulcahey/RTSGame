@@ -123,7 +123,7 @@ namespace Crossing
                 hasDock=true;
                 var berth=site.Berth;
                 if(dock.Id==avoid || OccupiedBerth(boat,dock.Id,site)) continue;
-                var route=RidgeFleet.Route(map,x,y,berth.X,berth.Y,boat.Seat);
+                var route=RidgeFleet.Plan(map,x,y,berth.X,berth.Y,boat.Seat,game:this);
                 if(route==null) continue;
                 double cost=RidgeStanding.RouteLength(x,y,route);
                 if(cost>length || cost==length && dock.Id>=boat.Receiver) continue;

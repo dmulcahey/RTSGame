@@ -189,7 +189,7 @@ namespace Crossing
         // Search the same public obstacle corner graph as ordinary movement.
         // Inflate every obstacle by the folded body's actual half extents.
         // A wide body cannot take a walker-sized bridge or cut across a gate.
-        private static Stack<(int X,int Y)>? ShopRoute(RidgeMap known,RidgeSite target,int x,int y)
+        private Stack<(int X,int Y)>? ShopRoute(RidgeMap known,RidgeSite target,int x,int y)
         {
             var other=known.Supports.Where(p=>p.Id!=target.Id).ToArray();
             var map=known.WithSites(known.Structures,other);
@@ -218,7 +218,7 @@ namespace Crossing
             Add(left,top-1,right,top-1);Add(left,bottom+1,right,bottom+1);
             if(n!=walls.Length) Array.Resize(ref walls,n);
             return Battlefield.Route(x,y,target.X,target.Y,null,map,walls,
-                halfX:target.HalfX,halfY:target.HalfY);
+                halfX:target.HalfX,halfY:target.HalfY,game:this);
         }
 
         private bool ReverseShop(int seat)

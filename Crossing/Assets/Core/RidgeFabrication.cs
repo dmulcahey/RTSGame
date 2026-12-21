@@ -136,7 +136,7 @@ namespace Crossing
                 if(!free) continue;
                 if(choice==0) choice=i;
                 if(!host.HasRally) break;
-                var route=RidgeConvoy.Plan(view.Layout,kind,area.X,area.Y,host.RallyX,host.RallyY);
+                var route=view.RallyRoute(kind,area.X,area.Y,host);
                 if(route==null) continue;
                 double length=RidgeStanding.RouteLength(area.X,area.Y,route);
                 if(length<best) { choice=i; best=length; }
@@ -204,10 +204,10 @@ namespace Crossing
             return true;
         }
 
-        private void ObserveAssembly(Unit producer,ref Contact.Exposure c,int seat)
+        private void ObserveAssembly(Unit producer,ref Contact.Exposure c,int seat,MapSight sight=default)
         {
             if(!AssemblyLot(producer,out var area) ||
-                producer.Seat!=seat && !RidgeVisible(seat,area.X,area.Y)) return;
+                producer.Seat!=seat && !SeesPoint(seat,area.X,area.Y,sight)) return;
             var job=producer.Training.Peek();
             if(layout.WorldScale)
             {

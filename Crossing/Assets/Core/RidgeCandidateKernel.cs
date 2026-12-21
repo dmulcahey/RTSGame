@@ -73,13 +73,17 @@ namespace Crossing
             native=processor;
             // Refuse managed fallbacks and incomplete lanes before a live
             // cut. The diagnostic execution counters exclude these controls.
-            var x=new int[Width];
-            var y=new int[Width];
-            for(int i=0;i<Width;i++) { x[i]=i-Width/2; y[i]=(i*7)%Width-Width/2; }
+            // Exercise the same sliced, non-array boundary as a resident grid.
+            // A processor reading from the first word must fail enrollment.
+            Span<int> x=stackalloc int[2*Width];
+            Span<int> y=stackalloc int[2*Width];
+            x.Slice(0,Width).Fill(int.MinValue);
+            y.Slice(0,Width).Fill(int.MinValue);
+            for(int i=0;i<Width;i++) { x[i+Width]=i-Width/2; y[i+Width]=(i*7)%Width-Width/2; }
             for(int i=0;i<Width;i++)
             {
-                var box=new Bounds(x[i],y[i],0);
-                if(!TryNative(x,y,0,box,out uint mask) || mask!=(1u<<i))
+                var box=new Bounds(x[i+Width],y[i+Width],0);
+                if(!TryNative(x,y,Width,box,out uint mask) || mask!=(1u<<i))
                 { failed=1; break; }
             }
         }
@@ -89,12 +93,12 @@ namespace Crossing
             $"vectorWords={VectorWords} burstWords={BurstWords} combatWords={CombatWords} sightWords={SightWords} " +
             $"burstCombatWords={BurstCombatWords} burstSightWords={BurstSightWords}";
 
-        private bool TryNative(int[] x,int[] y,int start,in Bounds bounds,out uint mask)
+        private bool TryNative(ReadOnlySpan<int> x,ReadOnlySpan<int> y,int start,in Bounds bounds,out uint mask)
         {
             try
             {
-                ref var xs=ref MemoryMarshal.Cast<int,Column>(x.AsSpan(start,Width))[0];
-                ref var ys=ref MemoryMarshal.Cast<int,Column>(y.AsSpan(start,Width))[0];
+                ref readonly var xs=ref MemoryMarshal.Cast<int,Column>(x.Slice(start,Width))[0];
+                ref readonly var ys=ref MemoryMarshal.Cast<int,Column>(y.Slice(start,Width))[0];
                 mask=native!(in xs,in ys,in bounds,out int compiled);
                 return compiled==1;
             }
@@ -105,7 +109,7 @@ namespace Crossing
             }
         }
 
-        private static uint Scalar(int[] x,int[] y,int start,in Bounds box,uint bits)
+        private static uint Scalar(ReadOnlySpan<int> x,ReadOnlySpan<int> y,int start,in Bounds box,uint bits)
         {
             uint kept=0;
             while(bits!=0)
@@ -117,7 +121,7 @@ namespace Crossing
         }
 
 #if NET7_0_OR_GREATER
-        private static uint Packed(int[] x,int[] y,int start,in Bounds box,uint bits)
+        private static uint Packed(ReadOnlySpan<int> x,ReadOnlySpan<int> y,int start,in Bounds box,uint bits)
         {
             var left=Vector128.Create(box.Left);
             var right=Vector128.Create(box.Right);
@@ -127,8 +131,8 @@ namespace Crossing
             for(int i=0;i<Width;i+=Vector128<int>.Count)
             {
                 if(((bits>>i)&15)==0) continue;
-                var a=Vector128.LoadUnsafe(ref x[start+i]);
-                var b=Vector128.LoadUnsafe(ref y[start+i]);
+                var a=Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(x),(nuint)(start+i));
+                var b=Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(y),(nuint)(start+i));
                 var row=Vector128.GreaterThanOrEqual(a,left) & Vector128.LessThanOrEqual(a,right) &
                     Vector128.GreaterThanOrEqual(b,top) & Vector128.LessThanOrEqual(b,bottom);
                 kept|=row.ExtractMostSignificantBits()<<i;
@@ -137,10 +141,16 @@ namespace Crossing
         }
 #endif
 
-        internal uint Select(int[] x,int[] y,int word,in Bounds bounds,uint bits,bool combat)
+        internal uint Select(ReadOnlySpan<int> x,ReadOnlySpan<int> y,int word,in Bounds bounds,uint bits,bool combat)
         {
             if(bits==0) return 0;
+            int count=Math.Min(x.Length,y.Length);
+            if((uint)word>=(uint)count/Width+(count%Width==0 ? 0u : 1u))
+                throw new ArgumentOutOfRangeException(nameof(word));
             int start=word*Width;
+            int available=count-start;
+            if(available<Width && (bits>>available)!=0)
+                throw new ArgumentOutOfRangeException(nameof(bits),"Candidate outside the active roster.");
             if(trace)
             {
                 if(combat) Interlocked.Increment(ref combatWords);
@@ -148,7 +158,7 @@ namespace Crossing
             }
             // No full-width read across a final partial word. A single
             // candidate already has a scalar slot and needs no packing.
-            if(!Serial && (bits&(bits-1))!=0 && x.Length-start>=Width && y.Length-start>=Width)
+            if(!Serial && (bits&(bits-1))!=0 && available>=Width)
             {
                 if(native!=null)
                 {

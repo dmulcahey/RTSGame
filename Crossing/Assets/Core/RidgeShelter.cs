@@ -100,13 +100,17 @@ namespace Crossing
         private readonly List<Quarters> quarters = new List<Quarters>();
         private readonly int[] evacuated, lostCrew;
 
-        private int HousedCount(int seat, Hull? kind = null)
+        private int HousedCount(int seat, Hull? kind = null,SurveyCost? cost=null)
         {
             int total = 0;
             foreach (var q in quarters)
-                if (q.Host.Seat == seat && q.Host.Health > 0)
-                    foreach (var g in q.Guests)
-                        if (kind == null || g.Crew.Kind == kind) total++;
+            {
+                if(cost!=null) cost.Rooms++;
+                if (q.Host.Seat != seat || q.Host.Health<=0) continue;
+                if(cost!=null) cost.GuestChecks+=q.Guests.Count;
+                foreach (var g in q.Guests)
+                    if (kind == null || g.Crew.Kind == kind) total++;
+            }
             return total;
         }
 
@@ -458,12 +462,12 @@ namespace Crossing
             }
         }
 
-        private Resident[] ShelterRows(int seat,bool all)
+        private Resident[] ShelterRows(int seat,bool all,SurveyCost? cost=null)
         {
-            int count=HousedCount(seat);
+            int count=HousedCount(seat,cost:cost);
             if(all)
                 for(int owner=0;owner<SeatCount;owner++)
-                    if(owner!=seat) count+=HousedCount(owner);
+                    if(owner!=seat) count+=HousedCount(owner,cost:cost);
             if(count==0) return Array.Empty<Resident>();
             var rows=new Resident[count];
             int index = 0;
@@ -471,11 +475,13 @@ namespace Crossing
             System.Collections.Generic.IReadOnlyList<Unit> hosts=all ? units : units.ForSeat(seat).Actors;
             for(int i=0;i<hosts.Count;i++)
             {
+                if(cost!=null) cost.Hosts++;
                 var c=hosts[i];
                 if(!(RidgeShelter.Post(c.Kind) || c.Kind==Hull.Ferry) || c.Room is not Quarters q || q.Host.Health<=0) continue;
                 foreach(var g in q.Guests)
                 {
                     var p = g.Crew;
+                    if(cost!=null) cost.Residents++;
                     rows[index++] = new Resident
                     {
                         Id = p.Id, Kind = p.Kind, Host = c.Id, Veteran = p.Veteran, Crew=CrewStatus(p),

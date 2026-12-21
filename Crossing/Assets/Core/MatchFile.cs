@@ -1,11 +1,145 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 
 namespace Crossing
 {
+    // A private window owns only the authorized facts missing from its
+    // opening state. No earlier world, orders, observer hints or Full rows.
+    // The archive digest covers this section. State fingerprints do not.
+    internal sealed partial class MatchKnowledge
+    {
+        private readonly byte[]? window;
+        internal int WindowBytes => window?.Length??0;
+        internal MatchKnowledge() { }
+        private MatchKnowledge(byte[]? record) => window=record;
+        internal void WriteWindow(BinaryWriter writer)
+        {
+            if(window!=null) writer.Write(window);
+        }
+
+        internal static MatchKnowledge Window(Duel game,MatchMark opening)
+        {
+            using var bytes=new MemoryStream();
+            using var writer=new BinaryWriter(bytes);
+            game.WindowFacts(new MatchStream(writer),opening);
+            MatchStream.Check(bytes.Length<=Duel.StateLimit,"Clip knowledge exceeds the private state budget.");
+            return new MatchKnowledge(bytes.ToArray());
+        }
+
+        internal static MatchKnowledge ReadWindow(byte[] record,MatchMark opening,RidgeScaleSnapshot scale)
+        {
+            using var input=new BinaryReader(new MemoryStream(record,false));
+            var game=Duel.RestoreState(opening.State!,scale);
+            try { game.WindowFacts(new MatchStream(input),opening); }
+            catch(EndOfStreamException e) { throw new InvalidDataException("Incomplete clip knowledge.",e); }
+            MatchStream.Check(input.BaseStream.Position==record.Length,"Unexpected clip knowledge.");
+            var knowledge=new MatchKnowledge(record);
+            knowledge.Remember(0,game);
+            return knowledge;
+        }
+    }
+
+    public sealed partial class Duel
+    {
+        // Re-derive membership, grants, terrain and physical identities from
+        // the canonical checkpoint. Only annotate already disclosed contacts.
+        // Neither the survey plane nor historical markers participate in
+        // visibility tests, command admission, targeting or path planning.
+        internal void WindowFacts(MatchStream io,MatchMark opening)
+        {
+            const int version=1;
+            MatchStream.Check(io.Number(version)==version && io.Number(Tick)==Tick && Tick==opening.Tick &&
+                opening.Applied==0 && io.Number(SeatCount)==SeatCount,"Wrong clip opening.");
+            foreach(byte value in opening.Hash)
+                MatchStream.Check(io.Byte(value)==value,"Knowledge belongs to a different opening state.");
+            PrepareKnowledge();
+            for(int seat=0;seat<SeatCount;seat++)
+            {
+                var viewer=sightings![seat]!;
+                MatchStream.Check(io.Number(seat)==seat && io.Number(SightMask(seat))==SightMask(seat) &&
+                    io.Number(viewer.Through)==shotSerial[seat],"Wrong clip perspective or event cursor.");
+                ulong serial=io.Bits((ulong)viewer.Serial);
+                var rows=viewer.Current.Active;
+                MatchStream.Check(serial<=(ulong)int.MaxValue*RidgeCapacity.Save.Contacts &&
+                    serial>=(ulong)rows.Length && io.Number(rows.Length)==rows.Length,"Wrong clip contact count.");
+                var used=io.Reading ? new HashSet<int>() : null;
+                var stamps=io.Reading ? new HashSet<ulong>() : null;
+                foreach(var row in rows)
+                {
+                    int id=io.Number(row.Id);
+                    ulong stamp=io.Bits((ulong)row.Serial);
+                    int since=io.Number(row.Since),after=io.Number(row.After);
+                    if(!io.Reading) continue;
+                    MatchStream.Check(used!.Add(id) && stamp>0 && stamp<=serial && stamps!.Add(stamp) &&
+                        (uint)since<=Tick && (uint)after<=viewer.Through,"Invalid clip contact continuity.");
+                    if(!viewer.Current.TryGetValue(id,out var seen))
+                        throw new InvalidDataException("Clip contact was not disclosed.");
+                    seen.Serial=(long)stamp;
+                    seen.Since=since;
+                    seen.After=after;
+                    viewer.Current.Put(this,seen);
+                }
+                if(io.Reading) viewer.Serial=(long)serial;
+                if(viewer.Explored is RidgeExploration land) WindowLand(io,seat,viewer,land);
+            }
+        }
+
+        private void WindowLand(MatchStream io,int seat,Sightings viewer,RidgeExploration land)
+        {
+            int cells=checked(RidgeExploration.Columns(layout)*RidgeExploration.Rows(layout));
+            var words=land.CloneWords();
+            MatchStream.Check(land.Matches(layout,seat) && words.Length==CandidateWords(cells) &&
+                io.Number(cells)==cells,"Wrong clip survey.");
+            for(int i=0;i<words.Length;i++)
+            {
+                uint bits=unchecked((uint)io.Number(unchecked((int)words[i])));
+                MatchStream.Check((bits&words[i])==words[i],"Clip removed currently explored land.");
+                words[i]=bits;
+            }
+            if((cells&31)!=0)
+                MatchStream.Check((words[words.Length-1]>>(cells&31))==0,"Clip survey exceeds map bounds.");
+
+            // A free-placement survey already owns remembered lots. Legacy
+            // fixed sites may persist outside current sight after a loss.
+            var current=land.Buildings;
+            int count=io.Count(current.Length,RidgeCapacity.Save.SiteLayerCapacity);
+            var places=io.Reading ? new RidgeExploration.Building[count] : null;
+            var expected=io.Reading ? current.ToArray().ToDictionary(b=>b.Id) : null;
+            var ids=io.Reading ? new HashSet<int>() : null;
+            for(int i=0;i<count;i++)
+            {
+                var b=io.Reading ? default : current[i];
+                int id=io.Number(b.Id),owner=io.Number(b.Owner);
+                var kind=b.Kind;
+                io.Field(ref kind);
+                int x=io.Number(b.X),y=io.Number(b.Y),tick=io.Number(b.Tick);
+                bool live=io.Flag(b.Live);
+                if(!io.Reading) continue;
+                MatchStream.Check(id>0 && ids!.Add(id) && Player(owner) && owner!=seat &&
+                    RidgeDesigns.Building(kind) && layout.Contains(x,y) && tick>=-1 && tick<=Tick &&
+                    (!live || tick==-1),"Invalid remembered clip site.");
+                if(expected!.TryGetValue(id,out var now))
+                {
+                    MatchStream.Check(now.Owner==owner && now.Kind==kind && now.X==x && now.Y==y && now.Live==live,
+                        "Clip changed a reported site.");
+                    expected.Remove(id);
+                }
+                else MatchStream.Check(!layout.FreePlacement && !live && tick>=0 && id<nextId.Max() &&
+                    RidgeDesigns.Supports(sides[owner],kind) && !SeesPoint(seat,x,y,default) &&
+                    !viewer.Current.TryGetValue(id,out _),"Clip introduced an unauthorized site.");
+                places![i]=new RidgeExploration.Building(id,owner,kind,x,y,live,tick);
+            }
+            if(!io.Reading) return;
+            MatchStream.Check(expected!.Count==0,"Clip dropped a reported site.");
+            viewer.Survey=new SurveyMemory();
+            viewer.Survey.Restore(new RidgeExploration(layout,seat,words,places!),layout,seat,Tick);
+        }
+    }
+
     // Count actual canonical bytes as the serializer drains its buffer. Flush
     // must not inject a DEFLATE sync marker. The owner finishes the codec once.
     internal abstract class MatchOutput : Stream
@@ -56,6 +190,7 @@ namespace Crossing
         public const int GameRevision = 1;
         private const int Magic = 0x314D4352;
         private const int HashLength = 32;
+        private const byte StagedFlag=1,WindowFlag=2;
         // Uncompressed sizes under WriteBody, shared by admission and the
         // reader. Include the block length even for absent data.
         internal const int InputBytes = 3 * sizeof(int) + 2;
@@ -88,7 +223,8 @@ namespace Crossing
         private void WriteBody(BinaryWriter writer)
         {
             writer.Write(GameRevision);
-            writer.Write(StagedAtStart);
+            writer.Write((byte)((StagedAtStart ? StagedFlag : 0) |
+                (Timeline.Knowledge.WindowBytes>0 ? WindowFlag : 0)));
             writer.Write(SnapshotEvery);
             writer.Write(FingerprintEvery);
             writer.Write(Seed.HasValue);
@@ -111,6 +247,7 @@ namespace Crossing
                 writer.Write(mark.Hash);
                 Block(writer, mark.State);
             }
+            Timeline.Knowledge.WriteWindow(writer);
         }
 
         private sealed class CompressedBody : MatchOutput
@@ -178,7 +315,9 @@ namespace Crossing
             using var input = OpenBody(file, reader, stateVersion);
             var io = new MatchStream(input);
             MatchStream.Check(io.Number() == GameRevision, "Incompatible game revision.");
-            return ReadHistory(input, stateVersion, io.Flag(), scale, expectedRules);
+            byte flags=io.Byte();
+            MatchStream.Check((flags&~(StagedFlag|WindowFlag))==0,"Invalid match history flags.");
+            return ReadHistory(input,stateVersion,(flags&StagedFlag)!=0,scale,expectedRules,(flags&WindowFlag)!=0);
         }
 
         private static BinaryReader OpenEnvelope(byte[] file)
@@ -215,7 +354,7 @@ namespace Crossing
         }
 
         private static RecordedMatch ReadHistory(BinaryReader input, int stateVersion, bool staged,
-            RidgeScaleSnapshot scale, RidgeConfig? expectedRules)
+            RidgeScaleSnapshot scale, RidgeConfig? expectedRules,bool window=false)
         {
             int length = (int)input.BaseStream.Length;
             bool scaled = stateVersion != Duel.UnscaledStateFormat;
@@ -260,6 +399,8 @@ namespace Crossing
                 lastTick = tick;
                 lastPosition = applied;
             }
+            var knowledge=window ? MatchKnowledge.ReadWindow(Exact(input,
+                checked((int)(input.BaseStream.Length-input.BaseStream.Position))),marks[0],scale) : null;
             MatchStream.Check(lastPosition == events.Length &&
                 input.BaseStream.Position == input.BaseStream.Length, "Incomplete match history.");
             // Inputs precede the opening mark on disk. Validate against that
@@ -272,7 +413,7 @@ namespace Crossing
                     MatchStream.Check(Duel.InspectCheckpoint(events[i].Data!, scale, null, opening, out _) == stateVersion,
                         "Fixture format changed during replay.");
             }
-            return new RecordedMatch(events, marks, snapshot, frequency, seed, staged, scale);
+            return new RecordedMatch(events, marks, snapshot, frequency, seed, staged, scale,knowledge);
         }
     }
 }

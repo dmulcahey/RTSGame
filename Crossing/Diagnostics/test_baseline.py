@@ -18,7 +18,7 @@ class BaselineTests(unittest.TestCase):
         self.path.mkdir(parents=True)
         inputs = dict(seed=77, compact=0, starts=1, west=1, speed=0, interval=900, ticks=3000, pace=1, audit=1)
         case = dict(inputs, board="map", rules="default", rulesDigest="xyz", west="FarShore",
-                    fault="none", scenario="live", rate=30, runtime="11", lite=False, freePlacement=True)
+                    fault="none", scenario="live", rate=30, runtime="11", lite=False, observe=False, freePlacement=True)
         report = dict(status="passed", tick=3000, kind="window", stateHash="history", winner=-1)
         result = dict(report, events=10, orders=32, missed=0, tickMs=dict(p95=.02, p99=.1))
         self.record = dict(case=case, result=result, key="case", platform="platform")
@@ -68,6 +68,11 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(baseline.compare(self.record, reference), ("unmatched", None))
 
     def test_controls(self):
+        reference = baseline.load(self.root)
+        self.record["case"]["observe"] = True
+        self.assertEqual(baseline.compare(self.record, reference), ("unmatched", None))
+        del self.record["case"]["observe"]
+        self.assertEqual(baseline.compare(self.record, reference), ("unmatched", None))
         for key, passed in baseline.controls().items():
             with self.subTest(key=key):
                 self.assertTrue(passed)

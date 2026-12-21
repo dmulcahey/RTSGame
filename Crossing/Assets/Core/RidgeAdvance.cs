@@ -169,42 +169,71 @@ namespace Crossing
         private readonly Study[] study;
         // Count distinct completed depots. On freely sited maps a rebuilt
         // depot can rejoin a link, but cannot inherit a dead lab's study.
-        internal bool LinkedSites(int seat)
+        internal bool LinkedSites(int seat) => LinkedSites(seat,null);
+        private bool LinkedSites(int seat,SurveyCost? cost)
         {
+            cost??=RefreshCost;
+            int bit=1<<seat;
+            if(cost!=null && (cost.CheckedLinks&bit)!=0) return (cost.ReadyLinks&bit)!=0;
+            if(cost!=null) CountQuery(ref cost.Queries.LinkChecks);
             int first=-1;
-            foreach(var u in units.ForSeat(seat).Depots)
+            bool ready=false;
+            foreach(var u in units.ForSeat(seat,cost).Depots)
             {
+                if(cost!=null) cost.Queries.LinkRows++;
                 if(u.Health<=0 || u.BuildTicks!=0) continue;
                 int key=layout.FreePlacement ? u.Id : u.Pad;
                 if(key<0) continue;
-                if(first>=0 && key!=first) return true;
+                if(first>=0 && key!=first) { ready=true; break; }
                 first=key;
             }
-            return false;
+            if(cost!=null)
+            {
+                cost.CheckedLinks|=bit;
+                if(ready) cost.ReadyLinks|=bit;
+            }
+            return ready;
         }
 
-        private bool NetworkOn(int seat) => study[seat].Linked && LinkedSites(seat);
-        private int FieldStatus(Unit site)
+        private bool NetworkOn(int seat,SurveyCost? cost=null) => study[seat].Linked && LinkedSites(seat,cost);
+
+        private int FieldStatus(Unit site,SurveyCost? cost=null)
         {
             if(site.Kind!=Hull.Depot || site.BuildTicks!=0) return 0;
-            var s=study[site.Seat];
-            if(s.Linked) return NetworkOn(site.Seat) ? 3 : 4;
+            if(cost!=null && cost.DepotStage>=0) return cost.DepotStage;
+            int stage=NetworkStage(site.Seat,cost);
+            if(cost!=null)
+            {
+                CountQuery(ref cost.Queries.Stages);
+                cost.DepotStage=stage;
+            }
+            return stage;
+        }
+
+        // Every finished depot of the same owner reports the same network.
+        private int NetworkStage(int seat,SurveyCost? cost)
+        {
+            var s=study[seat];
+            if(s.Linked) return NetworkOn(seat,cost) ? 3 : 4;
             if(layout.WorldScale && s.Id!=0)
             {
-                foreach(var other in units.ForSeat(site.Seat).Depots)
+                foreach(var other in units.ForSeat(seat,cost).Depots)
+                {
+                    if(cost!=null) CountQuery(ref cost.Queries.LabRows);
                     if(other.Lab.Id==RidgeAdvance.Network)
-                        return LinkedSites(site.Seat) && GridRuns(other) ? 1 : 2;
+                        return LinkedSites(seat,cost) && GridRuns(other) ? 1 : 2;
+                }
                 return 0;
             }
             if(s.Id!=RidgeAdvance.Network) return 0;
-            var lab=Find(s.Site);
-            return lab!=null && LinkedSites(site.Seat) && GridRuns(lab) ? 1 : 2;
+            var lab=units.Lookup(s.Site,cost);
+            return lab!=null && LinkedSites(seat,cost) && GridRuns(lab) ? 1 : 2;
         }
 
-        private int FieldSight(Unit observer,bool fullDay=false) =>
+        private int FieldSight(Unit observer,bool fullDay=false,SurveyCost? cost=null) =>
             RidgeTactics.Ambient(Config,fullDay?0:Tick,
             RidgeAdvance.Sight(Config,sides[observer.Seat],observer.Kind,study[observer.Seat].Fit,
-                observer.Kind==Hull.Depot && NetworkOn(observer.Seat),observer.Detail.Deployed));
+                observer.Kind==Hull.Depot && NetworkOn(observer.Seat,cost),observer.Detail.Deployed));
 
         private static int FasterCycle(int ticks,int percent) =>
             Math.Max(1,(ticks*100+(100+percent)/2)/(100+percent));
@@ -282,7 +311,10 @@ namespace Crossing
                 {
                     if (lab.Lab.Id == 0 || lab.Health <= 0 || !GridRuns(lab) ||
                         lab.Lab.Id == RidgeAdvance.Network && !LinkedSites(seat)) continue;
-                    if (--lab.Lab.Left > 0) continue;
+                    var ticket=lab.Lab;
+                    ticket.Left--;
+                    lab.Lab=ticket;
+                    if (ticket.Left > 0) continue;
                     CompleteStudy(seat, lab.Lab.Id);
                     lab.Lab = default;
                 }

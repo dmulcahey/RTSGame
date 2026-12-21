@@ -46,7 +46,7 @@ namespace Crossing
 
         // Fit a straight run between two turning points. A vehicle stopped
         // part-way across resumes on its own line, in either direction.
-        private static Stack<(int X,int Y)>? AcrossDeck(RidgeMap map,Hull kind,double x,double y,int tx,int ty,
+        private static Stack<(int X,int Y)>? AcrossDeck(Duel? game,RidgeMap map,Hull kind,double x,double y,int tx,int ty,
             int heading,List<(int L,int T,int R,int B)>? traffic)
         {
             int dir=Math.Sign(tx-x),r=map.Scale.Wall(kind);
@@ -70,22 +70,18 @@ namespace Crossing
                 double startX=on ? x : entry,startY=on ? y : approachY;
                 if (!Aligned(map,kind,startX,startY,outX,outY,on ? heading : -1) ||
                     parked!=null && !Battlefield.Clear(parked,startX,startY,outX,outY)) continue;
-                var approach=on ? null : map.TurnRoute(kind,x,y,entry,approachY,traffic);
+                var approach=on ? null : map.TurnRoute(kind,x,y,entry,approachY,traffic,game);
                 if (!on && approach==null) continue;
-                var path=end ? new Stack<(int X,int Y)>() : map.TurnRoute(kind,outX,outY,tx,ty,traffic);
+                var path=end ? new Stack<(int X,int Y)>() : map.TurnRoute(kind,outX,outY,tx,ty,traffic,game);
                 if (path==null) continue;
                 if (end || outX!=tx || outY!=ty) path.Push((outX,outY));
-                if (approach!=null)
-                {
-                    var points=approach.ToArray();
-                    for (int j=points.Length-1;j>=0;j--) path.Push(points[j]);
-                }
+                if(approach!=null) Battlefield.Prepend(game,path,approach);
                 double cost=RidgeStanding.RouteLength(x,y,path);
                 if (cost<length) { best=path; length=cost; }
             }
             // A Shuttle can use either kind of deck. Do not divert it
             // to a distant cable just because that run fits straight.
-            if (best!=null && wide && map.TurnRoute(kind,x,y,tx,ty,traffic) is { } road &&
+            if (best!=null && wide && map.TurnRoute(kind,x,y,tx,ty,traffic,game) is { } road &&
                 RidgeStanding.RouteLength(x,y,road)<length) return road;
             return best;
         }
@@ -103,11 +99,11 @@ namespace Crossing
         }
 
         internal Stack<(int X,int Y)>? TurnRoute(Hull kind,double x,double y,int tx,int ty,
-            List<(int L,int T,int R,int B)>? traffic)
+            List<(int L,int T,int R,int B)>? traffic,Duel? game=null)
         {
             int r=Scale.Wall(kind);
             var layer=ConvoyWalls(kind);
-            return Battlefield.Route(x,y,tx,ty,traffic,this,layer.Boxes,halfX:r,halfY:r,index:layer.Index);
+            return Battlefield.Route(x,y,tx,ty,traffic,this,layer.Boxes,halfX:r,halfY:r,index:layer.Index,game:game);
         }
 
         // A rotated rectangle needs both sets of axes. The siting checks

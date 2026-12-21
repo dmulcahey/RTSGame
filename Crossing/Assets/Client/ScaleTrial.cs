@@ -445,7 +445,7 @@ namespace Crossing
             {
                 output.WriteLine("individuals,squads,cohorts,distinct,mode,width,height,startTick,incidentTick,observedTick," +
                     "detourTick,launchMs,resolveMs,scheduleMs,divertMs,initialMoving,atIncident,waiting,ordersAffected," +
-                    "diverted,caught,lost,maxWaitTicks,cpuHz,vsync,initialOrders,incidentOrders,eligible,displacedAtIncident,clamped,localSquads");
+                    "diverted,caught,lost,maxWaitTicks,tickHz,cpuHz,vsync,initialOrders,incidentOrders,eligible,displacedAtIncident,clamped,localSquads");
                 string mode = rig.Quality ? "quality" : "performance";
                 output.Write(Invariant($"{drill.Units.Length},{drill.Squads.Length},{t.Cohorts},{t.Distinct},{mode},"));
                 output.Write(Invariant($"{t.Width},{t.Height},{t.StartTick},{t.IncidentTick},{drill.SeenAt},{drill.FirstDetourTick},"));
@@ -453,7 +453,7 @@ namespace Crossing
                 output.Write(Invariant($"{1000*(t.Rescheduled-t.Closed):F6},{1000*(t.Diverted-t.Closed):F6},"));
                 output.Write(Invariant($"{t.InitialMoving},{t.MovingAtFailure},{t.WaitingAtFailure},{drill.AffectedOrders},"));
                 output.Write(Invariant($"{drill.Rerouted},{drill.Caught},{drill.Lost},{drill.LongestWait},"));
-                output.Write(Invariant($"{frequency},{FrameTimingManager.GetVSyncsPerSecond()},"));
+                output.Write(Invariant($"{Drill.Hz},{frequency},{FrameTimingManager.GetVSyncsPerSecond()},"));
                 output.Write(Invariant($"{t.InitialOrders},{t.IncidentOrders},{t.Eligible},{t.DisplacedAtFailure},"));
                 output.WriteLine(Invariant($"{drill.Clamped},{t.LocalSquads}"));
             }

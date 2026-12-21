@@ -60,6 +60,100 @@ namespace Crossing
             Expect(0);
         }
 
+        internal void CheckReservationStorage()
+        {
+            units.Clear();
+            int node=HomeNode(homePads[0]);
+            var point=layout.PickupAt(node,0);
+            var worker=RidgeAdd(0,Hull.Worker,point);
+            var owner=RidgeAdd(0,Hull.Worker,point);
+            while(units.Count<CandidateGrid.MinRoster) RidgeAdd(1,Hull.Worker,point);
+            bool Blocked() => Assigned(worker,point.X,point.Y);
+            if(!Blocked() || Assigned(worker,point.X,point.Y,owner))
+                throw new InvalidOperationException("Missing claim or ignored exemption");
+
+            // A prepared opening can migrate to the player allocator. A short
+            // membership block must fail before use and release exactly once.
+            var storage=new GridAllocator();
+            using(var lease=OwnActorColumns(storage))
+            {
+                int prior=storage.Live;
+                storage.ShortMask=true;
+                bool rejected=false;
+                try { Blocked(); }
+                catch(InvalidOperationException ex) when(ex.Message=="Incomplete phase column.") { rejected=true; }
+                if(!rejected || storage.Live!=prior || storage.ShortMask || !Blocked())
+                    throw new InvalidOperationException("Invalid reservation block was published or leaked");
+                var lanes=units.Reservations!;
+                int builds=lanes.Builds,changes=lanes.Changes;
+                int gap=Gap(worker,owner);
+                owner.TargetX+=gap;
+                owner.TargetY++;
+                owner.TargetY--;
+                owner.NodeId=node;
+                owner.Slot=0;
+                owner.Returning=true;
+                if(Blocked() || RidgeLane(worker,node)==0 || lanes.Changes!=changes+1)
+                    throw new InvalidOperationException("A returning worker lost its pickup or retained its old endpoint");
+                owner.Slot=-1;
+                if(RidgeLane(worker,node)!=0)
+                    throw new InvalidOperationException("Released pickup was retained");
+                owner.Slot=0;
+                if(RidgeLane(worker,node)==0)
+                    throw new InvalidOperationException("Rebooked pickup was ignored");
+                owner.NodeId=-1;
+                if(RidgeLane(worker,node)!=0)
+                    throw new InvalidOperationException("Released seam was retained");
+                owner.TargetX--;
+                if(!Blocked()) throw new InvalidOperationException("Missed one millimetre of overlap");
+                // A hidden repair target resets the owner's reported claim to
+                // the actor's location. Physical assignment still uses Target.
+                owner.TargetX=point.X+4*gap;
+                var mover=HarvestContact(worker);
+                bool Taken(int x) => HarvestFacts(0).Taken(mover,null,x,point.Y);
+                if(Blocked() || Taken(point.X) || !Taken(owner.TargetX))
+                    throw new InvalidOperationException("Delivery retained the old endpoint");
+                owner.RepairId=int.MaxValue;
+                if(Blocked() || !Taken(point.X) || Taken(owner.TargetX))
+                    throw new InvalidOperationException("Delivery exposed an unavailable repair target");
+                owner.RepairId=-1;
+                owner.TargetX=point.X;
+                if(!Blocked()) throw new InvalidOperationException("Restored endpoint missing");
+                // A pending write followed by death compacts an unrelated
+                // dense row. Reuse the exact stable slot for a different seat.
+                int slot=owner.Key.Slot,issued=storage.Issued;
+                owner.TargetY+=gap;
+                owner.Health=0;
+                if(units.RetireDead()!=1) throw new InvalidOperationException("Reservation casualty setup");
+                var replacement=RidgeAdd(1,Hull.Worker,point);
+                if(replacement.Key.Slot!=slot || Blocked() || lanes.Builds!=builds || storage.Issued!=issued)
+                    throw new InvalidOperationException("Stale destination or whole-index rebuild after compaction");
+                units.Remove(replacement);
+                owner=RidgeAdd(0,Hull.Worker,point);
+                if(owner.Key.Slot!=slot || !Blocked())
+                    throw new InvalidOperationException("Replacement did not acquire its reservation");
+                // Force directory and hash growth. The new last slot must
+                // participate immediately, and release on the same tick.
+                owner.TargetX+=gap;
+                var last=RidgeAdd(0,Hull.Worker,point);
+                if(!Blocked() || lanes.Builds!=builds+1)
+                    throw new InvalidOperationException("Growth lost the last reservation");
+                last.TargetX-=gap;
+                if(Blocked()) throw new InvalidOperationException("Last reservation failed to release");
+                changes=lanes.Changes;
+                last.TargetY=RidgeMap.LowestY;
+                if(!Assigned(worker,last.TargetX,last.TargetY) || lanes.Changes!=changes+1)
+                    throw new InvalidOperationException("Isolated target Y change was not indexed");
+                int x=last.TargetX,y=last.TargetY;
+                if(!units.Remove(last) || Assigned(worker,x,y))
+                    throw new InvalidOperationException("Detaching a carrier left its claim behind");
+                units.Add(last);
+                if(!Assigned(worker,x,y))
+                    throw new InvalidOperationException("Reattaching a carrier lost its new claim");
+            }
+            if(storage.Live!=0) throw new InvalidOperationException("Reservation columns outlived the match");
+        }
+
         internal void CheckLoadedPickup(int id,int node)
         {
             var actor=Find(id)??throw new InvalidOperationException("Missing carrier");
@@ -76,6 +170,8 @@ namespace Crossing
         {
             Scenario.Isolated(()=>new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,
                 freePlacement:false,worldScale:false).CheckPickupChanges());
+            Scenario.Isolated(()=>new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,
+                freePlacement:false,worldScale:false).CheckReservationStorage());
             byte[] Orders(bool scan)
             {
                 var game=CapacityGame(CapacityRules(("capacity",Duel.IndexedRoster)),solo:false);
@@ -109,7 +205,7 @@ namespace Crossing
                 return bytes;
             }
             Require(Orders(true).SequenceEqual(Orders(false)),"Pickup hints changed recorded orders or match state");
-            Console.WriteLine("PASS full yard, stale lane blockers, loaded delivery and recorded refusals");
+            Console.WriteLine("PASS full yard, destination rekeys, slot reuse, allocation rollback, loaded delivery and recorded refusals");
         }
     }
 }

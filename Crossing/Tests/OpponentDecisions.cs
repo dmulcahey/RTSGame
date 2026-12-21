@@ -13,7 +13,7 @@ namespace Crossing
         internal static Action<DuelView, Func<int, Directive, bool>> TrialOpponent()
         {
             var bot = new RidgeOpponent();
-            return bot.Think;
+            return (view,submit)=>bot.Think(view,submit);
         }
 
         internal void StaffTrial(int seat, int armed, int tick, int sightings)

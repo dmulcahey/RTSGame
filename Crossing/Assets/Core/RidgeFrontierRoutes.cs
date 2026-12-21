@@ -147,7 +147,7 @@ namespace Crossing
             Plan(new Survey(view),speed,x,y,tx,ty);
 
         internal static Stack<(int X,int Y)>? Plan(Survey view,int speed,double x,double y,int tx,int ty,
-            List<(int L,int T,int R,int B)>? traffic=null)
+            List<(int L,int T,int R,int B)>? traffic=null,Duel? game=null)
         {
             var board=view.Layout;
             bool Crosses(int row) => Math.Min(y,ty)<row-1 && Math.Max(y,ty)>row+1;
@@ -158,7 +158,7 @@ namespace Crossing
             Stack<(int X,int Y)>? chosen=null;
             if(board.Wilds)
             {
-                var free=board.Route(x,y,tx,ty,traffic);
+                var free=board.Route(x,y,tx,ty,traffic,game);
                 if(free!=null && view.Safe(speed,x,y,free)) return free;
                 if(!fork && !flank)return null;
             }
@@ -182,7 +182,7 @@ namespace Crossing
                     if(end==0) Close(RidgeMap.BayOuter,board.FarEdge,spine);
                     else Close(board.NearEdge,RidgeMap.BayInner,spine);
                 }
-                var path=board.Route(x,y,tx,ty,blocked);
+                var path=board.Route(x,y,tx,ty,blocked,game);
                 if(path==null || !view.Safe(speed,x,y,path)) continue;
                 double cost=0,sx=x,sy=y;
                 foreach(var point in path)
@@ -369,7 +369,7 @@ namespace Crossing
             private Contact[]? published;
             // The candidate list and the observer query must never alias.
             // This seat alone owns its observer scratch until the pass ends.
-            private uint[] observers=Array.Empty<uint>();
+            private readonly PhaseColumn<uint> observers=new(ColumnUse.Threats,bits:true);
             private int through, rim;
 
             internal void Reset()
@@ -397,8 +397,7 @@ namespace Crossing
                 if(through==shifts.Count) return published;
                 var rows=grid.NorthChanges(game,seat,shifts,through,rim);
                 var changed=new CandidateRows(rows,game.units.Count,grid.ExcludeNonHostile(seat));
-                if(observers.Length<grid.Words) observers=new uint[grid.Words];
-                var eyes=new MapSight(grid,observers.AsSpan(0,grid.Words));
+                var eyes=new MapSight(grid,observers.Reserve(game,grid.Words));
                 int copied=0;
                 bool edited=false;
                 for(int i=changed.Next();i>=0;i=changed.Next())
@@ -508,7 +507,7 @@ namespace Crossing
                 !FrontierCampus.Applies(layout,BankOf(worker.Seat),worker.X,worker.Y,tx,ty))
                 return RidgeRoute(worker,tx,ty);
             if(worker.Speed<=0) return false;
-            var path=FrontierCampus.Plan(NorthReport(worker),worker.Speed,worker.X,worker.Y,tx,ty);
+            var path=FrontierCampus.Plan(NorthReport(worker),worker.Speed,worker.X,worker.Y,tx,ty,game:this);
             if(path==null) return false;
             worker.TargetX=tx; worker.TargetY=ty;
             ResumeNorth(worker,path);
@@ -524,7 +523,7 @@ namespace Crossing
 
         private static void ResumeNorth(Unit worker,Stack<(int X,int Y)> path)
         {
-            worker.Path=path;
+            worker.SetPath(path);
             worker.Retry=worker.Stalled=worker.AvoidId=worker.Turn=0;
             worker.RouteHeld=false; worker.Standby=Standby.Ready;
         }
@@ -537,8 +536,8 @@ namespace Crossing
             if((Tick+worker.Id)%(Rate/2)!=0 || !NorthernJob(worker) ||
                !worker.RouteHeld && !(worker.Path?.Count>0)) return;
             var report=NorthReport(worker);
-            if(!worker.RouteHeld && report.Safe(worker.Speed,worker.X,worker.Y,worker.Path!)) return;
-            var alternate=FrontierCampus.Plan(report,worker.Speed,worker.X,worker.Y,worker.TargetX,worker.TargetY);
+            if(!worker.RouteHeld && worker.Path!.SafeNorth(report)) return;
+            var alternate=FrontierCampus.Plan(report,worker.Speed,worker.X,worker.Y,worker.TargetX,worker.TargetY,game:this);
             if(alternate!=null) ResumeNorth(worker,alternate);
             else WaitNorth(worker,worker.TargetX,worker.TargetY);
         }

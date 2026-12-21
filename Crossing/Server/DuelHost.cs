@@ -132,11 +132,13 @@ namespace Crossing
         {
             private readonly Duel game;
             private readonly Peer?[] bySeat;
+            private readonly Func<int,Duel.WorldGeneration> publish;
 
             internal MatchPeers(Duel game)
             {
                 this.game = game;
                 bySeat = new Peer?[game.SeatCount];
+                publish = game.NetworkPublisher();
                 game.OrderChanged += Changed;
             }
 
@@ -164,18 +166,34 @@ namespace Crossing
 
             internal bool Publish(HostCadence cadence, Stopwatch clock, bool changed)
             {
+                int requested = 0;
                 for (int seat = 0; seat < bySeat.Length; seat++)
                 {
                     if (bySeat[seat] is not Peer peer) continue;
                     if (cadence.CanWait(game, seat, clock.ElapsedTicks, changed) && peer.CanDefer()) continue;
-                    if (!peer.Publish(out bool projected))
+                    if (!peer.Request(out bool due))
+                    {
+                        if (Depart(seat, peer)) return false;
+                        continue;
+                    }
+                    if (due) requested |= 1 << seat;
+                }
+                if (requested == 0) return true;
+
+                // One committed generation for exactly the readers with room.
+                // The transport owns only their immutable private projections.
+                var world = publish(requested);
+                for (int seat = 0; seat < bySeat.Length; seat++)
+                {
+                    if ((requested & (1 << seat)) == 0) continue;
+                    var peer = bySeat[seat]!;
+                    if (!peer.Send(world.View(seat), world.Number))
                     {
                         // A lost connection may change the result. Re-enter
                         // publication through the recording fence in that case.
                         if (Depart(seat, peer)) return false;
                         continue;
                     }
-                    if (!projected) continue;
                     cadence.Reported(seat, game.Tick, clock.ElapsedTicks);
                     if (!game.InPlay(seat)) Depart(seat, peer);
                 }
@@ -470,17 +488,14 @@ namespace Crossing
                 catch (Exception e) when (DuelWire.NetworkError(e)) { return Stop("input closed"); }
             }
 
-            internal bool Publish(out bool projected)
+            internal bool Request(out bool due)
             {
-                projected = false;
+                due = false;
                 if (match == null || release != null || Disconnect.Length != 0) return false;
-                if (!views.Request(match, viewer, out var view)) return Stop(views.Failure);
-                if (view == null) return true;
-                projected = true;
-                return Send(view);
+                return views.Request(match, viewer, out due) || Stop(views.Failure);
             }
 
-            public bool Send(DuelView? view)
+            public bool Send(DuelView? view, long source = 0)
             {
                 if (release != null || Disconnect.Length != 0) return false;
                 if ((view == null) != (match == null) || view != null &&
@@ -492,7 +507,7 @@ namespace Crossing
                      view.Paired && !RidgeRoster.PairedLobby(view, Side, match.Solo)))
                     return Stop("invalid viewer assignment");
                 ReportDue = false;
-                return views.Send(view) || Stop(views.Failure);
+                return views.Send(view, source) || Stop(views.Failure.Length == 0 ? "invalid publication" : views.Failure);
             }
 
             // Drain a departing seat's final decision without blocking survivors
@@ -512,8 +527,8 @@ namespace Crossing
         {
             // A replaceable state fences reliable decisions and the newest
             // authorized effects. Only the latter can expire under pressure.
-            private readonly Channel<(DuelView? View, long Through, long At, long Generation)> views =
-                Channel.CreateBounded<(DuelView?, long, long, long)>(new BoundedChannelOptions(1)
+            private readonly Channel<(DuelView? View, long Through, long At, long Generation, long Source)> views =
+                Channel.CreateBounded<(DuelView?, long, long, long, long)>(new BoundedChannelOptions(1)
                 {
                     SingleReader = true,
                     AllowSynchronousContinuations = false,
@@ -523,7 +538,7 @@ namespace Crossing
             private readonly Queue<(long Sequence, RidgeOrderResult Result)> outcomes =
                 new Queue<(long, RidgeOrderResult)>();
             private int queuedSerial, sentSerial, eventTick, expired;
-            private long queuedOrders, sentOrders, queuedGeneration, releasedGeneration;
+            private long queuedOrders, sentOrders, queuedGeneration, releasedGeneration, lastSource;
             private int viewer = -1, active, revoked;
             private bool deferred, completed;
             private volatile byte failed;
@@ -532,6 +547,7 @@ namespace Crossing
             internal long SentBytes, SentFrames, LastSend, MaxAge, MaxEventAge, DrainTicks;
             private long offered, acknowledged, resetThrough;
             internal long SentChanges;
+            internal int SightingVisits { get; private set; }
             internal bool Queued => views.Reader.TryPeek(out _);
             internal long Acknowledged => Interlocked.Read(ref acknowledged);
             internal bool Acknowledge(long revision)
@@ -601,9 +617,9 @@ namespace Crossing
             // facts even when the socket is busy. The next poll retries demand
             // against the current world, including on a paused tick. A final
             // cut cannot wait for another poll, so it gets the single tail slot.
-            internal bool Request(Duel game, int seat, out DuelView? report)
+            internal bool Request(Duel game, int seat, out bool due)
             {
-                report = null;
+                due = false;
                 if (!game.Player(seat) || viewer >= 0 && seat != viewer) return Fail(DuelWire.EventFailure);
                 int serial = game.WatchSerial(seat), retired = game.EventsRetired(seat);
                 if (serial < queuedSerial || retired < revoked) return Fail(DuelWire.EventFailure);
@@ -628,20 +644,23 @@ namespace Crossing
                     if (completed || failed != 0) return false;
                     viewer = seat;
                     active = game.ActiveMask;
-                    deferred = queuedGeneration != releasedGeneration &&
-                        game.Winner == RidgeOutcome.Playing && game.InPlay(seat);
-                    if (deferred) return true;
+                    // Keep the demand live across skipped or failed preparation.
+                    // Only a successful handoff consumes it.
+                    deferred = true;
+                    due = queuedGeneration == releasedGeneration ||
+                        game.Winner != RidgeOutcome.Playing || !game.InPlay(seat);
+                    return true;
                 }
-                report = game.AuthorizedReport(seat);
-                return true;
             }
 
-            public bool Send(DuelView? view)
+            public bool Send(DuelView? view, long source = 0)
             {
                 long now = Stopwatch.GetTimestamp();
                 lock (pending)
                 {
                     if (completed || failed != 0) return false;
+                    if (source < 0 || source != 0 && (view == null || source <= lastSource || !view.Units.Closed) ||
+                        source == 0 && lastSource != 0) return false;
                     if (view != null)
                     {
                         if (view.PublicAudience || viewer >= 0 && view.Seat != viewer ||
@@ -653,7 +672,10 @@ namespace Crossing
                         revoked = view.EffectsThrough;
                         queuedGeneration++;
                     }
-                    return views.Writer.TryWrite((view, queuedOrders, now, queuedGeneration));
+                    if (!views.Writer.TryWrite((view, queuedOrders, now, queuedGeneration, source))) return false;
+                    lastSource = source;
+                    deferred = false;
+                    return true;
                 }
             }
 
@@ -735,12 +757,13 @@ namespace Crossing
                 using var output = new MemoryStream();
                 using var encoded = gzip ? new MemoryStream() : null;
                 using var changes = gzip ? new ReportChanges(policy) : null;
+                using var sightings = new DuelTransport.SightingRows();
                 using var writer = new BinaryWriter(output);
                 using var deadline = new CancellationTokenSource();
                 try
                 {
                     DuelTransport.Audience? audience = null;
-                    await foreach (var (view, through, at, generation) in views.Reader.ReadAllAsync())
+                    await foreach (var (view, through, at, generation, source) in views.Reader.ReadAllAsync())
                     {
                         if (failed != 0) break;
                         output.SetLength(0);
@@ -754,7 +777,8 @@ namespace Crossing
                             if (cut) changes?.Revoke();
                             audience = new DuelTransport.Audience(packet);
                             replaceable = !cut && events.Length == 0 && decisions.Length == 0 && packet.Winner == -1;
-                            DuelTransport.WriteReport(writer, Epoch, SentFrames + 1, packet, events, through, decisions);
+                            DuelTransport.WriteReport(writer, Epoch, SentFrames + 1, packet, events, through, decisions,
+                                source == 0 ? null : sightings, source);
                         }
                         var frame = output;
                         if (view != null)
@@ -772,6 +796,7 @@ namespace Crossing
                         if (view != null)
                         {
                             if (frame.GetBuffer()[0] == DuelTransport.Changes) Interlocked.Increment(ref SentChanges);
+                            SightingVisits = sightings.Visited;
                             lock (pending)
                             {
                                 while (pending.Count != 0 && pending.Peek().Event.Serial <= view.EventSerial)

@@ -386,16 +386,24 @@ namespace Crossing
 
         // All surveys update even when off screen. These reads must
         // leave the active perspective and its presentation cutoff untouched.
-        public DuelView Observe(int pov) => shown?.View(pov) ?? Report(game, pov);
+        public DuelView Observe(int pov) => shown?.View(pov) ?? lens.Observe(game,pov);
 
-        internal static DuelView Report(Duel match, int pov)
+        // Synchronous reads have no pending writer. A seek may install
+        // another Duel even at the same tick. Its ReportIdentity forces a
+        // cold cut without retaining any reference to the previous game.
+        internal sealed class Reports
         {
-            // Older seat-only recordings have no audience event streams.
-            // Opening one now would change the authoritative fingerprint.
-            if (match.CanWatch) return match.WatchReport(pov).PublishDetached();
-            Index(pov,match.SeatCount);
-            if (pov == All) throw new InvalidOperationException("This recording has no audience report.");
-            return match.View(pov).PublishDetached();
+            private Duel.WorldGeneration? prior;
+            internal DuelView Read(Duel match,int pov)
+            {
+                Index(pov,match.SeatCount);
+                bool full=pov==All;
+                if(full && !match.CanWatch) throw new InvalidOperationException("This recording has no audience report.");
+                var world=new Duel.WorldGeneration(match,prior,false,full ? 0 : 1<<pov,full);
+                var report=world.View(pov);
+                prior=world;
+                return report;
+            }
         }
 
         private readonly Lens lens = new Lens();
@@ -422,7 +430,9 @@ namespace Crossing
                 match.BeginWatchSightings();
             }
 
-            internal DuelView Read(Duel match,int pov) => Cut(Report(match,pov),pov);
+            private readonly Reports reports=new Reports();
+            internal DuelView Observe(Duel match,int pov) => reports.Read(match,pov);
+            internal DuelView Read(Duel match,int pov) => Cut(Observe(match,pov),pov);
             internal DuelView Cut(DuelView report,int pov)
             {
                 // Serial numbers are local to the incoming stream. Full and
@@ -508,15 +518,25 @@ namespace Crossing
         // Number, previous page ownership and every opened lens stay put.
         internal Func<WorldGeneration> WatchPublisher(bool? parallel=null)
         {
+            var stream=Publisher(true,parallel);
+            return () => stream(Participants.All);
+        }
+
+        // The host admits demand before publication. Reliable events travel
+        // with its own cursor, never a spectator history or a private copy.
+        internal Func<int,WorldGeneration> NetworkPublisher() => Publisher(false,null);
+
+        private Func<int,WorldGeneration> Publisher(bool watch,bool? parallel)
+        {
             WorldGeneration? current=null;
             int busy=0;
-            return () =>
+            return requested =>
             {
                 if(System.Threading.Interlocked.CompareExchange(ref busy,1,0)!=0)
-                    throw new InvalidOperationException("A Watch publisher already has a writer.");
+                    throw new InvalidOperationException("A publisher already has a writer.");
                 try
                 {
-                    var next=new WorldGeneration(this,current,parallel);
+                    var next=new WorldGeneration(this,current,parallel,requested,watch,!watch);
                     return current=next;
                 }
                 finally { System.Threading.Volatile.Write(ref busy,0); }
@@ -524,11 +544,6 @@ namespace Crossing
         }
 
         partial void PreparedViewer(int seat,(CampusReport Works,int Pad)[] homes);
-
-        // Transport acquires reliable events through its own cursor.
-        internal DuelView AuthorizedReport(int seat) => Player(seat)
-            ? PublishedRidgeView(seat,watch:true).PublishDetached()
-            : throw new ArgumentOutOfRangeException(nameof(seat));
 
         internal DuelView WatchReport(int pov)
         {

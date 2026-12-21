@@ -282,6 +282,115 @@ def observe(folder, args, fields):
     return device, comparison, features
 
 
+# Use producer labels, never the numeric layout of Duel.ColumnUse.
+ACTIVE_COLUMNS = frozenset("Due Spatial Movement Routing Knowledge Planning Reservations Impacts Publication".split())
+ACTIVE_LISTS = frozenset(("Knowledge", "Reservations"))
+
+
+def uses(value, mask, allowed):
+    names = [] if value == "None" else value.split("|")
+    require(len(set(names)) == len(names) == mask.bit_count() and set(names) <= allowed,
+            "Unknown or inconsistent native use labels")
+    return names
+
+
+def native_actors(text, cycles):
+    fields = ("worlds rows positionWrites vitalWrites allocations releases peakBytes liveBytes "
+              "bitSets nativeLists appends columns writtenLists phaseCopyBytes")
+    require(" attachedUses=" in text and " appendedUses=" in text,
+            "Missing native actor use labels. Raw masks alone cannot prove activation.")
+    actors = probes(text, "Watch native actors ", "playback " + fields + " attachedUses appendedUses")
+    require(len(actors) == cycles+1, "Missing or repeated native actor lifetime")
+    for cycle, row in enumerate(actors):
+        numbers(row, fields.split())
+        require(row["playback"] == "False" and row["worlds"] == 1 and row["liveBytes"] == 0
+                and row["allocations"] == row["releases"] > 0 and row["peakBytes"] > 0,
+                "Invalid or unretired live native storage")
+        row.update(cycle=cycle, playback=False)
+        row["attachedUses"] = uses(row["attachedUses"], row["columns"], ACTIVE_COLUMNS | {"Combat", "Threats"})
+        lists = row["appendedUses"] = uses(row["appendedUses"], row["writtenLists"], ACTIVE_LISTS | {"Combat"})
+        require(len(lists) <= min(row["nativeLists"], row["appends"]) and bool(lists) == bool(row["appends"]),
+                "Unattributed native list writes")
+    return actors
+
+
+def native_candidates(text, serial):
+    ready, = probes(text, "Candidate processor Burst ", "ready")
+    fields = "scalarWords vectorWords burstWords combatWords sightWords burstCombatWords burstSightWords"
+    row, = probes(text, "candidate ", "serial failed " + fields)
+    numbers(row, fields.split())
+    require(row["failed"] == "False" and row["serial"] == str(serial) and ready["ready"] == str(not serial)
+            and row["vectorWords"] == 0 and (not serial or row["burstWords"] == 0)
+            and row["burstSightWords"] <= row["sightWords"] and row["burstCombatWords"] <= row["combatWords"]
+            and row["burstWords"] == row["burstSightWords"] + row["burstCombatWords"]
+            and row["sightWords"] + row["combatWords"] == row["burstWords"] + row["scalarWords"],
+            "Failed or inconsistent candidate dispatch")
+    return dict(row, serial=serial, failed=False, ready=not serial)
+
+
+def native_projection(text, mode):
+    work, = probes(text, "Watch projection streams ", "partitions merged pending primary reflection")
+    numbers(work, ("partitions", "merged", "primary", "reflection"))
+    require(work["pending"] == "False" and work["primary"] + work["reflection"] == work["partitions"]
+            and work["reflection"] <= work["primary"] and (work["partitions"] or not work["merged"]),
+            "Incomplete projection stream join")
+    views = []
+    if re.search(r"^PROJECTION ", text, re.M):
+        views = probes(text, "PROJECTION ", "control checked primaryBurst mirror mirrorBurst")
+    burst = mode == "1"
+    for row in views:
+        numbers(row, ("checked",))
+        require(row["control"] == mode and row["checked"] > 0 and row["mirror"] in ("True", "False")
+                and row["primaryBurst"] == str(burst) and row["mirrorBurst"] == str(burst and row["mirror"] == "True"),
+                "Incorrect projection execution")
+    require(bool(work["primary"]) == (burst and bool(views)) and
+            bool(work["reflection"]) == (burst and any(v["mirror"] == "True" for v in views)),
+            "Projection streams disagree with observed lenses")
+    for row in views:
+        for key in ("primaryBurst", "mirror", "mirrorBurst"):
+            row[key] = row[key] == "True"
+    return dict(streams=dict(work, pending=False), checks=views)
+
+
+def native_traces(text, overrides, cycles):
+    candidates = overrides.get("CROSSING_CANDIDATE_TRACE")
+    projection = overrides.get("CROSSING_PROJECTION_CHECK")
+    serial = overrides.get("CROSSING_CANDIDATE_SERIAL")
+    require(candidates in (None, "0", "1") and serial in (None, "0", "1")
+            and projection in (None, "0", "1", "managed"), "Unexpected native trace mode")
+    result = {}
+    if candidates == "1":
+        result["candidates"] = native_candidates(text, serial == "1")
+    else:
+        require(not re.search(r"^(?:candidate |Candidate processor Burst )", text, re.M), "Unrequested candidate trace")
+    if projection in ("1", "managed"):
+        result["projection"] = native_projection(text, projection)
+    else:
+        require(not re.search(r"^PROJECTION ", text, re.M), "Unrequested projection trace")
+    if result:
+        result["actors"] = native_actors(text, cycles)
+    return result
+
+
+def require_activation(native, *, crossfire=False):
+    """Qualify focused live coverage. Empty cohorts can be valid captures without proving execution."""
+    require({"actors", "projection", "candidates"} <= native.keys() and len(native["actors"]) >= 2,
+            "Missing native activation traces")
+    for row in native["actors"]:  # warmup and every measured lifetime
+        require(min(row[key] for key in ("rows", "positionWrites", "vitalWrites", "bitSets")) > 0
+                and ACTIVE_COLUMNS <= set(row["attachedUses"]) and ACTIVE_LISTS <= set(row["appendedUses"]),
+                "Insufficient native column or list activity")
+        if crossfire:
+            require("Combat" in row["attachedUses"] and "Combat" in row["appendedUses"],
+                    "Missing crossfire list activity")
+    work = native["projection"]["streams"]
+    require(min(work["primary"], work["reflection"], work["merged"]) > 0, "Missing paired projection coverage")
+    # Candidate counters are process totals. Directed damage is not auto-target evidence.
+    require(native["candidates"]["burstSightWords"] > 0, "No compiled sight words")
+    if crossfire:
+        require(native["candidates"]["burstCombatWords"] > 0, "No compiled auto-combat words")
+
+
 def configuration(folder, args, run, text, runtime, device, differences):
     """Separate intentional controls from observed activation and unavailable evidence."""
     paths, _, _ = watch_experiment.check_paths(
@@ -318,9 +427,13 @@ def configuration(folder, args, run, text, runtime, device, differences):
         unknown.append("offlineCombatSignal")
     if run["architecture"] == "unknown":
         unknown.append("architecture")
+    executions = dict(**watch_experiment.execution(text, paths), walkerSnapshots=walkers)
+    traces = native_traces(text, device["overrides"], args.cycles)
+    if traces:
+        executions["native"] = traces
     return dict(profile=args.configuration, scope="offscreen", diagnostic=diagnostic,
                 declaredDifferences=declared, observed=observed, unknown=unknown,
-                executions=dict(**watch_experiment.execution(text, paths), walkerSnapshots=walkers))
+                executions=executions)
 
 
 def retained(folder):

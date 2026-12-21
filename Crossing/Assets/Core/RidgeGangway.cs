@@ -218,7 +218,7 @@ namespace Crossing
                     var p=shore.Landing;
                     var map=TravelFor(seat);
                     if(!map.Contains(order.X,order.Y) || !RidgeConvoy.Fits(map,crew.Kind,order.X,order.Y) ||
-                       FieldRoute(p.X,p.Y,order.X,order.Y,map,crew.Kind)==null) return false;
+                       FieldRoute(p.X,p.Y,order.X,order.Y,map,crew.Kind,this)==null) return false;
                     crew.TargetX=order.X;
                     crew.TargetY=order.Y;
                     crew.State=Work.Move;

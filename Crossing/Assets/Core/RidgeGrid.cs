@@ -127,15 +127,17 @@ namespace Crossing
         // Rebuild for each observation. A paused order, a volley or a lost
         // operator can change the answer without a new clock tick. Retain no
         // budgets or power priorities across either allocation boundary.
-        private void GridBudgetFor(int seat, GridBudget budget)
+        private void GridBudgetFor(int seat, GridBudget budget,SurveyCost? cost=null)
         {
             budget.Reset();
             bool preferred=false, clinics=false;
             int count=0, depotPower=0;
             using var sites = new RidgeCapacity.Scratch<GridLoad>(Math.Min(units.Sites.Count,RidgeCapacity.Sites));
             var loads = sites.Items;
+            if(cost!=null) cost.LoadSlots+=loads.Length;
             foreach (var u in units.Sites)
             {
+                if(cost!=null) cost.GridSites++;
                 if (u.Seat!=seat || u.Health<=0 || u.BuildTicks!=0) continue;
                 if (u.Kind==Hull.Base)
                 {
@@ -161,6 +163,7 @@ namespace Crossing
                     // Unusual staged rosters can exceed the installed site
                     // envelope. Never truncate a valid load or grow the stack.
                     var expanded=new GridLoad[units.Sites.Count];
+                    if(cost!=null) cost.LoadSlots+=expanded.Length;
                     loads.CopyTo(expanded);
                     loads=expanded;
                 }
@@ -171,29 +174,30 @@ namespace Crossing
             budget.PowerSupply+=depotPower;
             SupplyWorks(seat,budget,depotPower);
             // Mobile processions draw on their own service pass.
-            if(units.ForSeat(seat).Landmarks.Count!=0) LandmarkBudget(seat,budget);
+            if(units.ForSeat(seat).Landmarks.Count!=0) LandmarkBudget(seat,budget,cost);
             if(count!=0)
             {
                 var active=loads.Slice(0,count);
-                if(preferred) RequestGrid(seat,budget,active,true);
-                RequestGrid(seat,budget,active,false);
+                if(preferred) RequestGrid(seat,budget,active,true,cost);
+                RequestGrid(seat,budget,active,false,cost);
             }
-            CivicBudget(seat,budget,clinics);
+            CivicBudget(seat,budget,clinics,cost);
         }
 
         // Priority before category, then original roster order. Never reserve
         // compute for a disconnected site or split a joint request.
-        private void RequestGrid(int seat,GridBudget budget,ReadOnlySpan<GridLoad> loads,bool first)
+        private void RequestGrid(int seat,GridBudget budget,ReadOnlySpan<GridLoad> loads,bool first,SurveyCost? cost)
         {
             int priority=gridPriority[seat];
-            RequestCategory(budget,loads,first,priority);
-            if(priority!=RidgeGrid.Production) RequestCategory(budget,loads,first,RidgeGrid.Production);
-            if(priority!=RidgeGrid.Defence) RequestCategory(budget,loads,first,RidgeGrid.Defence);
-            if(priority!=RidgeGrid.Research) RequestCategory(budget,loads,first,RidgeGrid.Research);
+            RequestCategory(budget,loads,first,priority,cost);
+            if(priority!=RidgeGrid.Production) RequestCategory(budget,loads,first,RidgeGrid.Production,cost);
+            if(priority!=RidgeGrid.Defence) RequestCategory(budget,loads,first,RidgeGrid.Defence,cost);
+            if(priority!=RidgeGrid.Research) RequestCategory(budget,loads,first,RidgeGrid.Research,cost);
         }
 
-        private void RequestCategory(GridBudget budget,ReadOnlySpan<GridLoad> loads,bool first,int category)
+        private void RequestCategory(GridBudget budget,ReadOnlySpan<GridLoad> loads,bool first,int category,SurveyCost? cost)
         {
+            if(cost!=null) cost.GridRequests+=loads.Length;
             foreach(var load in loads)
             {
                 if ((load.Categories&(1<<category))==0 || (load.Mode==RidgeGrid.First)!=first) continue;
@@ -443,16 +447,16 @@ namespace Crossing
             private readonly Dictionary<int,int>? partners;
             private readonly Dictionary<int,(int Wreck,bool Capturing)>? recovery;
 
-            internal GridForecast(Duel game,int seat,Dictionary<int,(int Wreck,bool Capturing)>? captured,bool staged)
+            internal GridForecast(Duel game,int seat,Dictionary<int,(int Wreck,bool Capturing)>? captured,bool staged,SurveyCost? cost=null)
             {
                 var budget=game.gridPreview;
-                game.GridBudgetFor(seat,budget);
+                game.GridBudgetFor(seat,budget,cost);
                 priority=game.gridPriority[seat];
                 salvaged=game.salvaged[seat];
                 power=budget.PowerSupply; demand=budget.PowerDemand; used=budget.PowerUsed;
                 compute=budget.ComputeSupply; requested=budget.ComputeDemand; assigned=budget.ComputeUsed;
                 held=budget.Held.Count==0 ? null : new Dictionary<int,byte>(budget.Held);
-                partners=game.ClinicPartners(seat);
+                partners=game.ClinicPartners(seat,cost);
                 recovery=captured;
                 if(staged) return;
                 foreach(var actor in game.units.ForSeat(seat).Actors)

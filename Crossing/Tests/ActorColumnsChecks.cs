@@ -21,6 +21,7 @@ namespace Crossing
                 for(int row=0;row<hot.Count;row++)
                 {
                     var a=hot.At(row);
+                    Check(units[hot.Rank(row)]==a,"inverse rank");
                     Check(a.Row==row && a.Generation>0 && Find(a.Id)==a && hot.Resolve(a.Key)==a,"stale or missing row");
                 }
             }
@@ -38,19 +39,29 @@ namespace Crossing
             var version=units.MembershipVersion;
             ulong at=hot.PositionVersion,condition=hot.VitalVersion;
             hot.ClearKnowledgeDirty();
+            hot.ClearReportDirty();
+            var mark=hot.ClearedReportVersion;
+            Check(mark==hot.ReportVersion && hot.ReportDirty[row>>5]==0,"stale presentation reader");
             ulong knowledge=hot.KnowledgeVersion;
             tail.X=tail.X+0.25;
             Check(hot.KnowledgeVersion==knowledge && hot.KnowledgeDirty[row>>5]==0,"sub-cell move dirtied rounded sight");
+            Check(hot.ReportVersion!=mark && hot.ReportDirty[row>>5]==(1u<<(row&31)),"missed subcell motion");
             tail.BuildTicks++;
             Check(hot.PositionVersion==at+1 && hot.VitalVersion==condition+1 &&
                 hot.X[row]==tail.X && hot.BuildTicks[row]==tail.BuildTicks,"write-through or revision");
             Check(hot.KnowledgeVersion>knowledge && hot.KnowledgeDirty[row>>5]==(1u<<(row&31)),"completion edge did not dirty sight");
             hot.ClearKnowledgeDirty();
+            Check(hot.ReportDirty[row>>5]!=0 && hot.ClearedReportVersion==mark,"knowledge consumed publication");
+            hot.ClearReportDirty();
+            mark=hot.ReportVersion;
             knowledge=hot.KnowledgeVersion;
             tail.Y=hot.Y[row]; tail.Health=hot.Health[row];
             Check(hot.PositionVersion==at+1 && hot.VitalVersion==condition+1,"no-op changes a revision");
+            Check(mark==hot.ReportVersion && hot.ReportDirty[row>>5]==0,"no-op dirtied presentation");
             tail.TargetX++; tail.GatherLoad++; tail.EscortId=actor.Id;
             Check(knowledge==hot.KnowledgeVersion,"unrelated orders dirtied observation");
+            Check(hot.ReportDirty[row>>5]==(1u<<(row&31)),"private update skipped publication");
+            hot.ClearReportDirty();
             tail.Heading++;
             Check(hot.KnowledgeDirty[row>>5]==(1u<<(row&31)),"heading change missed its reader");
             var iter=units.GetEnumerator();
@@ -63,6 +74,9 @@ namespace Crossing
             Check(hot.Resolve(previous)==tail && tail.Row!=row && hot.TargetX[tail.Row]==tail.TargetX &&
                 hot.GatherLoad[tail.Row]==1 && hot.EscortId[tail.Row]==actor.Id &&
                 units.Select(a=>a.Id).SequenceEqual(priorOrder),"moved row changed order or payload");
+            Check((hot.ReportDirty[tail.Row>>5]&(1u<<(tail.Row&31)))!=0,"moved row lost dirty state");
+            try { hot.DirtyReport(hot.Count); throw new Exception("stale report row accepted"); }
+            catch(ArgumentOutOfRangeException) { }
             var x=tail.X;
             var replacement=RidgeAdd(actor.Seat,Hull.Worker,(actor.MapX,actor.MapY));
             Check(replacement.Key.Slot==first.Slot && replacement.Generation!=first.Generation &&

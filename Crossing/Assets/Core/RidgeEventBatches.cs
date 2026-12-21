@@ -145,8 +145,8 @@ namespace Crossing
         // and deaths remain authoritative simulation writes, outside this log.
         private sealed class ImpactBatch
         {
-            private uint[] ready=Array.Empty<uint>();
-            private Impact[] records=Array.Empty<Impact>();
+            private readonly PhaseColumn<uint> ready=new(ColumnUse.Impacts,bits:true);
+            private readonly PhaseColumn<Impact> records=new(ColumnUse.Impacts);
             private int count;
             private readonly Duel owner;
             private int tick;
@@ -155,12 +155,11 @@ namespace Crossing
             {
                 if(count!=0 || actors<=0 || actors>reserve)
                     throw new InvalidOperationException("Invalid volley range.");
-                if(records.Length<actors)
-                {
-                    int n=Math.Min(reserve,Math.Max(actors,records.Length*2));
-                    records=new Impact[n];
-                    ready=new uint[CandidateWords(n)];
-                }
+                int length=records.Length<actors ? Math.Min(reserve,Math.Max(actors,records.Length*2)) : records.Length;
+                records.Reserve(owner,length);
+                // Publish the live range only after both backing stores
+                // succeeded. No allocator is trusted to return zeroed bits.
+                ready.Reserve(owner,CandidateWords(length)).Slice(0,CandidateWords(actors)).Clear();
                 count=actors;
                 tick=owner.Tick;
             }
@@ -187,7 +186,7 @@ namespace Crossing
             internal void Release()
             {
                 if(count==0) return;
-                Array.Clear(ready,0,CandidateWords(count));
+                ready.Span.Slice(0,CandidateWords(count)).Clear();
                 count=0;
             }
         }

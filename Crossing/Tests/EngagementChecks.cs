@@ -22,6 +22,111 @@ namespace Crossing
                 work.Count==0 && surfaces.Count==0;
 
             partial void PreparedBlock(int block) => AfterWrite?.Invoke(block);
+
+            internal static void CheckFaces(Unit actor,RidgeBody body)
+            {
+                Span<Surface> pieces=stackalloc Surface[body.Parts];
+                for(int i=0;i<pieces.Length;i++)
+                    pieces[i]=new Surface(actor,body.Part(i),body.X,body.Y);
+                var pose=new Pose(actor,0,pieces.Length);
+                foreach(int dx in new[]{-actor.Range,0,actor.Range})
+                foreach(int dy in new[]{-actor.Range,0,actor.Range})
+                {
+                    int x=body.X+dx,y=body.Y+dy;
+                    var expected=RidgeBody.Point(x,y).To(body);
+                    var hit=Line(pieces,pose,x,y,body.X,body.Y);
+                    if(hit.X!=x || hit.Y!=y || hit.TX!=expected.TX || hit.TY!=expected.TY)
+                        throw new InvalidOperationException("Packed firing face changed the impact position");
+                    for(int i=0;i<body.Parts;i++)
+                    {
+                        // Independent scalar projection, including oriented
+                        // corner rounding and a rotated dock's local offset.
+                        var part=body.Part(i).Core;
+                        double angle=part.Heading*(Math.PI/1800);
+                        double c=Math.Round(Math.Cos(angle),10),s=Math.Round(Math.Sin(angle),10);
+                        double u=Math.Clamp(c*(x-part.X)+s*(y-part.Y),-part.LocalHalfX,part.LocalHalfX);
+                        double v=Math.Clamp(c*(y-part.Y)-s*(x-part.X),-part.LocalHalfY,part.LocalHalfY);
+                        if(part.Nearest(x,y)!=(part.X+(int)Math.Round(c*u-s*v),part.Y+(int)Math.Round(s*u+c*v)))
+                            throw new InvalidOperationException("Rotated face drift");
+                    }
+                }
+            }
+        }
+
+        private sealed class VolleyAllocator : IActorAllocator
+        {
+            internal readonly GridAllocator Storage=new();
+            internal bool ShortPick,ShortImpactMask;
+            internal int IssuedPicks,IssuedLists;
+            private bool impact;
+            public IActorList<T> AllocateList<T>(int capacity) where T:unmanaged
+            {
+                IssuedLists++;
+                return Storage.AllocateList<T>(capacity);
+            }
+            public IActorColumn<T> Allocate<T>(int length,bool bits=false) where T:unmanaged
+            {
+                if(typeof(T)==typeof(Engagements.Pick))
+                {
+                    IssuedPicks++;
+                    if(ShortPick) { ShortPick=false; length--; }
+                }
+                if(typeof(T)==typeof(Impact)) impact=true;
+                else if(impact && bits)
+                {
+                    impact=false;
+                    if(ShortImpactMask) { ShortImpactMask=false; length--; }
+                }
+                return Storage.Allocate<T>(length,bits);
+            }
+        }
+
+        internal void CheckVolleyGrowth(Duel reference)
+        {
+            StageEngagementComparison(false);
+            reference.StageEngagementComparison(true);
+            var allocator=new VolleyAllocator();
+            using(var lease=OwnActorColumns(allocator))
+            {
+                // Warm all engagement columns without firing. Then grow the
+                // field and fail the pick allocation after poses succeeded.
+                EnterPhase(RidgePhase.Combat);
+                try
+                {
+                    PrepareCandidates(Phase);
+                    if(PrepareEngagements()==null) throw new InvalidOperationException("No engagement control");
+                }
+                finally { engagements?.Release(); EnterPhase(RidgePhase.Idle); }
+                StageSensorReserve();
+                reference.StageSensorReserve();
+                var frozen=SaveState();
+                void Reject()
+                {
+                    try { CheckedVolley(_=>{},false); }
+                    catch(InvalidOperationException e) when(e.Message=="Incomplete phase column.")
+                    {
+                        if(!SaveState().SequenceEqual(frozen))
+                            throw new InvalidOperationException("Failed allocation spent or credited a shot");
+                        return;
+                    }
+                    throw new InvalidOperationException("A short volley column was accepted");
+                }
+                allocator.ShortPick=true;
+                Reject();
+                if(allocator.ShortPick || allocator.IssuedPicks!=2)
+                    throw new InvalidOperationException("Missed the pair-growth failure");
+                allocator.ShortImpactMask=true;
+                Reject();
+                if(allocator.ShortImpactMask || allocator.IssuedPicks!=3)
+                    throw new InvalidOperationException("Failed to recover picks or reach the impact mask");
+                int issued=allocator.IssuedLists;
+                CheckedVolley(_=>{},false);
+                reference.CheckedVolley(_=>{},false);
+                if(!SaveState().SequenceEqual(reference.SaveState()) || allocator.IssuedPicks!=3 ||
+                    allocator.IssuedLists!=issued || issued<2)
+                    throw new InvalidOperationException("Retry changed shot order or replaced live storage");
+            }
+            if(allocator.Storage.Live!=0) throw new InvalidOperationException("Volley storage was not released");
         }
 
         internal void CheckedVolley(Action<int> afterWrite,bool advance)
@@ -57,6 +162,9 @@ namespace Crossing
             var gun=Find(shooter)!;
             gun.FiringAt=old;
             var rival=Find(entrant)!;
+            foreach(var kind in new[]{Hull.Base,Hull.Tower,Hull.Cutter,Hull.Dock})
+                Engagements.CheckFaces(gun,RidgeBody.From(kind,gun.MapX,gun.MapY,371,3,-2,
+                    sides[gun.Seat],Scale));
             EnterPhase(RidgePhase.Combat);
             var batch=new Engagements();
             try
@@ -355,6 +463,7 @@ namespace Crossing
             }
 
             Start().CheckEngagementPreparation();
+            Start().CheckVolleyGrowth(Start());
             Start().CheckBlockedEngagement();
             Start().CheckBookingChanges();
             var sight=Start();

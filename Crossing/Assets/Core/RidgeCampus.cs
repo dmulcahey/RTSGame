@@ -180,7 +180,7 @@ namespace Crossing
                     var wing=k.HasWing(sides[s]) ? CampusReport.Service(s,layout) : main;
                     sight.Grid.WorksObservers(main,wing,sight.Rows);
                 }
-                else sight=default;
+                else sight=new MapSight(null,default,cost:sight.Cost);
                 var scan=new ObserverScan(this,observer,sight);
                 bool seen=false;
                 while(scan.Next(out var u,out _))

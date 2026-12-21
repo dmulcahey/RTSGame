@@ -1,3 +1,4 @@
+from functools import partial
 import hashlib
 import tempfile
 import unittest
@@ -6,6 +7,9 @@ from pathlib import Path
 import discovery
 import runner
 import scorecard
+
+
+fixture_grade = partial(scorecard.grade, rate=30, think=60, timeout=2)
 
 
 class ProofTests(unittest.TestCase):
@@ -66,7 +70,7 @@ class ProofTests(unittest.TestCase):
         self.assertEqual(rows[0]["kind"], "health-range")
         receipt = dict(fault="diverge", tick=18, target=dict(actor=5, health=11, maximum=10))
         def outcome(report=alert, evidence=rows, trigger=receipt):
-            return scorecard.grade("diverge", report, evidence, trigger)["result"]
+            return fixture_grade("diverge", report, evidence, trigger)["result"]
         self.assertEqual(outcome(), "detected")
         self.assertEqual(outcome(trigger=None), "not-exercised")
         self.assertEqual(outcome(trigger=dict(receipt, tick=19)), "invalid")
@@ -74,12 +78,12 @@ class ProofTests(unittest.TestCase):
         self.assertEqual(outcome(report=dict(alert, status="invalid")), "invalid")
         self.assertEqual(outcome(evidence=[]), "missed")
         self.assertEqual(outcome(evidence=[dict(kind="abnormal-exit")]), "misclassified")
-        self.assertEqual(scorecard.grade("none", alert, rows, None)["result"], "false-positive")
+        self.assertEqual(fixture_grade("none", alert, rows, None)["result"], "false-positive")
 
     def test_unrelated_refusal_cannot_pass(self):
         report = dict(status="passed", kind="window", tick=600)
         lead = dict(kind="repeated-refusal", seat=0, action="Gather", actor=10, tick=220)
-        score = scorecard.grade("loop", report, [lead], dict(fault="loop", tick=1, target=dict(actor=2147483647, seat=0, action="March")))
+        score = fixture_grade("loop", report, [lead], dict(fault="loop", tick=1, target=dict(actor=2147483647, seat=0, action="March")))
         self.assertEqual(score["result"], "misclassified")
 
     def test_ranking_recurrence_and_replay(self):
@@ -107,17 +111,26 @@ class ProofTests(unittest.TestCase):
         report = dict(status="incident", kind="invariant", tick=15)
         rows = [dict(kind="health-range", actor=999, tick=15)]
         receipt = dict(fault="diverge", tick=15, target=dict(actor=1, health=11, maximum=10))
-        self.assertEqual(scorecard.grade("diverge", report, rows, receipt)["result"], "misclassified")
+        self.assertEqual(fixture_grade("diverge", report, rows, receipt)["result"], "misclassified")
 
     def test_unproven_denial(self):
         report = dict(status="passed", kind="window", tick=600)
         receipt = dict(fault="hold", tick=1, target=dict(actor=3, job=1, seat=0))
-        self.assertEqual(scorecard.grade("hold", report, [], receipt)["result"], "not-exercised")
+        self.assertEqual(fixture_grade("hold", report, [], receipt)["result"], "not-exercised")
         sample = dict(receipt["target"], since=1, tick=31, remaining=1, reason="project")
         report["denied"] = [sample]
-        self.assertEqual(scorecard.grade("hold", report, [], receipt)["result"], "not-exercised")
+        self.assertEqual(fixture_grade("hold", report, [], receipt)["result"], "not-exercised")
         sample["reason"] = "power"
-        self.assertEqual(scorecard.grade("hold", report, [], receipt)["result"], "clean")
+        self.assertEqual(fixture_grade("hold", report, [], receipt)["result"], "clean")
+        self.assertEqual(scorecard.grade("hold", report, [], receipt)["result"], "invalid")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runner.save(root / "case.json", dict(rate=45, thinkTicks=90))
+            runner.save(root / "manifest.json", dict(timeout=3))
+            limits = scorecard.budgets(root)
+            self.assertEqual(scorecard.grade("hold", report, [], receipt, **limits)["result"], "not-exercised")
+            sample["tick"] = sample["since"] + limits["rate"]
+            self.assertEqual(scorecard.grade("hold", report, [], receipt, **limits)["result"], "clean")
 
     def test_two_bad_ledgers(self):
         report = dict(status="incident", kind="invariant", tick=8,
@@ -147,8 +160,8 @@ class ProofTests(unittest.TestCase):
                  dict(kind="repeated-refusal", count=4, tick=550), 1)]:
             receipt = dict(fault=mode, tick=start, target=target)
             with self.subTest(mode=mode):
-                self.assertEqual(scorecard.grade(mode, report, [dict(row, **target)], receipt)["result"], "invalid")
+                self.assertEqual(fixture_grade(mode, report, [dict(row, **target)], receipt)["result"], "invalid")
         target = dict(actor=5, health=11, maximum=10)
         rows = [dict(kind="health-range", tick=15, **target), dict(kind="loaded-hold", tick=1)]
         receipt = dict(fault="diverge", tick=15, target=target)
-        self.assertEqual(scorecard.grade("diverge", report, rows, receipt)["result"], "false-positive")
+        self.assertEqual(fixture_grade("diverge", report, rows, receipt)["result"], "false-positive")

@@ -347,7 +347,7 @@ def scale(path, data):
     require(checked == data, "Changed scale result")
     fixed = dict(kind="scale", machine=machine(folder / "player.log"), cpus=job["cpus"],
                  features=feature_evidence.fixed(data["features"]),
-                 **pick(data, ("individuals", "cohorts", "distinct", "mode", "width", "height", "cpuHz", "vsync")))
+                 **pick(data, ("individuals", "cohorts", "distinct", "mode", "width", "height", "tickHz", "cpuHz", "vsync")))
     start = int(data["startTick"])
     fixed["incident"] = int(data["incidentTick"]) - start
     orders = measure.values(folder / "orders.csv")

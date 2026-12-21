@@ -107,12 +107,15 @@ namespace Crossing
 
         internal static Duel RestoreState(byte[] checkpoint) => RestoreState(checkpoint, RidgeScale.Default);
 
-        internal static Duel RestoreState(byte[] checkpoint, RidgeScaleSnapshot scale)
+        internal static Duel RestoreState(byte[] checkpoint, RidgeScaleSnapshot scale) =>
+            RestoreState(checkpoint,scale,checkpoint.Length);
+
+        private static Duel RestoreState(byte[] checkpoint,RidgeScaleSnapshot scale,int length)
         {
             CheckStateSize(checkpoint.Length);
-            using var input = new BinaryReader(new MemoryStream(checkpoint, false));
+            using var input = new BinaryReader(new MemoryStream(checkpoint,0,length,false));
             var game = Transfer(new MatchStream(input), null, scale);
-            MatchStream.Check(input.BaseStream.Position == checkpoint.Length, "Unexpected data after checkpoint.");
+            MatchStream.Check(input.BaseStream.Position == length, "Unexpected data after checkpoint.");
             return game;
         }
 

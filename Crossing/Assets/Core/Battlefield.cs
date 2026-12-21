@@ -5,6 +5,35 @@ using System.Collections.Generic;
 
 namespace Crossing
 {
+    public sealed partial class Duel
+    {
+        // Match-owned searches never lend native storage to a map or a
+        // thread cache. The actor lease retires their columns at the join.
+        private readonly Battlefield.RouteStorage routeStorage=new();
+        internal Battlefield.RouteStorage Navigation => routeStorage;
+
+        // Standalone previews retain managed graph rows. A live table is
+        // instead bound to one match and uses the allocator of that match.
+        internal sealed class RouteColumn<T> where T:unmanaged
+        {
+            private readonly PhaseColumn<T> rows;
+            private T[]? preview;
+            internal RouteColumn(bool bits=false) => rows=new PhaseColumn<T>(ColumnUse.Routing,bits);
+            internal Span<T> Span => preview==null ? rows.Span : preview.AsSpan();
+            internal Span<T> Reserve(Duel? game,int count,int keep=0)
+            {
+                if(game!=null) return rows.Reserve(game,count,keep);
+                if(preview==null || preview.Length<count)
+                {
+                    var next=new T[count];
+                    if(keep!=0) preview!.AsSpan(0,keep).CopyTo(next);
+                    preview=next;
+                }
+                return preview.AsSpan(0,count);
+            }
+        }
+    }
+
     public static partial class Battlefield
     {
         // A map owns its ordered boxes. Quantize the four endpoint tests,
@@ -170,6 +199,82 @@ namespace Crossing
         // clearings. Walls, site arrays and clearance can still differ even
         // when map identity matches. Only static land edges enter the rows.
         [ThreadStatic] private static CornerRows[]? recent;
+
+        internal sealed class RouteStorage
+        {
+            internal readonly CornerRows[] Tables=new CornerRows[CornerRows.Tables];
+            internal readonly Duel.RouteColumn<Corner> Search=new();
+            internal readonly Duel.RouteColumn<uint> Closed=new(bits:true);
+            internal readonly Duel.RouteColumn<Turn> Turns=new();
+            private int inUse;
+
+            internal readonly ref struct Lease
+            {
+                private readonly RouteStorage? owner;
+                internal Lease(RouteStorage? owner)
+                {
+                    this.owner=owner;
+                    if(owner!=null && System.Threading.Interlocked.Exchange(ref owner.inUse,1)!=0)
+                        throw new InvalidOperationException("A route search still owns the match columns.");
+                }
+                public void Dispose()
+                {
+                    if(owner!=null) System.Threading.Volatile.Write(ref owner.inUse,0);
+                }
+            }
+        }
+
+        // The caller must dispose after its last span read. Preview-only
+        // searches keep the original pooled scratch lifetime.
+        private readonly ref struct SearchRows<T> where T:unmanaged
+        {
+            private readonly T[]? rental;
+            internal readonly Span<T> Items;
+            internal SearchRows(Duel? game,Duel.RouteColumn<T>? store,int count)
+            {
+                rental=store==null ? ArrayPool<T>.Shared.Rent(count) : null;
+                Items=store==null ? rental.AsSpan(0,count) : store.Reserve(game,count);
+            }
+            public void Dispose()
+            {
+                if(rental!=null) ArrayPool<T>.Shared.Return(rental,clearArray:true);
+            }
+        }
+
+        // Append the approach to the arrival stack in travel order. All
+        // component searches are complete before borrowing their turn rows.
+        internal static void Prepend(Duel? game,Stack<(int X,int Y)> path,Stack<(int X,int Y)> approach,
+            double? skipX=null,double skipY=0) =>
+            Join(game,path,approach,null,skipX,skipY);
+
+        // A final straight leg goes below the existing turns. The scratch
+        // holds all approach points before we reuse the caller's stack.
+        internal static void Append(Duel? game,Stack<(int X,int Y)> path,(int X,int Y) destination) =>
+            Join(game,path,path,destination,null,0);
+
+        private static void Join(Duel? game,Stack<(int X,int Y)> path,Stack<(int X,int Y)> approach,
+            (int X,int Y)? destination,double? skipX,double skipY)
+        {
+            using var lease=new RouteStorage.Lease(game?.Navigation);
+            using var scratch=new SearchRows<Turn>(game,game?.Navigation.Turns,approach.Count);
+            var steps=scratch.Items;
+            int end=0;
+            foreach(var p in approach) steps[end++]=new Turn(p.X,p.Y,0);
+            if(destination.HasValue)
+            {
+                path.Clear();
+                path.Push(destination.Value);
+            }
+            for(int i=end-1;i>=0;--i)
+                if(i>0 || steps[i].X!=skipX || steps[i].Y!=skipY) path.Push((steps[i].X,steps[i].Y));
+        }
+
+        internal readonly struct Turn
+        {
+            internal readonly int X,Y,Row;
+            internal Turn(int x,int y,int row) { X=x; Y=y; Row=row; }
+        }
+
         static partial void RouteWork(bool reusedEdge);
         static partial void RoutePass(bool limited, int candidates);
         static partial void RouteCopied();
@@ -177,19 +282,25 @@ namespace Crossing
         static partial void RouteGuided(bool built);
         static partial void SectorWork(bool built);
         static partial void PortalVisits(int visits);
-        private sealed class CornerRows
+        internal sealed class CornerRows
         {
-            // Four tables share 1 MiB of edge bits per thread. Two bits per
+            // Four tables share at most 1 MiB of edge bits. Two bits per
             // directed edge give a table 1024 corners. Overflow uses Clear.
-            private const int Tables=4;
+            internal const int Tables=4;
             internal const int Limit=1024;
             internal SharedDestination? Destination;
             // Keep the original insertion order, including duplicate tangents.
-            // Four bounded tables own at most 48 KiB of point data per thread.
-            internal (int X,int Y,int Row)[]? Corners;
+            // Four bounded tables own at most 48 KiB of point data.
+            internal readonly Duel.RouteColumn<Turn> Corners=new();
+            internal int Prepared;
+            internal readonly Duel.RouteColumn<double> Distance=new();
+            internal readonly Duel.RouteColumn<ushort> Portals=new();
             internal double Extent;
             internal SectorField? Field;
-            private readonly byte[][] cells=new byte[Limit][];
+            // Two bits encode unknown, clear and blocked directed edges.
+            private const int RowWords=Limit/16;
+            private readonly Duel.RouteColumn<uint> cells=new(bits:true);
+            private int rows;
             private readonly Dictionary<(int,int),int> index=new();
             private readonly WeakReference<RidgeMap> owner;
             private int halfX,halfY;
@@ -197,10 +308,10 @@ namespace Crossing
 
             private CornerRows(RidgeMap map) => owner=new WeakReference<RidgeMap>(map);
 
-            internal static CornerRows? Get(RidgeMap map,(int,int,int,int)[] geometry,int hx,int hy)
+            internal static CornerRows? Get(Duel? game,RidgeMap map,(int,int,int,int)[] geometry,int hx,int hy)
             {
                 if(geometry.Length>Limit || map.Structures.Length>Limit || map.Supports.Length>Limit) return null;
-                var pool=recent??=new CornerRows[Tables];
+                var pool=game?.Navigation.Tables ?? (recent??=new CornerRows[Tables]);
                 int slot=0;
                 while(slot<Tables && pool[slot] is { } row)
                 {
@@ -221,17 +332,23 @@ namespace Crossing
                     table.owner.SetTarget(map);
                     table.halfX=hx; table.halfY=hy;
                     table.walls=null;
-                    table.Corners=null;
+                    table.Prepared=0;
                     table.Field=null;
                     table.Destination=null;
                     return null;
                 }
                 // Owner identity fixes both site lists. The caller still owns geometry.
-                if(table.walls!=null) return table;
+                if(table.walls!=null)
+                {
+                    // On first binding after a managed opening, keep only
+                    // initialized edge rows. Later borrows take a span.
+                    if(table.rows>0) table.cells.Reserve(game,table.rows*RowWords,table.rows*RowWords);
+                    return table;
+                }
                 table.walls=((int,int,int,int)[])geometry.Clone();
                 table.Destination=null;
                 table.index.Clear();
-                foreach(var line in table.cells) if(line!=null) Array.Clear(line,0,line.Length);
+                table.rows=0;
                 return table;
             }
 
@@ -244,14 +361,21 @@ namespace Crossing
                 return id;
             }
 
-            internal bool Allows(RidgeMap survey,WallIndex? index,int from,int to,double x,double y,int tx,int ty)
+            internal bool Allows(Duel? game,RidgeMap survey,WallIndex? index,int from,int to,double x,double y,int tx,int ty)
             {
-                var line=cells[from]??=new byte[Limit/4];
-                int at=to>>2, shift=(to&3)*2;
-                int value=(line[at]>>shift)&3;
+                if(from>=rows)
+                {
+                    int size=Math.Min(Limit,Math.Max(from+1,rows*2));
+                    int kept=rows*RowWords;
+                    cells.Reserve(game,size*RowWords,kept).Slice(kept).Clear();
+                    rows=size;
+                }
+                int shift=(to&15)*2;
+                ref uint word=ref cells.Span[from*RowWords+(to>>4)];
+                uint value=(word>>shift)&3;
                 if(value!=0) { RouteWork(true); return value==1; }
                 bool free=Clear(walls!,x,y,tx,ty,survey:survey,halfX:halfX,halfY:halfY,index:index);
-                line[at]|=(byte)((free?1:2)<<shift);
+                word|=(free ? 1u : 2u)<<shift;
                 return free;
             }
         }
@@ -264,26 +388,24 @@ namespace Crossing
         // has a different formation slot. Link two local sectors through
         // their possible turning points. The graph's owner fixes the survey,
         // permissions and body dimensions. Never mix in parked tangents.
-        private sealed class SectorField
+        internal sealed class SectorField
         {
             // A sector spans a square regional group at ordinary pitch.
             // Its size affects work only. Keep one pair and at most one
             // ushort per graph point, including the query's goal slot.
             private static readonly double radius=
                 Math.Ceiling(Math.Sqrt(RidgeFormation.RegionalMinimum))*RidgeFormation.DefaultPitch/2;
-            private readonly ushort[] portals;
             private double left,right,top,bottom,west,east,north,south;
             private int count=-1;
 
-            internal SectorField(int length) => portals=new ushort[length];
-
-            internal ReadOnlySpan<ushort> Select(double x,double y,int tx,int ty,
-                ReadOnlySpan<(int X,int Y,int Row)> points)
+            internal ReadOnlySpan<ushort> Select(Duel? game,Duel.RouteColumn<ushort> field,
+                double x,double y,int tx,int ty,ReadOnlySpan<Turn> points)
             {
                 if(count>=0 && x>=left && x<=right && y>=top && y<=bottom &&
                     tx>=west && tx<=east && ty>=north && ty<=south)
                 {
                     bool build=count==0;
+                    var portals=field.Reserve(game,points.Length,count);
                     if(build)
                     {
                         // The furthest pair bounds every local search ceiling.
@@ -301,7 +423,7 @@ namespace Crossing
                         }
                     }
                     SectorWork(build);
-                    return portals.AsSpan(0,count);
+                    return portals.Slice(0,count);
                 }
                 left=x-radius; right=x+radius; top=y-radius; bottom=y+radius;
                 west=tx-radius; east=tx+radius; north=ty-radius; south=ty+radius;
@@ -316,7 +438,7 @@ namespace Crossing
         // traffic suffix because parked boxes also contribute corners. This
         // owns geometric answers only. Order legality, hazard policy and
         // unit-specific safety checks remain with the caller on every trip.
-        private sealed class SharedDestination
+        internal sealed class SharedDestination
         {
             private int tx,ty,next;
             private (int,int,int,int)[] traffic=Array.Empty<(int,int,int,int)>();
@@ -326,7 +448,7 @@ namespace Crossing
             private readonly (double X,double Y,(int,int)[]? Path,int Count)[] starts=
                 new (double,double,(int,int)[]?,int)[3];
             internal int Scans;
-            internal double[]? Distance;
+            internal bool Guided;
 
             internal bool Matches(int x,int y,ReadOnlySpan<(int,int,int,int)> parked) =>
                 x==tx && y==ty && parked.SequenceEqual(traffic);
@@ -334,7 +456,7 @@ namespace Crossing
             internal void Reset(int x,int y,ReadOnlySpan<(int,int,int,int)> parked)
             {
                 tx=x; ty=y; next=Scans=0;
-                Distance=null;
+                Guided=false;
                 if(traffic.Length!=parked.Length) traffic=parked.ToArray();
                 else parked.CopyTo(traffic);
                 for(int i=0;i<starts.Length;i++) starts[i].Count=0;
@@ -366,34 +488,48 @@ namespace Crossing
             }
         }
 
-        private struct Corner
+        internal struct Corner
         {
             internal double Cost, Remaining;
             internal int Via, Row, X, Y;
-            internal bool Settled;
+            internal byte Settled;
         }
 
         // Site tangents and river crossings can add more than four points
         // per wall. Only expose initialized entries, including on a retry.
         private sealed class CornerList : IDisposable
         {
-            private static readonly ArrayPool<(int X,int Y,int Row)> pool=ArrayPool<(int,int,int)>.Shared;
-            private (int X,int Y,int Row)[] storage;
+            private readonly Duel? game;
+            private Turn[]? rental;
             internal int Count { get; private set; }
-            internal CornerList(int length) => storage=pool.Rent(length);
-            internal ReadOnlySpan<(int X,int Y,int Row)> Items => storage.AsSpan(0,Count);
-            internal void Add((int X,int Y,int Row) point)
+            internal CornerList(Duel? game,int length)
             {
-                if(Count==storage.Length)
-                {
-                    var more=pool.Rent(checked(Count*2));
-                    storage.CopyTo(more,0);
-                    pool.Return(storage);
-                    storage=more;
-                }
-                storage[Count++]=point;
+                this.game=game;
+                if(game==null) rental=ArrayPool<Turn>.Shared.Rent(length);
+                else game.Navigation.Turns.Reserve(game,length);
             }
-            public void Dispose() => pool.Return(storage);
+            private Span<Turn> Storage => game==null ? rental.AsSpan() : game.Navigation.Turns.Span;
+            internal ReadOnlySpan<Turn> Items => Storage.Slice(0,Count);
+            internal void Add(Turn point)
+            {
+                if(Count==Storage.Length)
+                {
+                    int length=checked(Count*2);
+                    if(game!=null) game.Navigation.Turns.Reserve(game,length,Count);
+                    else
+                    {
+                        var more=ArrayPool<Turn>.Shared.Rent(length);
+                        Items.CopyTo(more);
+                        ArrayPool<Turn>.Shared.Return(rental!);
+                        rental=more;
+                    }
+                }
+                Storage[Count++]=point;
+            }
+            public void Dispose()
+            {
+                if(rental!=null) ArrayPool<Turn>.Shared.Return(rental);
+            }
         }
 
         // The rescue's two-aperture lane planner cannot route around several
@@ -401,7 +537,7 @@ namespace Crossing
         internal static Stack<(int X, int Y)>? Route(double x, double y, int tx, int ty,
             List<(int L, int T, int R, int B)>? parked, RidgeMap? survey,
             (int L,int T,int R,int B)[] geometry, RidgeCoast? sea = null,
-            int halfX=-1,int halfY=-1,RidgeSite[]? piers=null,WallIndex? index=null)
+            int halfX=-1,int halfY=-1,RidgeSite[]? piers=null,WallIndex? index=null,Duel? game=null)
         {
             if (survey == null && sea == null) throw new ArgumentNullException(nameof(survey));
             var oriented=halfX>=0 && halfY>=0 && survey?.WorldScale==true && sea==null ? survey : null;
@@ -433,8 +569,9 @@ namespace Crossing
             // Only static tests between known map corners are cacheable.
             // Dynamic boxes follow the static walls, with the same indexes
             // and clipping rules as the ordinary combined scan.
+            using var lease=new RouteStorage.Lease(game?.Navigation);
             var cache=oriented!=null && piers==null
-                ? CornerRows.Get(oriented,geometry,halfX,halfY) : null;
+                ? CornerRows.Get(game,oriented,geometry,halfX,halfY) : null;
             int fixedWalls=geometry.Length;
             var shared=cache?.Destination;
             if(shared!=null && !shared.Matches(tx,ty,walls.AsSpan(fixedWalls))) shared=null;
@@ -447,7 +584,7 @@ namespace Crossing
             bool Edge(int a,int b,double ax,double ay,int bx,int by)
             {
                 if(a<0 || b<0) return Free(ax,ay,bx,by);
-                return cache!.Allows(oriented!,index,a,b,ax,ay,bx,by) &&
+                return cache!.Allows(game,oriented!,index,a,b,ax,ay,bx,by) &&
                     (fixedWalls==walls.Length || Clear(walls,ax,ay,bx,by,survey:oriented,
                         halfX:halfX,halfY:halfY,first:fixedWalls));
             }
@@ -455,8 +592,8 @@ namespace Crossing
             // Parked traffic can replace a square corner with two tangent
             // points. Reuse the static graph only for an empty traffic suffix.
             // A different goal still occupies index zero on every query.
-            var prepared=walls.Length==fixedWalls ? cache?.Corners : null;
-            using var corners=prepared==null ? new CornerList(checked(1+4*walls.Length)) : null;
+            int prepared=walls.Length==fixedWalls ? cache?.Prepared ?? 0 : 0;
+            using var corners=prepared==0 ? new CornerList(game,checked(1+4*walls.Length)) : null;
             bool Add(int px, int py)
             {
                 if (Forbidden(px,py)) return false;
@@ -464,13 +601,13 @@ namespace Crossing
                 // clearance. Parked obstacles still decide which tangent wins.
                 int row=!traffic && cache!=null ? cache.Id((px,py)) : -1;
                 if (!Edge(row,row,px,py,px,py)) return false;
-                corners!.Add((px,py,row));
+                corners!.Add(new Turn(px,py,row));
                 return true;
             }
             if(corners==null) RestoredCorners();
             else
             {
-                corners.Add((tx,ty,-1));
+                corners.Add(new Turn(tx,ty,-1));
                 for (int i=0;i<walls.Length;i++)
                 {
                     if(i==fixedWalls) traffic=true;
@@ -502,24 +639,26 @@ namespace Crossing
             // beyond that envelope so rounding cannot hide an equal route.
             // Index zero is supplied by this request, including in reverse
             // searches. Borrow the immutable rows without a per-actor copy.
-            ReadOnlySpan<(int X,int Y,int Row)> points=prepared==null ? corners!.Items : prepared;
+            ReadOnlySpan<Turn> points=prepared==0 ? corners!.Items : cache!.Corners.Reserve(game,prepared,prepared);
             double extent=0;
-            if(prepared!=null) extent=cache!.Extent;
+            if(prepared!=0) extent=cache!.Extent;
             else
             {
                 foreach(var point in points.Slice(1))
                     extent=Math.Max(extent,Math.Max(Math.Abs((double)point.X),Math.Abs((double)point.Y)));
                 if(cache!=null && walls.Length==fixedWalls && points.Length<=CornerRows.Limit)
                 {
-                    cache.Corners=points.ToArray();
-                    cache.Corners[0]=default;
+                    var target=cache.Corners.Reserve(game,points.Length);
+                    target[0]=default;
+                    points.Slice(1).CopyTo(target.Slice(1));
                     cache.Extent=extent;
+                    cache.Prepared=points.Length;
                 }
             }
             extent=Math.Max(extent,Math.Max(Math.Abs(x),Math.Abs(y)));
             extent=Math.Max(extent,Math.Max(Math.Abs((double)tx),Math.Abs((double)ty)));
             bool estimate=4*extent*points.Length<=(1L<<38);
-            using var search=new RidgeCapacity.Scratch<Corner>(points.Length);
+            using var search=new SearchRows<Corner>(game,game?.Navigation.Search,points.Length);
             var nodes=search.Items;
             // A route through a corner is at least the sum of its distances
             // to the two endpoints. On large graphs, try a local ellipse
@@ -542,32 +681,35 @@ namespace Crossing
                 }
                 if(shared.Scans>=points.Length*points.Length)
                 {
-                    RouteGuided(shared.Distance==null);
-                    shared.Distance??=Distances(points);
+                    RouteGuided(!shared.Guided);
+                    if(!shared.Guided)
+                    {
+                        Distances(points,cache.Distance.Reserve(game,points.Length));
+                        shared.Guided=true;
+                    }
                 }
             }
             else shared=null;
-            var guide=shared?.Distance;
+            ReadOnlySpan<double> guide=shared?.Guided==true ? cache!.Distance.Reserve(game,points.Length,points.Length) : default;
             // Relax incoming edges in the original direction. Distances
             // only tighten the discounted lower bound. Reversing a successor
             // chain would change equal-cost paths and even their first step.
-            double[] Distances(ReadOnlySpan<(int X,int Y,int Row)> graph)
+            void Distances(ReadOnlySpan<Turn> graph,Span<double> distance)
             {
-                var distance=new double[graph.Length];
-                Array.Fill(distance,double.PositiveInfinity);
+                distance.Fill(double.PositiveInfinity);
                 distance[0]=0;
-                using var closedCorners=new RidgeCapacity.Scratch<bool>(graph.Length);
+                using var closedCorners=new SearchRows<uint>(game,game?.Navigation.Closed,(graph.Length+31)>>5);
                 var closed=closedCorners.Items;
                 closed.Clear();
                 for(int j=0;j>=0;)
                 {
-                    closed[j]=true;
-                    var goal=j==0 ? (X:tx,Y:ty,Row:-1) : graph[j];
+                    closed[j>>5]|=1u<<(j&31);
+                    var goal=j==0 ? new Turn(tx,ty,-1) : graph[j];
                     int next=-1;
                     double best=double.PositiveInfinity;
                     for(int i=1;i<graph.Length;i++)
                     {
-                        if(closed[i]) continue;
+                        if((closed[i>>5]&(1u<<(i&31)))!=0) continue;
                         ref readonly var origin=ref graph[i];
                         double dx=(double)origin.X-goal.X,dy=(double)origin.Y-goal.Y;
                         double cost=distance[j]+Math.Sqrt(dx*dx+dy*dy);
@@ -577,13 +719,12 @@ namespace Crossing
                     }
                     j=next;
                 }
-                return distance;
             }
             double startX=x,startY=y;
             double bound=estimate && points.Length>smallGraph ? LocalLimit(x-tx,y-ty) : double.PositiveInfinity;
             ReadOnlySpan<ushort> corridor=default;
-            if(shared!=null && prepared!=null)
-                corridor=(cache!.Field??=new SectorField(points.Length)).Select(x,y,tx,ty,points);
+            if(shared!=null && prepared!=0)
+                corridor=(cache!.Field??=new SectorField()).Select(game,cache.Portals,x,y,tx,ty,points);
             // On an unrestricted retry, a destination may be sealed off by
             // parked traffic even though the start reaches most of the map.
             // Trace incoming edges in their forward direction. Only an
@@ -620,11 +761,11 @@ namespace Crossing
                 for(int n=0;n<visits;n++)
                 {
                     int i=selection.IsEmpty ? n : selection[n];
-                    var point=i==0 ? (X:tx,Y:ty,Row:-1) : points[i];
+                    var point=i==0 ? new Turn(tx,ty,-1) : points[i];
                     double remaining=estimate ? Length((double)point.X-tx,(double)point.Y-ty)*Discount : 0;
                     // Infinity excludes a corner only when the complete
                     // directed graph has no route from it to this goal.
-                    if(guide!=null) remaining=Math.Max(remaining,guide[i]*Discount);
+                    if(!guide.IsEmpty) remaining=Math.Max(remaining,guide[i]*Discount);
                     if (remaining>=bound) continue;
                     if (limited && i>0)
                     {
@@ -646,7 +787,7 @@ namespace Crossing
                     for(int i=0;i<count;i++)
                     {
                         ref var node=ref nodes[i];
-                        if(node.Settled) continue;
+                        if(node.Settled!=0) continue;
                         double dx=node.X-x,dy=node.Y-y;
                         double total=cost+Math.Sqrt(dx*dx+dy*dy);
                         // A later predecessor may have reached this corner first.
@@ -666,13 +807,13 @@ namespace Crossing
                     }
                     if(next<0) break;
                     RouteWork(false);
-                    nodes[next].Settled=true;
+                    nodes[next].Settled=1;
                     from=next;
                     cost=nodes[from].Cost;
                     x=nodes[from].X; y=nodes[from].Y;
                     source=nodes[from].Row;
                 }
-                if(shared!=null && guide==null) shared.Scans+=scans;
+                if(shared!=null && guide.IsEmpty) shared.Scans+=scans;
                 if(from==0)
                 {
                     for(int i=nodes[0].Via;i>=0;i=nodes[i].Via) route.Push((nodes[i].X,nodes[i].Y));

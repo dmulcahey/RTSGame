@@ -77,12 +77,16 @@ namespace Crossing
         // The caller supplies the same map it uses for ordinary orders.
         // Optional known traffic boxes already include both vehicles' radii.
         public static Stack<(int X,int Y)>? Plan(RidgeMap map, Hull kind, double x, double y, int tx, int ty,
-            List<(int L,int T,int R,int B)>? traffic=null, int heading=-1)
+            List<(int L,int T,int R,int B)>? traffic=null, int heading=-1) =>
+            Plan(null,map,kind,x,y,tx,ty,traffic,heading);
+
+        internal static Stack<(int X,int Y)>? Plan(Duel? game,RidgeMap map,Hull kind,double x,double y,int tx,int ty,
+            List<(int L,int T,int R,int B)>? traffic=null,int heading=-1)
         {
             if (map.WorldScale)
             {
                 if (!map.Contains(tx,ty)) return null;
-                if (!Large(kind)) return map.TurnRoute(kind,x,y,tx,ty,traffic);
+                if (!Large(kind)) return map.TurnRoute(kind,x,y,tx,ty,traffic,game);
                 if (Aligned(map,kind,x,y,tx,ty,heading) &&
                     (traffic==null || Battlefield.Clear(traffic.ToArray(),x,y,tx,ty)))
                 {
@@ -92,16 +96,16 @@ namespace Crossing
                 }
                 // The ordinary corner graph has no nodes on a deck
                 // narrower than the turning disc. Align on dry ground.
-                if (map.FreeSpans && AcrossDeck(map,kind,x,y,tx,ty,heading,traffic) is { } deck) return deck;
+                if (map.FreeSpans && AcrossDeck(game,map,kind,x,y,tx,ty,heading,traffic) is { } deck) return deck;
             }
-            if (!Large(kind)) return map.Route(x,y,tx,ty,traffic);
+            if (!Large(kind)) return map.Route(x,y,tx,ty,traffic,game);
             if (!Fits(map,kind,tx,ty)) return null;
             var walls = map.ConvoyWalls(kind);
             bool turning = map.WorldScale ? map.TurnClear(kind,x,y,x,y) : Battlefield.Clear(walls.Boxes,x,y,x,y,index:walls.Index);
             if (turning)
             {
-                var route = map.WorldScale ? map.TurnRoute(kind,x,y,tx,ty,traffic) :
-                    Battlefield.Route(x,y,tx,ty,traffic,map,walls.Boxes,index:walls.Index);
+                var route = map.WorldScale ? map.TurnRoute(kind,x,y,tx,ty,traffic,game) :
+                    Battlefield.Route(x,y,tx,ty,traffic,map,walls.Boxes,index:walls.Index,game:game);
                 if (route != null) return route;
             }
             if (!map.Extended || !RidgeDesigns.Landmark(kind) || Math.Sign(x-OriginX)!=Math.Sign(tx-OriginX))
@@ -119,19 +123,14 @@ namespace Crossing
                     !(map.WorldScale ? Aligned(map,kind,at,from,at,leave,turning ? -1 : heading) :
                         Battlefield.Clear(map.ConvoyWalls(kind,true).Boxes,at,from,at,leave)) ||
                     parked != null && !Battlefield.Clear(parked,at,from,at,leave)) return;
-                var approach = !turning ? null : map.WorldScale ? map.TurnRoute(kind,x,y,at,enter,traffic) :
-                    Battlefield.Route(x,y,at,enter,traffic,map,walls.Boxes,index:walls.Index);
+                var approach = !turning ? null : map.WorldScale ? map.TurnRoute(kind,x,y,at,enter,traffic,game) :
+                    Battlefield.Route(x,y,at,enter,traffic,map,walls.Boxes,index:walls.Index,game:game);
                 if (turning && approach == null) return;
-                var route = map.WorldScale ? map.TurnRoute(kind,at,leave,tx,ty,traffic) :
-                    Battlefield.Route(at,leave,tx,ty,traffic,map,walls.Boxes,index:walls.Index);
+                var route = map.WorldScale ? map.TurnRoute(kind,at,leave,tx,ty,traffic,game) :
+                    Battlefield.Route(at,leave,tx,ty,traffic,map,walls.Boxes,index:walls.Index,game:game);
                 if (route == null) return;
                 if (at!=tx || leave!=ty) route.Push((at,leave));
-                if (approach != null)
-                {
-                    var points = approach.ToArray();
-                    for (int i=points.Length-1; i>=0; --i)
-                        if (i>0 || points[i].X!=x || points[i].Y!=y) route.Push(points[i]);
-                }
+                if(approach!=null) Battlefield.Prepend(game,route,approach,x,y);
                 double length = RidgeStanding.RouteLength(x,y,route);
                 if (length < distance) { distance=length; best=route; }
             }
@@ -251,7 +250,7 @@ namespace Crossing
                 double dx = host.RallyX - door.X, dy = host.RallyY - door.Y;
                 if (dx * dx + dy * dy >= best * best) continue;
                 var map = PassagePlan(host.Seat,door.X,door.Y);
-                var route = RidgeConvoy.Plan(map,kind,door.X,door.Y,host.RallyX,host.RallyY);
+                var route = RidgeConvoy.Plan(this,map,kind,door.X,door.Y,host.RallyX,host.RallyY);
                 if (route == null) continue;
                 double length = RidgeStanding.RouteLength(door.X,door.Y,route);
                 if (length < best) { best = length; exit = door; }

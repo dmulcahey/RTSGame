@@ -708,7 +708,12 @@ namespace Crossing
         // obstacles according to the stage of validation.
         public Stack<(int X,int Y)>? Route(double x,double y,int tx,int ty,
             List<(int L,int T,int R,int B)>? parked=null,RidgeSite[]? piers=null)=>
-            Clear(x,y,x,y) ? Battlefield.Route(x,y,tx,ty,parked,null,sailing,this,piers:piers,index:sailingIndex) : null;
+            Route(null,x,y,tx,ty,parked,piers);
+
+        internal Stack<(int X,int Y)>? Route(Duel? game,double x,double y,int tx,int ty,
+            List<(int L,int T,int R,int B)>? parked,RidgeSite[]? piers) =>
+            Clear(x,y,x,y) ? Battlefield.Route(x,y,tx,ty,parked,null,sailing,this,
+                piers:piers,index:sailingIndex,game:game) : null;
 
         // A survey fixes the shoreline, bearings and local dimensions. Remember
         // exact anchors only. Occupants and seat knowledge remain caller checks.

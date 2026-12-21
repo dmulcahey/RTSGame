@@ -54,7 +54,7 @@ namespace Crossing
                 Four(x.E,y.E,b)<<16 | Four(x.F,y.F,b)<<20 | Four(x.G,y.G,b)<<24 | Four(x.H,y.H,b)<<28;
         }
 
-        private static uint Four(Kernel.Quad x,Kernel.Quad y,in Kernel.Bounds b)
+        private static uint Four(in Kernel.Quad x,in Kernel.Quad y,in Kernel.Bounds b)
         {
             var a=new v128(x.A,x.B,x.C,x.D);
             var z=new v128(y.A,y.B,y.C,y.D);

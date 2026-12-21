@@ -23,7 +23,7 @@ namespace Crossing
         internal void ChargeRim(int id)
         {
             using var edit=new Scenario.Edit(this);
-            Find(id)!.Detail.Charge=2;
+            Find(id)!.FieldCharge=2;
         }
 
         // Removing a crew and returning it changes the ordered position

@@ -29,7 +29,7 @@ namespace Crossing
             if ((owner == typeof(RidgeSite) || owner == typeof(CampusReport)) && field == "scale") return true;
             // Per-phase selections, work counters, query stamps and borrowed
             // movement storage are reconstructed on the next consumer cut.
-            if (owner==typeof(Duel) && field is "dueWork" or "WorkVisits" or "StandingVisits" or "FarVisits" or
+            if (owner==typeof(Duel) && field is "dueWork" or "controllerScratch" or "routeStorage" or "WorkVisits" or "StandingVisits" or "FarVisits" or
                 "dependencies" or "idleObstacles" or "repairCells" or "ammunitionCells" or "serviceCandidates" or
                 "ReportConstructions" or "pendingThreat" or "threatRules" or "threatRadius" or "threatCandidates") return true;
             // Cold attack counts only select when to build the observer index.
@@ -61,6 +61,24 @@ namespace Crossing
             return type.FullName!;
         }
 
+        // Unit.Route owns the plan. Its actor backlink is reconstructed
+        // during decoding. Only the ordered points cross the archive.
+        private static Type CheckedRoute(Type unit,Type route,PropertyInfo? path)
+        {
+            const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
+            var stack=typeof(Stack<(int X,int Y)>);
+            var owner=route.GetField("actor",fields);
+            var points=route.GetField("points",fields);
+            if(route.DeclaringType!=unit || route.Name!="Route" || !route.IsSealed ||
+                path==null || !path.CanRead || path.CanWrite || path.PropertyType!=route ||
+                route.GetFields(fields).Length!=2 ||
+                owner==null || !owner.IsPrivate || !owner.IsInitOnly || owner.FieldType!=unit ||
+                points==null || !points.IsPrivate || !points.IsInitOnly || points.FieldType!=stack ||
+                route.GetMethods(fields|BindingFlags.Static).Any(m=>m.ReturnType==stack))
+                throw new InvalidOperationException("Review actor route ownership and persistence.");
+            return points.FieldType;
+        }
+
         internal static void Check()
         {
             var schema = new SortedDictionary<string,string>(StringComparer.Ordinal);
@@ -87,10 +105,11 @@ namespace Crossing
                     var parked=typeof(Duel).GetNestedType("ValuesRow",BindingFlags.NonPublic)!;
                     var fields=parked.GetFields(local);
                     var storage=hot.GetNestedType("Storage",BindingFlags.NonPublic)!;
-                    var arrays=storage.GetFields(local).Where(f=>f.Name is not ("owned" or "Knowledge")).ToArray();
+                    var arrays=storage.GetFields(local).Where(f=>f.Name is not ("owned" or "Knowledge" or "Report")).ToArray();
                     var column=hot.GetNestedType("Column`1",BindingFlags.NonPublic)!;
-                    if(storage.GetField("Knowledge",local)?.FieldType!=column.MakeGenericType(typeof(uint)))
-                        throw new InvalidOperationException("Knowledge lost the resident membership column.");
+                    if(storage.GetField("Knowledge",local)?.FieldType!=column.MakeGenericType(typeof(uint)) ||
+                       storage.GetField("Report",local)?.FieldType!=column.MakeGenericType(typeof(uint)))
+                        throw new InvalidOperationException("Missing resident knowledge or publication change words.");
                     if(arrays.Length!=fields.Length) throw new InvalidOperationException("Unmapped live actor column.");
                     foreach(var field in fields)
                     {
@@ -107,6 +126,33 @@ namespace Crossing
                 {
                     if (Derived(type,field.Name)) continue;
                     var stored = field.FieldType;
+                    // Cold values are still serialized individually alongside
+                    // the hot row. A wrapper cannot hide a changed field type.
+                    if(type.DeclaringType==typeof(Duel) && type.Name=="Unit")
+                    {
+                        const BindingFlags local=BindingFlags.Instance|BindingFlags.NonPublic;
+                        if(field.Name=="report" && stored.Name=="ReportValues" && stored.DeclaringType==type)
+                        {
+                            foreach(var part in stored.GetFields(local|BindingFlags.Public))
+                            {
+                                var property=type.GetProperty(part.Name,local);
+                                var logical=part.FieldType;
+                                if(part.Name=="Path") logical=CheckedRoute(type,logical,property);
+                                else if(property==null || property.PropertyType!=logical || !property.CanWrite)
+                                    throw new InvalidOperationException("Cold actor property mismatch: "+part.Name);
+                                if(Derived(type,part.Name)) continue;
+                                schema.Add(Name(type)+"."+part.Name,Name(logical));
+                                Visit(logical);
+                            }
+                            continue;
+                        }
+                        if(field.Name=="training" && field.IsInitOnly)
+                        {
+                            schema.Add(Name(type)+".Training",Name(stored));
+                            Visit(stored);
+                            continue;
+                        }
+                    }
                     // Only the logical queue goes into the checkpoint.
                     if(type==typeof(Duel) && field.Name is "recentShots" or "audience")
                     {
@@ -127,7 +173,7 @@ namespace Crossing
                     {
                         var rows = stored.GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)
                             .Where(f => f.Name is not ("byId" or "scanOnly" or "screens" or "arrivals" or "links" or "teams" or "sites" or "grouped" or
-                                "Hot" or "Staging" or "MembershipVersion" or "SignalVersion")).ToArray();
+                                "Hot" or "Reservations" or "Staging" or "MembershipVersion" or "SignalVersion")).ToArray();
                         var row=stored.GetProperty("Item")?.PropertyType;
                         if(rows.Length!=0 || row==null || row.Name!="Unit" || row.DeclaringType!=type ||
                             stored.GetField("Hot",BindingFlags.Instance|BindingFlags.NonPublic)?.FieldType.Name!="ActorColumns")
@@ -147,6 +193,7 @@ namespace Crossing
                     Visit(stored);
                 }
             }
+            Duel.CheckActorPathCodec();
             Visit(typeof(Duel));
             Visit(typeof(Directive));
             string fields = string.Join("\n",schema.Select(k => $"{k.Key}:{k.Value}"));

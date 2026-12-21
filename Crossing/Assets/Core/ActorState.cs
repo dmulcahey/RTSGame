@@ -122,7 +122,7 @@ namespace Crossing
                 Fields(u!);
                 // The only nested unit edge is a ticket's donor. A donor
                 // cannot itself hold a queue, bounding the call depth at two.
-                s.Queue(u!.Training, ticket, donor ? 0 : scaled ? RidgeCapacity.Save.Queue : RidgeEconomy.QueueLimit);
+                u!.Training.Transfer(s, ticket, donor ? 0 : scaled ? RidgeCapacity.Save.Queue : RidgeEconomy.QueueLimit);
                 foreach (var order in u.Training)
                     MatchStream.Check(order.Donor == null || order.Donor.Seat == seat, "Foreign refit donor.");
                 return u;
@@ -133,31 +133,32 @@ namespace Crossing
                 // Borrow no mutable column across a roster edit. Decode
                 // privately and publish the row only after it validates.
                 var row=u.ArchiveRow();
+                var cold=u.ArchiveReport();
                 if (scaled)
                 {
                     s.Field(ref row.Heading);
-                    s.Field(ref u.PlannedHeading);
+                    s.Field(ref cold.PlannedHeading);
                     s.Field(ref u.SpanFarY);
-                    s.Field(ref u.GridMode);
-                    s.Field(ref u.Lab.Id); s.Field(ref u.Lab.Left); s.Field(ref u.Lab.Total);
-                    s.Field(ref u.Lab.Paid); s.Field(ref u.Lab.PaidRare);
-                    var flags = (OrderFlags)s.Byte((byte)u.Flags);
-                    MatchStream.Check(DirectiveCodec.Bearing(row.Heading) && DirectiveCodec.Bearing(u.PlannedHeading) &&
+                    s.Field(ref cold.GridMode);
+                    s.Field(ref cold.Lab.Id); s.Field(ref cold.Lab.Left); s.Field(ref cold.Lab.Total);
+                    s.Field(ref cold.Lab.Paid); s.Field(ref cold.Lab.PaidRare);
+                    var flags = (OrderFlags)s.Byte((byte)cold.Flags);
+                    MatchStream.Check(DirectiveCodec.Bearing(row.Heading) && DirectiveCodec.Bearing(cold.PlannedHeading) &&
                         DirectiveCodec.Point(0,u.SpanFarY) && DirectiveCodec.KnownFlags(flags), "Invalid actor orientation or flags.");
-                    if (s.Reading) u.Flags = flags;
-                    if (s.Flag(u.Orders != null))
+                    if (s.Reading) cold.Flags = flags;
+                    if (s.Flag(cold.Orders != null))
                     {
-                        if (s.Reading) u.Orders = new Queue<Directive>();
-                        s.Queue(u.Orders!, order => {
+                        if (s.Reading) cold.Orders = new Queue<Directive>();
+                        s.Queue(cold.Orders!, order => {
                             var d = s.Order(order);
                             MatchStream.Check(DirectiveCodec.Queued(d, u.Id), "Invalid pending actor order.");
                             return d;
                         }, RidgeStats.Mobile(u.Kind) ? DirectiveCodec.QueueLimit : 0);
                     }
-                    else if (s.Reading) u.Orders = null;
+                    else if (s.Reading) cold.Orders = null;
                 }
-                s.Field(ref u.Service); s.Field(ref u.Veteran);
-                Detail(ref u.Detail);
+                s.Field(ref u.Service); s.Field(ref cold.Veteran);
+                Detail(ref cold.Detail);
                 s.Field(ref row.Maximum); s.Field(ref row.Damage); s.Field(ref row.Speed); s.Field(ref row.Range); s.Field(ref row.Period);
                 s.Field(ref u.BasisHealth); s.Field(ref u.BasisMax); s.Field(ref u.LastScaledHealth); s.Field(ref u.LastScaledMax);
                 s.Field(ref row.Health); s.Field(ref row.Pending); s.Field(ref row.Cooldown); s.Field(ref row.TargetX); s.Field(ref row.TargetY);
@@ -165,40 +166,40 @@ namespace Crossing
                 // Ridge actor records have one reserved zero flag byte.
                 MatchStream.Check(!s.Flag(), "Unknown actor movement flag.");
                 s.Field(ref row.X); s.Field(ref row.Y);
-                var path = s.Path(u.Path);
-                if (s.Reading) u.Path = path;
+                Unit.Route.Transfer(s,u,ref cold);
 
                 s.Field(ref row.Retry); s.Field(ref row.Stalled); s.Field(ref row.AvoidId); s.Field(ref row.Turn);
                 s.Field(ref row.AttackId); s.Field(ref row.PursueAt); s.Field(ref row.State);
-                s.Field(ref u.Pad); s.Field(ref row.NodeId); s.Field(ref row.Cargo); s.Field(ref row.CargoKind);
+                s.Field(ref cold.Pad); s.Field(ref row.NodeId); s.Field(ref row.Cargo); s.Field(ref row.CargoKind);
                 s.Field(ref row.BuildTicks); s.Field(ref row.QueueTicks); s.Field(ref row.WorkTicks);
-                if (scaled) MatchStream.Check(DirectiveCodec.ValidStudy(u.Kind,row.BuildTicks,u.GridMode,u.Lab),
+                if (scaled) MatchStream.Check(DirectiveCodec.ValidStudy(u.Kind,row.BuildTicks,cold.GridMode,cold.Lab),
                     "Invalid actor power or research state.");
-                s.Field(ref u.SalvageBasis); s.Field(ref u.WreckId); s.Field(ref u.Scrap);
-                s.Field(ref u.Rounds); s.Field(ref u.AmmoPack); s.Field(ref u.ResupplyId); s.Field(ref row.FaceX); s.Field(ref row.FaceY);
-                s.Field(ref u.AimSite); s.Field(ref u.AimWorks); s.Field(ref u.Capturing); u.TransferSignal(s);
+                s.Field(ref u.SalvageBasis); s.Field(ref cold.WreckId); s.Field(ref cold.Scrap);
+                s.Field(ref cold.Rounds); s.Field(ref cold.AmmoPack); s.Field(ref cold.ResupplyId); s.Field(ref row.FaceX); s.Field(ref row.FaceY);
+                s.Field(ref cold.AimSite); s.Field(ref u.AimWorks); s.Field(ref cold.Capturing); u.TransferSignal(s);
                 MatchStream.Check(game.Participants.Paired || !u.AimWorks, "Invalid fixed works target.");
                 s.Field(ref row.LoadNode); s.Field(ref row.Slot); s.Field(ref row.Receiver); s.Field(ref row.ServiceAt);
-                s.Field(ref row.GatherLoad); s.Field(ref u.RallyX); s.Field(ref u.RallyY);
+                s.Field(ref row.GatherLoad); s.Field(ref cold.RallyX); s.Field(ref cold.RallyY);
 
-                s.Field(ref u.Escrow); s.Field(ref u.RareEscrow); s.Field(ref u.Foundation); s.Field(ref u.ConstructionTicks);
-                s.Field(ref u.PlannedX); s.Field(ref u.PlannedY); s.Field(ref u.DeliveryX); s.Field(ref u.DeliveryY);
-                s.Field(ref u.PlannedKind); s.Field(ref u.RepairId);
+                s.Field(ref cold.Escrow); s.Field(ref cold.RareEscrow); s.Field(ref cold.Foundation); s.Field(ref cold.ConstructionTicks);
+                s.Field(ref cold.PlannedX); s.Field(ref cold.PlannedY); s.Field(ref u.DeliveryX); s.Field(ref u.DeliveryY);
+                s.Field(ref cold.PlannedKind); s.Field(ref cold.RepairId);
                 var repairs = s.Rules(u.RepairTerms);
-                s.Field(ref u.Returning); s.Field(ref u.HasRally); s.Field(ref u.DropOnly);
-                s.Field(ref u.Fire); s.Field(ref u.Duty); s.Field(ref u.Standby); s.Field(ref u.Product);
-                s.Field(ref u.Maintain); s.Field(ref u.RallyNode); s.Field(ref u.CheckAt);
-                if (scaled) MatchStream.Check((uint)u.Maintain<=RidgeCapacity.Mobile,"Invalid training target.");
+                s.Field(ref u.Returning); s.Field(ref cold.HasRally); s.Field(ref cold.DropOnly);
+                s.Field(ref cold.Fire); s.Field(ref cold.Duty); s.Field(ref cold.Standby); s.Field(ref cold.Product);
+                s.Field(ref cold.Maintain); s.Field(ref cold.RallyNode); s.Field(ref u.CheckAt);
+                if (scaled) MatchStream.Check((uint)cold.Maintain<=RidgeCapacity.Mobile,"Invalid training target.");
                 s.Field(ref u.PostX); s.Field(ref u.PostY); s.Field(ref row.EscortId);
-                var stats = s.Rules(u.Stats);
+                var stats = s.Rules(cold.Stats);
                 var terms = s.Rules(u.SiteTerms);
-                s.Field(ref u.RouteHeld); s.Field(ref u.SpanSite); s.Field(ref u.SpanLimit);
-                s.Field(ref u.Span); s.Field(ref u.SpanBank); s.Field(ref u.DeployTicks);
-                var crew = CrewRecord.Transfer(s, u.Crew, u.Kind);
+                s.Field(ref cold.RouteHeld); s.Field(ref u.SpanSite); s.Field(ref u.SpanLimit);
+                s.Field(ref cold.Span); s.Field(ref u.SpanBank); s.Field(ref cold.DeployTicks);
+                var crew = CrewRecord.Transfer(s, cold.Crew, u.Kind);
                 if (s.Reading)
                 {
                     u.RestoreRow(row);
-                    u.RepairTerms = repairs; u.Stats = stats; u.SiteTerms = terms; u.Crew = crew;
+                    u.RepairTerms = repairs; cold.Stats = stats; u.SiteTerms = terms; cold.Crew = crew;
+                    u.RestoreReport(cold);
                 }
             }
 

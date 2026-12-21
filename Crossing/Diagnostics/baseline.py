@@ -17,7 +17,8 @@ WORK = ("tick", "stateHash", "winner", "kind", "orders", "events")
 
 def fingerprint(case, platform):
     # Rules already encode think cadence. Legacy workers omitted fields when off.
-    inputs = [platform, case.get("fields", False), *(case[k] for k in INPUTS)]
+    # A receipt without an observation declaration is never a matched workload for a new run.
+    inputs = [platform, case.get("fields", False), case.get("observe"), *(case[k] for k in INPUTS)]
     return hashlib.sha256(json.dumps(inputs, separators=(",", ":")).encode()).hexdigest()
 
 

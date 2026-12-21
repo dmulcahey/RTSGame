@@ -150,6 +150,8 @@ namespace Crossing
         {
             var fields = typeof(Unit).GetFields(BindingFlags.NonPublic | BindingFlags.Instance)
                 .Where(f => f.FieldType.IsPrimitive || f.FieldType.IsEnum).ToArray();
+            var cold=typeof(Unit.ReportValues).GetFields(BindingFlags.NonPublic|BindingFlags.Instance)
+                .Where(f=>f.FieldType.IsPrimitive || f.FieldType.IsEnum).ToArray();
             foreach (var actor in units)
             {
                 var peer = other.Find(actor.Id);
@@ -159,6 +161,13 @@ namespace Crossing
                     var a = f.GetValue(actor)!;
                     var b = f.GetValue(peer)!;
                     if (!a.Equals(b)) return new(actor.Id, f.Name, a, b);
+                }
+                object leftRow=actor.ArchiveReport(),rightRow=peer.ArchiveReport();
+                foreach(var f in cold)
+                {
+                    var a=f.GetValue(leftRow)!;
+                    var b=f.GetValue(rightRow)!;
+                    if(!a.Equals(b)) return new(actor.Id,f.Name,a,b);
                 }
             }
             foreach (var actor in other.units)

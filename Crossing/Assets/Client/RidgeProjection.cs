@@ -560,6 +560,10 @@ namespace Crossing
         {
             if (stage == Stage.Disposed) return;
             Clear();
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            var work=NativeWork;
+            Debug.Log($"Watch projection streams partitions={work.Partitions} merged={work.Merged} pending={work.Pending} primary={direct.Streams} reflection={mirror.Streams}");
+#endif
             direct.Dispose();
             mirror.Dispose();
             rows.Dispose();

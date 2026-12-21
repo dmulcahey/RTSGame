@@ -164,11 +164,7 @@ namespace Crossing
             options.Sort();
             foreach(var p in options)
             {
-                Stack<(int X,int Y)>? path;
-                if(board.WorldScale && source!=null && (mover.X,mover.Y)!=(p.X,p.Y))
-                    path=ToChute(board,new RidgeSite(source,bank:v.Bank),mover.Kind,mover.X,mover.Y,p.X,p.Y,mover.Heading,null);
-                else path=RidgeConvoy.Plan(board,mover.Kind,mover.X,mover.Y,p.X,p.Y,traffic,
-                    board.WorldScale ? mover.Heading : -1);
+                var path=v.Approach(board,mover,source,p.X,p.Y,traffic);
                 if(path==null || !risk && FrontierCampus.Applies(board,v.Bank,mover.X,mover.Y,p.X,p.Y) &&
                     !v.Safe(mover.Speed,mover.X,mover.Y,path)) continue;
                 return new HarvestLeg(p.Host,p.Face,p.X,p.Y,path);
@@ -178,7 +174,7 @@ namespace Crossing
 
         // A parked rig occupies less than its turning circle. A hauler has
         // to enter the last leg straight, even after diverting around traffic.
-        internal static Stack<(int X,int Y)>? ToChute(RidgeMap board,RidgeSite rig,Hull kind,
+        internal static Stack<(int X,int Y)>? ToChute(Duel? game,RidgeMap board,RidgeSite rig,Hull kind,
             double x,double y,int tx,int ty,int heading,List<(int L,int T,int R,int B)>? traffic)
         {
             int r=board.Scale.Gap(rig.Kind,kind);
@@ -190,12 +186,9 @@ namespace Crossing
                 traffic??=new List<(int,int,int,int)>();
                 traffic.Add((rig.X-r,rig.Y-r,rig.X+r,rig.Y+r));
             }
-            var path=RidgeConvoy.Plan(board,kind,x,y,lead.X,lead.Y,traffic,heading);
+            var path=RidgeConvoy.Plan(game,board,kind,x,y,lead.X,lead.Y,traffic,heading);
             if(path==null) return null;
-            var steps=path.ToArray();
-            path.Clear();
-            path.Push((tx,ty));
-            for(int i=steps.Length-1;i>=0;--i) path.Push(steps[i]);
+            Battlefield.Append(game,path,(tx,ty));
             return path;
         }
     }
@@ -243,9 +236,9 @@ namespace Crossing
             ReleaseTask(carrier);
             carrier.State=Work.Move;
             HarvestTravel(carrier,leg);
-            u.Detail.Partner=u.Detail.Target=carrier.Id;
-            carrier.Detail.Partner=carrier.Detail.Target=u.Id;
-            u.Detail.Mode=carrier.Detail.Mode=FieldOp.Transfer;
+            u.FieldPartner=u.FieldTarget=carrier.Id;
+            carrier.FieldPartner=carrier.FieldTarget=u.Id;
+            u.FieldMode=carrier.FieldMode=FieldOp.Transfer;
             return true;
         }
 
@@ -262,14 +255,14 @@ namespace Crossing
         // where it last changed hands. A laden carrier keeps its return leg.
         private static void UnlinkHarvest(Unit u)
         {
-            u.Detail.Mode=FieldOp.None;
-            u.Detail.Partner=u.Detail.Target=u.Detail.Left=0;
-            if(u.WorkTicks==0) u.Detail.Total=0;
+            u.FieldMode=FieldOp.None;
+            u.FieldPartner=u.FieldTarget=u.FieldLeft=0;
+            if(u.WorkTicks==0) u.FieldTotal=0;
         }
         private void LeaveHarvest(Unit u)
         {
             if(!RidgeDesigns.Industrial(u.Kind)) return;
-            if(u.WorkTicks>0) u.Detail.Total=0;
+            if(u.WorkTicks>0) u.FieldTotal=0;
             BreakTransfer(u);
         }
         private void BreakTransfer(Unit u)
@@ -339,7 +332,7 @@ namespace Crossing
             { HarvestReturn(u,true); return; }
             if(!AlignCollector(u,host.X-u.X,host.Y-u.Y)) return;
             DeliverSeam(u);
-            if(u.Kind==Hull.Sluice) u.Detail.Charge=0;
+            if(u.Kind==Hull.Sluice) u.FieldCharge=0;
             u.Standby=Standby.Ready;
             u.Slot=-1;
             if(u.Detail.Mode==FieldOp.Transfer)
@@ -381,19 +374,19 @@ namespace Crossing
             bool starting=u.WorkTicks==0;
             if(!ExtractSeam(u))
             {
-                if(starting) u.Detail.Total=u.WorkTicks+1;
+                if(starting) u.FieldTotal=u.WorkTicks+1;
                 return;
             }
-            u.Detail.Total=0;
+            u.FieldTotal=0;
             if(u.Kind==Hull.Sifter)
             {
-                u.Detail.Charge=0;
+                u.FieldCharge=0;
                 u.Standby=Standby.Carrying;
                 return;
             }
             // Private action ticks let the carrying pose follow the committed
             // scoop even after Stop, reconnection or a change of observer.
-            if(u.Kind==Hull.Sluice) u.Detail.Charge=Tick;
+            if(u.Kind==Hull.Sluice) u.FieldCharge=Tick;
             u.DropOnly=remaining[u.NodeId]==0;
             HarvestReturn(u);
         }
@@ -441,10 +434,10 @@ namespace Crossing
             if(!AlignCollector(carrier,u.X-carrier.X,u.Y-carrier.Y)) return;
             if(u.Detail.Left==0)
             {
-                u.Detail.Total=carrier.Detail.Total=u.Detail.Left=Config.GatherTicks;
+                u.FieldTotal=carrier.FieldTotal=u.FieldLeft=Config.GatherTicks;
                 u.Standby=Standby.Ready;
             }
-            carrier.Detail.Left=--u.Detail.Left;
+            carrier.FieldLeft=--u.FieldLeft;
             if(u.Detail.Left>0) return;
             // This is the sole handoff. The receiver will settle the raw
             // units once through the same ledger as a worker or skimmer.
@@ -452,9 +445,9 @@ namespace Crossing
             carrier.CargoKind=u.CargoKind;
             carrier.LoadNode=u.LoadNode;
             carrier.DropOnly=true;
-            u.Cargo=u.CargoKind=u.Detail.Total=carrier.Detail.Total=0;
+            u.Cargo=u.CargoKind=u.FieldTotal=carrier.FieldTotal=0;
             u.LoadNode=-1;
-            u.Detail.Charge=Tick;
+            u.FieldCharge=Tick;
             RidgeCredit(u);
             HarvestReturn(carrier);
             if(u.NodeId<0 || !layout.Active(Config,u.NodeId) || remaining[u.NodeId]==0) ReleaseTask(u);

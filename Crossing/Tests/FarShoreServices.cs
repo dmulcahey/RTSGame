@@ -45,8 +45,8 @@ namespace Crossing
             var armed=Target(Hull.Patrol,reach+rim-1);
             var focus=Target(Hull.Worker,reach+rim);
             var beyond=Target(Hull.Worker,reach+rim+1);
-            gun.Detail.Mode=FieldOp.Sweep;
-            gun.Detail.Target=focus.Id;
+            gun.FieldMode=FieldOp.Sweep;
+            gun.FieldTarget=focus.Id;
             gun.Fire=FirePolicy.Hold;
             gun.Cooldown=0;
             EnterPhase(RidgePhase.Combat);
@@ -67,11 +67,11 @@ namespace Crossing
                 {
                     gun.Fire=fire;
                     gun.Cooldown=cooldown;
-                    gun.Detail.Partner=partner;
+                    gun.FieldPartner=partner;
                     candidates=null;
                     var full=SweepAim(gun,default);
                     int next=gun.Detail.Partner;
-                    gun.Detail.Partner=partner;
+                    gun.FieldPartner=partner;
                     candidates=grid;
                     var indexed=SweepAim(gun,sight==null ? default : new MapSight(grid,sight));
                     if(full!=expected || indexed!=full || gun.Detail.Partner!=next ||
@@ -83,9 +83,9 @@ namespace Crossing
                 Compare(FirePolicy.Hold,focus.Id,null);
                 Compare(FirePolicy.ArmedOnly,focus.Id,armed);
                 Compare(FirePolicy.Free,scout.Id,first,gun.Period);
-                gun.Detail.Target=beyond.Id;
+                gun.FieldTarget=beyond.Id;
                 Compare(FirePolicy.Hold,0,null);
-                gun.Detail.Target=scout.Id;
+                gun.FieldTarget=scout.Id;
                 Compare(FirePolicy.Free,0,Config.Fog ? first : scout);
 
                 // With the focus spent the entire selection is exhausted.

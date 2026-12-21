@@ -46,10 +46,12 @@ def expected_delay(mode, rate, think):
     return {"blocked": rate + 1, "loop": 3 * think}.get(mode, 0)
 
 
-def grade(mode, report, rows, receipt, rate=30, think=60, timeout=2):
+def grade(mode, report, rows, receipt, *, rate=None, think=None, timeout=None):
     expected = EXPECTED[mode]
     verdict = dict(expected=expected, observed=rows, trigger=None, target=None, latencyTicks=None)
-    if report["status"] not in ("passed", "incident"):
+    if (report["status"] not in ("passed", "incident") or
+            any(type(n) is not int or n <= 0 for n in (rate, think)) or
+            type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0):
         return dict(verdict, result="invalid")
     if mode == "none":
         if receipt is not None:

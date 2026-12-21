@@ -31,7 +31,8 @@ namespace Crossing
     public sealed partial class Duel
     {
         private RidgeConfig? futureStats;
-        private int LiveReach(Unit u) => Config.Fog ? Math.Min(u.Range,FieldSight(u)) : u.Range;
+        private int LiveReach(Unit u,SurveyCost? cost=null) =>
+            Config.Fog ? Math.Min(u.Range,FieldSight(u,cost:cost)) : u.Range;
 
         private RidgeConfig? QuoteStats(int seat,Hull role)
         {
@@ -84,26 +85,32 @@ namespace Crossing
                 if(!profile.TrySet(key,value,layout.WorldScale,out var next)) throw new InvalidOperationException();
                 profile=next; changed=true;
             }
+            void Update(Unit actor)
+            {
+                var profile=actor.Stats;
+                Set(ref profile);
+                actor.Stats=profile;
+            }
             Set(ref futureStats);
             foreach(var u in units)
             {
-                Set(ref u.Stats);
+                Update(u);
                 Set(ref u.SiteTerms);
                 foreach(var job in u.Training)
                 {
                     Set(ref job.Stats);
                     if(job.Donor!=null)
                     {
-                        Set(ref job.Donor.Stats);
+                        Update(job.Donor);
                     }
                 }
             }
             foreach(var q in quarters)
-                foreach(var g in q.Guests) Set(ref g.Crew.Stats);
+                foreach(var g in q.Guests) Update(g.Crew);
             // A packed shop keeps its actor profile off the field. Rebase
             // unrelated keys too, so only its own overrides go over the wire.
             foreach(var lift in houseLifts)
-                if(lift.Mover.Detail.Load!=0) Set(ref lift.Lot.Stats);
+                if(lift.Mover.Detail.Load!=0) Update(lift.Lot);
             return changed;
         }
     }

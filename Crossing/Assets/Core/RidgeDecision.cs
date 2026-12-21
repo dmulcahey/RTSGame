@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Buffers;
+using System.Runtime.InteropServices;
 
 namespace Crossing
 {
@@ -13,6 +14,9 @@ namespace Crossing
         // to an order. All Watch seats plan from the same tick.
         private sealed partial class RidgeOpponent
         {
+            private static bool InArea(ReadOnlySpan<uint> mask,int row) =>
+                (mask[row>>5]&(1u<<(row&31)))!=0;
+
             internal sealed class Decision : IDisposable
             {
                 internal readonly DuelView View;
@@ -25,7 +29,9 @@ namespace Crossing
                 internal RidgeRecruitment Roster;
                 internal int Alloy, Rare;
                 private readonly Func<int,Directive,bool> submit;
-                private bool[]? defended;
+                private readonly Columns? scratch;
+                private uint[]? localAreas;
+                private bool defended;
                 private int nearby;
                 private FireSearch search;
                 private ILookup<int,Hull>? occupants;
@@ -40,14 +46,16 @@ namespace Crossing
 
                 private static Contact[] Slots(int n) => n==0 ? Array.Empty<Contact>() : new Contact[n];
 
-                internal Decision(DuelView view,Func<int,Directive,bool> submit)
+                internal Decision(DuelView view,Func<int,Directive,bool> submit,Columns? scratch=null)
                 {
                     View=view;
                     this.submit=submit;
+                    this.scratch=scratch;
+                    search.Scratch=scratch;
                     int team=0,seen=0,workers=0,scouts=0,army=0,guns=0,producers=0;
                     var contacts=view.Units;
-                    using var membership = new RidgeCapacity.Scratch<Group>(contacts.Length);
-                    var groups = membership.Items;
+                    Span<Group> groups=scratch==null ? new Group[contacts.Length] :
+                        MemoryMarshal.Cast<byte,Group>(scratch.Tags.Span.Slice(0,contacts.Length));
                     for(int i=0;i<contacts.Length;i++)
                     {
                         var c=contacts[i];
@@ -143,8 +151,10 @@ namespace Crossing
                 internal Contact? ShelterWorker(Func<Contact,int,bool> doorsSafe,Func<int,Directive,bool> apply)
                 {
                     if(Producers.Length==0 || Workers.Length==0) return null;
-                    using var checks=new RidgeCapacity.Scratch<Shelter>(Producers.Length);
-                    var ready=checks.Items;
+                    // Contact grouping is finished. The same byte per actor can
+                    // now hold one shelter decision per producer.
+                    Span<Shelter> ready=scratch==null ? new Shelter[Producers.Length] :
+                        MemoryMarshal.Cast<byte,Shelter>(scratch.Tags.Span.Slice(0,Producers.Length));
                     ready.Clear();
                     long sight=Squared(RidgeAdvance.Sight(View,Hull.Worker));
                     foreach(var worker in Workers)
@@ -336,39 +346,43 @@ namespace Crossing
                     return false;
                 }
 
-                internal bool[] Defended()
+                internal ReadOnlySpan<uint> Defended()
                 {
-                    if(defended!=null) return defended;
-                    defended=new bool[Seen.Length];
+                    int words=CandidateWords(Seen.Length);
+                    Span<uint> mask=scratch!=null ? scratch.Areas.Span.Slice(0,words) :
+                        (localAreas??=new uint[words]);
+                    if(defended) return mask;
+                    defended=true;
+                    mask.Clear();
                     for(int i=0;i<Seen.Length;i++)
                     {
                         ClassifiedTarget();
                         if(!HomeBank(View.BankOf(View.Seat),Seen[i].X)) continue;
-                        defended[i]=true;
+                        mask[i>>5]|=1u<<(i&31);
                         nearby++;
                     }
-                    if(!View.Layout.FreePlacement || nearby==Seen.Length) return defended;
+                    if(!View.Layout.FreePlacement || nearby==Seen.Length) return mask;
                     var areas=Alerts;
-                    if(areas.IsEmpty) return defended;
+                    if(areas.IsEmpty) return mask;
                     for(int i=0;i<Seen.Length;i++)
                     {
-                        if(defended[i]) continue;
+                        if(InArea(mask,i)) continue;
                         var c=Seen[i];
                         int size=RidgeBody.Bound(c.Kind,c.Scale);
                         foreach(ref readonly var area in areas)
                             if(area.Covers(c,size))
                             {
-                                defended[i]=true;
+                                mask[i>>5]|=1u<<(i&31);
                                 nearby++;
                                 break;
                             }
                     }
-                    return defended;
+                    return mask;
                 }
 
                 internal Contact? Target(Contact unit,bool defend)
                 {
-                    var allowed=defend ? Defended() : null;
+                    var allowed=defend ? Defended() : default;
                     if(defend && nearby==0) return null;
                     return search.Target(unit,Seen,defend,View,allowed);
                 }

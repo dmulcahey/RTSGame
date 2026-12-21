@@ -13,7 +13,7 @@ namespace Crossing
             var receiver=Find(facility)!;
             if(receiver.Kind is not (Hull.Crane or Hull.Substation))
                 throw new InvalidOperationException("Expected a landmark facility.");
-            receiver.Detail.Offline=offline;
+            receiver.FieldOffline=offline;
         }
     }
 

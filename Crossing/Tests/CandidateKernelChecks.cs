@@ -28,6 +28,8 @@ namespace Crossing
             }
         }
 
+        internal static Kernel PackedControl() => new Kernel(new Callback().Filter,false,true);
+
         internal static void Run()
         {
             var scalar=new Kernel(null,true,true);
@@ -69,6 +71,19 @@ namespace Crossing
                 injected.BurstCombatWords!=1 || injected.BurstWords!=2 ||
                 !injected.ToString().Contains("burstCombatWords=1 burstSightWords=1"))
                 throw new InvalidOperationException("Packed callback attributed to the wrong phase");
+            // The tail is the active roster, even when the backing allocation
+            // still holds a second full word from an earlier larger force.
+            var tail=x.AsSpan(1,Kernel.Width+2);
+            var ty=y.AsSpan(1,tail.Length);
+            if(injected.Select(tail,ty,1,all,3u,true)!=scalar.Select(tail,ty,1,all,3u,true) ||
+                injected.BurstWords!=2)
+                throw new InvalidOperationException("Packed a partial active word");
+            try
+            {
+                injected.Select(tail,ty,1,all,7u,true);
+                throw new InvalidOperationException("Read an inactive candidate lane");
+            }
+            catch(ArgumentOutOfRangeException error) when(error.ParamName=="bits") { }
             var quiet=new Kernel(callback.Filter,false,false);
             var managed=new Kernel(callback.Filter,false,true);
             if(quiet.Select(x,y,0,all,uint.MaxValue,true)!=control || quiet.BurstWords!=0 ||
@@ -87,6 +102,87 @@ namespace Crossing
 
     public sealed partial class Duel
     {
+        // Return slices with a nonzero offset just as the native adapter
+        // supplies spans with no implicit conversion to managed arrays.
+        internal sealed class GridAllocator : IActorAllocator
+        {
+            internal int Live,Issued,Masks;
+            internal bool ShortMask;
+            public IActorList<T> AllocateList<T>(int capacity) where T:unmanaged =>
+                new WorkRows<T>(Allocate<T>(capacity));
+            public IActorColumn<T> Allocate<T>(int length,bool bits=false) where T:unmanaged
+            {
+                if(bits)
+                {
+                    if(typeof(T)!=typeof(uint) && typeof(T)!=typeof(ulong)) throw new InvalidOperationException("Wrong mask word type");
+                    Masks++;
+                    if(ShortMask) { ShortMask=false; length--; }
+                }
+                Live++;
+                Issued++;
+                return new Block<T>(this,length);
+            }
+
+            private sealed class Block<T> : IActorColumn<T> where T:unmanaged
+            {
+                private readonly GridAllocator owner;
+                private T[]? storage;
+                public Span<T> Span => storage==null ? throw new ObjectDisposedException("Grid column") :
+                    storage.AsSpan(1,storage.Length-2);
+                internal Block(GridAllocator owner,int size)
+                {
+                    this.owner=owner;
+                    storage=new T[size+2];
+                }
+                public void Dispose()
+                {
+                    if(storage==null) throw new InvalidOperationException("Repeated column release");
+                    storage=null;
+                    owner.Live--;
+                }
+            }
+        }
+
+        internal ActorLease CheckGridAttachment(GridAllocator allocator)
+        {
+            var grid=candidates!;
+            grid.Build(this,RidgePhase.Combat);
+            grid.VolleyOrigins(this);
+            var x=grid.X.ToArray();
+            var owners=grid.ExcludeNonHostile(0).ToArray();
+            var points=grid.Points.ToArray();
+            var rows=grid.Selection();
+            grid.Targets(rows,0,0,int.MaxValue);
+            var expected=rows.ToArray();
+            var lease=OwnActorColumns(allocator);
+            try
+            {
+                int before=allocator.Masks;
+                allocator.ShortMask=true;
+                try
+                {
+                    grid.Enroll(this);
+                    throw new InvalidOperationException("An undersized phase column was accepted");
+                }
+                catch(InvalidOperationException error) when(error.Message=="Incomplete phase column.") { }
+
+                // Retry through the actual cache-hit path. No invalidated grid
+                // or second authoritative roster should be needed to recover.
+                grid.BuildSensors(this,null);
+                if(allocator.Masks<before+4 || !grid.X.SequenceEqual(x) ||
+                    !grid.ExcludeNonHostile(0).SequenceEqual(owners) || !grid.Points.SequenceEqual(points))
+                    throw new InvalidOperationException("Late enrollment lost coordinates or masks");
+                rows=grid.Selection();
+                grid.Targets(rows,0,0,int.MaxValue);
+                if(!rows.SequenceEqual(expected)) throw new InvalidOperationException("Lost candidate cell range");
+                int issued=allocator.Issued;
+                grid.BuildSensors(this,null);
+                if(allocator.Issued!=issued) throw new InvalidOperationException("Reallocated unchanged grid");
+                return lease;
+            }
+            catch { lease.Dispose(); throw; }
+        }
+
         internal void CheckRangeBoundary()
         {
             using var edit=new Scenario.Edit(this);
@@ -131,6 +227,8 @@ namespace Crossing
             var reference=Open(true,callback);
             var parallel=Open(false);
             var bound=Open(false,callback);
+            var allocator=new Duel.GridAllocator();
+            using var lease=bound.CheckGridAttachment(allocator);
             for(int i=0;i<2;i++)
             {
                 parallel.Step();
@@ -156,6 +254,8 @@ namespace Crossing
             Require(actual.CombatWords>0 && actual.SightWords>0 &&
                 (!Vector128.IsHardwareAccelerated || actual.VectorWords>0) && reference.CandidateKernel.VectorWords==0,
                 "Missing real combat, sight or serial control");
+            lease.Dispose();
+            Require(allocator.Live==0,"Candidate columns survived the last reader");
             MatchFixtures.Create(4).CheckRangeBoundary();
             Console.WriteLine($"PASS Real candidate masks, signed edges, tail, worker recovery, serial match and views. {actual}");
         }

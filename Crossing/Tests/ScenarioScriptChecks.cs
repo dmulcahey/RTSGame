@@ -7,8 +7,63 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        private static void ScenarioPolling()
+        {
+            var game = Match(solo:true);
+            game.Step();
+            var initial = game.View(0);
+            var site = initial.Units.First(c => c.Seat == 0 && c.Kind == Hull.Base);
+            var rival = game.View(1).Units.First(c => c.Seat == 1 && c.Kind == Hull.Base);
+            // Use the independent field oracle for both queues and every
+            // exposed fact, regardless of the cache's reuse decisions.
+            void Check(bool exposed = false)
+            {
+                var poll = new Duel.ScenarioPoll(game,0);
+                var expected = game.View(0);
+                int before = game.ReportConstructions;
+                foreach (var c in expected.Units.Where(c => c.Seat == 0))
+                {
+                    SameFullRow(poll.Actor(c.Id) ?? throw new InvalidOperationException($"Owner poll lost actor {c.Id}"), c);
+                }
+                Require(poll.First(Hull.Base).Id == site.Id &&
+                    poll.OwnCount(Hull.Worker) == expected.Units.Count(c => c.Seat == 0 && c.Kind == Hull.Worker) &&
+                    !poll.Projected && game.ReportConstructions == before,
+                    "Owner poll built a report or changed membership");
+                var contact = poll.Actor(rival.Id);
+                var visible = expected.ReportedContact(rival.Id);
+                Require(poll.Projected && game.ReportConstructions == before + 1 &&
+                    (visible != null) == exposed && (contact != null) == exposed, "Foreign poll bypassed disclosure");
+                if (visible != null) SameFullRow(contact!,visible);
+            }
+            Check();
+            Order(game,0,Maneuver.Train,site.Id,(int)Hull.Worker);
+            Check();
+            var paid = new Duel.ScenarioPoll(game,0).Actor(site.Id)!;
+            Require(site.Jobs.Length == 0 && paid.Jobs.Length == 1,
+                "Same-tick polling reused a stale row or mutated the old one");
+            var changed = paid.Fork();
+            var jobs = paid.Jobs.ToArray();
+            jobs[0].Id++;
+            changed.Jobs = jobs;
+            bool rejected = false;
+            try { SameFullRow(changed,paid); }
+            catch (InvalidOperationException e) when (e.Message.EndsWith(nameof(Contact.Jobs),StringComparison.Ordinal))
+            {
+                rejected = true;
+            }
+            Require(rejected, "Actor comparison missed an altered ticket");
+            game.Step();
+            Check();
+            Order(game,0,Maneuver.Pause,1);
+            Order(game,0,Maneuver.Tune,RidgeConfig.FogIndex,0,game.ConfigRevision);
+            Check(exposed:true);
+            Order(game,0,Maneuver.Tune,RidgeConfig.FogIndex,1,game.ConfigRevision);
+            Check();
+        }
+
         internal static void ScenarioScriptChecks()
         {
+            ScenarioPolling();
             var game = Match(solo:true);
             using var recorder = game.Record(41, 13, watch:true);
             game.Step();

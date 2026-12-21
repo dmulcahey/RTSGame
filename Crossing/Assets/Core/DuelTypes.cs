@@ -344,11 +344,40 @@ namespace Crossing
             return copy;
         }
 
-        // Directive and Job contain only value fields. A byte difference
-        // (including padding) conservatively creates a new private projection.
-        private static bool Equal<T>(ReportRows<T> a,ReportRows<T> b) where T:unmanaged =>
-            ReferenceEquals(a,b) || System.Runtime.InteropServices.MemoryMarshal.AsBytes(a.Values)
-                .SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(b.Values));
+        // Only logical queue changes invalidate a private view. Padding
+        // can vary across producers, storage backends and repeated reads.
+        private static bool Equal(ReportRows<Directive> a,ReportRows<Directive> b)
+        {
+            if(ReferenceEquals(a,b)) return true;
+            var left=a.Values;
+            var right=b.Values;
+            if(left.Length!=right.Length) return false;
+            for(int i=0;i<left.Length;i++)
+            {
+                ref readonly var x=ref left[i];
+                ref readonly var y=ref right[i];
+                if(x.Action!=y.Action || x.Unit!=y.Unit || x.X!=y.X || x.Y!=y.Y ||
+                   x.Heading!=y.Heading || x.Flags!=y.Flags || x.X2!=y.X2 || x.Y2!=y.Y2) return false;
+            }
+            return true;
+        }
+
+        private static bool Equal(ReportRows<Job> a,ReportRows<Job> b)
+        {
+            if(ReferenceEquals(a,b)) return true;
+            var left=a.Values;
+            var right=b.Values;
+            if(left.Length!=right.Length) return false;
+            for(int i=0;i<left.Length;i++)
+            {
+                ref readonly var x=ref left[i];
+                ref readonly var y=ref right[i];
+                if(x.Id!=y.Id || x.Duration!=y.Duration || x.Alloy!=y.Alloy || x.Rare!=y.Rare ||
+                   x.DeployTicks!=y.DeployTicks || x.DonorId!=y.DonorId || x.Kind!=y.Kind ||
+                   x.Returning!=y.Returning) return false;
+            }
+            return true;
+        }
 
         private static bool SameDetail(in FieldDetail Detail,in FieldDetail other) =>
             Detail.Mode==other.Mode && Detail.Target==other.Target && Detail.Left==other.Left &&
@@ -780,7 +809,8 @@ namespace Crossing
                 Count=count;
                 basis=prior?.token;
                 if(positions!=null && (prior?.pages==null || prior.Count!=count ||
-                    (uint)updates>(uint)count)) throw new InvalidOperationException("Invalid sparse basis.");
+                    (uint)updates>(uint)count || updates>positions.Length || updates>selected.Length))
+                    throw new InvalidOperationException("Invalid sparse basis.");
                 if(positions!=null && updates==0)
                 {
                     pages=prior!.pages;
@@ -803,7 +833,12 @@ namespace Crossing
                     int end=start+size;
                     int begin=cursor;
                     if(positions==null) cursor=end;
-                    else while(cursor<updates && positions[cursor]<end) cursor++;
+                    else while(cursor<updates && positions[cursor]<end)
+                    {
+                        if(positions[cursor]<start || cursor>0 && positions[cursor-1]>=positions[cursor])
+                            throw new InvalidOperationException("Unordered sparse change.");
+                        cursor++;
+                    }
                     for(int n=begin;n<cursor;n++)
                     {
                         int i=positions==null ? n : positions[n];
@@ -838,6 +873,7 @@ namespace Crossing
                     }
                     pages[page]=rows;
                 }
+                if(positions!=null && cursor!=updates) throw new InvalidOperationException("Change outside selection.");
                 // Retire every displaced or removed contribution before
                 // installing its successor. Positions are viewer-local.
                 foreach(var range in ChangesFrom(prior))

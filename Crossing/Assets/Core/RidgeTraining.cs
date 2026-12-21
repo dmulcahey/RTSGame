@@ -267,7 +267,7 @@ namespace Crossing
                 if(!directs) return true;
                 double dx=door.X-x,dy=door.Y-y;
                 if(dx*dx+dy*dy>=best*best) continue;
-                var route=FieldRoute(door.X,door.Y,x,y,PassagePlan(host.Seat,door.X,door.Y),kind);
+                var route=FieldRoute(door.X,door.Y,x,y,PassagePlan(host.Seat,door.X,door.Y),kind,this);
                 if(route==null) continue;
                 double length=RidgeStanding.RouteLength(door.X,door.Y,route);
                 if(length<best) { best=length; exit=door; }

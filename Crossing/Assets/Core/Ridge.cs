@@ -13,6 +13,17 @@ namespace Crossing
         RetryDeferred, RetryPlanned, RetryFailed
     }
 
+    // Keep the match reference inside the authorized query. A preview
+    // uses identical geometry and cannot borrow the match's route tables.
+    internal readonly partial struct RuleQuery
+    {
+        internal Stack<(int X,int Y)>? WorkerRoute(RidgeMap map,Contact crew,int x,int y) =>
+            Duel.FieldRoute(crew.X,crew.Y,x,y,map,game:game);
+
+        internal Stack<(int X,int Y)>? RallyRoute(Hull kind,int x,int y,Contact host) =>
+            RidgeConvoy.Plan(game,Layout,kind,x,y,host.RallyX,host.RallyY);
+    }
+
     public sealed partial class Duel
     {
         internal event Action<int,RidgeRouteSignal>? RouteObserved;
@@ -41,7 +52,6 @@ namespace Crossing
 
         private static void RidgeStop(Unit u)
         {
-            if(u.Path?.Count>0) u.ScanChanged();
             u.Path?.Clear();
             u.TargetX = u.MapX;
             u.TargetY = u.MapY;
@@ -61,8 +71,7 @@ namespace Crossing
                 return RouteResult(u,RidgeRouteSignal.Cached,true);
             var route = FieldRoute(u, x, y);
             if (route == null) return RouteResult(u,RidgeRouteSignal.Failed,false);
-            u.ScanChanged();
-            u.Path = route;
+            u.SetPath(route);
             u.TargetX = x;
             u.TargetY = y;
             u.Retry = u.Stalled = u.AvoidId = u.Turn = 0;
@@ -89,22 +98,22 @@ namespace Crossing
         private Stack<(int X, int Y)>? FieldRoute(Unit u, int x, int y) =>
             FieldRoute(u, x, y, PassagePlan(u, u.X, u.Y));
 
-        private static Stack<(int X, int Y)>? FieldRoute(Unit u, int x, int y, RidgeMap map) =>
-            RidgeStats.Marine(u.Kind) ? RidgeFleet.Plan(map,u.X,u.Y,x,y,u.Seat) :
-            RidgeConvoy.Large(u.Kind) ? RidgeConvoy.Plan(map,u.Kind,u.X,u.Y,x,y,heading:TravelHeading(u)) :
-                FieldRoute(u.X, u.Y, x, y, map, u.Kind);
+        private Stack<(int X, int Y)>? FieldRoute(Unit u, int x, int y, RidgeMap map) =>
+            RidgeStats.Marine(u.Kind) ? RidgeFleet.Plan(map,u.X,u.Y,x,y,u.Seat,game:this) :
+            RidgeConvoy.Large(u.Kind) ? RidgeConvoy.Plan(this,map,u.Kind,u.X,u.Y,x,y,heading:TravelHeading(u)) :
+                FieldRoute(u.X, u.Y, x, y, map, u.Kind,this);
 
         // Price the same directional lanes from an intended pickup or a
         // producer door without moving the actor or replacing its orders.
         internal static Stack<(int X, int Y)>? FieldRoute(double sx, double sy, int x, int y, RidgeMap map,
-            Hull kind=Hull.Worker)
+            Hull kind=Hull.Worker,Duel? game=null)
         {
             const int centre = RidgeLayout.OriginX, bank = RidgeLayout.Bank;
             const int laneEnd = bank - 3000;
             int dir = sx <= centre - bank && x >= centre + bank ? 1 :
                 sx >= centre + bank && x <= centre - bank ? -1 : 0;
             if (dir == 0 || map.FreeSpans || map.Wilds && RidgeConvoy.Clear(map,kind,sx,sy,x,y))
-                return RidgeConvoy.Plan(map,kind,sx,sy,x,y);
+                return RidgeConvoy.Plan(game,map,kind,sx,sy,x,y);
             if (map.OpenMask == 0) return null;
             int entry = centre - dir * laneEnd, exit = centre + dir * laneEnd;
             double Cost(int lane)
@@ -126,16 +135,12 @@ namespace Crossing
                 best = cost;
                 lane = candidate;
             }
-            var approach = RidgeConvoy.Plan(map,kind,sx,sy,entry,lane);
-            var path = RidgeConvoy.Plan(map,kind,exit,lane,x,y);
+            var approach = RidgeConvoy.Plan(game,map,kind,sx,sy,entry,lane);
+            var path = RidgeConvoy.Plan(game,map,kind,exit,lane,x,y);
             if (path == null || approach == null || !RidgeConvoy.Clear(map,kind,entry,lane,exit,lane))
-                return RidgeConvoy.Plan(map,kind,sx,sy,x,y);
+                return RidgeConvoy.Plan(game,map,kind,sx,sy,x,y);
             path.Push((exit, lane));
-            using var waypoints=new RidgeCapacity.Scratch<(int X,int Y)>(approach.Count);
-            var inOrder=waypoints.Items;
-            int next=0;
-            foreach(var step in approach) inOrder[next++]=step;
-            for (int i = inOrder.Length - 1; i >= 0; i--) path.Push(inOrder[i]);
+            Battlefield.Prepend(game,path,approach);
             return path;
         }
 
@@ -191,8 +196,7 @@ namespace Crossing
                     }
                 }
                 if (path == null) { HoldRoute(u); continue; }
-                u.ScanChanged();
-                u.Path = path;
+                u.SetPath(path);
                 u.Retry = u.Stalled = u.AvoidId = u.Turn = 0;
             }
         }
@@ -384,8 +388,7 @@ namespace Crossing
             var path=PlanDetour(u,sx,sy);
             if (path == null) return RouteResult(u,RidgeRouteSignal.RetryFailed,false);
             if (exit.HasValue) path.Push(exit.Value);
-            u.ScanChanged();
-            u.Path = path;
+            u.SetPath(path);
             u.Turn = u.AvoidId = 0;
             return RouteResult(u,RidgeRouteSignal.RetryPlanned,true);
         }
@@ -406,14 +409,14 @@ namespace Crossing
             }
 #endif
             bool sea=RidgeStats.Marine(u.Kind);
-            return sea ? RidgeFleet.Plan(TravelFor(u.Seat),sx,sy,u.TargetX,u.TargetY,u.Seat,boxes) :
+            return sea ? RidgeFleet.Plan(TravelFor(u.Seat),sx,sy,u.TargetX,u.TargetY,u.Seat,boxes,this) :
                 layout.WorldScale && u.Kind==Hull.Thimble && u.Detail.Mode==FieldOp.Transfer && !u.Returning &&
                     Find(u.Detail.Partner) is { Kind: Hull.Sifter } rig ?
-                    RidgeActions.ToChute(PassagePlan(u,sx,sy),SiteOf(rig),u.Kind,sx,sy,u.TargetX,u.TargetY,TravelHeading(u),boxes) :
-                RidgeConvoy.Large(u.Kind) ? RidgeConvoy.Plan(PassagePlan(u,sx,sy),u.Kind,sx,sy,u.TargetX,u.TargetY,boxes,TravelHeading(u)) :
+                    RidgeActions.ToChute(this,PassagePlan(u,sx,sy),SiteOf(rig),u.Kind,sx,sy,u.TargetX,u.TargetY,TravelHeading(u),boxes) :
+                RidgeConvoy.Large(u.Kind) ? RidgeConvoy.Plan(this,PassagePlan(u,sx,sy),u.Kind,sx,sy,u.TargetX,u.TargetY,boxes,TravelHeading(u)) :
                 NorthernJob(u)
-                ? FrontierCampus.Plan(NorthReport(u),u.Speed,sx,sy,u.TargetX,u.TargetY,boxes)
-                : RidgeConvoy.Plan(PassagePlan(u,sx,sy),u.Kind,sx,sy,u.TargetX,u.TargetY,boxes);
+                ? FrontierCampus.Plan(NorthReport(u),u.Speed,sx,sy,u.TargetX,u.TargetY,boxes,this)
+                : RidgeConvoy.Plan(this,PassagePlan(u,sx,sy),u.Kind,sx,sy,u.TargetX,u.TargetY,boxes);
         }
 
         private bool Walkable(Unit u, double x, double y) =>
@@ -490,7 +493,7 @@ namespace Crossing
             // corner before entering the wedge between that unit and a wall.
             double dx = p.X - u.X, dy = p.Y - u.Y;
             double distance = Math.Sqrt(dx * dx + dy * dy);
-            if (distance < .001) { u.ScanChanged(); u.Path.Pop(); return; }
+            if (distance < .001) { u.Path.Pop(); return; }
             double speed = (double)u.Speed / Rate, step = Math.Min(distance, speed);
             double vx = dx / distance, vy = dy / distance;
             if (u.Retry <= Tick && searches > 0)
@@ -554,7 +557,7 @@ namespace Crossing
             u.X = x;
             u.Y = y;
             u.Stalled = u.Turn = u.AvoidId = 0;
-            if (step == distance && x == p.X && y == p.Y) { u.ScanChanged(); u.Path.Pop(); }
+            if (step == distance && x == p.X && y == p.Y) { u.Path.Pop(); }
         }
 
         partial void CheckNorthMove(Unit actor);

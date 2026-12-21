@@ -18,6 +18,7 @@ namespace Crossing
             internal const int IndexFrom = 32;
             private Dictionary<int,ActorKey>? byId;
             internal readonly ActorColumns Hot;
+            internal LaneReservations? Reservations;
             internal readonly ParkedActor Staging=new();
             internal ulong MembershipVersion, SignalVersion;
             private bool scanOnly;
@@ -81,14 +82,17 @@ namespace Crossing
 
                 // A single invalidation covers an entire batch of starts or stops.
                 internal void Signal() => changed=true;
+                internal bool SignalWorkPending => changed || !placed &&
+                    emitters.Count>=CandidateGrid.MinRoster && FitsCandidateGrid(emitters.Count);
 
-                internal CandidateGrid? Signals(Duel game)
+                internal CandidateGrid? Signals(Duel game,SurveyCost? cost=null)
                 {
                     if(emitters.Count<CandidateGrid.MinRoster || !FitsCandidateGrid(emitters.Count)) return null;
                     signals??=new CandidateGrid();
                     if(!placed)
                     {
                         signals.BuildPoints(game,emitters);
+                        if(cost!=null) CountQuery(ref cost.Queries.SignalPoints,emitters.Count);
 #if CROSSING_CHECKS
                         ++SignalBuilds;
 #endif
@@ -97,11 +101,12 @@ namespace Crossing
                     return signals;
                 }
 
-                internal List<Unit> Emitters()
+                internal List<Unit> Emitters(SurveyCost? cost=null)
                 {
                     if(changed)
                     {
                         emitters.Clear(); placed=false;
+                        if(cost!=null) CountQuery(ref cost.Queries.SignalRows,Actors.Count);
                         foreach(var actor in Actors) if(actor.Emitting) emitters.Add(actor);
                         changed=false;
                     }
@@ -160,9 +165,17 @@ namespace Crossing
                 grouped=true;
             }
 
-            internal Team ForSeat(int seat)
+            internal void PrepareGroups(ref QueryWork work)
             {
+                if(grouped) return;
+                CountQuery(ref work.GroupRows,Count);
                 EnsureGroups();
+            }
+
+            internal Team ForSeat(int seat,SurveyCost? cost=null)
+            {
+                if(cost==null) EnsureGroups();
+                else PrepareGroups(ref cost.Queries);
                 return teams[seat];
             }
 
@@ -234,18 +247,22 @@ namespace Crossing
             }
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            internal Unit? Scan(int id)
+            internal Unit? Scan(int id,SurveyCost? lab=null)
             {
                 if (id > 0)
                     foreach (var u in this)
+                    {
+                        if(lab!=null) CountQuery(ref lab.Queries.LabRows);
                         if (u.Id == id) return u;
+                    }
                 return null;
             }
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            internal Unit? Lookup(int id)
+            internal Unit? Lookup(int id,SurveyCost? lab=null)
             {
-                if (byId == null) return Scan(id);
+                if (byId == null) return Scan(id,lab);
+                if(lab!=null && id>0) CountQuery(ref lab.Queries.LabRows);
                 if (id <= 0) return null;
                 Unit? actor=byId.TryGetValue(id,out var key) ? Hot.Resolve(key) : null;
 #if CROSSING_ROSTER_SHADOW
@@ -261,6 +278,7 @@ namespace Crossing
                     (byId!=null ? byId.ContainsKey(actor.Id) : Scan(actor.Id)!=null))
                     throw new InvalidOperationException($"Invalid or duplicate actor {actor.Id}.");
                 Hot.Add(actor);
+                Reservations?.Changed(Hot,actor);
                 Staging.Values=default;
                 MembershipVersion++;
                 if(grouped) Include(actor);
@@ -331,7 +349,11 @@ namespace Crossing
                 Hot.Reserve(rows.Count);
                 Hot.Clear();
                 Ungroup();
-                foreach(var row in rows) Hot.Add(row);
+                foreach(var row in rows)
+                {
+                    Hot.Add(row);
+                    Reservations?.Changed(Hot,row);
+                }
                 MembershipVersion++;
                 Rebuild();
             }

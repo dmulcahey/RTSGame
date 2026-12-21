@@ -64,7 +64,7 @@ namespace Crossing
         // A staged cut begins after the real simultaneous deployment. Keep the
         // headquarters, leads, guards and harvesters. No actor or order is
         // injected once the recording starts.
-        internal void StageWatchRoster(int active)
+        internal void StageWatchRoster(int active,bool crossfire)
         {
             using var edit=new Scenario.Edit(this);
             int[] need=Enumerable.Range(0,SeatCount)
@@ -76,6 +76,10 @@ namespace Crossing
             Hull[] ranks={Hull.Patrol,Hull.Patrol,Hull.Scout,Hull.Worker,
                 Hull.Worker,Hull.Worker,Hull.Worker,Hull.Scout,Hull.Worker,
                 Hull.Scout,Hull.Heavy,Hull.Worker,Hull.Worker,Hull.Worker,Hull.Worker,Hull.Worker};
+            // Opposing patrols prefer a nearby Heavy. Stagger the sides so
+            // the same formation works on either bank with two or eight seats.
+            Hull[] front={Hull.Heavy,Hull.Patrol,Hull.Patrol,Hull.Worker,Hull.Patrol,
+                Hull.Heavy,Hull.Patrol,Hull.Patrol,Hull.Scout,Hull.Patrol};
             var kinds=ranks.Distinct().ToArray();
             var half=kinds.ToDictionary(k=>k,k=>kinds.Max(other=>
                 Scale.Gap(k,other)-Scale.Gap(other,other)/2));
@@ -117,6 +121,14 @@ namespace Crossing
                 int target=x+direction*stride;
                 if(!ClearWatchLane(seat,kind,x,y,target,y) || !Reserve(kind,x,y,target)) return false;
                 var actor=RidgeAdd(seat,kind,(x,y));
+                // Stage the last live hit point. Leave armor, cooldown, ammo
+                // and all orders alone. Only the simulation can land the hit.
+                if(crossfire && kind==Hull.Heavy)
+                {
+                    if(actor.Health!=actor.Maximum || actor.Maximum<=1 || actor.Pending!=0)
+                        throw new InvalidDataException("Expected a healthy newly staged Heavy.");
+                    actor.Health=1;
+                }
                 marches.Add((seat,new Directive(Maneuver.March,actor.Id,target,y,flags:OrderFlags.Direct)));
                 --need[seat];
                 --missing;
@@ -141,7 +153,7 @@ namespace Crossing
             for(int rank=0;cursor<layout.Bottom;rank++)
             {
                 Hull kind=ranks[rank%ranks.Length];
-                int radius=half[kind],step=2*radius+stride;
+                int radius=crossfire ? half.Values.Max() : half[kind],step=2*radius+stride;
                 int y=cursor+radius;
                 if(previous==radius)
                 {
@@ -163,7 +175,9 @@ namespace Crossing
                 {
                     int sign=bank==0 ? -1 : 1;
                     int x=RidgeLayout.OriginX+sign*offset;
-                    int seat=(bank+offset/sector+(row.Y-layout.Top)/sector)%SeatCount;
+                    int column=(offset-row.Start)/row.Pitch;
+                    int seat=crossfire ? (bank+column)%SeatCount :
+                        (bank+offset/sector+(row.Y-layout.Top)/sector)%SeatCount;
                     while(need[seat]==0) seat=(seat+1)%SeatCount;
                     // Assign nearby reinforcements to their local garrison.
                     // Sites sharing a neighbourhood cannot host hostile starts.
@@ -176,7 +190,7 @@ namespace Crossing
                         near=true;
                     }
                     if(contested || need[seat]==0) continue;
-                    Add(seat,row.Kind,x,row.Y,sign);
+                    Add(seat,crossfire ? front[column%front.Length] : row.Kind,x,row.Y,sign);
                 }
             }
             if(missing!=0) throw new InvalidOperationException(
@@ -193,12 +207,12 @@ namespace Crossing
     {
         // The integrated profile owns the qualification ladder. A smaller
         // installed profile must refuse at admission, before allocating lanes.
-        internal static RecordedMatch ActiveRoster(int active,int participants,int ticks)
+        internal static RecordedMatch ActiveRoster(int active,int participants,int ticks,bool crossfire=false)
         {
             const int seed=ScenarioRules.DefaultSeed;
             if(participants!=RidgeCapacity.PairedSeats && participants!=RidgeCapacity.Participants)
                 throw new ArgumentOutOfRangeException(nameof(participants));
-            if(ticks<1) throw new ArgumentOutOfRangeException(nameof(ticks));
+            if(ticks<(crossfire ? 2 : 1)) throw new ArgumentOutOfRangeException(nameof(ticks));
             var standard=RidgeConfig.Standard;
             int limit=RidgeCapacity.MobilePerSeat(participants,RidgeCapacity.Default);
             if(active/participants<=RidgeCapacity.OpeningMobiles(standard) ||
@@ -216,7 +230,7 @@ namespace Crossing
             game.OpenAudience();
             game.WatchTick();
             long openingDamage=game.WatchDamage;
-            game.StageWatchRoster(active);
+            game.StageWatchRoster(active,crossfire);
             game.CheckWatchOpening(active);
             using var recording=Scenario.Record(game,watch:true);
             for(int i=0;i<ticks && game.Winner<0;i++) game.WatchTick();
@@ -225,7 +239,36 @@ namespace Crossing
                 game.WatchDamage>openingDamage && match.Inputs.All(i=>
                     i.Origin is InputOrigin.Controller or InputOrigin.Decision),
                 "Staged Watch stopped early, had no combat or accepted a non-AI input.");
+            if(crossfire) CheckCrossfire(match);
             return match;
+        }
+
+        // Replay two real volleys independently. The first must kill an
+        // ordered target. The second must automatically pick a new enemy
+        // and submit packed combat words. Only the player can certify Burst.
+        private static void CheckCrossfire(RecordedMatch match)
+        {
+            var cursor=match.Open(match.StartTick,0);
+            var game=cursor.Game;
+            var opening=game.WatchReport(RidgeWatch.All);
+            var damaged=opening.Units.Where(c=>c.Kind==Hull.Heavy && c.Health==1 && c.Maximum>c.Health)
+                .Select(c=>c.Id).ToHashSet();
+            var kernel=CandidateKernelChecks.PackedControl();
+            game.CandidateKernel=kernel;
+            int first=match.StartTick+1;
+            cursor.Advance(first,match.Position(first,beforeOrders:true));
+            var killed=game.WatchReport(RidgeWatch.All).Events.Where(e=>e.Tick==first && e.Lethal &&
+                damaged.Contains(e.Target)).Select(e=>e.Target).ToHashSet();
+            var released=match.Inputs.Where(i=>i.Tick==match.StartTick && i.Origin==InputOrigin.Controller &&
+                i.Accepted && i.Order.Action==Maneuver.Attack && killed.Contains(i.Order.X))
+                .Select(i=>i.Order.Unit).ToHashSet();
+            long before=kernel.BurstCombatWords;
+            cursor.Advance(first+1,match.Position(first+1,beforeOrders:true));
+            if(kernel.Failed || kernel.BurstCombatWords==before ||
+                !game.WatchReport(RidgeWatch.All).Units.Any(c=>c.Kind==Hull.Patrol && released.Contains(c.Id) &&
+                    c.AttackId<=0 && c.FiringAt>0 && !killed.Contains(c.FiringAt)))
+                throw new InvalidDataException($"No packed automatic reacquisition after {killed.Count} Heavy losses " +
+                    $"and {released.Count} released attacks. Try a larger crossfire roster. {kernel}");
         }
 
         internal static object WorkloadReference(RidgeWatchWorkload workload,Duel end)
@@ -316,9 +359,9 @@ namespace Crossing
             const int active=100,ticks=2;
             foreach(int participants in new[]{RidgeCapacity.PairedSeats,RidgeCapacity.Participants})
             {
-                static void Reject(int count,int seats,int duration,string parameter)
+                static void Reject(int count,int seats,int duration,string parameter,bool crossfire=false)
                 {
-                    try { ActiveRoster(count,seats,duration); }
+                    try { ActiveRoster(count,seats,duration,crossfire); }
                     catch(ArgumentOutOfRangeException e) when(e.ParamName==parameter) { return; }
                     throw new Exception("Admitted invalid Watch fixture "+parameter);
                 }
@@ -330,9 +373,11 @@ namespace Crossing
                 Reject(participants*limit+1,participants,ticks,"active");
                 Reject(active,participants,0,"ticks");
                 Reject(active,participants+1,ticks,"participants");
+                Reject(active,participants,ticks-1,"ticks",crossfire:true);
                 var bytes=ActiveRoster(active,participants,ticks).Encode();
                 var history=RecordedMatch.Read(bytes);
                 history.Verify();
+                RejectRecording(()=>CheckCrossfire(history),"ordinary opening offered as automatic reacquisition");
                 if(participants==RidgeCapacity.PairedSeats) WatchDamageWindow(history,active,participants);
                 RejectRecording(()=>RecordedMatch.Decode(bytes),"staged Watch player import");
                 RejectRecording(()=>new RidgeWatch(history),"staged ordinary Watch");
@@ -450,6 +495,29 @@ namespace Crossing
                         $"Private worker report diverged on seat {seat}.");
                 Console.WriteLine($"PASS staged {active} mobile actors, {participants} AI seats, tick {history.StartTick} to {after.Tick}, " +
                     $"movement, damage, private reports, replay and worker {history.FinalFingerprint}");
+            }
+
+            // Two full candidate words per seat leave a live mix of troops
+            // after the first volley. Exercise ordinary workload admission
+            // and all AI inputs from the archived pre-decision opening.
+            const int crossfireSeats=RidgeCapacity.Participants, mixed=2*RidgeCandidateKernel.Width*crossfireSeats;
+            var source=ActiveRoster(mixed,crossfireSeats,ticks,crossfire:true).Encode();
+            var crossfireWorkload=RidgeWatchWorkload.Read(source,mixed,crossfireSeats,ticks);
+            var live=crossfireWorkload.Open(out var capture);
+            using(capture)
+            {
+                var front=live.Observe(RidgeWatch.All);
+                Require(ClearRosterCut(front.Layout,front.Units.Where(c=>RidgeStats.Mobile(c.Kind)).ToArray()),
+                    "Crossfire swept lanes intersect.");
+                live.PollLive((ticks*1_000_000L+Duel.Rate-1)/Duel.Rate);
+                while(live.Tick<crossfireWorkload.EndTick)
+                {
+                    live.DrainLive();
+                    Require(live.PollLive(1)>0,"Stalled crossfire control.");
+                }
+                var saved=crossfireWorkload.Validate(live,capture);
+                Require(saved.Encode().SequenceEqual(source),"Crossfire changed AI inputs or state.");
+                Console.WriteLine($"PASS {mixed} mobile crossfire, packed automatic reacquisition and live replay {saved.FinalFingerprint}");
             }
         }
     }

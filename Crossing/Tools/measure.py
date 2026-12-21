@@ -28,7 +28,6 @@ OUTPUT = APP.parent / "Logs/Scale"
 ARCHIVE = ROOT / "design/builder/scale"
 RESULTS = ARCHIVE
 RAW_FILES = ("frames.csv", "orders.csv", "incident.csv")
-TICK_HZ = 30
 TRIAL_TICKS = 330
 SQUAD_SIZE = 12
 
@@ -260,6 +259,12 @@ def submitted_orders(frames, orders, frequency):
 def evaluate(folder):
     frames, orders, incidents = (values(folder / name) for name in RAW_FILES)
     incident, = incidents
+    # CommandPost advances this drill at Drill.Hz. The exported simulation
+    # clock is independent of both the native timer and the frame thresholds.
+    clock = incident.get("tickHz")
+    if not clock or not clock.isascii() or not clock.isdecimal() or clock.startswith("0") or int(clock) >= 2**31:
+        raise ValueError("Missing or invalid drill tick rate")
+    tick_hz = int(clock)
     if len(frames) < 2 or len(orders) != 12:
         raise ValueError("Incomplete sampling")
     start = int(incident["startTick"])
@@ -278,7 +283,7 @@ def evaluate(folder):
     if any(not isfinite(value) or value <= 0 for value in durations):
         raise ValueError("Nonmonotonic Update clock")
     elapsed = sum(durations) / 1000
-    if elapsed + 1e-6 < (ticks[-1] - ticks[0] - 1) / TICK_HZ:
+    if elapsed + 1e-6 < (ticks[-1] - ticks[0] - 1) / tick_hz:
         raise ValueError("Simulation ran ahead of the wall clock")
     # Keep complete, isolated slow trials as evidence of the bottleneck.
     fps = round(len(durations) / elapsed, 2)
@@ -287,7 +292,7 @@ def evaluate(folder):
         warnings.append("Fewer than 90 Update samples")
     elif fps < 30:
         warnings.append("Mean Update rate below 30 Hz")
-    if elapsed > 12:
+    if elapsed > TRIAL_TICKS / tick_hz + 1:
         warnings.append("Simulation lagged the wall clock")
     report = dict(incident)
     report.update(status="slow" if warnings else "measured", pacingWarnings=warnings,

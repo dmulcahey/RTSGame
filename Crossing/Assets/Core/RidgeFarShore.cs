@@ -285,7 +285,7 @@ namespace Crossing
             }
             if(freeCooling[seat]==0) return false;
             freeCooling[seat]--;
-            if(++producer.Detail.Charge>=RidgeActions.DutyLimit(Config,study[seat].Branch)) producer.Detail.Returning=true;
+            if(++producer.FieldCharge>=RidgeActions.DutyLimit(Config,study[seat].Branch)) producer.FieldReturning=true;
             return true;
         }
 
@@ -294,7 +294,7 @@ namespace Crossing
         private void SpendSurveyor(int seat)
         {
             reserveSurveyorSpent[seat]=true;
-            foreach(var u in units) if(u.Seat==seat && u.Kind==Hull.Base) u.Detail.Deployed=true;
+            foreach(var u in units) if(u.Seat==seat && u.Kind==Hull.Base) u.FieldDeployed=true;
         }
 
         private bool FarOrder(Unit u,FieldOp op,int target,ref OrderDecision decision)
@@ -314,7 +314,7 @@ namespace Crossing
                 CancelFarAction(u);
                 return true;
             }
-            if(op==FieldOp.Pack) { u.Detail.Deployed=false; return true; }
+            if(op==FieldOp.Pack) { u.FieldDeployed=false; return true; }
             int duration=Config.RepairTicks;
             if(op==FieldOp.Sweep)
             {
@@ -323,8 +323,8 @@ namespace Crossing
                 int ox=other.MapX,oy=other.MapY;
                 int direction=StartChord(u,ox,oy,1) ? 1 : StartChord(u,ox,oy,-1) ? -1 : 0;
                 if(direction==0) return false;
-                u.Detail.OriginX=ox; u.Detail.OriginY=oy;
-                u.Detail.Returning=direction<0;
+                u.FieldOriginX=ox; u.FieldOriginY=oy;
+                u.FieldReturning=direction<0;
                 u.State=Work.Move;
                 duration=4*u.Period;
             }
@@ -340,32 +340,31 @@ namespace Crossing
                 u.RepairTerms=Config;
                 u.RepairId=op==FieldOp.Service ? target : u.Id;
             }
-            u.Detail.Mode=op;
-            u.Detail.Target=target;
-            u.Detail.Left=u.Detail.Total=duration;
+            u.FieldMode=op;
+            u.FieldTarget=target;
+            u.FieldLeft=u.FieldTotal=duration;
             return true;
         }
 
         private void CancelFarAction(Unit u)
         {
-            if(u.Kind==Hull.Parasol) u.Detail.Deployed=false;
-            ref var d=ref u.Detail;
-            if(!RidgeActions.FarBusy(u.Kind,d.Mode)) return;
-            if(d.Mode==FieldOp.Sweep)
+            if(u.Kind==Hull.Parasol) u.FieldDeployed=false;
+            if(!RidgeActions.FarBusy(u.Kind,u.Detail.Mode)) return;
+            if(u.Detail.Mode==FieldOp.Sweep)
             {
                 // A cancelled pass needs the same uninterrupted cooling cycle.
-                d.Charge=Math.Max(u.Period,Config.RepairTicks);
-                d.OriginX=d.OriginY=d.Partner=0;
-                d.Returning=false;
+                u.FieldCharge=Math.Max(u.Period,Config.RepairTicks);
+                u.FieldOriginX=u.FieldOriginY=u.FieldPartner=0;
+                u.FieldReturning=false;
                 u.FiringAt=-1;
             }
-            if(d.Mode is FieldOp.Repair or FieldOp.Service)
+            if(u.Detail.Mode is FieldOp.Repair or FieldOp.Service)
             {
                 u.RepairId=-1;
                 u.RepairTerms=null;
             }
-            d.Mode=FieldOp.None;
-            d.Target=d.Left=d.Total=0;
+            u.FieldMode=FieldOp.None;
+            u.FieldTarget=u.FieldLeft=u.FieldTotal=0;
         }
 
         private bool StartChord(Unit u,int ox,int oy,int direction)
@@ -376,8 +375,7 @@ namespace Crossing
 
         private Unit? SweepAim(Unit u,MapSight eyes)
         {
-            ref var d=ref u.Detail;
-            if(d.Mode!=FieldOp.Sweep) return RidgeAim(u,eyes:eyes);
+            if(u.Detail.Mode!=FieldOp.Sweep) return RidgeAim(u,eyes:eyes);
             if(u.State is not (Work.Move or Work.Idle) || u.AttackId>0) { CancelFarAction(u); return null; }
             if(u.Stalled>0) return null;
             Unit? best=null;
@@ -392,30 +390,29 @@ namespace Crossing
             for(int i=scan.Next();i>=0;i=scan.Next())
             {
                 var other=units[i];
-                if(!Hostile(u.Seat,other.Seat) || other.Health<=0 || other.Id==d.Partner) continue;
-                bool focus=other.Id==d.Target;
+                if(!Hostile(u.Seat,other.Seat) || other.Health<=0 || other.Id==u.Detail.Partner) continue;
+                bool focus=other.Id==u.Detail.Target;
                 if(!focus && (u.Fire==FirePolicy.Hold ||
                     u.Fire==FirePolicy.ArmedOnly && (other.Damage==0 || other.BuildTicks!=0))) continue;
                 var shot=FiringLine(u,other);
                 if(!shot.Within(CurrentPassages,reach) || !Disclosed(u.Seat,other,eyes)) continue;
                 long range=shot.Square;
-                if(focus && d.Partner==0) { best=other; break; }
+                if(focus && u.Detail.Partner==0) { best=other; break; }
                 if(range>distance || range==distance && best!=null && best.Id<other.Id) continue;
                 distance=range;
                 best=other;
             }
-            if(best!=null && u.Cooldown==0) d.Partner=best.Id;
+            if(best!=null && u.Cooldown==0) u.FieldPartner=best.Id;
             return best;
         }
 
         private void ContinueSweep(Unit u)
         {
-            ref var d=ref u.Detail;
             if(u.State is not (Work.Move or Work.Idle)) { CancelFarAction(u); return; }
-            if(--d.Left>0)
+            if(--u.FieldLeft>0)
             {
                 if(u.Path?.Count>0 && u.Stalled<Rate) return;
-                if(u.Stalled<Rate && StartChord(u,d.OriginX,d.OriginY,d.Returning ? -1 : 1))
+                if(u.Stalled<Rate && StartChord(u,u.Detail.OriginX,u.Detail.OriginY,u.Detail.Returning ? -1 : 1))
                 { u.State=Work.Move; return; }
             }
             RidgeStop(u);
@@ -454,7 +451,7 @@ namespace Crossing
                     RidgeActions.AtFarSite(CurrentPassages,u.Kind,u.MapX,u.MapY,target.Kind,target.MapX,target.MapY);
             if(valid && target!=null && target.Health>0 && target.Health<target.Maximum && Stationary(target))
             {
-                if(--u.Detail.Left>0) return;
+                if(--u.FieldLeft>0) return;
                 if(!FarContested(target))
                 {
                     int restored=Math.Min(target.Maximum-target.Health,terms.RepairAmount);
@@ -465,7 +462,7 @@ namespace Crossing
                     if(target.Health<target.Maximum && (self || stock[seat]>=Config.RepairCost))
                     {
                         u.RepairTerms=Config;
-                        u.Detail.Left=u.Detail.Total=Config.RepairTicks;
+                        u.FieldLeft=u.FieldTotal=Config.RepairTicks;
                         return;
                     }
                 }
@@ -483,51 +480,50 @@ namespace Crossing
                 DueVisit(RidgePhase.Economy);
                 var u=units[i];
                 if(u.Health<=0) continue;
-                ref var d=ref u.Detail;
-                if(u.Kind==Hull.Base && reserveSurveyorSpent[seat]) d.Deployed=true;
-                if(u.BuildTicks!=0 || d.Offline) continue;
+                if(u.Kind==Hull.Base && reserveSurveyorSpent[seat]) u.FieldDeployed=true;
+                if(u.BuildTicks!=0 || u.Detail.Offline) continue;
                 if(u.Kind is Hull.Workshop or Hull.Depot or Hull.Crane)
                 {
-                    if(d.Charge>0 && (d.Returning || !HotJob(u)))
+                    if(u.Detail.Charge>0 && (u.Detail.Returning || !HotJob(u)))
                     {
                         int duty=RidgeActions.DutyLimit(Config,study[seat].Branch);
-                        d.Charge=Math.Max(0,d.Charge-(duty+Config.RepairTicks-1)/Config.RepairTicks);
-                        if(d.Charge==0) d.Returning=false;
+                        u.FieldCharge=Math.Max(0,u.Detail.Charge-(duty+Config.RepairTicks-1)/Config.RepairTicks);
+                        if(u.Detail.Charge==0) u.FieldReturning=false;
                     }
                 }
                 // Movement and service do not substitute for a cooling stop.
-                if(u.Kind==Hull.Eccentric && d.Charge>0 && CoolingStop(u)) d.Charge--;
-                if(!RidgeActions.FarBusy(u.Kind,d.Mode)) continue;
-                if(d.Mode==FieldOp.Sweep) { ContinueSweep(u); continue; }
+                if(u.Kind==Hull.Eccentric && u.Detail.Charge>0 && CoolingStop(u)) u.FieldCharge--;
+                if(!RidgeActions.FarBusy(u.Kind,u.Detail.Mode)) continue;
+                if(u.Detail.Mode==FieldOp.Sweep) { ContinueSweep(u); continue; }
                 if(!Stationary(u)) { CancelFarAction(u); continue; }
-                if(d.Mode is FieldOp.Service or FieldOp.Repair) { FarService(u); continue; }
-                if(d.Mode is FieldOp.Cooling or FieldOp.Cover)
+                if(u.Detail.Mode is FieldOp.Service or FieldOp.Repair) { FarService(u); continue; }
+                if(u.Detail.Mode is FieldOp.Cooling or FieldOp.Cover)
                 {
-                    var yard=Find(d.Target);
+                    var yard=Find(u.Detail.Target);
                     if(yard==null || yard.Health<=0 || yard.Detail.Offline || yard.Kind!=Hull.Radiator ||
                         !RidgeActions.AtFarSite(CurrentPassages,yard.Kind,yard.MapX,yard.MapY,u.Kind,u.MapX,u.MapY))
                     { CancelFarAction(u); continue; }
                 }
-                if(--d.Left>0) continue;
-                var op=d.Mode;
+                if(--u.FieldLeft>0) continue;
+                var op=u.Detail.Mode;
                 CancelFarAction(u);
                 if(FarContested(u)) continue;
                 switch(op)
                 {
                     case FieldOp.Cooling:
                     case FieldOp.Cover:
-                        d.Fitted=op==FieldOp.Cooling;
+                        u.FieldFitted=op==FieldOp.Cooling;
                         break;
                     case FieldOp.Deploy:
-                        d.Deployed=true;
+                        u.FieldDeployed=true;
                         break;
                     case FieldOp.Survey:
                         if(CurrentPassages.Blocked(u.MapX,u.MapY)) break;
-                        if(!d.Deployed || !RidgeActions.FarNear(d.SurveyX,d.SurveyY,u.MapX,u.MapY,Config.ScanRadius))
+                        if(!u.Detail.Deployed || !RidgeActions.FarNear(u.Detail.SurveyX,u.Detail.SurveyY,u.MapX,u.MapY,Config.ScanRadius))
                             RidgeCredit(u);
-                        d.SurveyX=u.MapX;
-                        d.SurveyY=u.MapY;
-                        d.Deployed=true;
+                        u.FieldSurveyX=u.MapX;
+                        u.FieldSurveyY=u.MapY;
+                        u.FieldDeployed=true;
                         break;
                     case FieldOp.Recover:
                         ref var kiln=ref works[seat];

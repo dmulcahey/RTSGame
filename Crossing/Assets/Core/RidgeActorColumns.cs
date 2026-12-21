@@ -12,9 +12,21 @@ namespace Crossing
         Span<T> Span { get; }
     }
 
+    // A single writer appends within its reserved bound. Readers only
+    // borrow the initialized prefix, after the writer has finished.
+    public interface IActorList<T> : IDisposable where T:unmanaged
+    {
+        int Capacity { get; }
+        int Count { get; }
+        void Clear();
+        void Add(T value);
+        ReadOnlySpan<T> Rows { get; }
+    }
+
     public interface IActorAllocator
     {
-        IActorColumn<T> Allocate<T>(int length) where T : unmanaged;
+        IActorList<T> AllocateList<T>(int capacity) where T:unmanaged;
+        IActorColumn<T> Allocate<T>(int length,bool bits=false) where T : unmanaged;
     }
 
     public sealed partial class RidgeWatch
@@ -43,6 +55,11 @@ namespace Crossing
             private readonly RidgeWatch? watch;
             private ActorColumns? current;
             private ulong positions,vitals;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR || CROSSING_CHECKS
+            public ColumnUse AttachedColumns { get; private set; }
+            public ColumnUse WrittenLists { get; private set; }
+            public long PhaseCopyBytes { get; private set; }
+#endif
             public int Worlds { get; private set; }
             public int Rows { get; private set; }
             public ulong PositionWrites { get; private set; }
@@ -75,6 +92,11 @@ namespace Crossing
                 Rows=old.Count;
                 PositionWrites+=old.PositionVersion-positions;
                 VitalWrites+=old.VitalVersion-vitals;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR || CROSSING_CHECKS
+                AttachedColumns|=old.AttachedColumns;
+                WrittenLists|=old.WrittenLists;
+                PhaseCopyBytes+=old.PhaseCopyBytes;
+#endif
                 old.Close();
             }
 
@@ -415,19 +437,19 @@ namespace Crossing
                 internal readonly Column<int> FaceY, EscortId;
                 internal readonly Column<Work> State;
 
-                internal readonly Column<uint> Knowledge;
+                internal readonly Column<uint> Knowledge, Report;
 
                 internal Storage(int size,int count,Storage? old,IActorAllocator? allocator)
                 {
                     if(allocator!=null) owned=new List<IDisposable>();
-                    Column<T> Create<T>(Column<T> source,int length,int used) where T : unmanaged
+                    Column<T> Create<T>(Column<T> source,int length,int used,bool bits=false) where T : unmanaged
                     {
                         if(length==0) return new Column<T>(Array.Empty<T>());
                         Column<T> next;
                         if(allocator==null) next=new Column<T>(new T[length]);
                         else
                         {
-                            var block=allocator.Allocate<T>(length);
+                            var block=allocator.Allocate<T>(length,bits);
                             try { owned!.Add(block); }
                             catch { block.Dispose(); throw; }
                             next=new Column<T>(block);
@@ -474,8 +496,10 @@ namespace Crossing
                         FaceY=Create<int>(old?.FaceY ?? default,size,count);
                         EscortId=Create<int>(old?.EscortId ?? default,size,count);
                         State=Create<Work>(old?.State ?? default,size,count);
-                        Knowledge=Create<uint>(old?.Knowledge ?? default,CandidateWords(size),CandidateWords(count));
+                        Knowledge=Create<uint>(old?.Knowledge ?? default,CandidateWords(size),CandidateWords(count),true);
                         Knowledge.Span.Slice(CandidateWords(count)).Clear();
+                        Report=Create<uint>(old?.Report ?? default,CandidateWords(size),CandidateWords(count),true);
+                        Report.Span.Slice(CandidateWords(count)).Clear();
                     }
                     catch { Dispose(); throw; }
                 }
@@ -492,6 +516,13 @@ namespace Crossing
             private Storage data=empty;
             private IActorAllocator? allocator;
             private bool closed;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR || CROSSING_CHECKS
+            internal ColumnUse AttachedColumns,WrittenLists;
+            internal long PhaseCopyBytes;
+#endif
+            private List<IDisposable>? phases;
+            internal IActorAllocator? Allocator => !closed ? allocator : throw new ObjectDisposedException(nameof(ActorColumns));
+            internal void Retain(IDisposable phase) => (phases??=new List<IDisposable>()).Add(phase);
             private Span<uint> Knowledge => data.Knowledge.Span;
             internal ulong KnowledgeVersion { get; private set; }
             internal ReadOnlySpan<uint> KnowledgeDirty => Knowledge.Slice(0,CandidateWords(count));
@@ -501,6 +532,36 @@ namespace Crossing
                 if((uint)row>=(uint)count) throw new ArgumentOutOfRangeException(nameof(row));
                 Knowledge[row>>5]|=1u<<(row&31);
                 KnowledgeVersion++;
+            }
+
+            // A report owns its own change cursor. A knowledge read must
+            // never consume changes still needed by another generation.
+            internal readonly object ReportIdentity=new object();
+            internal ulong ReportVersion { get; private set; }
+            internal ulong ClearedReportVersion { get; private set; }
+            internal ReadOnlySpan<uint> ReportDirty => data.Report.Span.Slice(0,CandidateWords(count));
+            internal int Rank(int physicalRow) => (uint)physicalRow<(uint)count ? rank[physicalRow] :
+                throw new ArgumentOutOfRangeException(nameof(physicalRow));
+            internal void ClearReportDirty()
+            {
+                data.Report.Span.Slice(0,CandidateWords(count)).Clear();
+                ClearedReportVersion=ReportVersion;
+            }
+            internal void DirtyReport(int row)
+            {
+                if((uint)row>=(uint)count) throw new ArgumentOutOfRangeException(nameof(row));
+                data.Report.Span[row>>5]|=1u<<(row&31);
+                ReportVersion++;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private bool Write(Unit actor,Span<int> column,int value)
+            {
+                int row=Live(actor);
+                if(column[row]==value) return false;
+                column[row]=value;
+                DirtyReport(row);
+                return true;
             }
 
             internal void Bind(IActorAllocator source)
@@ -514,6 +575,11 @@ namespace Crossing
             internal void Close()
             {
                 closed=true;
+                if(phases!=null)
+                {
+                    foreach(var buffer in phases) buffer.Dispose();
+                    phases.Clear();
+                }
                 var old=data;
                 data=empty;
                 allocator=null;
@@ -526,6 +592,7 @@ namespace Crossing
                 ref var current=ref data.X.Span[Live(actor)];
                 if(current!=value)
                 {
+                    DirtyReport(actor.Row);
                     PositionVersion++;
                     if(Round(current)!=Round(value)) DirtyKnowledge(actor.Row);
                     if(actor.Emitting) owner.SignalMoved(actor);
@@ -538,6 +605,7 @@ namespace Crossing
                 ref var current=ref data.Y.Span[Live(actor)];
                 if(current!=value)
                 {
+                    DirtyReport(actor.Row);
                     PositionVersion++;
                     if(Round(current)!=Round(value)) DirtyKnowledge(actor.Row);
                     if(actor.Emitting) owner.SignalMoved(actor);
@@ -552,75 +620,88 @@ namespace Crossing
                 if(current==value) return;
                 current=value;
                 DirtyKnowledge(row);
+                DirtyReport(row);
             }
             internal ReadOnlySpan<int> Maximum => data.Maximum.Span.Slice(0,count);
-            internal void SetMaximum(Unit actor,int value) => data.Maximum.Span[Live(actor)]=value;
+            internal void SetMaximum(Unit actor,int value) => Write(actor,data.Maximum.Span,value);
             internal ReadOnlySpan<int> Damage => data.Damage.Span.Slice(0,count);
-            internal void SetDamage(Unit actor,int value) => data.Damage.Span[Live(actor)]=value;
+            internal void SetDamage(Unit actor,int value) => Write(actor,data.Damage.Span,value);
             internal ReadOnlySpan<int> Speed => data.Speed.Span.Slice(0,count);
-            internal void SetSpeed(Unit actor,int value) => data.Speed.Span[Live(actor)]=value;
+            internal void SetSpeed(Unit actor,int value) => Write(actor,data.Speed.Span,value);
             internal ReadOnlySpan<int> Range => data.Range.Span.Slice(0,count);
-            internal void SetRange(Unit actor,int value) => data.Range.Span[Live(actor)]=value;
+            internal void SetRange(Unit actor,int value) => Write(actor,data.Range.Span,value);
             internal ReadOnlySpan<int> Period => data.Period.Span.Slice(0,count);
-            internal void SetPeriod(Unit actor,int value) => data.Period.Span[Live(actor)]=value;
+            internal void SetPeriod(Unit actor,int value) => Write(actor,data.Period.Span,value);
             internal ReadOnlySpan<int> Health => data.Health.Span.Slice(0,count);
             internal void SetHealth(Unit actor,int value)
             {
                 ref var current=ref data.Health.Span[Live(actor)];
                 if((current<=0)!=(value<=0)) DirtyKnowledge(actor.Row);
-                if(current!=value) VitalVersion++;
+                if(current!=value) { DirtyReport(actor.Row); VitalVersion++; }
                 current=value;
             }
             internal ReadOnlySpan<int> Pending => data.Pending.Span.Slice(0,count);
-            internal void SetPending(Unit actor,int value) => data.Pending.Span[Live(actor)]=value;
+            internal void SetPending(Unit actor,int value) => Write(actor,data.Pending.Span,value);
             internal ReadOnlySpan<int> Cooldown => data.Cooldown.Span.Slice(0,count);
-            internal void SetCooldown(Unit actor,int value) => data.Cooldown.Span[Live(actor)]=value;
+            internal void SetCooldown(Unit actor,int value) => Write(actor,data.Cooldown.Span,value);
             internal ReadOnlySpan<int> TargetX => data.TargetX.Span.Slice(0,count);
-            internal void SetTargetX(Unit actor,int value) => data.TargetX.Span[Live(actor)]=value;
+            internal void SetTargetX(Unit actor,int value)
+            {
+                if(Write(actor,data.TargetX.Span,value)) owner.Reservations?.Changed(this,actor);
+            }
             internal ReadOnlySpan<int> TargetY => data.TargetY.Span.Slice(0,count);
-            internal void SetTargetY(Unit actor,int value) => data.TargetY.Span[Live(actor)]=value;
+            internal void SetTargetY(Unit actor,int value)
+            {
+                if(Write(actor,data.TargetY.Span,value)) owner.Reservations?.Changed(this,actor);
+            }
             internal ReadOnlySpan<int> FiringAt => data.FiringAt.Span.Slice(0,count);
-            internal void SetFiringAt(Unit actor,int value) => data.FiringAt.Span[Live(actor)]=value;
+            internal void SetFiringAt(Unit actor,int value) => Write(actor,data.FiringAt.Span,value);
             internal ReadOnlySpan<int> Retry => data.Retry.Span.Slice(0,count);
-            internal void SetRetry(Unit actor,int value) => data.Retry.Span[Live(actor)]=value;
+            internal void SetRetry(Unit actor,int value) => Write(actor,data.Retry.Span,value);
             internal ReadOnlySpan<int> Stalled => data.Stalled.Span.Slice(0,count);
-            internal void SetStalled(Unit actor,int value) => data.Stalled.Span[Live(actor)]=value;
+            internal void SetStalled(Unit actor,int value) => Write(actor,data.Stalled.Span,value);
             internal ReadOnlySpan<int> AvoidId => data.AvoidId.Span.Slice(0,count);
-            internal void SetAvoidId(Unit actor,int value) => data.AvoidId.Span[Live(actor)]=value;
+            internal void SetAvoidId(Unit actor,int value) => Write(actor,data.AvoidId.Span,value);
             internal ReadOnlySpan<int> Turn => data.Turn.Span.Slice(0,count);
-            internal void SetTurn(Unit actor,int value) => data.Turn.Span[Live(actor)]=value;
+            internal void SetTurn(Unit actor,int value) => Write(actor,data.Turn.Span,value);
             internal ReadOnlySpan<int> AttackId => data.AttackId.Span.Slice(0,count);
-            internal void SetAttackId(Unit actor,int value) => data.AttackId.Span[Live(actor)]=value;
+            internal void SetAttackId(Unit actor,int value) => Write(actor,data.AttackId.Span,value);
             internal ReadOnlySpan<int> PursueAt => data.PursueAt.Span.Slice(0,count);
-            internal void SetPursueAt(Unit actor,int value) => data.PursueAt.Span[Live(actor)]=value;
+            internal void SetPursueAt(Unit actor,int value) => Write(actor,data.PursueAt.Span,value);
             internal ReadOnlySpan<int> NodeId => data.NodeId.Span.Slice(0,count);
-            internal void SetNodeId(Unit actor,int value) => data.NodeId.Span[Live(actor)]=value;
+            internal void SetNodeId(Unit actor,int value)
+            {
+                if(Write(actor,data.NodeId.Span,value)) owner.Reservations?.Changed(this,actor);
+            }
             internal ReadOnlySpan<int> Cargo => data.Cargo.Span.Slice(0,count);
-            internal void SetCargo(Unit actor,int value) => data.Cargo.Span[Live(actor)]=value;
+            internal void SetCargo(Unit actor,int value) => Write(actor,data.Cargo.Span,value);
             internal ReadOnlySpan<int> CargoKind => data.CargoKind.Span.Slice(0,count);
-            internal void SetCargoKind(Unit actor,int value) => data.CargoKind.Span[Live(actor)]=value;
+            internal void SetCargoKind(Unit actor,int value) => Write(actor,data.CargoKind.Span,value);
             internal ReadOnlySpan<int> BuildTicks => data.BuildTicks.Span.Slice(0,count);
             internal void SetBuildTicks(Unit actor,int value)
             {
                 ref var current=ref data.BuildTicks.Span[Live(actor)];
                 if((current==0)!=(value==0)) DirtyKnowledge(actor.Row);
-                if(current!=value) VitalVersion++;
+                if(current!=value) { DirtyReport(actor.Row); VitalVersion++; }
                 current=value;
             }
             internal ReadOnlySpan<int> QueueTicks => data.QueueTicks.Span.Slice(0,count);
-            internal void SetQueueTicks(Unit actor,int value) => data.QueueTicks.Span[Live(actor)]=value;
+            internal void SetQueueTicks(Unit actor,int value) => Write(actor,data.QueueTicks.Span,value);
             internal ReadOnlySpan<int> WorkTicks => data.WorkTicks.Span.Slice(0,count);
-            internal void SetWorkTicks(Unit actor,int value) => data.WorkTicks.Span[Live(actor)]=value;
+            internal void SetWorkTicks(Unit actor,int value) => Write(actor,data.WorkTicks.Span,value);
             internal ReadOnlySpan<int> LoadNode => data.LoadNode.Span.Slice(0,count);
-            internal void SetLoadNode(Unit actor,int value) => data.LoadNode.Span[Live(actor)]=value;
+            internal void SetLoadNode(Unit actor,int value) => Write(actor,data.LoadNode.Span,value);
             internal ReadOnlySpan<int> Slot => data.Slot.Span.Slice(0,count);
-            internal void SetSlot(Unit actor,int value) => data.Slot.Span[Live(actor)]=value;
+            internal void SetSlot(Unit actor,int value)
+            {
+                if(Write(actor,data.Slot.Span,value)) owner.Reservations?.Changed(this,actor);
+            }
             internal ReadOnlySpan<int> Receiver => data.Receiver.Span.Slice(0,count);
-            internal void SetReceiver(Unit actor,int value) => data.Receiver.Span[Live(actor)]=value;
+            internal void SetReceiver(Unit actor,int value) => Write(actor,data.Receiver.Span,value);
             internal ReadOnlySpan<int> ServiceAt => data.ServiceAt.Span.Slice(0,count);
-            internal void SetServiceAt(Unit actor,int value) => data.ServiceAt.Span[Live(actor)]=value;
+            internal void SetServiceAt(Unit actor,int value) => Write(actor,data.ServiceAt.Span,value);
             internal ReadOnlySpan<int> GatherLoad => data.GatherLoad.Span.Slice(0,count);
-            internal void SetGatherLoad(Unit actor,int value) => data.GatherLoad.Span[Live(actor)]=value;
+            internal void SetGatherLoad(Unit actor,int value) => Write(actor,data.GatherLoad.Span,value);
             internal ReadOnlySpan<int> FaceX => data.FaceX.Span.Slice(0,count);
             internal void SetFaceX(Unit actor,int value)
             {
@@ -629,6 +710,7 @@ namespace Crossing
                 if(current==value) return;
                 current=value;
                 DirtyKnowledge(row);
+                DirtyReport(row);
             }
             internal ReadOnlySpan<int> FaceY => data.FaceY.Span.Slice(0,count);
             internal void SetFaceY(Unit actor,int value)
@@ -638,9 +720,10 @@ namespace Crossing
                 if(current==value) return;
                 current=value;
                 DirtyKnowledge(row);
+                DirtyReport(row);
             }
             internal ReadOnlySpan<int> EscortId => data.EscortId.Span.Slice(0,count);
-            internal void SetEscortId(Unit actor,int value) => data.EscortId.Span[Live(actor)]=value;
+            internal void SetEscortId(Unit actor,int value) => Write(actor,data.EscortId.Span,value);
             internal ReadOnlySpan<Work> State => data.State.Span.Slice(0,count);
             internal void SetState(Unit actor,Work value)
             {
@@ -649,6 +732,7 @@ namespace Crossing
                 if(current==value) return;
                 current=value;
                 DirtyKnowledge(row);
+                DirtyReport(row);
             }
 
             internal void Reserve(int size)
@@ -684,6 +768,7 @@ namespace Crossing
                 actor.Attach(key,count);
                 rank[count]=order[count]=count;
                 slots[slot]=packed[count++]=actor;
+                DirtyReport(count-1);
             }
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -739,6 +824,7 @@ namespace Crossing
                 int row=actor.Row;
                 if(Resolve(key)!=actor || packed[row]!=actor)
                     throw new InvalidOperationException("Stale actor removal.");
+                owner.Reservations?.Changed(this,actor);
                 actor.Leave(retain);
                 slots[key.Slot]=null;
                 free[key.Slot]=firstFree;
@@ -751,7 +837,10 @@ namespace Crossing
                     order[rank[row]]=row;
                     moved.MoveLast(row);
                     packed[row]=moved;
+                    DirtyReport(row);
                 }
+                else ReportVersion++;
+                data.Report.Span[last>>5]&=~(1u<<(last&31));
                 Knowledge[last>>5]&=~(1u<<(last&31));
                 packed[last]=null;
             }

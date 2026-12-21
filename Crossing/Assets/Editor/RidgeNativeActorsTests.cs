@@ -22,8 +22,10 @@ namespace Crossing.Editor
         private sealed class ShortColumn : IActorAllocator
         {
             internal readonly RidgeNativeActors Storage=new();
-            public IActorColumn<T> Allocate<T>(int length) where T:unmanaged =>
-                Storage.Allocate<T>(typeof(T)==typeof(int) ? length-1 : length);
+            public IActorList<T> AllocateList<T>(int capacity) where T:unmanaged =>
+                Storage.AllocateList<T>(capacity);
+            public IActorColumn<T> Allocate<T>(int length,bool bits=false) where T:unmanaged =>
+                Storage.Allocate<T>(typeof(T)==typeof(int) ? length-1 : length,bits);
         }
 
         private static void Released(RidgeNativeActors rows) =>
@@ -53,6 +55,7 @@ namespace Crossing.Editor
                 history.Dispose();
                 lease.Dispose();
                 lease.Dispose();
+                Check(storage.BitSets>0,"Actor enrollment used no native membership.");
                 Released(storage);
                 Check(lease.Rows>0 && lease.Worlds==1,"Empty native game.");
                 Reject<ObjectDisposedException>(()=>game.OwnActorColumns(storage));
@@ -65,6 +68,27 @@ namespace Crossing.Editor
 #endif
         public static void Run()
         {
+            var pool=new RidgeNativeActors();
+            using(var words=pool.Allocate<uint>(3,true))
+            using(var wide=pool.Allocate<ulong>(3,true))
+            {
+                Reject<ArgumentException>(()=>pool.Allocate<int>(1,true));
+                Check(words.Span.Length==3 && wide.Span.Length==3 && words.Span[2]==0 &&
+                    wide.Span[2]==0 && pool.BitSets==2,"Bad native bit storage.");
+                words.Span[2]=uint.MaxValue;
+                wide.Span[2]=1UL<<63;
+                Check(words.Span[2]==uint.MaxValue && wide.Span[2]==1UL<<63,"Lost membership at the final word.");
+            }
+            using(var list=pool.AllocateList<int>(2))
+            {
+                list.Add(2); list.Add(7);
+                Reject<InvalidOperationException>(()=>list.Add(0));
+                Check(list.Count==2 && list.Rows[1]==7,"List overflow changed a committed row.");
+                list.Clear();
+                list.Add(5);
+                Check(list.Rows.Length==1 && list.Rows[0]==5 && pool.Appends==3,"Stale native list prefix.");
+            }
+            Released(pool);
             var control=Solo(false);
             var native=Solo(true);
             Check(native.Encode().SequenceEqual(control.Encode()),"Native and managed journals differ.");

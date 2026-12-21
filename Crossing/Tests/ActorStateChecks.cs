@@ -8,6 +8,50 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        private static Stack<(int X,int Y)> StagedTurns() => new(new[] { (9,13), (8,11), (3,7) });
+
+        // Compare the owned route against the archive's path grammar.
+        // A round trip alone cannot catch a reversal in both directions.
+        internal static void CheckActorPathCodec()
+        {
+            var source=new Unit(1,0,Hull.Scout,0,0,Side.FarShore);
+            var target=new Unit(1,0,Hull.Scout,0,0,Side.FarShore);
+            void Check(Stack<(int X,int Y)>? plan)
+            {
+                source.SetPath(plan);
+                var row=source.ArchiveReport();
+                using var emitted=new MemoryStream();
+                using(var output=new BinaryWriter(emitted)) Unit.Route.Transfer(new MatchStream(output),source,ref row);
+                using var expected=new MemoryStream();
+                using(var output=new BinaryWriter(expected)) new MatchStream(output).Path(plan);
+                var bytes=expected.ToArray();
+                if(!bytes.SequenceEqual(emitted.ToArray()))
+                    throw new InvalidOperationException("Actor route changed the saved point sequence.");
+
+                using var input=new BinaryReader(new MemoryStream(bytes));
+                var decoded=target.ArchiveReport();
+                Unit.Route.Transfer(new MatchStream(input),target,ref decoded);
+                target.RestoreReport(decoded);
+                var path=target.Path;
+                if(input.BaseStream.Position!=input.BaseStream.Length ||
+                    (plan==null ? path!=null : path==null || !path.OwnedBy(target) || !path.SequenceEqual(plan)))
+                    throw new InvalidOperationException("Actor route lost its owner, presence or order.");
+            }
+
+            Check(null);
+            Check(new());
+            Check(StagedTurns());
+            var held=target.Path;
+            try
+            {
+                target.RestoreReport(source.ArchiveReport());
+                throw new InvalidOperationException("Accepted another actor's writable route.");
+            }
+            catch(InvalidOperationException error) when(error.Message=="Foreign actor route.") { }
+            if(target.Path!=held) throw new InvalidOperationException("Rejected route replaced the decoded path.");
+            Check(null);
+        }
+
         // Replace only the actor graph at the same tick. The rest of the
         // match is untouched, so subsequent real orders exercise every link.
         internal byte[] ActorBytes()
@@ -74,14 +118,14 @@ namespace Crossing
             worker.X += 0.123456789;
             worker.Y -= 0.987654321;
             worker.Stats = worker.SiteTerms = worker.RepairTerms = Config;
-            worker.Path = new Stack<(int, int)>(new[] { (9, 13), (8, 11), (3, 7) });
-            site.Path = new Stack<(int, int)>();
-            units[0].Path = null;
+            worker.SetPath(StagedTurns());
+            site.SetPath(new Stack<(int, int)>());
+            units[0].SetPath(null);
             if (!ReplaceActors()) return false;
             var restored = Find(worker.Id)!;
             return restored.X == worker.X && restored.Y == worker.Y &&
                 restored.Stats != null && restored.Stats == restored.RepairTerms && restored.Stats == restored.SiteTerms &&
-                restored.Path!.SequenceEqual(worker.Path) && Find(site.Id)!.Path?.Count == 0 && units[0].Path == null &&
+                restored.Path!.SequenceEqual(worker.Path!) && Find(site.Id)!.Path?.Count == 0 && units[0].Path == null &&
                 restored.Crew != crew && restored.Crew!.Info.Equals(crew.Info) && crew.Info.Replacements > 0 &&
                 stations.Distinct().Count() > 1 && stations.SequenceEqual(
                     Enumerable.Range(0, crew.Capacity).Select(i => restored.Crew.Station(i)));

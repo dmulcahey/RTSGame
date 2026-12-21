@@ -1,5 +1,7 @@
 #nullable enable
 using System;
+using System.Buffers;
+using System.Buffers.Binary;
 using System.IO;
 using System.IO.Compression;
 
@@ -96,7 +98,8 @@ namespace Crossing
         }
 
         internal static void WriteReport(BinaryWriter w, int epoch, long revision, DuelView view,
-            BattleEvent[] events, long through, (long Sequence, RidgeOrderResult Result)[] outcomes)
+            BattleEvent[] events, long through, (long Sequence, RidgeOrderResult Result)[] outcomes,
+            SightingRows? sightings = null, long source = 0)
         {
             if (outcomes.Length > DuelOrders.OutcomeLimit) throw new InvalidDataException();
             if (view.Layout.WorldScale && view.Layout.Scale.PhysicalRevision != RidgeScale.Default.PhysicalRevision)
@@ -109,14 +112,17 @@ namespace Crossing
             DuelWire.WriteView(w, view, -1, events);
             // The filtered roster defines the order and length. No hidden
             // actor or index from the authoritative roster crosses this link.
-            foreach (var actor in view.Contacts)
-                if (!view.Reports(actor))
-                {
-                    ValidateSighting(view,actor);
-                    w.Write(actor.Sighting);
-                    w.Write(actor.SeenFrom);
-                    w.Write(actor.SeenAfter);
-                }
+            if (sightings != null) sightings.Write(w, epoch, source, view);
+            else
+            {
+                Span<byte> mark = stackalloc byte[MarkBytes];
+                foreach (var actor in view.Contacts)
+                    if (!view.Reports(actor))
+                    {
+                        WriteMark(mark, view, actor);
+                        w.Write(mark);
+                    }
+            }
             foreach (var (sequence, result) in outcomes)
             {
                 if (result.Seat != view.Seat) throw new InvalidDataException();
@@ -130,6 +136,142 @@ namespace Crossing
                 w.Write(result.Rare);
                 w.Write(result.Actor);
                 w.Write(result.Pending);
+            }
+        }
+
+        private const int MarkBytes = sizeof(long) + 2 * sizeof(int);
+
+        private static void WriteMark(Span<byte> mark, DuelView view, Contact actor)
+        {
+            ValidateSighting(view,actor);
+            BinaryPrimitives.WriteInt64LittleEndian(mark, actor.Sighting);
+            BinaryPrimitives.WriteInt32LittleEndian(mark.Slice(sizeof(long)), actor.SeenFrom);
+            BinaryPrimitives.WriteInt32LittleEndian(mark.Slice(sizeof(long) + sizeof(int)), actor.SeenAfter);
+        }
+
+        // A single connection's pump owns this projection and its pooled
+        // buffers. Offsets name positions in the compact private selection,
+        // never slots in the world. The existing report stream consumes the
+        // exact written prefix before any subsequent generation can edit it.
+        internal sealed class SightingRows : IBufferWriter<byte>, IDisposable
+        {
+            private readonly ArrayPool<byte> pool;
+            private byte[]? bytes;
+            private int[]? offsets;
+            private int position, length, size, session, viewer = -1, tick, serial;
+            private long generation;
+            private DuelView.ContactRows? previous;
+            private Audience audience;
+            private bool disposed, producing;
+            internal int Visited { get; private set; }
+            internal bool Dense { get; private set; }
+
+            internal SightingRows(ArrayPool<byte>? pool = null) => this.pool = pool ?? ArrayPool<byte>.Shared;
+
+            Memory<byte> IBufferWriter<byte>.GetMemory(int sizeHint) => Reserve(sizeHint);
+            Span<byte> IBufferWriter<byte>.GetSpan(int sizeHint) => Reserve(sizeHint).Span;
+            private Memory<byte> Reserve(int hint)
+            {
+                if (!producing || hint < 0 || Math.Max(1,hint) > size - position || bytes == null)
+                    throw new InvalidDataException("Sighting buffer outside its reservation.");
+                return bytes.AsMemory(position, size - position);
+            }
+
+            void IBufferWriter<byte>.Advance(int count)
+            {
+                if (!producing || (uint)count > size - position) throw new InvalidDataException("Sighting buffer overflow.");
+                position += count;
+            }
+
+            private static void Put(IBufferWriter<byte> target, DuelView view, Contact actor)
+            {
+                WriteMark(target.GetSpan(MarkBytes), view, actor);
+                target.Advance(MarkBytes);
+            }
+
+            private void Release()
+            {
+                if (bytes != null) pool.Return(bytes, clearArray:true);
+                if (offsets != null) ArrayPool<int>.Shared.Return(offsets, clearArray:true);
+                bytes = null;
+                offsets = null;
+                previous = null;
+                size = position = length = 0;
+            }
+
+            private void Rebuild(DuelView view)
+            {
+                var rows = view.Units;
+                if (rows.Length > MaxReport / MarkBytes) throw new InvalidDataException("Sighting count overflow.");
+                Release();
+                Dense = true;
+                Visited = rows.Length;
+                if (rows.Length == 0) return;
+                size = rows.Length * MarkBytes;
+                for (int i = 0; i < rows.Length; i++)
+                {
+                    var actor = rows[i];
+                    if (view.Reports(actor)) continue;
+                    offsets ??= ArrayPool<int>.Shared.Rent(rows.Length);
+                    bytes ??= pool.Rent(size);
+                    offsets[i] = position;
+                    Put(this, view, actor);
+                }
+                length = position;
+            }
+
+            private bool Patch(DuelView view)
+            {
+                var rows = view.Units;
+                if (previous == null || rows.Length != previous.Length) return false;
+                var changes = rows.ChangesFrom(previous);
+                if (changes.Dense) return false;
+                Dense = false;
+                Visited = changes.Affected;
+                foreach (var range in changes)
+                    for (int i = range.Start; i < range.End; i++)
+                    {
+                        var actor = rows[i];
+                        if (actor.Id != previous[i].Id || actor.Seat != previous[i].Seat) return false;
+                        if (view.Reports(actor)) continue;
+                        position = offsets![i];
+                        Put(this, view, actor);
+                    }
+                return true;
+            }
+
+            internal void Write(BinaryWriter output, int epoch, long source, DuelView view)
+            {
+                if (disposed) throw new ObjectDisposedException(nameof(SightingRows));
+                if (producing || epoch <= 0 || source <= generation || view.PublicAudience || viewer != -1 &&
+                    (session != epoch || viewer != view.Seat || view.Tick < tick || view.EventSerial < serial))
+                    throw new InvalidDataException("Stale or foreign sighting projection.");
+                try
+                {
+                    producing = true;
+                    if (source != generation + 1 || audience.Changed(view) || !Patch(view)) Rebuild(view);
+                    producing = false;
+                    if (length != 0) output.Write(bytes!, 0, length);
+                    previous = view.Units;
+                    generation = source;
+                    session = epoch;
+                    viewer = view.Seat;
+                    tick = view.Tick;
+                    serial = view.EventSerial;
+                    audience = new Audience(view);
+                }
+                catch
+                {
+                    producing = false;
+                    Release();
+                    throw;
+                }
+            }
+
+            public void Dispose()
+            {
+                Release();
+                disposed = true;
             }
         }
 

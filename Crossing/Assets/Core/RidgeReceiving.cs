@@ -29,7 +29,7 @@ namespace Crossing
             // Only search the graph for producers which can beat the best
             // route so far, including the full span of their receiving lanes.
             var receivers=new List<(Unit Site,double Bound)>();
-            foreach(var site in units)
+            foreach(var site in units.Sites)
             {
                 if(site.Seat!=worker.Seat || site.Health<=0 || site.BuildTicks!=0 ||
                     !RidgeStanding.Producer(site.Kind)) continue;
@@ -81,15 +81,15 @@ namespace Crossing
                         if(!direct && !automatic && FrontierCampus.Applies(map,BankOf(worker.Seat),x,y,p.X,p.Y))
                         {
                             report??=NorthReport(worker,map);
-                            route=FrontierCampus.Plan(report.Value,worker.Speed,x,y,p.X,p.Y);
+                            route=FrontierCampus.Plan(report.Value,worker.Speed,x,y,p.X,p.Y,game:this);
                             // Keep a destination for the visible warning and
                             // later retry only when no active leg is available.
-                            if(route==null && id<=0 && map.Route(x,y,p.X,p.Y)!=null)
+                            if(route==null && id<=0 && map.Route(x,y,p.X,p.Y,game:this)!=null)
                             { id=site.Id; dest=(p.X,p.Y); }
                         }
                         else
                         {
-                            route=FieldRoute(x,y,p.X,p.Y,map);
+                            route=FieldRoute(x,y,p.X,p.Y,map,game:this);
                             if(automatic && !SafeTrip(worker,route,x,y)) continue;
                         }
                         if(route==null) continue;

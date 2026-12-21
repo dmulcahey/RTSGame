@@ -11,26 +11,81 @@ namespace Crossing
     internal sealed class RidgeNativeActors : IActorAllocator
     {
         internal long Allocations { get; private set; }
+        internal long BitSets { get; private set; }
         internal long Releases { get; private set; }
         internal long LiveBytes { get; private set; }
         internal long PeakBytes { get; private set; }
 
-        public IActorColumn<T> Allocate<T>(int length) where T : unmanaged =>
-            new Buffer<T>(this,length);
+        public IActorColumn<T> Allocate<T>(int length,bool bits=false) where T : unmanaged =>
+            new Buffer<T>(this,length,bits);
+
+        internal long Lists { get; private set; }
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+        internal long Appends { get; private set; }
+#endif
+        public IActorList<T> AllocateList<T>(int capacity) where T:unmanaged =>
+            new Batch<T>(this,capacity);
+
+        private sealed class Batch<T> : IActorList<T> where T:unmanaged
+        {
+            private readonly RidgeNativeActors owner;
+            private readonly long bytes;
+            private NativeList<T> items;
+            public int Capacity { get; }
+            public int Count => items.Length;
+            public ReadOnlySpan<T> Rows => items.AsArray().AsSpan();
+            internal Batch(RidgeNativeActors owner,int capacity)
+            {
+                this.owner=owner;
+                Capacity=capacity;
+                items=new NativeList<T>(capacity,Allocator.Persistent);
+                bytes=(long)UnsafeUtility.SizeOf<T>()*items.Capacity;
+                owner.Allocations++;
+                owner.Lists++;
+                owner.LiveBytes+=bytes;
+                owner.PeakBytes=Math.Max(owner.PeakBytes,owner.LiveBytes);
+            }
+            public void Add(T value)
+            {
+                if(items.Length>=Capacity) throw new InvalidOperationException("Native list exhausted.");
+                items.AddNoResize(value);
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                owner.Appends++;
+#endif
+            }
+            public void Clear() => items.Clear();
+            public void Dispose()
+            {
+                if(!items.IsCreated) return;
+                items.Dispose();
+                owner.LiveBytes-=bytes;
+                owner.Releases++;
+            }
+        }
 
         private sealed class Buffer<T> : IActorColumn<T> where T : unmanaged
         {
             private readonly RidgeNativeActors owner;
             private readonly long bytes;
             private NativeArray<T> rows;
+            private NativeBitArray membership;
 
-            internal Buffer(RidgeNativeActors owner,int length)
+            internal Buffer(RidgeNativeActors owner,int length,bool bits)
             {
                 this.owner=owner;
                 bytes=(long)UnsafeUtility.SizeOf<T>()*length;
-                rows=new NativeArray<T>(length,Allocator.Persistent,NativeArrayOptions.ClearMemory);
+                if(bits)
+                {
+                    if(typeof(T)!=typeof(uint) && typeof(T)!=typeof(ulong))
+                        throw new ArgumentException("Expected uint or ulong membership words.");
+                    membership=new NativeBitArray(checked((int)(bytes*8)),Allocator.Persistent,NativeArrayOptions.ClearMemory);
+                    try { rows=membership.AsNativeArray<T>(); }
+                    catch { membership.Dispose(); throw; }
+                }
+                else rows=new NativeArray<T>(length,Allocator.Persistent,NativeArrayOptions.ClearMemory);
                 if(!rows.IsCreated) throw new OutOfMemoryException("Native actor column.");
                 owner.Allocations++;
+                if(bits) owner.BitSets++;
                 owner.LiveBytes+=bytes;
                 owner.PeakBytes=Math.Max(owner.PeakBytes,owner.LiveBytes);
             }
@@ -43,7 +98,9 @@ namespace Crossing
             public void Dispose()
             {
                 if(!rows.IsCreated) return;
-                rows.Dispose();
+                if(membership.IsCreated) membership.Dispose();
+                else rows.Dispose();
+                rows=default;
                 owner.LiveBytes-=bytes;
                 owner.Releases++;
             }
@@ -85,7 +142,8 @@ namespace Crossing
             finally
             {
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                Debug.Log($"Watch native actors playback={playback} worlds={old.Worlds} rows={old.Rows} positionWrites={old.PositionWrites} vitalWrites={old.VitalWrites} allocations={storage.Allocations} releases={storage.Releases} peakBytes={storage.PeakBytes} liveBytes={storage.LiveBytes}");
+                static string Uses(Duel.ColumnUse uses) => uses.ToString().Replace(", ", "|");
+                Debug.Log($"Watch native actors playback={playback} worlds={old.Worlds} rows={old.Rows} positionWrites={old.PositionWrites} vitalWrites={old.VitalWrites} allocations={storage.Allocations} releases={storage.Releases} peakBytes={storage.PeakBytes} liveBytes={storage.LiveBytes} bitSets={storage.BitSets} nativeLists={storage.Lists} appends={storage.Appends} columns={(int)old.AttachedColumns} writtenLists={(int)old.WrittenLists} phaseCopyBytes={old.PhaseCopyBytes} attachedUses={Uses(old.AttachedColumns)} appendedUses={Uses(old.WrittenLists)}");
 #endif
                 if(storage.LiveBytes!=0 || storage.Allocations!=storage.Releases)
                     throw new InvalidOperationException("Native actor columns survived retirement.");

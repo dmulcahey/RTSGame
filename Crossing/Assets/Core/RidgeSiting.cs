@@ -252,7 +252,7 @@ namespace Crossing
             {
                 noFace=false;
                 if(sea!=null && Island(sea,p.X,p.Y)!=offshore) continue;
-                if(map.Clear(crew.X,crew.Y,p.X,p.Y) || Duel.FieldRoute(crew.X,crew.Y,p.X,p.Y,map)!=null)
+                if(map.Clear(crew.X,crew.Y,p.X,p.Y) || v.WorkerRoute(map,crew,p.X,p.Y)!=null)
                     return "";
             }
             return "No reachable work face.";
@@ -419,7 +419,7 @@ namespace Crossing
                     var route=FieldRoute(u,u.TargetX,u.TargetY);
                     if(route!=null && (u.Duty==Duty.Off || SafeTrip(u,route)))
                     {
-                        u.Path=route;
+                        u.SetPath(route);
                         u.Retry=u.Stalled=u.AvoidId=u.Turn=0;
                     }
                     else if(u.Returning && RidgeDesigns.Industrial(u.Kind)) HarvestReturn(u,true);

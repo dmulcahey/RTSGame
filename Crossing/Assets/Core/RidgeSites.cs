@@ -83,10 +83,12 @@ namespace Crossing
             Heading==other.Heading && WorldScale==other.WorldScale && Scale==other.Scale;
 
         public (int X,int Y) ToWorld(int x,int y) => ToWorld((double)x,y);
-        private (int X,int Y) ToWorld(double x,double y) =>
-            (X+(int)Math.Round(cosine*x-sine*y),Y+(int)Math.Round(sine*x+cosine*y));
-        public (double X,double Y) ToLocal(double x,double y) =>
-            (cosine*(x-X)+sine*(y-Y),cosine*(y-Y)-sine*(x-X));
+        private static (int X,int Y) Rotate(int ox,int oy,double x,double y,double c,double s) =>
+            (ox+(int)Math.Round(c*x-s*y),oy+(int)Math.Round(s*x+c*y));
+        private static (double X,double Y) Unrotate(double dx,double dy,double c,double s) =>
+            (c*dx+s*dy,c*dy-s*dx);
+        private (int X,int Y) ToWorld(double x,double y) => Rotate(X,Y,x,y,cosine,sine);
+        public (double X,double Y) ToLocal(double x,double y) => Unrotate(x-X,y-Y,cosine,sine);
 
         // Integer positions are rounded after the rotation. Project the half
         // millimetre quantization on each local axis for point and ray tests.
@@ -99,11 +101,22 @@ namespace Crossing
             return Math.Abs(p.X)<=LocalHalfX+Rounding && Math.Abs(p.Y)<=LocalHalfY+Rounding;
         }
 
-        public (int X,int Y) Nearest(int x,int y)
+        // A firing worker needs only the already-rounded basis and local
+        // half extents. The origin comes from the spatial index.
+        internal readonly struct Projection
         {
-            var p=ToLocal(x,y);
-            return ToWorld(Math.Clamp(p.X,-LocalHalfX,LocalHalfX),Math.Clamp(p.Y,-LocalHalfY,LocalHalfY));
+            private readonly int w,h;
+            private readonly double c,s;
+            internal Projection(in RidgeSite site)
+            { w=site.LocalHalfX; h=site.LocalHalfY; c=site.cosine; s=site.sine; }
+            internal (int X,int Y) Nearest(int ox,int oy,int x,int y)
+            {
+                var p=Unrotate((double)x-ox,(double)y-oy,c,s);
+                return Rotate(ox,oy,Math.Clamp(p.X,-w,w),Math.Clamp(p.Y,-h,h),c,s);
+            }
         }
+
+        public (int X,int Y) Nearest(int x,int y) => new Projection(this).Nearest(X,Y,x,y);
 
         private double GapSquared(double x,double y)
         {

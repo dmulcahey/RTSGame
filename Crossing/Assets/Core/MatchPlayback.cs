@@ -16,11 +16,11 @@ namespace Crossing
         { Source=source; Tick=tick; Applied=applied; }
     }
 
-    // Derived only. Never serialize knowledge into canonical save bytes.
-    // A clip can start mid-match, so retain its opening separately. Bound
+    // Derived only. Never put knowledge into canonical simulation state.
+    // A private clip can start mid-match, so retain its opening separately. Bound
     // subsequent immutable checkpoints to one state budget. On eviction
     // a reader replays from the nearest earlier retained checkpoint.
-    internal sealed class MatchKnowledge
+    internal sealed partial class MatchKnowledge
     {
         private readonly Dictionary<int,Duel.KnowledgeSnapshot> saved=new();
         private readonly Queue<int> order=new();
@@ -56,7 +56,7 @@ namespace Crossing
         // Recording a continuation starts a separate append-only branch.
         internal MatchKnowledge Fork()
         {
-            var copy=new MatchKnowledge();
+            var copy=new MatchKnowledge(window);
             if(At(0) is { } opening) copy.saved.Add(0,opening);
             return copy;
         }
@@ -228,9 +228,11 @@ namespace Crossing
 
         private void Install(Duel replacement)
         {
+            RestoredWorlds++;
             Columns?.Replace(replacement);
             game=replacement;
         }
+        internal int RestoredWorlds { get; private set; }
         public int Tick => game.Tick;
         public int Applied { get; private set; }
         public int RestoredTick { get; private set; }
@@ -242,7 +244,8 @@ namespace Crossing
         internal MatchCursor(RecordedMatch source) : this(source.Timeline) { }
         internal MatchCursor(MatchTimeline source) => match = source;
         public MatchPosition Position => match.Stamp(VerifiedGame.Tick,Applied);
-        public DuelView Observe(int pov) => RidgeWatch.Report(VerifiedGame,pov);
+        private readonly RidgeWatch.Reports reports=new RidgeWatch.Reports();
+        public DuelView Observe(int pov) => reports.Read(VerifiedGame,pov);
 
         public void Seek(int tick, int applied = -1) => Seek(match.At(tick,applied));
 
@@ -279,7 +282,10 @@ namespace Crossing
                 if(!ready || Tick>mark.Tick || Applied>mark.Applied || match.Marks[start].Tick>Tick)
                     LoadCheckpoint(start,basis);
                 Advance(mark.Tick,mark.Applied);
-                snapshot=match.Knowledge.At(at) ?? game.CaptureKnowledge();
+                // Advance verified both canonical state and checkpoint bytes.
+                // Keep that exact world, its knowledge and its next mark.
+                RestoredTick=mark.Tick;
+                return;
             }
             LoadCheckpoint(at,snapshot);
         }
@@ -344,11 +350,10 @@ namespace Crossing
                             break;
                         case InputOrigin.Fixture:
                             var previous=game.CaptureKnowledge();
-                            Install(Duel.RestoreState(item.Data!, match.Scale));
+                            Install(game.RestoreFixture(item,match.Scale,out var replaced));
                             game.Inherit(true, match.Seed);
                             if (Tick != item.Tick) throw Diverged("A fixture changed the simulation clock.");
-                            game.RestoreKnowledge(previous);
-                            game.PrepareKnowledge();
+                            game.RestoreKnowledge(previous,replaced);
                             break;
                         default:
                             bool ok = game.Apply(item.Seat, item.Order);

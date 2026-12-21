@@ -138,6 +138,8 @@ def verify(worker, root, ticks):
     # The watchdog must recognize this wait while still catching an
     # injected powered stall in the independent scorecard.
     lobby = run("lobby-wait", "--", "--lobby", 1, "--pace", 0, "--speed", 8, "--ticks", 12600)
+    if runner.read(lobby / "result.json")["projection"]["Intermediate"]["Calls"]:
+        raise ValueError("Unrequested intermediate observation in headless run")
     report = runner.read(lobby / "report.json")
     if report["status"] != "passed" or not any(row["reason"] == "project" and row["remaining"] > 0
                                                 for row in report["denied"]):
@@ -148,14 +150,19 @@ def verify(worker, root, ticks):
             ("strike", "strike", 0, 0, 0, 0), ("draw", "draw", 1, 0, 0, "draw")]:
         for speed in (1, 8, 10, 0):
             case = run(f"{name}-{speed}", "--", "--ticks", ticks, "--speed", speed,
-                       "--pace", 0, "--scenario", scenario, "--west", west,
+                       "--pace", 0, "--observe", 1, "--scenario", scenario, "--west", west,
                        "--compact", compact, "--starts", starts)
             result = runner.read(case / "result.json")
-            outcome = stops.outcome(result["winner"], *stops.case_roster(runner.read(case / "case.json")))
+            seats, draw = stops.case_roster(runner.read(case / "case.json"))
+            outcome = stops.outcome(result["winner"], seats, draw)
             if winner is not None and outcome != winner:
                 raise ValueError(f"Wrong winner in {case}")
             baseline = root / (name + "-1")
             count = compare(baseline, case)
+            work = result["projection"]
+            if (work["Intermediate"]["Calls"] < count or work["CheckpointsIncludingSeats"]["Calls"] != count or
+                    any(work[k]["Calls"] != count * seats for k in ("SeatViews", "PacketChecks"))):
+                raise ValueError(f"Missing projection work in {case}")
             results.append(dict(case=case.name, checkpoints=count, **result))
     for name in ("wide", "compact"):
         audit = runner.read(root / (name+"-1") / "audit.json")
@@ -166,7 +173,8 @@ def verify(worker, root, ticks):
                 raise ValueError(f"{name} audit changed with speed")
     # Separate real wall-clock pacing from the long virtual-clock comparisons.
     for speed in (1, 10):
-        case = run(f"paced-{speed}", "--", "--speed", speed, "--ticks", 300, "--interval", 150, "--fields", 1)
+        case = run(f"paced-{speed}", "--", "--speed", speed, "--ticks", 300, "--interval", 150, "--fields", 1,
+                   "--observe", 1)
         count = compare(root / "paced-1", case)
         results.append(dict(case=case.name, checkpoints=count, **runner.read(case / "result.json")))
     runner.save(root / "verified.json", results)

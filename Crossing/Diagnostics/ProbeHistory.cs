@@ -182,10 +182,11 @@ namespace Crossing
         // earlier fixture payloads and any edits later in the same tick.
         internal RecordedMatch ProbeCheckpoint()
         {
-            var mark = marks.Last(m => m.State != null);
+            var mark = marks.Prefix.Last(m => m.State != null);
             var opening = new MatchMark(mark.Tick, 0, mark.Hash, mark.State);
             return new RecordedMatch(Array.Empty<MatchInput>(), new[] { opening }, interval, frequency, seed,
-                stagedAtStart || inputs.Take(mark.Applied).Any(i => i.Origin == InputOrigin.Fixture));
+                stagedAtStart || inputs.Prefix.Slice(0,mark.Applied).Any(i => i.Origin == InputOrigin.Fixture),
+                scale:game.Scale);
         }
 
         // This one injection runs inside Step, after GridAllocate and before

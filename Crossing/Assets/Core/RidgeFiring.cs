@@ -11,7 +11,9 @@ namespace Crossing
         internal readonly RidgeSite Core;
         internal readonly int Radius;
         private readonly bool slip;
-        internal int Parts => slip ? 3 : 1;
+        private const int DockParts=3;
+        internal int Parts => slip ? DockParts : 1;
+        internal static int FiringParts(Hull kind) => kind==Hull.Dock ? DockParts : 1;
         internal int X => Core.X;
         internal int Y => Core.Y;
 

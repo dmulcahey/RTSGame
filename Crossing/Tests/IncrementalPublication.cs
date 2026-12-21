@@ -7,6 +7,123 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        private sealed partial class CandidateGrid
+        {
+            internal long OriginRows;
+            partial void CountOriginWalk(int count) => OriginRows+=count;
+        }
+
+        internal long DiagnosticOrigins => sightings?[0]?.Readers?.OriginRows??0;
+        internal void CheckPublicationRanges()
+        {
+            PrepareKnowledge();
+            var scratch=dependencies.Knowledge!.Publication;
+            int last=SeatCount-1, mask=1|(1<<last);
+            using(var lease=scratch.Begin(this,1,1,mask))
+            {
+                lease.Lens(0)[0]=7;
+                lease.Lens(last)[0]=8;
+                lease.Masks[0].Private=ulong.MaxValue;
+                if(lease.Lens(0)[0]!=7 || lease.Joined[0]!=7 || lease.Masks.Length!=1)
+                    throw new InvalidOperationException("Publication ranges overlap");
+                try
+                {
+                    scratch.Begin(this,1,2,mask);
+                    throw new Exception("Second writer stole publication scratch");
+                }
+                catch(InvalidOperationException e) when(e.Message=="Publication scratch is in use.") { }
+            }
+            using var next=scratch.Begin(this,1,1,1<<last);
+            next.Lens(last)[0]=9;
+            if(next.Masks[0].Private!=0 || next.Joined[0]!=9)
+                throw new InvalidOperationException("Stale changes survived a new seat mask");
+            try { next.Lens(0); throw new Exception("Undemanded seat had a scratch lane"); }
+            catch(InvalidOperationException e) when(e.Message=="Unrequested sight range.") { }
+        }
+
+        internal int PublicationSites => units.Sites.Count;
+
+        internal void StageLink(int lab,bool complete)
+        {
+            using var edit=new Scenario.Edit(this);
+            var depot=Find(lab)!;
+            int seat=depot.Seat,project=RidgeAdvance.Network;
+            study[seat].Branch=1;
+            if(complete)
+            {
+                CompleteStudy(seat,project);
+                depot.Lab=default;
+            }
+            else
+            {
+                int duration=Config.ProjectTicks(project);
+                depot.Lab=new RidgeStudy { Id=project, Left=duration, Total=duration,
+                    Paid=Config.ProjectAlloy(project), PaidRare=Config.ProjectRare(project) };
+            }
+            RefreshStudy(seat);
+            InvalidateDerived();
+        }
+
+        internal void StageLinkLoss(int id)
+        {
+            using var edit=new Scenario.Edit(this);
+            var depot=Find(id)!;
+            depot.ConstructionTicks=Config.Duration(depot.Kind);
+            depot.BuildTicks=1;
+        }
+
+        internal (int First,int Count,int Team) StageSignalField(int listener,int jammer)
+        {
+            using var edit=new Scenario.Edit(this);
+            var eye=Find(listener)!;
+            var front=Find(jammer)!;
+            int x=eye.MapX,y=eye.MapY;
+            int reach=Config.JamRadius+1;
+            int distant=y+reach<=layout.Bottom ? y+reach : y-reach;
+            front.Y=distant;
+            int owner=front.Seat;
+            var others=new Unit[CandidateGrid.MinRoster];
+            for(int i=0;i<others.Length;i++)
+                others[i]=RidgeAdd(owner,Hull.Scout,(x,i==others.Length-1 ? y : distant));
+            var team=units.ForSeat(owner);
+            foreach(var source in others) source.SetJamming(units,true);
+            return (others[^1].Id,others.Length+1,team.Actors.Count);
+        }
+
+        internal int StageEvacuationNotice(int seat,int left)
+        {
+            using var edit=new Scenario.Edit(this);
+            var host=units.ForSeat(seat).Actors.First(u=>u.Kind==Hull.Base);
+            var room=new Quarters(host) { Hold=true };
+            room.Departed(Tick-RidgeShelter.EvacuationTicks+left);
+            quarters.Add(room);
+            return host.Id;
+        }
+
+        internal void StageColdDetail(int id,int amount)
+        {
+            using var edit=new Scenario.Edit(this);
+            Find(id)!.FieldCharge=amount;
+        }
+
+        internal void ReplaceHeldOrders(int id,Func<WorldGeneration> publish)
+        {
+            using var edit=new Scenario.Edit(this);
+            var actor=Find(id)!;
+            var queue=actor.Orders=new System.Collections.Generic.Queue<Directive>();
+            Directive Leg(int heading) =>
+                new Directive(Maneuver.March,id,actor.MapX,actor.MapY,heading,OrderFlags.Append);
+            queue.Enqueue(Leg(0));
+            var held=publish();
+            var first=held.View(actor.Seat);
+            queue.Dequeue();
+            queue.Enqueue(Leg(1));
+            var next=publish();
+            if(next.View(actor.Seat).ReportedContact(id)!.Orders.Single().Heading!=1 ||
+                first.ReportedContact(id)!.Orders.Single().Heading!=0)
+                throw new InvalidOperationException("A retained queue bypassed publication or changed history");
+        }
+
         internal void StageDensePresentation()
         {
             using var edit=new Scenario.Edit(this);
@@ -69,13 +186,149 @@ namespace Crossing
                     expectedFull==RidgeWatchWorkload.ObservationHash(first.View(RidgeWatch.All)) &&
                     first.Materialized==seats+1 && next.Materialized==1 &&
                     state.SequenceEqual(game.SaveState()),"Reader changed the world, history or another lens");
-                var remote=game.AuthorizedReport(1);
+                var remote=game.NetworkPublisher()(1<<1).View(1);
                 Require(remote.Events.Length==0 && remote.EventSerial==current.EventSerial &&
                     !remote.PublicAudience && remote.Seat==1,"Invalid network authorization boundary");
             }
             foreach(int seats in new[]{RidgeCapacity.PairedSeats,RidgeCapacity.Participants})
+            {
                 PublicationCosts(seats);
+                NetworkCuts(seats);
+            }
+            PublicationLink();
+            var shelter=MatchFixtures.Create(RidgeCapacity.PairedSeats);
+            CommitRoster(shelter);
+            const int gap=2;
+            int post=shelter.StageEvacuationNotice(0,gap);
+            var publish=shelter.NetworkPublisher();
+            var alarm=publish(1).View(0);
+            for(int i=0;i<gap;i++) shelter.Step();
+            var expiry=publish(1);
+            var expired=expiry.View(0);
+            Require(alarm.ReportedContact(post)!.Evacuating && !expired.ReportedContact(post)!.Evacuating &&
+                expired.Tick==alarm.Tick+gap && !expiry.Workload.WorldDense &&
+                SeatPacket(expired).SequenceEqual(SeatPacket(shelter.View(0))),
+                "An unpublished tick lost the evacuation deadline or changed the held alarm");
             Console.WriteLine("PASS frozen worlds, one requested report, concurrent delayed lenses, transfer, authorized demand");
+        }
+
+        private static void NetworkCuts(int seats)
+        {
+            var game=MatchFixtures.Create(seats,teamSize:seats/2,sight:true);
+            CommitRoster(game);
+            int id=game.StageObservedTransfer(1);
+            var capture=game.NetworkPublisher();
+            const int first=1,second=1<<1;
+            static void Invalid(Action read,bool invalidMask=false)
+            {
+                try { read(); }
+                catch(ArgumentOutOfRangeException) when(invalidMask) { return; }
+                catch(InvalidOperationException) when(!invalidMask) { return; }
+                throw new InvalidOperationException("Accepted an unauthorized network demand");
+            }
+            DuelView Check(Duel.WorldGeneration cut,int seat)
+            {
+                var report=cut.View(seat);
+                var direct=game.View(seat);
+                Require(!game.CanWatch && report==cut.View(seat) && report.Seat==seat &&
+                    !report.PublicAudience && PrivateRows(report) && report.Events.Length==0 &&
+                    report.EventSerial==direct.EventSerial && report.EffectsThrough==direct.EffectsThrough &&
+                    SeatPacket(report).SequenceEqual(SeatPacket(direct.WithEvents(Array.Empty<BattleEvent>()))),
+                    "An admitted report differs from its authorized seat");
+                return report;
+            }
+            Invalid(()=>capture(0),true);
+            Invalid(()=>capture(1<<seats),true);
+            var cold=capture(second);
+            Invalid(()=>cold.View(RidgeWatch.All));
+            Invalid(()=>cold.View(0));
+            Require(cold.Number==1 && cold.Materialized==0 && cold.Workload.Lenses==1 &&
+                cold.Workload.Surveys==1 && cold.Workload.Ledgers==1 &&
+                cold.Workload.GridSites==game.PublicationSites,
+                "Single-seat transport prepared a spectator or another owner");
+            var own=Check(cold,1);
+            var held=SeatPacket(own);
+            Require(cold.Workload.OwnerRows==own.Units.Count(c=>c.Seat==1) &&
+                cold.Workload.Normalizations==own.Units.Length,"Unrequested owner data was normalized");
+            var quiet=capture(second);
+            var repeat=Check(quiet,1);
+            var changes=repeat.Selection.ChangesFrom(own.Selection);
+            Require(!changes.Dense && changes.Affected==0 && quiet.Workload.SelectionVisits==0 &&
+                quiet.Workload.PageBytes==0,"Quiet transport lost its authorized basis");
+            game.StageProjection(id,false,1);
+            bool interrupted=false;
+            try
+            {
+                game.CheckedCut(()=>capture(second),(_,__)=>throw new InvalidOperationException("request lost"));
+            }
+            catch(InvalidOperationException e) when(e.Message=="request lost") { interrupted=true; }
+            var retry=capture(second);
+            var local=Check(retry,1);
+            Require(interrupted && retry.Number==quiet.Number+1 && !retry.Workload.WorldDense &&
+                local.Selection.ChangesFrom(repeat.Selection).Affected==1 &&
+                local.ReportedContact(id)!.Orders.Single().Heading==1,
+                "Failed demand consumed a change or displaced the delivery basis");
+            var onlyFirst=capture(first);
+            Invalid(()=>onlyFirst.View(1));
+            var foreign=Check(onlyFirst,0);
+            Require(foreign.ReportedContact(id)?.HasOwnerFacts!=true,"Private owner data crossed lenses");
+            game.StageProjection(id,false,0);
+            var both=capture(first|second);
+            var latest=Check(both,1);
+            Require(both.Workload.Lenses==2 && both.Workload.Ledgers==2 &&
+                latest.Selection.ChangesFrom(local.Selection).Dense &&
+                latest.ReportedContact(id)!.Orders.Single().Heading==0 &&
+                Check(both,0).ReportedContact(id)?.HasOwnerFacts!=true &&
+                SeatPacket(own).SequenceEqual(held),"Rejoining used a skipped basis or overwrote held rows");
+            Require(game.Apply(1,new Directive(Maneuver.Concede)) && !game.InPlay(1),
+                "Missing elimination control");
+            var final=capture(second);
+            Check(final,1);
+            Invalid(()=>final.View(0));
+            Require(final.Workload.Reports==1,"An eliminated viewer lost its final receipt");
+        }
+
+        private static void PublicationLink()
+        {
+            const int owner=1;
+            var game=MatchFixtures.Create(RidgeCapacity.PairedSeats);
+            CommitRoster(game);
+            var depots=game.CapacityFixture(owner,Hull.Depot,2);
+            game.StageLink(depots[^1],false);
+            var publish=game.NetworkPublisher();
+            Duel.WorldGeneration Cut()
+            {
+                var cut=publish(1<<owner);
+                var report=cut.View(owner);
+                var direct=game.View(owner);
+                Require(SeatPacket(report).SequenceEqual(SeatPacket(direct.WithEvents(Array.Empty<BattleEvent>()))),
+                    "Network study differed from direct report");
+                return cut;
+            }
+            var pending=Cut();
+            var start=pending.Workload.Projection;
+            Require(start.LinkRows==depots.Length && start.LabRows==depots.Length && start.Stages==1 &&
+                start.LinkChecks==1 && !pending.View(owner).NetworkActive,
+                "Depots repeated the active laboratory or link scan");
+            game.StageLink(depots[^1],true);
+            var online=Cut();
+            var active=online.Workload.Projection;
+            Require(online.View(owner).NetworkActive && active.LinkRows==depots.Length &&
+                active.LabRows==0 && active.Stages==1 && active.LinkChecks==1 &&
+                online.Workload.LedgerDepots==0 && online.Workload.Refresh.LinkRows==depots.Length,
+                "Stage, sight and ledger did not share a single owner link check per pass");
+            var quiet=Cut();
+            Require(quiet.View(owner).NetworkActive && quiet.Workload.Refresh.ActorVisits==0 &&
+                quiet.Workload.Projection.LinkRows==0 && quiet.Workload.Projection.LabRows==0,
+                "A diagnostic read or quiet cut walked an unchanged network");
+            game.StageLinkLoss(depots[^1]);
+            var broken=Cut();
+            Require(!broken.View(owner).NetworkActive && broken.View(owner).NetworkBuilt &&
+                broken.Workload.Projection.LinkRows==depots.Length && online.View(owner).NetworkActive,
+                "Network link survived foundation change or expired a held report");
+            Console.WriteLine($"publication link labs={start.LabRows} linkedDepots={active.LinkRows} "+
+                $"refreshDepots={online.Workload.Refresh.LinkRows} quietDepots={quiet.Workload.Projection.LinkRows} "+
+                $"brokenDepots={broken.Workload.Projection.LinkRows}");
         }
 
         private static void PublicationCosts(int seats)
@@ -95,29 +348,79 @@ namespace Crossing
                     "Repeated demand or sparse projection diverged");
                 var w=generation.Workload;
                 Console.WriteLine($"publication seats={seats} {label} reports={w.Reports} visits={w.ActorVisits} "+
-                    $"world={w.WorldVisits} knowledge={w.KnowledgeVisits} disclosure={w.DisclosureVisits} "+
+                    $"world={w.WorldVisits} normalized={w.Normalizations} aggregate={w.AggregateVisits} "+
+                    $"worldDense={w.WorldDense} reviewPages={w.ReviewPages} ownerRows={w.OwnerRows} "+
+                    $"origins={w.OriginRefreshes} inserts={w.BucketInsertions} gridSites={w.GridSites} "+
+                    $"ledgerDepots={w.LedgerDepots} specialSites={w.SpecialSites} gridRequests={w.GridRequests} "+
+                    $"linkRows={w.Projection.LinkRows} labRows={w.Projection.LabRows} groupRows={w.Projection.GroupRows} "+
+                    $"emitterRows={w.Projection.Emitters} rangeTests={w.Projection.RangeTests} knownReads={w.Projection.KnownReads} "+
+                    $"signalRows={w.Projection.SignalRows} signalPoints={w.Projection.SignalPoints} openingChecks={w.Projection.OpeningChecks} "+
+                    $"refreshLinks={w.Refresh.LinkRows} refreshGroups={w.Refresh.GroupRows} refreshEmitters={w.Refresh.Emitters} "+
+                    $"refreshSignalRows={w.Refresh.SignalRows} refreshSignalPoints={w.Refresh.SignalPoints} refreshRanges={w.Refresh.RangeTests} "+
+                    $"refreshCandidates={w.Refresh.Candidates} refreshProbes={w.Refresh.Probes} "+
+                    $"hintCandidates={w.Refresh.HintRows} hintTests={w.Refresh.HintTests} "+
+                    $"clinicPlans={w.ClinicPlans} roomChecks={w.Rooms} guestChecks={w.GuestChecks} "+
+                    $"hosts={w.HostRows} residents={w.ResidentRows} builders={w.BuilderRows} "+
+                    $"mapRows={w.MapRows} observerCandidates={w.ObserverCandidates} observerProbes={w.ObserverProbes} "+
+                    $"lenses={w.Lenses} ledgers={w.Ledgers} surveys={w.Surveys} gridLoadSlots={w.LoadSlots} "+
+                    $"sightScratchBytes={w.SightScratchBytes} deltaScratchBytes={w.DeltaScratchBytes} "+
+                    $"knowledge={w.KnowledgeVisits} disclosure={w.DisclosureVisits} "+
                     $"selection={w.SelectionVisits} visibilityTests={w.VisibilityTests} assemblyChecks={w.AssemblyChecks} "+
                     $"actorPages={w.ActorPages} markPages={w.KnowledgePages} selectionPages={w.SelectionPages} "+
                     $"pageBytes={w.PageBytes} scratchBytes={w.ScratchBytes} dense={w.Dense}");
+                Require(w.GridSites==(long)game.PublicationSites*seats && w.GridSites>0 &&
+                    w.Lenses==seats+1 && w.Surveys==w.Lenses && w.Ledgers==seats &&
+                    w.ObserverCandidates>=w.ObserverProbes && w.ObserverProbes>0 &&
+                    w.SightScratchBytes>0 && w.DeltaScratchBytes>0 && w.MapRows>0,
+                    "Missing site, map, scratch or origin probe work");
                 return report;
             }
 
             var cold=capture();
             var baseline=Read(cold,"cold");
-            Require(cold.Workload.Dense==1 && cold.Workload.SelectionVisits==baseline.Units.Length &&
+            Require(cold.Workload.OriginRefreshes==game.ActorMembership.Field &&
+                cold.Workload.BucketInsertions==game.ActorMembership.Field &&
+                cold.Workload.WorldDense && cold.Workload.WorldVisits==game.ActorMembership.Field &&
+                cold.Workload.Normalizations==cold.Workload.WorldVisits &&
+                cold.Workload.Dense==1 && cold.Workload.SelectionVisits==baseline.Units.Length &&
                 cold.Workload.Pages>0 && cold.Workload.PageBytes>0,"Missing cold projection work");
+            var checkpoint=game.SaveState();
+            game.CheckPublicationRanges();
             var quiet=capture();
             var steady=Read(quiet,"quiet");
-            Require(quiet.Workload.Dense==0 && quiet.Workload.SelectionVisits==0 &&
+            Require(!quiet.Workload.WorldDense && quiet.Workload.WorldVisits==0 &&
+                quiet.Workload.Normalizations==0 && quiet.Workload.AggregateVisits==0 &&
+                quiet.Workload.Dense==0 && quiet.Workload.SelectionVisits==0 &&
                 quiet.Workload.DisclosureVisits==0 && quiet.Workload.VisibilityTests==0 &&
                 quiet.Workload.Pages==0 && quiet.Workload.PageBytes==0 && quiet.Workload.ScratchBytes==0 &&
                 steady.ReportedContact(id)==baseline.ReportedContact(id),
                 "Unchanged cut rebuilt membership, pages or contacts");
+            // Same stream, same generation inputs. A direct diagnostic used
+            // to replace the writer's origin buckets with a one-seat grid.
+            long diagnostic=game.DiagnosticOrigins;
+            var afterRead=capture();
+            afterRead.View(1);
+            var afterQuiet=capture();
+            afterQuiet.View(1);
+            var a=afterRead.Workload;
+            var b=afterQuiet.Workload;
+            Require(diagnostic>0 && diagnostic==game.DiagnosticOrigins &&
+                a.OriginRefreshes==0 && a.BucketInsertions==0 && a.ActorVisits>0 &&
+                a.ActorVisits==b.ActorVisits && a.OriginRefreshes==b.OriginRefreshes &&
+                a.BucketInsertions==b.BucketInsertions && a.GridSites==b.GridSites &&
+                a.ObserverCandidates==b.ObserverCandidates && a.ObserverProbes==b.ObserverProbes &&
+                a.VisibilityTests==b.VisibilityTests && a.SightScratchBytes==b.SightScratchBytes &&
+                a.Surveys==b.Surveys && a.PageBytes==b.PageBytes,
+                "Diagnostic visibility work interfered with the next identical publication");
             var before=steady.ReportedContact(id)!;
             game.StageProjection(id,true,before.Heading==0 ? 1 : 0);
             var local=capture();
             var moved=Read(local,"local");
-            Require(local.Workload.Dense==0 && local.Workload.SelectionVisits==1 &&
+            Require(local.Workload.OriginRefreshes<cold.Workload.OriginRefreshes &&
+                local.Workload.BucketInsertions==0 && !local.Workload.WorldDense &&
+                local.Workload.Normalizations>0 &&
+                local.Workload.WorldVisits<cold.Workload.WorldVisits &&
+                local.Workload.Dense==0 && local.Workload.SelectionVisits==1 &&
                 local.Workload.ActorPages==1 && local.Workload.SelectionPages==1 &&
                 moved.ReportedContact(id)!.Heading!=before.Heading &&
                 local.Workload.ScratchBytes<cold.Workload.ScratchBytes,
@@ -125,14 +428,157 @@ namespace Crossing
             game.StageDensePresentation();
             var dense=capture();
             var changed=Read(dense,"dense");
-            Require(dense.Workload.Dense==1 && dense.Workload.SelectionVisits==changed.Units.Length &&
+            Require(dense.Workload.BucketInsertions==0 &&
+                dense.Workload.Normalizations==game.ActorMembership.Field &&
+                dense.Workload.Dense==1 && dense.Workload.SelectionVisits==changed.Units.Length &&
                 dense.Workload.ActorPages>0 && dense.Workload.SelectionPages>0 &&
                 changed.ReportedContact(id)!.Health!=moved.ReportedContact(id)!.Health,
                 "Dense activation reused stale rows");
+
+            // A different world can have the same row numbers and counters.
+            // Even an incorrectly handed-off predecessor cannot cross it.
+            var restored=Duel.RestoreState(checkpoint,game.Scale);
+            Scenario.Audience(restored);
+            var recovered=new Duel.WorldGeneration(restored,dense,false);
+            Require(recovered.Number==1 && recovered.Workload.WorldDense &&
+                recovered.Workload.Normalizations==restored.ActorMembership.Field &&
+                SeatPacket(recovered.View(1)).SequenceEqual(SeatPacket(restored.WatchReport(1))),
+                "A restored authority inherited a foreign generation");
+            var writer=game.WatchPublisher(false);
+            var anchor=writer();
+            var worker=anchor.View(1).Units.First(c=>c.Seat==1 && c.Kind==Hull.Worker);
+            var held=SeatPacket(anchor.View(1));
+            int charge=worker.Detail.Charge+1;
+            game.StageColdDetail(worker.Id,charge);
+            bool rejected=false;
+            try
+            {
+                game.CheckedCut(writer,(seat,_)=>
+                {
+                    if(seat==1) throw new InvalidOperationException("cut interrupted");
+                });
+            }
+            catch(InvalidOperationException e) when(e.Message=="cut interrupted") { rejected=true; }
+            var retry=writer();
+            Require(rejected && retry.Number==anchor.Number+1 && !retry.Workload.WorldDense &&
+                retry.View(1).ReportedContact(worker.Id)!.Detail.Charge==charge &&
+                SeatPacket(anchor.View(1)).SequenceEqual(held),
+                "An aborted cut lost a cold edit or modified a held reader");
+            game.StageColdDetail(worker.Id,charge+1);
+            var intervening=capture();
+            var delayed=writer();
+            Require(delayed.Workload.WorldDense && delayed.Workload.Normalizations==game.ActorMembership.Field &&
+                delayed.View(1).ReportedContact(worker.Id)!.Detail.Charge==charge+1 &&
+                SeatPacket(delayed.View(1)).SequenceEqual(SeatPacket(intervening.View(1))),
+                "A lagging publisher silently dropped a consumed edit");
+            game.ReplaceHeldOrders(worker.Id,writer);
+            Order(game,1,Maneuver.Duty,worker.Id,(int)Duty.Alloy);
+            var commanded=writer();
+            Require(commanded.View(1).ReportedContact(worker.Id)!.Duty==Duty.Alloy &&
+                SeatPacket(commanded.View(1)).SequenceEqual(SeatPacket(game.WatchReport(1))),
+                "An accepted command left a stale private report");
+
+            int rival=seats==RidgeCapacity.PairedSeats ? 0 : seats/2;
+            int jammer=game.StageObservedTransfer(rival);
+            var clear=writer();
+            Require(clear.Workload.WorldDense && clear.View(1).ReportedContact(id)!.JammerId==0,
+                "Unexpected preexisting interference");
+            Order(game,rival,Maneuver.Signal,jammer,1);
+            var signal=writer();
+            var source=signal.Workload.Projection;
+            Require(clear.Workload.Projection.RangeTests==0 && source.Emitters==1 && source.RangeTests==1 &&
+                source.KnownReads==1 && source.OpeningChecks==0,
+                "An authorized jammer missed the range or committed selection check");
+            Require(!signal.Workload.WorldDense && signal.View(1).ReportedContact(id)!.JammerId==jammer &&
+                clear.View(1).ReportedContact(id)!.JammerId==0,
+                "A remote emitter did not update the stationary scout");
+            for(int seat=0;seat<seats;seat++)
+            {
+                var view=signal.View(seat);
+                Require(PrivateRows(view) && SeatPacket(view).SequenceEqual(SeatPacket(game.WatchReport(seat))),
+                    "Private facts or authorization diverged after a remote signal");
+            }
+            SameFullRows(signal.View(RidgeWatch.All),game.WatchReport(RidgeWatch.All));
+            if(seats!=RidgeCapacity.PairedSeats) return;
+            var field=game.StageSignalField(id,jammer);
+            var diagnosticFull=game.WatchReport(RidgeWatch.All);
+            var indexed=writer();
+            SameFullRows(indexed.View(RidgeWatch.All),diagnosticFull);
+            var meters=indexed.Workload;
+            var query=meters.Projection;
+            Require(indexed.View(1).ReportedContact(id)!.JammerId==field.First &&
+                SeatPacket(indexed.View(1)).SequenceEqual(SeatPacket(game.WatchReport(1))) &&
+                query.SignalRows+meters.Refresh.SignalRows==field.Team &&
+                query.SignalPoints+meters.Refresh.SignalPoints==field.Count &&
+                query.RangeTests>=2 && query.KnownReads==1 &&
+                signal.View(1).ReportedContact(id)!.JammerId==jammer,
+                "Emitter list rebuild, point index or ordered candidate traversal escaped accounting");
+            var stable=writer();
+            Require(stable.Workload.Projection.SignalRows==0 && stable.Workload.Projection.SignalPoints==0 &&
+                stable.Workload.Projection.RangeTests==0 && stable.Workload.Refresh.ActorVisits==0,
+                "Unchanged emitters were rescanned");
+            Console.WriteLine($"publication jammers list={query.SignalRows+meters.Refresh.SignalRows} "+
+                $"points={query.SignalPoints+meters.Refresh.SignalPoints} candidates={query.Emitters} "+
+                $"ranges={query.RangeTests} known={query.KnownReads} quiet={stable.Workload.Projection.RangeTests}");
+        }
+
+        // Change each byte independently. Structural value equality is the
+        // oracle for padding, independent of this runtime's layout or ABI.
+        private static void QueueIdentity<T>(Func<T[],Contact> create) where T:unmanaged
+        {
+            var baseline=new T[1];
+            var prior=create(baseline);
+            prior.Close();
+            int length=System.Runtime.InteropServices.MemoryMarshal.AsBytes(baseline.AsSpan()).Length;
+            for(int i=0;i<length;i++)
+            {
+                var candidate=new T[1];
+                System.Runtime.InteropServices.MemoryMarshal.AsBytes(candidate.AsSpan())[i]=1;
+                bool equivalent=baseline[0].Equals(candidate[0]);
+                Require(ReferenceEquals(create(candidate).Seal(prior),prior)==equivalent,
+                    $"Queue identity misclassified {typeof(T).Name} byte {i}");
+            }
+        }
+
+        private static void SelectionRanges()
+        {
+            const int page=sizeof(ulong)*8, count=2*page+3;
+            Contact Entry(int i,int heading=0) => new Contact { Id=i+1, Kind=Hull.Worker, Heading=heading };
+            var rows=Enumerable.Range(0,count).Select(i=>Entry(i)).ToArray();
+            var first=new DuelView.ContactRows(null,rows,count,0);
+            int[] positions={0,page-1,page,page*2+1};
+            var edits=positions.Select(i=>Entry(i,1)).ToArray();
+            var next=new DuelView.ContactRows(first,edits,count,0,positions,positions.Length);
+            var sparse=next.ChangesFrom(first);
+            Require(!sparse.Dense && sparse.Affected==positions.Length &&
+                sparse.MoveNext() && sparse.Current==(0,1) &&
+                sparse.MoveNext() && sparse.Current==(page-1,page+1) &&
+                sparse.MoveNext() && sparse.Current==(page*2+1,page*2+2) && !sparse.MoveNext(),
+                "Dirty runs lost a boundary word");
+            var quiet=new DuelView.ContactRows(next,Array.Empty<Contact>(),count,0,Array.Empty<int>(),0);
+            var empty=quiet.ChangesFrom(next);
+            var stale=quiet.ChangesFrom(first);
+            Require(empty.Affected==0 && !empty.MoveNext() && stale.Dense && stale.Affected==count &&
+                stale.MoveNext() && stale.Current==(0,count) && !stale.MoveNext(),"Stale base reused changes");
+            var kept=Enumerable.Range(0,page+1).Select(i=>quiet.At(i)).ToArray();
+            kept[page]=Entry(page,2);
+            var shortRows=new DuelView.ContactRows(quiet,kept,kept.Length,0);
+            var suffix=shortRows.ChangesFrom(quiet);
+            Require(suffix.Affected==count-page && suffix.MoveNext() && suffix.Current==(page,count) &&
+                !suffix.MoveNext(),"Removed suffix survived partial update");
+            foreach(var bad in new[]{new[]{page,page},new[]{page,0},new[]{count},new[]{-1}})
+            {
+                try { _=new DuelView.ContactRows(first,edits,count,0,bad,bad.Length); }
+                catch(InvalidOperationException) { continue; }
+                throw new InvalidOperationException("Accepted invalid sparse changes");
+            }
         }
 
         internal static void IncrementalPublication()
         {
+            QueueIdentity<Directive>(values=>new Contact { Orders=values });
+            QueueIdentity<Job>(values=>new Contact { Jobs=values });
+            SelectionRanges();
             const int seats=RidgeCapacity.Participants,owner=3,recipient=5;
             var game=MatchFixtures.Create(seats,teamSize:seats/2,sight:true);
             Scenario.Audience(game);
@@ -230,7 +676,8 @@ namespace Crossing
             game.StageObservedTransfer(owner,id);
             var replaced=publish();
             Check(replaced);
-            Require(replaced[0].ProjectionWork==(1,1,0) &&
+            Require(!replaced[1].ReportedContact(id)!.SameSighting(quiet[1].ReportedContact(id)) &&
+                replaced[0].ProjectionWork==(1,1,0) &&
                 !replaced[0].ReportedContact(id)!.SharesPresentation(quiet[0].ReportedContact(id)!),
                 "ID reuse did not invalidate both public and private sources");
             int slot=replaced[0].ReportedPosition(id);

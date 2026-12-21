@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace Crossing
@@ -15,6 +16,102 @@ namespace Crossing
                     throw new InvalidOperationException("Viewer hint was not restored.");
                 ++Resumed;
             }
+        }
+
+        // Use the candidate controls' offset-slice owner. Route 64-bit
+        // membership separately so a bad sighting block cannot fail earlier
+        // in the actor directory or sensor grid and satisfy this check.
+        internal sealed class SightAllocator : IActorAllocator
+        {
+            internal readonly GridAllocator Store=new();
+            internal int Origins,Journal,Contacts,Masks;
+            internal bool ShortMask;
+            public IActorList<T> AllocateList<T>(int capacity) where T:unmanaged =>
+                new WorkRows<T>(Allocate<T>(capacity));
+            public IActorColumn<T> Allocate<T>(int length,bool bits=false) where T:unmanaged
+            {
+                if(typeof(T)==typeof(EyeState)) Origins++;
+                if(typeof(T)==typeof(SightChange)) Journal++;
+                if(typeof(T)==typeof(Disclosure)) Contacts++;
+                if(bits && typeof(T)==typeof(ulong))
+                {
+                    Masks++;
+                    if(ShortMask) { ShortMask=false; --length; }
+                    return Store.Allocate<T>(length);
+                }
+                return Store.Allocate<T>(length,bits);
+            }
+        }
+
+        // Stage only restored, unrecorded copies on the two sides of the
+        // light boundary. Keep poses, serials and all other inputs fixed.
+        internal void CheckNightBoundary()
+        {
+            int night=2*Config.WeatherTicks;
+            if(Recording!=null || night<=Tick || RidgeTactics.Light(Config,night-1)==RidgeTactics.Light(Config,night))
+                throw new InvalidOperationException("Missing night transition control");
+            Tick=night-1;
+            PrepareKnowledge();
+            CheckKnowledgeRows();
+            long before=KnowledgeWork.Full;
+            Tick=night;
+            PrepareKnowledge();
+            CheckKnowledgeRows();
+            if(KnowledgeWork.Full!=before+SeatCount)
+                throw new InvalidOperationException("Timed optics survived the night boundary");
+        }
+
+        internal ulong SightGeneration(int actor) => Find(actor)!.Generation;
+
+        // Mutate only the route, within one tick. No command, motion,
+        // other posture change or forced cache reset may mask a stale row.
+        internal void CheckRouteDisclosure(int detector,int target)
+        {
+            var scout=Find(detector)!;
+            var hidden=Find(target)!;
+            int tick=Tick;
+            if(!Stationary(scout) || !Concealed(hidden) || Jammer(scout)!=0)
+                throw new InvalidOperationException("Missing stationary scout control");
+            void Expect(bool visible)
+            {
+                PrepareKnowledge();
+                CheckKnowledgeRows();
+                if(Tick!=tick || KnowsActor(scout.Seat,target)!=visible)
+                    throw new InvalidOperationException("Stale route disclosure");
+            }
+
+            Expect(true);
+            var first=KnownSighting(scout.Seat,target);
+            var plan=new Stack<(int X,int Y)>();
+            var point=(scout.MapX,scout.MapY);
+            plan.Push(point);
+            scout.SetPath(plan);
+            Expect(false);
+            var retained=scout.Path!;
+            plan.Clear();
+            if(retained.Count!=1) throw new InvalidOperationException("Route retained the planner's writable stack");
+            Expect(false);
+            retained.Clear();
+            Expect(true);
+            if(KnownSighting(scout.Seat,target)==first)
+                throw new InvalidOperationException("Disclosure crossed a missed scan");
+
+            retained.Push(point);
+            Expect(false);
+            retained.Push(point);
+            retained.Pop();
+            Expect(false);
+            retained.Pop();
+            Expect(true);
+            retained.Push(point);
+            Expect(false);
+            hidden.SetPath(new());
+            hidden.Path!.Push((hidden.MapX,hidden.MapY));
+            Expect(true);
+            hidden.SetPath(null);
+            Expect(false);
+            scout.SetPath(new());
+            Expect(true);
         }
 
         internal long KnowledgeUpdates(int seat) => sightings![seat]!.Updates;
@@ -68,6 +165,137 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        private static void KnowledgeHandoff(Duel source)
+        {
+            var state=source.SaveState();
+            var bound=Duel.RestoreState(state,source.Scale);
+            var reference=Duel.RestoreState(state,source.Scale);
+            var held=bound.View(0);
+            var packet=SeatPacket(held);
+            var checkpoint=bound.CaptureKnowledge();
+            var observer=held.Units.First(c=>c.Seat==0 && c.Kind==Hull.Patrol);
+            var prior=bound.KnowledgeWork;
+            var allocator=new Duel.SightAllocator();
+            using(bound.OwnActorColumns(allocator))
+            {
+                allocator.ShortMask=true;
+                try
+                {
+                    bound.PrepareKnowledge();
+                    throw new InvalidOperationException("Accepted short sighting membership");
+                }
+                catch(InvalidOperationException error) when(error.Message=="Incomplete phase column.") { }
+                Require(!allocator.ShortMask,"Wrong block rejected");
+                bound.PrepareKnowledge();
+                int issued=allocator.Store.Issued;
+                bound.PrepareKnowledge();
+                Require(allocator.Store.Issued==issued && bound.KnowledgeWork==prior &&
+                    allocator.Masks>bound.SeatCount && allocator.Origins>0 && allocator.Contacts>0 &&
+                    packet.SequenceEqual(SeatPacket(bound.View(0))),"Handoff lost or rebuilt warm knowledge");
+                bound.CheckKnowledgeRows();
+                bound.RestoreKnowledge(checkpoint);
+                bound.CheckKnowledgeRows();
+                Require(packet.SequenceEqual(SeatPacket(bound.View(0))),"Restoring resident knowledge lost the disclosure");
+                foreach(var copy in new[]{bound,reference})
+                {
+                    copy.KnowledgePose(observer.Id,observer.X+1,observer.Y);
+                    copy.CheckKnowledgeRows();
+                    copy.CheckNightBoundary();
+                }
+                Require(allocator.Journal>0 && bound.SaveState().SequenceEqual(reference.SaveState()),
+                    "Missing resident journal or changed authority");
+                for(int seat=0;seat<bound.SeatCount;seat++)
+                {
+                    var a=bound.View(seat);
+                    var b=reference.View(seat);
+                    Require(SeatPacket(a).SequenceEqual(SeatPacket(b)) && a.Exploration!.SameCoverage(b.Exploration),
+                        "Storage changed sighting or exploration");
+                }
+            }
+            Require(allocator.Store.Live==0 && packet.SequenceEqual(SeatPacket(held)),
+                "A phase column leaked or a frozen report retained borrowed storage");
+        }
+
+        private static void RecycledKnowledge(Duel source)
+        {
+            // Use a real earlier cue. Only an explicit fixture can replace
+            // the same ID while leaving all saved actor fields unchanged.
+            var game=Duel.RestoreState(source.SaveState(),source.Scale);
+            using var journal=game.Record(2,1);
+            game.Step();
+            var held=game.View(0);
+            var old=held.Units.First(u=>u.Seat!=0 && u.Kind==Hull.Patrol &&
+                held.Events.Any(e=>e.Target==u.Id && u.InSighting(e)));
+            var cue=held.Events.First(e=>e.Target==old.Id && old.InSighting(e));
+            var original=game.CaptureKnowledge();
+            game.StageObservedTransfer(old.Seat,old.Id);
+            var fresh=Actor(game,0,old.Id);
+            Require(old.Sighting>0 && fresh.Sighting>old.Sighting && !fresh.SameSighting(old) &&
+                !fresh.InSighting(cue) && old.InSighting(cue),"A replacement inherited its predecessor's hit");
+            game.RestoreKnowledge(original);
+            Require(fresh.SameSighting(Actor(game,0,old.Id)),
+                "Same-world restore revived a retired actor");
+
+            // Seek back into a separately allocated world. The issued
+            // generations differ, yet this is the very same confirmed cut.
+            var state=game.SaveState();
+            var saved=game.CaptureKnowledge();
+            var seek=Duel.RestoreState(state,game.Scale);
+            Require(seek.SightGeneration(old.Id)!=game.SightGeneration(old.Id),
+                "The restore control reused its original attachment number");
+            seek.RestoreKnowledge(saved);
+            seek.CheckKnowledgeRows();
+            var restored=Actor(seek,0,old.Id);
+            Require(restored.SameSighting(fresh) && !restored.InSighting(cue) &&
+                state.SequenceEqual(seek.SaveState()) && SeatPacket(game.View(0)).SequenceEqual(SeatPacket(seek.View(0))),
+                "A seek changed an uninterrupted disclosure or canonical state");
+            seek.StageObservedTransfer(old.Seat,old.Id);
+            Require(!restored.SameSighting(Actor(seek,0,old.Id)),
+                "The reattached identity was not fenced against another reuse");
+
+            int first=journal.InputCount;
+            game.StageObservedTransfer(old.Seat,old.Id);
+            var again=Actor(game,0,old.Id);
+            int second=journal.InputCount;
+            Require(second==first+1 && state.SequenceEqual(game.SaveState()) &&
+                !fresh.SameSighting(again) && !again.InSighting(cue),
+                "An identical replacement was coalesced or inherited an earlier hit");
+            using(new Scenario.Edit(game)) { }
+            Require(journal.InputCount==second && again.SameSighting(Actor(game,0,old.Id)),
+                "An unchanged fixture issued a replacement");
+            game.KnowledgePose(old.Id,again.X+1,again.Y);
+            var moved=Actor(game,0,old.Id);
+            Require(journal.InputCount==second+1 && moved.SameSighting(again) && moved.X==again.X+1,
+                "Editing a continuing actor severed its sighting");
+
+            var file=journal.Capture().Encode();
+            var history=RecordedMatch.Read(file);
+            history.Verify();
+            var reader=history.Open(history.StartTick,0);
+            void Expect(int applied,Contact expected)
+            {
+                reader.Advance(game.Tick,applied);
+                var replayed=Actor(reader.Game,0,old.Id);
+                Require(expected.SameSighting(replayed) && expected.X==replayed.X &&
+                    expected.InSighting(cue)==replayed.InSighting(cue),
+                    $"Recorded fixture changed sighting or cue eligibility at operation {applied}");
+            }
+            Expect(first-1,old);
+            Expect(first,fresh);
+            Expect(second,again);
+            Expect(second+1,moved);
+            Require(reader.Game.SaveState().SequenceEqual(game.SaveState()) &&
+                history.Encode().SequenceEqual(file),"Fixture replay changed canonical state or bytes");
+            reader.Seek(game.Tick,first);
+            Expect(first,fresh);
+            Expect(second,again);
+            var broken=history.Input(second-1);
+            broken.FixtureIds(out int length);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(broken.Data.AsSpan(length),int.MaxValue);
+            RejectRecording(history.Verify,"replacement absent from the fixture");
+            Console.WriteLine("PASS recorded identical replacement, adjacent edit, cue fence and rewind");
+        }
+
         private static void IndependentKnowledge()
         {
             var cfg=CapacityRules(("fog",1),("weatherTicks",0));
@@ -163,6 +391,7 @@ namespace Crossing
             IndependentKnowledge();
             var live=Duel.RidgeVolleyFixture(repair:true,scaled:true);
             var plain=Duel.RidgeVolleyFixture(repair:true,scaled:true);
+            RecycledKnowledge(live);
             for(int seat=0;seat<live.SeatCount;seat++)
             {
                 live.View(seat);
@@ -195,7 +424,7 @@ namespace Crossing
             CapacityStart(edge);
             edge.StageScaleDuel();
             edge.StageSensorReserve();
-            edge.AtScreen(0,0,Hull.Scout,13500,0);
+            int detector=edge.AtScreen(0,0,Hull.Scout,13500,0);
             int hidden=edge.AtScreen(0,1,Hull.Scout,rules.EdgeDepth,0);
             int jammer=edge.AtScreen(0,1,Hull.Scout,1000,3000);
             Order(edge,1,Maneuver.Signal,hidden,1);
@@ -207,6 +436,8 @@ namespace Crossing
             var after=Actor(edge,0,hidden);
             Require(before.Sighting>0 && !before.SameSighting(after),
                 "A stale observer bridged a jammed scan.");
+            Duel.RestoreState(edge.SaveState(),edge.Scale).CheckRouteDisclosure(detector,hidden);
+            KnowledgeHandoff(edge);
 
             // Returning to the original owner must still break continuity
             // when both transfers occurred between publications.

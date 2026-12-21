@@ -19,9 +19,12 @@ namespace Crossing
             if (through < from || last < first || last < Position(through, true) || last > Position(through))
                 throw new ArgumentOutOfRangeException(nameof(through));
             var state = cursor.Game.SaveState();
-            var knowledge=new MatchKnowledge();
-            knowledge.Remember(0,cursor.Game);
             var marks = new List<MatchMark> { new MatchMark(from, 0, MatchRecording.Fingerprint(state), state) };
+            // A cut discards earlier operations. Keep only what each seat
+            // could see or remember at this exact boundary, never its future.
+            var knowledge=from==StartTick && first==0 ? Timeline.Knowledge.Fork() :
+                MatchKnowledge.Window(cursor.Game,marks[0]);
+            knowledge.Remember(0,cursor.Game);
             var events = new MatchInput[last - first];
             Array.Copy(Inputs, first, events, 0, events.Length);
             foreach (var mark in Marks)

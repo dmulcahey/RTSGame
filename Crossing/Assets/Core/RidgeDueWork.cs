@@ -15,7 +15,7 @@ namespace Crossing
         private sealed class DueWork
         {
             private const int WorkGroup=0, StandingGroup=1, FarGroups=2;
-            private uint[] bits=Array.Empty<uint>();
+            private readonly PhaseColumn<uint> bits=new(ColumnUse.Due,bits:true);
             private int words, tick, count;
             private ulong version;
 #if CROSSING_CHECKS
@@ -29,8 +29,7 @@ namespace Crossing
                 // ordered row per group, reusing the pages on later ticks.
                 words=(game.units.Count+31)>>5;
                 int length=words*(FarGroups+game.SeatCount);
-                if(bits.Length<length) bits=new uint[Math.Max(length,bits.Length*2)];
-                else Array.Clear(bits,0,length);
+                bits.Reserve(game,length).Clear();
                 count=0;
                 tick=game.Tick;
             }
@@ -101,18 +100,18 @@ namespace Crossing
                     RidgePhase.Economy => FarGroups+seat,
                     _ => throw new ArgumentOutOfRangeException(nameof(phase))
                 };
-                return new Rows(bits,group*words,words);
+                return new Rows(bits.Span,group*words,words);
             }
 
             // The mask is frozen until the next phase, so a just-completed
             // production ticket cannot schedule its child into the same pass.
-            internal struct Rows
+            internal ref struct Rows
             {
-                private readonly uint[] bits;
+                private readonly ReadOnlySpan<uint> bits;
                 private readonly int start, words;
                 private int page;
                 private uint pending;
-                internal Rows(uint[] bits,int start,int words)
+                internal Rows(ReadOnlySpan<uint> bits,int start,int words)
                 {
                     this.bits=bits; this.start=start; this.words=words;
                     page=-1;

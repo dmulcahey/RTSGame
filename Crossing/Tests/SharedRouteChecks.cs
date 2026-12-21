@@ -10,6 +10,104 @@ using Path=System.Collections.Generic.Stack<(int X,int Y)>;
 
 namespace Crossing
 {
+    public static partial class DuelChecks
+    {
+        internal static void OwnedSkimmerRoute()
+        {
+            // Reuse the clear approach and bank from FleetChecks.
+            var board=RidgeMap.Generate(68231,false).WithFrontier(true,true)
+                .WithWilds(RidgeMap.FeederVersion).WithCoast();
+            var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,survey:board,worldScale:false);
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Skimmer admission");
+            var slip=FleetShore(game.View(0).Layout,0);
+            int dock=game.FleetActor(0,Hull.Dock,(slip.X,slip.Y));
+            int boat=game.FleetActor(0,Hull.Skimmer,slip.At(35000),loaded:true);
+            game.CheckSkimmerRoute(boat,dock,slip);
+        }
+    }
+
+    public sealed partial class Duel
+    {
+        private static void RequireOwnedRoute(Action search,string label)
+        {
+            try { search(); }
+            catch(InvalidOperationException ex) when(ex.Message=="A route search still owns the match columns.") { return; }
+            throw new InvalidOperationException(label+" silently used detached route storage");
+        }
+
+        internal void CheckSkimmerRoute(int id,int dock,ShoreSite slip)
+        {
+            var boat=Find(id)!;
+            var map=View(boat.Seat).Layout;
+            Path? Preview(int seat) =>
+                RidgeFleet.Route(map,boat.MapX,boat.MapY,slip.Berth.X,slip.Berth.Y,seat);
+            SkimReturn(boat);
+            Require(boat.Receiver==dock && boat.Path!=null && boat.Path.SequenceEqual(new[]{slip.Exit,slip.Berth}),
+                "Skimmer lost its final straight approach");
+            using(var held=new Battlefield.RouteStorage.Lease(Navigation))
+            {
+                Require(Preview(0)!.SequenceEqual(boat.Path!) && Preview(1)==null,"Changed dock permissions or turns");
+                RequireOwnedRoute(()=>SkimReturn(boat),"Skimmer");
+            }
+        }
+
+        internal void CheckDeliveryRoutes(int id,(int X,int Y) goal)
+        {
+            var worker=Find(id)!;
+            int seat=worker.Seat,node=HomeNode(homePads[seat]);
+            var here=(X:worker.MapX,Y:worker.MapY);
+            var map=PassagePlan(worker,here.X,here.Y);
+            var report=View(seat);
+            var before=MatchRecording.Fingerprint(this);
+            var live=new RuleQuery(this,seat);
+            var preview=new RuleQuery(report);
+            var contact=HarvestContact(worker);
+            Path? Receiver()
+            {
+                if(!TryReceiver(worker,node,SlotCount/2,here.X,here.Y,out int site,out var dest,out var path,out double distance))
+                    return null;
+                Require(site>0 && path!=null && path.Last()==dest &&
+                    distance==RidgeStanding.RouteLength(here.X,here.Y,path),"Changed delivery choice or route price");
+                return path;
+            }
+
+            // A straight chute entry exercises the turn scratch independently
+            // of any corner search. Three consecutive points run north.
+            int radius=Scale.Gap(Hull.Sifter,Hull.Thimble);
+            var source=new Contact(Scale){WorldScale=true,Seat=seat,Kind=Hull.Sifter,
+                X=here.X,Y=here.Y-((int)Math.Ceiling(Math.Sqrt(2)*radius)+2)};
+            var carrier=new Contact(Scale){WorldScale=true,Seat=seat,Kind=Hull.Thimble,X=here.X,Y=here.Y+1};
+            var chute=RidgeConvoy.Door(new RidgeSite(source,bank:BankOf(seat)),carrier.Kind,3);
+            Path? Enter(RidgeHarvestFacts facts) => facts.Approach(map,carrier,source,chute.X,chute.Y,null);
+            var haul=HarvestFacts(seat);
+            var shown=new RidgeHarvestFacts(report);
+            var route=Receiver();
+            Require(route is {Count:>1} && route.SequenceEqual(FieldRoute(here.X,here.Y,
+                route.Last().X,route.Last().Y,map)!),"Receiver lost the ordered path around the cut");
+            var delivery=Enter(haul);
+            Require(delivery!=null && delivery.SequenceEqual(new[]{here,chute}),"Reversed or lost chute arrival");
+            var across=live.WorkerRoute(map,contact,goal.X,goal.Y);
+            Require(across is {Count:>1} && SafeTripFrom(worker,here,goal)==
+                SafeTrip(worker,map.Route(here.X,here.Y,goal.X,goal.Y),here.X,here.Y),"Standing safety changed");
+
+            // Every live consumer must actually acquire this match's columns.
+            // A preview can run even when the match has an outstanding reader.
+            using(var held=new Battlefield.RouteStorage.Lease(Navigation))
+            {
+                RequireOwnedRoute(()=>Receiver(),"Receiver");
+                RequireOwnedRoute(()=>SafeTripFrom(worker,here,goal),"Standing");
+                RequireOwnedRoute(()=>live.WorkerRoute(map,contact,goal.X,goal.Y),"Rule");
+                RequireOwnedRoute(()=>haul.Approach(map,contact,null,goal.X,goal.Y,null),"Haul");
+                RequireOwnedRoute(()=>Enter(haul),"Chute");
+                Require(preview.WorkerRoute(map,contact,goal.X,goal.Y)!.SequenceEqual(across!) &&
+                    shown.Approach(map,contact,null,goal.X,goal.Y,null)!.SequenceEqual(across!) &&
+                    Enter(shown)!.SequenceEqual(delivery!),"Detached routes borrowed or changed live turns");
+            }
+            Require(Receiver()!.SequenceEqual(route!) && MatchRecording.Fingerprint(this).SequenceEqual(before),
+                "Pricing a trip changed the active order or simulation state");
+        }
+    }
+
     public static partial class Battlefield
     {
         [ThreadStatic] internal static int RouteCopies,RouteBuilds,RouteUses;
@@ -50,6 +148,8 @@ internal static class SharedRouteChecks
             Sectors(map);
             Invalidation(map);
             Passages();
+            Scenario.Isolated(()=>OwnedRoutes(map));
+            Scenario.Isolated(DuelChecks.OwnedSkimmerRoute);
         }
         finally { Battlefield.ColdRoutes(); }
         Console.WriteLine("PASS sector corridors, exact retries, forward ties, private stacks and authorized geometry");
@@ -148,6 +248,70 @@ internal static class SharedRouteChecks
         Array.Fill(boxes,(X-8,-20,X+8,20));
         Require(Go(10,map)?.Peek().Y==-28 && Battlefield.SectorUses==uses,
             "Revised terrain reused a sector with no local turn");
+    }
+
+    private static void OwnedRoutes(RidgeMap map)
+    {
+        var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+        var commit=new Directive(Maneuver.Commit,1);
+        Require(game.Apply(0,commit) && game.Apply(1,commit),"Route admission");
+        int worker=game.StageScaleActor(1,Hull.Worker,(26000,7000));
+        Require(game.Navigation.Search.Span.IsEmpty &&
+            game.Apply(1,new Directive(Maneuver.March,worker,49000,7000)) &&
+            !game.Navigation.Search.Span.IsEmpty,"March bypassed its match search columns");
+
+        game.CheckDeliveryRoutes(worker,(49000,7000));
+
+        // Populate a second, slalom-shaped graph before binding the actor
+        // allocator. Its existing edge words must survive a failed handoff.
+        var walls=Enumerable.Range(0,10).Select(i=>(X+i*1000-5000,i%2==0?-4400:-500,
+            X+i*1000-4600,i%2==0?500:4400)).ToArray();
+        Path? Travel(int i,Duel? owner) => Battlefield.Route(X-7100+(i%3)*.25,i*19-600,
+            X+6500,0,null,map,walls,halfX:0,halfY:0,game:owner);
+        void Compare(int i)
+        {
+            Battlefield.ColdRoutes();
+            var expected=Travel(i,null);
+            var actual=Travel(i,game);
+            Require(expected!=null && actual!=null && actual.SequenceEqual(expected),
+                $"Owned slalom diverged at {i}");
+            actual!.Clear();
+        }
+        Compare(0);
+        Compare(1);
+        var allocator=new Duel.GridAllocator();
+        using(game.OwnActorColumns(allocator))
+        {
+            int live=allocator.Live;
+            allocator.ShortMask=true;
+            try
+            {
+                Travel(2,game);
+                throw new InvalidOperationException("Accepted a truncated route mask");
+            }
+            catch(InvalidOperationException error) when(error.Message=="Incomplete phase column.") { }
+            Require(!allocator.ShortMask && allocator.Live==live,"Failed route binding leaked a block");
+            using(var held=new Battlefield.RouteStorage.Lease(game.Navigation))
+            {
+                bool refused=false;
+                try { Travel(2,game); }
+                catch(InvalidOperationException) { refused=true; }
+                Require(refused && Travel(2,null)!=null,"Nested search borrowed a live phase");
+            }
+            for(int i=2;i<64;i++) Compare(i);
+            Require(Battlefield.RouteUses>0 && Battlefield.SectorUses>0 &&
+                !game.Navigation.Closed.Span.IsEmpty,"Missing owned reverse or sector field");
+            int issued=allocator.Issued;
+            Compare(64);
+            Require(allocator.Issued==issued,"Unchanged graph reallocated search columns");
+        }
+        Require(allocator.Live==0,"Route storage survived the actor lease");
+        try
+        {
+            _=game.Navigation.Search.Span.Length;
+            throw new InvalidOperationException("A closed search retained readable storage");
+        }
+        catch(ObjectDisposedException) { }
     }
 
     private static void Invalidation(RidgeMap map)

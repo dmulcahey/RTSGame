@@ -137,14 +137,14 @@ namespace Crossing
             if(layout.WorldScale && owner.Kind==Hull.Dock && owner.HasRally)
             {
                 goal=(owner.RallyX,owner.RallyY);
-                return RidgeFleet.Plan(map,b.X,b.Y,goal.X,goal.Y,seat)!=null;
+                return RidgeFleet.Plan(map,b.X,b.Y,goal.X,goal.Y,seat,game:this)!=null;
             }
             bool Free((int X,int Y) p,bool ordered)
             {
                 var turn=p;
                 if(ordered)
                 {
-                    var route=RidgeFleet.Plan(map,b.X,b.Y,p.X,p.Y,seat);
+                    var route=RidgeFleet.Plan(map,b.X,b.Y,p.X,p.Y,seat,game:this);
                     if(route==null) return false;
                     if(route.Count>0) turn=route.Peek();
                 }

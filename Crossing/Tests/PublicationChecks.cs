@@ -65,22 +65,24 @@ namespace Crossing
     {
         private static void SameFullRows(DuelView current,DuelView expected)
         {
+            Require(current.Units.Length==expected.Units.Length,"Different contact counts");
+            for(int i=0;i<current.Units.Length;i++) SameFullRow(current.Units[i],expected.Units[i]);
+        }
+
+        private static void SameFullRow(Contact a,Contact b)
+        {
+            Require(a.HasOwnerFacts==b.HasOwnerFacts,$"Full {a.Id} owner facts changed");
             var fields=typeof(Contact).GetFields();
             var properties=typeof(Contact).GetProperties();
             var same=System.Collections.StructuralComparisons.StructuralEqualityComparer;
-            for(int i=0;i<current.Units.Length;i++)
-            {
-                var a=current.Units[i];
-                var b=expected.Units[i];
-                foreach(var field in fields)
-                    if(!same.Equals(field.GetValue(a),field.GetValue(b)))
-                        throw new InvalidOperationException($"Full {a.Id} differs in {field.Name}");
-                foreach(var property in properties)
-                    if(property.Name==nameof(Contact.Jobs) ? !a.Jobs.SequenceEqual(b.Jobs) :
-                        property.Name==nameof(Contact.Orders) ? !a.Orders.SequenceEqual(b.Orders) :
-                        !same.Equals(property.GetValue(a),property.GetValue(b)))
-                        throw new InvalidOperationException($"Full {a.Id} differs in {property.Name}");
-            }
+            foreach(var field in fields)
+                if(!same.Equals(field.GetValue(a),field.GetValue(b)))
+                    throw new InvalidOperationException($"Full {a.Id} differs in {field.Name}");
+            foreach(var property in properties)
+                if(property.Name==nameof(Contact.Jobs) ? !a.Jobs.SequenceEqual(b.Jobs) :
+                    property.Name==nameof(Contact.Orders) ? !a.Orders.SequenceEqual(b.Orders) :
+                    !same.Equals(property.GetValue(a),property.GetValue(b)))
+                    throw new InvalidOperationException($"Full {a.Id} differs in {property.Name}");
         }
 
         private static bool PrivateRows(DuelView report) =>

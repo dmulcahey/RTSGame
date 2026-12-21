@@ -476,6 +476,22 @@ namespace Crossing
 
         private bool Assigned(Unit mover, int x, int y, Unit? except = null,ReadOnlySpan<uint> rows=default)
         {
+            // Combat can supply its own phase-local cut. Other callers use
+            // current destination claims, including paused order replacements.
+            if(rows.IsEmpty && PreparedLanes() is LaneReservations lanes)
+            {
+                bool answer=DestinationBlocker(lanes,mover,x,y,except)!=null;
+#if CROSSING_SPATIAL_SHADOW
+                if(answer!=AssignedScan(mover,x,y,except,default))
+                    throw new InvalidOperationException($"Destination mismatch for {mover.Id} at {Tick}.");
+#endif
+                return answer;
+            }
+            return AssignedScan(mover,x,y,except,rows);
+        }
+
+        private bool AssignedScan(Unit mover,int x,int y,Unit? except,ReadOnlySpan<uint> rows)
+        {
             var scan=new CandidateRows(rows,units.Count);
             for(int i=scan.Next();i>=0;i=scan.Next())
             {
@@ -670,21 +686,8 @@ namespace Crossing
         private static bool PickupsOverlap((int X, int Y) a, (int X, int Y) b, RidgeScaleSnapshot scale) =>
             TargetOverlap(Hull.Worker, a.X, a.Y, Hull.Worker, b.X, b.Y, scale);
 
-        // One possible obstruction per seat, deposit and lane. A one-based
-        // roster position is only a search hint. Movement, slot reuse, edits
-        // and returning carriers all require testing the current actor again.
-        // Never retain an open lane, a command result or another seat's map.
-        private sealed partial class CandidateGrid
-        {
-            private int[]? pickupBlockers;
-            internal Span<int> Pickups(Duel game,int seat,int node)
-            {
-                const int count=RidgeLayout.SlotCount;
-                int sites=game.remaining.Length;
-                pickupBlockers??=new int[game.SeatCount*sites*count];
-                return pickupBlockers.AsSpan((seat*sites+node)*count,count);
-            }
-        }
+        // A positive hint is never an answer. Revalidate ownership, current
+        // destination and retained pickup even if the slot was just reused.
         partial void PickupScan(bool reused);
 
         // Home lanes run straight across the short yard. Both northern
@@ -716,31 +719,45 @@ namespace Crossing
                     dx*dx+dy*dy<gap*gap;
             }
 
-            var hints=units.Count>=CandidateGrid.MinRoster && candidates?.Blockers!=false ?
-                (candidates??=new CandidateGrid()).Pickups(this,worker.Seat,node) : default;
+            Unit? Scan(int slot,(int X,int Y) point)
+            {
+                foreach(var u in units) if(Blocks(u,slot,point)) return u;
+                return null;
+            }
+
+            var lanes=PreparedLanes();
+            var hints=lanes!=null ? lanes.Hints(this,worker.Seat,node) : default;
             int best = -1;
             double score = double.PositiveInfinity;
             for (int i = 0; i < RidgeLayout.SlotCount; i++)
             {
                 if (worker.NodeId == node && i == worker.Slot) continue;
                 var point = layout.PickupAt(node, i);
-                int hint=hints.IsEmpty ? -1 : hints[i]-1;
-                if((uint)hint<(uint)units.Count && Blocks(units[hint],i,point))
+                if(lanes!=null && lanes.Hint(hints[i]) is Unit hint && Blocks(hint,i,point))
                 {
                     PickupScan(true);
                     continue;
                 }
                 if(layout.FreePlacement && TravelFor(worker.Seat).Blocked(point.X,point.Y)) continue;
                 PickupScan(false);
-                bool occupied = false;
-                for(int j=0;j<units.Count;j++)
+                Unit? blocker=null;
+                if(lanes!=null)
                 {
-                    if(!Blocks(units[j],i,point)) continue;
-                    if(!hints.IsEmpty) hints[i]=j+1;
-                    occupied=true;
-                    break;
+                    blocker=DestinationBlocker(lanes,worker,point.X,point.Y);
+                    if(blocker==null)
+                    {
+                        var booked=lanes.Pickups(worker.Seat);
+                        for(var u=booked.Next();u!=null;u=booked.Next())
+                            if(Blocks(u,i,point)) { blocker=u; break; }
+                    }
+#if CROSSING_SPATIAL_SHADOW
+                    if((blocker==null)!=(Scan(i,point)==null))
+                        throw new InvalidOperationException($"Pickup mismatch for {worker.Id} at {Tick}.");
+#endif
+                    hints[i]=blocker==null ? 0 : blocker.Key.Slot+1;
                 }
-                if (occupied) continue;
+                else blocker=Scan(i,point);
+                if(blocker!=null) continue;
                 // Favour separate sides of the exposed depot for rare and
                 // reserve ore. Preserve the nearest lane in the home yard.
                 double cost = layout.FreePlacement || site.Type == 0 ? Distance2(worker, point.X, point.Y) :
@@ -780,7 +797,7 @@ namespace Crossing
             double best = double.PositiveInfinity;
             bool found=false;
             (int X, int Y) target = default;
-            foreach (var depot in units)
+            foreach (var depot in units.Sites)
             {
                 if (depot.Seat != worker.Seat || depot.BuildTicks != 0 ||
                     (depot.Kind != Hull.Base && depot.Kind != Hull.Depot)) continue;
@@ -942,17 +959,16 @@ namespace Crossing
                 node==RidgeLayout.HomeNode(homePads[seat])) ? layout.Deposit(Config,node) : 0;
         }
 
-        // All authoritative fields can still be edited through refs between
-        // cuts, even without a clock advance. Compare actual inputs, including
-        // map-dependent values, once per actor before any viewer is prepared.
-        private Contact CommonRow(Unit actor,Contact? previous)
+        // A dirty or dependent row is compared exactly before any viewer
+        // uses it, including changes made without a clock advance.
+        private Contact CommonRow(Unit actor,Contact? previous,SurveyCost? cost=null)
         {
             var common=new Contact.Presentation
             {
                 Id=actor.Id,Seat=actor.Seat,Kind=actor.Kind,X=actor.MapX,Y=actor.MapY,
                 FaceX=actor.FaceX,FaceY=actor.FaceY,Heading=actor.Heading,WorldScale=layout.WorldScale,
                 Faction=sides[actor.Seat],Health=actor.Health,Maximum=actor.Maximum,
-                BuildTicks=actor.BuildTicks,FieldStage=FieldStatus(actor)
+                BuildTicks=actor.BuildTicks,FieldStage=FieldStatus(actor,cost)
             };
             int pad=RidgeStats.Mobile(actor.Kind) ? -1 : actor.Pad;
             return Contact.Observe(Scale,common,pad,actor.FiringAt,actor.Detail.Observed(actor.Kind),previous);
@@ -977,7 +993,7 @@ namespace Crossing
             return queue.ToArray();
         }
 
-        private Contact OwnerRow(Unit u,Contact common,Contact? previous)
+        private Contact OwnerRow(Unit u,Contact common,Contact? previous,bool planning=false,SurveyCost? cost=null)
         {
             var c=Contact.OwnerValues.Empty;
             ReportRows<Directive> orders=Array.Empty<Directive>();
@@ -986,16 +1002,16 @@ namespace Crossing
             if(layout.WorldScale)
             {
                 c.Flags=u.Flags;
-                orders=ReportOrders(u.Orders,previous?.Orders);
+                if(!planning) orders=ReportOrders(u.Orders,previous?.Orders);
                 c.GridMode=u.GridMode;
                 c.Lab=u.Lab;
                 detail.PlannedHeading=u.PlannedHeading;
             }
             c.AimSite=u.AimSite;
             if(u.Span>=0 && (RidgeBridgePermit.Builder(u.Kind) || u.State==Work.Breach)) c.Span=u.Span;
-            c.Concealed=Concealed(u); c.Jamming=u.Emitting; c.JammerId=KnownJammer(u);
+            c.Concealed=Concealed(u); c.Jamming=u.Emitting; c.JammerId=KnownJammer(u,cost);
             c.Rounds=u.Rounds; c.AmmoPack=u.AmmoPack; c.ResupplyId=u.ResupplyId;
-            c.Speed=u.Speed; c.Reach=LiveReach(u); c.Damage=u.Damage; c.Period=u.Period;
+            c.Speed=u.Speed; c.Reach=LiveReach(u,cost); c.Damage=u.Damage; c.Period=u.Period;
             c.Fire=u.Fire;
             c.Duty=u.Duty;
             c.Standby=u.Standby;
@@ -1032,20 +1048,28 @@ namespace Crossing
             c.RallyX = u.RallyX;
             c.RallyY = u.RallyY;
             c.WorkTicks = u.WorkTicks;
-            return common.ForOwner(detail,c,u.Stats,orders,jobs,previous);
+            return common.ForOwner(detail,c,planning ? null : u.Stats,orders,jobs,previous);
         }
 
-        private Contact ViewAssembly(Unit actor,int seat,Contact common)
+        private Contact ViewAssembly(Unit actor,int seat,Contact common,MapSight sight=default)
         {
             var values=common.Visible;
-            ObserveAssembly(actor,ref values,seat);
+            ObserveAssembly(actor,ref values,seat,sight);
             return common.Assembly(values);
         }
 
-        private Contact DescribeActor(Unit actor,int seat)
+        private enum ActorUse { Viewer, Planning, Patrol }
+
+        private Contact DescribeActor(Unit actor,int seat,ActorUse use=ActorUse.Viewer)
         {
             var common=CommonRow(actor,null);
-            if(actor.Seat==seat) return OwnerRow(actor,common,null);
+            if(actor.Seat==seat)
+            {
+                // Only home patrols act between plans. Identified jammers
+                // come from scouts. Other own rows supply identity only.
+                if(use==ActorUse.Patrol && actor.Kind is not (Hull.Patrol or Hull.Scout)) return common;
+                return OwnerRow(actor,common,null,planning:use!=ActorUse.Viewer);
+            }
             return RidgeFabrication.Product(actor.Kind)==default ? common : ViewAssembly(actor,seat,common);
         }
 
@@ -1067,18 +1091,18 @@ namespace Crossing
             }
         }
 
-        private readonly struct SeatLedger
+        // The planning balance and the publication ledger share the same
+        // quotes. History, effect serials and cancelled tickets belong only
+        // to a viewer. Neither a plan nor a reaction needs those streams.
+        private readonly struct PlanningBalance
         {
             private readonly int seat,plan,keepAlloy,keepRare;
             internal readonly RidgeSeatStock Stock;
             private readonly int branch,fit,paid,paidRare,delivered,deliveredRare,project,site,left,total;
-            private readonly int evacuated,lost,serial,retired;
             private readonly bool linked,ready,siege;
-            private readonly Job cancelled;
-            private readonly CrewInfo[] honours;
-            internal readonly GridForecast Grid;
+            internal bool Ready => ready;
 
-            internal SeatLedger(Duel game,int seat,bool staged=false,Dictionary<int,(int,bool)>? recovery=null)
+            internal PlanningBalance(Duel game,int seat,SurveyCost? cost=null)
             {
                 this.seat=seat;
                 plan=game.plans[seat]; Stock=game.WatchStock(seat);
@@ -1087,29 +1111,92 @@ namespace Crossing
                 branch=study.Branch; fit=study.Fit; paid=study.Paid; paidRare=study.PaidRare;
                 delivered=study.Delivered; deliveredRare=study.Rare; project=study.Id;
                 site=study.Site; left=study.Left; total=study.Total;
-                siege=study.Siege; linked=study.Linked; ready=game.LinkedSites(seat);
+                siege=study.Siege; linked=study.Linked;
+                long before=cost?.Queries.LinkRows??0;
+                ready=game.LinkedSites(seat,cost);
+                if(cost!=null) cost.LedgerDepots+=cost.Queries.LinkRows-before;
+            }
+
+            internal DuelView Rules(in WorldClock clock) => new DuelView
+            {
+                Map=clock.Map,Tick=clock.Tick,Seat=seat,Plan=plan,KeepAlloy=keepAlloy,KeepRare=keepRare,
+                Doctrine=branch,Siege=siege,Fit=fit,NetworkReady=ready,NetworkBuilt=linked,
+                NetworkActive=linked && ready,StudyPaidAlloy=paid,StudyPaidRare=paidRare,
+                AlloyFraction=Stock.AlloyFraction,RareFraction=Stock.RareFraction,Delivered=delivered,
+                DeliveredRare=deliveredRare,Research=project,ResearchSite=site,ResearchTicks=left,
+                ResearchTotal=total,Stock=this.Stock.Stock,Rare=this.Stock.Rare,Config=clock.Rules
+            };
+        }
+
+        private readonly struct SeatLedger
+        {
+            private readonly PlanningBalance balance;
+            internal RidgeSeatStock Stock => balance.Stock;
+            internal bool Ready => balance.Ready;
+            private readonly int evacuated,lost,serial,retired;
+            private readonly Job cancelled;
+            private readonly CrewInfo[] honours;
+            internal readonly GridForecast Grid;
+
+            internal SeatLedger(Duel game,int seat,bool staged=false,Dictionary<int,(int,bool)>? recovery=null,SurveyCost? cost=null)
+            {
+                balance=new PlanningBalance(game,seat,cost);
                 serial=game.shotSerial[seat]; retired=game.retiredEffects[seat];
                 evacuated=game.evacuated[seat]; lost=game.lostCrew[seat];
                 cancelled=game.cancelledJobs[seat]; honours=game.CrewHistory(seat);
-                Grid=new GridForecast(game,seat,recovery,staged);
+                Grid=new GridForecast(game,seat,recovery,staged,cost);
             }
 
             internal DuelView Open(in WorldClock clock,bool all)
             {
-                return new DuelView
-                {
-                    PublicAudience=all,Map=clock.Map,Tick=clock.Tick,Seat=seat,Winner=clock.Winner,
-                    DeploymentConflict=clock.Conflict,Plan=plan,KeepAlloy=keepAlloy,KeepRare=keepRare,
-                    Doctrine=branch,Siege=siege,Fit=fit,NetworkReady=ready,NetworkBuilt=linked,
-                    NetworkActive=linked && ready,StudyPaidAlloy=paid,StudyPaidRare=paidRare,
-                    AlloyFraction=Stock.AlloyFraction,RareFraction=Stock.RareFraction,Delivered=delivered,
-                    DeliveredRare=deliveredRare,Research=project,ResearchSite=site,ResearchTicks=left,
-                    ResearchTotal=total,Stock=this.Stock.Stock,Rare=this.Stock.Rare,EventSerial=serial,EffectsThrough=retired,
-                    Config=clock.Rules,FutureStats=clock.Future,Solo=clock.Solo,Paused=clock.Paused,
-                    DeadPosition=clock.Dead,ConfigRevision=clock.Revision,Cancelled=cancelled,
-                    Evacuated=evacuated,LostCrew=lost,HonourRoll=honours
-                };
+                var report=balance.Rules(clock);
+                report.PublicAudience=all; report.Winner=clock.Winner;
+                report.DeploymentConflict=clock.Conflict;
+                report.EventSerial=serial; report.EffectsThrough=retired;
+                report.FutureStats=clock.Future; report.Solo=clock.Solo; report.Paused=clock.Paused;
+                report.DeadPosition=clock.Dead; report.ConfigRevision=clock.Revision; report.Cancelled=cancelled;
+                report.Evacuated=evacuated; report.LostCrew=lost; report.HonourRoll=honours;
+                return report;
             }
+        }
+
+        // Authority refreshes may run between two cuts. Keep their nested
+        // work separate from the surveys themselves. A private diagnostic
+        // never owns a meter and cannot add work to the next generation.
+        internal struct QueryWork
+        {
+            internal long LinkChecks,LinkRows,LabRows,Stages,GroupRows,SignalRows,SignalPoints;
+            internal long Emitters,RangeTests,KnownReads,OpeningChecks,Candidates,Probes,HintRows,HintTests;
+            internal long ActorVisits => LinkRows+LabRows+GroupRows+SignalRows+SignalPoints+
+                Emitters+Candidates+HintRows;
+            internal void Add(in QueryWork value,int sign=1)
+            {
+                LinkChecks+=sign*value.LinkChecks; LinkRows+=sign*value.LinkRows;
+                LabRows+=sign*value.LabRows; Stages+=sign*value.Stages;
+                GroupRows+=sign*value.GroupRows; SignalRows+=sign*value.SignalRows;
+                SignalPoints+=sign*value.SignalPoints; Emitters+=sign*value.Emitters;
+                RangeTests+=sign*value.RangeTests; KnownReads+=sign*value.KnownReads;
+                OpeningChecks+=sign*value.OpeningChecks; Candidates+=sign*value.Candidates;
+                Probes+=sign*value.Probes; HintRows+=sign*value.HintRows; HintTests+=sign*value.HintTests;
+            }
+        }
+
+        [System.Diagnostics.Conditional("CROSSING_CHECKS"),System.Diagnostics.Conditional("CROSSING_DIAGNOSTICS")]
+        private static void CountQuery(ref long count,long rows=1) => count+=rows;
+
+        private SurveyCost? RefreshCost => dependencies.Knowledge?.Publication.ActiveQueries;
+
+        // One instance per prepared lens. The serial writer computes any
+        // common depot stage before worker handoff. Linked-site readiness
+        // is keyed by owner because an observer may borrow allied sight.
+        internal sealed class SurveyCost
+        {
+            internal QueryWork Queries;
+            internal int CheckedLinks,ReadyLinks;
+            internal int DepotStage=-1;
+            internal long Hosts,Residents,Builders,GridSites,LedgerDepots,LoadSlots;
+            internal long MapRows,SightBytes,SpecialSites,ClinicPlans,GridRequests,Rooms,GuestChecks;
+            internal int Surveys;
         }
 
         private struct GroundSurvey
@@ -1143,8 +1230,13 @@ namespace Crossing
                 }
                 features=game.SurveyFeatures(seat,all,sight);
                 passages=new RidgePassage[game.layout.SpanCount];
-                residents=game.ShelterRows(seat,all);
+                residents=game.ShelterRows(seat,all,sight.Cost);
                 wrecks=game.VisibleWrecks(seat,all,sight);
+                if(sight.Cost!=null)
+                {
+                    sight.Cost.Surveys++;
+                    sight.Cost.MapRows+=Homes.Length+amounts.Length+features.Length+passages.Length+game.wrecks.Count;
+                }
             }
 
             // Travel and current passage caches retain a single writer.
@@ -1180,12 +1272,13 @@ namespace Crossing
             {
                 internal readonly ulong Attachment;
                 internal readonly Contact Public,Private;
-                internal Actor(Duel game,Unit actor,in Actor prior)
+                internal Actor(Duel game,Unit actor,in Actor prior,bool owner,SurveyCost? cost)
                 {
                     Attachment=actor.Generation;
                     bool reuse=Attachment==prior.Attachment;
-                    Public=game.CommonRow(actor,reuse ? prior.Public : null);
-                    Private=game.OwnerRow(actor,Public,reuse ? prior.Private : null);
+                    Public=game.CommonRow(actor,reuse ? prior.Public : null,cost);
+                    Private=owner ? game.OwnerRow(actor,Public,
+                        reuse && prior.Private!=prior.Public ? prior.Private : null,cost:cost) : Public;
                     Public.Close();
                     Private.Close();
                 }
@@ -1196,28 +1289,145 @@ namespace Crossing
             // headers, queue snapshots, temporary indices and allocations.
             internal struct PublicationWork
             {
+                internal QueryWork Refresh,Projection;
                 internal long WorldVisits,KnowledgeVisits,DisclosureVisits,SelectionVisits,VisibilityTests,AssemblyChecks;
+                internal long Normalizations,OwnerRows,AggregateVisits,ReviewPages;
+                internal long OriginRefreshes,BucketInsertions;
+                internal long GridSites,LedgerDepots,LoadSlots,MapRows,BuilderRows,HostRows,ResidentRows;
+                internal long SightScratchBytes,DeltaScratchBytes,SpecialSites,ClinicPlans,GridRequests,Rooms,GuestChecks;
+                internal int Ledgers,Lenses,Surveys;
                 internal long ActorPages,KnowledgePages,SelectionPages,PageBytes,ScratchBytes;
+                internal bool WorldDense;
                 internal int Reports,Dense;
-                internal long ActorVisits => WorldVisits+KnowledgeVisits+DisclosureVisits+SelectionVisits;
-                internal long Pages => ActorPages+KnowledgePages+SelectionPages;
+                // The first four terms count actor page work. Grid sites,
+                // housed actors and candidate observer rows are additional
+                // traversals, not new actors or extra normalizations.
+                internal long ActorVisits => WorldVisits+KnowledgeVisits+DisclosureVisits+SelectionVisits+
+                    Refresh.ActorVisits+Projection.ActorVisits+GridSites+SpecialSites+BuilderRows+HostRows+ResidentRows;
+                // LedgerDepots is included in Projection.LinkRows. Observer
+                // candidates and probes are the projection subset, not sums
+                // over the separate authority refresh.
+                internal long ObserverCandidates => Projection.Candidates;
+                internal long ObserverProbes => Projection.Probes;
+                internal long Pages => ActorPages+KnowledgePages+SelectionPages+ReviewPages;
             }
 
             private readonly object accounting=new object();
             private PublicationWork work;
             internal PublicationWork Workload { get { lock(accounting) return work; } }
             private readonly (long Visits,long Tests,long Full,long Local) authority;
+            private readonly QueryWork priorRefresh;
+            private readonly (long Origins,long Inserts) indexWork;
+            private readonly bool transport;
             private static readonly int ActorBytes=sizeof(ulong)+2*IntPtr.Size;
             private const int MarkBytes=sizeof(long)+2*sizeof(int);
 
-            private struct Delta
+            internal struct Delta
             {
-                internal ulong Public,Private,Rekey;
+                internal const int WordCount=4;
+                internal ulong Public,Private,Rekey,Written;
+            }
+
+            // The simulation writer reserves once before starting any readers.
+            // A worker has one disjoint range per requested seat. Ground
+            // resolution reuses the first range only after the complete join.
+            // Neither a frozen generation nor a worker retains these masks.
+            internal sealed class Workspace : IDisposable
+            {
+                private readonly PhaseColumn<ulong> changes=new(ColumnUse.Publication,bits:true);
+                private readonly PhaseColumn<uint> sight=new(ColumnUse.Publication,bits:true);
+                private int busy,maskWords,words,grants;
+
+                private readonly SurveyCost refresh=new SurveyCost();
+                internal SurveyCost? ActiveQueries { get; private set; }
+                internal QueryWork Totals => refresh.Queries;
+
+                // The knowledge writer alone borrows this memo. Clear the
+                // computed facts on every lease, retaining only work counts.
+                internal QueryLease MeasureQueries()
+                {
+                    if(ActiveQueries!=null) throw new InvalidOperationException("Nested knowledge refresh.");
+                    refresh.CheckedLinks=refresh.ReadyLinks=0;
+                    refresh.DepotStage=-1;
+                    ActiveQueries=refresh;
+                    return new QueryLease(this);
+                }
+                internal readonly struct QueryLease : IDisposable
+                {
+                    private readonly Workspace owner;
+                    internal QueryLease(Workspace owner) => this.owner=owner;
+                    public void Dispose() => owner.ActiveQueries=null;
+                }
+
+                internal Workspace Begin(Duel game,int pages,int length,int seats)
+                {
+                    if(System.Threading.Interlocked.CompareExchange(ref busy,1,0)!=0)
+                        throw new InvalidOperationException("Publication scratch is in use.");
+                    try
+                    {
+                        maskWords=checked(pages*Delta.WordCount);
+                        changes.Reserve(game,maskWords).Clear();
+                        words=length;
+                        grants=seats;
+                        sight.Reserve(game,checked(length*Rank((uint)seats)));
+                        return this;
+                    }
+                    catch { Dispose(); throw; }
+                }
+
+                internal Span<Delta> Masks => System.Runtime.InteropServices.MemoryMarshal.Cast<ulong,Delta>(
+                    changes.Span.Slice(0,maskWords));
+                internal Span<uint> Lens(int seat)
+                {
+                    int bit=1<<seat;
+                    if((grants&bit)==0) throw new InvalidOperationException("Unrequested sight range.");
+                    int rank=Rank((uint)(grants&(bit-1)));
+                    return sight.Span.Slice(rank*words,words);
+                }
+                internal Span<uint> Joined => sight.Span.Slice(0,grants==0 ? 0 : words);
+                public void Dispose() => System.Threading.Volatile.Write(ref busy,0);
+            }
+
+            // These masks contain roster positions only. None of the writer's
+            // live objects (including its allocator and queues) reach a reader.
+            private struct Review
+            {
+                internal ulong Nested,Dependent,Aggregate,Visible,Owners;
+            }
+            private readonly Review[] review;
+            private readonly object identity;
+            private readonly ulong membership,version,optics,concealment,signals;
+            private const int ReviewBytes=5*sizeof(ulong);
+
+            // Watches with another cursor may have consumed the dirty words.
+            // In that case, or after compaction, normalize in roster order.
+            // Rule replacement and changing ambient sight can affect every
+            // actor's reported reach, including actors without a local write.
+            private bool CanPatch(WorldGeneration? old,ActorColumns hot) =>
+                old!=null && old.membership==membership && old.count==count &&
+                old.version==hot.ClearedReportVersion && old.clock.Rules==clock.Rules &&
+                (!clock.Rules.Fog || RidgeTactics.Light(clock.Rules,clock.Tick)==
+                    RidgeTactics.Light(clock.Rules,old.clock.Tick));
+
+            private static void MarkWrites(ActorColumns hot,int count,Span<Delta> deltas)
+            {
+                var words=hot.ReportDirty;
+                for(int i=0;i<words.Length;i++)
+                {
+                    uint word=words[i];
+                    while(word!=0)
+                    {
+                        int row=i*32+RidgeBits.TakeBit(ref word);
+                        if(row>=count) break;
+                        int index=hot.Rank(row);
+                        deltas[index/Width].Written|=1UL<<(index%Width);
+                    }
+                }
             }
 
             // Rank within a roster word, including bit 63, on both Mono
             // and the server. Indexes are compacted separately per seat.
-            private static int Rank(ulong bits)
+            internal static int Rank(ulong bits)
             {
                 unchecked
                 {
@@ -1227,7 +1437,7 @@ namespace Crossing
                 }
             }
 
-            private static int Take(ref ulong bits)
+            internal static int Take(ref ulong bits)
             {
                 uint half=unchecked((uint)bits);
                 int offset=0;
@@ -1267,14 +1477,15 @@ namespace Crossing
                 internal DuelView? Opened;
 
                 internal Perspective(Duel game,WorldGeneration world,int pov,MapSight sight,
-                    WorldGeneration? previous,Delta[] deltas,List<int>? assemblies)
+                    WorldGeneration? previous,ReadOnlySpan<Delta> deltas,List<int>? assemblies)
                 {
                     bool all=pov==RidgeWatch.All;
                     int seat=all ? 0 : pov;
                     var old=previous?.lenses[pov+1];
                     Prior=old==null ? null : System.Threading.Volatile.Read(ref old.Opened)?.Selection;
                     Ground=new GroundSurvey(game,seat,all,!all && game.layout.FreePlacement && !game.BothReady,sight);
-                    Events=game.audience![pov+1].Snapshot();
+                    Events=world.transport ? (ReportRows<BattleEvent>)Array.Empty<BattleEvent>() :
+                        game.audience==null ? game.recentShots[seat].Snapshot() : game.audience[pov+1].Snapshot();
                     Serial=game.WatchSerial(pov);
                     ref readonly var grid=ref world.ledgers[seat].Grid;
                     Dense=Prior==null || !grid.Matches(previous!.ledgers[seat].Grid) ||
@@ -1352,7 +1563,7 @@ namespace Crossing
                             int p=index/Width, k=index%Width;
                             if((Pages[p].Foreign&(1UL<<k))==0) continue;
                             var actor=world.pages[p][k].Public;
-                            var value=game.ViewAssembly(game.units[index],seat,actor);
+                            var value=game.ViewAssembly(game.units[index],seat,actor,sight);
                             Visits++;
                             AssemblyChecks++;
                             if(value==actor) continue;
@@ -1370,10 +1581,10 @@ namespace Crossing
             private readonly Actor[][] pages;
             private readonly WorldClock clock;
             private readonly SeatLedger[] ledgers;
-            private readonly Perspective[] lenses;
+            private readonly Perspective?[] lenses;
             private readonly int count;
             internal readonly long Number;
-            internal RidgeSeatStock SecondStock => SeatCount==RidgeCapacity.PairedSeats ? ledgers[1].Stock : default;
+            internal readonly RidgeSeatStock SecondStock;
             internal int Tick => clock.Tick;
             internal int Winner => clock.Winner;
             internal int SeatCount => ledgers.Length;
@@ -1383,23 +1594,71 @@ namespace Crossing
             internal int Materialized => System.Threading.Volatile.Read(ref materialized);
 #endif
 
-            internal WorldGeneration(Duel game,WorldGeneration? previous,bool? parallel)
+            internal WorldGeneration(Duel game,WorldGeneration? previous,bool? parallel,
+                int? requested=null,bool full=true,bool transport=false)
             {
-                if(game.audience==null) throw new InvalidOperationException("Missing audience.");
+                int seats=requested??game.Participants.All;
+                if((seats&~game.Participants.All)!=0 || seats==0 && !full)
+                    throw new ArgumentOutOfRangeException(nameof(requested));
+                if(full && (transport || game.audience==null))
+                    throw new InvalidOperationException("Missing audience.");
+                this.transport=transport;
+                int balances=seats|(full ? 1 : 0);
+                var hot=game.units.Hot;
+                identity=hot.ReportIdentity;
+                if(previous?.identity!=identity) previous=null;
                 Number=checked((previous?.Number??0)+1);
                 var before=previous?.authority??game.KnowledgeWork;
+                var gridBefore=previous?.indexWork??game.KnowledgeIndexWork;
+                var queryBefore=previous?.priorRefresh??game.dependencies.Knowledge?.Publication.Totals??default;
                 game.PrepareKnowledge();
+                priorRefresh=game.dependencies.Knowledge!.Publication.Totals;
+                work.Refresh=priorRefresh;
+                work.Refresh.Add(queryBefore,-1);
                 authority=game.KnowledgeWork;
+                indexWork=game.KnowledgeIndexWork;
+                work.OriginRefreshes=indexWork.Origins-gridBefore.Origins;
+                work.BucketInsertions=indexWork.Inserts-gridBefore.Inserts;
+                // PrepareKnowledge finalized the immutable observer rows.
+                // Ground probes take their own words and never write hints.
+                // Diagnostic and controller reads have separate scratch.
+                var origins=game.dependencies.Knowledge!.Grid;
                 work.KnowledgeVisits=authority.Visits-before.Visits;
                 work.VisibilityTests=authority.Tests-before.Tests;
                 clock=new WorldClock(game);
                 ledgers=new SeatLedger[game.SeatCount];
-                lenses=new Perspective[game.SeatCount+1];
+                lenses=new Perspective?[game.SeatCount+1];
+                var costs=new SurveyCost?[lenses.Length];
+                // The first grid ledger would otherwise trigger an implicit
+                // owner-list rebuild. Count it before any sharing begins.
+                game.units.PrepareGroups(ref work.Projection);
                 var recovery=new Dictionary<int,(int,bool)>?[SeatCount];
                 List<int>? assemblies=null;
                 count=game.units.Count;
                 pages=new Actor[(count+Width-1)/Width][];
-                var deltas=new Delta[pages.Length];
+                var sensors=game.layout.FreePlacement && !game.BothReady || !game.Config.Fog ||
+                    !game.layout.WorldScale || !origins.Sensors || game.candidates?.Sensors==false ? null : origins;
+                int words=sensors?.Words??0;
+                using var workspace=game.dependencies.Knowledge.Publication.Begin(game,pages.Length,words,seats);
+                var deltas=workspace.Masks;
+                work.DeltaScratchBytes=System.Runtime.InteropServices.MemoryMarshal.AsBytes(deltas).Length;
+                membership=game.units.MembershipVersion;
+                version=hot.ReportVersion;
+                optics=game.dependencies.Optics;
+                concealment=game.dependencies.Concealment;
+                signals=game.units.SignalVersion;
+                bool patch=CanPatch(previous,hot);
+                work.WorldDense=!patch;
+                if(patch && version!=previous!.version) MarkWrites(hot,count,deltas);
+                // Scouts depend on moving emitters, map cover, weather,
+                // grants and other observers. Depots depend on remote labs,
+                // grid runs and linked sites. Always reconsider them on an
+                // authority change, even if their own local row was quiet.
+                bool depend=!patch || previous!.version!=version || previous.optics!=optics ||
+                    previous.concealment!=concealment || previous.signals!=signals ||
+                    previous.Tick!=Tick || previous.clock.Active!=clock.Active;
+                var priorReview=patch ? previous!.review : null;
+                review=priorReview??new Review[pages.Length];
                 List<Unit>? builders=null;
                 for(int p=0;p<pages.Length;p++)
                 {
@@ -1409,20 +1668,84 @@ namespace Crossing
                     bool sameSize=page==old;
                     ref var delta=ref deltas[p];
                     if(!sameSize) work.ActorPages++;
-                    for(int k=0;k<size;k++)
+                    var priorMask=priorReview==null ? default : priorReview[p];
+                    // A newly requested owner may have been visible only
+                    // as a public contact last time. The view mask, not the
+                    // actor ID or the tick, determines private ownership.
+                    ulong visible=ulong.MaxValue>>(Width-size),owners=visible;
+                    if(!full)
                     {
-                        var unit=game.units[p*Width+k];
-                        work.WorldVisits++;
-                        if(unit.State==Work.Salvage)
-                            (recovery[unit.Seat]??=new Dictionary<int,(int,bool)>())[unit.Id]=(unit.WreckId,unit.Capturing);
-                        if(unit.Training.Count!=0 && RidgeFabrication.Product(unit.Kind)!=default)
-                            (assemblies??=new List<int>()).Add(p*Width+k);
-                        if(unit.Span>=0 && unit.State==Work.Engineer && RidgeBridgePermit.Builder(unit.Kind))
-                            (builders??=new List<Unit>()).Add(unit);
-                        var prior=old!=null && k<old.Length ? old[k] : default;
-                        var actor=new Actor(game,unit,prior);
-                        if(page==old && actor.Public==prior.Public && actor.Private==prior.Private) continue;
+                        visible=owners=0;
+                        for(uint bits=(uint)seats;bits!=0;)
+                        {
+                            int seat=RidgeBits.TakeBit(ref bits);
+                            visible|=game.KnownMembers(seat,p);
+                            owners|=origins.PublicationOwners(seat,p);
+                        }
+                        owners&=visible;
+                    }
+                    // Never pin the last visible payload of an actor after
+                    // every subscribed viewer has lost it. Prior readers keep
+                    // their independent lease on the old page.
+                    if(!full && page==old && previous!=null)
+                    {
+                        ulong dropped=previous.review[p].Visible&~visible;
+                        if(dropped!=0)
+                        {
+                            page=(Actor[])page.Clone();
+                            work.ActorPages++;
+                            work.PageBytes+=(long)size*ActorBytes;
+                            while(dropped!=0)
+                            {
+                                page[Take(ref dropped)]=default;
+                                work.PageBytes+=ActorBytes;
+                            }
+                        }
+                    }
+                    ulong written=patch ? delta.Written : visible;
+                    ulong normalize=visible & (written|priorMask.Nested|(depend ? priorMask.Dependent : 0UL)|
+                        ~priorMask.Visible|(priorMask.Owners^owners));
+                    ulong pending=normalize|(priorMask.Aggregate&visible);
+                    var mask=new Review { Visible=visible, Owners=owners,
+                        Dependent=priorMask.Dependent&visible&~normalize };
+                    while(pending!=0)
+                    {
+                        int k=Take(ref pending);
                         ulong bit=1UL<<k;
+                        int index=p*Width+k;
+                        var unit=game.units[index];
+                        work.WorldVisits++;
+                        // Only active producers, bridges and salvagers
+                        // contribute to these ordered lookup tables.
+                        bool salvage=unit.State==Work.Salvage;
+                        bool assembly=unit.Training.Count!=0 && RidgeFabrication.Product(unit.Kind)!=default;
+                        bool bridge=unit.Span>=0 && unit.State==Work.Engineer && RidgeBridgePermit.Builder(unit.Kind);
+                        if(salvage || assembly || bridge)
+                        {
+                            work.AggregateVisits++;
+                            mask.Aggregate|=bit;
+                            if(salvage)
+                                (recovery[unit.Seat]??=new Dictionary<int,(int,bool)>())[unit.Id]=(unit.WreckId,unit.Capturing);
+                            if(assembly) (assemblies??=new List<int>()).Add(index);
+                            if(bridge) (builders??=new List<Unit>()).Add(unit);
+                        }
+                        if((normalize&bit)==0) continue;
+                        // These references can change in place independently
+                        // of setters, including a same-length queue edit.
+                        bool owner=(owners&bit)!=0;
+                        if(owner!=(full || (seats&(1<<unit.Seat))!=0))
+                            throw new InvalidOperationException("Invalid private owner mask.");
+                        if(unit.Training.Count!=0 || owner && (unit.Orders!=null || unit.Crew!=null ||
+                            unit.Room!=null)) mask.Nested|=bit;
+                        if(unit.Kind is Hull.Scout or Hull.Depot) mask.Dependent|=bit;
+                        var prior=old!=null && k<old.Length ? old[k] : default;
+                        work.Normalizations++;
+                        if(owner) work.OwnerRows++;
+                        var queries=unit.Kind is Hull.Depot or Hull.Scout
+                            ? (costs[unit.Seat+1]??=new SurveyCost()) : null;
+                        var actor=new Actor(game,unit,prior,owner,queries);
+                        if(sameSize && actor.Attachment==prior.Attachment &&
+                            actor.Public==prior.Public && actor.Private==prior.Private) continue;
                         if(actor.Public!=prior.Public) delta.Public|=bit;
                         if(actor.Private!=prior.Private) delta.Private|=bit;
                         if(prior.Public==null || prior.Public.Id!=actor.Public.Id) delta.Rekey|=bit;
@@ -1440,40 +1763,103 @@ namespace Crossing
 #endif
                     }
                     pages[p]=page;
+                    if(priorReview==null || mask.Visible!=priorMask.Visible || mask.Owners!=priorMask.Owners ||
+                        mask.Nested!=priorMask.Nested ||
+                        mask.Dependent!=priorMask.Dependent || mask.Aggregate!=priorMask.Aggregate)
+                    {
+                        if(review==priorReview)
+                        {
+                            review=(Review[])review.Clone();
+                            work.PageBytes+=(long)review.Length*ReviewBytes;
+                        }
+                        review[p]=mask;
+                        work.PageBytes+=ReviewBytes;
+                        work.ReviewPages++;
+                    }
                 }
-                for(int seat=0;seat<SeatCount;seat++) ledgers[seat]=new SeatLedger(game,seat,true,recovery[seat]);
-
-                var sensors=game.layout.FreePlacement && !game.BothReady ? null : game.PublicationSensors();
+                for(uint bits=(uint)balances;bits!=0;)
+                {
+                    int seat=RidgeBits.TakeBit(ref bits);
+                    var cost=costs[seat+1]??=new SurveyCost();
+                    // A quiet cut preserves roster identity, eligibility
+                    // and depot pads. Only use a previously prepared ledger.
+                    if(!depend && (previous!.lenses[seat+1]!=null || seat==0 && previous.lenses[0]!=null))
+                    {
+                        cost.CheckedLinks|=1<<seat;
+                        if(previous.ledgers[seat].Ready) cost.ReadyLinks|=1<<seat;
+                    }
+                    ledgers[seat]=new SeatLedger(game,seat,true,recovery[seat],cost);
+                    work.Ledgers++;
+                }
+                if(full && SeatCount==RidgeCapacity.PairedSeats)
+                    SecondStock=(balances&2)!=0 ? ledgers[1].Stock : game.WatchStock(1);
                 void Prepare(int seat)
                 {
-                    var eyes=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
-                    var lens=new Perspective(game,this,seat,eyes,previous,deltas,assemblies);
+                    if((seats&(1<<seat))==0) return;
+                    var cost=costs[seat+1]!;
+                    cost.SightBytes+=(long)words*sizeof(uint);
+                    var eyes=new MapSight(sensors,workspace.Lens(seat),cost:cost);
+                    var lens=new Perspective(game,this,seat,eyes,previous,workspace.Masks,assemblies);
                     lenses[seat+1]=lens;
                     game.PreparedViewer(seat,lens.Ground.Homes);
                 }
 
                 // Rejected worker output stays unreachable. Join first,
                 // discard all prepared seats, then retry once in order.
-                if(parallel ?? (sensors!=null && Environment.ProcessorCount>1))
+                if((parallel ?? (sensors!=null && Environment.ProcessorCount>1)) && (seats&(seats-1))!=0)
                     RidgePreparation.Run(SeatCount,Prepare,()=>Array.Clear(lenses,1,SeatCount));
-                else for(int seat=0;seat<SeatCount;seat++) Prepare(seat);
-                lenses[0]=new Perspective(game,this,RidgeWatch.All,default,previous,deltas,null);
-                var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
+                else for(uint bits=(uint)seats;bits!=0;) Prepare(RidgeBits.TakeBit(ref bits));
+                if(full)
+                {
+                    var cost=costs[0]=new SurveyCost();
+                    var survey=new MapSight(null,default,cost:cost);
+                    lenses[0]=new Perspective(game,this,RidgeWatch.All,survey,previous,deltas,null);
+                }
+                var shared=workspace.Joined;
+                work.SightScratchBytes=(long)shared.Length*sizeof(uint);
                 IReadOnlyList<Unit> active=builders==null ? Array.Empty<Unit>() : builders;
                 for(int i=0;i<lenses.Length;i++)
                 {
                     var lens=lenses[i];
-                    lens.Ground.Resolve(game,i==0 ? 0 : i-1,i==0,i==0 ? default : sight,active);
-                    work.DisclosureVisits+=lens.Visits;
-                    work.AssemblyChecks+=lens.AssemblyChecks;
-                    work.KnowledgePages+=lens.Rebuilt;
-                    work.PageBytes+=lens.Copied;
+                    var cost=costs[i];
+                    if(cost==null) continue;
+                    if(lens!=null)
+                    {
+                        work.Lenses++;
+                        var sight=new MapSight(i==0 ? null : sensors,shared,cost:cost);
+                        lens.Ground.Resolve(game,i==0 ? 0 : i-1,i==0,sight,active);
+                        work.DisclosureVisits+=lens.Visits;
+                        work.AssemblyChecks+=lens.AssemblyChecks;
+                        work.KnowledgePages+=lens.Rebuilt;
+                        work.PageBytes+=lens.Copied;
+                    }
+                    work.Surveys+=cost.Surveys;
+                    work.GridSites+=cost.GridSites;
+                    work.SpecialSites+=cost.SpecialSites;
+                    work.ClinicPlans+=cost.ClinicPlans;
+                    work.GridRequests+=cost.GridRequests;
+                    work.Rooms+=cost.Rooms;
+                    work.GuestChecks+=cost.GuestChecks;
+                    work.LedgerDepots+=cost.LedgerDepots;
+                    work.LoadSlots+=cost.LoadSlots;
+                    work.MapRows+=cost.MapRows;
+                    work.Projection.Add(cost.Queries);
+                    work.SightScratchBytes+=cost.SightBytes;
+                    work.BuilderRows+=cost.Builders;
+                    work.HostRows+=cost.Hosts;
+                    work.ResidentRows+=cost.Residents;
                 }
+                // Commit only after all worker retries and ground resolution.
+                // A throwing constructor leaves every prior dirty bit intact.
+                if(version!=hot.ReportVersion || membership!=game.units.MembershipVersion)
+                    throw new InvalidOperationException("Actor write during publication.");
+                hot.ClearReportDirty();
             }
 
             internal DuelView View(int pov)
             {
-                var lens=lenses[RidgeWatch.Index(pov,SeatCount)];
+                var lens=lenses[RidgeWatch.Index(pov,SeatCount)] ??
+                    throw new InvalidOperationException("This perspective was not requested.");
                 var ready=System.Threading.Volatile.Read(ref lens.Opened);
                 if(ready!=null) return ready;
                 lock(lens)
@@ -1569,11 +1955,11 @@ namespace Crossing
 
         partial void CountDirectReport();
 
-        private DuelView RidgeView(int seat,bool all=false,bool watch=false,bool controller=false)
+        private DuelView RidgeView(int seat,bool all=false,bool watch=false)
         {
             CountDirectReport();
             bool opening=layout.FreePlacement && !BothReady && !all;
-            var sensors=all || opening ? null : PublicationSensors(seat,controller);
+            var sensors=all || opening ? null : PublicationSensors(seat);
             var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
             Contact[] contacts;
             int count=units.Count;

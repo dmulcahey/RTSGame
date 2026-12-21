@@ -135,7 +135,7 @@ namespace Crossing
             Plan(known,x,y,tx,ty,seat);
 
         internal static Stack<(int X,int Y)>? Plan(RidgeMap known,double x,double y,int tx,int ty,int seat,
-            List<(int L,int T,int R,int B)>? traffic=null)
+            List<(int L,int T,int R,int B)>? traffic=null,Duel? game=null)
         {
             var coast=known.Coast;
             if(coast==null || !Navigable(known,tx,ty,seat)) return null;
@@ -162,16 +162,9 @@ namespace Crossing
                     goal=outside;
                 }
             }
-            var path=coast.Route(reverse?.X??x,reverse?.Y??y,goal.X,goal.Y,traffic,piers?.ToArray());
+            var path=coast.Route(game,reverse?.X??x,reverse?.Y??y,goal.X,goal.Y,traffic,piers?.ToArray());
             if(path==null) return null;
-            if(goal!=(tx,ty))
-            {
-                var inbound=new Stack<(int X,int Y)>();
-                inbound.Push((tx,ty));
-                var points=path.ToArray();
-                for(int i=points.Length-1;i>=0;i--) inbound.Push(points[i]);
-                path=inbound;
-            }
+            if(goal!=(tx,ty)) Battlefield.Append(game,path,(tx,ty));
             if(reverse.HasValue && path.Peek()!=reverse.Value) path.Push(reverse.Value);
             return path;
         }
@@ -193,7 +186,7 @@ namespace Crossing
             if(u.TargetX==x && u.TargetY==y && (u.Path?.Count>0 || Distance2(u,x,y)<.000001))
                 return RouteResult(u,RidgeRouteSignal.Cached,true);
             var known=TravelFor(u.Seat);
-            var path=RidgeFleet.Plan(known,u.X,u.Y,x,y,u.Seat);
+            var path=RidgeFleet.Plan(known,u.X,u.Y,x,y,u.Seat,game:this);
             if(path==null)
             {
                 RouteObserved?.Invoke(u.Id,RidgeFleet.Navigable(known,x,y,u.Seat)
@@ -206,7 +199,7 @@ namespace Crossing
                 else if(u.Room is Quarters q)
                     foreach(var rider in q.Guests) rider.Manual=rider.Blocked=false;
             }
-            u.Path=path;
+            u.SetPath(path);
             u.TargetX=x;u.TargetY=y;u.Retry=u.Stalled=u.AvoidId=u.Turn=0;
             return RouteResult(u,RidgeRouteSignal.Planned,true);
         }

@@ -8,8 +8,19 @@ namespace Crossing
     {
         // Hold the same report for several searches. A new decision per
         // query takes the exact ordered path, without a chance to index it.
-        internal static void VerifyFireSearch(DuelView view,Contact[] actors,bool compareTies=false) =>
-            RidgeOpponent.VerifyFireSearch(view,actors,compareTies);
+        internal void VerifyFireSearch(DuelView view,Contact[] actors,bool compareTies=false)
+        {
+            var input=new ControllerInput(view,false,view.Units.Count(c=>c.Seat!=view.Seat));
+            controllerScratch.Begin(this,input);
+            try
+            {
+                controllerScratch.Tags.Span.Fill(byte.MaxValue);
+                controllerScratch.Areas.Span.Fill(uint.MaxValue);
+                System.Runtime.InteropServices.MemoryMarshal.AsBytes(controllerScratch.Branches.Span).Fill(byte.MaxValue);
+                RidgeOpponent.VerifyFireSearch(view,actors,compareTies,controllerScratch);
+            }
+            finally { controllerScratch.End(); }
+        }
 
         internal static void CheckFireWork(DuelView v,Contact p,Contact close,int middle) =>
             RidgeOpponent.CheckFireWork(v,p,close,middle);
@@ -205,7 +216,7 @@ namespace Crossing
                     CombatGap(a,b)>Squared(AlertRange))
                     throw new Exception("Missing rotated base alert control");
                 using var plan=new Decision(view,(_,_)=>false);
-                if(!plan.Defended()[0]) throw new Exception("Rounded bases lost a defended target");
+                if(!InArea(plan.Defended(),0)) throw new Exception("Rounded bases lost a defended target");
             }
 
             // Independent ordered predicates. An incoming gun, a defended
@@ -223,7 +234,9 @@ namespace Crossing
                         ? RidgeTargeting.Within(view.Layout,t,c,t.Reach)
                         : Distance(t,c.X,c.Y)<=Squared(t.Reach) && view.Layout.FireLine(t.X,t.Y,c.X,c.Y)));
                 var expected=plan.Seen.Select(c=>home(c) || free && plan.Producers.Any(p=>near(p,c)));
-                if(raid!=plan.Raid() || towers!=plan.TowerContact() || !expected.SequenceEqual(plan.Defended()))
+                var mask=plan.Defended().ToArray();
+                if(raid!=plan.Raid() || towers!=plan.TowerContact() ||
+                    !expected.SequenceEqual(Enumerable.Range(0,plan.Seen.Length).Select(i=>InArea(mask,i))))
                     throw new Exception("Alert classification differed from the ordered report");
                 for(int i=0;i<plan.Producers.Length;i++)
                 {
@@ -297,10 +310,10 @@ namespace Crossing
                 else indexedAims++;
             }
 
-            internal static void VerifyFireSearch(DuelView v,Contact[] actors,bool compareTies)
+            internal static void VerifyFireSearch(DuelView v,Contact[] actors,bool compareTies,Columns scratch)
             {
                 static bool Reject(int _,Directive __) => throw new Exception("Search issued an order");
-                using var plan=new Decision(v,Reject);
+                using var plan=new Decision(v,Reject,scratch);
                 indexedAims=indexedExposures=0;
                 for(int i=0;i<actors.Length;i++)
                 {
@@ -356,7 +369,8 @@ namespace Crossing
     {
         private static void FireSearchChecks(RidgeConfig cfg,int seat)
         {
-            var view=ScaleBattle(cfg).View(seat);
+            var battle=ScaleBattle(cfg);
+            var view=battle.View(seat);
             int rival=(1-seat);
             var board=view.Layout;
             var random=new Random(68231+seat);
@@ -385,7 +399,7 @@ namespace Crossing
             actors[0].JammerId=enemies[^1].Id;
             view.Units=enemies.Concat(actors).ToArray();
             Duel.CheckAlertReport(view);
-            Duel.VerifyFireSearch(view,actors);
+            battle.VerifyFireSearch(view,actors);
             // A newly disclosed report on the same tick has a different
             // shooter set, different order and a different jammer.
             Array.Reverse(enemies);
@@ -393,7 +407,7 @@ namespace Crossing
             enemies[1].BuildTicks=1;
             view.Units=actors.Concat(enemies).ToArray();
             Duel.CheckAlertReport(view);
-            Duel.VerifyFireSearch(view,actors);
+            battle.VerifyFireSearch(view,actors);
 
             var producer=Place(Hull.Base,seat);
             producer.X=RidgeLayout.OriginX;
@@ -424,7 +438,7 @@ namespace Crossing
             foreach(var order in new[]{new[]{active,other,idle},new[]{other,idle,active},new[]{idle,active,other}})
             {
                 view.Units=order.Concat(distractors).Append(p).ToArray();
-                Duel.VerifyFireSearch(view,Enumerable.Repeat(p,n).ToArray(),true);
+                battle.VerifyFireSearch(view,Enumerable.Repeat(p,n).ToArray(),true);
             }
             // One close rival and a remote cluster. The gap is inside the
             // overall gun envelope so only branch pruning can skip the rows.
@@ -458,7 +472,7 @@ namespace Crossing
             }
             view.Units=distractors.Append(anchor).ToArray();
             Require(RidgeTargeting.Line(anchor,distractors[0]).Square==0,"Non-overlapping wide control");
-            Duel.VerifyFireSearch(view,Enumerable.Repeat(anchor,n).ToArray());
+            battle.VerifyFireSearch(view,Enumerable.Repeat(anchor,n).ToArray());
             Console.WriteLine($"PASS seat {seat} ordered vs indexed targeting, exposure, cut, wide overlap, pruning and three firing ties");
         }
 

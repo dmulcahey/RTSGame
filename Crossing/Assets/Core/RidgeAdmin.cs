@@ -141,8 +141,8 @@ namespace Crossing
                     {
                         if(lift.Mover.Detail.Load==0) continue;
                         RidgeApplyStats(lift.Lot);
-                        lift.Mover.Detail.Health=lift.Lot.Health;
-                        lift.Mover.Detail.Maximum=lift.Lot.Maximum;
+                        lift.Mover.FieldHealth=lift.Lot.Health;
+                        lift.Mover.FieldMaximum=lift.Lot.Maximum;
                     }
                     RefreshSeams();
                     if (reviewFire) { RidgeReviewFire(); ObservePassages(); ObserveBuildings(); }

@@ -46,13 +46,13 @@ namespace Crossing
         private sealed partial class CandidateGrid
         {
             internal bool Proven(int index) => marchCount!=0 && routes[index].Terrain==Clearance.Clear && Alone(index);
-            internal void CheckMarchGrowth()
+            internal void CheckMarchGrowth(Duel game)
             {
                 long allocated=0;
                 for(int n=MinRoster;n<=Limit.Contacts;n++)
                 {
                     int prior=routes.Length;
-                    ReserveRoutes(n);
+                    ReserveRoutes(game,n,false);
                     if(routes.Length!=prior) allocated+=routes.Length;
                     if(routes.Length<n || routes.Length>Limit.Contacts)
                         throw new InvalidOperationException("Route storage escaped roster bounds");
@@ -70,7 +70,7 @@ namespace Crossing
             }
             internal RidgePhase LastBuild => pass;
             internal int Probes=-1, CombatProbes;
-            internal void ForgetObservers() => Array.Clear(hints,0,hints.Length);
+            internal void ForgetObservers() => hints.Span.Clear();
             internal bool CanReuse(Duel game) => CoversOrigins(game);
 
             private sealed class SensorBlock
@@ -188,8 +188,9 @@ namespace Crossing
                 return true;
             }
 
-            internal void CheckSparseRows()
+            internal void CheckSparseRows(Duel game)
             {
+                Enroll(game);
                 uint all=uint.MaxValue;
                 for(int bit=0;bit<32;bit++)
                 {
@@ -200,16 +201,16 @@ namespace Crossing
                 if(all!=0) throw new InvalidOperationException("Bit iteration did not terminate");
                 // A one-based link at the narrow limit, its first successor
                 // and a full index must survive promotion, reset and growth.
-                heads.Reset(3);
+                heads.Reset(game,3);
                 heads[0]=ushort.MaxValue;
                 heads[1]=ushort.MaxValue+1;
                 heads[2]=int.MaxValue;
                 if(heads[0]!=ushort.MaxValue || heads[1]!=ushort.MaxValue+1 || heads[2]!=int.MaxValue)
                     throw new InvalidOperationException("Truncated an occupied word during head promotion");
-                heads.Reset(3);
+                heads.Reset(game,3);
                 if(heads[0]!=0 || heads[1]!=0 || heads[2]!=0)
                     throw new InvalidOperationException("Promoted grid leaked a stale link");
-                heads.Reset(4);
+                heads.Reset(game,4);
                 if(heads[3]!=0) throw new InvalidOperationException("Lost promoted grid growth");
                 // Cross summary boundaries and a partial tail. Poison every
                 // borrowed word, then mix duplicate, out-of-order and masked rows.
@@ -220,6 +221,7 @@ namespace Crossing
                     if(n==50000 && roots!=2)
                         throw new InvalidOperationException("A sparse query still scans every group");
                     Words=summary+data;
+                    PrepareSelection(game);
                     var borrowed=Selection();
                     borrowed.Fill(uint.MaxValue);
                     if(!Selection().Overlaps(borrowed) || borrowed.Length!=Words || Selection()[^1]!=uint.MaxValue)
@@ -230,27 +232,27 @@ namespace Crossing
                     void Fill(int i,bool omit)
                     {
                         uint bit=1u<<(i&31);
-                        Include(rows,i>>5,bit);
+                        Include(rows.Span,i>>5,bit);
                         if(omit) excluded[i>>5]|=bit;
                         seen[i]=(excluded[i>>5]&bit)==0;
                     }
                     void Read()
                     {
-                        var scan=new CandidateRows(rows,n,excluded);
+                        var scan=new CandidateRows(rows.Span,n,excluded);
                         for(int i=0;i<n;i++)
                             if(seen[i] && scan.Next()!=i)
                                 throw new InvalidOperationException($"Sparse candidate lost row {i} of {n}");
                         if(scan.Next()!=-1) throw new InvalidOperationException("Stale sparse candidate");
                     }
                     width=height=1;
-                    heads.Reset(1);
-                    Targets(rows,0,0,0);
+                    heads.Reset(game,1);
+                    Targets(rows.Span,0,0,0);
                     Read();
                     for(int i=n-1;i>=0;i-=997) Fill(i,i%5==0);
                     foreach(int i in new[]{0,1,31,32,1023,1024,4095,4096,32767,32768,n-1})
                         if(i<n) Fill(i,false);
                     Read();
-                    Targets(rows,0,0,0);
+                    Targets(rows.Span,0,0,0);
                     Array.Clear(seen);
                     Fill(n-1,false);
                     Read();
@@ -266,7 +268,7 @@ namespace Crossing
                 // ever starts retaining storage in this comparison.
                 if(Focus.EnsureCapacity(0)!=0) throw new InvalidOperationException("Uncounted focus storage");
                 static long HeadBytes(CellHeads cells) =>
-                    cells.Short.LongLength*sizeof(ushort)+cells.Full.LongLength*sizeof(int);
+                    (long)(cells.Short?.Length ?? 0)*sizeof(ushort)+(long)cells.Full.Length*sizeof(int);
                 long retained=HeadBytes(heads)+HeadBytes(coarse)+
                     (sensorX.Length+sensorY.Length+ranges.Length+originIds.Length+opticsProfiles.Length)*sizeof(int)+
                     hints.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<SightLine>()+
@@ -275,13 +277,13 @@ namespace Crossing
                     targets.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<AimClass>()+
                     (excluded.Length+selected.Length+pointTargets.Length)*sizeof(uint)+
                     links.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<Link>()+
-                    routes.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<TravelBox>()+wide.Capacity*5*sizeof(int)+
+                    routes.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<TravelBox>()+wide.Length*5*sizeof(int)+
                     passengers.Capacity*IntPtr.Size;
                 long prior=2L*((width*Pitch+defaultPitch-1)/defaultPitch)*
                     ((height*Pitch+defaultPitch-1)/defaultPitch)*words*sizeof(uint);
                 Console.WriteLine($"Candidate storage {label} pitch={Pitch} cells={cells} words={words} " +
-                    $"links={used}/{links.Length} rectangles={wide.Count} payload={retained} prior={prior}");
-                if (wide.Count!=rectangles || retained>=prior || cornerCells!=0 && used>cornerCells*(words+2))
+                    $"links={used}/{links.Length} rectangles={wideCount} payload={retained} prior={prior}");
+                if (wideCount!=rectangles || retained>=prior || cornerCells!=0 && used>cornerCells*(words+2))
                     throw new InvalidOperationException($"Unexpected candidate storage for {label}");
             }
         }
@@ -323,9 +325,9 @@ namespace Crossing
             finally { reader.Sensors=true; reader.Probes=grid.Probes=-1; }
         }
 
-        // A report primes exact origin hints. Reproduce the effect, then
-        // bracket the same controller read with identical and rival probes.
-        internal (DuelView View,int Cold,int Warm,int Isolated) ControllerSensorWork(int seat)
+        // The actor list is already known. Only the ground survey may
+        // probe sensors. Rival diagnostics must not prime that work.
+        internal (int Cold,int Warm,int Isolated) ControllerSensorWork(int seat)
         {
             PrepareKnowledge();
             var counters=candidates??=new CandidateGrid();
@@ -334,6 +336,7 @@ namespace Crossing
             {
                 cache.ForgetObservers();
                 counters.Probes=0;
+                int before=ReportConstructions;
                 var first=ControllerView(seat);
                 int cold=counters.Probes;
                 counters.Probes=0;
@@ -342,13 +345,13 @@ namespace Crossing
                 cache.ForgetObservers();
                 View(HostileViewerForCheck(seat));
                 View(seat);
-                View(seat);
+                var oracle=View(seat);
                 counters.Probes=0;
                 var isolated=ControllerView(seat);
-                if(first.Units.Length!=isolated.Units.Length ||
-                    !first.Units.Zip(isolated.Units,(a,b)=>a.SameSighting(b)).All(ok=>ok))
+                int probes=counters.Probes;
+                if(ReportConstructions!=before+3 || !SameController(first,oracle) || !SameController(isolated,oracle))
                     throw new InvalidOperationException("Diagnostic changed a controller disclosure.");
-                return (isolated,cold,warm,counters.Probes);
+                return (cold,warm,probes);
             }
             finally { counters.Probes=-1; }
         }
@@ -703,10 +706,10 @@ namespace Crossing
             }
             var left=RidgeAdd(0,Hull.Scout,(units[0].MapX,units[0].MapY));
             var right=RidgeAdd(0,Hull.Scout,(units[1].MapX,units[1].MapY));
-            left.Detail.Deployed=true;
+            left.FieldDeployed=true;
             Compare(null,0);
-            left.Detail.Deployed=false;
-            right.Detail.Deployed=true;
+            left.FieldDeployed=false;
+            right.FieldDeployed=true;
             if(!grid.CanReuse(this)) throw new InvalidOperationException("Optics invalidated positions");
             Compare(null,0);
             // Same number of rows, same points, different audience.
@@ -836,7 +839,7 @@ namespace Crossing
         internal void CheckMarchBounds()
         {
             units.Clear();
-            new CandidateGrid().CheckMarchGrowth();
+            new CandidateGrid().CheckMarchGrowth(this);
             var grid=new CandidateGrid();
             const Hull kind=Hull.Worker;
             int gap=Scale.Gap(kind,kind),step=(Config.Speed(kind,sides[0])+Rate-1)/Rate;
@@ -850,8 +853,8 @@ namespace Crossing
             var (x,y)=Lane();
             var a=RidgeAdd(0,kind,(x,y));
             var b=RidgeAdd(1,kind,(x,y+2*gap));
-            a.Path=new();
-            a.Path.Push((x+2*step,y));
+            a.SetPath(new());
+            a.Path!.Push((x+2*step,y));
             while(units.Count<CandidateGrid.MinRoster)
                 RidgeAdd(1,kind,(x,y+2*gap));
             int n=units.Count;
@@ -884,8 +887,8 @@ namespace Crossing
             // A blocker still outside the gap is heading into this actor's
             // corridor. Its current centre alone cannot certify clearance.
             b.Y=y+gap+step;
-            b.Path=new();
-            b.Path.Push((a.MapX,y+gap-step));
+            b.SetPath(new());
+            b.Path!.Push((a.MapX,y+gap-step));
             // Traffic proofs resume after one complete stable pass.
             Build(); Build();
             if(Alone()) throw new InvalidOperationException("Missed an approaching blocker");
@@ -898,7 +901,7 @@ namespace Crossing
             Build(); Build();
             if(Alone()) throw new InvalidOperationException("Mobility change kept stale clearance");
             b.Y=y+2*gap;
-            b.Path.Clear();
+            b.Path!.Clear();
             Build(); Build();
             if(!Alone() || !grid.OpenGround(0))
                 throw new InvalidOperationException("Expected an open approach");
@@ -972,8 +975,8 @@ namespace Crossing
                 u.Receiver=ship.Id;
                 u.TargetX=x;
                 u.TargetY=y;
-                u.Path=new();
-                u.Path.Push((x,y));
+                u.SetPath(new());
+                u.Path!.Push((x,y));
             }
             peer.X=probe.X;
             units.PrepareTravel(default);
@@ -1083,7 +1086,7 @@ namespace Crossing
         internal void CheckCandidateCells()
         {
             units.Clear();
-            new CandidateGrid().CheckSparseRows();
+            new CandidateGrid().CheckSparseRows(this);
             var grid=new CandidateGrid();
             int west=RidgeLayout.OriginX-layout.Margin, east=RidgeLayout.OriginX+layout.Margin;
             int x=west+4*grid.Pitch, y=layout.Top+3*grid.Pitch;
@@ -1465,8 +1468,8 @@ namespace Crossing
                     $"Unequal cold or warm sight tests {local.Probes}/{warm.Probes} vs {two.Probes}/{again.Probes}");
                 Require(local.Probes<reference.Probes,"Full formation did not remove sight tests");
                 var ai=game.ControllerSensorWork(seat);
-                Require(ai.Warm<ai.Cold && ai.Cold==ai.Isolated &&
-                    SeatPacket(ai.View).SequenceEqual(packet) && game.SaveState().SequenceEqual(before),
+                Require(ai.Warm<=ai.Cold && ai.Cold==ai.Isolated && ai.Cold<local.Probes &&
+                    game.SaveState().SequenceEqual(before),
                     $"Controller/diagnostic overlap seat {seat} probes {ai.Cold}/{ai.Warm}/{ai.Isolated}");
                 Console.WriteLine($"Controller seat={seat} cold={ai.Cold} warm={ai.Warm} after diagnostic={ai.Isolated}");
                 Console.WriteLine($"Sensor seat={seat} tick={game.Tick} probes={reference.Probes}->{local.Probes}->{warm.Probes} " +
@@ -1699,9 +1702,17 @@ namespace Crossing
                     direct.Advance(33791);
                     split.Advance(973);
                     split.Advance(32818);
+                    // Playback projects frozen knowledge. Exercise the independent
+                    // partitioned reader explicitly, keeping the other schedule clean.
+                    int joined=run.Joined;
+                    var actual=SeatPacket(split.Observe(0));
+                    Require(run.Joined==joined,"Playback consulted the diagnostic sensor reader");
+                    var game=split.WatchFixture;
+                    var expected=game.CanWatch ? game.WatchReport(0) : game.View(0);
                     Require(direct.Tick==split.Tick && direct.Applied==split.Applied &&
-                        direct.WatchFixture.SaveState().SequenceEqual(split.WatchFixture.SaveState()) &&
-                        SeatPacket(direct.Observe(0)).SequenceEqual(SeatPacket(split.Observe(0))),
+                        direct.WatchFixture.SaveState().SequenceEqual(game.SaveState()) &&
+                        SeatPacket(direct.Observe(0)).SequenceEqual(actual) &&
+                        actual.SequenceEqual(SeatPacket(expected)),
                         $"Observation schedule changed the replay at {speed}/{frame}");
                 }
                 Require(direct.Finished && split.Finished && run.Joined>0 &&

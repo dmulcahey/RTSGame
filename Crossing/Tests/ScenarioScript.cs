@@ -118,8 +118,8 @@ namespace Crossing
             return flags;
         }
 
-        // All reads, including actor resolution and timeouts, use a fresh seat
-        // view. Store IDs, never a Contact from a previous tick or perspective.
+        // Evaluate against fresh authorized seat facts. Resolve selectors and
+        // diagnose timeouts with full views. Store IDs, never prior contacts.
         private sealed class Branch
         {
             internal readonly Duel Game;
@@ -150,8 +150,8 @@ namespace Crossing
             }
         }
 
-        private delegate object? Read(Branch branch, DuelView view);
-        private delegate string? Test(Branch branch, DuelView view);
+        private delegate object? Read(Branch branch, Duel.ScenarioPoll poll);
+        private delegate string? Test(Branch branch, Duel.ScenarioPoll poll);
 
         private sealed class Script
         {
@@ -244,7 +244,7 @@ namespace Crossing
                         }
                         return b =>
                         {
-                            var view = b.View;
+                            var view = new Duel.ScenarioPoll(b.Game,b.Perspective);
                             foreach (var item in captures)
                                 b.Saved.Add(item.name, item.read(b, view) ?? throw b.Failure($"cannot read {item.path}"));
                         };
@@ -345,18 +345,23 @@ namespace Crossing
                         seat = TrackSeat(id);
                     }
                     Hull? kind = parts[2] == "*" ? null : (Hull)Member(typeof(Hull), parts[2]);
-                    return (typeof(int), (_, v) => v.Units.Count(u => (seat == null || u.Seat == seat) && (kind == null || u.Kind == kind)));
+                    return (typeof(int), (b, v) => seat == b.Perspective ? v.OwnCount(kind) :
+                        v.View.Units.Count(u => (seat == null || u.Seat == seat) && (kind == null || u.Kind == kind)));
                 }
                 string key = parts[0];
-                Contact? Actor(Branch b, DuelView v) => v.Units.Find(u => u.Id == b.Actors[key]);
+                Contact? Actor(Branch b, Duel.ScenarioPoll v) => v.Actor(b.Actors[key]);
                 Type owner;
                 Read row;
                 if (key == "view" && parts.Length == 2)
                 {
-                    if (parts[1] == "WorldScale") return (typeof(bool), (_,v) => v.Layout.WorldScale);
-                    if (parts[1] == "SeatCount") return (typeof(int), (_,v) => v.SeatCount);
+                    if (parts[1] == "WorldScale") return (typeof(bool), (b,_) => b.Game.ScaledMatch);
+                    if (parts[1] == "SeatCount") return (typeof(int), (b,_) => b.Game.SeatCount);
+                    if (parts[1] == "Seat") return (typeof(int), (b,_) => b.Perspective);
+                    if (parts[1] == "Tick") return (typeof(int), (b,_) => b.Game.Tick);
+                    if (parts[1] == "Winner") return (typeof(int), (b,_) => b.Game.Winner);
+                    if (parts[1] == "Paused") return (typeof(bool), (b,_) => b.Game.Paused);
                     owner = typeof(DuelView);
-                    row = (_, v) => v;
+                    row = (_, v) => v.View;
                 }
                 else if (actors.Contains(key))
                 {
@@ -456,7 +461,7 @@ namespace Crossing
                 {
                     for (int elapsed = 0; ; ++elapsed)
                     {
-                        var v = b.View;
+                        var v = new Duel.ScenarioPoll(b.Game,b.Perspective);
                         string diff = string.Join(", ", tests.Select(test => test(b, v)).Where(s => s != null));
                         if (diff.Length == 0) return;
                         if (elapsed == timeout)

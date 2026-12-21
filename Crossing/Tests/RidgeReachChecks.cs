@@ -24,7 +24,7 @@ namespace Crossing
             }
             throw new Exception("No clear north/south siege staging");
         }
-        internal void AskToFound(int seat)=>RidgeThink(View(seat));
+        internal void AskToFound(int seat)=>RidgeThink(ControllerView(seat));
     }
     public static partial class DuelChecks
     {

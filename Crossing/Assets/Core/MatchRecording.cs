@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 
@@ -23,6 +24,22 @@ namespace Crossing
             Tick = tick; Seat = seat; Order = order; Origin = origin; Accepted = accepted; Data = data;
         }
 
+        // A fixture appends sorted reattached IDs, their count and a tag
+        // after the canonical checkpoint. Directory generations have no
+        // meaning in another Duel, so they never enter the recording.
+        internal const int FixtureTag=0x31444946; // FID1
+        internal ReadOnlySpan<byte> FixtureIds(out int stateLength)
+        {
+            var bytes=Data.AsSpan();
+            int end=bytes.Length-2*sizeof(int);
+            MatchStream.Check(end>0 && BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(end+sizeof(int)))==FixtureTag,
+                "Invalid fixture identity record.");
+            int count=BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(end));
+            MatchStream.Check((uint)count<=(end-1)/sizeof(int),"Invalid fixture identity count.");
+            stateLength=end-count*sizeof(int);
+            return bytes.Slice(stateLength,count*sizeof(int));
+        }
+
         internal void Validate(int index, int seats)
         {
             bool blank = Order.Action == default && Order.Unit == 0 && Order.X == 0 && Order.Y == 0 &&
@@ -40,6 +57,16 @@ namespace Crossing
             // playback. Accepted inputs and non-order records stay strict.
             if (!ok || Accepted && !DirectiveCodec.ValidExtension(Order, true))
                 throw new InvalidDataException($"Invalid {Origin} at tick {Tick}, operation {index}.");
+            if(Origin==InputOrigin.Fixture)
+            {
+                int previous=0;
+                for(var ids=FixtureIds(out _);!ids.IsEmpty;ids=ids.Slice(sizeof(int)))
+                {
+                    int id=BinaryPrimitives.ReadInt32LittleEndian(ids);
+                    MatchStream.Check(id>previous,"Invalid or repeated replacement identity.");
+                    previous=id;
+                }
+            }
         }
     }
 
@@ -56,6 +83,21 @@ namespace Crossing
 
     public sealed partial class Duel
     {
+        internal Duel RestoreFixture(MatchInput item,RidgeScaleSnapshot scale,out HashSet<int>? replaced)
+        {
+            var ids=item.FixtureIds(out int length);
+            MatchStream.Check(ids.Length/sizeof(int)<=units.Count,"Too many replacement identities.");
+            var next=RestoreState(item.Data!,scale,length);
+            replaced=null;
+            for(;!ids.IsEmpty;ids=ids.Slice(sizeof(int)))
+            {
+                int id=BinaryPrimitives.ReadInt32LittleEndian(ids);
+                MatchStream.Check(Find(id)!=null && next.Find(id)!=null,"Fixture replacement must exist on both sides.");
+                (replaced??=new HashSet<int>()).Add(id);
+            }
+            return next;
+        }
+
         private MatchRecording? recording;
         // A live Watch draft can check attachment while the worker advances.
         // Read the identity only. Recording contents require exclusive ownership.
@@ -181,7 +223,7 @@ namespace Crossing
             {
                 if (Error != null || RemainingBytes == 0 || RemainingEntries == 0) return 0;
                 long ticks = game.Tick - StartTick;
-                int growth = size - RecordedMatch.MarkBytes - marks[0].State!.Length;
+                int growth = size - knowledge.WindowBytes - RecordedMatch.MarkBytes - marks[0].State!.Length;
                 int entries = inputs.Count + marks.Count - 1;
                 if (ticks <= 0 || growth <= 0 || entries <= 0) return null;
                 return Math.Min(ticks * RemainingBytes / growth, ticks * RemainingEntries / entries);
@@ -209,6 +251,7 @@ namespace Crossing
             seed = prior.Seed;
             stagedAtStart = prior.StagedAtStart;
             knowledge=prior.Timeline.Knowledge.Fork();
+            size=knowledge.WindowBytes;
             foreach (var item in prior.Inputs) Append(item, true);
             foreach (var mark in prior.Marks)
             {

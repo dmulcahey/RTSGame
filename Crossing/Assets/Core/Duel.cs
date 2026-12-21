@@ -24,30 +24,20 @@ namespace Crossing
         public int Tick { get; private set; }
         public int Winner { get; private set; } = -1;
 
+        private bool SafeTrip(Unit actor,Unit.Route? path) => path!=null && path.SafeTrip(this,actor);
+
         private sealed partial class Unit
         {
             internal readonly int Id, Seat;
-            internal int Service, Veteran;
-            internal int PlannedHeading = 0, SpanFarY = 0;
-            internal byte GridMode = 0;
-            internal RidgeStudy Lab = default;
-            internal OrderFlags Flags = OrderFlags.None;
-            internal Queue<Directive>? Orders = null;
-            internal FieldDetail Detail;
+            internal int Service, SpanFarY;
             internal readonly Hull Kind;
             internal int BasisHealth, BasisMax, LastScaledHealth, LastScaledMax;
             // Travel and the archive retain continuous millimetres. Every
             // integer query reads the same centre, including between moves.
             internal int MapX => Round(X);
             internal int MapY => Round(Y);
-            internal Stack<(int X, int Y)>? Path;
-
-            internal int Pad = -1;
-            internal int SalvageBasis, WreckId, Scrap;
-            internal int Rounds, AmmoPack, ResupplyId;
-            internal int AimSite=-1;
+            internal int SalvageBasis;
             internal bool AimWorks;
-            internal bool Capturing;
             private bool Jamming;
             internal bool Emitting => Jamming;
             internal void ScanChanged()
@@ -60,30 +50,242 @@ namespace Crossing
             {
                 if(Jamming==on) return;
                 Jamming=on;
+                ReportChanged();
                 ScanChanged();
                 roster.SignalChanged(this);
             }
-            // Backlink to the same room kept in shelter order and the archive.
-            internal Quarters? Room;
-            internal int RallyX, RallyY;
-            internal int Escrow, RareEscrow, Foundation = -1, ConstructionTicks;
-            internal int PlannedX, PlannedY, DeliveryX, DeliveryY;
-            internal Hull PlannedKind;
-            internal int RepairId = -1;
+            internal int DeliveryX, DeliveryY;
             internal RidgeConfig? RepairTerms;
-            internal bool Returning, HasRally, DropOnly;
-            internal FirePolicy Fire;
-            internal Duty Duty;
-            internal Standby Standby;
-            internal Hull Product;
-            internal int Maintain, RallyNode=-1, CheckAt, PostX, PostY;
-            internal RidgeConfig? Stats, SiteTerms;
-            internal bool RouteHeld;
-            internal int SpanSite, SpanLimit;
-            internal int Span=-1,SpanBank=-1;
-            internal int DeployTicks;
-            internal CrewRecord? Crew;
-            internal readonly Queue<TrainingOrder> Training = new Queue<TrainingOrder>();
+            internal bool Returning;
+            internal int CheckAt, PostX, PostY;
+            internal RidgeConfig? SiteTerms;
+            internal int SpanSite, SpanLimit, SpanBank=-1;
+
+            // A live actor has a single cold row. The archive edits a value
+            // copy before attachment. No writable field reference survives a
+            // publication, even inside field-operation helpers.
+            internal struct ReportValues
+            {
+                internal int Veteran, PlannedHeading;
+                internal byte GridMode;
+                internal RidgeStudy Lab;
+                internal OrderFlags Flags;
+                internal Queue<Directive>? Orders;
+                internal FieldDetail Detail;
+                internal Route? Path;
+                internal int Pad, WreckId, Scrap, Rounds, AmmoPack, ResupplyId, AimSite;
+                internal bool Capturing;
+                internal Quarters? Room;
+                internal int RallyX, RallyY, Escrow, RareEscrow, Foundation, ConstructionTicks, PlannedX, PlannedY;
+                internal Hull PlannedKind;
+                internal int RepairId;
+                internal bool HasRally, DropOnly;
+                internal FirePolicy Fire;
+                internal Duty Duty;
+                internal Standby Standby;
+                internal Hull Product;
+                internal int Maintain, RallyNode;
+                internal RidgeConfig? Stats;
+                internal bool RouteHeld;
+                internal int Span, DeployTicks;
+                internal CrewRecord? Crew;
+            }
+            private ReportValues report=new ReportValues
+                {Pad=-1,AimSite=-1,Foundation=-1,RepairId=-1,RallyNode=-1,Span=-1};
+            internal ReportValues ArchiveReport() => report;
+            internal void RestoreReport(in ReportValues value)
+            {
+                if(!Detached) throw new InvalidOperationException("Cold restore requires a detached actor.");
+                if(value.Path!=null && !value.Path.OwnedBy(this))
+                    throw new InvalidOperationException("Foreign actor route.");
+                report=value;
+            }
+            private void ReportChanged() => columns?.DirtyReport(Row);
+            private void SetReport<T>(ref T field,T value)
+            {
+                if(EqualityComparer<T>.Default.Equals(field,value)) return;
+                field=value;
+                ReportChanged();
+            }
+            internal int Veteran { get => report.Veteran; set => SetReport(ref report.Veteran,value); }
+            internal int PlannedHeading { get => report.PlannedHeading; set => SetReport(ref report.PlannedHeading,value); }
+            internal byte GridMode { get => report.GridMode; set => SetReport(ref report.GridMode,value); }
+            internal RidgeStudy Lab { get => report.Lab; set { report.Lab=value; ReportChanged(); } }
+            internal OrderFlags Flags { get => report.Flags; set => SetReport(ref report.Flags,value); }
+            internal Queue<Directive>? Orders { get => report.Orders; set => SetReport(ref report.Orders,value); }
+            internal FieldDetail Detail { get => report.Detail; set { report.Detail=value; ReportChanged(); ScanChanged(); } }
+            // An empty route lets a stationary scout hide and detect
+            // other scouts. Neither a retained plan nor the
+            // archive's cold row can hand out a writable stack.
+            internal Route? Path => report.Path;
+            private void RouteChanged()
+            {
+                if(Kind!=Hull.Scout) return;
+                ScanChanged();
+                ReportChanged();
+            }
+            internal void SetPath(Stack<(int X,int Y)>? plan)
+            {
+                if(plan==null)
+                {
+                    report.Path=null;
+                    RouteChanged();
+                }
+                else (report.Path??=new Route(this)).Replace(plan);
+            }
+            internal sealed class Route : IEnumerable<(int X,int Y)>
+            {
+                private readonly Unit actor;
+                private readonly Stack<(int X,int Y)> points;
+                internal Route(Unit actor) : this(actor,new()) { }
+                private Route(Unit actor,Stack<(int X,int Y)> points)
+                { this.actor=actor; this.points=points; }
+
+                internal static void Transfer(MatchStream stream,Unit actor,ref ReportValues row)
+                {
+                    var decoded=stream.Path(row.Path?.points);
+                    if(stream.Reading) row.Path=decoded==null ? null : new Route(actor,decoded);
+                }
+
+                internal bool OwnedBy(Unit owner) => actor==owner;
+                private void Changed()
+                {
+                    if(actor.Path==this) actor.RouteChanged();
+                }
+                internal int Count => points.Count;
+                internal (int X,int Y) Peek() => points.Peek();
+                public Stack<(int X,int Y)>.Enumerator GetEnumerator() => points.GetEnumerator();
+                IEnumerator<(int X,int Y)> IEnumerable<(int X,int Y)>.GetEnumerator() => GetEnumerator();
+                System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+                internal (int X,int Y)[] ToArray() => points.ToArray();
+                internal bool SafeTrip(Duel game,Unit mover) => game.SafeTrip(mover,points);
+                internal bool SafeNorth(in FrontierCampus.Survey survey) =>
+                    survey.Safe(actor.Speed,actor.X,actor.Y,points);
+
+                // Preserve stack order and reuse the actor's storage. Reading
+                // the plan must not consume a shared route. A straight leg
+                // needs no scratch and no mutable source remains attached.
+                internal void Replace(Stack<(int X,int Y)> plan)
+                {
+                    if(plan.Count<=1)
+                    {
+                        points.Clear();
+                        if(plan.Count==1) points.Push(plan.Peek());
+                    }
+                    else
+                    {
+                        using var reversed=new RidgeCapacity.Scratch<(int X,int Y)>(plan.Count);
+                        var steps=reversed.Items;
+                        int i=steps.Length;
+                        foreach(var step in plan) steps[--i]=step;
+                        points.Clear();
+                        foreach(var step in steps) points.Push(step);
+                    }
+                    Changed();
+                }
+
+                internal void Push((int X,int Y) point)
+                {
+                    points.Push(point);
+                    if(points.Count==1) Changed();
+                }
+                internal void Pop()
+                {
+                    points.Pop();
+                    if(points.Count==0) Changed();
+                }
+                internal void Clear()
+                {
+                    if(points.Count==0) return;
+                    points.Clear();
+                    Changed();
+                }
+            }
+            internal int Pad { get => report.Pad; set => SetReport(ref report.Pad,value); }
+            internal int WreckId { get => report.WreckId; set => SetReport(ref report.WreckId,value); }
+            internal int Scrap { get => report.Scrap; set => SetReport(ref report.Scrap,value); }
+            internal int Rounds { get => report.Rounds; set => SetReport(ref report.Rounds,value); }
+            internal int AmmoPack { get => report.AmmoPack; set => SetReport(ref report.AmmoPack,value); }
+            internal int ResupplyId { get => report.ResupplyId; set => SetReport(ref report.ResupplyId,value); }
+            internal int AimSite { get => report.AimSite; set => SetReport(ref report.AimSite,value); }
+            internal bool Capturing { get => report.Capturing; set => SetReport(ref report.Capturing,value); }
+            internal Quarters? Room { get => report.Room; set => SetReport(ref report.Room,value); }
+            internal int RallyX { get => report.RallyX; set => SetReport(ref report.RallyX,value); }
+            internal int RallyY { get => report.RallyY; set => SetReport(ref report.RallyY,value); }
+            internal int Escrow { get => report.Escrow; set => SetReport(ref report.Escrow,value); }
+            internal int RareEscrow { get => report.RareEscrow; set => SetReport(ref report.RareEscrow,value); }
+            internal int Foundation { get => report.Foundation; set => SetReport(ref report.Foundation,value); }
+            internal int ConstructionTicks { get => report.ConstructionTicks; set => SetReport(ref report.ConstructionTicks,value); }
+            internal int PlannedX { get => report.PlannedX; set => SetReport(ref report.PlannedX,value); }
+            internal int PlannedY { get => report.PlannedY; set => SetReport(ref report.PlannedY,value); }
+            internal Hull PlannedKind { get => report.PlannedKind; set => SetReport(ref report.PlannedKind,value); }
+            internal int RepairId { get => report.RepairId; set => SetReport(ref report.RepairId,value); }
+            internal bool HasRally { get => report.HasRally; set => SetReport(ref report.HasRally,value); }
+            internal bool DropOnly { get => report.DropOnly; set => SetReport(ref report.DropOnly,value); }
+            internal FirePolicy Fire { get => report.Fire; set => SetReport(ref report.Fire,value); }
+            internal Duty Duty { get => report.Duty; set => SetReport(ref report.Duty,value); }
+            internal Standby Standby { get => report.Standby; set => SetReport(ref report.Standby,value); }
+            internal Hull Product { get => report.Product; set => SetReport(ref report.Product,value); }
+            internal int Maintain { get => report.Maintain; set => SetReport(ref report.Maintain,value); }
+            internal int RallyNode { get => report.RallyNode; set => SetReport(ref report.RallyNode,value); }
+            internal RidgeConfig? Stats { get => report.Stats; set { if(report.Stats!=value) { report.Stats=value; ReportChanged(); } } }
+            internal bool RouteHeld { get => report.RouteHeld; set => SetReport(ref report.RouteHeld,value); }
+            internal int Span { get => report.Span; set => SetReport(ref report.Span,value); }
+            internal int DeployTicks { get => report.DeployTicks; set => SetReport(ref report.DeployTicks,value); }
+            internal CrewRecord? Crew { get => report.Crew; set => SetReport(ref report.Crew,value); }
+
+            // Partial field operations must write through to the same
+            // actor even when a nested operation replaces the entire detail.
+            internal FieldOp FieldMode { get => report.Detail.Mode; set => SetReport(ref report.Detail.Mode,value); }
+            internal int FieldTarget { get => report.Detail.Target; set => SetReport(ref report.Detail.Target,value); }
+            internal int FieldLeft { get => report.Detail.Left; set => SetReport(ref report.Detail.Left,value); }
+            internal int FieldTotal { get => report.Detail.Total; set => SetReport(ref report.Detail.Total,value); }
+            internal int FieldCharge { get => report.Detail.Charge; set => SetReport(ref report.Detail.Charge,value); }
+            internal int FieldPartner { get => report.Detail.Partner; set => SetReport(ref report.Detail.Partner,value); }
+            internal int FieldLoad { get => report.Detail.Load; set => SetReport(ref report.Detail.Load,value); }
+            internal int FieldOriginX { get => report.Detail.OriginX; set => SetReport(ref report.Detail.OriginX,value); }
+            internal int FieldOriginY { get => report.Detail.OriginY; set => SetReport(ref report.Detail.OriginY,value); }
+            internal int FieldDestination { get => report.Detail.Destination; set => SetReport(ref report.Detail.Destination,value); }
+            internal int FieldHealth { get => report.Detail.Health; set => SetReport(ref report.Detail.Health,value); }
+            internal int FieldMaximum { get => report.Detail.Maximum; set => SetReport(ref report.Detail.Maximum,value); }
+            internal Hull FieldPayload { get => report.Detail.Payload; set => SetReport(ref report.Detail.Payload,value); }
+            internal bool FieldDeployed { get => report.Detail.Deployed; set { if(report.Detail.Deployed!=value) { report.Detail.Deployed=value; ReportChanged(); ScanChanged(); } } }
+            internal bool FieldFitted { get => report.Detail.Fitted; set => SetReport(ref report.Detail.Fitted,value); }
+            internal bool FieldOffline { get => report.Detail.Offline; set => SetReport(ref report.Detail.Offline,value); }
+            internal bool FieldReturning { get => report.Detail.Returning; set => SetReport(ref report.Detail.Returning,value); }
+            internal int FieldSurveyX { get => report.Detail.SurveyX; set => SetReport(ref report.Detail.SurveyX,value); }
+            internal int FieldSurveyY { get => report.Detail.SurveyY; set => SetReport(ref report.Detail.SurveyY,value); }
+
+            // Only active training tickets need rechecking for mutable
+            // donor/return facts. An empty queue cannot be modified through
+            // a retained queue reference without notifying the writer.
+            private readonly Queue<TrainingOrder> training=new Queue<TrainingOrder>();
+            internal Tickets Training => new Tickets(this);
+            internal readonly struct Tickets
+            {
+                private readonly Unit actor;
+                internal Tickets(Unit actor) => this.actor=actor;
+                internal int Count => actor.training.Count;
+                internal TrainingOrder Peek() => actor.training.Peek();
+                public Queue<TrainingOrder>.Enumerator GetEnumerator() => actor.training.GetEnumerator();
+                internal void Enqueue(TrainingOrder order)
+                {
+                    actor.training.Enqueue(order);
+                    actor.ReportChanged();
+                }
+                internal TrainingOrder Dequeue()
+                {
+                    var order=actor.training.Dequeue();
+                    actor.ReportChanged();
+                    return order;
+                }
+                internal void Transfer(MatchStream stream,Func<TrainingOrder,TrainingOrder> ticket,int limit)
+                {
+                    if(stream.Reading && !actor.Detached) throw new InvalidOperationException("Live training restore.");
+                    stream.Queue(actor.training,ticket,limit);
+                }
+            }
+
             internal Unit(int id, int seat, Hull kind, int x, int y, Side side, ParkedActor? seed=null)
             {
                 parked=seed ?? new ParkedActor();
@@ -336,10 +538,10 @@ namespace Crossing
             }
         }
 
-        private DuelView PublishedRidgeView(int seat,bool all=false,bool watch=false,bool controller=false)
+        private DuelView PublishedRidgeView(int seat,bool all=false,bool watch=false)
         {
             if(!all) PrepareKnowledge();
-            var report=RidgeView(seat,all,watch,controller);
+            var report=RidgeView(seat,all,watch);
             if(!all) sightings![seat]!.Publish(report);
             return report;
         }

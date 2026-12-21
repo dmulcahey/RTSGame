@@ -102,6 +102,7 @@ internal static partial class Checks
         new("DUE_WORK", Policy.Managed, "movement production combat", DuelChecks.DueWorkChecks),
         new("SPATIAL_RANGES", Policy.Managed, "movement combat harvest", SpatialRangeChecks.Run),
         new("SCRATCH", Policy.Managed, "movement interface", DuelChecks.ScratchChecks),
+        new("CONTROLLER_INPUTS", Policy.ExplicitRecorder, "combat network interface", DuelChecks.ControllerInputs),
         new("ACTOR_COLUMNS", Policy.Managed, "movement production combat network", DuelChecks.ActorColumnsChecks),
         new("ROSTER_SCHEMA", Policy.Managed, "network", MatchSchema.Check),
         new("ROSTER_LIFETIME", Policy.Managed, "network combat", DuelChecks.EventLifetime),

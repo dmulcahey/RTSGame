@@ -406,7 +406,7 @@ namespace Crossing
         private bool SafeTripFrom(Unit u,(int X,int Y) here,(int X,int Y) goal)
         {
             // Both sites belong to the worker's own bank.
-            var path=PassagePlan(u.Seat,here.X,here.Y).Route(here.X,here.Y,goal.X,goal.Y);
+            var path=PassagePlan(u.Seat,here.X,here.Y).Route(here.X,here.Y,goal.X,goal.Y,game:this);
             if(path==null) return false;
             return SafeTrip(u,path,here.X,here.Y);
         }

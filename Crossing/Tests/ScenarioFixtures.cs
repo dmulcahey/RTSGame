@@ -1,15 +1,38 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
 namespace Crossing
 {
+    public sealed partial class Duel
+    {
+        // Only an outer scenario edit borrows this directory. The writer
+        // records identity discontinuities, never actor references or slots.
+        internal void FixtureDirectory(Dictionary<int,ulong> before)
+        {
+            before.Clear();
+            foreach(var actor in units) before.Add(actor.Id,actor.Generation);
+        }
+
+        internal void FixtureReplacements(Dictionary<int,ulong> before,List<int> replaced)
+        {
+            foreach(var actor in units)
+                if(before.TryGetValue(actor.Id,out ulong prior) && prior!=actor.Generation)
+                    replaced.Add(actor.Id);
+            before.Clear();
+            replaced.Sort();
+        }
+    }
+
     // Explicit edits exist only in the test assembly. Check the preceding
     // simulation segment before a state replacement could conceal drift.
     public sealed partial class MatchRecording
     {
         internal int EditDepth;
+        private Dictionary<int,ulong>? fixtureActors;
+        private List<int>? replacements;
         internal Action? OnClose;
         partial void Closing()
         {
@@ -20,18 +43,33 @@ namespace Crossing
         {
             var previous = marks[marks.Count-1];
             if (previous.Tick != game.Tick || previous.Applied != inputs.Count) Mark(false);
+            game.FixtureDirectory(fixtureActors??=new Dictionary<int,ulong>());
         }
 
         internal void Staged()
         {
-            byte[] state = game.SaveState();
-            if (inputs.Count > 0)
+            game.PrepareKnowledge();
+            var changed=replacements??=new List<int>();
+            changed.Clear();
+            if(fixtureActors?.Count>0) game.FixtureReplacements(fixtureActors,changed);
+            using var buffer=new MemoryStream();
+            game.WriteState(buffer);
+            if(changed.Count==0 && inputs.Count>0)
             {
                 var last = inputs[inputs.Count-1];
-                if (last.Origin == InputOrigin.Fixture && last.Tick == game.Tick && last.Data!.SequenceEqual(state)) return;
+                if(last.Origin==InputOrigin.Fixture && last.Tick==game.Tick)
+                {
+                    last.FixtureIds(out int length);
+                    if(last.Data.AsSpan(0,length).SequenceEqual(buffer.GetBuffer().AsSpan(0,(int)buffer.Length))) return;
+                }
             }
+            using var writer=new BinaryWriter(buffer);
+            foreach(int id in changed) writer.Write(id);
+            writer.Write(changed.Count);
+            writer.Write(MatchInput.FixtureTag);
+            Duel.CheckStateSize(buffer.Length);
             game.Inherit(true, seed);
-            Append(new MatchInput(game.Tick, -1, default, InputOrigin.Fixture, true, state));
+            Append(new MatchInput(game.Tick, -1, default, InputOrigin.Fixture, true, buffer.ToArray()));
         }
     }
 

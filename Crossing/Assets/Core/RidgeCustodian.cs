@@ -171,12 +171,12 @@ namespace Crossing
                     crew.Duty = Duty.Off;
                     crew.Standby = Standby.Ready;
                     if (crew.Path?.Count > 0) crew.State = Work.Move;
-                    u.Detail.Target = crew.Id;
+                    u.FieldTarget = crew.Id;
                     op = FieldOp.Treat;
                 }
-                u.Detail.Mode = op;
-                u.Detail.Total = u.Detail.Left = Config.RepairTicks;
-                u.Detail.Deployed = false;
+                u.FieldMode = op;
+                u.FieldTotal = u.FieldLeft = Config.RepairTicks;
+                u.FieldDeployed = false;
                 u.Standby = Standby.Ready;
                 return true;
             }
@@ -185,36 +185,34 @@ namespace Crossing
             ReleaseTask(u);
             RidgeStop(u);
             u.Duty = Duty.Off;
-            ref var action = ref u.Detail;
-            action.Mode = op;
-            action.Target = target;
-            action.Total = action.Left = op == FieldOp.Dislodge ? Config.CaptureTicks : Config.RepairTicks;
+            u.FieldMode = op;
+            u.FieldTarget = target;
+            u.FieldTotal = u.FieldLeft = op == FieldOp.Dislodge ? Config.CaptureTicks : Config.RepairTicks;
             if (u.Kind != Hull.Ward)
             {
-                action.Deployed = true;
+                u.FieldDeployed = true;
                 u.RepairTerms = Config;
-                action.OriginX = subject!.MapX;
-                action.OriginY = subject.MapY;
+                u.FieldOriginX = subject!.MapX;
+                u.FieldOriginY = subject.MapY;
             }
             return true;
         }
 
         private void CivicRelease(Unit u)
         {
-            ref var d = ref u.Detail;
             switch (u.Kind)
             {
-                case Hull.Worker when d.Mode == FieldOp.Service:
-                    var clinic = Find(d.Target);
+                case Hull.Worker when u.Detail.Mode == FieldOp.Service:
+                    var clinic = Find(u.Detail.Target);
                     if (clinic?.Kind == Hull.Clinic && clinic.Detail.Target == u.Id)
                     {
                         clinic.Detail = new FieldDetail { Charge = clinic.Detail.Charge, Offline = clinic.Detail.Offline };
                         clinic.Standby = Standby.Ready;
                     }
-                    d = default;
+                    u.Detail = default;
                     break;
                 case Hull.Clinic:
-                    var worker = Find(d.Target);
+                    var worker = Find(u.Detail.Target);
                     if (worker?.Kind == Hull.Worker && worker.Detail.Mode == FieldOp.Service && worker.Detail.Target == u.Id)
                     {
                         worker.Detail = default;
@@ -222,21 +220,21 @@ namespace Crossing
                         RidgeStop(worker);
                         worker.State = Work.Idle;
                     }
-                    d = new FieldDetail { Charge = d.Charge, Offline = d.Offline };
+                    u.Detail = new FieldDetail { Charge = u.Detail.Charge, Offline = u.Detail.Offline };
                     u.Standby = Standby.Ready;
                     break;
                 case Hull.Ward:
                     u.RepairTerms = null;
-                    d = new FieldDetail { Fitted = d.Fitted, Load = d.Load };
+                    u.Detail = new FieldDetail { Fitted = u.Detail.Fitted, Load = u.Detail.Load };
                     u.Standby = Standby.Ready;
                     break;
                 case Hull.Cradle:
                     u.RepairTerms = null;
-                    d = new FieldDetail { Fitted = d.Fitted };
+                    u.Detail = new FieldDetail { Fitted = u.Detail.Fitted };
                     break;
                 case Hull.Bailiff:
                     u.RepairTerms = null;
-                    d = default;
+                    u.Detail = default;
                     break;
             }
         }
@@ -262,16 +260,16 @@ namespace Crossing
                 ? worker : null;
         }
 
-        private void CivicBudget(int seat, GridBudget budget,bool clinics)
+        private void CivicBudget(int seat, GridBudget budget,bool clinics,SurveyCost? cost)
         {
-            if (sides[seat] != Side.Custodians) return;
             var plans = budget == grid[seat] ? clinicFeeds[seat] : clinicForecast;
             plans.Clear();
-            if (!clinics) return;
+            if (!clinics || sides[seat] != Side.Custodians) return;
             int draw = Config.ClinicPower, capacity = 2 * draw * Config.WorksSeat;
             bool reserve = study[seat].Branch == 2, mutual = study[seat].Branch == 1;
             foreach (var site in units.ForSeat(seat).Clinics)
             {
+                if(cost!=null) cost.SpecialSites++;
                 if (site.Health <= 0 || site.BuildTicks != 0) continue;
                 var worker = ClinicOperator(site);
                 var plan = new ClinicFeed
@@ -287,6 +285,7 @@ namespace Crossing
             }
             for (int i = 0; i < plans.Count; i++)
             {
+                if(cost!=null) cost.ClinicPlans++;
                 var p = plans[i];
                 bool held = budget.Held.ContainsKey(p.Site.Id);
                 if (!p.Staffed && !held) continue;
@@ -303,6 +302,7 @@ namespace Crossing
                 {
                     for (int j = 0; j < plans.Count; j++)
                     {
+                        if(cost!=null) cost.ClinicPlans++;
                         var donor = plans[j];
                         if (donor.Staffed || donor.Partner != 0 || budget.Held.ContainsKey(donor.Site.Id) ||
                             !CivicClose(p.Site, donor.Site, Config.RelaySight)) continue;
@@ -321,6 +321,7 @@ namespace Crossing
             // A stored MW-tick always costs a real MW-tick from the surplus.
             for (int i = 0; i < plans.Count; i++)
             {
+                if(cost!=null) cost.ClinicPlans++;
                 var p = plans[i];
                 if (budget.Held.ContainsKey(p.Site.Id)) continue;
                 int charge = Math.Min(Math.Min(capacity - p.Charge, draw), budget.PowerSupply - budget.PowerUsed);
@@ -331,9 +332,10 @@ namespace Crossing
             }
         }
 
-        private Dictionary<int,int>? ClinicPartners(int seat)
+        private Dictionary<int,int>? ClinicPartners(int seat,SurveyCost? cost)
         {
             Dictionary<int,int>? result=null;
+            if(cost!=null) cost.ClinicPlans+=clinicForecast.Count;
             foreach(var plan in clinicForecast)
                 if(plan.Site.Seat==seat) (result??=new Dictionary<int,int>())[plan.Site.Id]=plan.Partner;
             return result;
@@ -342,32 +344,31 @@ namespace Crossing
         private void ClinicStep(ClinicFeed plan)
         {
             var site = plan.Site;
-            ref var d = ref site.Detail;
-            d.Charge = plan.Charge;
-            d.Partner = plan.Partner;
-            d.Offline = !GridRuns(site);
-            if (d.Mode == FieldOp.None) return;
+            site.FieldCharge = plan.Charge;
+            site.FieldPartner = plan.Partner;
+            site.FieldOffline = !GridRuns(site);
+            if (site.Detail.Mode == FieldOp.None) return;
             var worker = ClinicOperator(site);
             if (worker == null || !plan.Staffed && worker.State != Work.Move)
             {
                 CivicRelease(site);
                 return;
             }
-            if (!plan.Staffed || d.Offline) return;
-            if (d.Left > 0 && --d.Left > 0) return;
-            if (d.Deployed)
+            if (!plan.Staffed || site.Detail.Offline) return;
+            if (site.Detail.Left > 0 && --site.FieldLeft > 0) return;
+            if (site.Detail.Deployed)
             {
-                var patient = CivicPatient(site, d.Mode, 0);
+                var patient = CivicPatient(site, site.Detail.Mode, 0);
                 if (patient != null && !CivicPatch(worker, patient, worker.RepairTerms ?? Config, site))
                 {
-                    d.Left = 1;
+                    site.FieldLeft = 1;
                     return;
                 }
             }
             site.Standby = Standby.Ready;
-            d.Deployed = true;
+            site.FieldDeployed = true;
             worker.RepairTerms = Config;
-            d.Total = d.Left = Config.RepairTicks;
+            site.FieldTotal = site.FieldLeft = Config.RepairTicks;
         }
 
         // A treatment shift restores a depleted crew. The repair shift can
@@ -422,60 +423,58 @@ namespace Crossing
 
         private bool DualTriage(Unit ward)
         {
-            ref var d = ref ward.Detail;
             var crew = CrewStatus(ward);
             if (!Config.Progression) return false;
             if (crew.Originals > 0) return ward.Veteran > 0;
             // A qualification belongs to living operators. The replacement
             // counter follows the same round-robin turnover as CrewRecord.
-            if (d.Fitted && crew.Replacements - d.Load < crew.Members) return true;
-            d.Fitted = false;
+            if (ward.Detail.Fitted && crew.Replacements - ward.Detail.Load < crew.Members) return true;
+            ward.FieldFitted = false;
             foreach (var mentor in units.ForSeat(ward.Seat).Wards)
             {
                 if (mentor == ward || !WardOnDuty(mentor) ||
                     mentor.Veteran == 0 || CrewStatus(mentor).Originals == 0 ||
                     !CivicClose(ward, mentor, Config.RelaySight)) continue;
-                if (++d.Charge < Config.WorksSeat) return false;
-                d.Charge = 0;
-                d.Load = crew.Replacements;
-                d.Fitted = true;
+                if (++ward.FieldCharge < Config.WorksSeat) return false;
+                ward.FieldCharge = 0;
+                ward.FieldLoad = crew.Replacements;
+                ward.FieldFitted = true;
                 return true;
             }
-            d.Charge = 0;
+            ward.FieldCharge = 0;
             return false;
         }
 
         private void WardStep(Unit ward)
         {
-            ref var d = ref ward.Detail;
-            if (!d.Deployed)
+            if (!ward.Detail.Deployed)
             {
-                if (--d.Left > 0) return;
-                d.Deployed = true;
+                if (--ward.FieldLeft > 0) return;
+                ward.FieldDeployed = true;
             }
             bool dual = DualTriage(ward);
             var patient = CivicPatient(ward, FieldOp.Treat, 0);
             var second = dual && patient != null ? CivicPatient(ward, FieldOp.Treat, patient.Id) : null;
             if (patient == null)
             {
-                d.Left = d.Total = d.Target = d.Partner = 0;
+                ward.FieldLeft = ward.FieldTotal = ward.FieldTarget = ward.FieldPartner = 0;
                 ward.RepairTerms = null;
                 ward.Standby = Standby.Ready;
                 return;
             }
-            if (d.Target != patient.Id || d.Partner != (second?.Id ?? 0) || d.Left == 0)
+            if (ward.Detail.Target != patient.Id || ward.Detail.Partner != (second?.Id ?? 0) || ward.Detail.Left == 0)
             {
-                d.Target = patient.Id;
-                d.Partner = second?.Id ?? 0;
+                ward.FieldTarget = patient.Id;
+                ward.FieldPartner = second?.Id ?? 0;
                 ward.RepairTerms = Config;
                 ward.Standby = Standby.Ready;
-                d.Left = d.Total = Config.RepairTicks;
+                ward.FieldLeft = ward.FieldTotal = Config.RepairTicks;
             }
-            if (--d.Left > 0) return;
+            if (--ward.FieldLeft > 0) return;
             var terms = ward.RepairTerms ?? Config;
             if (!CivicPatch(ward, patient, terms, ward))
             {
-                d.Left = 1;
+                ward.FieldLeft = 1;
                 return;
             }
             if (second != null) CivicPatch(ward, second, terms, ward);
@@ -534,7 +533,7 @@ namespace Crossing
             switch (u.Detail.Mode)
             {
                 case FieldOp.BridgeKit:
-                    if (other.Kind == Hull.Hall) u.Detail.Fitted = !u.Detail.Fitted;
+                    if (other.Kind == Hull.Hall) u.FieldFitted = !u.Detail.Fitted;
                     return true;
                 case FieldOp.Recover:
                     var terms = u.RepairTerms ?? Config;
@@ -553,7 +552,7 @@ namespace Crossing
                         if (!TryLeave(q, guest.Crew)) return false;
                         q.Guests.RemoveAt(i);
                         if (!q.Guests.Exists(g => !g.Leaving)) return true;
-                        u.Detail.Left = u.Detail.Total;
+                        u.FieldLeft = u.Detail.Total;
                         return false;
                     }
                     return true;
@@ -600,18 +599,17 @@ namespace Crossing
 
         private void PlantedStep(Unit u)
         {
-            ref var d = ref u.Detail;
-            var other = Find(d.Target);
+            var other = Find(u.Detail.Target);
             if (other != null && other.Health > 0 &&
-                other.MapX == d.OriginX && other.MapY == d.OriginY &&
+                other.MapX == u.Detail.OriginX && other.MapY == u.Detail.OriginY &&
                 CivicClose(u, other, RidgeActions.RampReach) &&
-                (d.Mode != FieldOp.Dislodge || RidgeVisible(u.Seat, other) && BlockedBy(u.Seat, other) != null))
+                (u.Detail.Mode != FieldOp.Dislodge || RidgeVisible(u.Seat, other) && BlockedBy(u.Seat, other) != null))
             {
-                if (d.Left > 0 && --d.Left > 0) return;
+                if (u.Detail.Left > 0 && --u.FieldLeft > 0) return;
                 if (u.Kind == Hull.Bailiff) BailiffComplete(u, other);
                 else if (!CradleComplete(u, other))
                 {
-                    d.Offline = d.Left == 0;
+                    u.FieldOffline = u.Detail.Left == 0;
                     return;
                 }
             }

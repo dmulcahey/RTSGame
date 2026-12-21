@@ -117,7 +117,7 @@ namespace Crossing
                 if (p.Distance>=best*best) break;
                 if (Clear(worker.X,worker.Y,p.X,p.Y))
                     return new RidgeFellOffer(p.X,p.Y,ticks);
-                var path=Duel.FieldRoute(worker.X,worker.Y,p.X,p.Y,this);
+                var path=view.WorkerRoute(this,worker,p.X,p.Y);
                 if (path==null) continue;
                 double walk=RidgeStanding.RouteLength(worker.X,worker.Y,path);
                 if (walk>=best) continue;

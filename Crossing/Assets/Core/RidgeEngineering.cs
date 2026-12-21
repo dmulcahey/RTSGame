@@ -494,17 +494,18 @@ namespace Crossing
             ReportRows<RidgeFeature> features,DuelView? direct,System.Collections.Generic.IReadOnlyList<Unit> builders)
         {
             var terrain=ReportedPassages(seat,all,passages,features,out _,sight);
-            OverlayBuilders(terrain,seat,all,passages,direct,builders,false);
+            OverlayBuilders(terrain,seat,all,passages,direct,builders,false,sight);
             return terrain;
         }
 
         private void OverlayBuilders(RidgeMap terrain,int seat,bool all,ReportRows<RidgePassage> passages,
-            DuelView? direct,System.Collections.Generic.IReadOnlyList<Unit> builders,bool liveRule)
+            DuelView? direct,System.Collections.Generic.IReadOnlyList<Unit> builders,bool liveRule,MapSight sight=default)
         {
             // Only a crew at work can overlay a passage. Keep roster order
             // and require its exact ID in this cut before exposing progress.
             for(int i=0;i<builders.Count;i++)
             {
+                if(sight.Cost!=null) sight.Cost.Builders++;
                 var u=builders[i];
                 if (u.Span<0 || u.State!=Work.Engineer || !RidgeBridgePermit.Builder(u.Kind)) continue;
                 if (!all && u.Seat!=seat && !(liveRule ? RuleVisible(seat,u) :
@@ -519,7 +520,7 @@ namespace Crossing
                     // The seat view has already filtered this worker by
                     // sight. Also require the span itself and actual work.
                     if (info.Builder == 0 && u.WorkTicks < u.ConstructionTicks &&
-                        (info.Seen || layout.Wilds && u.Span>=2 && RidgeVisible(seat,OriginX,u.SpanSite+(OtherEnd(u)-u.SpanSite)/2)))
+                        (info.Seen || layout.Wilds && u.Span>=2 && SeesPoint(seat,OriginX,u.SpanSite+(OtherEnd(u)-u.SpanSite)/2,sight)))
                     {
                         info.Seen=true;
                         info.LastSeen=Tick;

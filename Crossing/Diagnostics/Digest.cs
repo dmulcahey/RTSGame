@@ -13,45 +13,79 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
-        // Saving initializes these arrays to their all-clear values. Describe
-        // that same empty state without touching the live match or masks.
-        internal object? DigestField(FieldInfo field)
+        // The save writer reads one hot and one cold row per actor. Recover
+        // those same logical fields at every depth, including detached donors
+        // and guests. Never walk a live column owner, cache or Room backlink.
+        internal readonly struct DigestRow
         {
-            var value=field.GetValue(this);
-            // Preserve the canonical ordered queue type in existing fingerprints.
-            if(value is BattleHistory[] streams)
-                return streams.Select(h=>new Queue<BattleEvent>(h.ToArray())).ToArray();
-            if(value!=null) return value;
-            return field.Name switch
+            private const BindingFlags Local=BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+            private static readonly ConcurrentDictionary<Type,FieldInfo[]> Cache=new();
+            private readonly object source;
+            private readonly object? hot, cold;
+            internal readonly FieldInfo[] Fields;
+
+            internal DigestRow(object source)
             {
-                nameof(bridgeDamage) or nameof(bridgeVolley) or nameof(bridgeFalls) => new int[PassageCapacity],
-                nameof(history) => new RidgePassage?[SeatCount,PassageCapacity],
-                _ => null
-            };
+                this.source=source;
+                Fields=Cache.GetOrAdd(source.GetType(),Describe);
+                hot=cold=null;
+                if(source is Unit actor)
+                {
+                    hot=actor.ArchiveRow();
+                    cold=actor.ArchiveReport();
+                }
+            }
+
+            internal static string Name(FieldInfo field) =>
+                field.DeclaringType==typeof(Unit) && field.Name=="training" ? nameof(Unit.Training) : field.Name;
+
+            // Route.GetEnumerator delegates to the exact stack written by
+            // Route.Transfer. Keep the stack's archive identity and consume
+            // that enumerator directly, without copying or following its owner.
+            internal static Type ArchiveType(object value) =>
+                value is Unit.Route ? typeof(Stack<(int X,int Y)>) : value.GetType();
+
+            private static FieldInfo[] Describe(Type type)
+            {
+                IEnumerable<FieldInfo> fields=type.GetFields(Local);
+                if(type==typeof(Unit))
+                    fields=fields.Where(f=>f.FieldType!=typeof(Unit.ReportValues))
+                        .Concat(typeof(ValuesRow).GetFields(Local))
+                        .Concat(typeof(Unit.ReportValues).GetFields(Local));
+                bool Included(FieldInfo f)
+                {
+                    if(type==typeof(Duel) && f.Name is "audience" or "audienceSerial") return false;
+                    // Include the installed profile just once at the map.
+                    if(type==typeof(RidgeMap) && f.Name=="<Scale>k__BackingField") return true;
+                    return !MatchSchema.Derived(type,f.Name);
+                }
+                return fields.Where(Included).OrderBy(Name,StringComparer.Ordinal).ToArray();
+            }
+
+            internal object? Read(FieldInfo field)
+            {
+                var value=field.GetValue(field.DeclaringType==typeof(ValuesRow) ? hot :
+                    field.DeclaringType==typeof(Unit.ReportValues) ? cold : source);
+                if(source is not Duel game) return value;
+                if(value is BattleHistory[] streams)
+                    return streams.Select(h=>new Queue<BattleEvent>(h.ToArray())).ToArray();
+                if(value!=null) return value;
+                // Saving initializes these arrays to their all-clear values.
+                // Describe that same state without touching the match.
+                return field.Name switch
+                {
+                    nameof(Duel.bridgeDamage) or nameof(Duel.bridgeVolley) or nameof(Duel.bridgeFalls) => new int[game.PassageCapacity],
+                    nameof(Duel.history) => new RidgePassage?[game.SeatCount,game.PassageCapacity],
+                    _ => null
+                };
+            }
         }
     }
 
-    // Diagnostic assembly only. Inspect private instance fields without calling
-    // game getters, generating views, advancing random streams or warming caches.
+    // Diagnostic assembly only. Capture without generating views, advancing
+    // random streams or warming game caches.
     internal static class Digest
     {
-        private static readonly ConcurrentDictionary<Type,FieldInfo[]> Fields = new();
-
-        private static bool Included(FieldInfo field)
-        {
-            var owner=field.DeclaringType!;
-            // Viewer cadence must not influence the simulation digest.
-            if(owner==typeof(Duel) && field.Name is "audience" or "audienceSerial") return false;
-            // Include the identity of the installed profile once at the map.
-            // Its other references and derived indexes are reconstructible.
-            if(owner==typeof(RidgeMap) && field.Name=="<Scale>k__BackingField") return true;
-            return !MatchSchema.Derived(owner,field.Name);
-        }
-
-        private static FieldInfo[] Members(Type type) => Fields.GetOrAdd(type, t =>
-            t.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
-                .Where(Included).OrderBy(f => f.Name, StringComparer.Ordinal).ToArray());
-
         internal static SortedDictionary<string,string> Capture(Duel game)
         {
             var result = new SortedDictionary<string,string>(StringComparer.Ordinal);
@@ -66,9 +100,10 @@ namespace Crossing
                     stream.GetBuffer().AsSpan(0, checked((int)stream.Length)))));
             }
 
-            foreach (var field in Members(typeof(Duel)))
+            var world=new Duel.DigestRow(game);
+            foreach (var field in world.Fields)
             {
-                object? value = game.DigestField(field);
+                object? value = world.Read(field);
                 // Use the roster's authoritative order without visiting the
                 // optional by-ID index or depending on its scan threshold.
                 if (field.Name is "units" or "opponents" && value is IReadOnlyList<object?> entries)
@@ -79,8 +114,12 @@ namespace Crossing
                         object? entry = entries[i];
                         string path = FormattableString.Invariant($"{field.Name}[{i}]");
                         if (entry == null) Record(path, null);
-                        else foreach (var part in Members(entry.GetType()))
-                            Record(path + "." + part.Name, part.GetValue(entry));
+                        else
+                        {
+                            var row=new Duel.DigestRow(entry);
+                            foreach (var part in row.Fields)
+                                Record(path + "." + Duel.DigestRow.Name(part), row.Read(part));
+                        }
                     }
                 }
                 else Record(field.Name, value);
@@ -90,7 +129,7 @@ namespace Crossing
 
         // Only ancestor references indicate a cycle. Reusing an immutable config
         // or reconstructing the same config must give identical value hashes.
-        private sealed class Encoder
+        internal sealed class Encoder
         {
             private readonly Dictionary<object,int> ancestors = new(ReferenceEqualityComparer.Instance);
             private readonly int tick;
@@ -102,7 +141,10 @@ namespace Crossing
                 if (--remaining < 0 || depth > 64)
                     throw new InvalidDataException("Checkpoint traversal bound exceeded");
                 if (value == null) { output.Write((byte)0); return; }
-                var type = value.GetType();
+                // MatchSchema defines only this immutable wrapper as an
+                // ordered array. Keep its array identity, rank and length.
+                if (value is RidgeMap.Rows<RidgeSite> sites) value=sites.Span.ToArray();
+                var type = Duel.DigestRow.ArchiveType(value);
                 output.Write((byte)1);
                 output.Write(type.FullName ?? type.Name);
                 switch (value)
@@ -172,10 +214,11 @@ namespace Crossing
                     }
                     else
                     {
-                        foreach (var field in Members(type))
+                        var row=new Duel.DigestRow(value);
+                        foreach (var field in row.Fields)
                         {
-                            output.Write(field.Name);
-                            Write(output, field.GetValue(value), depth + 1);
+                            output.Write(Duel.DigestRow.Name(field));
+                            Write(output, row.Read(field), depth + 1);
                         }
                     }
                 }

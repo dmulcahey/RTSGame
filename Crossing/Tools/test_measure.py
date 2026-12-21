@@ -101,7 +101,7 @@ class ParserTests(unittest.TestCase):
                              initialOrders=1, incidentOrders=2, localSquads=0, clamped=0,
                              initialMoving=4000, atIncident=4000, waiting=500, displacedAtIncident=3500,
                              caught=16, eligible=3976, diverted=3976, ordersAffected=1,
-                             startTick=4, incidentTick=204, observedTick=204, detourTick=205, cpuHz=1000,
+                             startTick=4, incidentTick=204, observedTick=204, detourTick=205, tickHz=30, cpuHz=1000,
                              launchMs=2, resolveMs=1, scheduleMs=4, divertMs=4)
         self.frames = [dict(frame=i, tick=4+i//2, startSec=i / 60, insets=i // 2, submitted=4000,
                             inTransit=4000, queued=500, displaced=3500, stamp=1000+i*16,
@@ -121,6 +121,22 @@ class ParserTests(unittest.TestCase):
                 out.writeheader()
                 out.writerows(data)
         return measure.evaluate(self.base)
+
+    def test_simulation_clock_is_exported_by_the_drill(self):
+        for frame in self.frames:
+            frame["startSec"] /= 2
+        self.incident["tickHz"] = 60
+        self.assertEqual(self.assess()["tickHz"], "60")
+        self.incident["tickHz"] = 59
+        with self.assertRaisesRegex(ValueError, "ahead of the wall clock"):
+            self.assess()
+        for rate in (0, -1, "1.5", "01", 2**31, None):
+            if rate is None:
+                del self.incident["tickHz"]
+            else:
+                self.incident["tickHz"] = rate
+            with self.subTest(rate=rate), self.assertRaisesRegex(ValueError, "drill tick rate"):
+                self.assess()
 
     def test_pool(self):
         data = self.assess()

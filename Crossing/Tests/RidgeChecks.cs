@@ -5,7 +5,63 @@ using System.IO;
 
 namespace Crossing
 {
-    // Only the two public seat views and normal match orders drive these checks.
+    public sealed partial class Duel
+    {
+        // One evaluation at a fixed cursor. Never retain a poll through an
+        // order, a step, an edit or a perspective change.
+        internal sealed class ScenarioPoll
+        {
+            private readonly Duel game;
+            private readonly int seat;
+            private DuelView? view;
+            private Contact? last;
+            internal bool Projected => view != null;
+            internal DuelView View => view ??= game.View(seat);
+
+            internal ScenarioPoll(Duel game,int seat)
+            {
+                if (!game.Player(seat)) throw new ArgumentOutOfRangeException(nameof(seat));
+                this.game=game;
+                this.seat=seat;
+            }
+
+            internal int OwnCount(Hull? kind)
+            {
+                int count=0;
+                foreach (var u in game.units.ForSeat(seat).Actors)
+                    if ((!kind.HasValue || u.Kind==kind) && game.RidgeVisible(seat,u)) count++;
+                return count;
+            }
+
+            internal Contact First(Hull kind)
+            {
+                foreach (var u in game.units.ForSeat(seat).Actors)
+                    if (u.Kind==kind && game.RidgeVisible(seat,u)) return Actor(u.Id)!;
+                throw new InvalidOperationException($"Ridge tick {game.Tick}, seat {seat} has no {kind}");
+            }
+
+            internal Contact? Actor(int id)
+            {
+                if (view != null) return view.ReportedContact(id);
+                if (last?.Id == id) return last;
+                var actor=game.Find(id);
+                if (actor == null) return null;
+                // Visibility, sighting history, target redaction and wreck
+                // access always come from the complete authorized projection.
+                if (actor.Seat != seat || actor.FiringAt >= 0 || actor.AttackId >= 0 || actor.RepairId >= 0 ||
+                    actor.State == Work.Salvage || actor.Kind == Hull.Clinic)
+                    return View.ReportedContact(id);
+                if (!game.RidgeVisible(seat,actor)) return null;
+                var row=game.DescribeActor(actor,seat);
+                game.GridBudgetFor(seat,game.gridPreview);
+                if (game.gridPreview.Held.TryGetValue(id,out var held)) row.GridHeld=held;
+                row.Close();
+                return last=row;
+            }
+        }
+    }
+
+    // Only authorized seat facts and normal match orders drive these checks.
     // Coordinates are signed wire mm. An actor ID is never an index in a view.
     public static partial class DuelChecks
     {
@@ -118,11 +174,11 @@ namespace Crossing
         }
 
         private static Contact Actor(Duel d, int seat, int id) =>
-            d.View(seat).Units.SingleOrDefault(u => u.Id == id) ??
+            new Duel.ScenarioPoll(d,seat).Actor(id) ??
             throw new InvalidOperationException($"Ridge tick {d.Tick}, seat {seat} lost actor {id}");
 
         private static Contact Own(Duel d, int seat, Hull kind) =>
-            d.View(seat).Units.First(u => u.Seat == seat && u.Kind == kind);
+            new Duel.ScenarioPoll(d,seat).First(kind);
 
         private static void Order(Duel d, int seat, Maneuver action, int id, int x = 0, int y = 0) =>
             Scenario.Order(d, seat, new Directive(action, id, x, y));
@@ -140,7 +196,7 @@ namespace Crossing
         private static int TravelTicks(Duel d, int seat, int id, (int X, int Y) goal)
         {
             var view = d.View(seat);
-            var actor = Actor(d, seat, id);
+            var actor = view.ReportedContact(id) ?? throw new InvalidOperationException($"Missing traveler {id}");
             double length = SurveyRoute(view.Layout, (actor.X, actor.Y), goal);
             return (int)Math.Ceiling(length * Duel.Rate / view.Config.Speed(actor.Kind, view.Own));
         }
