@@ -91,7 +91,7 @@ namespace Crossing
         // At most one shot or repair per live actor per tick. The history keeps a full
         // volley even at capacity so a writer observing each step can extract
         // every new serial before replacing an unsent state snapshot.
-        private readonly Queue<BattleEvent>[] recentShots;
+        private readonly BattleHistory[] recentShots;
         private readonly int[] shotSerial, retiredEffects;
 
         private static long RidgeSpan(int x, int y, int tx, int ty)
@@ -807,12 +807,13 @@ namespace Crossing
                 PrepareCandidates(RidgePhase.Combat);
                 ResolveVolley(PrepareEngagements());
             }
-            finally { engagements?.Release(); }
+            finally { impacts?.Release(); engagements?.Release(); }
         }
 
         private void ResolveVolley(Engagements? prepared)
         {
             int oldestWreck=0;
+            ImpactBatch? shots=null;
             // A sensor query can run inside the ordered target scan. Keep
             // its selection separate so a failed detection cannot lose a hit.
             var grid = Config.Fog && candidates?.Sensors==true && candidates.Ready(this,RidgePhase.Combat)
@@ -839,8 +840,14 @@ namespace Crossing
                 if (lethal) GridSalvage(u,target,eyes,ref oldestWreck);
                 if (lethal && RidgeStats.Mobile(u.Kind)) RidgeCredit(u);
                 u.Cooldown = u.Period;
-                RidgeShot(u, target, damage, lethal, eyes);
+                if(shots==null)
+                {
+                    shots=impacts??=new ImpactBatch(this);
+                    shots.Begin(units.Count,BattleEvent.HistoryLimit(layout.WorldScale));
+                }
+                shots.Put(slot,RidgeShot(u,target,damage,lethal,eyes));
             }
+            shots?.Commit(this);
 
             // Every actor alive at the start of the volley can fire. One lethal
             // cue per victim, even when multiple shots land on that same tick.
@@ -894,47 +901,46 @@ namespace Crossing
         // three-tick job can fall between two ordinary state snapshots.
         private void RidgeServiceEvent(Unit worker, Unit target, int restored)
         {
-            AudienceEvent(worker,target,0,false,restored);
-            RidgeRecord(worker.Seat, new BattleEvent
+            int owner=1<<worker.Seat;
+            new Impact(new BattleEvent
             {
                 Source = worker.Id, Target = target.Id,
                 X = worker.MapX, Y = worker.MapY,
                 TX = target.MapX, TY = target.MapY, Repaired = restored
-            });
+            },owner,owner,target.MapX,target.MapY).Publish(this);
         }
 
         private void RidgeRecord(int seat, BattleEvent item)
         {
             var events = recentShots[seat];
             int window = BattleEvent.SeatWindow(layout.WorldScale, Config, Participants);
-            item.Serial = ++shotSerial[seat];
+            item.Serial = checked(shotSerial[seat]+1);
             item.Tick = Tick;
             BattleEvent.Retain(events, item, window, BattleEvent.HistoryLimit(layout.WorldScale));
+            shotSerial[seat]=item.Serial;
             WatchRecord(seat,item);
         }
 
         // Capture disclosure before casualties are removed. Later fog changes
         // cannot reveal a redacted shooter or alter a past position.
-        private void RidgeShot(Unit source, Unit target, int damage, bool lethal,MapSight eyes)
+        private Impact RidgeShot(Unit source,Unit target,int damage,bool lethal,MapSight eyes)
         {
-            AudienceEvent(source,target,damage,lethal,0);
-            var impact=AimCentre(source,target);
-            for (int seat = 0; seat < SeatCount; seat++)
+            var hit=AimCentre(source,target);
+            int targets=0,sources=0;
+            for(int seat=0;seat<SeatCount;seat++)
             {
-                if (!InPlay(seat) || !Disclosed(seat,target,eyes)) continue;
-                bool seen = Disclosed(seat,source,eyes);
-                var (tx,ty)=impact;
-                // A nearest-face hit encodes the attacker's bearing. A
-                // redacted impact must remain neutral even on a long hull.
-                if(!seen && (layout.WorldScale || RidgeDesigns.Added(target.Kind)))
-                    (tx,ty)=(target.MapX,target.MapY);
-                RidgeRecord(seat, new BattleEvent
-                {
-                    Source = seen ? source.Id : -1, Target = target.Id,
-                    X = seen ? source.MapX : tx, Y = seen ? source.MapY : ty,
-                    TX = tx, TY = ty, Damage = damage, Lethal = lethal
-                });
+                if(!InPlay(seat) || !Disclosed(seat,target,eyes)) continue;
+                targets|=1<<seat;
+                if(Disclosed(seat,source,eyes)) sources|=1<<seat;
             }
+            // A nearest-face impact can encode a hidden attacker's bearing.
+            bool neutral=layout.WorldScale || RidgeDesigns.Added(target.Kind);
+            var fact=new BattleEvent
+            {
+                Source=source.Id,Target=target.Id,X=source.MapX,Y=source.MapY,
+                TX=hit.X,TY=hit.Y,Damage=damage,Lethal=lethal
+            };
+            return new Impact(fact,targets,sources,neutral ? target.MapX : hit.X,neutral ? target.MapY : hit.Y);
         }
 
         // A local observer receives an independent array of value records.

@@ -178,7 +178,7 @@ namespace Crossing
         {
             // Only an owned assignment blocks a second dispatch. Never use
             // CurrentPassages or an opponent's order to answer a permit query.
-            if(layout.FreeSpans) return RidgeBridgePermit.Preview(RidgeView(seat),span);
+            if(layout.FreeSpans) return RidgeBridgePermit.Preview(new RuleQuery(this,seat),span);
             var bookings = new RidgeBridgePermit.Bookings();
             foreach (var actor in units)
             {
@@ -444,9 +444,7 @@ namespace Crossing
             Span<int> farSites=stackalloc int[layout.FreeSpans ? layout.SpanCount : 0];
             for (int i = 0; i < layout.SpanCount; i++)
             {
-                bool seen = all || SeeSpan(seat,i,sight);
-                var info = seen ? SurveySpan(i, true) : lastSpan[seat, i] ?? SurveySpan(i, false);
-                info.Seen = seen;
+                var info=ReportedSpan(seat,i,all,sight);
                 if(passages!=null) passages[i] = info;
                 if(info.Warning>0) warnings|=1<<i;
                 if (info.Open) mask|=1<<i;
@@ -470,34 +468,65 @@ namespace Crossing
             return map.WithReportedWorks(mask,sites,built,cleared,cables,farSites);
         }
 
-        private void EngineeringView(DuelView v,bool all,MapSight sight)
+        private RidgePassage ReportedSpan(int seat,int i,bool all,MapSight sight)
         {
-            v.Passages = new RidgePassage[layout.SpanCount];
-            v.Layout=ReportedPassages(v.Seat,all,v.Passages,v.Features,out _,sight);
+            bool seen=all || SeeSpan(seat,i,sight);
+            var info=seen ? SurveySpan(i,true) : lastSpan[seat,i] ?? SurveySpan(i,false);
+            info.Seen=seen;
+            return info;
+        }
+
+        internal bool RuleSurveyed(int seat,int x,int y) => Surveyed(seat,x,y);
+
+        internal ReportRows<RidgePassage> RulePassages(int seat,RidgeMap known)
+        {
+            ReportRows<RidgePassage> passages=new RidgePassage[layout.SpanCount];
+            for(int i=0;i<passages.Length;i++) passages[i]=ReportedSpan(seat,i,false,default);
+            // A live rule has no publication membership to consult.
+            OverlayBuilders(known,seat,false,passages,null,units,true);
+            passages.Close(true);
+            return passages;
+        }
+
+        // Builder order is roster order. For a live publication the
+        // producer supplies one compact list shared by all ground surveys.
+        private RidgeMap EngineeringSurvey(int seat,bool all,MapSight sight,ReportRows<RidgePassage> passages,
+            ReportRows<RidgeFeature> features,DuelView? direct,System.Collections.Generic.IReadOnlyList<Unit> builders)
+        {
+            var terrain=ReportedPassages(seat,all,passages,features,out _,sight);
+            OverlayBuilders(terrain,seat,all,passages,direct,builders,false);
+            return terrain;
+        }
+
+        private void OverlayBuilders(RidgeMap terrain,int seat,bool all,ReportRows<RidgePassage> passages,
+            DuelView? direct,System.Collections.Generic.IReadOnlyList<Unit> builders,bool liveRule)
+        {
             // Only a crew at work can overlay a passage. Keep roster order
             // and require its exact ID in this cut before exposing progress.
-            foreach(var u in units)
+            for(int i=0;i<builders.Count;i++)
             {
+                var u=builders[i];
                 if (u.Span<0 || u.State!=Work.Engineer || !RidgeBridgePermit.Builder(u.Kind)) continue;
-                if (!all && u.Seat!=v.Seat && v.ReportedContact(u.Id)==null) continue;
+                if (!all && u.Seat!=seat && !(liveRule ? RuleVisible(seat,u) :
+                    direct!=null ? direct.ReportedContact(u.Id)!=null : KnowsActor(seat,u.Id))) continue;
                 // Opposing crews can work on different unseen strips in
                 // the same tick. Seeing a worker does not let its proposal
                 // overwrite a footing already known to this recipient.
-                if (ConflictingBridge(v.Layout,u)) continue;
-                var info=v.Passages[u.Span];
-                if (!all && u.Seat != v.Seat)
+                if (ConflictingBridge(terrain,u)) continue;
+                var info=passages[u.Span];
+                if (!all && u.Seat != seat)
                 {
                     // The seat view has already filtered this worker by
                     // sight. Also require the span itself and actual work.
                     if (info.Builder == 0 && u.WorkTicks < u.ConstructionTicks &&
-                        (info.Seen || layout.Wilds && u.Span>=2 && RidgeVisible(v.Seat,OriginX,u.SpanSite+(OtherEnd(u)-u.SpanSite)/2)))
+                        (info.Seen || layout.Wilds && u.Span>=2 && RidgeVisible(seat,OriginX,u.SpanSite+(OtherEnd(u)-u.SpanSite)/2)))
                     {
                         info.Seen=true;
                         info.LastSeen=Tick;
                         info.Y=u.SpanSite; info.FarY=OtherEnd(u);
                         info.Side = u.Seat;
                         info.Builder = u.Id;
-                        v.Passages[u.Span]=info;
+                        passages[u.Span]=info;
                     }
                     continue;
                 }
@@ -506,8 +535,18 @@ namespace Crossing
                 info.Builder = u.Id;
                 info.Left = u.WorkTicks;
                 info.Total = u.ConstructionTicks;
-                v.Passages[u.Span]=info;
+                passages[u.Span]=info;
             }
         }
+    }
+
+    internal readonly partial struct RuleQuery
+    {
+        // One small span row per crossing. Borrow the authorized map already
+        // resolved by the query and never inspect the physical map for crews.
+        internal ReportRows<RidgePassage> Passages =>
+            game!=null ? game.RulePassages(Seat,Layout) : view!.Passages;
+        internal bool BridgeSurveyed(int x,int y) =>
+            game!=null ? game.RuleSurveyed(Seat,x,y) : RidgeActions.Surveyed(view!,x,y);
     }
 }

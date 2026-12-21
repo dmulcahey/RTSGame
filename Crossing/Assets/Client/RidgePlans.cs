@@ -243,7 +243,7 @@ namespace Crossing
         // Replay the original actor and target through the same checks as a
         // live click. Never substitute a donor, a new foundation or a ground
         // move for a lost target. Actual spending and conflicts stay server-side.
-        private static bool StillValid(DuelView v,PlanRow plan,Directive d)
+        private bool StillValid(DuelView v,PlanRow plan,Directive d)
         {
             if (!DirectiveCodec.ValidExtension(d,v.Layout.WorldScale)) return false;
             if (d.Action>=Maneuver.Stance && d.Action<=RidgeStanding.Last &&

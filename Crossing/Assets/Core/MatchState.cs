@@ -192,6 +192,13 @@ namespace Crossing
                 MatchStream.Check(game.Participants.SameAs(roster) && game.Solo == solo, "Invalid match setup.");
             if (!roster.Paired) layers.RegisterDeployment(game.layout);
             game.MatchState(io, layers);
+            if(io.Reading)
+            {
+                // Construction used the opening roster. Never inherit that
+                // rehearsal on a restored checkpoint or another seat's cut.
+                game.sightings=null;
+                game.PrepareKnowledge();
+            }
             return game;
         }
 
@@ -301,6 +308,9 @@ namespace Crossing
                 IndustryState(io, seat);
                 OpponentState(io, seat);
                 EventState(io, recentShots[seat], BattleEvent.HistoryLimit(ScaledMatch));
+                var history=recentShots[seat];
+                MatchStream.Check(shotSerial[seat]>=0 && (uint)retiredEffects[seat]<=(uint)shotSerial[seat] &&
+                    (history.Count==0 || history[history.Count-1].Serial==shotSerial[seat]),"Invalid event cursor.");
             }
             io.Field(ref audienceSerial);
             if (io.Flag(audience != null))
@@ -308,6 +318,13 @@ namespace Crossing
                 if (io.Reading) OpenAudience();
                 MatchStream.Check(audience!.Length == SeatCount + 1, "Invalid audience streams.");
                 foreach (var stream in audience!) EventState(io, stream, BattleEvent.Backlog);
+                for(int i=0;i<audience!.Length;i++)
+                {
+                    var log=audience[i];
+                    int end=i==0 ? audienceSerial : shotSerial[i-1];
+                    MatchStream.Check(end>=0 && (log.Count==0 || log[log.Count-1].Serial==end),
+                        "Invalid watch event cursor.");
+                }
             }
         }
 
@@ -349,16 +366,25 @@ namespace Crossing
 
         // The simulation clock owns expiry. A stale item here is a broken
         // checkpoint, even when no client requested an observation.
-        private void EventState(MatchStream io, Queue<BattleEvent> queue, int limit)
+        private void EventState(MatchStream io, BattleHistory queue, int limit)
         {
-            io.Queue(queue, item => {
+            int size=io.Count(queue.Count,limit);
+            if(io.Reading) queue.Clear();
+            int prior=0,when=0;
+            for(int i=0;i<size;i++)
+            {
+                var item=io.Reading ? default : queue[i];
                 io.Field(ref item.Serial); io.Field(ref item.Tick); io.Field(ref item.Source); io.Field(ref item.Target);
                 io.Field(ref item.X); io.Field(ref item.Y); io.Field(ref item.TX); io.Field(ref item.TY);
                 io.Field(ref item.Damage); io.Field(ref item.Repaired); io.Field(ref item.Lethal);
-                MatchStream.Check(item.Tick <= Tick && item.Tick >= 0 && Tick - item.Tick < BattleEvent.Lifetime,
+                MatchStream.Check(item.Tick <= Tick && item.Tick >= 0 && Tick - item.Tick < BattleEvent.RetentionTicks,
                     "Invalid event window.");
-                return item;
-            }, limit);
+                MatchStream.Check(item.Serial>0 && (i==0 || item.Serial-1==prior) && item.Tick>=when,
+                    "Invalid event sequence.");
+                prior=item.Serial;
+                when=item.Tick;
+                if(io.Reading) queue.Enqueue(item,limit);
+            }
         }
     }
 }

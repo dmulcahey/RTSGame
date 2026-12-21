@@ -125,11 +125,14 @@ namespace Crossing
 
         // A foundation replaces its dispatch. A carried building still needs
         // its original place on the roster until unloaded or lost.
-        public static int SiteCount(DuelView view, int exceptWorker = 0)
+        public static int SiteCount(DuelView view, int exceptWorker = 0) =>
+            SiteCount(new RuleQuery(view),exceptWorker);
+
+        internal static int SiteCount(RuleQuery view, int exceptWorker = 0)
         {
             int used = RidgeActions.InTransit(view, Hull.Workshop) +
                 RidgeActions.InTransit(view, Hull.Radiator);
-            foreach (var c in view.Units)
+            foreach (var c in view.OwnContacts)
                 if (c.Seat == view.Seat && c.Health > 0 && (!RidgeStats.Mobile(c.Kind) ||
                     c.Placement && c.FoundationId == 0 && c.Id != exceptWorker)) used++;
             return used;

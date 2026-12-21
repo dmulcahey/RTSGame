@@ -14,7 +14,7 @@ namespace Crossing
         internal RidgeFellOffer(int x,int y,int ticks) { X=x; Y=y; Ticks=ticks; Reason=""; }
     }
 
-    // The player, opponent and order handler use the same seat report.
+    // The player, opponent and order handler use the same seat knowledge.
     // A grove is public geography. Its condition must be observed.
     public static class RidgeFelling
     {
@@ -23,18 +23,19 @@ namespace Crossing
             CampusReport.EmptyWorker(u.Kind,u.Cargo,u.Scrap,u.AmmoPack);
 
         public static bool Visible(DuelView view,int id) =>
-            (uint)id<view.Features.Length && RidgeFeature.IsGrove(id) &&
-            RidgeFeature.Exists(view.Layout,id) && view.Features[id].Seen && view.Features[id].Health>0;
+            new RuleQuery(view).StandingGrove(id);
 
-        public static RidgeFellOffer Preview(DuelView view,int workerId,int featureId)
+        public static RidgeFellOffer Preview(DuelView view,int workerId,int featureId) =>
+            Preview(new RuleQuery(view),workerId,featureId);
+
+        internal static RidgeFellOffer Preview(RuleQuery view,int workerId,int featureId)
         {
             if (!RidgeFeature.IsGrove(featureId))
                 return new RidgeFellOffer("Workers can clear woodland. Rock and relays need weapons.");
-            if (!Visible(view,featureId)) return new RidgeFellOffer("Choose a standing grove in sight.");
-            Contact? worker=null;
-            foreach (var u in view.Units)
-                if (u.Id==workerId && u.Seat==view.Seat && u.Kind==Hull.Worker) { worker=u; break; }
-            if (worker==null) return new RidgeFellOffer("Select a worker.");
+            if (!view.StandingGrove(featureId)) return new RidgeFellOffer("Choose a standing grove in sight.");
+            var worker=view.Contact(workerId);
+            if (worker==null || worker.Seat!=view.Seat || worker.Kind!=Hull.Worker)
+                return new RidgeFellOffer("Select a worker.");
             if (!Ready(worker)) return new RidgeFellOffer("Use an empty worker. Deliver any load first.");
             int ticks=view.Config.FellTicks;
             if (worker.State==Work.Fell && worker.AimSite==featureId)
@@ -42,11 +43,13 @@ namespace Crossing
 
             // The same closure warning which rules out a new march must
             // not route a cutter across a failing deck. Allow stepping off.
-            int open=view.Layout.OpenMask;
-            for (int i=0;i<view.Passages.Length;i++)
-                if (view.Passages[i].Warning>0 && (Math.Abs(worker.X-OriginX)>RidgeMap.GapHalf(i) ||
-                    Math.Abs(worker.Y-view.Layout.SpanY(i))>LaneHalfWidth)) open &= ~(1<<i);
-            return view.Layout.WithPassages(open).FellFace(view.Units,worker,featureId,ticks);
+            var layout=view.Layout;
+            int open=layout.OpenMask;
+            var passages=view.Passages;
+            for (int i=0;i<passages.Length;i++)
+                if (passages[i].Warning>0 && (Math.Abs(worker.X-OriginX)>RidgeMap.GapHalf(i) ||
+                    Math.Abs(worker.Y-layout.SpanY(i))>LaneHalfWidth)) open &= ~(1<<i);
+            return layout.WithPassages(open).FellFace(view,worker,featureId,ticks);
         }
     }
 
@@ -56,7 +59,7 @@ namespace Crossing
         // Project onto the four faces and onto the ends of gaps left by
         // nearby walls. This also finds narrow irregular approaches where
         // both a face centre and its corners are blocked.
-        internal RidgeFellOffer FellFace(DuelView.ContactList contacts,Contact worker,int id,int ticks)
+        internal RidgeFellOffer FellFace(RuleQuery view,Contact worker,int id,int ticks)
         {
             var g=RidgeFeature.Woodlot(this,id);
             var stands=new List<(int X,int Y,long Distance)>();
@@ -74,16 +77,6 @@ namespace Crossing
                     if (Blocked(x,y)) return;
                     var lip=RidgeFeature.Point(this,id,x,y);
                     if (!Clear(x,y,lip.X,lip.Y) || !FireLine(x,y,lip.X,lip.Y)) return;
-                    foreach (var other in contacts)
-                    {
-                        if (other.Id==worker.Id || !RidgeStats.Mobile(other.Kind) || RidgeStats.Marine(other.Kind))
-                            continue;
-                        bool booked=other.Seat==worker.Seat && other.State==Work.Fell;
-                        int dx=x-(booked ? other.TargetX : other.X);
-                        int dy=y-(booked ? other.TargetY : other.Y);
-                        int gap=Duel.OpeningClearance(other.Kind==Hull.Lead);
-                        if ((long)dx*dx+(long)dy*dy<(long)gap*gap) return;
-                    }
                     long a=x-worker.X, b=y-worker.Y;
                     stands.Add((x,y,a*a+b*b));
                 }
@@ -100,6 +93,21 @@ namespace Crossing
                 }
             }
             Face(true,-1); Face(true,1); Face(false,-1); Face(false,1);
+            // Check reservations in one authorized walk, independent of the
+            // number of candidate edges. Hidden positions never block a face.
+            foreach (var other in view.Visible)
+            {
+                if (stands.Count==0) break;
+                if (other.Id==worker.Id || !RidgeStats.Mobile(other.Kind) || RidgeStats.Marine(other.Kind)) continue;
+                bool booked=other.Seat==worker.Seat && other.State==Work.Fell;
+                int x=booked ? other.TargetX : other.X, y=booked ? other.TargetY : other.Y;
+                int gap=Duel.OpeningClearance(other.Kind==Hull.Lead);
+                for (int i=stands.Count-1;i>=0;i--)
+                {
+                    long dx=stands[i].X-x, dy=stands[i].Y-y;
+                    if (dx*dx+dy*dy<(long)gap*gap) stands.RemoveAt(i);
+                }
+            }
             stands.Sort((a,b)=>a.Distance!=b.Distance ? a.Distance.CompareTo(b.Distance) :
                 a.X!=b.X ? a.X.CompareTo(b.X) : a.Y.CompareTo(b.Y));
             double best=double.PositiveInfinity;
@@ -124,7 +132,7 @@ namespace Crossing
     {
         private bool FellOrder(Unit u,int id)
         {
-            var offer=RidgeFelling.Preview(RidgeView(u.Seat),u.Id,id);
+            var offer=RidgeFelling.Preview(new RuleQuery(this,u.Seat),u.Id,id);
             if (!offer.Allowed) return false;
             if (u.State==Work.Fell && u.AimSite==id) return true;
             if (!RidgeRoute(u,offer.X,offer.Y)) return false;

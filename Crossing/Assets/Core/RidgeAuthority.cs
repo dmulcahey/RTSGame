@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
@@ -40,7 +41,8 @@ namespace Crossing
         // new pickup, rally or queue entry need not invalidate a sensor.
         private struct QueryDependencies
         {
-            internal ulong Optics, Concealment;
+            internal ulong Optics, Concealment, PageVersion;
+            internal KnowledgeIndex? Knowledge;
             internal WeaponProjection[]? North;
             internal NorthTravel? Moving;
         }
@@ -81,6 +83,7 @@ namespace Crossing
         internal void InvalidateDerived()
         {
             Revision++;
+            dependencies.Knowledge?.Expire();
             dependencies.Optics++;
         }
 
@@ -90,6 +93,7 @@ namespace Crossing
         private void FinishDependencies(int seat,Directive order,bool accepted,Unit? scanner,bool queued,bool localSight)
         {
             if(!accepted || queued) return;
+            if(order.Unit>0 && Find(order.Unit) is Unit changed) changed.ScanChanged();
             if(scanner!=null || order.Action==Maneuver.Face) dependencies.Concealment++;
             if(localSight || order.Action is Maneuver.Signal or Maneuver.Face or Maneuver.Pause or
                 Maneuver.Step or Maneuver.Train or Maneuver.CancelJob or Maneuver.Maintain or
@@ -115,10 +119,9 @@ namespace Crossing
 
         private void EnterPhase(RidgePhase phase,bool sameOrigins=false)
         {
-            // A publisher can skip an entire committed position, including
-            // one between two commands while the clock is stopped.
-            if (sightings != null && (phase is RidgePhase.Command or RidgePhase.Clock))
-                CheckSkippedSightings();
+            // A paused fixture or a restored state may precede the next
+            // writer without an intervening command or tick.
+            if(phase is RidgePhase.Clock or RidgePhase.Command) PrepareKnowledge();
             // A quiet field may skip the next grid build entirely.
             if(Phase==RidgePhase.Travel)
             {
@@ -137,163 +140,736 @@ namespace Crossing
             PhaseChanged?.Invoke(phase);
         }
 
-        // History belongs to the presentation stream. Never retain a Unit,
-        // report or hidden position. Only IDs disclosed by a contact or a
-        // filtered event need another detection test during a gap.
+        // One writer updates each seat independently of presentation, diagnostics
+        // and replay readers. Preserve acquisition order, never a Unit, a report
+        // or an undisclosed location. Roster rows are local to this cut only.
         private Sightings?[]? sightings;
-        private void CheckSkippedSightings()
+
+        internal void PrepareKnowledge()
         {
-            // All observers see the same committed world before this command
-            // or tick. Borrow one set of origins for the omitted publication.
-            CandidateGrid? sensors = null;
-            foreach (var observer in sightings!)
-                if (observer?.Pending(this)==true)
+            sightings??=new Sightings?[SeatCount];
+            var index=dependencies.Knowledge??=new KnowledgeIndex(SeatCount);
+            if(sightings[0]==null) index.Expire();
+            bool changed=false;
+            for(int seat=0;seat<SeatCount;seat++)
+                changed|=(sightings[seat]??=new Sightings(seat)).Pending(this);
+            if(!changed) return;
+            index.Refresh(this);
+        }
+
+        internal (long Visits,long Tests,long Full,long Local) KnowledgeWork =>
+            dependencies.Knowledge?.Work??default;
+
+        // Only the small set of inputs to disclosure is indexed. Orders,
+        // continuous motion within a millimetre, HP above zero and unrelated
+        // work states need not force a new visibility test.
+        private readonly struct EyeState
+        {
+            internal readonly int X,Y,Radius,Heading,FX,FY;
+            internal readonly bool Scanner,Emitter,Alive;
+            internal EyeState(Duel game,Unit u)
+            {
+                X=u.MapX; Y=u.MapY;
+                Heading=u.Heading;
+                FX=u.FaceX; FY=u.FaceY;
+                Scanner=u.Kind==Hull.Scout && Stationary(u);
+                Emitter=u.Emitting;
+                Alive=u.Health>0;
+                Radius=ObserverEligible(u) && game.InPlay(u.Seat) ? game.FieldSight(u) : -1;
+            }
+
+            internal bool Optics(in EyeState other) => X!=other.X || Y!=other.Y || Radius!=other.Radius ||
+                Scanner!=other.Scanner || Emitter!=other.Emitter;
+            internal bool Changed(in EyeState other) => Alive!=other.Alive || Optics(other) ||
+                Heading!=other.Heading || FX!=other.FX || FY!=other.FY;
+        }
+
+        private readonly struct SightChange
+        {
+            internal readonly int Rank;
+            internal readonly EyeState Before,After;
+            internal SightChange(int rank,EyeState before,EyeState after)
+            { Rank=rank; Before=before; After=after; }
+        }
+
+        private sealed partial class CandidateGrid
+        {
+            // The long-lived knowledge index owns ordinary linked cells.
+            // Reuse removed links, keeping one entry at most per actor.
+            private int spare;
+            internal void BuildKnowledge(Duel game)
+            {
+                Reset(game);
+                spare=0;
+                BeginOwnerMasks(game);
+                FillOrigins(game,null,true);
+                FinishOwnerMasks(game);
+                if(touchedCells.Length<width*height) touchedCells=new int[width*height];
+            }
+
+            internal void ChangeEye(Duel game,int index,Unit u,in EyeState eye)
+            {
+                int old=Row(sensorY[index])*width+Column(sensorX[index]);
+                int cell=Row(eye.Y)*width+Column(eye.X);
+                if(old!=cell)
                 {
-                    sensors = PrepareSensors();
-                    break;
+                    int prior=0,link=heads[old],word=index>>5;
+                    uint bit=1u<<(index&31);
+                    while(link!=0 && (links[link-1].Word!=word || (links[link-1].Bits&bit)==0))
+                    { prior=link; link=links[link-1].Next; }
+                    if(link==0) throw new InvalidOperationException("Missing previous observer cell.");
+                    ref var entry=ref links[link-1];
+                    entry.Bits&=~bit;
+                    if(entry.Bits==0)
+                    {
+                        if(prior==0) heads[old]=entry.Next;
+                        else links[prior-1].Next=entry.Next;
+                        entry.Next=spare;
+                        spare=link;
+                    }
+                    if(spare==0) Mark(index,Column(eye.X),Row(eye.Y),Column(eye.X),Row(eye.Y));
+                    else
+                    {
+                        int reuse=spare;
+                        spare=links[reuse-1].Next;
+                        links[reuse-1]=new Link { Next=heads[cell],Word=word,Bits=bit };
+                        heads[cell]=reuse;
+                    }
                 }
-            var eyes = new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
-            foreach (var observer in sightings) observer?.CheckSkipped(this,eyes);
+                IndexOrigin(u,index,false);
+                ranges[index]=eye.Radius;
+                if(eye.Radius>0) sight=Math.Max(sight,RidgeTactics.MaximumSight(game.Config,eye.Radius));
+            }
+
+            private void Affected(Span<uint> rows,in EyeState eye,int reach)
+            {
+                int first=Row(eye.Y-reach),last=Row(eye.Y+reach);
+                int a=Column(eye.X-reach),b=Column(eye.X+reach);
+                for(int r=first;r<=last;r++)
+                for(int c=a;c<=b;c++)
+                {
+                    int cell=r*width+c;
+                    if(touchedCells[cell]==touched) continue;
+                    touchedCells[cell]=touched;
+                    ReadCells(rows,heads,width,c,r,c,r);
+                }
+            }
+
+            internal Span<uint> KnowledgeRows(Duel game,int seat,List<SightChange> changes,int rim)
+            {
+                var rows=Selection();
+                rows.Slice(0,roots==0 ? summary : roots).Clear();
+                if(touched==int.MaxValue) { Array.Clear(touchedCells,0,touchedCells.Length); touched=0; }
+                touched++;
+                foreach(var change in changes)
+                {
+                    int i=change.Rank;
+                    var a=change.Before;
+                    var b=change.After;
+                    if(a.Alive!=b.Alive || game.Config.Fog) Include(rows,i>>5,1u<<(i&31));
+                    if(!game.Config.Fog || !a.Optics(b)) continue;
+                    if(game.CanSeeThrough(seat,game.units[i].Seat))
+                    {
+                        if(a.Radius>=0) Affected(rows,a,RidgeTactics.MaximumSight(game.Config,a.Radius)+rim);
+                        if(b.Radius>=0) Affected(rows,b,RidgeTactics.MaximumSight(game.Config,b.Radius)+rim);
+                    }
+                    // A jammer can hide a scout through a second observer.
+                    // Bound both legs, then apply the real line and scan.
+                    int reach=game.Config.JamRadius+Math.Max(game.Config.ScanRadius,game.Config.CloseDetect);
+                    if(a.Emitter) Affected(rows,a,reach);
+                    if(b.Emitter) Affected(rows,b,reach);
+                }
+                return rows;
+            }
+        }
+
+        private sealed class KnowledgeIndex
+        {
+            internal readonly CandidateGrid Grid=new();
+            internal int[] Rank=Array.Empty<int>();
+            internal (long Visits,long Tests,long Full,long Local) Work;
+            private EyeState[] inputs=Array.Empty<EyeState>();
+            private readonly List<SightChange> changes=new();
+            private readonly (int Fit,bool Network,int Shop,int X,int Y)[] grants;
+            private RidgeMap? ground;
+            private ulong membership,features;
+            private int active,light,rules,rim;
+            private bool opening;
+
+            internal KnowledgeIndex(int seats) => grants=new (int,bool,int,int,int)[seats];
+            internal void Expire() => ground=null;
+
+            private bool Full(Duel game)
+            {
+                int now=RidgeTactics.Light(game.Config,game.Tick);
+                bool proposal=game.layout.FreePlacement && !game.BothReady;
+                bool changed=ground!=game.CurrentPassages || membership!=game.units.MembershipVersion ||
+                    active!=game.ActiveMask || light!=now || rules!=game.ConfigRevision || opening!=proposal;
+                ground=game.CurrentPassages;
+                membership=game.units.MembershipVersion;
+                active=game.ActiveMask;
+                light=now;
+                rules=game.ConfigRevision;
+                opening=proposal;
+                ulong alive=0;
+                for(int i=0;i<RidgeFeature.Limit;i++)
+                    if(game.HasFeature(i) && game.FeatureHealth(i)>0) alive|=1UL<<i;
+                changed|=alive!=features;
+                features=alive;
+                for(int i=0;i<grants.Length;i++)
+                {
+                    var w=game.works[i];
+                    int shop=RidgeActions.ShopVision(game.sides[i],w,game.Config,game.Tick);
+                    var p=shop==0 ? default : w.Point(game.layout,game.BankOf(i));
+                    var current=(game.study[i].Fit,game.NetworkOn(i),shop,p.X,p.Y);
+                    changed|=current!=grants[i];
+                    grants[i]=current;
+                }
+                return changed;
+            }
+
+            internal void Refresh(Duel game)
+            {
+                bool full=Full(game);
+                var hot=game.units.Hot;
+                int count=game.units.Count;
+                changes.Clear();
+                if(!full)
+                {
+                    var dirty=hot.KnowledgeDirty;
+                    for(int k=0;k<dirty.Length;k++)
+                    {
+                        uint bits=dirty[k];
+                        while(bits!=0)
+                        {
+                            int row=(k<<5)+RidgeBits.TakeBit(ref bits);
+                            if(row>=count) continue;
+                            int i=Rank[row];
+                            var actor=game.units[i];
+                            var after=new EyeState(game,actor);
+                            Work.Visits++;
+                            if(!inputs[i].Changed(after)) continue;
+                            changes.Add(new SightChange(i,inputs[i],after));
+                            inputs[i]=after;
+                            Grid.ChangeEye(game,i,actor,after);
+                        }
+                    }
+                }
+                if(full)
+                {
+                    Grid.BuildKnowledge(game);
+                    if(count>Rank.Length)
+                    {
+                        Rank=new int[count];
+                        inputs=new EyeState[count];
+                    }
+                    rim=0;
+                    for(int i=0;i<count;i++)
+                    {
+                        var u=game.units[i];
+                        Rank[u.Row]=i;
+                        inputs[i]=new EyeState(game,u);
+                        rim=Math.Max(rim,RidgeBody.Bound(u.Kind,game.Scale));
+                    }
+                    Work.Visits+=2L*count;
+                }
+                var sensors=game.Config.Fog && game.layout.WorldScale && Grid.Sensors ? Grid : null;
+                var eyes=new MapSight(sensors,stackalloc uint[sensors?.Words??0]);
+                foreach(var viewer in game.sightings!) viewer!.Update(game,eyes,this,changes,rim,full);
+                hot.ClearKnowledgeDirty();
+            }
+        }
+
+        // Query scratch and any hints on it belong exclusively to readers.
+        // A diagnostic View must not seed the next command's origin index.
+        private CandidateGrid? PublicationSensors(int? seat=null,bool controller=false)
+        {
+            if(Phase!=RidgePhase.Idle) return PrepareSensors(seat);
+            if(!Config.Fog || !layout.WorldScale || units.Count<CandidateGrid.MinRoster ||
+                !FitsCandidateGrid(units.Count) || candidates?.Sensors==false) return null;
+            var cache=sightings?[0];
+            // A private observer hint can save exact ray tests on the next
+            // read. Diagnostics and controllers must never prime each other.
+            var grid=cache==null ? new CandidateGrid() :
+                controller ? (cache.Controllers??=new CandidateGrid()) : (cache.Readers??=new CandidateGrid());
+            if(!grid.Sensors) return null;
+            grid.BuildSensors(this,seat);
+            return grid;
+        }
+
+        internal ulong KnowledgePageVersion(int seat,int page) => sightings![seat]!.Page(page);
+        internal ulong KnownMembers(int seat,int page) => sightings![seat]!.Members(page);
+        internal bool KnowsActor(int seat,int id) => Find(id) is Unit u &&
+            sightings![seat]!.Visible(dependencies.Knowledge!.Rank[u.Row]);
+        internal (long Serial,int Since,int After) KnownSighting(int seat,int id) => sightings![seat]!.Mark(id);
+        internal RidgeExploration? Exploration(int seat) => sightings![seat]!.Explored;
+
+        // Snapshots are an in-memory acceleration for the same recorded
+        // match. They neither enter the canonical state nor grant access
+        // to a different viewer. Revalidate membership after a staged edit.
+        internal sealed class KnowledgeSnapshot
+        {
+            private readonly (long Serial,int Through,RidgeExploration? Land,
+                KeyValuePair<int,Disclosure>[] Rows)[] seats;
+            internal readonly long Bytes;
+            internal KnowledgeSnapshot(Duel source)
+            {
+                seats=new (long,int,RidgeExploration?,KeyValuePair<int,Disclosure>[])[source.SeatCount];
+                Bytes=32;
+                for(int i=0;i<seats.Length;i++)
+                {
+                    var s=source.sightings![i]!;
+                    var rows=new KeyValuePair<int,Disclosure>[s.Current.Count];
+                    ((ICollection<KeyValuePair<int,Disclosure>>)s.Current).CopyTo(rows,0);
+                    seats[i]=(s.Serial,s.Through,s.Explored,rows);
+                    Bytes+=64L+40L*rows.Length+(s.Explored?.Bytes??0);
+                }
+            }
+
+            internal void Restore(Duel target)
+            {
+                if(target.SeatCount!=seats.Length) throw new InvalidOperationException("Knowledge roster mismatch.");
+                var result=new Sightings?[seats.Length];
+                for(int i=0;i<seats.Length;i++)
+                {
+                    var saved=seats[i];
+                    var viewer=new Sightings(i) { Serial=saved.Serial,Through=saved.Through };
+                    if(saved.Land!=null) viewer.Survey.Restore(saved.Land,target.layout,i,target.Tick);
+                    foreach(var row in saved.Rows) viewer.Current.Add(row.Key,row.Value);
+                    result[i]=viewer;
+                }
+                target.dependencies.Knowledge?.Expire();
+                target.sightings=result;
+            }
+        }
+
+        internal KnowledgeSnapshot CaptureKnowledge()
+        {
+            PrepareKnowledge();
+            return new KnowledgeSnapshot(this);
+        }
+
+        internal void RestoreKnowledge(KnowledgeSnapshot state)
+        {
+            state.Restore(this);
+            PrepareKnowledge();
+        }
+
+        private struct Disclosure
+        {
+            internal long Serial;
+            internal int Owner,Since,After,Observer;
+            internal Hull Kind;
         }
 
         private sealed class Sightings
         {
             private readonly int seat;
-            private int tick, through;
-            private long operation, serial;
-            // One-based observer slot, local to this viewer. A different
-            // viewer may have overwritten the grid hint for the same actor.
-            private Dictionary<int,(int Owner,Hull Kind,long Serial,int Since,int After,int Observer)> current = new(), next = new();
+            private SensorStamp origins;
+            private ulong signals, concealment;
+            private int grants;
+            private bool opening;
+            internal long Serial;
+            internal int Through;
+            internal long Updates;
+            internal CandidateGrid? Readers,Controllers;
+            internal Dictionary<int,Disclosure> Current=new();
+            private Dictionary<int,Disclosure> next=new();
+            internal readonly SurveyMemory Survey=new();
+            internal RidgeExploration? Explored => Survey.Frozen;
 
-            internal Sightings(int seat) => this.seat = seat;
-
-            internal void Commit(Duel game)
+            internal Sightings(int seat) => this.seat=seat;
+            internal bool Visible(int i) => (members[i/PublicationWidth]&(1UL<<(i%PublicationWidth)))!=0;
+            internal (long Serial,int Since,int After) Mark(int id)
             {
-                checkedScouts = false;
-                screened.Clear();
-                (current,next) = (next,current);
-                next.Clear();
-                tick = game.Tick;
-                operation = game.Operation;
-                through = game.shotSerial[seat];
+                var entry=Current[id];
+                return (entry.Serial,entry.Since,entry.After);
             }
 
-            // A contact cannot disappear between two destinations just
-            // because they were issued separately. Carry only confirmed
-            // history across the order, never a missed tick or volley.
-            private bool checkedScouts;
-            private readonly List<int> screened = new();
+            // A queue append, stock reservation or worker redirect leaves
+            // visibility unchanged. Facing, a scout starting or stopping a
+            // scan and signal changes are independent of origin movement.
+            private ulong versions;
+            private RidgeMap? layer;
+            private ulong[] pages=Array.Empty<ulong>(),members=Array.Empty<ulong>();
+            internal ulong Page(int page) => pages[page];
+            internal ulong Members(int page) => members[page];
 
-            internal void Retain(Duel game,Unit? scanner)
+            internal bool Pending(Duel game) => !origins.Matches(game) ||
+                signals!=game.units.SignalVersion || concealment!=game.dependencies.Concealment ||
+                grants!=game.SightMask(seat) || Through!=game.shotSerial[seat] ||
+                versions!=game.units.Hot.KnowledgeVersion || layer!=game.TravelFor(seat) ||
+                opening!=(game.layout.FreePlacement && !game.BothReady);
+
+            internal void Update(Duel game,MapSight eyes,KnowledgeIndex index,List<SightChange> changes,int rim,bool full)
             {
-                if (tick!=game.Tick || operation+1!=game.Operation || through!=game.shotSerial[seat]) return;
-                if (scanner!=null && game.Config.Fog)
+                Updates++;
+                int mask=game.SightMask(seat);
+                bool review=full || changes.Count>0 || grants!=mask || layer!=game.TravelFor(seat);
+                full|=grants!=mask || layer==null;
+                opening=game.layout.FreePlacement && !game.BothReady;
+                grants=mask;
+                if(review)
                 {
-                    if (game.CanSeeThrough(seat,scanner.Seat))
+                    Survey.Begin(game,seat,eyes,full);
+                    full|=Survey.AllSources;
+                    if(full)
                     {
-                        if (!Stationary(scanner)) LoseScan(game,scanner);
+                        int count=(game.units.Count+PublicationWidth-1)/PublicationWidth;
+                        if(pages.Length<count)
+                        {
+                            pages=new ulong[count];
+                            members=new ulong[count];
+                        }
+                        else Array.Clear(members,0,count);
+                        for(int i=0;i<count;i++) pages[i]=checked(++game.dependencies.PageVersion);
+                        next.Clear();
+                        index.Work.Full++;
+                        for(int i=0;i<game.units.Count;i++) Include(game,index,eyes,i,true);
+                        (Current,next)=(next,Current);
+                        next.Clear();
                     }
-                    else if (current.ContainsKey(scanner.Id) && game.Concealed(scanner))
+                    else
                     {
-                        // A scout coming to rest can hide, or remain just
-                        // visible to another stationary scan.
-                        if (!game.SeenAfterRedirect(seat,scanner)) current.Remove(scanner.Id);
-                        checkedScouts=false;
+                        index.Work.Local++;
+                        var rows=index.Grid.KnowledgeRows(game,seat,changes,rim);
+                        var selection=new CandidateRows(rows,game.units.Count);
+                        for(int i=selection.Next();i>=0;i=selection.Next()) Include(game,index,eyes,i,false);
                     }
+                    Survey.Finish(game,seat,eyes,Current);
                 }
-                operation=game.Operation;
+                Survey.Advance(game.Tick);
+                Through=game.shotSerial[seat];
+                origins=new SensorStamp(game);
+                signals=game.units.SignalVersion;
+                concealment=game.dependencies.Concealment;
+                versions=game.units.Hot.KnowledgeVersion;
+                layer=game.TravelFor(seat);
             }
 
-            private void LoseScan(Duel game,Unit eye)
+            private void Include(Duel game,KnowledgeIndex index,MapSight eyes,int i,bool full)
             {
-                // Only disclosed scouts in cover between the two limits
-                // could have depended on this observer's long scan. Reuse
-                // their IDs until publication or a new concealment.
-                if (!checkedScouts)
+                index.Work.Visits++;
+                var actor=game.units[i];
+                int page=i/PublicationWidth;
+                ulong bit=1UL<<(i%PublicationWidth);
+                bool own=actor.Seat==seat;
+                bool was=(members[page]&bit)!=0;
+                Disclosure seen=default;
+                bool retained=!own && Current.TryGetValue(actor.Id,out seen) &&
+                    seen.Owner==actor.Seat && seen.Kind==actor.Kind;
+                bool present=(!opening || own) && actor.Health>0;
+                if(present)
                 {
-                    screened.Clear();
-                    foreach (var entry in current)
-                        if (entry.Value.Kind==Hull.Scout && game.Find(entry.Key) is Unit scout && game.Concealed(scout))
-                            screened.Add(entry.Key);
-                    checkedScouts=true;
+                    index.Work.Tests++;
+                    if(retained && seen.Observer!=0) eyes.Grid?.ResumeHint(actor.Id,seen.Observer);
+                    present=game.Disclosed(seat,actor,eyes,i);
                 }
-                long scan=game.Config.ScanRadius, close=game.Config.CloseDetect;
-                for (int i=screened.Count-1;i>=0;--i)
+                if(!full && (was!=present || present && !own && !retained))
+                    pages[page]=checked(++game.dependencies.PageVersion);
+                if(!present)
                 {
-                    int id=screened[i];
-                    if (game.Find(id) is Unit scout)
-                    {
-                        long distance=RidgeSpan(eye.MapX,eye.MapY,scout.MapX,scout.MapY);
-                        if (distance<=close*close || distance>scan*scan || game.SeenAfterRedirect(seat,scout)) continue;
-                    }
-                    current.Remove(id);
-                    screened[i]=screened[screened.Count-1];
-                    screened.RemoveAt(screened.Count-1);
+                    members[page]&=~bit;
+                    if(!full && Current.Remove(actor.Id) && !RidgeStats.Mobile(actor.Kind)) Survey.SiteLost();
+                    return;
                 }
+                members[page]|=bit;
+                Survey.Observe(game,seat,actor);
+                if(own) return;
+                if(!retained) seen=new Disclosure { Owner=actor.Seat, Kind=actor.Kind,
+                    Serial=checked(++Serial), Since=game.Tick, After=Through };
+                seen.Observer=eyes.Grid?.ObserverHint(game,seat,actor)??0;
+                if(full) next.Add(actor.Id,seen);
+                else Current[actor.Id]=seen;
             }
 
-            internal bool Pending(Duel game) =>
-                (tick!=game.Tick || operation!=game.Operation) &&
-                (current.Count!=0 || through!=game.shotSerial[seat]);
-
-            internal void CheckSkipped(Duel game,MapSight eyes)
+            internal void Publish(DuelView report)
             {
-                if (tick == game.Tick && operation == game.Operation) return;
-                if (!game.layout.FreePlacement || game.BothReady)
-                {
-                    foreach (var entry in current)
-                    {
-                        var seen=entry.Value;
-                        if(game.Find(entry.Key) is not Unit actor || actor.Seat!=seen.Owner ||
-                            actor.Kind!=seen.Kind) continue;
-                        // A stale or reused slot can only change search order.
-                        // Disclosed still validates the live eye, geometry,
-                        // range and concealment, then falls back on a miss.
-                        if(seen.Observer!=0) eyes.Grid?.ResumeHint(actor.Id,seen.Observer);
-                        if(!game.Disclosed(seat,actor,eyes)) continue;
-                        seen.Observer=eyes.Grid?.ObserverHint(game,seat,actor) ?? 0;
-                        next.Add(entry.Key,seen);
-                    }
-
-                    // A first volley can be the only disclosure before the
-                    // next order or tick. Keep its visible endpoints under
-                    // the same loss checks as already published contacts.
-                    if (through != game.shotSerial[seat])
-                        foreach (var shot in game.recentShots[seat])
-                            if (shot.Serial > through)
-                            {
-                                ObserveEndpoint(game,shot.Source,eyes);
-                                ObserveEndpoint(game,shot.Target,eyes);
-                            }
-                }
-                Commit(game);
-            }
-
-            private void ObserveEndpoint(Duel game,int id,MapSight eyes)
-            {
-                if (id > 0 && !next.ContainsKey(id) && game.Find(id) is Unit actor &&
-                    actor.Seat != seat && game.Disclosed(seat,actor,eyes))
-                    next.Add(id,(actor.Seat,actor.Kind,0,game.Tick,through,
-                        eyes.Grid?.ObserverHint(game,seat,actor) ?? 0));
-            }
-
-            internal void Publish(Duel game,DuelView report)
-            {
+                report.Exploration=Explored;
                 var rows=report.Selection;
                 for(int i=0;i<rows.Count;i++)
                 {
                     var actor=rows.At(i);
-                    if (actor.Seat == seat) continue;
-                    // A captured actor can retain both its ID and hull.
-                    // Never attach its former owner's event history.
-                    if (!current.TryGetValue(actor.Id,out var seen) || seen.Owner != actor.Seat || seen.Kind != actor.Kind)
-                        seen = (actor.Seat,actor.Kind,0,report.Tick,through,0);
-                    // An endpoint lost before publication consumes no serial.
-                    if (seen.Serial == 0) seen.Serial = checked(++serial);
+                    if(actor.Seat==seat) continue;
+                    var seen=Current[actor.Id];
+                    if(seen.Owner!=actor.Seat || seen.Kind!=actor.Kind)
+                        throw new InvalidOperationException("Contact belongs to a different disclosure.");
                     rows.Stamp(i,seen.Serial,seen.Since,seen.After);
-                    next.Add(actor.Id,seen);
                 }
-                Commit(game);
+            }
+        }
+        // Exploration is an append-only bit plane during play. Only a
+        // changed authorized source, wall or range can expose a new cell.
+        // A deployment rehearsal may be replaced before the clock starts.
+        private sealed class SurveyMemory
+        {
+            private readonly RidgeMap.SurveyRays rays=new();
+            private readonly Dictionary<int,RidgeVision.Source> sources=new();
+            private RidgeMap? prior,map;
+            private int last=-1,left,bottom,width,height,high;
+            private bool reray;
+            internal bool AllSources => reray;
+            private uint[] cells=Array.Empty<uint>();
+            internal RidgeExploration? Frozen { get; private set; }
+
+            // Remember only structures in previously authorized cuts. A
+            // viewer who never opened the lens gets the same last-seen age.
+            private Dictionary<int,RidgeExploration.Building> known=new(), retained=new();
+            private RidgeExploration.Building[] marks=Array.Empty<RidgeExploration.Building>();
+            private bool changed;
+            internal void Advance(int tick) => last=tick;
+            internal void SiteLost() => changed=true;
+
+            private void ForgetSites()
+            {
+                known.Clear();
+                retained.Clear();
+                marks=Array.Empty<RidgeExploration.Building>();
+                changed=true;
+            }
+
+            internal void Restore(RidgeExploration land,RidgeMap layout,int seat,int tick)
+            {
+                if(!land.Matches(layout,seat)) throw new InvalidOperationException("Exploration belongs to another survey.");
+                Frozen=land;
+                cells=land.CloneWords();
+                last=tick;
+                marks=land.Buildings.ToArray();
+                foreach(var mark in marks) known.Add(mark.Id,mark);
+            }
+
+            internal void Begin(Duel game,int seat,MapSight eyes,bool full)
+            {
+                if(!game.Config.Fog)
+                {
+                    map=prior=null;
+                    ForgetSites();
+                    reray=false;
+                    sources.Clear();
+                    Frozen=null;
+                    cells=Array.Empty<uint>();
+                    last=-1;
+                    return;
+                }
+                map=game.ReportedPassages(seat,false,null,null,out _,eyes);
+                width=RidgeExploration.Columns(map);
+                height=RidgeExploration.Rows(map);
+                left=OriginX-map.Margin;
+                bottom=map.Bottom;
+                bool replacement=prior!=null && !prior.SameSurvey(map);
+                reray=prior==null || high!=game.Config.HighSight || replacement ||
+                    prior.OpenMask!=map.OpenMask || prior.ClearedMask!=map.ClearedMask ||
+                    prior.FreePlacement!=map.FreePlacement || prior.Structures.Length!=map.Structures.Length;
+                if(!reray && prior!=map)
+                    for(int i=0;i<map.Structures.Length;i++)
+                        if(!prior!.Structures[i].SameOccupancy(map.Structures[i])) { reray=true; break; }
+                high=game.Config.HighSight;
+                bool reset=game.Tick==0 && last==0 && !game.BothReady;
+                if(replacement || cells.Length==0 || game.Tick<last || reset)
+                {
+                    ForgetSites();
+                    cells=new uint[CandidateWords(checked(width*height))];
+                    Frozen=null;
+                    reray=true;
+                }
+                if(reray || full) { sources.Clear(); changed=true; }
+            }
+
+            internal void Observe(Duel game,int seat,Unit actor)
+            {
+                if(map==null) return;
+                if(game.CanSeeThrough(seat,actor.Seat) && actor.BuildTicks==0)
+                {
+                    // Same authorized optics as RidgeVision.Observers.
+                    // A shared contact supplies no private fitting details.
+                    int radius=actor.Seat==seat ? game.FieldSight(actor) : 0;
+                    Source(game.Config,new RidgeVision.Source(actor.Id,actor.MapX,actor.MapY,radius,true));
+                }
+                if(actor.Seat==seat || RidgeStats.Mobile(actor.Kind))
+                {
+                    if(known.Count!=0 && known.Remove(actor.Id)) changed=true;
+                    return;
+                }
+                var point=RidgeExploration.BuildingCentre(map,actor.Kind,actor.MapX,actor.MapY,actor.Heading);
+                if(!known.TryGetValue(actor.Id,out var old) || !old.Live || old.X!=point.X ||
+                    old.Y!=point.Y || old.Kind!=actor.Kind || old.Owner!=actor.Seat)
+                {
+                    known[actor.Id]=new RidgeExploration.Building(actor.Id,actor.Seat,actor.Kind,point.X,point.Y,true,-1);
+                    changed=true;
+                }
+                int col=Math.Min(width-1,(point.X-left)/RidgeExploration.Cell);
+                int row=Math.Min(height-1,(bottom-point.Y)/RidgeExploration.Cell);
+                if(col>=0 && row>=0) Record(row*width+col);
+            }
+
+            private void Remember(Duel game,int seat,MapSight eyes,Dictionary<int,Disclosure> current)
+            {
+                if(!changed && (map!.FreePlacement || known.Count==0)) return;
+                retained.Clear();
+                foreach(var site in known.Values)
+                {
+                    if(current.TryGetValue(site.Id,out var seen) && seen.Owner==site.Owner && seen.Kind==site.Kind)
+                        retained.Add(site.Id,site);
+                    else if(!map!.FreePlacement && !game.SeesPoint(seat,site.X,site.Y,eyes))
+                        retained.Add(site.Id,site.Live ? new RidgeExploration.Building(site.Id,site.Owner,
+                            site.Kind,site.X,site.Y,false,last) : site);
+                }
+                // The private map is authoritative for remembered lots. The
+                // physical roster cannot reveal remote demolition or movement.
+                if(map!.FreePlacement)
+                    foreach(var lot in map.Structures)
+                    {
+                        if(!game.Player(lot.Seat) || lot.Seat==seat || retained.ContainsKey(lot.Id)) continue;
+                        int tick=known.TryGetValue(lot.Id,out var old) && old.Owner==lot.Seat && old.Kind==lot.Kind
+                            ? old.Live ? last : old.Tick : -1;
+                        retained.Add(lot.Id,new RidgeExploration.Building(lot.Id,lot.Seat,lot.Kind,lot.X,lot.Y,false,tick));
+                    }
+                (known,retained)=(retained,known);
+                retained.Clear();
+                if(changed || marks.Length!=known.Count)
+                {
+                    marks=known.Count==0 ? Array.Empty<RidgeExploration.Building>() :
+                        new RidgeExploration.Building[known.Count];
+                    known.Values.CopyTo(marks,0);
+                }
+                changed=false;
+            }
+
+            internal void Finish(Duel game,int seat,MapSight eyes,Dictionary<int,Disclosure> current)
+            {
+                if(map==null) return;
+                int bank=game.BankOf(seat);
+                var shop=game.ReportWorks(seat,seat);
+                int range=RidgeActions.ShopVision(game.sides[seat],shop,game.Config,game.Tick);
+                if(range>0)
+                {
+                    var p=shop.Point(map,bank);
+                    Source(game.Config,new RidgeVision.Source(0,p.X,p.Y,range));
+                }
+                int relay=RidgeFeature.Service(bank);
+                if(game.Participants.Paired && game.HasFeature(relay) &&
+                    game.ReportedFeature(seat,false,relay,eyes).Health>0)
+                {
+                    var p=map.ServicePoint(bank);
+                    Source(game.Config,new RidgeVision.Source(-1,p.X,p.Y,
+                        RidgeTactics.Ambient(game.Config,game.Tick,game.Config.RelaySight)));
+                }
+                var before=marks;
+                Remember(game,seat,eyes,current);
+                prior=map;
+                rays.Clear();
+                if(Frozen==null || before!=marks) Frozen=new RidgeExploration(map,seat,cells,marks);
+            }
+
+            private void Record(int index)
+            {
+                uint bit=1u<<(index&31);
+                int word=index>>5;
+                if((cells[word]&bit)!=0) return;
+                if(Frozen!=null)
+                {
+                    cells=(uint[])cells.Clone();
+                    Frozen=null;
+                }
+                cells[word]|=bit;
+            }
+
+            private void Source(RidgeConfig rules,RidgeVision.Source origin)
+            {
+                if(sources.TryGetValue(origin.Id,out var old) && old.X==origin.X && old.Y==origin.Y &&
+                    old.Radius==origin.Radius && old.Elevated==origin.Elevated) return;
+                sources[origin.Id]=origin;
+                var range=new RidgeTactics.SightRange(rules,origin.Radius,origin.Elevated);
+                const int cell=RidgeExploration.Cell;
+                int ox=origin.X,oy=origin.Y,bound=range.Limit;
+                int x0=Math.Max(0,(ox-left-bound)/cell),x1=Math.Min(width-1,(ox-left+bound)/cell);
+                int z0=Math.Max(0,(bottom-oy-bound)/cell),z1=Math.Min(height-1,(bottom-oy+bound)/cell);
+                if(x1<x0) return;
+                bool started=false;
+                for(int j=z0;j<=z1;j++)
+                {
+                    int y=bottom-j*cell-cell/2;
+                    long dy=y-oy;
+                    int start=j*width+x0,end=j*width+x1;
+                    for(int k=start>>5;k<=end>>5;k++)
+                    {
+                        uint pending=~cells[k];
+                        if(k==start>>5) pending&=uint.MaxValue<<(start&31);
+                        if(k==end>>5) pending&=uint.MaxValue>>(31-(end&31));
+                        while(pending!=0)
+                        {
+                            int spot=(k<<5)+RidgeBits.TakeBit(ref pending);
+                            int x=left+(spot-j*width)*cell+cell/2;
+                            long dx=x-ox;
+                            if(!range.Contains(map!,ox,oy,x,y,dx*dx+dy*dy)) continue;
+                            if(!started) { rays.Begin(map!,ox,oy,bound); started=true; }
+                            if(rays.FireLine(x,y)) Record(spot);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // A frozen, viewer-specific exploration plane, independent of the
+    // renderer's current sight, mobile silhouettes and presentation cuts.
+    public sealed class RidgeExploration
+    {
+        public const int Cell=2000; // millimetres per survey sample
+        public readonly struct Building
+        {
+            internal readonly int Id;
+            public readonly int Owner,X,Y,Tick;
+            public readonly Hull Kind;
+            public readonly bool Live;
+            internal Building(int id,int owner,Hull kind,int x,int y,bool live,int tick)
+            { Id=id; Owner=owner; Kind=kind; X=x; Y=y; Live=live; Tick=tick; }
+        }
+        private readonly Building[] buildings;
+        public ReadOnlySpan<Building> Buildings => buildings;
+        private readonly RidgeMap survey;
+        public int Seat { get; }
+        private readonly uint[] bits;
+        internal uint[] CloneWords() => (uint[])bits.Clone();
+        internal long Bytes => 80L+4L*bits.Length+24L*buildings.Length;
+        public static int Columns(RidgeMap map) => (map.Margin*2+Cell-1)/Cell;
+        public static int Rows(RidgeMap map) => (map.Bottom-map.Top+Cell-1)/Cell;
+        internal RidgeExploration(RidgeMap map,int seat,uint[] cells,Building[] places)
+        {
+            survey=map.Survey;
+            Seat=seat;
+            bits=cells;
+            buildings=places;
+        }
+
+        public static (int X,int Y) BuildingCentre(RidgeMap map,Hull kind,int x,int y,int heading) =>
+            kind==Hull.Dock && map.Coast is RidgeCoast coast && coast.TryDock(x,y,out var site,heading:heading)
+                ? site.At(site.Pier.Offset) : (x,y);
+
+        internal bool Matches(RidgeMap map,int seat) => Seat==seat && survey.SameSurvey(map);
+
+        public bool SameCoverage(RidgeExploration? other) => other!=null &&
+            other.Matches(survey,Seat) && bits.AsSpan().SequenceEqual(other.bits);
+
+        public bool Explored(int x,int y)
+        {
+            if(x<OriginX-survey.Margin || x>OriginX+survey.Margin || y<survey.Top || y>survey.Bottom) return false;
+            int width=Columns(survey);
+            int col=Math.Min(width-1,(x-OriginX+survey.Margin)/Cell);
+            int row=Math.Min(Rows(survey)-1,(survey.Bottom-y)/Cell);
+            int index=row*width+col;
+            return (bits[index>>5]&(1u<<(index&31)))!=0;
+        }
+
+        public void CopyTo(int seat,RidgeMap map,Span<byte> output)
+        {
+            if(!Matches(map,seat) || output.Length!=checked(Columns(map)*Rows(map)))
+                throw new InvalidOperationException("Wrong exploration viewer or terrain.");
+            output.Clear();
+            for(int k=0;k<bits.Length;k++)
+            {
+                uint pending=bits[k];
+                while(pending!=0) output[(k<<5)+RidgeBits.TakeBit(ref pending)]=255;
             }
         }
     }

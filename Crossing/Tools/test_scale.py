@@ -76,11 +76,16 @@ class RosterStorage(unittest.TestCase):
                         'SpanCount', 'survey.SpanCount', 'layout.SpanCount', 'MaxPassages', 'RidgeCapacity.Participants',
                         'FreeSpans?SpanCount:0', 'layout.FreeSpans?layout.SpanCount:0', 'v.Passages.Length'}:
                     continue
+                # Exactly one stamp per bit of a 64-bit membership word.
+                if kind == '(long,int,int)' and count == 'Width' and (
+                        'const int Width=PublicationWidth;' in source and
+                        'const int PublicationWidth=sizeof(ulong)*8;' in source):
+                    continue
                 if kind == 'uint' and count in {'sensors?.Words??0', 'grid?.Words??0'}:
                     continue
                 yield match.group()
 
-        for sample in ('(double,double)[count]', 'Group[contacts.Length]', 'int[assigned.Count]', 'bool[graph.Length]',
+        for sample in ('(long,int,int)[Width]', '(double,double)[count]', 'Group[contacts.Length]', 'int[assigned.Count]', 'bool[graph.Length]',
                        'int[v.SeatCount]', 'int[game.SeatCount*hulls*2]', 'int[game.SeatCount*units.Count*2]', 'GridLoad[Math.Min(units.Count,RidgeCapacity.Sites)]'):
             self.assertTrue(list(unsafe('stackalloc ' + sample)))
         self.assertEqual([],list(unsafe('stackalloc int[RidgeCapacity.Participants]')))

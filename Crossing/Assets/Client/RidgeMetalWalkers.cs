@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Args = UnityEngine.GraphicsBuffer.IndirectDrawIndexedArgs;
@@ -63,6 +64,8 @@ namespace Crossing
             public long Direct, Mirror, ShadowOnly, MirrorShadowOnly, Motion, MainRendered, MirrorRendered;
             public long BytesCopied, BytesUploaded, BytesRead, DirtyRanges, Busy, Readbacks, Pending, Waits, Fences, Errors;
             public long ConstantWrites, Witnesses;
+            public long NativeSelections, NativeMirrors, ReleasedMirrors, NativeRows, NativeDirtyRows;
+            public long DensePublishes, SparsePublishes, StablePublishes;
             public int PageDepth;
             public long TailMarkers, LateInvalidations;
         }
@@ -108,14 +111,16 @@ namespace Crossing
         private sealed class MetalWalkers : IDisposable
         {
             private readonly RidgeWalkerCompute compute = new();
-            private readonly RidgeMetalFrame owner = new();
+            private readonly RidgeMetalFrame owner;
             private readonly RidgeMetalTable<RidgeWalkerCompute.Input> sweeps;
             private readonly RidgeMetalTable<RidgeMetalPose> poses;
             private readonly RidgeMetalTable<uint> visible;
             private readonly RidgeMetalTable<Args> arguments;
-            private readonly RidgeWalkerCompute.Input[] inputs = new RidgeWalkerCompute.Input[Capacity];
-            private readonly RidgeMetalPose[] packed = new RidgeMetalPose[Capacity];
-            internal readonly bool[] Selected = new bool[Capacity];
+            // CPU scratch ends at SetData. Witnesses take their own ordinal
+            // snapshots synchronously and never borrow these columns.
+            private NativeArray<RidgeWalkerCompute.Input> inputs;
+            private NativeArray<RidgeMetalPose> packed;
+            internal NativeBitArray Selected;
             private RidgeMetalMaterials? materials;
             private readonly MaterialPropertyBlock props = new();
             private int retained;
@@ -138,13 +143,21 @@ namespace Crossing
 
             internal MetalWalkers()
             {
-                sweeps = new(owner);
-                poses = new(owner);
-                visible = new(owner);
-                arguments = new(owner,GraphicsBuffer.Target.Structured | GraphicsBuffer.Target.IndirectArguments);
+                owner = new RidgeMetalFrame();
+                try
+                {
+                    inputs = new NativeArray<RidgeWalkerCompute.Input>(Capacity,Allocator.Persistent);
+                    packed = new NativeArray<RidgeMetalPose>(Capacity,Allocator.Persistent);
+                    Selected = new NativeBitArray(Capacity,Allocator.Persistent,NativeArrayOptions.ClearMemory);
+                    sweeps = new(owner);
+                    poses = new(owner);
+                    visible = new(owner);
+                    arguments = new(owner,GraphicsBuffer.Target.Structured | GraphicsBuffer.Target.IndirectArguments);
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-                if (Verify) RenderPipelineManager.endCameraRendering += Rendered;
+                    if (Verify) RenderPipelineManager.endCameraRendering += Rendered;
 #endif
+                }
+                catch { Dispose(); throw; }
             }
 
             internal void Begin(RidgeCompany company)
@@ -153,9 +166,13 @@ namespace Crossing
                 bool any = false;
                 for (int i = 0; i < company.projection.Count; i++)
                 {
-                    Selected[i] = company.EligibleForMetal(i);
-                    any |= Selected[i];
+                    bool eligible = company.EligibleForMetal(i);
+                    Selected.Set(i,eligible);
+                    any |= eligible;
                 }
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                data.NativeSelections += company.projection.Count;
+#endif
                 if (!any) return;
                 Active = owner.TryBegin(company.frame.Session);
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
@@ -180,7 +197,7 @@ namespace Crossing
 #endif
                 for (int i = 0; i < count; i++)
                 {
-                    if (!Selected[i])
+                    if (!Selected.IsSet(i))
                     {
                         inputs[i] = default;
                         packed[i] = default;
@@ -289,9 +306,9 @@ namespace Crossing
             {
                 if (retained == 0) return;
                 Active = false;
-                Array.Clear(inputs,0,retained);
-                Array.Clear(packed,0,retained);
-                Array.Clear(Selected,0,retained);
+                inputs.AsSpan().Slice(0,retained).Clear();
+                packed.AsSpan().Slice(0,retained).Clear();
+                Selected.Clear();
                 retained = 0;
                 props.Clear();
                 var held = materials;
@@ -308,8 +325,17 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 if (Verify) RenderPipelineManager.endCameraRendering -= Rendered;
 #endif
-                Clear();
-                owner.Dispose();
+                try { Clear(); }
+                finally
+                {
+                    try { owner.Dispose(); }
+                    finally
+                    {
+                        if (Selected.IsCreated) Selected.Dispose();
+                        if (packed.IsCreated) packed.Dispose();
+                        if (inputs.IsCreated) inputs.Dispose();
+                    }
+                }
             }
 
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
@@ -326,6 +352,13 @@ namespace Crossing
                     result.BytesCopied = owner.BytesCopied;
                     result.BytesUploaded = owner.BytesUploaded;
                     result.DirtyRanges = owner.DirtyRanges;
+                    result.NativeMirrors = owner.NativeMirrors;
+                    result.ReleasedMirrors = owner.ReleasedMirrors;
+                    result.NativeRows = owner.NativeRows;
+                    result.NativeDirtyRows = owner.NativeDirtyRows;
+                    result.DensePublishes = owner.DensePublishes;
+                    result.SparsePublishes = owner.SparsePublishes;
+                    result.StablePublishes = owner.StablePublishes;
                     result.Busy = owner.Busy;
                     result.PageDepth = owner.Depth;
                     result.TailMarkers = owner.TailMarkers;
@@ -360,7 +393,7 @@ namespace Crossing
                 var finish = owner.HoldReadback();
                 try
                 {
-                    compute.Verify(body,side,reflection,indices,args,count,first,inputs.AsSpan(0,count),
+                    compute.Verify(body,side,reflection,indices,args,count,first,inputs.AsReadOnlySpan().Slice(0,count),
                         (mismatch,color,shadow,bytes,exactOmission) =>
                         {
                             bool failed = color < 0 || shadow < 0;

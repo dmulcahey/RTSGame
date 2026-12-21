@@ -54,16 +54,24 @@ namespace Crossing
             this.rare = rare;
         }
 
-        public static RidgeRecruitment From(DuelView view)
+        public static RidgeRecruitment From(DuelView view) => Measure(view,null);
+
+        internal static RidgeRecruitment Measure(DuelView view,RidgeSeatOverview? overview)
         {
             var roster = new RidgeRecruitment(view.Seat, view.Config, view.Siege,
                 view.ResearchSite, view.Stock, view.Rare);
             foreach (var c in view.Contacts)
             {
-                if (c.Seat != view.Seat || c.Health <= 0) continue;
+                if (c.Seat != view.Seat) continue;
+                overview?.Observe(c);
+                if (c.Health <= 0) continue;
                 roster.AddActor(c.Id, c.Kind, c.BuildTicks);
                 if (c.Lab.Id != 0) roster.AddStudy(c.Id);
-                foreach (var job in c.Jobs) roster.AddJob(job.Kind);
+                foreach (var job in c.Jobs)
+                {
+                    roster.AddJob(job.Kind);
+                    overview?.ObserveJob(c,job);
+                }
             }
             foreach (var guest in view.Residents) roster.AddResident(guest.Kind);
             return roster;
@@ -171,10 +179,12 @@ namespace Crossing
             if (kind==Hull.Worker && RetrainId>0) donor=RetrainId;
             bool specialist=RidgeDesigns.Added(kind);
             Contact? best=null;
-            foreach (var site in view.Contacts)
+            // Prefer breaks equal queues by ID, independent of selection order.
+            foreach (int id in selected)
             {
-                if (site.Seat!=seat || site.Health<=0 || site.BuildTicks!=0 ||
-                    !Prefer(site,best) || !selected.Contains(site.Id)) continue;
+                var site=view.ReportedContact(id);
+                if (site==null || site.Seat!=seat || site.Health<=0 || site.BuildTicks!=0 ||
+                    !Prefer(site,best)) continue;
                 if (specialist ? RidgeDesigns.Eligible(view,site,kind,this).Length==0 :
                     Check(site,kind,donor>0)==Standby.Ready) best=site;
             }
@@ -283,7 +293,7 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        private RidgeRecruitment Recruitment(int seat)
+        internal RidgeRecruitment Recruitment(int seat)
         {
             var roster = new RidgeRecruitment(seat, Config, study[seat].Siege, study[seat].Site,
                 stock[seat], rare[seat]);

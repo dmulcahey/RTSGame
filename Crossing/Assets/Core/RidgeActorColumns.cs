@@ -1,11 +1,97 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
 namespace Crossing
 {
+    // The host supplies storage only. The same simulation owns every write
+    // and hands out read-only, phase-scoped spans to its consumers.
+    public interface IActorColumn<T> : IDisposable where T : unmanaged
+    {
+        Span<T> Span { get; }
+    }
+
+    public interface IActorAllocator
+    {
+        IActorColumn<T> Allocate<T>(int length) where T : unmanaged;
+    }
+
+    public sealed partial class RidgeWatch
+    {
+        public Duel.ActorLease OwnActorColumns(IActorAllocator allocator)
+        {
+            if(advancing!=null) throw new InvalidOperationException("A Watch producer owns the columns.");
+            var lease=new Duel.ActorLease(game,allocator,this);
+            if(cursor!=null) cursor.Columns=lease;
+            return lease;
+        }
+
+        internal void DetachColumns()
+        {
+            if(cursor!=null) cursor.Columns=null;
+        }
+    }
+
     public sealed partial class Duel
     {
+        // One lease covers one live match or a sequence of cursor worlds.
+        // Only the owner may retire it, after joined work and frozen reports.
+        public sealed class ActorLease : IDisposable
+        {
+            private readonly IActorAllocator allocator;
+            private readonly RidgeWatch? watch;
+            private ActorColumns? current;
+            private ulong positions,vitals;
+            public int Worlds { get; private set; }
+            public int Rows { get; private set; }
+            public ulong PositionWrites { get; private set; }
+            public ulong VitalWrites { get; private set; }
+
+            internal ActorLease(Duel game,IActorAllocator allocator,RidgeWatch? watch)
+            {
+                this.allocator=allocator ?? throw new ArgumentNullException(nameof(allocator));
+                this.watch=watch;
+                Replace(game);
+            }
+
+            internal void Replace(Duel game)
+            {
+                if(game.Phase!=RidgePhase.Idle) throw new InvalidOperationException("Simulation owns the columns.");
+                var next=game.units.Hot;
+                next.Bind(allocator);
+                Release();
+                current=next;
+                positions=next.PositionVersion;
+                vitals=next.VitalVersion;
+                Worlds++;
+            }
+
+            private void Release()
+            {
+                var old=current;
+                if(old==null) return;
+                current=null;
+                Rows=old.Count;
+                PositionWrites+=old.PositionVersion-positions;
+                VitalWrites+=old.VitalVersion-vitals;
+                old.Close();
+            }
+
+            public void Dispose()
+            {
+                if(current==null) return;
+                try { watch?.DrainLive(); }
+                finally
+                {
+                    watch?.DetachColumns();
+                    Release();
+                }
+            }
+        }
+
+        public ActorLease OwnActorColumns(IActorAllocator allocator) => new ActorLease(this,allocator,null);
+
         // Keys survive dense compaction. A newly attached actor always has a
         // fresh generation, even on re-entry with the same external ID. Keys
         // are local to one world and never enter saves, reports or commands.
@@ -299,163 +385,289 @@ namespace Crossing
                 return actor.Row;
             }
 
-            private double[] _X=Array.Empty<double>(), _Y=Array.Empty<double>();
-            private int[] _Heading=Array.Empty<int>(), _Maximum=Array.Empty<int>(), _Damage=Array.Empty<int>();
-            private int[] _Speed=Array.Empty<int>(), _Range=Array.Empty<int>(), _Period=Array.Empty<int>();
-            private int[] _Health=Array.Empty<int>(), _Pending=Array.Empty<int>(), _Cooldown=Array.Empty<int>();
-            private int[] _TargetX=Array.Empty<int>(), _TargetY=Array.Empty<int>(), _FiringAt=Array.Empty<int>();
-            private int[] _Retry=Array.Empty<int>(), _Stalled=Array.Empty<int>(), _AvoidId=Array.Empty<int>();
-            private int[] _Turn=Array.Empty<int>(), _AttackId=Array.Empty<int>(), _PursueAt=Array.Empty<int>();
-            private int[] _NodeId=Array.Empty<int>(), _Cargo=Array.Empty<int>(), _CargoKind=Array.Empty<int>();
-            private int[] _BuildTicks=Array.Empty<int>(), _QueueTicks=Array.Empty<int>(), _WorkTicks=Array.Empty<int>();
-            private int[] _LoadNode=Array.Empty<int>(), _Slot=Array.Empty<int>(), _Receiver=Array.Empty<int>();
-            private int[] _ServiceAt=Array.Empty<int>(), _GatherLoad=Array.Empty<int>(), _FaceX=Array.Empty<int>();
-            private int[] _FaceY=Array.Empty<int>(), _EscortId=Array.Empty<int>();
-            private Work[] _State=Array.Empty<Work>();
+            // Exactly one backing store per column. Neither the host nor the
+            // player converts the roster on a simulation or publication tick.
+            private readonly struct Column<T> where T : unmanaged
+            {
+                private readonly T[]? managed;
+                private readonly IActorColumn<T>? owned;
+                internal Column(T[] values) { managed=values; owned=null; }
+                internal Column(IActorColumn<T> values) { owned=values; managed=null; }
+                internal Span<T> Span => owned!=null ? owned.Span : managed.AsSpan();
+            }
 
-            internal ReadOnlySpan<double> X => _X.AsSpan(0,count);
+            // A failed grow or initial attachment must leave the old directory,
+            // row payloads and generations intact. Publish after the full copy.
+            private sealed class Storage : IDisposable
+            {
+                private readonly List<IDisposable>? owned;
+                internal readonly Column<double> X, Y;
+                internal readonly Column<int> Heading, Maximum, Damage;
+                internal readonly Column<int> Speed, Range, Period;
+                internal readonly Column<int> Health, Pending, Cooldown;
+                internal readonly Column<int> TargetX, TargetY, FiringAt;
+                internal readonly Column<int> Retry, Stalled, AvoidId;
+                internal readonly Column<int> Turn, AttackId, PursueAt;
+                internal readonly Column<int> NodeId, Cargo, CargoKind;
+                internal readonly Column<int> BuildTicks, QueueTicks, WorkTicks;
+                internal readonly Column<int> LoadNode, Slot, Receiver;
+                internal readonly Column<int> ServiceAt, GatherLoad, FaceX;
+                internal readonly Column<int> FaceY, EscortId;
+                internal readonly Column<Work> State;
+
+                internal readonly Column<uint> Knowledge;
+
+                internal Storage(int size,int count,Storage? old,IActorAllocator? allocator)
+                {
+                    if(allocator!=null) owned=new List<IDisposable>();
+                    Column<T> Create<T>(Column<T> source,int length,int used) where T : unmanaged
+                    {
+                        if(length==0) return new Column<T>(Array.Empty<T>());
+                        Column<T> next;
+                        if(allocator==null) next=new Column<T>(new T[length]);
+                        else
+                        {
+                            var block=allocator.Allocate<T>(length);
+                            try { owned!.Add(block); }
+                            catch { block.Dispose(); throw; }
+                            next=new Column<T>(block);
+                            if(next.Span.Length!=length)
+                                throw new InvalidOperationException("Invalid actor column capacity.");
+                        }
+                        if(used!=0) source.Span.Slice(0,used).CopyTo(next.Span);
+                        return next;
+                    }
+                    try
+                    {
+                        X=Create<double>(old?.X ?? default,size,count);
+                        Y=Create<double>(old?.Y ?? default,size,count);
+                        Heading=Create<int>(old?.Heading ?? default,size,count);
+                        Maximum=Create<int>(old?.Maximum ?? default,size,count);
+                        Damage=Create<int>(old?.Damage ?? default,size,count);
+                        Speed=Create<int>(old?.Speed ?? default,size,count);
+                        Range=Create<int>(old?.Range ?? default,size,count);
+                        Period=Create<int>(old?.Period ?? default,size,count);
+                        Health=Create<int>(old?.Health ?? default,size,count);
+                        Pending=Create<int>(old?.Pending ?? default,size,count);
+                        Cooldown=Create<int>(old?.Cooldown ?? default,size,count);
+                        TargetX=Create<int>(old?.TargetX ?? default,size,count);
+                        TargetY=Create<int>(old?.TargetY ?? default,size,count);
+                        FiringAt=Create<int>(old?.FiringAt ?? default,size,count);
+                        Retry=Create<int>(old?.Retry ?? default,size,count);
+                        Stalled=Create<int>(old?.Stalled ?? default,size,count);
+                        AvoidId=Create<int>(old?.AvoidId ?? default,size,count);
+                        Turn=Create<int>(old?.Turn ?? default,size,count);
+                        AttackId=Create<int>(old?.AttackId ?? default,size,count);
+                        PursueAt=Create<int>(old?.PursueAt ?? default,size,count);
+                        NodeId=Create<int>(old?.NodeId ?? default,size,count);
+                        Cargo=Create<int>(old?.Cargo ?? default,size,count);
+                        CargoKind=Create<int>(old?.CargoKind ?? default,size,count);
+                        BuildTicks=Create<int>(old?.BuildTicks ?? default,size,count);
+                        QueueTicks=Create<int>(old?.QueueTicks ?? default,size,count);
+                        WorkTicks=Create<int>(old?.WorkTicks ?? default,size,count);
+                        LoadNode=Create<int>(old?.LoadNode ?? default,size,count);
+                        Slot=Create<int>(old?.Slot ?? default,size,count);
+                        Receiver=Create<int>(old?.Receiver ?? default,size,count);
+                        ServiceAt=Create<int>(old?.ServiceAt ?? default,size,count);
+                        GatherLoad=Create<int>(old?.GatherLoad ?? default,size,count);
+                        FaceX=Create<int>(old?.FaceX ?? default,size,count);
+                        FaceY=Create<int>(old?.FaceY ?? default,size,count);
+                        EscortId=Create<int>(old?.EscortId ?? default,size,count);
+                        State=Create<Work>(old?.State ?? default,size,count);
+                        Knowledge=Create<uint>(old?.Knowledge ?? default,CandidateWords(size),CandidateWords(count));
+                        Knowledge.Span.Slice(CandidateWords(count)).Clear();
+                    }
+                    catch { Dispose(); throw; }
+                }
+
+                public void Dispose()
+                {
+                    if(owned==null) return;
+                    foreach(var block in owned) block.Dispose();
+                    owned.Clear();
+                }
+            }
+
+            private static readonly Storage empty=new Storage(0,0,null,null);
+            private Storage data=empty;
+            private IActorAllocator? allocator;
+            private bool closed;
+            private Span<uint> Knowledge => data.Knowledge.Span;
+            internal ulong KnowledgeVersion { get; private set; }
+            internal ReadOnlySpan<uint> KnowledgeDirty => Knowledge.Slice(0,CandidateWords(count));
+            internal void ClearKnowledgeDirty() => Knowledge.Slice(0,CandidateWords(count)).Clear();
+            internal void DirtyKnowledge(int row)
+            {
+                if((uint)row>=(uint)count) throw new ArgumentOutOfRangeException(nameof(row));
+                Knowledge[row>>5]|=1u<<(row&31);
+                KnowledgeVersion++;
+            }
+
+            internal void Bind(IActorAllocator source)
+            {
+                if(closed) throw new ObjectDisposedException(nameof(ActorColumns));
+                if(allocator!=null) throw new InvalidOperationException("Actor columns already owned.");
+                data=new Storage(packed.Length,count,data,source);
+                allocator=source;
+            }
+
+            internal void Close()
+            {
+                closed=true;
+                var old=data;
+                data=empty;
+                allocator=null;
+                old.Dispose();
+            }
+
+            internal ReadOnlySpan<double> X => data.X.Span.Slice(0,count);
             internal void SetX(Unit actor,double value)
             {
-                ref var current=ref _X[Live(actor)];
+                ref var current=ref data.X.Span[Live(actor)];
                 if(current!=value)
                 {
                     PositionVersion++;
+                    if(Round(current)!=Round(value)) DirtyKnowledge(actor.Row);
                     if(actor.Emitting) owner.SignalMoved(actor);
                 }
                 current=value;
             }
-            internal ReadOnlySpan<double> Y => _Y.AsSpan(0,count);
+            internal ReadOnlySpan<double> Y => data.Y.Span.Slice(0,count);
             internal void SetY(Unit actor,double value)
             {
-                ref var current=ref _Y[Live(actor)];
+                ref var current=ref data.Y.Span[Live(actor)];
                 if(current!=value)
                 {
                     PositionVersion++;
+                    if(Round(current)!=Round(value)) DirtyKnowledge(actor.Row);
                     if(actor.Emitting) owner.SignalMoved(actor);
                 }
                 current=value;
             }
-            internal ReadOnlySpan<int> Heading => _Heading.AsSpan(0,count);
-            internal void SetHeading(Unit actor,int value) => _Heading[Live(actor)]=value;
-            internal ReadOnlySpan<int> Maximum => _Maximum.AsSpan(0,count);
-            internal void SetMaximum(Unit actor,int value) => _Maximum[Live(actor)]=value;
-            internal ReadOnlySpan<int> Damage => _Damage.AsSpan(0,count);
-            internal void SetDamage(Unit actor,int value) => _Damage[Live(actor)]=value;
-            internal ReadOnlySpan<int> Speed => _Speed.AsSpan(0,count);
-            internal void SetSpeed(Unit actor,int value) => _Speed[Live(actor)]=value;
-            internal ReadOnlySpan<int> Range => _Range.AsSpan(0,count);
-            internal void SetRange(Unit actor,int value) => _Range[Live(actor)]=value;
-            internal ReadOnlySpan<int> Period => _Period.AsSpan(0,count);
-            internal void SetPeriod(Unit actor,int value) => _Period[Live(actor)]=value;
-            internal ReadOnlySpan<int> Health => _Health.AsSpan(0,count);
+            internal ReadOnlySpan<int> Heading => data.Heading.Span.Slice(0,count);
+            internal void SetHeading(Unit actor,int value)
+            {
+                int row=Live(actor);
+                ref var current=ref data.Heading.Span[row];
+                if(current==value) return;
+                current=value;
+                DirtyKnowledge(row);
+            }
+            internal ReadOnlySpan<int> Maximum => data.Maximum.Span.Slice(0,count);
+            internal void SetMaximum(Unit actor,int value) => data.Maximum.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> Damage => data.Damage.Span.Slice(0,count);
+            internal void SetDamage(Unit actor,int value) => data.Damage.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> Speed => data.Speed.Span.Slice(0,count);
+            internal void SetSpeed(Unit actor,int value) => data.Speed.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> Range => data.Range.Span.Slice(0,count);
+            internal void SetRange(Unit actor,int value) => data.Range.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> Period => data.Period.Span.Slice(0,count);
+            internal void SetPeriod(Unit actor,int value) => data.Period.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> Health => data.Health.Span.Slice(0,count);
             internal void SetHealth(Unit actor,int value)
             {
-                ref var current=ref _Health[Live(actor)];
+                ref var current=ref data.Health.Span[Live(actor)];
+                if((current<=0)!=(value<=0)) DirtyKnowledge(actor.Row);
                 if(current!=value) VitalVersion++;
                 current=value;
             }
-            internal ReadOnlySpan<int> Pending => _Pending.AsSpan(0,count);
-            internal void SetPending(Unit actor,int value) => _Pending[Live(actor)]=value;
-            internal ReadOnlySpan<int> Cooldown => _Cooldown.AsSpan(0,count);
-            internal void SetCooldown(Unit actor,int value) => _Cooldown[Live(actor)]=value;
-            internal ReadOnlySpan<int> TargetX => _TargetX.AsSpan(0,count);
-            internal void SetTargetX(Unit actor,int value) => _TargetX[Live(actor)]=value;
-            internal ReadOnlySpan<int> TargetY => _TargetY.AsSpan(0,count);
-            internal void SetTargetY(Unit actor,int value) => _TargetY[Live(actor)]=value;
-            internal ReadOnlySpan<int> FiringAt => _FiringAt.AsSpan(0,count);
-            internal void SetFiringAt(Unit actor,int value) => _FiringAt[Live(actor)]=value;
-            internal ReadOnlySpan<int> Retry => _Retry.AsSpan(0,count);
-            internal void SetRetry(Unit actor,int value) => _Retry[Live(actor)]=value;
-            internal ReadOnlySpan<int> Stalled => _Stalled.AsSpan(0,count);
-            internal void SetStalled(Unit actor,int value) => _Stalled[Live(actor)]=value;
-            internal ReadOnlySpan<int> AvoidId => _AvoidId.AsSpan(0,count);
-            internal void SetAvoidId(Unit actor,int value) => _AvoidId[Live(actor)]=value;
-            internal ReadOnlySpan<int> Turn => _Turn.AsSpan(0,count);
-            internal void SetTurn(Unit actor,int value) => _Turn[Live(actor)]=value;
-            internal ReadOnlySpan<int> AttackId => _AttackId.AsSpan(0,count);
-            internal void SetAttackId(Unit actor,int value) => _AttackId[Live(actor)]=value;
-            internal ReadOnlySpan<int> PursueAt => _PursueAt.AsSpan(0,count);
-            internal void SetPursueAt(Unit actor,int value) => _PursueAt[Live(actor)]=value;
-            internal ReadOnlySpan<int> NodeId => _NodeId.AsSpan(0,count);
-            internal void SetNodeId(Unit actor,int value) => _NodeId[Live(actor)]=value;
-            internal ReadOnlySpan<int> Cargo => _Cargo.AsSpan(0,count);
-            internal void SetCargo(Unit actor,int value) => _Cargo[Live(actor)]=value;
-            internal ReadOnlySpan<int> CargoKind => _CargoKind.AsSpan(0,count);
-            internal void SetCargoKind(Unit actor,int value) => _CargoKind[Live(actor)]=value;
-            internal ReadOnlySpan<int> BuildTicks => _BuildTicks.AsSpan(0,count);
+            internal ReadOnlySpan<int> Pending => data.Pending.Span.Slice(0,count);
+            internal void SetPending(Unit actor,int value) => data.Pending.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> Cooldown => data.Cooldown.Span.Slice(0,count);
+            internal void SetCooldown(Unit actor,int value) => data.Cooldown.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> TargetX => data.TargetX.Span.Slice(0,count);
+            internal void SetTargetX(Unit actor,int value) => data.TargetX.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> TargetY => data.TargetY.Span.Slice(0,count);
+            internal void SetTargetY(Unit actor,int value) => data.TargetY.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> FiringAt => data.FiringAt.Span.Slice(0,count);
+            internal void SetFiringAt(Unit actor,int value) => data.FiringAt.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> Retry => data.Retry.Span.Slice(0,count);
+            internal void SetRetry(Unit actor,int value) => data.Retry.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> Stalled => data.Stalled.Span.Slice(0,count);
+            internal void SetStalled(Unit actor,int value) => data.Stalled.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> AvoidId => data.AvoidId.Span.Slice(0,count);
+            internal void SetAvoidId(Unit actor,int value) => data.AvoidId.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> Turn => data.Turn.Span.Slice(0,count);
+            internal void SetTurn(Unit actor,int value) => data.Turn.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> AttackId => data.AttackId.Span.Slice(0,count);
+            internal void SetAttackId(Unit actor,int value) => data.AttackId.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> PursueAt => data.PursueAt.Span.Slice(0,count);
+            internal void SetPursueAt(Unit actor,int value) => data.PursueAt.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> NodeId => data.NodeId.Span.Slice(0,count);
+            internal void SetNodeId(Unit actor,int value) => data.NodeId.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> Cargo => data.Cargo.Span.Slice(0,count);
+            internal void SetCargo(Unit actor,int value) => data.Cargo.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> CargoKind => data.CargoKind.Span.Slice(0,count);
+            internal void SetCargoKind(Unit actor,int value) => data.CargoKind.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> BuildTicks => data.BuildTicks.Span.Slice(0,count);
             internal void SetBuildTicks(Unit actor,int value)
             {
-                ref var current=ref _BuildTicks[Live(actor)];
+                ref var current=ref data.BuildTicks.Span[Live(actor)];
+                if((current==0)!=(value==0)) DirtyKnowledge(actor.Row);
                 if(current!=value) VitalVersion++;
                 current=value;
             }
-            internal ReadOnlySpan<int> QueueTicks => _QueueTicks.AsSpan(0,count);
-            internal void SetQueueTicks(Unit actor,int value) => _QueueTicks[Live(actor)]=value;
-            internal ReadOnlySpan<int> WorkTicks => _WorkTicks.AsSpan(0,count);
-            internal void SetWorkTicks(Unit actor,int value) => _WorkTicks[Live(actor)]=value;
-            internal ReadOnlySpan<int> LoadNode => _LoadNode.AsSpan(0,count);
-            internal void SetLoadNode(Unit actor,int value) => _LoadNode[Live(actor)]=value;
-            internal ReadOnlySpan<int> Slot => _Slot.AsSpan(0,count);
-            internal void SetSlot(Unit actor,int value) => _Slot[Live(actor)]=value;
-            internal ReadOnlySpan<int> Receiver => _Receiver.AsSpan(0,count);
-            internal void SetReceiver(Unit actor,int value) => _Receiver[Live(actor)]=value;
-            internal ReadOnlySpan<int> ServiceAt => _ServiceAt.AsSpan(0,count);
-            internal void SetServiceAt(Unit actor,int value) => _ServiceAt[Live(actor)]=value;
-            internal ReadOnlySpan<int> GatherLoad => _GatherLoad.AsSpan(0,count);
-            internal void SetGatherLoad(Unit actor,int value) => _GatherLoad[Live(actor)]=value;
-            internal ReadOnlySpan<int> FaceX => _FaceX.AsSpan(0,count);
-            internal void SetFaceX(Unit actor,int value) => _FaceX[Live(actor)]=value;
-            internal ReadOnlySpan<int> FaceY => _FaceY.AsSpan(0,count);
-            internal void SetFaceY(Unit actor,int value) => _FaceY[Live(actor)]=value;
-            internal ReadOnlySpan<int> EscortId => _EscortId.AsSpan(0,count);
-            internal void SetEscortId(Unit actor,int value) => _EscortId[Live(actor)]=value;
-            internal ReadOnlySpan<Work> State => _State.AsSpan(0,count);
-            internal void SetState(Unit actor,Work value) => _State[Live(actor)]=value;
+            internal ReadOnlySpan<int> QueueTicks => data.QueueTicks.Span.Slice(0,count);
+            internal void SetQueueTicks(Unit actor,int value) => data.QueueTicks.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> WorkTicks => data.WorkTicks.Span.Slice(0,count);
+            internal void SetWorkTicks(Unit actor,int value) => data.WorkTicks.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> LoadNode => data.LoadNode.Span.Slice(0,count);
+            internal void SetLoadNode(Unit actor,int value) => data.LoadNode.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> Slot => data.Slot.Span.Slice(0,count);
+            internal void SetSlot(Unit actor,int value) => data.Slot.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> Receiver => data.Receiver.Span.Slice(0,count);
+            internal void SetReceiver(Unit actor,int value) => data.Receiver.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> ServiceAt => data.ServiceAt.Span.Slice(0,count);
+            internal void SetServiceAt(Unit actor,int value) => data.ServiceAt.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> GatherLoad => data.GatherLoad.Span.Slice(0,count);
+            internal void SetGatherLoad(Unit actor,int value) => data.GatherLoad.Span[Live(actor)]=value;
+            internal ReadOnlySpan<int> FaceX => data.FaceX.Span.Slice(0,count);
+            internal void SetFaceX(Unit actor,int value)
+            {
+                int row=Live(actor);
+                ref var current=ref data.FaceX.Span[row];
+                if(current==value) return;
+                current=value;
+                DirtyKnowledge(row);
+            }
+            internal ReadOnlySpan<int> FaceY => data.FaceY.Span.Slice(0,count);
+            internal void SetFaceY(Unit actor,int value)
+            {
+                int row=Live(actor);
+                ref var current=ref data.FaceY.Span[row];
+                if(current==value) return;
+                current=value;
+                DirtyKnowledge(row);
+            }
+            internal ReadOnlySpan<int> EscortId => data.EscortId.Span.Slice(0,count);
+            internal void SetEscortId(Unit actor,int value) => data.EscortId.Span[Live(actor)]=value;
+            internal ReadOnlySpan<Work> State => data.State.Span.Slice(0,count);
+            internal void SetState(Unit actor,Work value)
+            {
+                int row=Live(actor);
+                ref var current=ref data.State.Span[row];
+                if(current==value) return;
+                current=value;
+                DirtyKnowledge(row);
+            }
 
             internal void Reserve(int size)
             {
+                if(closed) throw new ObjectDisposedException(nameof(ActorColumns));
                 if(size<=packed.Length) return;
                 int n=Math.Max(size,packed.Length==0 ? ActorRoster.IndexFrom : checked(2*packed.Length));
-                Array.Resize(ref packed,n);
+                // packed.Length commits the capacity. A failure growing a
+                // directory array can leave spare capacity, never live rows.
                 Array.Resize(ref slots,n);
                 Array.Resize(ref free,n);
                 Array.Resize(ref order,n);
                 Array.Resize(ref rank,n);
-                Array.Resize(ref _X,n);
-                Array.Resize(ref _Y,n);
-                Array.Resize(ref _Heading,n);
-                Array.Resize(ref _Maximum,n);
-                Array.Resize(ref _Damage,n);
-                Array.Resize(ref _Speed,n);
-                Array.Resize(ref _Range,n);
-                Array.Resize(ref _Period,n);
-                Array.Resize(ref _Health,n);
-                Array.Resize(ref _Pending,n);
-                Array.Resize(ref _Cooldown,n);
-                Array.Resize(ref _TargetX,n);
-                Array.Resize(ref _TargetY,n);
-                Array.Resize(ref _FiringAt,n);
-                Array.Resize(ref _Retry,n);
-                Array.Resize(ref _Stalled,n);
-                Array.Resize(ref _AvoidId,n);
-                Array.Resize(ref _Turn,n);
-                Array.Resize(ref _AttackId,n);
-                Array.Resize(ref _PursueAt,n);
-                Array.Resize(ref _NodeId,n);
-                Array.Resize(ref _Cargo,n);
-                Array.Resize(ref _CargoKind,n);
-                Array.Resize(ref _BuildTicks,n);
-                Array.Resize(ref _QueueTicks,n);
-                Array.Resize(ref _WorkTicks,n);
-                Array.Resize(ref _LoadNode,n);
-                Array.Resize(ref _Slot,n);
-                Array.Resize(ref _Receiver,n);
-                Array.Resize(ref _ServiceAt,n);
-                Array.Resize(ref _GatherLoad,n);
-                Array.Resize(ref _FaceX,n);
-                Array.Resize(ref _FaceY,n);
-                Array.Resize(ref _EscortId,n);
-                Array.Resize(ref _State,n);
+                var replacement=new Storage(n,count,data,allocator);
+                try { Array.Resize(ref packed,n); }
+                catch { replacement.Dispose(); throw; }
+                var previous=data;
+                data=replacement;
+                previous.Dispose();
             }
 
             internal void Add(Unit actor)
@@ -477,7 +689,7 @@ namespace Crossing
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             internal Unit? Resolve(in ActorKey key)
             {
-                if(key.Owner!=this || (uint)key.Slot>=(uint)slots.Length) return null;
+                if(closed || key.Owner!=this || (uint)key.Slot>=(uint)slots.Length) return null;
                 var actor=slots[key.Slot];
                 return actor!=null && actor.Generation==key.Generation ? actor : null;
             }
@@ -501,7 +713,7 @@ namespace Crossing
                 {
                     int row=order[i];
                     var actor=packed[row]!;
-                    if(match==null ? _Health[row]<=0 : match(actor))
+                    if(match==null ? data.Health.Span[row]<=0 : match(actor))
                     {
                         Release(actor,match!=null);
                         continue;
@@ -540,56 +752,61 @@ namespace Crossing
                     moved.MoveLast(row);
                     packed[row]=moved;
                 }
+                Knowledge[last>>5]&=~(1u<<(last&31));
                 packed[last]=null;
             }
 
             internal void Store(int i,in ValuesRow seed)
             {
-                _X[i]=seed.X; _Y[i]=seed.Y; _Heading[i]=seed.Heading; _Maximum[i]=seed.Maximum;
-                _Damage[i]=seed.Damage; _Speed[i]=seed.Speed; _Range[i]=seed.Range;
-                _Period[i]=seed.Period; _Health[i]=seed.Health; _Pending[i]=seed.Pending;
-                _Cooldown[i]=seed.Cooldown; _TargetX[i]=seed.TargetX; _TargetY[i]=seed.TargetY;
-                _FiringAt[i]=seed.FiringAt; _Retry[i]=seed.Retry; _Stalled[i]=seed.Stalled;
-                _AvoidId[i]=seed.AvoidId; _Turn[i]=seed.Turn; _AttackId[i]=seed.AttackId;
-                _PursueAt[i]=seed.PursueAt; _NodeId[i]=seed.NodeId; _Cargo[i]=seed.Cargo;
-                _CargoKind[i]=seed.CargoKind; _BuildTicks[i]=seed.BuildTicks;
-                _QueueTicks[i]=seed.QueueTicks; _WorkTicks[i]=seed.WorkTicks;
-                _LoadNode[i]=seed.LoadNode; _Slot[i]=seed.Slot; _Receiver[i]=seed.Receiver;
-                _ServiceAt[i]=seed.ServiceAt; _GatherLoad[i]=seed.GatherLoad; _FaceX[i]=seed.FaceX;
-                _FaceY[i]=seed.FaceY; _EscortId[i]=seed.EscortId; _State[i]=seed.State;
+                Knowledge[i>>5]&=~(1u<<(i&31));
+                data.X.Span[i]=seed.X; data.Y.Span[i]=seed.Y; data.Heading.Span[i]=seed.Heading; data.Maximum.Span[i]=seed.Maximum;
+                data.Damage.Span[i]=seed.Damage; data.Speed.Span[i]=seed.Speed; data.Range.Span[i]=seed.Range;
+                data.Period.Span[i]=seed.Period; data.Health.Span[i]=seed.Health; data.Pending.Span[i]=seed.Pending;
+                data.Cooldown.Span[i]=seed.Cooldown; data.TargetX.Span[i]=seed.TargetX; data.TargetY.Span[i]=seed.TargetY;
+                data.FiringAt.Span[i]=seed.FiringAt; data.Retry.Span[i]=seed.Retry; data.Stalled.Span[i]=seed.Stalled;
+                data.AvoidId.Span[i]=seed.AvoidId; data.Turn.Span[i]=seed.Turn; data.AttackId.Span[i]=seed.AttackId;
+                data.PursueAt.Span[i]=seed.PursueAt; data.NodeId.Span[i]=seed.NodeId; data.Cargo.Span[i]=seed.Cargo;
+                data.CargoKind.Span[i]=seed.CargoKind; data.BuildTicks.Span[i]=seed.BuildTicks;
+                data.QueueTicks.Span[i]=seed.QueueTicks; data.WorkTicks.Span[i]=seed.WorkTicks;
+                data.LoadNode.Span[i]=seed.LoadNode; data.Slot.Span[i]=seed.Slot; data.Receiver.Span[i]=seed.Receiver;
+                data.ServiceAt.Span[i]=seed.ServiceAt; data.GatherLoad.Span[i]=seed.GatherLoad; data.FaceX.Span[i]=seed.FaceX;
+                data.FaceY.Span[i]=seed.FaceY; data.EscortId.Span[i]=seed.EscortId; data.State.Span[i]=seed.State;
             }
 
             internal void Read(int i,out ValuesRow seed)
             {
-                seed.X=_X[i]; seed.Y=_Y[i]; seed.Heading=_Heading[i]; seed.Maximum=_Maximum[i];
-                seed.Damage=_Damage[i]; seed.Speed=_Speed[i]; seed.Range=_Range[i];
-                seed.Period=_Period[i]; seed.Health=_Health[i]; seed.Pending=_Pending[i];
-                seed.Cooldown=_Cooldown[i]; seed.TargetX=_TargetX[i]; seed.TargetY=_TargetY[i];
-                seed.FiringAt=_FiringAt[i]; seed.Retry=_Retry[i]; seed.Stalled=_Stalled[i];
-                seed.AvoidId=_AvoidId[i]; seed.Turn=_Turn[i]; seed.AttackId=_AttackId[i];
-                seed.PursueAt=_PursueAt[i]; seed.NodeId=_NodeId[i]; seed.Cargo=_Cargo[i];
-                seed.CargoKind=_CargoKind[i]; seed.BuildTicks=_BuildTicks[i];
-                seed.QueueTicks=_QueueTicks[i]; seed.WorkTicks=_WorkTicks[i];
-                seed.LoadNode=_LoadNode[i]; seed.Slot=_Slot[i]; seed.Receiver=_Receiver[i];
-                seed.ServiceAt=_ServiceAt[i]; seed.GatherLoad=_GatherLoad[i]; seed.FaceX=_FaceX[i];
-                seed.FaceY=_FaceY[i]; seed.EscortId=_EscortId[i]; seed.State=_State[i];
+                seed.X=data.X.Span[i]; seed.Y=data.Y.Span[i]; seed.Heading=data.Heading.Span[i]; seed.Maximum=data.Maximum.Span[i];
+                seed.Damage=data.Damage.Span[i]; seed.Speed=data.Speed.Span[i]; seed.Range=data.Range.Span[i];
+                seed.Period=data.Period.Span[i]; seed.Health=data.Health.Span[i]; seed.Pending=data.Pending.Span[i];
+                seed.Cooldown=data.Cooldown.Span[i]; seed.TargetX=data.TargetX.Span[i]; seed.TargetY=data.TargetY.Span[i];
+                seed.FiringAt=data.FiringAt.Span[i]; seed.Retry=data.Retry.Span[i]; seed.Stalled=data.Stalled.Span[i];
+                seed.AvoidId=data.AvoidId.Span[i]; seed.Turn=data.Turn.Span[i]; seed.AttackId=data.AttackId.Span[i];
+                seed.PursueAt=data.PursueAt.Span[i]; seed.NodeId=data.NodeId.Span[i]; seed.Cargo=data.Cargo.Span[i];
+                seed.CargoKind=data.CargoKind.Span[i]; seed.BuildTicks=data.BuildTicks.Span[i];
+                seed.QueueTicks=data.QueueTicks.Span[i]; seed.WorkTicks=data.WorkTicks.Span[i];
+                seed.LoadNode=data.LoadNode.Span[i]; seed.Slot=data.Slot.Span[i]; seed.Receiver=data.Receiver.Span[i];
+                seed.ServiceAt=data.ServiceAt.Span[i]; seed.GatherLoad=data.GatherLoad.Span[i]; seed.FaceX=data.FaceX.Span[i];
+                seed.FaceY=data.FaceY.Span[i]; seed.EscortId=data.EscortId.Span[i]; seed.State=data.State.Span[i];
             }
 
             internal void Move(int from,int to)
             {
-                _X[to]=_X[from]; _Y[to]=_Y[from]; _Heading[to]=_Heading[from];
-                _Maximum[to]=_Maximum[from]; _Damage[to]=_Damage[from]; _Speed[to]=_Speed[from];
-                _Range[to]=_Range[from]; _Period[to]=_Period[from]; _Health[to]=_Health[from];
-                _Pending[to]=_Pending[from]; _Cooldown[to]=_Cooldown[from]; _TargetX[to]=_TargetX[from];
-                _TargetY[to]=_TargetY[from]; _FiringAt[to]=_FiringAt[from]; _Retry[to]=_Retry[from];
-                _Stalled[to]=_Stalled[from]; _AvoidId[to]=_AvoidId[from]; _Turn[to]=_Turn[from];
-                _AttackId[to]=_AttackId[from]; _PursueAt[to]=_PursueAt[from]; _NodeId[to]=_NodeId[from];
-                _Cargo[to]=_Cargo[from]; _CargoKind[to]=_CargoKind[from];
-                _BuildTicks[to]=_BuildTicks[from]; _QueueTicks[to]=_QueueTicks[from];
-                _WorkTicks[to]=_WorkTicks[from]; _LoadNode[to]=_LoadNode[from]; _Slot[to]=_Slot[from];
-                _Receiver[to]=_Receiver[from]; _ServiceAt[to]=_ServiceAt[from];
-                _GatherLoad[to]=_GatherLoad[from]; _FaceX[to]=_FaceX[from]; _FaceY[to]=_FaceY[from];
-                _EscortId[to]=_EscortId[from]; _State[to]=_State[from];
+                uint dirty=(Knowledge[from>>5]>>(from&31))&1u;
+                ref uint word=ref Knowledge[to>>5];
+                word=(word&~(1u<<(to&31)))|(dirty<<(to&31));
+                data.X.Span[to]=data.X.Span[from]; data.Y.Span[to]=data.Y.Span[from]; data.Heading.Span[to]=data.Heading.Span[from];
+                data.Maximum.Span[to]=data.Maximum.Span[from]; data.Damage.Span[to]=data.Damage.Span[from]; data.Speed.Span[to]=data.Speed.Span[from];
+                data.Range.Span[to]=data.Range.Span[from]; data.Period.Span[to]=data.Period.Span[from]; data.Health.Span[to]=data.Health.Span[from];
+                data.Pending.Span[to]=data.Pending.Span[from]; data.Cooldown.Span[to]=data.Cooldown.Span[from]; data.TargetX.Span[to]=data.TargetX.Span[from];
+                data.TargetY.Span[to]=data.TargetY.Span[from]; data.FiringAt.Span[to]=data.FiringAt.Span[from]; data.Retry.Span[to]=data.Retry.Span[from];
+                data.Stalled.Span[to]=data.Stalled.Span[from]; data.AvoidId.Span[to]=data.AvoidId.Span[from]; data.Turn.Span[to]=data.Turn.Span[from];
+                data.AttackId.Span[to]=data.AttackId.Span[from]; data.PursueAt.Span[to]=data.PursueAt.Span[from]; data.NodeId.Span[to]=data.NodeId.Span[from];
+                data.Cargo.Span[to]=data.Cargo.Span[from]; data.CargoKind.Span[to]=data.CargoKind.Span[from];
+                data.BuildTicks.Span[to]=data.BuildTicks.Span[from]; data.QueueTicks.Span[to]=data.QueueTicks.Span[from];
+                data.WorkTicks.Span[to]=data.WorkTicks.Span[from]; data.LoadNode.Span[to]=data.LoadNode.Span[from]; data.Slot.Span[to]=data.Slot.Span[from];
+                data.Receiver.Span[to]=data.Receiver.Span[from]; data.ServiceAt.Span[to]=data.ServiceAt.Span[from];
+                data.GatherLoad.Span[to]=data.GatherLoad.Span[from]; data.FaceX.Span[to]=data.FaceX.Span[from]; data.FaceY.Span[to]=data.FaceY.Span[from];
+                data.EscortId.Span[to]=data.EscortId.Span[from]; data.State.Span[to]=data.State.Span[from];
             }
         }
     }

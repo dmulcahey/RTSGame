@@ -30,7 +30,10 @@ namespace Crossing
         private static readonly FieldOp[] bailiff = { FieldOp.Dislodge };
         private static readonly FieldOp[] cancelCivic = { FieldOp.StandDown };
 
-        public static FieldOp[] CivicOptions(DuelView v, Contact actor)
+        public static FieldOp[] CivicOptions(DuelView v, Contact actor) =>
+            CivicOptions(new RuleQuery(v),actor);
+
+        private static FieldOp[] CivicOptions(RuleQuery v, Contact actor)
         {
             if (v.Own != Side.Custodians || actor.Seat != v.Seat || actor.BuildTicks != 0 || actor.Health <= 0)
                 return Array.Empty<FieldOp>();
@@ -80,15 +83,17 @@ namespace Crossing
 
         internal const int RampReach = 2 * RidgeSite.Access;
 
-        public static string CivicNeed(DuelView v, Contact actor, FieldOp op, int target)
+        public static string CivicNeed(DuelView v, Contact actor, FieldOp op, int target) =>
+            CivicNeed(new RuleQuery(v),actor,op,target);
+
+        private static string CivicNeed(RuleQuery v, Contact actor, FieldOp op, int target)
         {
             if (Array.IndexOf(CivicOptions(v, actor), op) < 0) return "Action unavailable";
             if (op is FieldOp.Treat or FieldOp.Repair or FieldOp.StandDown or FieldOp.Pack)
                 return target == 0 ? "" : "No target needed";
             if (actor.Kind != Hull.Clinic && actor.State != Work.Idle) return "Stop first";
             if (op == FieldOp.Deploy) return target == 0 ? "" : "No target needed";
-            Contact? other = null;
-            foreach (var c in v.Units) if (c.Id == target) { other = c; break; }
+            var other = v.Contact(target);
             if (other == null || other.Health <= 0 || other.BuildTicks != 0 || other.Id == actor.Id)
                 return "Select a completed target";
             if (op == FieldOp.Dislodge)
@@ -96,7 +101,7 @@ namespace Crossing
                 if (other.Seat == v.Seat || other.Kind is not (Hull.Worker or Hull.Scout or Hull.Patrol))
                     return "Select an enemy light machine";
                 bool obstructed = false;
-                foreach (var c in v.Units)
+                foreach (var c in v.OwnSites)
                     if (c.Seat == v.Seat && c.BuildTicks == 0 && c.Health > 0 &&
                         CivicExit(v.Layout, c.Kind, c.X, c.Y, other.Kind, other.X, other.Y,
                             c.Queued > 0 ? c.Next : Hull.Worker,c.Heading))
@@ -122,9 +127,7 @@ namespace Crossing
                     break;
                 case FieldOp.Evacuate:
                     if (other.Kind is not (Hull.Base or Hull.Depot) || other.HoldPost) return "Release a friendly post";
-                    foreach (var resident in v.Residents)
-                        if (resident.Host == target && !resident.Leaving) return "";
-                    return "No waiting residents";
+                    return v.HasResident(target,waiting:true) ? "" : "No waiting residents";
                 case FieldOp.BridgeKit:
                     if (other.Kind != Hull.Hall) return "Select a transit hall";
                     break;
@@ -328,19 +331,12 @@ namespace Crossing
             }
         }
 
-        private void CivicPreview(Contact c)
+        private Dictionary<int,int>? ClinicPartners(int seat)
         {
-            // GridView calls this only for the owning seat's contacts. Reflect
-            // a just-issued order without advancing the bank or the shift.
-            foreach (var plan in clinicForecast)
-                if (plan.Site.Id == c.Id && plan.Site.Seat == c.Seat)
-                {
-                    var detail=c.Detail;
-                    detail.Offline = c.GridHeld != 0;
-                    detail.Partner = plan.Partner;
-                    c.Detail=detail;
-                    return;
-                }
+            Dictionary<int,int>? result=null;
+            foreach(var plan in clinicForecast)
+                if(plan.Site.Seat==seat) (result??=new Dictionary<int,int>())[plan.Site.Id]=plan.Partner;
+            return result;
         }
 
         private void ClinicStep(ClinicFeed plan)

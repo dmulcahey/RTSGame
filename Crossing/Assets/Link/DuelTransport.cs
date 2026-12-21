@@ -156,6 +156,23 @@ namespace Crossing
             return encoded;
         }
 
+        // An audience cut must be independently decodable even if the
+        // receiver missed the last replaceable delta. Keep only grant values,
+        // never a second roster, in the writer's delivery cursor.
+        internal readonly struct Audience
+        {
+            private readonly int active, sight, control, retired;
+            internal Audience(DuelView view)
+            {
+                active = view.ActiveMask;
+                sight = view.SightMask;
+                control = view.ControlMask;
+                retired = view.EffectsThrough;
+            }
+            internal bool Changed(DuelView view) => active != view.ActiveMask || sight != view.SightMask ||
+                control != view.ControlMask || retired != view.EffectsThrough;
+        }
+
         internal sealed class Receiver
         {
             internal int Epoch { get; private set; }
@@ -172,11 +189,12 @@ namespace Crossing
             // A delta may name older encoded bytes. Its private baseline must
             // still be this receiver's latest publication, including after a
             // miss. Seat and active mask alone cannot rule out a clock rewind.
-            private int viewer = -1, active;
+            private int viewer = -1;
+            private Audience audience;
             private DuelView? published;
             private bool CurrentAudience(DuelView? previous) =>
                 previous != null && ReferenceEquals(previous, published) &&
-                previous.Seat == viewer && previous.ActiveMask == active;
+                previous.Seat == viewer && !audience.Changed(previous);
             internal long Acknowledge => history.Find(Revision) == null ? 0 : Revision;
 
             internal DuelView? Update(BinaryReader r, DuelView? previous)
@@ -257,12 +275,13 @@ namespace Crossing
                         reason, job, actor, pending));
                 }
                 if (bounded && r.BaseStream.Position != r.BaseStream.Length) throw new InvalidDataException();
-                if (delta != 0 && (revision != delta || count != 0 || view.Winner != -1 || view.Events.Length != 0))
+                bool cut = published != null && audience.Changed(view);
+                if (delta != 0 && (cut || revision != delta || count != 0 || view.Winner != -1 || view.Events.Length != 0))
                     throw new InvalidDataException();
                 if (viewer != -1 && viewer != view.Seat) throw new InvalidDataException();
-                if (!bounded) history.Clear();
+                if (!bounded || cut) history.Clear();
                 viewer = view.Seat;
-                active = view.ActiveMask;
+                audience = new Audience(view);
                 published = view;
                 Epoch = epoch;
                 Revision = revision;

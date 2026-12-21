@@ -43,22 +43,20 @@ namespace Crossing
             }
         }
 
-        public static string Need(DuelView v,Hull kind)
+        public static string Need(DuelView v,Hull kind) => Need(new RuleQuery(v),kind);
+
+        internal static string Need(RuleQuery v,Hull kind)
         {
             if(!Added(kind)) return "";
             if(!Supports(v.Own,kind)) return "Choose a design from your faction.";
             if(!v.Layout.FreePlacement) return "Choose a free-placement map.";
-            var support=new Support();
-            foreach(var c in v.Units)
-                if(c.Seat==v.Seat && c.Health>0 && c.BuildTicks==0)
-                    support.Add(c.Kind,!c.Detail.Offline && (c.Kind!=Hull.Clinic || c.GridHeld==0));
-            return support.Reason(kind,v.HomeWorks,!v.Config.Progression || v.Doctrine!=0);
+            return v.DesignSupport().Reason(kind,v.HomeWorks,!v.Config.Progression || v.Doctrine!=0);
         }
 
         internal static string Prerequisite(DuelView v,Contact producer,Hull kind) =>
-            Prerequisite(v,producer,kind,out _);
+            Prerequisite(new RuleQuery(v),producer,kind,out _);
 
-        internal static string Prerequisite(DuelView v,Contact producer,Hull kind,out byte bay)
+        internal static string Prerequisite(RuleQuery v,Contact producer,Hull kind,out byte bay)
         {
             bay=0;
             if(producer.Seat!=v.Seat || producer.Health<=0 || producer.BuildTicks>0 ||
@@ -67,12 +65,8 @@ namespace Crossing
                 return "Return the producer to service.";
             var reason=Need(v,kind);
             if(reason.Length!=0 || !Landmark(kind)) return reason;
-            foreach(var c in v.Units)
-            {
-                if(c.Seat!=v.Seat || c.Health<=0) continue;
-                if(c.Kind==kind) return "Already in the field.";
-                foreach(var job in c.Jobs) if(job.Kind==kind) return "Already in production.";
-            }
+            var duplicate=v.ExistingLandmark(kind);
+            if(duplicate!=LandmarkStatus.None) return duplicate==LandmarkStatus.Deployed ? "Already in the field." : "Already in production.";
             // A scaled producer pays against the caller's precise position.
             // Eligibility is independent of the optional automatic search.
             bay=v.Layout.WorldScale ? (byte)1 : RidgeFabrication.Choose(v,producer);
@@ -124,15 +118,18 @@ namespace Crossing
         private static FieldOp[] CrewOptions(Hull kind,bool deployed) =>
             kind==Hull.Scout ? (deployed ? leave : watch) : (deployed ? pack : plant);
 
-        public static FieldOp[] Options(DuelView v,Contact actor)
+        public static FieldOp[] Options(DuelView v,Contact actor) =>
+            Options(new RuleQuery(v),actor);
+
+        private static FieldOp[] Options(RuleQuery v,Contact actor)
         {
             if(!CanOperate(v.Seat,v.Own,actor)) return Array.Empty<FieldOp>();
             if(FieldCrew(actor.Kind)) return CrewOptions(actor.Kind,actor.Detail.Deployed);
             switch(actor.Kind)
             {
                 case Hull.Clinic: case Hull.Ward: case Hull.Cradle: case Hull.Bailiff: return CivicOptions(v,actor);
-                case Hull.Procession: case Hull.Mover: return LandmarkOptions(v,actor);
-                case Hull.Sluice: case Hull.Sifter: return HarvestOptions(v,actor);
+                case Hull.Procession: case Hull.Mover: return LandmarkOptions(actor);
+                case Hull.Sluice: case Hull.Sifter: return HarvestOptions(actor);
                 case Hull.Thimble:
                     var ops=FarOptions(v,actor);
                     if(LoadedThimble(actor))
@@ -168,7 +165,11 @@ namespace Crossing
                 return "Choose a mobile crew.";
             // Lift, service and grid status are private. Only the host can
             // check an allied crew's readiness beyond its visible condition.
-            if(actor.Seat!=v.Seat) return "";
+            return actor.Seat==v.Seat ? MarchReadiness(actor) : "";
+        }
+
+        internal static string MarchReadiness(Contact actor)
+        {
             if(actor.Kind==Hull.Mover && actor.Detail.Mode is FieldOp.Pack or FieldOp.Unload)
                 return "Finish the lift first.";
             if(actor.Kind==Hull.Procession && (actor.Detail.Mode!=FieldOp.Service || actor.Detail.Offline || actor.GridHeld!=0))
@@ -196,11 +197,14 @@ namespace Crossing
         internal static bool InvalidExact(Hull kind,FieldOp op,OrderFlags flags) =>
             (flags&OrderFlags.Exact)!=0 && (kind!=Hull.Mover || op is not (FieldOp.Relocate or FieldOp.Unload));
 
-        public static string Need(DuelView v,Contact actor,FieldOp op,int target)
+        public static string Need(DuelView v,Contact actor,FieldOp op,int target) =>
+            Need(new RuleQuery(v),actor,op,target);
+
+        internal static string Need(RuleQuery v,Contact actor,FieldOp op,int target=0)
         {
             if(FieldCrew(actor.Kind)) return CrewNeed(CanOperate(v.Seat,v.Own,actor),actor.Kind,
                 actor.Detail.Deployed,actor.State,op,target);
-            if(Handling(actor.Kind,op)) return CargoOperation(new RidgeHarvestFacts(v),actor,op,target,out _);
+            if(Handling(actor.Kind,op)) return CargoOperation(v.HarvestFacts(target),actor,op,target,out _);
             string shape=OperationShape(Array.IndexOf(Options(v,actor),op)>=0,actor.Kind,op,target);
             if(shape.Length!=0) return shape;
             return actor.Kind switch
@@ -211,7 +215,10 @@ namespace Crossing
             };
         }
 
-        public static string Need(DuelView v,Contact actor,Directive order)
+        public static string Need(DuelView v,Contact actor,Directive order) =>
+            Need(new RuleQuery(v),actor,order);
+
+        internal static string Need(RuleQuery v,Contact actor,Directive order)
         {
             if(order.Action!=Maneuver.Operate || order.Unit!=actor.Id ||
                 !RidgeStanding.Valid(order.Action,order.Unit,order.X,order.Y)) return "Choose a valid operation.";
@@ -299,9 +306,9 @@ namespace Crossing
                 }
                 return true;
             }
-            var view=RidgeView(u.Seat);
-            var actor=view.Units.Find(c=>c.Id==u.Id);
-            if(actor==null || RidgeActions.Need(view,actor,order)!="") return false;
+            var query=new RuleQuery(this,u.Seat);
+            var actor=query.Contact(u.Id);
+            if(actor==null || RidgeActions.Need(query,actor,order)!="") return false;
             switch(u.Kind)
             {
                 case Hull.Clinic: case Hull.Ward: case Hull.Cradle: case Hull.Bailiff:

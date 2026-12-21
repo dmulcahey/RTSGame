@@ -183,7 +183,7 @@ namespace Crossing
             if (prior!=null && (!RidgeSelection.SamePerspective(prior,view) || prior.ConfigRevision!=view.ConfigRevision ||
                 prior.Config.Fog!=view.Config.Fog || prior.EffectsThrough!=view.EffectsThrough ||
                 prior.Layout.FreePlacement!=view.Layout.FreePlacement ||
-                prior.EventSerial>view.EventSerial || view.Tick<prior.Tick || view.Tick-prior.Tick>BattleEvent.Lifetime ||
+                prior.EventSerial>view.EventSerial || view.Tick<prior.Tick || view.Tick-prior.Tick>BattleEvent.PresentationTicks ||
                 !ValleyScene.SameSurvey(prior.Layout.Survey,view.Layout.Survey)))
             {
                 Cut();

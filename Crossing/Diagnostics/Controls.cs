@@ -30,7 +30,7 @@ namespace Crossing
                 finally { Probe.CaptureEvents=false; }
                 Require(expected.Count>0 && expected.SequenceEqual(Probe.Collected),"Source event loss");
                 var delayed=game.WatchReport(-1).Events;
-                Require(delayed.SequenceEqual(expected.Where(e=>game.Tick-e.Tick<BattleEvent.Lifetime)
+                Require(delayed.SequenceEqual(expected.Where(e=>game.Tick-e.Tick<BattleEvent.RetentionTicks)
                     .TakeLast(BattleEvent.Backlog)),"Wrong retention window");
                 Console.WriteLine($"gap={gap} captured={expected.Count} retained={delayed.Length}");
                 Probe.Collected.Clear();

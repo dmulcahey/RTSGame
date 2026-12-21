@@ -50,12 +50,17 @@ namespace Crossing
             internal bool Capturing;
             private bool Jamming;
             internal bool Emitting => Jamming;
+            internal void ScanChanged()
+            {
+                if(Kind==Hull.Scout && Row>=0) columns?.DirtyKnowledge(Row);
+            }
             // Archive rows are restored before joining the active roster.
             internal void TransferSignal(MatchStream stream) => stream.Field(ref Jamming);
             internal void SetJamming(ActorRoster roster,bool on)
             {
                 if(Jamming==on) return;
                 Jamming=on;
+                ScanChanged();
                 roster.SignalChanged(this);
             }
             // Backlink to the same room kept in shelter order and the archive.
@@ -173,7 +178,7 @@ namespace Crossing
             freeCooling=new int[SeatCount];
             reserveSurveyorSpent=new bool[SeatCount];
             shopTrips=new ShopTrip?[SeatCount];
-            recentShots=new Queue<BattleEvent>[SeatCount];
+            recentShots=new BattleHistory[SeatCount];
             shotSerial=new int[SeatCount];
             retiredEffects=new int[SeatCount];
             for(int seat=0;seat<SeatCount;seat++)
@@ -186,12 +191,13 @@ namespace Crossing
                 grid[seat]=new GridBudget();
                 clinicFeeds[seat]=new List<ClinicFeed>();
                 honourRoll[seat]=new Queue<CrewInfo>(CrewInfo.RollLimit);
-                recentShots[seat]=new Queue<BattleEvent>(BattleEvent.Limit);
+                recentShots[seat]=new BattleHistory();
             }
             remaining=new int[layout.SiteTotal];
             mined=new int[layout.SiteTotal];
             RidgeConfigure(config,solo);
             RidgeSetup();
+            PrepareKnowledge();
         }
 
         // Paired recordings specify two interleaved creation streams. The
@@ -242,10 +248,9 @@ namespace Crossing
                 {
                     Operation++;
                     sameOrigins=decision.Queued || decision.LocalSight;
-                    if (sightings!=null && sameOrigins)
-                        foreach (var observer in sightings) observer?.Retain(this,decision.Scanner);
                 }
                 FinishDependencies(seat,order,accepted,decision.Scanner,decision.Queued,decision.LocalSight);
+                if(accepted) PrepareKnowledge();
                 recording?.Order(Tick, seat, order, origin, accepted);
                 return accepted;
             }
@@ -327,20 +332,15 @@ namespace Crossing
             {
                 try { RidgeStep(); }
                 finally { EnterPhase(RidgePhase.Idle); }
+                PrepareKnowledge();
             }
         }
 
-        private DuelView PublishedRidgeView(int seat,bool all=false,bool watch=false) =>
-            PublishView(RidgeView(seat,all,watch));
-
-        private DuelView PublishView(DuelView report)
+        private DuelView PublishedRidgeView(int seat,bool all=false,bool watch=false,bool controller=false)
         {
-            int seat=report.Seat;
-            if (!report.PublicAudience)
-            {
-                sightings ??= new Sightings?[SeatCount];
-                (sightings[seat] ??= new Sightings(seat)).Publish(this,report);
-            }
+            if(!all) PrepareKnowledge();
+            var report=RidgeView(seat,all,watch,controller);
+            if(!all) sightings![seat]!.Publish(report);
             return report;
         }
 

@@ -116,6 +116,9 @@ namespace Crossing
             history = new ReportHistory(this.policy);
         }
 
+        // A late acknowledgement cannot revive a pre-revocation baseline.
+        internal void Revoke() => history.Clear();
+
         private readonly MemoryStream patch = new MemoryStream();
         private const int Range = sizeof(int) + sizeof(ushort);
         private int session, viewer;

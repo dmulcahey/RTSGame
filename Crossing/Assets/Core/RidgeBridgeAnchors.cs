@@ -124,7 +124,10 @@ namespace Crossing
         public bool BridgeCoordinate(int span,int westY,int eastY) => FreeSpans ?
             AnchorIssue(span,westY,eastY).Length==0 : westY==eastY && BridgeCoordinate(span,westY);
         public bool CanBridge(int span,int westY,int eastY) => BridgeIssue(span,westY,eastY).Length==0;
-        public string BridgeIssue(int span,int westY,int eastY,DuelView? report=null)
+        public string BridgeIssue(int span,int westY,int eastY,DuelView? report=null) =>
+            BridgeIssueFor(span,westY,eastY,report==null ? null : new RuleQuery(report));
+
+        internal string BridgeIssueFor(int span,int westY,int eastY,RuleQuery? report)
         {
             if(!FreeSpans) return westY==eastY && CanBridge(span,westY) ? "" : "Choose a supported landing.";
             if(span<2 || span>=SpanCount) return "Select a field crossing.";
@@ -141,8 +144,8 @@ namespace Crossing
                 if(!deck.Meets(site)) continue;
                 // A remembered address can outlive a destroyed or moved
                 // building. Only current contacts can veto a new order.
-                if(report==null || report.Seat==site.Seat ||
-                    report.Units.Exists(c=>c.Id==site.Id && c.Health>0))
+                if(report==null || report.Value.Seat==site.Seat ||
+                    report.Value.Contact(site.Id)?.Health>0)
                     return "A building occupies the footing.";
             }
             foreach(var site in Supports)

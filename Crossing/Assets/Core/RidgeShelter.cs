@@ -6,6 +6,9 @@ namespace Crossing
 {
     public static class RidgeShelter
     {
+        // A successful exit keeps the room and owner notice for this
+        // fixed gameplay interval. Save files store its absolute deadline.
+        public const int EvacuationTicks = 60;
         public static bool Post(Hull host) => RidgeStanding.Producer(host) || host==Hull.Procession;
         public static bool CanBoard(Hull guest,Hull host) =>
             RidgeFleet.Weight(guest)>0 && (host==Hull.Ferry || Post(host));
@@ -85,6 +88,7 @@ namespace Crossing
             internal readonly List<Guest> Guests = new List<Guest>();
             internal bool Hold;
             internal int NoticeUntil;
+            internal void Departed(int tick) => NoticeUntil=tick+RidgeShelter.EvacuationTicks;
             internal Quarters(Unit host)
             {
                 if(host.Room!=null) throw new System.IO.InvalidDataException("Duplicate shelter host.");
@@ -392,7 +396,7 @@ namespace Crossing
             if (ClearTo(distance,0) || ClearTo(diagonal,diagonal) ||
                 ClearTo(diagonal,-diagonal)) crew.State = Work.Move;
             evacuated[crew.Seat]++;
-            q.NoticeUntil = Tick + BattleEvent.Lifetime;
+            q.Departed(Tick);
             return true;
         }
 
@@ -454,26 +458,25 @@ namespace Crossing
             }
         }
 
-        private void ShelterView(DuelView v)
+        private Resident[] ShelterRows(int seat,bool all)
         {
-            v.Evacuated = evacuated[v.Seat];
-            v.LostCrew = lostCrew[v.Seat];
-            int count = HousedCount(v.Seat);
-            if(v.PublicAudience)
+            int count=HousedCount(seat);
+            if(all)
                 for(int owner=0;owner<SeatCount;owner++)
-                    if(owner!=v.Seat) count+=HousedCount(owner);
-            if(count==0) return;
-            v.Residents = new Resident[count];
+                    if(owner!=seat) count+=HousedCount(owner);
+            if(count==0) return Array.Empty<Resident>();
+            var rows=new Resident[count];
             int index = 0;
             // Residents follow report order, even if hosts filled in reverse.
-            foreach(var c in v.Contacts)
+            System.Collections.Generic.IReadOnlyList<Unit> hosts=all ? units : units.ForSeat(seat).Actors;
+            for(int i=0;i<hosts.Count;i++)
             {
-                if(!v.Reports(c) || !(RidgeShelter.Post(c.Kind) || c.Kind==Hull.Ferry) ||
-                    Find(c.Id)?.Room is not Quarters q || q.Host.Health<=0) continue;
+                var c=hosts[i];
+                if(!(RidgeShelter.Post(c.Kind) || c.Kind==Hull.Ferry) || c.Room is not Quarters q || q.Host.Health<=0) continue;
                 foreach(var g in q.Guests)
                 {
                     var p = g.Crew;
-                    v.Residents[index++] = new Resident
+                    rows[index++] = new Resident
                     {
                         Id = p.Id, Kind = p.Kind, Host = c.Id, Veteran = p.Veteran, Crew=CrewStatus(p),
                         DeckSlot = layout.WorldScale && c.Kind==Hull.Ferry ? p.Slot+1 : 0,
@@ -482,6 +485,7 @@ namespace Crossing
                     };
                 }
             }
+            return rows;
         }
     }
 }

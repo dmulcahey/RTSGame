@@ -50,7 +50,7 @@ namespace Crossing
                 Require(sent,"Sender rejected held events");
                 // Compute the eligible suffix from the submitted tick, independent
                 // of the packet's own cutoff and the later pump release tick.
-                while(retired<expected.Count && west.Tick-expected[retired].Tick>=BattleEvent.Lifetime) retired++;
+                while(retired<expected.Count && west.Tick-expected[retired].Tick>=BattleEvent.NetworkTicks) retired++;
                 Require(expected.Count-retired<BattleEvent.Backlog,"This control isolates expiry from overflow");
                 p.Pending=expected.Count-retired+results.Count;
                 p.Backlog=Math.Max(p.Backlog,p.Pending);
@@ -64,7 +64,7 @@ namespace Crossing
             Reserve(0,20);
             Stage(d.View(0));
             int period=Own(d,0,Hull.Patrol).Period;
-            int held=period*((BattleEvent.Lifetime+period-1)/period);
+            int held=period*((BattleEvent.NetworkTicks+period-1)/period);
             for(int i=1;i<=held;i++)
             {
                 d.Step();

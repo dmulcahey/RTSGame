@@ -37,12 +37,11 @@ namespace Crossing
     // texture and turbulent spray noise supply the detail at screen scale.
     internal sealed class RidgeShroud : IDisposable
     {
-        internal const int Cell = 2000; // millimetres
+        internal const int Cell = RidgeExploration.Cell;
         private readonly Material mist = new Material(Resources.Load<Shader>("Valley/RidgeShroud"));
         internal int ExposureQueue => mist.renderQueue + 1;
-        // Each sheet receives ordinary filtered reports, even when the
-        // spectator looks elsewhere. ID keys match reports within a single
-        // sheet. Neither the markers nor the overlay carry selectable actors.
+        // Every selected lens receives its own immutable exploration cut.
+        // Neither remembered markers nor the overlay carry selectable actors.
         internal struct Footprint
         {
             internal int X,Y,Tick,Owner;
@@ -176,6 +175,17 @@ namespace Crossing
             {
                 Buildings.Clear();
                 next.Clear();
+                if(v.Exploration is RidgeExploration cut)
+                {
+                    prior.Clear();
+                    foreach(var site in cut.Buildings)
+                        Buildings.Add(new Footprint { Known=true,Live=site.Live,
+                            Tick=site.Live ? v.Tick : site.Tick,X=site.X,Y=site.Y,Kind=site.Kind,Owner=site.Owner });
+                    Last=v.Tick;
+                    return;
+                }
+                // A standalone network packet supplies current contacts and
+                // its own reported structures without a local match timeline.
                 foreach(var c in v.Contacts)
                     if(c.Seat!=v.Seat && c.Health>0 && !RidgeStats.Mobile(c.Kind))
                     {
@@ -255,8 +265,8 @@ namespace Crossing
 
         private void Size(RidgeMap map)
         {
-            width = (map.Margin*2+Cell-1)/Cell;
-            height = (map.Bottom-map.Top+Cell-1)/Cell;
+            width = RidgeExploration.Columns(map);
+            height = RidgeExploration.Rows(map);
             left = OriginX-map.Margin;
             bottom = map.Bottom;
             if (mask == null || mask.width!=width || mask.height!=height)
@@ -478,6 +488,9 @@ namespace Crossing
                 rays.Clear();
                 sheet.EndSample();
             }
+            // Replace rather than union. An earlier seek, a same-tick edit
+            // or a lens switch must not inherit a later discovery.
+            v.Exploration?.CopyTo(v.Seat,map,sheet.Seen);
             sheet.Record(v);
             // An authorized building centre can lie in a cell whose sample
             // falls behind its own wall. Remember the centre only. Never

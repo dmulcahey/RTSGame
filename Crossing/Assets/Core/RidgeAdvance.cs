@@ -84,7 +84,8 @@ namespace Crossing
 
         // Lowering a live limit preserves paid dispatches and foundations.
         // Their owners can still complete a second depot under the new cap.
-        public static string NetworkRequirement(DuelView v)
+        public static string NetworkRequirement(DuelView v) => NetworkRequirement(new RuleQuery(v));
+        private static string NetworkRequirement(RuleQuery v)
         {
             if (v.NetworkReady) return "";
             int cap=v.Config.BuildingLimit(Hull.Depot);
@@ -93,35 +94,70 @@ namespace Crossing
             return "Complete two depots";
         }
         public static bool CanStudy(DuelView v,Contact site,int project) => Need(v,site,project).Length == 0;
-        public static string Need(DuelView v,Contact site,int project)
+        public static string Need(DuelView v,Contact site,int project) =>
+            Need(new RuleQuery(v),site,project,v.Doctrine,v.Stock,v.Rare);
+
+        // Victory may reserve a prospective recruit and doctrine. Only this
+        // quote sees those balances. Never mutate the host or a private view.
+        internal static string Need(RuleQuery v,Contact site,int project,int doctrine,int alloy,int rare)
         {
             RidgeConfig c=v.Config;
             if (!c.Progression || project < 1 || project > LastProject) return "Research disabled";
             var producer = new RidgeProducer(v.Seat, site);
             if (!producer.CanStudy) return "Complete a depot";
-            if ((project==3 && v.Siege) || (project<=2 && v.Doctrine!=0) ||
+            if ((project==3 && v.Siege) || (project<=2 && doctrine!=0) ||
                 project==v.Fit || (project==Network && v.NetworkBuilt)) return "Already fitted";
             if (!v.Layout.WorldScale && v.Research!=0) return "Study in progress";
             if (v.Layout.WorldScale)
             {
                 if (site.Lab.Id != 0) return "Depot already studying";
-                foreach (var other in v.Units)
-                    if (other.Seat == v.Seat && other.Lab.Id != 0 && SameSubject(other.Lab.Id, project))
-                        return "Subject already in progress";
+                if (v.Studying(project)) return "Subject already in progress";
             }
-            if (project>=3 && v.Doctrine==0) return "Choose a doctrine";
+            if (project>=3 && doctrine==0) return "Choose a doctrine";
             if (project==Network && !v.NetworkReady) return NetworkRequirement(v);
             if (producer.HasJobs) return "Finish recruitment";
             if (v.Delivered<c.RequiredAlloy(project) || v.DeliveredRare<c.RequiredRare(project))
                 return $"Deliver {c.RequiredAlloy(project)} alloy and {c.RequiredRare(project)} rare";
-            if (v.Stock<c.ProjectAlloy(project) || v.Rare<c.ProjectRare(project))
+            if (alloy<c.ProjectAlloy(project) || rare<c.ProjectRare(project))
                 return "More stock needed";
             return "";
         }
     }
 
+    internal readonly partial struct RuleQuery
+    {
+        internal bool Siege => game!=null ? game.StudyStatus(Seat).Siege : view!.Siege;
+        internal bool NetworkReady => game!=null ? game.LinkedSites(Seat) : view!.NetworkReady;
+        internal bool NetworkBuilt => game!=null ? game.StudyStatus(Seat).Linked : view!.NetworkBuilt;
+        internal int Research => game!=null ? game.StudyStatus(Seat).Id : view!.Research;
+        internal int Fit => game!=null ? game.StudyStatus(Seat).Fit : view!.Fit;
+        internal int Delivered => game!=null ? game.StudyStatus(Seat).Delivered : view!.Delivered;
+        internal int DeliveredRare => game!=null ? game.StudyStatus(Seat).Rare : view!.DeliveredRare;
+
+        internal bool Studying(int project)
+        {
+            if(game!=null) return game.Studying(Seat,project);
+            foreach(var c in view!.Contacts)
+                if(c.Seat==Seat && c.Lab.Id!=0 && RidgeAdvance.SameSubject(c.Lab.Id,project)) return true;
+            return false;
+        }
+    }
+
     public sealed partial class Duel
     {
+        internal (bool Siege,bool Linked,int Id,int Fit,int Delivered,int Rare) StudyStatus(int seat)
+        {
+            var s=study[seat];
+            return (s.Siege,s.Linked,s.Id,s.Fit,s.Delivered,s.Rare);
+        }
+
+        internal bool Studying(int seat,int project)
+        {
+            foreach(var depot in units.ForSeat(seat).Depots)
+                if(depot.Health>0 && depot.Lab.Id!=0 && RidgeAdvance.SameSubject(depot.Lab.Id,project)) return true;
+            return false;
+        }
+
         private sealed class Study
         {
             internal int Paid, PaidRare;
@@ -133,7 +169,7 @@ namespace Crossing
         private readonly Study[] study;
         // Count distinct completed depots. On freely sited maps a rebuilt
         // depot can rejoin a link, but cannot inherit a dead lab's study.
-        private bool LinkedSites(int seat)
+        internal bool LinkedSites(int seat)
         {
             int first=-1;
             foreach(var u in units.ForSeat(seat).Depots)
@@ -177,9 +213,9 @@ namespace Crossing
         {
             if (site.Kind!=Hull.Depot || project<1 || project>RidgeAdvance.LastProject) return false;
             int seat=site.Seat;
-            var v=RidgeView(seat);
-            var owner=v.Units.Find(c => c.Id==site.Id);
-            if (owner==null || !RidgeAdvance.CanStudy(v,owner,project)) return false;
+            var v=new RuleQuery(this,seat);
+            var owner=v.Contact(site.Id);
+            if (owner==null || RidgeAdvance.Need(v,owner,project,v.Doctrine,v.Stock,v.Rare)!="") return false;
             int duration=Config.ProjectTicks(project);
             var ticket = new RidgeStudy { Id = project, Left = duration, Total = duration,
                 Paid = Config.ProjectAlloy(project), PaidRare = Config.ProjectRare(project) };

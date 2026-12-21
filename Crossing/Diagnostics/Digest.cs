@@ -18,6 +18,9 @@ namespace Crossing
         internal object? DigestField(FieldInfo field)
         {
             var value=field.GetValue(this);
+            // Preserve the canonical ordered queue type in existing fingerprints.
+            if(value is BattleHistory[] streams)
+                return streams.Select(h=>new Queue<BattleEvent>(h.ToArray())).ToArray();
             if(value!=null) return value;
             return field.Name switch
             {
@@ -163,7 +166,7 @@ namespace Crossing
                              type.GetGenericTypeDefinition() == typeof(Stack<>))))
                             throw new InvalidDataException("Unsupported collection " + type);
                         foreach (object? item in items)
-                            if (item is not BattleEvent hit || tick - hit.Tick < BattleEvent.Lifetime)
+                            if (item is not BattleEvent hit || tick - hit.Tick < BattleEvent.RetentionTicks)
                                 Write(output, item, depth + 1);
                         output.Write((byte)2);
                     }

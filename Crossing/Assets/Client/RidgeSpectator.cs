@@ -7,8 +7,28 @@ namespace Crossing
 {
     internal sealed partial class DuelDesk
     {
-        private RidgeWatch? watch;
-        private DuelView? secondReport;
+        private readonly RidgeWatchActors actorOwner=new();
+        private RidgeWatch? watch
+        {
+            get => actorOwner.Current;
+            set
+            {
+                try { actorOwner.Replace(value); }
+                catch
+                {
+                    // The staged opening can already own a recorder when its
+                    // assignment fails. No live owner can retire it later.
+                    if(value!=null && actorOwner.Current==null)
+                    {
+                        audienceCapture?.Dispose();
+                        audienceCapture=null;
+                    }
+                    throw;
+                }
+            }
+        }
+        private RidgeWatchLedger activeLedger;
+        private RidgeWatchLedger? secondLedger;
         private int watchPov = RidgeWatch.All;
         private bool sliding;
         private long lastFrame;
@@ -39,15 +59,20 @@ namespace Crossing
         private void EndWatch()
         {
             if (watch==null) return;
-            try { watch.DrainLive(); }
+            // The owner joins even a faulted producer before retiring its
+            // columns. Disposing a recorder only unlinks the sealed journal.
+            try { watch=null; }
             catch(Exception e) { Notice(e.Message); }
-            audienceCapture?.Dispose();
-            audienceCapture=null;
+            finally
+            {
+                audienceCapture?.Dispose();
+                audienceCapture=null;
+            }
             writingReplay=null; // Retire still drains any pending save.
             seeking=false;
             watchNote="";
-            watch=null;
-            secondReport=null;
+            activeLedger=default;
+            secondLedger=null;
             sliding=false;
             achieved=sampledAt=0;
             ridge!.CutView(0);
@@ -55,15 +80,8 @@ namespace Crossing
 
         private void ReadWatch()
         {
-            view=watch!.Display(watchPov);
-            secondReport=null;
-            for(int seat=0;seat<view.SeatCount;seat++)
-            {
-                var report=watchPov==seat ? view : watch.Observe(seat);
-                ridge!.SurveySeat(report);
-                if(watchPov==RidgeWatch.All && view.SeatCount==RidgeCapacity.PairedSeats && seat!=view.Seat)
-                    secondReport=report;
-            }
+            ResetOverview();
+            view=watch!.Display(watchPov,out activeLedger,out secondLedger);
         }
 
         private void SwitchReport(int bank)
@@ -97,13 +115,12 @@ namespace Crossing
         {
             if (watch==null || ridge==null || view==null) return;
             if (!view.Player(bank) || watchPov!=RidgeWatch.All && bank!=watchPov) return;
-            var report=bank==view.Seat ? view : secondReport;
-            if (report==null || report.Seat!=bank || report.HomePad<0) return;
-            var home=RidgeHomeBuilding(report);
-            if(home!=null) ridge.CameraPath.SurveyFocus(home.X,home.Y);
+            var candidate=bank==view.Seat ? activeLedger : secondLedger;
+            if (!(candidate is RidgeWatchLedger report) || report.Seat!=bank || report.HomePad<0) return;
+            if(report.HasHome) ridge.CameraPath.SurveyFocus(report.HomeX,report.HomeY);
             else
             {
-                var ore=report.Layout.Site(RidgeLayout.HomeNode(report.HomePad));
+                var ore=view.Layout.Site(RidgeLayout.HomeNode(report.HomePad));
                 ridge.CameraPath.SurveyFocus(ore.X,ore.Y);
             }
         }
@@ -161,16 +178,16 @@ namespace Crossing
             ridge!.Navigate(sliding || ui.Hit(pointer,false),keys);
         }
 
-        private void WatchReport(DuelView report,float x,Color accent)
+        private void WatchReport(RidgeWatchLedger report,float x,Color accent)
         {
-            var (deployed,workers,seen)=report.WatchCounts;
+            int seen=report.Seen;
             // In a seat's view there is no second ledger. Reserve enough room
             // for its visible contact count even at the minimum font size.
             string caption=SeatName(report.Seat);
-            if(secondReport==null && !report.PublicAudience) caption+=" · "+seen+(seen==1 ? " contact" : " contacts");
-            else if(watch?.Playback!=true) caption+=report.BankOf(report.Seat)==0 ? " · West" : " · East";
+            if(secondLedger==null && watchPov!=RidgeWatch.All) caption+=" · "+seen+(seen==1 ? " contact" : " contacts");
+            else if(watch?.Playback!=true) caption+=report.Bank==0 ? " · West" : " · East";
             // Keep the home button still as the contact count changes.
-            float extra=secondReport==null ? 108 : 0;
+            float extra=secondLedger==null ? 108 : 0;
             var area=new Rect(x,HeaderY,474+extra,HeaderHeight);
             ui.Surface(area);
             FactionMark(new Vector2(x+22,area.center.y),report.Own);
@@ -185,13 +202,13 @@ namespace Crossing
             }
             Stat(158,59,"Alloy",StockAmount(report.Stock,report.AlloyFraction));
             Stat(217,51,"Rare",StockAmount(report.Rare,report.RareFraction));
-            Stat(268,72,"Workers",workers.ToString());
-            Stat(340,82,"Deployed",deployed.ToString());
+            Stat(268,72,"Workers",report.Workers.ToString());
+            Stat(340,82,"Deployed",report.Deployed.ToString());
             int owner=report.Seat;
             var home=new Rect(area.xMax-52,area.y,52,area.height);
             Divider(home);
             Color baseInk=ui.Cell(home,()=>WatchBase(owner));
-            string subject=RidgeHomeBuilding(report)==null ? "Alloy" : "Base";
+            string subject=!report.HasHome ? "Alloy" : "Base";
             ui.Fit(new Rect(home.x,area.y+4,home.width,22),subject,15,baseInk,true,TextAnchor.MiddleCenter);
             ui.Text(new Rect(home.x,area.y+26,home.width,22),owner switch { 0=>"4", 1=>"5", _=>"" },14,accent,true,TextAnchor.MiddleCenter,true);
         }
@@ -215,8 +232,8 @@ namespace Crossing
             var ink=ui.Cell(leave,ExitWatch);
             ui.Text(new Rect(leave.x,16,leave.width,25),watch.Playback ? "Back" : "Leave",16,ink,true,TextAnchor.MiddleCenter);
             ui.Text(new Rect(leave.x,40,leave.width,21),"Esc",14,Quiet,false,TextAnchor.MiddleCenter,true);
-            WatchReport(v,220,Mint);
-            if (secondReport!=null) WatchReport(secondReport,704,Copper);
+            WatchReport(activeLedger,220,Mint);
+            if (secondLedger is RidgeWatchLedger second) WatchReport(second,704,Copper);
 
             float left=WatchLeft,y=ui.H-52;
             var pov=new Rect(left,y-46,384,82);

@@ -65,7 +65,7 @@ namespace Crossing
                 for (int seat = 0; seat < players.Count; seat++)
                     if (!peers.Bind(seat, players[seat])) return 3;
                 var local = players[0];
-                if (owner?.Restored != null) local.Resume(game.View(0).EventSerial);
+                if (owner?.Restored != null) local.Resume(game.WatchSerial(0));
                 using var recording = HostRecordings.Start(game, owner);
                 peers.Play(recording, owner == null ? null : () => owner.Poll(game, local.ReceivedOrders));
                 return 0;
@@ -167,15 +167,15 @@ namespace Crossing
                 for (int seat = 0; seat < bySeat.Length; seat++)
                 {
                     if (bySeat[seat] is not Peer peer) continue;
-                    if (cadence.CanWait(game, seat, clock.ElapsedTicks, changed) &&
-                        peer.CanDefer(game.WatchSerial(seat))) continue;
-                    if (!peer.Send(game.View(seat)))
+                    if (cadence.CanWait(game, seat, clock.ElapsedTicks, changed) && peer.CanDefer()) continue;
+                    if (!peer.Publish(out bool projected))
                     {
                         // A lost connection may change the result. Re-enter
                         // publication through the recording fence in that case.
                         if (Depart(seat, peer)) return false;
                         continue;
                     }
+                    if (!projected) continue;
                     cadence.Reported(seat, game.Tick, clock.ElapsedTicks);
                     if (!game.InPlay(seat)) Depart(seat, peer);
                 }
@@ -303,7 +303,7 @@ namespace Crossing
             private (long Sequence, Directive Order)? pairTail;
             public long ReceivedOrders => commands.Received;
             public bool ReportDue { get; private set; }
-            internal bool CanDefer(int serial) => !ReportDue && views.CanDefer(serial);
+            internal bool CanDefer() => !ReportDue && match != null && views.CanDefer(match, viewer);
             internal long AdmittedAt { get; private set; }
             internal long LastPulse { get; private set; }
             internal long Acknowledged => views.Acknowledged;
@@ -326,8 +326,9 @@ namespace Crossing
             public void Notify(RidgeOrderResult change)
             {
                 if (release != null || match == null || change.Seat != viewer) return;
-                if (deciding && transitions.Count < DuelOrders.TransitionReserve) transitions.Add(change);
-                else views.Outcome(0, change);
+                if (!deciding) views.Outcome(0, change);
+                else if (transitions.Count < DuelOrders.TransitionReserve) transitions.Add(change);
+                else views.Fail(DuelTransport.OrderFailure);
             }
 
             public void Resume(int serial) => views.Resume(serial);
@@ -469,6 +470,16 @@ namespace Crossing
                 catch (Exception e) when (DuelWire.NetworkError(e)) { return Stop("input closed"); }
             }
 
+            internal bool Publish(out bool projected)
+            {
+                projected = false;
+                if (match == null || release != null || Disconnect.Length != 0) return false;
+                if (!views.Request(match, viewer, out var view)) return Stop(views.Failure);
+                if (view == null) return true;
+                projected = true;
+                return Send(view);
+            }
+
             public bool Send(DuelView? view)
             {
                 if (release != null || Disconnect.Length != 0) return false;
@@ -476,6 +487,8 @@ namespace Crossing
                     (view.PublicAudience || view.Seat != viewer || view.SeatCount != match!.SeatCount ||
                      view.Paired != match.Participants.Paired || view.Own != match.Participants[viewer].Faction ||
                      view.ActiveMask != match.ActiveMask || view.Winner != match.Winner ||
+                     view.SightMask != match.SightMask(viewer) ||
+                     view.ControlMask != (match.InPlay(viewer) ? match.Participants.ControlMask(viewer) & match.ActiveMask : 0) ||
                      view.Paired && !RidgeRoster.PairedLobby(view, Side, match.Solo)))
                     return Stop("invalid viewer assignment");
                 ReportDue = false;
@@ -499,8 +512,8 @@ namespace Crossing
         {
             // A replaceable state fences reliable decisions and the newest
             // authorized effects. Only the latter can expire under pressure.
-            private readonly Channel<(DuelView? View, long Through, long At)> views =
-                Channel.CreateBounded<(DuelView?, long, long)>(new BoundedChannelOptions(1)
+            private readonly Channel<(DuelView? View, long Through, long At, long Generation)> views =
+                Channel.CreateBounded<(DuelView?, long, long, long)>(new BoundedChannelOptions(1)
                 {
                     SingleReader = true,
                     AllowSynchronousContinuations = false,
@@ -510,13 +523,16 @@ namespace Crossing
             private readonly Queue<(long Sequence, RidgeOrderResult Result)> outcomes =
                 new Queue<(long, RidgeOrderResult)>();
             private int queuedSerial, sentSerial, eventTick, expired;
-            private long queuedOrders, sentOrders;
+            private long queuedOrders, sentOrders, queuedGeneration, releasedGeneration;
+            private int viewer = -1, active, revoked;
+            private bool deferred, completed;
             private volatile byte failed;
             private Task? pump;
             internal readonly int Epoch = RandomNumberGenerator.GetInt32(1, int.MaxValue);
             internal long SentBytes, SentFrames, LastSend, MaxAge, MaxEventAge, DrainTicks;
             private long offered, acknowledged, resetThrough;
             internal long SentChanges;
+            internal bool Queued => views.Reader.TryPeek(out _);
             internal long Acknowledged => Interlocked.Read(ref acknowledged);
             internal bool Acknowledge(long revision)
             {
@@ -534,16 +550,20 @@ namespace Crossing
             public void Start(Stream stream, bool gzip = false, ReportPolicy? policy = null) =>
                 pump = WriteViews(stream, gzip, policy);
 
+            internal bool CanDefer(Duel game, int seat) =>
+                active == game.ActiveMask && revoked == game.EventsRetired(seat) &&
+                CanDefer(game.WatchSerial(seat));
+
             internal bool CanDefer(int serial)
             {
                 lock (pending)
-                    return failed == 0 && Failure.Length == 0 && serial == queuedSerial &&
+                    return !deferred && failed == 0 && Failure.Length == 0 && serial == queuedSerial &&
                         pending.Count == 0 && outcomes.Count == 0;
             }
 
             internal bool CanDecide
             {
-                get { lock (pending) return failed == 0 && outcomes.Count < DuelOrders.OutcomeLimit - DuelOrders.TransitionReserve; }
+                get { lock (pending) return !completed && failed == 0 && outcomes.Count < DuelOrders.OutcomeLimit - DuelOrders.TransitionReserve; }
             }
 
             public void Resume(int serial)
@@ -569,7 +589,7 @@ namespace Crossing
             {
                 lock (pending)
                 {
-                    if (failed != 0) return false;
+                    if (completed || failed != 0) return false;
                     if (outcomes.Count == DuelOrders.OutcomeLimit) return Fail(DuelTransport.OrderFailure);
                     outcomes.Enqueue((sequence, result));
                     queuedOrders++;
@@ -577,56 +597,112 @@ namespace Crossing
                 }
             }
 
+            // Only the simulation writer requests a projection. Keep ordered
+            // facts even when the socket is busy. The next poll retries demand
+            // against the current world, including on a paused tick. A final
+            // cut cannot wait for another poll, so it gets the single tail slot.
+            internal bool Request(Duel game, int seat, out DuelView? report)
+            {
+                report = null;
+                if (!game.Player(seat) || viewer >= 0 && seat != viewer) return Fail(DuelWire.EventFailure);
+                int serial = game.WatchSerial(seat), retired = game.EventsRetired(seat);
+                if (serial < queuedSerial || retired < revoked) return Fail(DuelWire.EventFailure);
+                if (serial != queuedSerial || retired != revoked)
+                {
+                    // Sample outside the writer lock. The simulation owns
+                    // queuedSerial, and the pump only advances sentSerial.
+                    var batch = game.EventsSince(seat, queuedSerial);
+                    lock (pending)
+                    {
+                        if (completed || failed != 0) return false;
+                        if (batch.Seat != seat || batch.Tick != game.Tick || batch.Through != serial ||
+                            batch.Revoked != retired || batch.Retired < retired || batch.Retired > serial ||
+                            !Append(batch.Tick, serial, batch.Retired > queuedSerial ? batch.Retired : retired,
+                                batch.Events, Stopwatch.GetTimestamp()))
+                            return Fail(DuelWire.EventFailure);
+                        revoked = retired;
+                    }
+                }
+                lock (pending)
+                {
+                    if (completed || failed != 0) return false;
+                    viewer = seat;
+                    active = game.ActiveMask;
+                    deferred = queuedGeneration != releasedGeneration &&
+                        game.Winner == RidgeOutcome.Playing && game.InPlay(seat);
+                    if (deferred) return true;
+                }
+                report = game.AuthorizedReport(seat);
+                return true;
+            }
+
             public bool Send(DuelView? view)
             {
                 long now = Stopwatch.GetTimestamp();
                 lock (pending)
                 {
-                    if (failed != 0) return false;
-                    if (view != null && !Append(view, now))
-                        return Fail(DuelWire.EventFailure);
-                    return views.Writer.TryWrite((view, queuedOrders, now));
+                    if (completed || failed != 0) return false;
+                    if (view != null)
+                    {
+                        if (view.PublicAudience || viewer >= 0 && view.Seat != viewer ||
+                            view.EffectsThrough < revoked ||
+                            !Append(view.Tick, view.EventSerial, view.EffectsThrough, view.Events.Values, now))
+                            return Fail(DuelWire.EventFailure);
+                        viewer = view.Seat;
+                        active = view.ActiveMask;
+                        revoked = view.EffectsThrough;
+                        queuedGeneration++;
+                    }
+                    return views.Writer.TryWrite((view, queuedOrders, now, queuedGeneration));
                 }
             }
 
-            private bool Append(DuelView view, long now)
+            private bool Append(int tick, int through, int cut, ReadOnlySpan<BattleEvent> events, long now)
             {
-                int through = view.EventSerial;
-                if (through < queuedSerial || view.EffectsThrough < 0 || view.EffectsThrough > through ||
-                    view.Events.Length > BattleEvent.Limit ||
-                    (view.Events.Length != 0 && view.Events[view.Events.Length - 1].Serial != through)) return false;
+                if (through < queuedSerial || cut < 0 || cut > through || events.Length > BattleEvent.Limit ||
+                    (events.Length != 0 && events[^1].Serial != through)) return false;
                 // A lost sight grant retires cues even if this peer skipped the
-                // report containing them. Drop any queued prefix at the same cut.
-                if (view.EffectsThrough > expired)
+                // report containing them. Do not shorten our own backlog just
+                // because the authority rolled off an already captured prefix.
+                if (cut > expired)
                 {
-                    expired = view.EffectsThrough;
+                    expired = cut;
                     queuedSerial = Math.Max(queuedSerial, expired);
                     while (pending.Count != 0 && pending.Peek().Event.Serial <= expired) pending.Dequeue();
                 }
-                int first = view.Events.Length - (through - queuedSerial);
+                int first = events.Length - (through - queuedSerial);
                 if (first < 0) return false;
-                for (int i = first; i < view.Events.Length; i++)
+                for (int i = first; i < events.Length; i++)
                 {
-                    var e = view.Events[i];
-                    if (e.Serial != queuedSerial + 1 || e.Tick < eventTick || e.Tick > view.Tick ||
-                        view.Tick - e.Tick >= BattleEvent.Lifetime) return false;
+                    var e = events[i];
+                    if (e.Serial != queuedSerial + 1 || e.Tick < eventTick || e.Tick > tick ||
+                        tick - e.Tick >= BattleEvent.NetworkTicks) return false;
                     if (pending.Count == BattleEvent.Backlog) expired = pending.Dequeue().Event.Serial;
                     pending.Enqueue((e, now));
                     queuedSerial = e.Serial;
                     eventTick = e.Tick;
                 }
-                while (pending.Count != 0 && view.Tick - pending.Peek().Event.Tick >= BattleEvent.Lifetime)
+                while (pending.Count != 0 && tick - pending.Peek().Event.Tick >= BattleEvent.NetworkTicks)
                     expired = pending.Dequeue().Event.Serial;
                 return true;
             }
 
-            private DuelView Batch(DuelView view, long through, out BattleEvent[] events,
+            private DuelView? Batch(DuelView view, long generation, long through, out BattleEvent[] events,
                 out (long, RidgeOrderResult)[] decisions)
             {
                 lock (pending)
                 {
-                    // The main thread can retire an entire prefix after the
-                    // pump selects a view. Fence the cut to this view's serial.
+                    // Once selected, the writer owns an immutable cut through
+                    // actual socket completion. A still-queued grant may have
+                    // expired before selection. Release only the view in that
+                    // case, carrying every unsent decision into the next poll.
+                    if (view.ActiveMask != active || view.EffectsThrough < revoked)
+                    {
+                        releasedGeneration = generation;
+                        events = Array.Empty<BattleEvent>();
+                        decisions = Array.Empty<(long, RidgeOrderResult)>();
+                        return null;
+                    }
                     int serial = view.EventSerial;
                     int cut = Math.Min(serial, expired);
                     int count = serial - Math.Max(sentSerial,cut);
@@ -648,10 +724,9 @@ namespace Crossing
                         if (i == orders) break;
                         decisions[i++] = entry;
                     }
-                    if (cut <= view.EffectsThrough) return view;
-                    var packet = view.WithEvents(events);
-                    packet.EffectsThrough = cut;
-                    return packet;
+                    // The event range is passed separately to WriteReport.
+                    // Preserve immutable rows even when retiring a prefix.
+                    return cut <= view.EffectsThrough ? view : view.WithEvents(view.Events, cut);
                 }
             }
 
@@ -664,7 +739,8 @@ namespace Crossing
                 using var deadline = new CancellationTokenSource();
                 try
                 {
-                    await foreach (var (view, through, at) in views.Reader.ReadAllAsync())
+                    DuelTransport.Audience? audience = null;
+                    await foreach (var (view, through, at, generation) in views.Reader.ReadAllAsync())
                     {
                         if (failed != 0) break;
                         output.SetLength(0);
@@ -672,8 +748,12 @@ namespace Crossing
                         if (view == null) writer.Write(DuelWire.Waiting);
                         else
                         {
-                            var packet = Batch(view, through, out var events, out var decisions);
-                            replaceable = events.Length == 0 && decisions.Length == 0 && packet.Winner == -1;
+                            var packet = Batch(view, generation, through, out var events, out var decisions);
+                            if (packet == null) continue;
+                            bool cut = audience?.Changed(packet) == true;
+                            if (cut) changes?.Revoke();
+                            audience = new DuelTransport.Audience(packet);
+                            replaceable = !cut && events.Length == 0 && decisions.Length == 0 && packet.Winner == -1;
                             DuelTransport.WriteReport(writer, Epoch, SentFrames + 1, packet, events, through, decisions);
                         }
                         var frame = output;
@@ -692,15 +772,16 @@ namespace Crossing
                         if (view != null)
                         {
                             if (frame.GetBuffer()[0] == DuelTransport.Changes) Interlocked.Increment(ref SentChanges);
-                            SentFrames++;
                             lock (pending)
                             {
                                 while (pending.Count != 0 && pending.Peek().Event.Serial <= view.EventSerial)
                                 {
                                     MaxEventAge = Math.Max(MaxEventAge, LastSend - pending.Dequeue().At);
                                 }
+                                releasedGeneration = generation;
                                 sentSerial = view.EventSerial;
                                 while (sentOrders < through) { outcomes.Dequeue(); sentOrders++; }
+                                Interlocked.Increment(ref SentFrames);
                             }
                         }
                     }
@@ -712,8 +793,12 @@ namespace Crossing
                 }
                 catch (Exception e) when (DuelWire.NetworkError(e) || e is OperationCanceledException)
                 {
-                    Failure = e is OperationCanceledException ? "write timeout" : "write failed";
-                    views.Writer.TryComplete();
+                    lock (pending)
+                    {
+                        Failure = e is OperationCanceledException ? "write timeout" : "write failed";
+                        completed = true;
+                        views.Writer.TryComplete();
+                    }
                 }
             }
 
@@ -722,9 +807,30 @@ namespace Crossing
             internal async Task CompleteAsync()
             {
                 long start = Stopwatch.GetTimestamp();
-                views.Writer.TryComplete();
-                if (pump != null) await pump.ConfigureAwait(false);
-                DrainTicks = Stopwatch.GetTimestamp() - start;
+                lock (pending)
+                {
+                    completed = true;
+                    views.Writer.TryComplete();
+                }
+                try
+                {
+                    if (pump != null) await pump.ConfigureAwait(false);
+                }
+                finally
+                {
+                    // The lobby can outlive a departed seat. After the sole
+                    // reader exits, release even a terminal cut stranded by
+                    // a failed write, plus this connection's private backlog.
+                    while (views.Reader.TryRead(out _)) { }
+                    lock (pending)
+                    {
+                        pending.Clear();
+                        pending.TrimExcess();
+                        outcomes.Clear();
+                        outcomes.TrimExcess();
+                    }
+                    DrainTicks = Stopwatch.GetTimestamp() - start;
+                }
             }
         }
     }

@@ -251,7 +251,7 @@ namespace Crossing
             if(layout.FreePlacement && (action==WorksAction.TravelOrBuild || action==WorksAction.Reverse))
             {
                 if(action==WorksAction.Reverse) return shop && a==null && ReverseShop(seat);
-                if(!CampusReport.TryDestination(RidgeView(seat),d.Unit,shop,out int x,out int y)) return false;
+                if(!CampusReport.TryDestination(new RuleQuery(this,seat),d.Unit,shop,out int x,out int y)) return false;
                 return SiteWorks(seat,new Directive(Maneuver.SiteWorks,d.Unit,x,y,d.Heading,d.Flags));
             }
             if((action==WorksAction.TravelOrBuild && shop) || action==WorksAction.Reverse)

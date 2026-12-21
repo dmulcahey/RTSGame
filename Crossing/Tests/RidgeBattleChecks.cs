@@ -186,7 +186,7 @@ namespace Crossing
             events[shotIndex]=shot;
             Require(d.View(0).Events.Single(e => e.Serial == shot.Serial).Damage == damage,
                 "Snapshot mutated event history");
-            Advance(d, BattleEvent.Lifetime);
+            Advance(d, BattleEvent.RetentionTicks);
             Require(!d.View(0).Events.Any(e => e.Serial == shot.Serial), "Expired fire cue retained");
             if (!finish)
                 Require(Actor(d, 1, site.Id).BuildTicks == site.BuildTicks, "Scaffold lost before the HQ siege");

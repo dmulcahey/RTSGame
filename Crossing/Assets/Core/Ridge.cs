@@ -41,6 +41,7 @@ namespace Crossing
 
         private static void RidgeStop(Unit u)
         {
+            if(u.Path?.Count>0) u.ScanChanged();
             u.Path?.Clear();
             u.TargetX = u.MapX;
             u.TargetY = u.MapY;
@@ -60,6 +61,7 @@ namespace Crossing
                 return RouteResult(u,RidgeRouteSignal.Cached,true);
             var route = FieldRoute(u, x, y);
             if (route == null) return RouteResult(u,RidgeRouteSignal.Failed,false);
+            u.ScanChanged();
             u.Path = route;
             u.TargetX = x;
             u.TargetY = y;
@@ -189,6 +191,7 @@ namespace Crossing
                     }
                 }
                 if (path == null) { HoldRoute(u); continue; }
+                u.ScanChanged();
                 u.Path = path;
                 u.Retry = u.Stalled = u.AvoidId = u.Turn = 0;
             }
@@ -381,6 +384,7 @@ namespace Crossing
             var path=PlanDetour(u,sx,sy);
             if (path == null) return RouteResult(u,RidgeRouteSignal.RetryFailed,false);
             if (exit.HasValue) path.Push(exit.Value);
+            u.ScanChanged();
             u.Path = path;
             u.Turn = u.AvoidId = 0;
             return RouteResult(u,RidgeRouteSignal.RetryPlanned,true);
@@ -486,7 +490,7 @@ namespace Crossing
             // corner before entering the wedge between that unit and a wall.
             double dx = p.X - u.X, dy = p.Y - u.Y;
             double distance = Math.Sqrt(dx * dx + dy * dy);
-            if (distance < .001) { u.Path.Pop(); return; }
+            if (distance < .001) { u.ScanChanged(); u.Path.Pop(); return; }
             double speed = (double)u.Speed / Rate, step = Math.Min(distance, speed);
             double vx = dx / distance, vy = dy / distance;
             if (u.Retry <= Tick && searches > 0)
@@ -550,7 +554,7 @@ namespace Crossing
             u.X = x;
             u.Y = y;
             u.Stalled = u.Turn = u.AvoidId = 0;
-            if (step == distance && x == p.X && y == p.Y) u.Path.Pop();
+            if (step == distance && x == p.X && y == p.Y) { u.ScanChanged(); u.Path.Pop(); }
         }
 
         partial void CheckNorthMove(Unit actor);

@@ -11,7 +11,7 @@ namespace Crossing
     {
         private readonly RidgeMap known;
         private readonly Side side;
-        private readonly DuelView? view;
+        private readonly RuleQuery? view;
         private readonly int span, seat, stock;
         private readonly Bookings bookings;
         public readonly int Alloy, Ticks, OuterCount;
@@ -27,10 +27,10 @@ namespace Crossing
 
         // A lost field deck locks its original footing for future repairs.
         // Use the seat's known map except at actual physical handoff.
-        internal static bool Unavailable(RidgeMap map,int span,int y,int farY,DuelView? report=null) => map.Open(span) ||
+        internal static bool Unavailable(RidgeMap map,int span,int y,int farY,RuleQuery? report=null) => map.Open(span) ||
             (map.BuiltMask & (1 << span)) != 0 && (map.SpanNearY(span) != y ||
                 map.FreeSpans && map.SpanFarY(span) != farY) ||
-            map.FreeBanks && IsField(span) && map.BridgeIssue(span,y,map.FreeSpans ? farY : y,report).Length!=0;
+            map.FreeBanks && IsField(span) && map.BridgeIssueFor(span,y,map.FreeSpans ? farY : y,report).Length!=0;
 
         // A single new-crossing action hides empty storage rows. Start the
         // two seats at opposite ends so independent private jobs can proceed.
@@ -119,7 +119,7 @@ namespace Crossing
             CountOuter(map.BuiltMask | pending) >= limit;
 
         internal RidgeBridgePermit(RidgeMap known, int span, RidgeConfig config, Side side,
-            int seat, int stock, Bookings bookings, DuelView? view=null)
+            int seat, int stock, Bookings bookings, RuleQuery? view=null)
         {
             this.known = known;
             this.side = side;
@@ -137,18 +137,22 @@ namespace Crossing
 
         // The solo planner can include its own queued sites. These are
         // projections only and never modify the surveyed map or the purse.
-        public static RidgeBridgePermit Preview(DuelView view, int span, int planned = 0)
+        public static RidgeBridgePermit Preview(DuelView view, int span, int planned = 0) =>
+            Preview(new RuleQuery(view),span,planned);
+
+        internal static RidgeBridgePermit Preview(RuleQuery view, int span, int planned = 0)
         {
             var reservations = new Bookings { Owned=planned };
-            for (int i = 0; i < view.Passages.Length; i++)
+            var passages=view.Passages;
+            for (int i = 0; i < passages.Length; i++)
             {
-                var p=view.Passages[i];
+                var p=passages[i];
                 if (p.Builder!=0 && p.Side==view.Seat)
                     reservations.Add(span,i,p.Builder,p.Y,view.Layout.FreeSpans ? p.FarY : p.Y,
                         !view.Layout.FreeSpans || p.Left<p.Total);
             }
             if (view.Layout.FreeBanks && !view.Layout.FreeSpans && IsField(span))
-                foreach (var actor in view.Units)
+                foreach (var actor in view.OwnContacts)
                 {
                     if(actor.Seat!=view.Seat) continue;
                     if(actor.Bay!=0) reservations.AddLot(RidgeFabrication.Lot(new RidgeSite(actor),actor.Bay));
@@ -177,7 +181,7 @@ namespace Crossing
             surveyed(source,map.Approach(span,bank).X,west);
 
         private bool Certified(int bank,int west,int east) => view!=null &&
-            SurveyPair(known,span,bank,west,east,view,(v,x,y)=>RidgeActions.Surveyed(v,x,y));
+            SurveyPair(known,span,bank,west,east,view.Value,(v,x,y)=>v.BridgeSurveyed(x,y));
 
         internal bool Equipped(Hull kind,int speed,int cargo,int scrap,int pack,FieldDetail detail) =>
             Builder(kind) && speed>0 && cargo==0 && scrap==0 && pack==0 &&
@@ -195,7 +199,7 @@ namespace Crossing
             int bank=BankOf(actor.X);
             if (Certified(bank,y,y)) return true;
             int best=int.MaxValue;
-            foreach (var marker in view.Units)
+            foreach (var marker in view.Value.OwnContacts)
             {
                 if (marker.Seat!=seat || marker.Kind!=Hull.Thimble || !marker.Detail.Deployed ||
                     !known.TryBridgeSite(span,marker.Detail.SurveyY,out int at) ||
@@ -260,12 +264,16 @@ namespace Crossing
 
         // Facility preview consults only disclosed bridge work. Replacing a
         // worker's own assignment releases its reservation atomically.
-        public static bool ReservesGround(DuelView view,int worker,RidgeSite site)
+        public static bool ReservesGround(DuelView view,int worker,RidgeSite site) =>
+            ReservesGround(new RuleQuery(view),worker,site);
+
+        internal static bool ReservesGround(RuleQuery view,int worker,RidgeSite site)
         {
             if (!view.Layout.FreeBanks) return false;
-            for (int i=2;i<view.Passages.Length;i++)
+            var passages=view.Passages;
+            for (int i=2;i<passages.Length;i++)
             {
-                var p=view.Passages[i];
+                var p=passages[i];
                 if (p.Builder==0 || p.Builder==worker || p.Side!=view.Seat && !p.Seen) continue;
                 if(view.Layout.FreeSpans)
                 {

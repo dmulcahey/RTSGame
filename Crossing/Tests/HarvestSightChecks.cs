@@ -53,11 +53,13 @@ namespace Crossing
                     Require(accepted>0,"No gather orders accepted");
                 }
                 Compare();
+                long prior=fast.KnowledgeUpdates(0);
                 fast.Step();
                 observed.Step();
-                if(fog==0)
-                    for(int viewer=0;viewer<fast.SeatCount;++viewer)
-                        Require(fast.HasSightGap(viewer),"A completed tick reused the prior contact decision");
+                for(int viewer=0;viewer<fast.SeatCount;++viewer)
+                    Require(!fast.HasSightGap(viewer) && fast.KnowledgeUpdates(viewer)==prior+1 &&
+                        fast.KnowledgeUpdates(viewer)==observed.KnowledgeUpdates(viewer),
+                        "A tick failed to commit exactly once for each viewer");
                 Compare();
             }
             Console.WriteLine("PASS worker redirects retain sight until movement, continuous versus omitted reports");

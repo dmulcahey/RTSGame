@@ -253,17 +253,16 @@ namespace Crossing
             (Participants.ControlMask(seat)&(1<<owner))!=0;
         public RidgeOutcome Outcome => new RidgeOutcome(Winner,Player(Winner) ? Participants[Winner].Team : -1);
 
-        private void DescribeParticipants(DuelView view,bool opening,bool all,MapSight sight)
+        private (CampusReport Works,int Pad)[] KnownHomes(int seat,bool opening,bool all,MapSight sight)
         {
-            int seat=view.Seat;
-            view.WithRoster(Participants,ActiveMask);
+            var homes=new (CampusReport,int)[SeatCount];
             for(int i=0;i<SeatCount;++i)
             {
-                if(i==seat) continue;
-                view.Campuses[i]=opening ? default : all ? works[i] : ReportWorks(seat,i,sight);
-                view.HomePads[i]=all || (!opening && !Config.Fog) ? homePads[i] :
-                    !opening && Participants.Paired ? discovered[seat] : -1;
+                if(i==seat) homes[i]=(ReportWorks(seat,seat),homePads[seat]);
+                else homes[i]=(opening ? default : all ? works[i] : ReportWorks(seat,i,sight),
+                    all || (!opening && !Config.Fog) ? homePads[i] : !opening && Participants.Paired ? discovered[seat] : -1);
             }
+            return homes;
         }
     }
 }

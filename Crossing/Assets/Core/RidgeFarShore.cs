@@ -11,7 +11,10 @@ namespace Crossing
             farFan={FieldOp.Deploy,FieldOp.Cooling}, farComb={FieldOp.Deploy,FieldOp.Cover},
             farService={FieldOp.Service}, farSweep={FieldOp.Sweep};
 
-        public static FieldOp[] FarOptions(DuelView v,Contact actor)
+        public static FieldOp[] FarOptions(DuelView v,Contact actor) =>
+            FarOptions(new RuleQuery(v),actor);
+
+        private static FieldOp[] FarOptions(RuleQuery v,Contact actor)
         {
             if(!v.Layout.FreePlacement || v.Own!=Side.FarShore || actor.Seat!=v.Seat || actor.Detail.Offline)
                 return Array.Empty<FieldOp>();
@@ -121,24 +124,24 @@ namespace Crossing
             return slots;
         }
 
-        private static string ReserveNeed(DuelView v,Contact actor)
+        private static string ReserveNeed(RuleQuery v,Contact actor)
         {
             if(v.HomeWorks.Phase is not (SitePhase.Cold or SitePhase.Moving or SitePhase.Disabled))
                 return "The reserve surveyor serves a folded or disabled shop.";
             if(actor.Detail.Deployed) return "The reserve surveyor has already deployed.";
-            foreach(var c in v.Units)
+            switch(v.ExistingLandmark(Hull.Thimble))
             {
-                if(c.Seat!=v.Seat || c.Health<=0) continue;
-                if(c.Kind==Hull.Thimble) return "A Thimble remains in the field.";
-                foreach(var job in c.Jobs)
-                    if(job.Kind==Hull.Thimble) return "A Thimble is already due.";
+                case LandmarkStatus.Deployed: return "A Thimble remains in the field.";
+                case LandmarkStatus.Queued: return "A Thimble is already due.";
             }
-            foreach(var guest in v.Residents)
-                if(guest.Kind==Hull.Thimble) return "A sheltered Thimble can return.";
-            return RidgeRecruitment.From(v).Accepting(actor,false) ? "" : "Free a queue and crew slot at HQ.";
+            if(v.Sheltered(Hull.Thimble)) return "A sheltered Thimble can return.";
+            return v.Recruitment.Accepting(actor,false) ? "" : "Free a queue and crew slot at HQ.";
         }
 
-        public static string FarNeed(DuelView v,Contact actor,FieldOp op,int target)
+        public static string FarNeed(DuelView v,Contact actor,FieldOp op,int target) =>
+            FarNeed(new RuleQuery(v),actor,op,target);
+
+        private static string FarNeed(RuleQuery v,Contact actor,FieldOp op,int target)
         {
             if(actor.Health<=0 || actor.BuildTicks!=0 || Array.IndexOf(FarOptions(v,actor),op)<0)
                 return "Choose an available Far Shore operator.";
@@ -167,20 +170,20 @@ namespace Crossing
                     if(shop.Phase is not (SitePhase.Cold or SitePhase.Moving) &&
                         !(shop.Phase==SitePhase.Disabled && shop.Committed))
                         return "Use the folded shop or the surviving cold workshop.";
-                    foreach(var c in v.Units)
+                    foreach(var c in v.OwnContacts)
                         if(c.Seat==v.Seat && c.RepairId==actor.Id) return "Another crew is repairing this Thimble.";
                     return "";
                 }
                 if(shop.Phase!=SitePhase.Disabled || !shop.Committed) return "The kiln must be down on its foundation.";
                 if(actor.CargoKind!=0 || actor.Scrap!=0 || actor.Cargo<cfg.Load(false))
                     return "Deliver a full load of raw alloy ore.";
-                foreach(var c in v.Units)
+                foreach(var c in v.OwnContacts)
                     if(c.Seat==v.Seat && c.Kind==Hull.Thimble && c.Detail.Mode==FieldOp.Recover)
                         return "A crew is already restarting the kiln.";
                 return "";
             }
             if(!aimed) return "";
-            var other=v.Units.Find(c=>c.Id==target);
+            var other=v.Contact(target);
             if(other==null || other.Health<=0) return "Choose a visible target.";
             if(op==FieldOp.Sweep) return SweepNeed(v.Layout,actor,other);
             if(other.Seat!=actor.Seat || other.BuildTicks!=0 || other.Detail.Offline)
@@ -192,7 +195,7 @@ namespace Crossing
                     return "Choose a damaged stationary ground crew.";
                 if(!AtFarSite(v.Layout,actor.Kind,actor.X,actor.Y,other.Kind,other.X,other.Y))
                     return "Park at a workshop door.";
-                foreach(var c in v.Units)
+                foreach(var c in v.OwnContacts)
                     if(c.Seat==v.Seat && c.RepairId==target) return "A crew has already claimed this repair.";
                 return v.Stock>=cfg.RepairCost ? "" : "More alloy is needed for this patch.";
             }

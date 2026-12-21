@@ -37,13 +37,22 @@ namespace Crossing
             int row=tail.Row;
             var version=units.MembershipVersion;
             ulong at=hot.PositionVersion,condition=hot.VitalVersion;
+            hot.ClearKnowledgeDirty();
+            ulong knowledge=hot.KnowledgeVersion;
             tail.X=tail.X+0.25;
+            Check(hot.KnowledgeVersion==knowledge && hot.KnowledgeDirty[row>>5]==0,"sub-cell move dirtied rounded sight");
             tail.BuildTicks++;
             Check(hot.PositionVersion==at+1 && hot.VitalVersion==condition+1 &&
                 hot.X[row]==tail.X && hot.BuildTicks[row]==tail.BuildTicks,"write-through or revision");
+            Check(hot.KnowledgeVersion>knowledge && hot.KnowledgeDirty[row>>5]==(1u<<(row&31)),"completion edge did not dirty sight");
+            hot.ClearKnowledgeDirty();
+            knowledge=hot.KnowledgeVersion;
             tail.Y=hot.Y[row]; tail.Health=hot.Health[row];
             Check(hot.PositionVersion==at+1 && hot.VitalVersion==condition+1,"no-op changes a revision");
             tail.TargetX++; tail.GatherLoad++; tail.EscortId=actor.Id;
+            Check(knowledge==hot.KnowledgeVersion,"unrelated orders dirtied observation");
+            tail.Heading++;
+            Check(hot.KnowledgeDirty[row>>5]==(1u<<(row&31)),"heading change missed its reader");
             var iter=units.GetEnumerator();
             Check(iter.MoveNext(),"empty roster");
             Check(units.Remove(actor) && units.MembershipVersion!=version && hot.Resolve(first)==null,"removed key survived");

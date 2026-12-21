@@ -7,6 +7,13 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        internal void StageDensePresentation()
+        {
+            using var edit=new Scenario.Edit(this);
+            foreach(var actor in units)
+                actor.Health=actor.Health>1 ? actor.Health-1 : actor.Maximum;
+        }
+
         internal void StageProjection(int id,bool pose,int heading)
         {
             using var edit=new Scenario.Edit(this);
@@ -23,6 +30,107 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        internal static void WorldPublication()
+        {
+            foreach(int seats in new[]{RidgeCapacity.PairedSeats,RidgeCapacity.Participants})
+            {
+                var game=MatchFixtures.Create(seats,teamSize:seats/2,sight:true);
+                Scenario.Audience(game);
+                CommitRoster(game);
+                int id=game.StageObservedTransfer(1);
+                var capture=game.WatchPublisher();
+                var first=capture();
+                Require(first.Materialized==0 && first.Number==1 && first.SeatCount==seats,
+                    "Publishing or reading metadata constructed a report");
+                var expected=Enumerable.Range(0,seats).Select(seat=>SeatPacket(game.WatchReport(seat))).ToArray();
+                var expectedFull=RidgeWatchWorkload.ObservationHash(game.WatchReport(RidgeWatch.All));
+                bool denied=false;
+                try { first.View(seats); }
+                catch(ArgumentOutOfRangeException) { denied=true; }
+                Require(denied && first.Materialized==0,"Unknown seat opened a report");
+                var initial=first.View(1);
+                Parallel.For(0,seats,_=>Require(first.View(1)==initial,"Repeated demand built inconsistent reports"));
+                Require(first.Materialized==1 && initial.ReportedContact(id)!.HasOwnerFacts,
+                    "A private read constructed another lens");
+                game.StageObservedTransfer(0,id);
+                var next=capture();
+                var state=game.SaveState();
+                var current=next.View(1);
+                Require(next.Number==2 && next.Materialized==1 && first.Materialized==1 &&
+                    current.ReportedContact(id)?.HasOwnerFacts!=true &&
+                    SeatPacket(current).SequenceEqual(SeatPacket(game.WatchReport(1))),
+                    "Transferred ownership leaked, or eagerly rebuilt a perspective");
+                // First demand for these historical seats occurs only after
+                // the mutable game has transferred ownership and republished.
+                Parallel.For(0,seats,i=>
+                    Require(SeatPacket(first.View(i)).SequenceEqual(expected[i]),
+                        "An inactive perspective used the current authority"));
+                Require(first.Materialized==seats && next.Materialized==1 &&
+                    expectedFull==RidgeWatchWorkload.ObservationHash(first.View(RidgeWatch.All)) &&
+                    first.Materialized==seats+1 && next.Materialized==1 &&
+                    state.SequenceEqual(game.SaveState()),"Reader changed the world, history or another lens");
+                var remote=game.AuthorizedReport(1);
+                Require(remote.Events.Length==0 && remote.EventSerial==current.EventSerial &&
+                    !remote.PublicAudience && remote.Seat==1,"Invalid network authorization boundary");
+            }
+            foreach(int seats in new[]{RidgeCapacity.PairedSeats,RidgeCapacity.Participants})
+                PublicationCosts(seats);
+            Console.WriteLine("PASS frozen worlds, one requested report, concurrent delayed lenses, transfer, authorized demand");
+        }
+
+        private static void PublicationCosts(int seats)
+        {
+            var game=MatchFixtures.Create(seats,teamSize:seats/2,sight:true);
+            Scenario.Audience(game);
+            CommitRoster(game);
+            int id=game.StageObservedTransfer(1);
+            var capture=game.WatchPublisher();
+
+            DuelView Read(Duel.WorldGeneration generation,string label)
+            {
+                Require(generation.Workload.Reports==0,"Premature complete projection");
+                var report=generation.View(1);
+                Require(report==generation.View(1) && generation.Workload.Reports==1 &&
+                    SeatPacket(report).SequenceEqual(SeatPacket(game.WatchReport(1))),
+                    "Repeated demand or sparse projection diverged");
+                var w=generation.Workload;
+                Console.WriteLine($"publication seats={seats} {label} reports={w.Reports} visits={w.ActorVisits} "+
+                    $"world={w.WorldVisits} knowledge={w.KnowledgeVisits} disclosure={w.DisclosureVisits} "+
+                    $"selection={w.SelectionVisits} visibilityTests={w.VisibilityTests} assemblyChecks={w.AssemblyChecks} "+
+                    $"actorPages={w.ActorPages} markPages={w.KnowledgePages} selectionPages={w.SelectionPages} "+
+                    $"pageBytes={w.PageBytes} scratchBytes={w.ScratchBytes} dense={w.Dense}");
+                return report;
+            }
+
+            var cold=capture();
+            var baseline=Read(cold,"cold");
+            Require(cold.Workload.Dense==1 && cold.Workload.SelectionVisits==baseline.Units.Length &&
+                cold.Workload.Pages>0 && cold.Workload.PageBytes>0,"Missing cold projection work");
+            var quiet=capture();
+            var steady=Read(quiet,"quiet");
+            Require(quiet.Workload.Dense==0 && quiet.Workload.SelectionVisits==0 &&
+                quiet.Workload.DisclosureVisits==0 && quiet.Workload.VisibilityTests==0 &&
+                quiet.Workload.Pages==0 && quiet.Workload.PageBytes==0 && quiet.Workload.ScratchBytes==0 &&
+                steady.ReportedContact(id)==baseline.ReportedContact(id),
+                "Unchanged cut rebuilt membership, pages or contacts");
+            var before=steady.ReportedContact(id)!;
+            game.StageProjection(id,true,before.Heading==0 ? 1 : 0);
+            var local=capture();
+            var moved=Read(local,"local");
+            Require(local.Workload.Dense==0 && local.Workload.SelectionVisits==1 &&
+                local.Workload.ActorPages==1 && local.Workload.SelectionPages==1 &&
+                moved.ReportedContact(id)!.Heading!=before.Heading &&
+                local.Workload.ScratchBytes<cold.Workload.ScratchBytes,
+                "Single-row change did not stay viewer-local");
+            game.StageDensePresentation();
+            var dense=capture();
+            var changed=Read(dense,"dense");
+            Require(dense.Workload.Dense==1 && dense.Workload.SelectionVisits==changed.Units.Length &&
+                dense.Workload.ActorPages>0 && dense.Workload.SelectionPages>0 &&
+                changed.ReportedContact(id)!.Health!=moved.ReportedContact(id)!.Health,
+                "Dense activation reused stale rows");
+        }
+
         internal static void IncrementalPublication()
         {
             const int seats=RidgeCapacity.Participants,owner=3,recipient=5;
@@ -30,7 +138,8 @@ namespace Crossing
             Scenario.Audience(game);
             CommitRoster(game);
             int id=game.StageObservedTransfer(owner);
-            var publish=game.WatchPublisher();
+            var capture=game.WatchPublisher();
+            DuelView[] publish() => Duel.InspectAll(capture());
 
             void Check(DuelView[] cut)
             {

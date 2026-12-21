@@ -59,25 +59,24 @@ namespace Crossing
             if(!report.Independent || canCancel) result.Add(CampusReport.Service(owner,map));
         }
 
-        private static Contact? Worker(DuelView v,int id)
-        {
-            foreach(var c in v.Units)
-                if(c.Id==id && c.Seat==v.Seat && c.Kind==Hull.Worker && c.Health>0) return c;
-            return null;
-        }
+        private static Contact? Worker(RuleQuery v,int id) =>
+            v.Contact(id) is Contact c && c.Seat==v.Seat && c.Kind==Hull.Worker && c.Health>0 ? c : null;
 
-        public static int Count(DuelView v,Hull kind,int exceptWorker=0)
+        public static int Count(DuelView v,Hull kind,int exceptWorker=0) =>
+            Count(new RuleQuery(v),kind,exceptWorker);
+
+        internal static int Count(RuleQuery v,Hull kind,int exceptWorker=0)
         {
             int used=kind is Hull.Workshop or Hull.Radiator ? RidgeActions.InTransit(v,kind) : 0;
-            foreach(var c in v.Units)
+            foreach(var c in v.OwnContacts)
                 if(c.Seat==v.Seat && c.Health>0 && (c.Kind==kind ||
                     c.Placement && c.FoundationId==0 && c.PlannedKind==kind && c.Id!=exceptWorker)) used++;
             return used;
         }
 
-        public static string Ready(DuelView v,int worker,Hull kind) => Ready(v,worker,kind,out _);
+        public static string Ready(DuelView v,int worker,Hull kind) => Ready(new RuleQuery(v),worker,kind,out _);
 
-        private static string Ready(DuelView v,int worker,Hull kind,out RidgeReason code)
+        internal static string Ready(RuleQuery v,int worker,Hull kind,out RidgeReason code)
         {
             code=RidgeReason.Prerequisite;
             if(kind==Hull.Dock && !v.Layout.Coastal) return "This chart has no coast.";
@@ -106,7 +105,10 @@ namespace Crossing
         public static string Probe(DuelView v,int worker,Hull kind,int x,int y,int heading=0) =>
             Probe(v,worker,kind,x,y,heading,out _);
 
-        internal static string Probe(DuelView v,int worker,Hull kind,int x,int y,int heading,out RidgeReason code)
+        internal static string Probe(DuelView v,int worker,Hull kind,int x,int y,int heading,out RidgeReason code) =>
+            Probe(new RuleQuery(v),worker,kind,x,y,heading,out code);
+
+        internal static string Probe(RuleQuery v,int worker,Hull kind,int x,int y,int heading,out RidgeReason code)
         {
             string error=Ready(v,worker,kind,out code);
             if(error.Length!=0) return error;
@@ -146,7 +148,7 @@ namespace Crossing
                     reason=foundation==0 ? Ready(v,crew.Id,kind) : ResumeProbe(v,crew.Id,foundation);
                     if(reason.Length>0) { unavailable??=reason; continue; }
                     if(foundation!=0) return crew;
-                    reason=CheckPosition(v,crew,kind,x,y,ref site,out bool sharedBlock,heading);
+                    reason=CheckPosition(new RuleQuery(v),crew,kind,x,y,ref site,out bool sharedBlock,heading);
                     if(reason.Length==0) return crew;
                     if(sharedBlock) return null;
                     blocked??=reason;
@@ -160,7 +162,10 @@ namespace Crossing
         // A last sighting still guides travel, but it cannot veto a new
         // foundation in fog. Omit only stale reports on this proposed lot.
         // CurrentPassages checks the real occupants when the crew arrives.
-        internal static RidgeMap ForPlacement(DuelView v,RidgeSite lot)
+        internal static RidgeMap ForPlacement(DuelView v,RidgeSite lot) =>
+            ForPlacement(new RuleQuery(v),lot);
+
+        internal static RidgeMap ForPlacement(RuleQuery v,RidgeSite lot)
         {
             var map=v.Layout;
             if(!map.WorldScale || !v.Config.Fog) return map;
@@ -168,7 +173,7 @@ namespace Crossing
             for(int i=0;i<map.Structures.Length;i++)
             {
                 var site=map.Structures[i];
-                if(site.Seat==v.Seat || !lot.Overlaps(site) || Visible(site.Id))
+                if(site.Seat==v.Seat || !lot.Overlaps(site) || v.Contact(site.Id)?.Health>0)
                 {
                     retained?.Add(site);
                     continue;
@@ -178,18 +183,11 @@ namespace Crossing
                 for(int j=0;j<i;j++) retained.Add(map.Structures[j]);
             }
             return retained==null ? map : map.WithSites(retained.ToArray(),map.Supports);
-
-            bool Visible(int id)
-            {
-                foreach(var c in v.Units)
-                    if(c.Id==id && c.Health>0) return true;
-                return false;
-            }
         }
 
         // Fit is common to the group. A reservation can be released only
         // by its own worker, and reachability depends on the worker's bank.
-        private static string CheckPosition(DuelView v,Contact crew,Hull kind,int x,int y,
+        private static string CheckPosition(RuleQuery v,Contact crew,Hull kind,int x,int y,
             ref RidgeSite? checkedSite,out bool sharedBlock,int heading=0)
         {
             sharedBlock=true;
@@ -205,7 +203,7 @@ namespace Crossing
             checkedSite=site;
             int worker=crew.Id;
             if(RidgeBridgePermit.ReservesGround(v,worker,site)) return "Conflicts with a bridge crew.";
-            foreach(var c in v.Units)
+            foreach(var c in v.OwnContacts)
             {
                 if(c.Seat!=v.Seat || c.Id==worker || !c.Placement || c.FoundationId!=0) continue;
                 var other=Site(v.Layout,0,v.Seat,c.PlannedKind,c.PlannedX,c.PlannedY,c.PlannedHeading,v.BankOf(v.Seat));
@@ -215,12 +213,15 @@ namespace Crossing
             return v.Layout.WorldScale ? "" : Access(v,crew,site,out sharedBlock);
         }
 
-        public static string ResumeProbe(DuelView v,int worker,int id)
+        public static string ResumeProbe(DuelView v,int worker,int id) =>
+            ResumeProbe(new RuleQuery(v),worker,id);
+
+        internal static string ResumeProbe(RuleQuery v,int worker,int id)
         {
             var crew=Worker(v,worker);
             if(crew==null || !v.Layout.FreePlacement) return "Select a worker.";
             Contact? foundation=null;
-            foreach(var c in v.Units)
+            foreach(var c in v.OwnContacts)
             {
                 if(c.Seat!=v.Seat || c.Health<=0) continue;
                 if(c.Id==id && c.BuildTicks>0 && !RidgeStats.Mobile(c.Kind)) foundation=c;
@@ -230,7 +231,7 @@ namespace Crossing
                 Access(v,crew,Site(v.Layout,id,v.Seat,foundation.Kind,foundation.X,foundation.Y,foundation.Heading,v.BankOf(v.Seat)),out _);
         }
 
-        private static string Access(DuelView v,Contact crew,RidgeSite site,out bool noFace)
+        private static string Access(RuleQuery v,Contact crew,RidgeSite site,out bool noFace)
         {
             // Check cheap geometry first. A narrow approach can be enough.
             // Moving actors and unreported rivals cannot reserve land by
@@ -259,9 +260,12 @@ namespace Crossing
 
         // A transient occupant may leave before the builder arrives. Only
         // disclosed occupants warn, and the preview never vetoes dispatch.
-        public static bool InUse(DuelView v,RidgeSite site,int builder)
+        public static bool InUse(DuelView v,RidgeSite site,int builder) =>
+            InUse(new RuleQuery(v),site,builder);
+
+        internal static bool InUse(RuleQuery v,RidgeSite site,int builder)
         {
-            foreach(var u in v.Units)
+            foreach(var u in v.Visible)
                 if(u.Id!=builder && u.Health>0 && (site.WorldScale ?
                     Duel.OnFootprint(v.Layout,site,v.FactionOf(u.Seat),u.Kind,u.X,u.Y,u.Heading,u.FaceX,u.FaceY) :
                     Duel.OccupiesSite(site,u.Kind,u.X,u.Y))) return true;
@@ -457,7 +461,7 @@ namespace Crossing
             if(worker.State==Work.Build && (resume ? worker.Foundation==order.X :
                 worker.PlannedKind==RidgeSiting.Kind(order.Action) && worker.PlannedX==order.X && worker.PlannedY==order.Y && worker.PlannedHeading==order.Heading))
                 return true;
-            var view=RidgeView(worker.Seat);
+            var view=new RuleQuery(this,worker.Seat);
             Unit? foundation=null;
             RidgeSite site;
             if(resume)

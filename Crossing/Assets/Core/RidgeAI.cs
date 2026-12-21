@@ -13,7 +13,7 @@ namespace Crossing
 
         private DuelView ControllerView(int seat)
         {
-            var view = View(seat);
+            var view = PublishedRidgeView(seat,controller:true);
             PreparedController(view);
             return view;
         }

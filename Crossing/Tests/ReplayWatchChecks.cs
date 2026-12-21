@@ -9,6 +9,64 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal static void TimelineChecks() => Scenario.Isolated(() =>
+        {
+            static bool Reject(Action attempt)
+            {
+                try { attempt(); return false; }
+                catch(ArgumentException) { return true; }
+            }
+
+            const int seats=4,last=seats-1;
+            var game=MatchFixtures.Create(seats,teamSize:2,sight:true);
+            using var journal=game.Record(2,1,watch:true);
+            var watch=new RidgeWatch(game);
+            CommitRoster(game);
+            var prefix=watch.History;
+            var opening=watch.Position;
+            var early=watch.Observe(last);
+            var bytes=journal.Capture().Encode();
+            var reader=prefix.Open(opening);
+            var surrender=new Directive(Maneuver.Concede);
+            Require(game.Apply(last-1,surrender) && !game.Apply(last-1,surrender),
+                "Expected an accepted and a refused operation at one tick");
+            var after=watch.Position;
+            Require(after.Tick==opening.Tick && after.Applied==opening.Applied+2 &&
+                Reject(()=>reader.Seek(after)) && Reject(()=>prefix.Open(default)) &&
+                Reject(()=>prefix.At(after.Tick,after.Applied)) && Reject(()=>reader.Observe(seats)),
+                "History accepted future operations, missing source or an invalid audience");
+            var later=watch.History.Open(after);
+            Require(later.Observe(last).ActiveMask!=early.ActiveMask &&
+                reader.Observe(last).ActiveMask==early.ActiveMask && reader.Position.Equals(opening),
+                "Overlapping readers shared a same-tick result");
+            later.Seek(opening);
+            Require(SeatPacket(later.Observe(last)).SequenceEqual(SeatPacket(early)) &&
+                later.Observe(RidgeWatch.All).PublicAudience && !later.Observe(0).PublicAudience,
+                "Rewind borrowed a future permission or mixed Full with seat zero");
+            for(int i=0;i<4;i++) game.Step();
+            var current=watch.Observe(last);
+            var file=journal.Capture().Encode();
+            var decoded=RecordedMatch.Decode(file);
+            var cold=decoded.Open(game.Tick);
+            var warm=decoded.Open(game.Tick);
+            var past=cold.Observe(last);
+            Require(current.Exploration!=null && current.Exploration.SameCoverage(past.Exploration) &&
+                current.Exploration.SameCoverage(warm.Observe(last).Exploration) &&
+                SeatPacket(current).SequenceEqual(SeatPacket(past)) && cold.RestoredTick==journal.LastCheckpoint &&
+                warm.Game.SaveState().SequenceEqual(game.SaveState()) && Reject(()=>cold.Seek(after)),
+                "Cold seek, checkpoint reuse or match stamp isolation drifted");
+            cold.Seek(opening.Tick,opening.Applied);
+            Require(early.Exploration!=null && early.Exploration.SameCoverage(cold.Observe(last).Exploration) &&
+                SeatPacket(early).SequenceEqual(SeatPacket(cold.Observe(last))) &&
+                prefix.Export().Encode().SequenceEqual(bytes) && journal.Capture().Encode().SequenceEqual(file),
+                "A rewind retained future knowledge, mutated live history or exported later inputs");
+            journal.Dispose();
+            reader.Seek(opening);
+            Require(SeatPacket(early).SequenceEqual(SeatPacket(reader.Observe(last))),
+                "Closing the journal invalidated an independent reader");
+            Console.WriteLine("PASS timeline operation fences, held readers, seat knowledge, cold seek and byte parity");
+        });
+
         internal static void ReplayWatchChecks()
         {
             static void Refuse<T>(Action attempt) where T : Exception
@@ -258,6 +316,16 @@ namespace Crossing
             {
                 live.SpeedTenths = reference.SpeedTenths = RidgeWatch.Maximum;
                 Require(live.PollLive(grant) == 0 && entered.Wait(timeout), "Watch worker never entered");
+                var cut=live.History;
+                var history=cut.Open(live.Position);
+                Require(history.Tick==tick && history.Applied==applied &&
+                    SeatPacket(history.Observe(0)).SequenceEqual(west) && RejectFuture(),
+                    "Historical reader blocked or observed unpublished operations");
+                bool RejectFuture()
+                {
+                    try { history.Seek(tick+1); return false; }
+                    catch(ArgumentOutOfRangeException) { return true; }
+                }
                 CheckWatchAudiences(live,reference.SeatCount,true);
                 live.SpeedTenths = RidgeWatch.Minimum;
                 for (int i = 0; i < slices; i++)

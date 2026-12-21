@@ -57,8 +57,8 @@ namespace Crossing
         private long credit;
         private int speed = Minimum;
         private bool paused;
-        public int Tick => shown?.AllView.Tick ?? game.Tick;
-        public int Winner => shown?.AllView.Winner ?? game.Winner;
+        public int Tick => shown?.World.Tick ?? game.Tick;
+        public int Winner => shown?.World.Winner ?? game.Winner;
         public bool Playback => archive != null;
         public int StartTick => archive?.StartTick ?? 0;
         public int EndTick => archive?.EndTick ?? Tick;
@@ -223,9 +223,9 @@ namespace Crossing
         // without touching the in-progress roster, history or event queues.
         private sealed class Publication
         {
-            private readonly DuelView[] reports;
-            internal DuelView AllView => reports[0];
-            internal int SeatCount => reports.Length-1;
+            internal readonly Duel.WorldGeneration World;
+            internal readonly MatchTimeline? History;
+            internal int SeatCount => World.SeatCount;
             internal readonly int Applied;
             internal readonly string? Error;
 #if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
@@ -239,7 +239,8 @@ namespace Crossing
             internal Publication(RidgeWatch watch, MatchRecording? journal)
             {
                 var match=watch.game;
-                reports=(watch.publish??=match.WatchPublisher())();
+                World=(watch.publish??=match.WatchPublisher())();
+                History=journal?.PublishTimeline();
                 Applied=journal?.InputCount??0;
                 Error=journal?.Error;
 #if CROSSING_DIAGNOSTICS
@@ -248,14 +249,14 @@ namespace Crossing
 #endif
             }
 
-            internal DuelView View(int pov) => reports[Index(pov,SeatCount)];
+            internal DuelView View(int pov) => World.View(pov);
         }
 
         // Bound a grant by the existing focus-loss allowance. Carry every
         // fractional tick and any work still due across rate changes.
         public const long MaxGap=250000;
         private Publication? shown;
-        private Func<DuelView[]>? publish;
+        private Func<Duel.WorldGeneration>? publish;
         private Task<Publication>? advancing;
         private int batch;
         public string? RecordingError => shown!=null ? shown.Error : game.Recording?.Error;
@@ -351,7 +352,7 @@ namespace Crossing
                 advancing=null;
                 // The desk owns credit. A grant is only an upper bound.
                 // Charge once, on publication, at the rates already accrued.
-                credit-=(shown.AllView.Tick-before)*TickCost;
+                credit-=(shown.World.Tick-before)*TickCost;
 #if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
                 stepBytes=shown.StepBytes;
                 reportBytes=shown.ReportBytes;
@@ -387,7 +388,7 @@ namespace Crossing
         // leave the active perspective and its presentation cutoff untouched.
         public DuelView Observe(int pov) => shown?.View(pov) ?? Report(game, pov);
 
-        private static DuelView Report(Duel match, int pov)
+        internal static DuelView Report(Duel match, int pov)
         {
             // Older seat-only recordings have no audience event streams.
             // Opening one now would change the authoritative fingerprint.
@@ -446,17 +447,12 @@ namespace Crossing
     {
         // Only the local observer has a report backlog. The regular view is
         // still bounded by the existing packet format and wire limits.
-        private Queue<BattleEvent>[]? audience;
+        private BattleHistory[]? audience;
         private int audienceSerial;
         // A seat can be read for the first time after several playback
         // steps. Track disclosed endpoints from the seek fence without
         // constructing reports or attributing pre-seek events to them.
-        internal void BeginWatchSightings()
-        {
-            sightings ??= new Sightings?[SeatCount];
-            for (int seat=0;seat<sightings.Length;seat++)
-                (sightings[seat] ??= new Sightings(seat)).Commit(this);
-        }
+        internal void BeginWatchSightings() => PrepareKnowledge();
 
         internal int WatchSerial(int pov)
         {
@@ -465,8 +461,8 @@ namespace Crossing
         }
         internal void OpenAudience()
         {
-            audience=new Queue<BattleEvent>[SeatCount+1];
-            for(int i=0;i<audience.Length;i++) audience[i]=new Queue<BattleEvent>(BattleEvent.Limit);
+            audience=new BattleHistory[SeatCount+1];
+            for(int i=0;i<audience.Length;i++) audience[i]=new BattleHistory();
         }
 
         internal void WatchTick(bool reversed=false)
@@ -491,20 +487,16 @@ namespace Crossing
             BattleEvent.Retain(log, item, window, BattleEvent.Backlog);
         }
 
-        private void AudienceEvent(Unit source,Unit target,int damage,bool lethal,int repair)
+        private void AudienceEvent(BattleEvent item)
         {
             if(audience==null)return;
 #if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
-            // One post-protection impact before seat redaction and history
-            // expiry. The same channel carries repairs with zero damage.
-            if(damage>0) WatchDamage+=damage;
+            if(item.Damage>0) WatchDamage+=item.Damage;
 #endif
-            var hit=damage>0 ? AimCentre(source,target) : (X:target.MapX,Y:target.MapY);
-            WatchRecord(RidgeWatch.All,new BattleEvent {
-                Tick=Tick, Serial=++audienceSerial, Source=source.Id, Target=target.Id,
-                X=source.MapX, Y=source.MapY, TX=hit.X, TY=hit.Y,
-                Damage=damage, Lethal=lethal, Repaired=repair
-            });
+            item.Tick=Tick;
+            item.Serial=checked(audienceSerial+1);
+            WatchRecord(RidgeWatch.All,item);
+            audienceSerial=item.Serial;
         }
 
         internal DuelView AudienceView()=>WatchReport(RidgeWatch.All);
@@ -512,58 +504,31 @@ namespace Crossing
         // Every worker sees the same immutable columns, origin grid and
         // authority revision. No sighting, history or report escapes before
         // all workers join. A failed preparation leaves the stream intact.
-        internal Func<DuelView[]> WatchPublisher()
+        // The writer pins only its current cut. If a preparation fails,
+        // Number, previous page ownership and every opened lens stay put.
+        internal Func<WorldGeneration> WatchPublisher(bool? parallel=null)
         {
-            var storage=new Publication(this);
-            return () => WatchReports(storage,null);
+            WorldGeneration? current=null;
+            int busy=0;
+            return () =>
+            {
+                if(System.Threading.Interlocked.CompareExchange(ref busy,1,0)!=0)
+                    throw new InvalidOperationException("A Watch publisher already has a writer.");
+                try
+                {
+                    var next=new WorldGeneration(this,current,parallel);
+                    return current=next;
+                }
+                finally { System.Threading.Volatile.Write(ref busy,0); }
+            };
         }
 
-        internal DuelView[] WatchReports(bool? parallel=null) => WatchReports(new Publication(this),parallel);
+        partial void PreparedViewer(int seat,(CampusReport Works,int Pad)[] homes);
 
-        private DuelView[] WatchReports(Publication cut,bool? parallel)
-        {
-            cut.Enter();
-            try { return PrepareReports(cut,parallel); }
-            finally { cut.Exit(); }
-        }
-
-        private DuelView[] PrepareReports(Publication cut,bool? parallel)
-        {
-            if(audience==null) throw new InvalidOperationException();
-            bool opening=layout.FreePlacement && !BothReady;
-            var sensors=opening ? null : PrepareSensors();
-            var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
-            cut.Begin(this,sight,opening);
-            var reports=new DuelView[audience.Length];
-            void Prepare(int seat)
-            {
-                var eyes=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
-                reports[seat+1]=PrepareView(seat,false,opening,true,eyes,cut);
-                PreparedViewer(seat,reports[seat+1]);
-            }
-
-            // Without a shared index small games keep the direct path.
-            try
-            {
-                if(parallel ?? (sensors!=null && Environment.ProcessorCount>1))
-                    RidgePreparation.Run(SeatCount,Prepare,()=>cut.Discard(reports));
-                else for(int seat=0;seat<SeatCount;++seat) Prepare(seat);
-            }
-            catch
-            {
-                cut.Discard(reports);
-                throw;
-            }
-            reports[0]=PrepareView(0,true,false,true,default,cut);
-            for(int i=0;i<reports.Length;++i)
-                FinishView(reports[i],true,i==0 ? default : sight);
-            for(int i=0;i<reports.Length;++i)
-                AttachHistory(PublishView(reports[i]),i-1);
-            cut.Seal(this,reports);
-            return reports;
-        }
-
-        partial void PreparedViewer(int seat,DuelView report);
+        // Transport acquires reliable events through its own cursor.
+        internal DuelView AuthorizedReport(int seat) => Player(seat)
+            ? PublishedRidgeView(seat,watch:true).PublishDetached()
+            : throw new ArgumentOutOfRangeException(nameof(seat));
 
         internal DuelView WatchReport(int pov)
         {
@@ -576,7 +541,7 @@ namespace Crossing
         private DuelView AttachHistory(DuelView v,int pov)
         {
             var log=audience![RidgeWatch.Index(pov,SeatCount)];
-            v.Events=log.ToArray();
+            v.Events=log.Snapshot();
             if(v.PublicAudience)
             {
                 v.EventSerial=audienceSerial;

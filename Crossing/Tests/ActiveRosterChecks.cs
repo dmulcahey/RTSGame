@@ -267,7 +267,7 @@ namespace Crossing
 
         private static void WatchDamageWindow(RecordedMatch original,int active,int seats)
         {
-            int ticks=BattleEvent.Lifetime+1;
+            int ticks=BattleEvent.RetentionTicks+1;
             foreach(bool fire in new[]{false,true})
             {
                 var game=original.Fork(original.StartTick,0);

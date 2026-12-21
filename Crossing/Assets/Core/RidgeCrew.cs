@@ -167,10 +167,10 @@ namespace Crossing
             history.Enqueue(crew.Info);
         }
 
-        private void CrewHistory(DuelView v)
+        private CrewInfo[] CrewHistory(int seat)
         {
-            var history = honourRoll[v.Seat];
-            v.HonourRoll = history.Count == 0 ? Array.Empty<CrewInfo>() : history.ToArray();
+            var history = honourRoll[seat];
+            return history.Count == 0 ? Array.Empty<CrewInfo>() : history.ToArray();
         }
     }
 }

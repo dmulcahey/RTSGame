@@ -10,6 +10,7 @@ namespace Crossing
         // reference consumes neither playback time nor observer requests.
         internal static void WatchParity()
         {
+            OverviewChecks();
             OrdinaryRecording();
             foreach (Side west in new[] { Side.FarShore, Side.Custodians })
             {
@@ -44,14 +45,19 @@ namespace Crossing
                     // Each observation is bracketed by a look at the other
                     // side. A saved snapshot must survive that operation.
                     var a = watch.Observe(0);
-                    var all = watch.Display(RidgeWatch.All);
+                    var all = watch.Display(RidgeWatch.All,out var first,out var second);
                     var b = watch.Observe(1);
+                    CheckLedger(all,first);
+                    Require(second.HasValue,label+" missing paired ledger");
+                    CheckLedger(b,second.GetValueOrDefault());
                     Require(all.Tick == expected && all.Units.Any(c => c.Seat == 0) &&
                         all.Units.Any(c => c.Seat == 1), label + " incomplete public view");
                     foreach (var v in new[] { a, b })
                     {
                         int seat = ReferenceEquals(v, a) ? 0 : 1;
-                        var shown = watch.Display(seat);
+                        var shown = watch.Display(seat,out var ledger,out var other);
+                        Require(other==null && ledger.Seen==v.WatchCounts.Seen,label+" exposed another ledger");
+                        CheckLedger(v,ledger);
                         Require(shown.EffectsThrough == v.EventSerial && shown.Events.SequenceEqual(v.Events),
                             label + $" retained old cues or changed the history for seat {seat}");
                         Require(v.Seat == seat && v.Config.Fog && v.HomeFor(1-v.Seat) < 0 &&
@@ -70,6 +76,50 @@ namespace Crossing
                 Check(10, 0);
                 Console.WriteLine($"PASS Observer parity {west} board={Board().Code} ticks={watch.Tick} pairedReports={pairs} rates=71");
             }
+        }
+
+        private static void CheckLedger(DuelView v,RidgeWatchLedger ledger)
+        {
+            var home=v.Units.FirstOrDefault(c=>c.Seat==v.Seat && c.Kind==Hull.Base && c.Health>0 && c.BuildTicks==0);
+            Require(ledger.Seat==v.Seat && ledger.Bank==v.BankOf(v.Seat) && ledger.Own==v.Own &&
+                ledger.Stock==v.Stock && ledger.Rare==v.Rare && ledger.AlloyFraction==v.AlloyFraction &&
+                ledger.RareFraction==v.RareFraction && ledger.HomePad==v.HomePad &&
+                ledger.Workers==v.Units.Count(c=>c.Seat==v.Seat && c.Kind==Hull.Worker) &&
+                ledger.Deployed==v.Units.Count(c=>c.Seat==v.Seat && c.Kind!=Hull.Worker && RidgeStats.Mobile(c.Kind)) &&
+                ledger.HasHome==(home!=null) && ledger.HomeX==(home?.X ?? 0) && ledger.HomeY==(home?.Y ?? 0),
+                "Compact Watch ledger disagrees with the displayed cut.");
+        }
+
+        private static void OverviewChecks()
+        {
+            var site=new Contact { Id=42,Kind=Hull.Depot,Health=1,BuildTicks=1,Pad=3 };
+            var idle=new Contact { Id=41,Kind=Hull.Worker,State=Work.Idle,Health=1 };
+            var builder=new Contact { Id=4,Kind=Hull.Worker,State=Work.Build,Pad=3,Health=1,FoundationId=42 };
+            var rival=new Contact { Seat=1,Id=7,Kind=Hull.Worker,State=Work.Build,Pad=3,Health=1,FoundationId=42 };
+            var queue=new Contact { Id=2,Kind=Hull.Base,Health=1,Queued=1,State=Work.Blocked,Maintain=1,
+                Jobs=new[] { new Job { Kind=Hull.Scout,Alloy=12,Rare=3 } } };
+            var map=RidgeMap.Reference.AtScale().WithSites(Array.Empty<RidgeSite>());
+            RidgeSeatOverview Overview(RidgeMap board,params Contact[] rows) =>
+                new RidgeSeatOverview(new DuelView { Layout=board,Units=rows }.WithRoster(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false)));
+            var first=Overview(map,site,rival,idle,queue,builder);
+            var next=Overview(map,site,rival,idle,queue);
+            var order=new System.Collections.Generic.List<int>();
+            first.SelectedRows(new System.Collections.Generic.HashSet<int> { 4,7,42,2,9 },order);
+            Require(first.HasBuilder(site) && !first.HasBuilder(site.Pad) && first.Unstaffed==null &&
+                first.BuildingDepot && first.Workers==2 && first.Idle==1 && first.Roster.Queued==1 &&
+                first.TrainingScout && first.QueuedAlloy==12 && first.QueuedRare==3 && first.Blocked==queue &&
+                first.Home==queue && first.PreferredWorker==idle.Id && first.Waiting && first.Waits==1 &&
+                first.Warning==queue && order.SequenceEqual(new[] {0,3,4}),
+                "Builder after its site, live jobs or selected report order changed.");
+            first.SelectedRows(new System.Collections.Generic.HashSet<int> { 4,42 },order);
+            Require(order.SequenceEqual(new[] {0,4}),"Sparse selection lost authorized report order.");
+            Require(!next.HasBuilder(site) && next.Unstaffed==site && next.PausedDepot==site.Id &&
+                !next.BuildingDepot && first.HasBuilder(site),"Same-tick cut reused a rival or removed builder.");
+            var dead=new Contact { Id=5,Kind=Hull.Worker,State=Work.Build,Pad=3,Health=0,FoundationId=42 };
+            var pads=Overview(RidgeMap.Reference,dead,site);
+            Require(!Overview(map,dead,site).HasBuilder(site) && pads.HasBuilder(site.Pad) &&
+                pads.HasBuilder(site) && pads.Building(site.Pad)==site && !pads.HasBuilder(site.Pad+1),
+                "Changed fixed-pad or free-placement casualty semantics.");
         }
 
         private static void OrdinaryRecording()
@@ -115,6 +165,10 @@ namespace Crossing
                         live.LiveBacklog==(total-live.Tick*cost,live.Tick<target),
                         "Wrong publication boundary or outstanding Watch credit.");
                 }
+                var displayed=live.Display(RidgeWatch.All,out var left,out var right);
+                CheckLedger(displayed,left);
+                Require(right.HasValue,"Published paired ledger missing");
+                CheckLedger(live.Observe(1),right.GetValueOrDefault());
                 var bytes=live.CaptureAfterBatch(owner).Encode();
                 var saved=RecordedMatch.Decode(bytes);
                 var replay=live.VerifyOrdinary(saved,board,west,starts,out int decisions,out string full);
@@ -133,8 +187,12 @@ namespace Crossing
                 var first=human.Inputs[0];
                 human.Inputs[0]=new MatchInput(first.Tick,first.Seat,first.Order,InputOrigin.Player,first.Accepted);
                 Refuse(human,"player-driven Watch command");
-                live.Observe(RidgeWatch.All).Units=Array.Empty<Contact>();
-                Refuse(saved,"missing Full publication");
+                bool refused=false;
+                try { live.Observe(RidgeWatch.All).Units=Array.Empty<Contact>(); }
+                catch(InvalidOperationException) { refused=true; }
+                Require(refused,"A reader replaced the published Full roster.");
+                live.VerifyOrdinary(saved,board,west,starts,out _,out string retained);
+                Require(retained==full,"A rejected edit changed the Watch publication.");
             }
         }
     }

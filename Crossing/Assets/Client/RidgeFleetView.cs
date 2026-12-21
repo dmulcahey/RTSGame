@@ -56,8 +56,7 @@ namespace Crossing
         };
 
         internal static (int X,int Y) FootprintCentre(RidgeMap map,Contact c) =>
-            c.Kind==Hull.Dock && map.Coast is RidgeCoast coast && coast.TryDock(c.X,c.Y,out var site,heading:c.Heading)
-                ? site.At(site.Pier.Offset) : (c.X,c.Y);
+            RidgeExploration.BuildingCentre(map,c.Kind,c.X,c.Y,c.Heading);
 
         internal static Vector3 Centre(RidgeMap map,Contact c)
         {

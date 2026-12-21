@@ -59,6 +59,7 @@ namespace Crossing
 
         private void ResetRidge()
         {
+            ResetOverview();
             ResetControls();
             ResetReceipts();
             ResetAim();
@@ -221,8 +222,7 @@ namespace Crossing
             RidgeSelection.Toggle(selected,id,false);
         }
 
-        private static bool IdleWorker(Contact u) => u.Kind==Hull.Worker && u.Health>0 &&
-            u.State==Work.Idle && u.Detail.Mode==FieldOp.None;
+        private static bool IdleWorker(Contact u) => RidgeSeatOverview.IdleWorker(u);
 
         private void SelectIdle()
         {

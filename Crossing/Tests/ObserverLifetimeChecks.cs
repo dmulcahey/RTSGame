@@ -18,8 +18,8 @@ namespace Crossing
 
         // Inspect the queues before any read can mask stale retention.
         internal (int Local,int Observer,int Full) ServiceNotices(int seat) =>
-            (recentShots[seat].Count(e=>e.Repaired>0), audience![RidgeWatch.Index(seat,SeatCount)].Count(e=>e.Repaired>0),
-                audience[0].Count(e=>e.Repaired>0));
+            (recentShots[seat].ToArray().Count(e=>e.Repaired>0), audience![RidgeWatch.Index(seat,SeatCount)].ToArray().Count(e=>e.Repaired>0),
+                audience[0].ToArray().Count(e=>e.Repaired>0));
     }
 
     public static partial class DuelChecks
@@ -48,11 +48,11 @@ namespace Crossing
             var displayed=lens.Cut(cut[owner+1],owner);
             Require(displayed.EffectsThrough==cut[owner+1].EventSerial &&
                 cut[owner+1].EffectsThrough==original,"A perspective cut mutated a held publication");
-            for(int age=1;age<=BattleEvent.Lifetime;age++)
+            for(int age=1;age<=BattleEvent.RetentionTicks;age++)
             {
                 live.Step();
                 skipped.Step();
-                int expected=age<BattleEvent.Lifetime ? 1 : 0;
+                int expected=age<BattleEvent.RetentionTicks ? 1 : 0;
                 Require(skipped.ServiceNotices(owner)==(expected,expected,expected),
                     $"Unread event history depended on a viewer at age {age}");
                 Require(Repairs(live.View(owner))==expected && Repairs(live.WatchReport(owner))==expected &&
@@ -61,7 +61,7 @@ namespace Crossing
             Require(skipped.SaveState().SequenceEqual(live.SaveState()) &&
                 packet.SequenceEqual(SeatPacket(cut[owner+1])) && Repairs(cut[0])==1 &&
                 skipped.View(owner).EventSerial==live.View(owner).EventSerial && live.View(owner).EventSerial>=cut[owner+1].EventSerial,"History high-water mark or held cut changed");
-            var backlog=new Queue<BattleEvent>();
+            var backlog=new BattleHistory();
             for(int i=0;i<BattleEvent.Limit;i++)
                 BattleEvent.Retain(backlog,new BattleEvent{Tick=1,Serial=i+1},1,BattleEvent.Limit);
             bool refused=false;

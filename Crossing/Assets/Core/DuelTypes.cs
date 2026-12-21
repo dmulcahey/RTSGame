@@ -490,7 +490,11 @@ namespace Crossing
     {
         // Reserve for a simultaneous volley from every mobile and structure.
         // Local previews retain a short history. Transport uses a separate bound.
-        public const int Limit = RidgeCapacity.Contacts, Lifetime = 60;
+        public const int Limit = RidgeCapacity.Contacts, RetentionTicks = 60;
+        // Independent deadlines in simulation ticks. The archived tail,
+        // network delivery and local effects currently agree on duration.
+        public const int NetworkTicks = 60;
+        public const int PresentationTicks = 60;
         // Reserve one simultaneous volley across the entire installed wire
         // roster. The scale verifier requires room for every active contact.
         public const int Backlog = RidgeCapacity.Wire.Contacts > RidgeCapacity.ObserverFloor
@@ -517,20 +521,20 @@ namespace Crossing
         internal static int ObserverWindow(bool worldScale, RidgeConfig rules, RidgeRoster roster) =>
             Math.Max(RidgeCapacity.ObserverFloor, SeatWindow(worldScale, rules, roster));
 
-        internal static void Expire(Queue<BattleEvent> events, int tick)
+        internal static void Expire(BattleHistory events, int tick)
         {
-            while (events.Count != 0 && tick - events.Peek().Tick >= Lifetime) events.Dequeue();
+            while (events.Count != 0 && tick - events.Peek().Tick >= RetentionTicks) events.Dequeue();
         }
 
         // Lower admission can shorten the historical tail, but a host reads
         // once per tick. Do not drop the start of an unsent volley or size
         // this viewer's history from an opponent's hidden population.
-        internal static void Retain(Queue<BattleEvent> events, BattleEvent item, int window, int reserve)
+        internal static void Retain(BattleHistory events, BattleEvent item, int window, int reserve)
         {
             while (events.Count >= window && events.Peek().Tick < item.Tick) events.Dequeue();
             if (events.Count >= reserve)
                 throw new InvalidOperationException("One tick exceeded the installed event reserve.");
-            events.Enqueue(item);
+            events.Enqueue(item,reserve);
         }
 
         public int Serial, Tick, Source, Target, X, Y, TX, TY, Damage, Repaired;
@@ -644,9 +648,11 @@ namespace Crossing
         public Side Own { get => storedOwn; set { RequireWriter(); storedOwn=value; } }
         private Arena storedMap;
         public Arena Map { get => storedMap; set { RequireWriter(); storedMap=value; } }
+        private RidgeExploration? exploration;
+        public RidgeExploration? Exploration { get => exploration; internal set { RequireWriter(); exploration=value; } }
         private ContactRows contacts=ContactRows.Empty;
         public ContactList Contacts => new ContactList(contacts);
-        public (int Deployed,int Workers,int Seen) WatchCounts => contacts.Counts(Seat);
+        public (int Deployed,int Workers,int Seen) WatchCounts => contacts.Counts(Seat,false).Owner.Total;
 #if CROSSING_CHECKS
         internal (int Presentations,int Private,int Stamps) ProjectionWork;
 #endif
@@ -746,11 +752,12 @@ namespace Crossing
             internal readonly int Count;
             private readonly Contact[][]? pages;
             private readonly ulong[]? changes;
+            private readonly int changed;
             private Contact[]? array;
             private ContactIndex? index;
             private readonly object token=new object();
             private readonly object? basis;
-            private readonly (int Deployed,int Workers,int Seen) counts;
+            private readonly WatchTally counts;
             internal bool Materialized => array!=null;
             private readonly ContactRows? priorSelection;
             private readonly bool projecting;
@@ -762,11 +769,27 @@ namespace Crossing
                 array=rows;
             }
 
+            internal readonly int RebuiltPages;
+            internal readonly long CopiedBytes;
+
+            // A sparse input is sorted by authorized position. Its producer
+            // has proved identical membership and ID order for both cuts.
             internal ContactRows(ContactRows? prior,Contact[] selected,int count,int seat,
-                int[] positions,bool[] renew,Contact[] fullWriter,ContactRows? full) : base(count)
+                int[]? positions=null,int updates=-1) : base(count)
             {
                 Count=count;
                 basis=prior?.token;
+                if(positions!=null && (prior?.pages==null || prior.Count!=count ||
+                    (uint)updates>(uint)count)) throw new InvalidOperationException("Invalid sparse basis.");
+                if(positions!=null && updates==0)
+                {
+                    pages=prior!.pages;
+                    changes=new ulong[pages!.Length];
+                    counts=prior.counts;
+                    index=Volatile.Read(ref prior.index);
+                    return;
+                }
+                int cursor=0;
                 pages=new Contact[(count+Width-1)/Width][];
                 changes=new ulong[pages.Length];
                 bool sameIds=prior!=null && count==prior.Count;
@@ -776,55 +799,123 @@ namespace Crossing
                     int start=page*Width, size=Math.Min(Width,count-start);
                     var oldPage=prior?.pages!=null && page<prior.pages.Length ? prior.pages[page] : null;
                     var rows=oldPage!=null && oldPage.Length==size ? oldPage : new Contact[size];
-                    for(int k=0;k<size;k++)
+                    if(rows!=oldPage) RebuiltPages++;
+                    int end=start+size;
+                    int begin=cursor;
+                    if(positions==null) cursor=end;
+                    else while(cursor<updates && positions[cursor]<end) cursor++;
+                    for(int n=begin;n<cursor;n++)
                     {
-                        int i=start+k;
+                        int i=positions==null ? n : positions[n];
+                        int k=i-start;
                         var previous=oldPage!=null && k<oldPage.Length ? oldPage[k] : null;
-                        int slot=full==null ? i : positions[i];
-                        var source=selected[i];
-                        var current=full!=null && ReferenceEquals(fullWriter[slot],source)
-                            ? full.At(slot) : source.Seal(renew[slot] ? null : previous);
+                        var source=selected[n];
+                        // Publication bodies are scoped to a single actor
+                        // attachment. Reused external IDs cannot inherit a
+                        // row, even with identical bytes and seat.
+                        var current=source.Seal(previous!=null && source.SharesPresentation(previous) ? previous : null);
                         current.Close();
                         if(ReferenceEquals(previous,current))
                         {
-                            if(!ReferenceEquals(rows,oldPage)) rows[k]=current;
+                            if(!ReferenceEquals(rows,oldPage))
+                            {
+                                rows[k]=current;
+                                CopiedBytes+=IntPtr.Size;
+                            }
                             continue;
                         }
-                        if(ReferenceEquals(rows,oldPage)) rows=(Contact[])rows.Clone();
+                        if(ReferenceEquals(rows,oldPage))
+                        {
+                            rows=(Contact[])rows.Clone();
+                            RebuiltPages++;
+                            CopiedBytes+=(long)size*IntPtr.Size;
+                        }
                         rows[k]=current;
+                        CopiedBytes+=IntPtr.Size;
                         changes[page]|=1UL<<k;
+                        changed++;
                         if(previous==null || previous.Id!=current.Id) sameIds=false;
                     }
                     pages[page]=rows;
-                    // Incremental Watch totals consume the exact authorized
-                    // delta. A removal has no new row and is handled below.
-                    ulong mask=changes[page];
-                    for(int k=0;mask!=0;mask>>=1,k++)
-                    {
-                        if((mask&1)==0) continue;
-                        if(oldPage!=null && k<oldPage.Length) CountRow(ref tally,seat,oldPage[k],-1);
-                        CountRow(ref tally,seat,rows[k],1);
-                    }
                 }
-                if(prior!=null)
-                    for(int i=count;i<prior.Count;i++) CountRow(ref tally,seat,prior.At(i),-1);
+                // Retire every displaced or removed contribution before
+                // installing its successor. Positions are viewer-local.
+                foreach(var range in ChangesFrom(prior))
+                    for(int i=range.Start;i<range.End;i++)
+                    {
+                        if(prior!=null && i<prior.Count) tally.Update(seat,prior.At(i),i,-1,seat==0);
+                        if(i<count) tally.Update(seat,At(i),i,1,seat==0);
+                    }
+                tally.Resolve(this,seat);
                 counts=tally;
                 if(sameIds && prior!=null) index=Volatile.Read(ref prior.index);
             }
 
-            private static void CountRow(ref (int Deployed,int Workers,int Seen) tally,int seat,Contact unit,int amount)
-            {
-                if(unit.Seat!=seat) tally.Seen+=amount;
-                else if(unit.Kind==Hull.Worker) tally.Workers+=amount;
-                else if(RidgeStats.Mobile(unit.Kind)) tally.Deployed+=amount;
-            }
-
-            internal (int Deployed,int Workers,int Seen) Counts(int seat)
+            internal WatchTally Counts(int seat,bool second)
             {
                 if(pages!=null) return counts;
-                (int,int,int) total=default;
-                for(int i=0;i<Count;i++) CountRow(ref total,seat,At(i),1);
+                WatchTally total=default;
+                for(int i=0;i<Count;i++) total.Update(seat,At(i),i,1,second);
                 return total;
+            }
+
+            // Ranges span both generations. Indices at or beyond the
+            // current length are removals. Unrelated, skipped, or decoded
+            // generations invalidate the entire previous selection.
+            public Changes ChangesFrom(ContactRows? prior) => new Changes(this,prior);
+
+            public struct Changes
+            {
+                private readonly ulong[]? mask;
+                private readonly int count,limit;
+                private int next;
+                public (int Start,int End) Current { get; private set; }
+                public bool Dense => mask==null;
+                public int Affected { get; }
+
+                internal Changes(ContactRows rows,ContactRows? prior)
+                {
+                    count=rows.Count;
+                    limit=Math.Max(count,prior?.Count ?? 0);
+                    bool linked=prior!=null && ReferenceEquals(rows.basis,prior.token);
+                    mask=linked && rows.changed!=count ? rows.changes : null;
+                    Affected=mask==null ? limit : rows.changed+limit-count;
+                    Current=default;
+                    next=Affected==0 ? limit : 0;
+                }
+
+                public Changes GetEnumerator() => this;
+                public bool MoveNext()
+                {
+                    if(next>=limit) return false;
+                    int start=mask==null ? next : Find(next,true);
+                    if(start==limit) return false;
+                    next=mask==null ? limit : Find(start,false);
+                    Current=(start,next);
+                    return true;
+                }
+
+                private int Find(int index,bool set)
+                {
+                    while(index<count)
+                    {
+                        int page=index/Width;
+                        ulong word=mask![page];
+                        word=(set ? word : ~word) & (ulong.MaxValue<<(index%Width));
+                        if(word!=0)
+                        {
+                            uint half=unchecked((uint)word);
+                            int offset=0;
+                            if(half==0) { half=(uint)(word>>32); offset=32; }
+                            int found=page*Width+offset+RidgeBits.TakeBit(ref half);
+                            if(found<count) return found;
+                        }
+                        index=(page+1)*Width;
+                    }
+                    // A removed suffix is one continuous run, including
+                    // any changed rows immediately before that suffix.
+                    return set ? count : limit;
+                }
             }
 
             internal bool ChangedSince(ContactRows baseline,int i) =>
@@ -844,7 +935,7 @@ namespace Crossing
                 return pages==null ? array![i] : pages[i/Width][i%Width];
             }
 
-            internal void Stamp(int i,long serial,int since,int after)
+            internal void Stamp(int i,long serial,int since,int after,int? position=null)
             {
                 var rows=Writer;
                 var row=rows[i];
@@ -852,9 +943,10 @@ namespace Crossing
                 {
                     // The shared base has never carried a viewer identity.
                     // A moved selection can fall back to a fresh projection.
-                    if(priorSelection!=null && i<priorSelection.Count)
+                    int priorIndex=position??i;
+                    if(priorSelection!=null && priorIndex<priorSelection.Count)
                     {
-                        var prior=priorSelection.At(i);
+                        var prior=priorSelection.At(priorIndex);
                         if(!prior.HasOwnerFacts && prior.Sighting==serial && prior.SeenFrom==since && prior.SeenAfter==after &&
                             row.SharesPresentation(prior) && row.SameExposure(prior))
                         {
@@ -949,25 +1041,30 @@ namespace Crossing
             return rows[index];
         }
 
-        internal void RedactTargets(bool shared=false)
+        internal void RedactTargets(bool shared=false,ContactRows? membership=null)
         {
-            bool Missing(int id) => id>=0 && ReportedContact(id)==null;
+            bool Missing(int id) => id>=0 && (membership??contacts).Position(id)<0;
             for(int i=0;i<Contacts.Length;i++)
             {
                 var c=Contacts[i];
                 bool firing=Missing(c.FiringAt), attack=Missing(c.AttackId), repair=Missing(c.RepairId);
                 if(!firing && !attack && !repair) continue;
                 c=EditContact(i,shared);
-                if(firing) c.FiringAt=-1;
-                if(attack) c.AttackId=-1;
-                if(!repair) continue;
-                c.RepairId=-1;
-                c.BoardingId=0;
-                c.State=Work.Idle;
-                c.WorkTicks=0;
-                c.TargetX=c.X;
-                c.TargetY=c.Y;
+                RedactContact(c,firing,attack,repair);
             }
+        }
+
+        internal static void RedactContact(Contact c,bool firing,bool attack,bool repair)
+        {
+            if(firing) c.FiringAt=-1;
+            if(attack) c.AttackId=-1;
+            if(!repair) return;
+            c.RepairId=-1;
+            c.BoardingId=0;
+            c.State=Work.Idle;
+            c.WorkTicks=0;
+            c.TargetX=c.X;
+            c.TargetY=c.Y;
         }
 
         // Published contact arrays are read-only snapshots. Attach a consumer's

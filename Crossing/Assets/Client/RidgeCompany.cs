@@ -647,7 +647,7 @@ namespace Crossing
             {
                 ref var walker = ref instances[index];
                 Remember(index,lod);
-                if (company.metal != null && company.metal.Active && company.metal.Selected[index]) return;
+                if (company.metal != null && company.metal.Active && company.metal.Selected.IsSet(index)) return;
                 var cell = (x, z, faction, lod, shadow, walker.Body);
                 if (!cells.TryGetValue(cell,out int slot))
                 {

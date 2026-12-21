@@ -19,6 +19,8 @@ namespace Crossing
             if (through < from || last < first || last < Position(through, true) || last > Position(through))
                 throw new ArgumentOutOfRangeException(nameof(through));
             var state = cursor.Game.SaveState();
+            var knowledge=new MatchKnowledge();
+            knowledge.Remember(0,cursor.Game);
             var marks = new List<MatchMark> { new MatchMark(from, 0, MatchRecording.Fingerprint(state), state) };
             var events = new MatchInput[last - first];
             Array.Copy(Inputs, first, events, 0, events.Length);
@@ -32,7 +34,8 @@ namespace Crossing
             var end = marks[marks.Count - 1];
             if (end.Tick != through || end.Applied != events.Length)
                 marks.Add(new MatchMark(through, events.Length, MatchRecording.Fingerprint(cursor.Game), null));
-            return new RecordedMatch(events, marks.ToArray(), SnapshotEvery, FingerprintEvery, Seed, Staged, scale:Scale);
+            return new RecordedMatch(events, marks.ToArray(), SnapshotEvery, FingerprintEvery, Seed, Staged, scale:Scale,
+                knowledge:knowledge);
         }
 
         // A local practice game has a human on the west bank and a fresh

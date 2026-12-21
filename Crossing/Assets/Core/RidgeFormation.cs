@@ -99,17 +99,24 @@ namespace Crossing
                     else if(u.Seat==view.Seat) occupied[held++]=new Member(u.Id,u.Kind,u.TargetX,u.TargetY);
                 }
             }
+            return Prepare(view.Layout,members,occupied.Slice(0,held),sx,sy,x,y,minimumPitch,quarterTurns,searchRings);
+
+            static ArgumentException InvalidMember() =>
+                new ArgumentException("Ineligible, repeated or stale formation member.",nameof(eligible));
+        }
+
+        internal static Result Prepare(RidgeMap layout,ReadOnlySpan<Member> members,ReadOnlySpan<Member> occupied,
+            long sx,long sy,int x,int y,int minimumPitch,int quarterTurns,int searchRings=DiamondRings)
+        {
+            int count=members.Length;
             // A scattered selection must still converge on the clicked area.
             // Use the issuing desk's search envelope as a floor. Large
             // formations still need enough room for all their members.
             long reach=(long)Math.Max(searchRings,2*(int)Math.Ceiling(Math.Sqrt(count)))*minimumPitch;
-            return Assign(view.Layout.Scale,minimumPitch,members,occupied.Slice(0,held),
+            return Assign(layout.Scale,minimumPitch,members,occupied,
                 (kind,tx,ty)=>Math.Abs((long)tx-x)+Math.Abs((long)ty-y)<=reach &&
-                    !view.Layout.Blocked(tx,ty) && RidgeConvoy.Fits(view.Layout,kind,tx,ty),
+                    !layout.Blocked(tx,ty) && RidgeConvoy.Fits(layout,kind,tx,ty),
                 (int)(sx/count),(int)(sy/count),x,y,quarterTurns);
-
-            static ArgumentException InvalidMember() =>
-                new ArgumentException("Ineligible, repeated or stale formation member.",nameof(eligible));
         }
 
         private static int Floor(long coordinate,int span) =>
@@ -317,6 +324,56 @@ namespace Crossing
                     else result.Unassigned.Add(ordered[index].Id);
                 }
             }
+        }
+    }
+
+    public sealed partial class Duel
+    {
+        // Only selected, owned land crews need private readiness. All other
+        // owner reservations contribute just their reported destination.
+        internal RidgeFormation.Result? ArmyPlan(int seat,RidgeArmyGesture command,int[] group)
+        {
+            if(!layout.WorldScale) return null;
+            if(!InPlay(seat)) return new RidgeFormation.Result();
+            var query=new RuleQuery(this,seat);
+            var roster=units.ForSeat(seat).Actors;
+            using var rows=new RidgeCapacity.Scratch<RidgeFormation.Member>(roster.Count);
+            var items=rows.Items;
+            var chosen=new HashSet<int>();
+            long sx=0,sy=0;
+            foreach(int id in group)
+            {
+                var actor=Find(id);
+                if(actor==null || actor.Seat!=seat || actor.Health<=0 || actor.BuildTicks!=0 ||
+                    !RidgeStats.Mobile(actor.Kind) || RidgeStats.Marine(actor.Kind)) continue;
+                var c=query.Contact(id);
+                if(c==null || RidgeActions.MarchReadiness(c).Length!=0 || !chosen.Add(id)) continue;
+                items[chosen.Count-1]=new RidgeFormation.Member(id,c.Kind,c.X,c.Y);
+                sx+=c.X;
+                sy+=c.Y;
+            }
+            int count=chosen.Count;
+            if(count==0) return new RidgeFormation.Result();
+            var members=items.Slice(0,count);
+            var map=query.Layout;
+            if(map.Blocked(command.X,command.Y))
+            {
+                var blocked=new RidgeFormation.Result();
+                foreach(var c in members) blocked.Unassigned.Add(c.Id);
+                blocked.Unassigned.Sort();
+                return blocked;
+            }
+            bool opening=layout.FreePlacement && !BothReady;
+            int next=count;
+            foreach(var u in roster)
+            {
+                if(u.Health<=0 || !RidgeStats.Mobile(u.Kind) || RidgeStats.Marine(u.Kind) || chosen.Contains(u.Id))
+                    continue;
+                var claim=ReportedDestination(u,opening);
+                items[next++]=new RidgeFormation.Member(u.Id,u.Kind,claim.X,claim.Y);
+            }
+            return RidgeFormation.Prepare(map,members,items.Slice(count,next-count),sx,sy,
+                command.X,command.Y,command.Spacing,command.Turns);
         }
     }
 }

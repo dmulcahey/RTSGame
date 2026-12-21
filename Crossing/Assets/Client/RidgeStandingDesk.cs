@@ -27,12 +27,7 @@ namespace Crossing
             dragging=false;
         }
 
-        private static bool WaitingForOrders(Contact u) =>
-            (u.State==Work.Blocked && u.Queued>0 && u.Maintain>0) ||
-            u.Standby!=Standby.Ready &&
-            u.Standby!=Standby.Enough && u.Standby!=Standby.Paid && u.Standby!=Standby.Returning &&
-            (u.Duty!=Duty.Off || u.Maintain>0 || u.EscortId>0 ||
-                u.Kind==Hull.Patrol && (u.RouteHeld || u.Standby==Standby.NoWork));
+        private static bool WaitingForOrders(Contact u) => RidgeSeatOverview.WaitingForOrders(u);
 
         private static bool EscortTarget(DuelView v,Contact? c) => c!=null && c.Seat==v.Seat &&
             c.Health>0 && c.Kind!=Hull.Patrol && RidgeStats.Mobile(c.Kind) && !RidgeStats.Marine(c.Kind);
@@ -162,9 +157,10 @@ namespace Crossing
             var guards=new List<int>();
             Contact? target=null;
             int targets=0,assigned=0,held=0,shared=0;
-            foreach(var u in v.Units)
+            foreach(int i in selectedRows)
             {
-                if(u.Seat!=v.Seat || u.Health<=0 || !selected.Contains(u.Id)) continue;
+                var u=v.Units[i];
+                if(u.Health<=0) continue;
                 if(EscortTarget(v,u)) { targets++; target=u; continue; }
                 if(u.Kind!=Hull.Patrol) continue;
                 guards.Add(u.Id);
@@ -234,20 +230,15 @@ namespace Crossing
 
         private void StandingPanel(DuelView v,RidgeTotals t)
         {
-            Contact? warning=null, local=null;
-            int waits=0,armed=0,free=0,defending=0,holding=0;
+            var facts=Overview(v);
+            Contact? warning=facts.Warning, local=null;
+            int waits=facts.Waits,armed=0,free=0,defending=0,holding=0;
             int workers=0,ore=0,rare=0,service=0,available=0,scouts=0,retreat=0,active=0;
-            foreach(var u in v.Units)
+            if(ordersOpen) foreach(int i in selectedRows)
             {
-                if(u.Seat!=v.Seat || u.BuildTicks>0) continue;
-                bool chosen=selected.Contains(u.Id);
-                if(WaitingForOrders(u))
-                {
-                    warning??=u;
-                    if(chosen) local??=u;
-                    waits++;
-                }
-                if(!chosen) continue;
+                var u=v.Units[i];
+                if(u.BuildTicks>0) continue;
+                if(WaitingForOrders(u)) local??=u;
                 if(u.Duty!=Duty.Off) active++;
                 if(u.Kind==Hull.Worker)
                 {

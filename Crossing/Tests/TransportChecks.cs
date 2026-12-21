@@ -549,16 +549,27 @@ internal static partial class NetworkChecks
         Scenario.Audience(game);
         var spectator = game.WatchReport(RidgeWatch.All);
         Reject(() => Packet(spectator,1,true),"unfiltered spectator packet");
+        OrderOverflow(last);
+        Console.WriteLine("PASS full and compressed gap recovery, stale, partial, duplicate, epoch, oversized, spectator and outcome-overflow refusal");
+    }
+
+    private static void OrderOverflow(DuelView last)
+    {
         var writer = new DuelHost.ViewWriter();
         var ticket = new RidgeOrderResult(last.Tick,0,Headquarters(last).Id,RidgeOrderStage.Completed,
             job:new Job{Id=1});
         using var stream = new MemoryStream();
         writer.Start(stream);
-        for (int i=0;i<DuelOrders.OutcomeLimit;i++) Require(writer.Outcome(0,ticket), "premature decision overflow");
-        Require(!writer.Outcome(0,ticket) && !writer.Send(last), "silent decision loss");
+        int admission=DuelOrders.OutcomeLimit-DuelOrders.TransitionReserve;
+        for (int i=0;i<DuelOrders.OutcomeLimit;i++)
+        {
+            if (i==admission-1 || i==admission)
+                Require(writer.CanDecide==(i<admission),"incorrect admission backpressure");
+            Require(writer.Outcome(0,ticket), "premature decision overflow");
+        }
+        Require(!writer.Outcome(0,ticket) && !writer.CanDecide && !writer.Send(last), "silent decision loss");
         writer.Complete();
         Require(stream.Length==1 && stream.GetBuffer()[0]==DuelTransport.OrderFailure,"missing order delivery failure");
-        Console.WriteLine("PASS full and compressed gap recovery, stale, partial, duplicate, epoch, oversized, spectator and outcome-overflow refusal");
     }
 
     // The planner ran on the displayed tick. Advance the authority before

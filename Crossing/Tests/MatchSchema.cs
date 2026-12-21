@@ -31,7 +31,7 @@ namespace Crossing
             // movement storage are reconstructed on the next consumer cut.
             if (owner==typeof(Duel) && field is "dueWork" or "WorkVisits" or "StandingVisits" or "FarVisits" or
                 "dependencies" or "idleObstacles" or "repairCells" or "ammunitionCells" or "serviceCandidates" or
-                "pendingThreat" or "threatRules" or "threatRadius" or "threatCandidates") return true;
+                "ReportConstructions" or "pendingThreat" or "threatRules" or "threatRadius" or "threatCandidates") return true;
             // Cold attack counts only select when to build the observer index.
             // Both searches validate current sight and a restore starts cold.
             if (owner == typeof(Duel) && field is "attackTick" or "coldAttacks") return true;
@@ -40,7 +40,7 @@ namespace Crossing
             // belong to this process. A restore uses the current processor.
             if (owner == typeof(Duel)) return field is "stagedSource" or "recordedSeed" or "recording" or "intactEdge" or "siteBuffer" or
                 "<CandidateKernel>k__BackingField" or
-                "candidates" or "focusOrigins" or "engagements" or "sightings" or "observedIds" or
+                "candidates" or "focusOrigins" or "impacts" or "engagements" or "sightings" or "observedIds" or
                 "gridPreview" or "civicTeams" or "clinicForecast";
             // restoreCoast remembers an unsaved editor toggle. The board
             // version already encodes the deployed shoreline profile.
@@ -86,13 +86,16 @@ namespace Crossing
                     var hot=typeof(Duel).GetNestedType("ActorColumns",BindingFlags.NonPublic)!;
                     var parked=typeof(Duel).GetNestedType("ValuesRow",BindingFlags.NonPublic)!;
                     var fields=parked.GetFields(local);
-                    var arrays=hot.GetFields(local).Where(f=>f.Name is not ("owner" or "slots" or "packed" or "free" or "order" or "rank" or
-                        "firstFree" or "count" or "issued" or "PositionVersion" or "VitalVersion")).ToArray();
+                    var storage=hot.GetNestedType("Storage",BindingFlags.NonPublic)!;
+                    var arrays=storage.GetFields(local).Where(f=>f.Name is not ("owned" or "Knowledge")).ToArray();
+                    var column=hot.GetNestedType("Column`1",BindingFlags.NonPublic)!;
+                    if(storage.GetField("Knowledge",local)?.FieldType!=column.MakeGenericType(typeof(uint)))
+                        throw new InvalidOperationException("Knowledge lost the resident membership column.");
                     if(arrays.Length!=fields.Length) throw new InvalidOperationException("Unmapped live actor column.");
                     foreach(var field in fields)
                     {
                         var property=type.GetProperty(field.Name,local);
-                        if(hot.GetField("_"+field.Name,local)?.FieldType!=field.FieldType.MakeArrayType() ||
+                        if(storage.GetField(field.Name,local)?.FieldType!=column.MakeGenericType(field.FieldType) ||
                            hot.GetProperty(field.Name,local)?.PropertyType!=typeof(ReadOnlySpan<>).MakeGenericType(field.FieldType) ||
                            property==null || property.PropertyType!=field.FieldType || !property.CanWrite)
                             throw new InvalidOperationException("Actor column disagrees with archive: "+field.Name);
@@ -104,6 +107,19 @@ namespace Crossing
                 {
                     if (Derived(type,field.Name)) continue;
                     var stored = field.FieldType;
+                    // Only the logical queue goes into the checkpoint.
+                    if(type==typeof(Duel) && field.Name is "recentShots" or "audience")
+                    {
+                        var ring=typeof(BattleHistory);
+                        const BindingFlags local=BindingFlags.NonPublic|BindingFlags.Instance;
+                        if(stored!=ring.MakeArrayType() || ring.GetFields(local).Length!=4 ||
+                            ring.GetField("rows",local)?.FieldType!=typeof(BattleEvent[]) ||
+                            ring.GetField("first",local)?.FieldType!=typeof(int) ||
+                            ring.GetField("count",local)?.FieldType!=typeof(int) ||
+                            ring.GetField("snapshot",local)?.FieldType!=typeof(ReportRows<BattleEvent>))
+                            throw new InvalidOperationException("Review event history persistence.");
+                        stored=typeof(Queue<BattleEvent>[]);
+                    }
                     // The archive still encodes the ordered List<Unit> contract.
                     // Its ID, seat and travel indexes are local. Any other field
                     // or a change to the row type must still trip drift.

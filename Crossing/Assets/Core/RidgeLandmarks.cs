@@ -16,7 +16,9 @@ namespace Crossing
         private static readonly FieldOp[] UndoLift = { FieldOp.Return };
         private static readonly FieldOp[] Loaded = { FieldOp.Relocate, FieldOp.Return, FieldOp.Unload };
 
-        public static FieldOp[] LandmarkOptions(DuelView v, Contact actor)
+        public static FieldOp[] LandmarkOptions(DuelView v, Contact actor) => LandmarkOptions(actor);
+
+        private static FieldOp[] LandmarkOptions(Contact actor)
         {
             if (actor.Kind == Hull.Procession)
                 return actor.Detail.Mode == FieldOp.Service ? ParkConcourse : StartConcourse;
@@ -50,12 +52,12 @@ namespace Crossing
             }
         }
 
-        internal static string DropNeed(DuelView view,Contact mover,Directive order)
+        internal static string DropNeed(RuleQuery view,Contact mover,Directive order)
         {
             var d=mover.Detail;
             int receiver=(FieldOp)order.X==FieldOp.Relocate ? order.Y : d.Destination;
-            var crane=view.Units.Find(c=>c.Id==receiver && ReadySite(view,c,Hull.Crane));
-            if(crane==null || d.Load<=0 || d.Payload is not (Hull.Radiator or Hull.Workshop))
+            var crane=view.Contact(receiver);
+            if(crane==null || !ReadySite(view,crane,Hull.Crane) || d.Load<=0 || d.Payload is not (Hull.Radiator or Hull.Workshop))
                 return "Choose a working freight crane.";
             if((uint)order.Heading>=3600 || !view.Layout.Contains(order.X2,order.Y2) ||
                 !LiftReach(crane.X,crane.Y,order.X2,order.Y2))
@@ -64,13 +66,13 @@ namespace Crossing
             return RidgeSiting.ForPlacement(view,lot).Fits(lot) ? "" : "The building needs supported, unobstructed ground.";
         }
 
-        private static bool ReadySite(DuelView v, Contact c, Hull kind) =>
+        private static bool ReadySite(RuleQuery v, Contact c, Hull kind) =>
             c.Seat == v.Seat && c.Kind == kind && c.Health > 0 && c.BuildTicks == 0 && !c.Detail.Offline;
 
-        private static int PickupCrane(DuelView view,int id)
+        private static int PickupCrane(RuleQuery view,int id)
         {
-            var lot=view.Units.Find(c=>c.Id==id && c.Seat==view.Seat);
-            return lot==null ? 0 : CranePair(view,lot.X,lot.Y).Origin;
+            var lot=view.Contact(id);
+            return lot==null || lot.Seat!=view.Seat ? 0 : CranePair(view,lot.X,lot.Y).Origin;
         }
 
         internal static bool OnApron(RidgeSite site, Hull kind, double x, double y)
@@ -81,13 +83,13 @@ namespace Crossing
             return Math.Abs(x - site.X) <= site.HalfX + reach && Math.Abs(y - site.Y) <= site.HalfY + reach;
         }
 
-        private static bool FreeCrane(DuelView v, int id, bool cautious=false)
+        private static bool FreeCrane(RuleQuery v, int id, bool cautious=false)
         {
-            var c = v.Units.Find(item => item.Id == id && ReadySite(v, item, Hull.Crane));
-            if (c == null) return false;
+            var c = v.Contact(id);
+            if (c == null || !ReadySite(v, c, Hull.Crane)) return false;
             if (v.Layout.WorldScale && !cautious) return true;
             var site = new RidgeSite(c,v.BankOf(c.Seat));
-            foreach (var enemy in v.Units)
+            foreach (var enemy in v.Visible)
             {
                 if (!v.Hostile(enemy.Seat) || enemy.Health <= 0 || enemy.BuildTicks > 0) continue;
                 if (OnApron(site, enemy.Kind, enemy.X, enemy.Y)) return false;
@@ -107,11 +109,14 @@ namespace Crossing
         // This choice must give the same answer on the desk and the host.
         // A short run from a nearby yard and a long haul across the map use
         // the original two IDs. The founding kiln has no matching contact.
-        public static (int Origin, int Away) CranePair(DuelView v, int x, int y)
+        public static (int Origin, int Away) CranePair(DuelView v, int x, int y) =>
+            CranePair(new RuleQuery(v),x,y);
+
+        internal static (int Origin, int Away) CranePair(RuleQuery v, int x, int y)
         {
             int home = 0, far = 0;
             long best = (long)CraneReach * CraneReach;
-            foreach (var c in v.Units)
+            foreach (var c in v.OwnSites)
             {
                 if (!ReadySite(v, c, Hull.Crane)) continue;
                 long dx = (long)c.X - x, dy = (long)c.Y - y, d = dx * dx + dy * dy;
@@ -126,7 +131,10 @@ namespace Crossing
             return (home, far);
         }
 
-        public static string LandmarkNeed(DuelView v, Contact actor, FieldOp op, int target)
+        public static string LandmarkNeed(DuelView v, Contact actor, FieldOp op, int target) =>
+            LandmarkNeed(new RuleQuery(v),actor,op,target);
+
+        private static string LandmarkNeed(RuleQuery v, Contact actor, FieldOp op, int target)
         {
             if (actor.Seat != v.Seat || actor.Health <= 0 || actor.BuildTicks != 0)
                 return "Choose your finished project.";
@@ -138,32 +146,36 @@ namespace Crossing
                 if (op != FieldOp.Service || d.Mode == FieldOp.Service) return "Choose another service mode.";
                 if (v.Config.Progression && v.Doctrine == 0) return "Choose a charter.";
                 int sites = 0;
-                foreach (var c in v.Units)
+                foreach (var c in v.OwnSites)
                     if (ReadySite(v, c, Hull.Substation)) sites++;
                 if (sites < 2) return "Restore both substations.";
                 if (v.HomeWorks.Phase != SitePhase.None && (!v.HomeWorks.Online || v.HomeWorks.Arrears > 0))
                     return "Restore home service and clear arrears.";
                 int homes = v.HomeWorks.LinkedCivic(v.Own) ?
                     Math.Min(HouseholdDemand(v.Config, v.Tick), v.Config.WorksPower) : 0;
-                return v.PowerSupply - homes < v.Config.TrainPower || v.ComputeSupply < v.Config.TrainCompute
+                var supply = v.Supplies;
+                return supply.Power - homes < v.Config.TrainPower || supply.Compute < v.Config.TrainCompute
                     ? "Restore power and compute." : "";
             }
             if (actor.Kind != Hull.Mover) return "Choose a house mover.";
             if (op == FieldOp.MoveShop)
             {
                 if (d.Load != 0 || d.Mode != FieldOp.None) return "Finish or return the current load.";
-                var lot = v.Units.Find(c => c.Id == target && c.Seat == v.Seat);
-                if (lot == null || lot.Kind is not (Hull.Workshop or Hull.Radiator))
+                var lot = v.Contact(target);
+                if (lot == null || lot.Seat != v.Seat || lot.Kind is not (Hull.Workshop or Hull.Radiator))
                     return "Choose your satellite workshop or radiator yard.";
                 if (lot.BuildTicks != 0 || lot.Health <= 0 || lot.Detail.Offline)
                     return "Finish or restore the site.";
-                if (lot.Queued != 0 || lot.Detail.Mode == FieldOp.Service ||
-                    v.Residents.Exists(r => r.Host == lot.Id) ||
-                    v.Units.Exists(c => c.Seat == v.Seat && (c.BoardingId == lot.Id ||
-                        c.Kind == Hull.Parasol && c.Detail.Target == lot.Id && c.Detail.Mode is FieldOp.Cover or FieldOp.Cooling)))
+                if (lot.Queued != 0 || lot.Detail.Mode == FieldOp.Service || v.HasResident(lot.Id))
                     return "Finish jobs and clear occupants first.";
-                if (v.Units.Exists(c => c.Seat == v.Seat && c.Kind == Hull.Mover &&
-                    c.Id != actor.Id && c.Detail.Target == lot.Id)) return "Already assigned to a mover.";
+                bool assigned = false;
+                foreach (var c in v.OwnContacts)
+                {
+                    if (c.BoardingId == lot.Id || c.Kind == Hull.Parasol && c.Detail.Target == lot.Id &&
+                        c.Detail.Mode is FieldOp.Cover or FieldOp.Cooling) return "Finish jobs and clear occupants first.";
+                    if (c.Kind == Hull.Mover && c.Id != actor.Id && c.Detail.Target == lot.Id) assigned = true;
+                }
+                if (assigned) return "Already assigned to a mover.";
                 var pair = CranePair(v, lot.X, lot.Y);
                 if (pair.Origin == 0) return $"A crane must be within {CraneReach / 1000} m of the site.";
                 if (!v.Layout.WorldScale && pair.Away == 0 || v.Config.Progression && v.Doctrine == 0)
@@ -180,19 +192,21 @@ namespace Crossing
             if (op == FieldOp.Unload && target == 0)
             {
                 if (d.Mode == FieldOp.Unload && !v.Layout.WorldScale) return "Already unpacking.";
-                return FreeCrane(v, d.Destination) && v.Units.Exists(c => c.Id == d.Destination &&
-                    LiftReach(c.X, c.Y, actor.X, actor.Y)) ? "" : "Move within reach of the receiving crane.";
+                return FreeCrane(v, d.Destination) && v.Contact(d.Destination) is Contact crane &&
+                    LiftReach(crane.X, crane.Y, actor.X, actor.Y) ? "" : "Move within reach of the receiving crane.";
             }
             return "Choose a cargo order.";
         }
 
         // The cargo counts against the permit even after it leaves the ground.
-        internal static int InTransit(DuelView v, Hull kind)
+        internal static int InTransit(DuelView v, Hull kind) =>
+            InTransit(new RuleQuery(v),kind);
+
+        internal static int InTransit(RuleQuery v, Hull kind)
         {
-            int count = 0;
-            foreach (var c in v.Units)
-                if (c.Seat == v.Seat && c.Kind == Hull.Mover && c.Detail.Load > 0 &&
-                    c.Detail.Payload == kind) count++;
+            int count = 0, index = 0;
+            while (v.NextMover(ref index, out var load))
+                if (load.Load > 0 && load.Payload == kind) count++;
             return count;
         }
 
@@ -205,12 +219,16 @@ namespace Crossing
                 Math.Abs((long)d.OriginY - site.Y) <= site.HalfY + design.Depth / 2;
         }
 
-        internal static bool PadReserved(DuelView v, RidgeSite site)
+        internal static bool PadReserved(DuelView v, RidgeSite site) =>
+            PadReserved(new RuleQuery(v),site);
+
+        internal static bool PadReserved(RuleQuery v, RidgeSite site)
         {
             if (RidgeFabrication.Reserved(v,site)) return true;
             if (v.Layout.WorldScale) return false;
-            foreach (var c in v.Units)
-                if (c.Seat == v.Seat && c.Kind == Hull.Mover && CoversReturnPad(c.Detail, site)) return true;
+            int index = 0;
+            while (v.NextMover(ref index, out var load))
+                if (CoversReturnPad(load, site)) return true;
             return false;
         }
     }
@@ -482,7 +500,7 @@ namespace Crossing
             if (op == FieldOp.MoveShop)
             {
                 var lot = Find(target)!;
-                var pair = RidgeActions.CranePair(RidgeView(u.Seat), lot.MapX, lot.MapY);
+                var pair = RidgeActions.CranePair(new RuleQuery(this,u.Seat), lot.MapX, lot.MapY);
                 var origin = LiftCrane(u.Seat, pair.Origin);
                 var away = LiftCrane(u.Seat, pair.Away);
                 if (origin == null || !layout.WorldScale && (away == null || Denied(away)) ||
@@ -510,7 +528,7 @@ namespace Crossing
                 }
                 return BeginUnload(u, receiver);
             }
-            int crane = op == FieldOp.Return ? RidgeActions.CranePair(RidgeView(u.Seat), d.OriginX, d.OriginY).Origin : target;
+            int crane = op == FieldOp.Return ? RidgeActions.CranePair(new RuleQuery(this,u.Seat), d.OriginX, d.OriginY).Origin : target;
             if (!layout.WorldScale && d.Destination == crane && d.Mode == FieldOp.Unload) return true;
             RidgeSite? drop=null;
             if(layout.WorldScale && op==FieldOp.Return)
@@ -592,7 +610,7 @@ namespace Crossing
         {
             if (!layout.WorldScale && !u.Detail.Returning)
             {
-                var home = RidgeActions.CranePair(RidgeView(u.Seat), u.Detail.OriginX, u.Detail.OriginY);
+                var home = RidgeActions.CranePair(new RuleQuery(this,u.Seat), u.Detail.OriginX, u.Detail.OriginY);
                 if (home.Origin != 0 && SendFreight(u, home.Origin, true)) return;
             }
             HoldFreight(u, Standby.NoReceiver);

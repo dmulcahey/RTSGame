@@ -426,48 +426,99 @@ namespace Crossing
             ReleaseTask(worker);
         }
 
-        private void GridView(DuelView v,bool all,bool shared,MapSight eyes)
+        private Wreck[] VisibleWrecks(int seat,bool all,MapSight eyes)
         {
-            // A preview also reflects a paused edit or a just-issued order.
-            // Reading it must not change the budget used by simulation.
-            GridBudgetFor(v.Seat, gridPreview);
-            v.GridPriority = gridPriority[v.Seat];
-            v.Salvaged = salvaged[v.Seat];
-            v.PowerSupply = gridPreview.PowerSupply;
-            v.PowerDemand = gridPreview.PowerDemand;
-            v.PowerUsed = gridPreview.PowerUsed;
-            v.ComputeSupply = gridPreview.ComputeSupply;
-            v.ComputeDemand = gridPreview.ComputeDemand;
-            v.ComputeUsed = gridPreview.ComputeUsed;
-            List<Wreck>? visible = null;
-            foreach (var w in wrecks)
-                if (all || SeesPoint(v.Seat,w.X,w.Y,eyes)) (visible ??= new List<Wreck>()).Add(w);
-            v.Wrecks = visible?.ToArray() ?? Array.Empty<Wreck>();
-            for(int i=0;i<v.Contacts.Length;i++)
+            List<Wreck>? visible=null;
+            foreach(var w in wrecks)
+                if(all || SeesPoint(seat,w.X,w.Y,eyes)) (visible??=new List<Wreck>()).Add(w);
+            return visible?.ToArray() ?? Array.Empty<Wreck>();
+        }
+
+        // Capture the administrative preview once per owner. Full and seat
+        // zero share this budget but have different salvage visibility.
+        private readonly struct GridForecast
+        {
+            private readonly int priority,salvaged,power,demand,used,compute,requested,assigned;
+            private readonly Dictionary<int,byte>? held;
+            private readonly Dictionary<int,int>? partners;
+            private readonly Dictionary<int,(int Wreck,bool Capturing)>? recovery;
+
+            internal GridForecast(Duel game,int seat,Dictionary<int,(int Wreck,bool Capturing)>? captured,bool staged)
             {
-                var c=v.Contacts[i];
-                if (c.Seat != v.Seat) continue;
-                if(!gridPreview.Held.TryGetValue(c.Id,out var held) && c.Kind!=Hull.Clinic && c.State!=Work.Salvage) continue;
-                c=v.EditContact(i,shared);
-                c.GridHeld=held;
-                if (c.Kind == Hull.Clinic) CivicPreview(c);
-                if (c.State != Work.Salvage) continue;
-                var worker = Find(c.Id)!;
-                foreach (var w in v.Wrecks)
-                    if (w.Id == worker.WreckId)
-                    {
-                        c.WreckId = w.Id;
-                        c.Capturing = worker.Capturing;
-                        break;
-                    }
-                // A paused sight edit can hide a site before RecoverStep.
-                if (c.WreckId == 0)
+                var budget=game.gridPreview;
+                game.GridBudgetFor(seat,budget);
+                priority=game.gridPriority[seat];
+                salvaged=game.salvaged[seat];
+                power=budget.PowerSupply; demand=budget.PowerDemand; used=budget.PowerUsed;
+                compute=budget.ComputeSupply; requested=budget.ComputeDemand; assigned=budget.ComputeUsed;
+                held=budget.Held.Count==0 ? null : new Dictionary<int,byte>(budget.Held);
+                partners=game.ClinicPartners(seat);
+                recovery=captured;
+                if(staged) return;
+                foreach(var actor in game.units.ForSeat(seat).Actors)
                 {
-                    c.State = Work.Idle;
-                    c.WorkTicks = 0;
-                    c.TargetX = c.X;
-                    c.TargetY = c.Y;
+                    if(actor.State!=Work.Salvage) continue;
+                    recovery??=new Dictionary<int,(int,bool)>();
+                    recovery[actor.Id]=(actor.WreckId,actor.Capturing);
                 }
+            }
+
+            private static bool Same<T>(Dictionary<int,T>? a,Dictionary<int,T>? b) where T:IEquatable<T>
+            {
+                if(a==b) return true;
+                if(a==null || b==null || a.Count!=b.Count) return false;
+                foreach(var p in a) if(!b.TryGetValue(p.Key,out var value) || !p.Value.Equals(value)) return false;
+                return true;
+            }
+
+            internal bool Matches(in GridForecast other) =>
+                Same(held,other.held) && Same(partners,other.partners) && Same(recovery,other.recovery);
+            internal bool HasSalvage => recovery!=null;
+
+            internal void Apply(DuelView v,bool shared)
+            {
+                v.GridPriority=priority; v.Salvaged=salvaged;
+                v.PowerSupply=power; v.PowerDemand=demand; v.PowerUsed=used;
+                v.ComputeSupply=compute; v.ComputeDemand=requested; v.ComputeUsed=assigned;
+                if(held==null && partners==null && recovery==null) return;
+                for(int i=0;i<v.Contacts.Length;i++)
+                {
+                    var c=v.Contacts[i];
+                    if(c.Seat!=v.Seat) continue;
+                    byte paused=0;
+                    if((held==null || !held.TryGetValue(c.Id,out paused)) &&
+                        c.Kind!=Hull.Clinic && c.State!=Work.Salvage) continue;
+                    c=v.EditContact(i,shared);
+                    c.GridHeld=paused;
+                    if(c.Kind==Hull.Clinic && partners!=null && partners.TryGetValue(c.Id,out int partner))
+                        ClinicStatus(c,paused,partner);
+                    if(c.State!=Work.Salvage) continue;
+                    var worker=recovery![c.Id];
+                    SalvageStatus(c,worker.Wreck,worker.Capturing,v.Wrecks);
+                }
+            }
+
+            internal static void ClinicStatus(Contact c,byte held,int partner)
+            {
+                var detail=c.Detail;
+                detail.Offline=held!=0;
+                detail.Partner=partner;
+                c.Detail=detail;
+            }
+
+            internal static void SalvageStatus(Contact c,int id,bool capturing,ReportRows<Wreck> wrecks)
+            {
+                foreach(var w in wrecks)
+                    if(w.Id==id)
+                    {
+                        c.WreckId=w.Id;
+                        c.Capturing=capturing;
+                        return;
+                    }
+                c.State=Work.Idle;
+                c.WorkTicks=0;
+                c.TargetX=c.X;
+                c.TargetY=c.Y;
             }
         }
     }

@@ -138,7 +138,7 @@ namespace Crossing
                 m.Clear(receiver.X,receiver.Y,x+axis.X*gap,y+axis.Y*gap);
         }
 
-        private static string Space(DuelView v,int x,int y,bool anchor,int crew=0,int heading=0)
+        private static string Space(RuleQuery v,int x,int y,bool anchor,int crew=0,int heading=0)
         {
             if((uint)heading>=3600 || !v.Layout.Contains(x,y)) return "Choose a point on the survey.";
             var lot=Proposed(v.Seat,v.Own,x,y,anchor,v.Layout.WorldScale,heading,v.Layout.Scale);
@@ -147,16 +147,16 @@ namespace Crossing
             // A paid construction order may wait for a body to move. A
             // folded rig tests collisions along its path, including the end.
             if(v.Layout.WorldScale && !anchor) return "";
-            foreach(var u in v.Units)
+            foreach(var u in v.Visible)
                 if(u.Id!=crew && u.Health>0 && RidgeStats.Mobile(u.Kind) &&
-                    (lot.WorldScale ? Duel.IndustryOverlap(lot,v,u) : RidgeConvoy.Blocks(lot,u.Kind,u.X,u.Y)))
+                    (lot.WorldScale ? Duel.IndustryOverlap(lot,v.FactionOf(u.Seat),u.Kind,u.X,u.Y,u.Heading) : RidgeConvoy.Blocks(lot,u.Kind,u.X,u.Y)))
                     return "Clear the footprint first.";
             foreach(var w in v.Wrecks)
                 if(lot.Contains(w.X,w.Y)) return "Clear the wreck first.";
             return string.Empty;
         }
 
-        public static string AnchorPreview(DuelView v,int x,int y,int heading=0)=>Space(v,x,y,true,heading:heading);
+        public static string AnchorPreview(DuelView v,int x,int y,int heading=0)=>Space(new RuleQuery(v),x,y,true,heading:heading);
         public static string AnchorPreview(DuelView v)
         {
             var k=v.HomeWorks;
@@ -167,7 +167,10 @@ namespace Crossing
 
         // Local advice consults only this seat's report. The worker rechecks
         // the actual site on arrival and the rig sweeps every travelled step.
-        public static string Preview(DuelView v,int unit,int x,int y,int heading=0)
+        public static string Preview(DuelView v,int unit,int x,int y,int heading=0) =>
+            Preview(new RuleQuery(v),unit,x,y,heading);
+
+        internal static string Preview(RuleQuery v,int unit,int x,int y,int heading=0)
         {
             var k=v.HomeWorks;
             if(!v.Layout.FreePlacement || k.Health<=0 || k.Builder!=0) return "Works unavailable.";
@@ -185,7 +188,7 @@ namespace Crossing
                 if(k.Phase!=SitePhase.Cold) return "An opening has already been chosen.";
                 if(v.Stock<v.Config.WorksBuildPrice) return "More alloy needed.";
                 bool crew=false,sponsor=false;
-                foreach(var u in v.Units)
+                foreach(var u in v.OwnContacts)
                 {
                     if(u.Seat!=v.Seat || u.Health<=0 || u.BuildTicks!=0) continue;
                     if(RidgeStanding.Producer(u.Kind)) sponsor=true;
@@ -208,7 +211,10 @@ namespace Crossing
 
         // A short candidate list for keyboard help and the opponent only.
         // Player coordinates never pass through this search or snap to a pad.
-        public static bool TryDestination(DuelView v,int unit,bool preferPrime,out int x,out int y)
+        public static bool TryDestination(DuelView v,int unit,bool preferPrime,out int x,out int y) =>
+            TryDestination(new RuleQuery(v),unit,preferPrime,out x,out y);
+
+        internal static bool TryDestination(RuleQuery v,int unit,bool preferPrime,out int x,out int y)
         {
             x=y=0;
             var m=v.Layout;
@@ -221,7 +227,7 @@ namespace Crossing
             {
                 long dx=(long)start.X-px,dy=(long)start.Y-py,d=dx*dx+dy*dy;
                 if(d>=best || Preview(v,unit,px,py).Length!=0 ||
-                    shop && AnchorPreview(v,px,py).Length!=0) return;
+                    shop && Space(v,px,py,true).Length!=0) return;
                 bx=px;by=py;best=d;
             }
             void Around(int cx,int cy,int radius)

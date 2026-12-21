@@ -304,7 +304,7 @@ namespace Crossing
             RidgeStop(crew);
             units.Add(crew);
             evacuated[crew.Seat]++;
-            room.NoticeUntil=Tick+BattleEvent.Lifetime;
+            room.Departed(Tick);
             if(march)
             {
                 if(RidgeRoute(crew,tx,ty)) crew.State=Work.Move;

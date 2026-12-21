@@ -1,0 +1,149 @@
+#nullable enable
+using System;
+
+namespace Crossing
+{
+    // One synchronous rule invocation. Live queries borrow the current phase.
+    // Never retain the query across a mutation or transfer it to a worker.
+    internal readonly partial struct RuleQuery
+    {
+        private readonly Duel? game;
+        private readonly DuelView? view;
+        internal int Seat { get; }
+
+        internal RuleQuery(Duel game,int seat)
+        {
+            if(!game.Player(seat)) throw new ArgumentOutOfRangeException(nameof(seat));
+            this.game=game;
+            this.view=null;
+            Layout=game.RuleMap(seat);
+            Seat=seat;
+        }
+
+        internal RuleQuery(DuelView view)
+        {
+            this.game=null;
+            this.view=view;
+            Seat=view.Seat;
+            Layout=view.Layout;
+        }
+
+        internal RidgeConfig Config => game?.Config ?? view!.Config;
+        internal RidgeMap Layout { get; }
+        internal Side Own => game!=null ? game.RuleSide(Seat) : view!.Own;
+        internal Side FactionOf(int seat) => game!=null ? game.RuleSide(seat) : view!.FactionOf(seat);
+        internal int BankOf(int seat) => game!=null ? game.BankOf(seat) : view!.BankOf(seat);
+        internal bool Hostile(int seat) => game!=null ? game.Hostile(Seat,seat) : view!.Hostile(seat);
+        internal int SeatCount => game?.SeatCount ?? view!.SeatCount;
+        internal int Tick => game?.Tick ?? view!.Tick;
+        internal int Plan => game!=null ? game.RulePlan(Seat) : view!.Plan;
+        internal int Stock => game!=null ? game.RuleStock(Seat) : view!.Stock;
+        internal int Rare => game!=null ? game.RuleRare(Seat) : view!.Rare;
+        internal int Doctrine => game!=null ? game.RuleDoctrine(Seat) : view!.Doctrine;
+        internal CampusReport HomeWorks => game!=null ? game.RuleWorks(Seat) : view!.HomeWorks;
+        internal ReportRows<Wreck> Wrecks => game!=null ? game.RuleWrecks(Seat) : view!.Wrecks;
+        internal Contact? Contact(int id) => game!=null ? game.RuleContact(Seat,id) : view!.ReportedContact(id);
+
+        internal enum Selection : byte { Visible, Owned, Sites }
+        internal Rows Visible => new Rows(this,Selection.Visible);
+        internal Rows OwnContacts => new Rows(this,Selection.Owned);
+        internal Rows OwnSites => new Rows(this,Selection.Sites);
+
+        // The live owner path starts on the seat or structure index. The UI
+        // can only iterate the already authorized contacts of its generation.
+        internal struct Rows
+        {
+            private readonly RuleQuery query;
+            private readonly Selection selection;
+            private int position;
+            private Contact? current;
+            private bool budget;
+            internal Rows(RuleQuery query,Selection selection)
+            {
+                this.query=query; this.selection=selection;
+                current=null; position=0; budget=false;
+            }
+            public Rows GetEnumerator() => this;
+            public Contact Current => current!;
+            public bool MoveNext()
+            {
+                if(query.game!=null)
+                {
+                    current=query.game.NextRuleContact(query.Seat,selection,ref position,ref budget);
+                    return current!=null;
+                }
+                var rows=query.view!.Contacts;
+                while(position<rows.Length)
+                {
+                    var c=rows[position++];
+                    if(selection!=Selection.Visible && c.Seat!=query.Seat ||
+                        selection==Selection.Sites && RidgeStats.Mobile(c.Kind)) continue;
+                    current=c;
+                    return true;
+                }
+                current=null;
+                return false;
+            }
+        }
+    }
+
+    public sealed partial class Duel
+    {
+        internal RidgeMap RuleMap(int seat) => ReportedPassages(seat,false,null,null,out _);
+        internal Side RuleSide(int seat) => sides[seat];
+        internal int RuleStock(int seat) => stock[seat];
+        internal int RuleRare(int seat) => rare[seat];
+        internal int RulePlan(int seat) => plans[seat];
+        internal int RuleDoctrine(int seat) => study[seat].Branch;
+        internal CampusReport RuleWorks(int seat) => ReportWorks(seat,seat);
+        internal ReportRows<Wreck> RuleWrecks(int seat) => VisibleWrecks(seat,false,default);
+
+        private bool RuleVisible(int seat,Unit u) =>
+            (!layout.FreePlacement || BothReady || u.Seat==seat) && RidgeVisible(seat,u);
+
+        internal Contact? RuleContact(int seat,int id)
+        {
+            var u=Find(id);
+            bool budget=false;
+            return u!=null && RuleVisible(seat,u) ? RuleRow(seat,u,ref budget) : null;
+        }
+
+        internal Contact? NextRuleContact(int seat,RuleQuery.Selection select,ref int index,ref bool budget)
+        {
+            var source=select==RuleQuery.Selection.Owned ? units.ForSeat(seat).Actors :
+                select==RuleQuery.Selection.Sites ? units.Sites : null;
+            while(index<(source?.Count ?? units.Count))
+            {
+                var actor=source==null ? units[index++] : source[index++];
+                if(select==RuleQuery.Selection.Sites && actor.Seat!=seat || !RuleVisible(seat,actor)) continue;
+                return RuleRow(seat,actor,ref budget);
+            }
+            return null;
+        }
+
+        private Contact RuleRow(int seat,Unit u,ref bool budget)
+        {
+            var c=DescribeActor(u,seat);
+            bool Missing(int id) => id>=0 && !(Find(id) is Unit target && RuleVisible(seat,target));
+            if(c.FiringAt>=0 || c.AttackId>=0 || c.RepairId>=0)
+                DuelView.RedactContact(c,Missing(c.FiringAt),Missing(c.AttackId),Missing(c.RepairId));
+            if(u.Seat!=seat) return c;
+            if(!RidgeStats.Mobile(u.Kind) || u.Kind==Hull.Procession)
+            {
+                if(!budget) { GridBudgetFor(seat,gridPreview); budget=true; }
+                gridPreview.Held.TryGetValue(u.Id,out var held);
+                c.GridHeld=held;
+                if(u.Kind==Hull.Clinic)
+                    foreach(var plan in clinicForecast)
+                        if(plan.Site==u)
+                        {
+                            GridForecast.ClinicStatus(c,held,plan.Partner);
+                            break;
+                        }
+            }
+            if(c.State==Work.Salvage)
+                GridForecast.SalvageStatus(c,u.WreckId,u.Capturing,RuleWrecks(seat));
+            return c;
+        }
+    }
+}

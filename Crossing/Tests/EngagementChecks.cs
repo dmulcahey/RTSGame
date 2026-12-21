@@ -184,6 +184,8 @@ namespace Crossing
 
         private void CheckAttackSight(Unit target,Unit eye,Unit signal)
         {
+            // Settle fixture edits before counting the first cold attack.
+            PrepareKnowledge();
             var gun=units.First(u=>u.Seat==eye.Seat && u.Kind==Hull.Patrol);
             var order=new Directive(Maneuver.Attack,gun.Id,target.Id);
             bool Attack() => Apply(gun.Seat,order);
@@ -225,9 +227,22 @@ namespace Crossing
                 if(!Attack()) throw new InvalidOperationException("Missed newly authorized eye");
 
                 EnterPhase(RidgePhase.Intents);
+                // The transfer reinserted the eye in roster order. Compare
+                // both paths at this exact cut, after writer bookkeeping.
+                grid.BuildSensors(this,null);
                 grid.Probes=0;
-                if(!Execute(gun.Seat,order) || grid.Probes!=full)
-                    throw new InvalidOperationException("Queued leg borrowed command origins");
+                if(!RidgeVisible(gun.Seat,target)) throw new InvalidOperationException("Missing queued-leg oracle");
+                int ordered=grid.Probes;
+                grid.Probes=0;
+                if(!grid.CommandOrigins(this) ||
+                    !Disclosed(gun.Seat,target,new MapSight(grid,grid.Selection()),confirmMiss:true))
+                    throw new InvalidOperationException("Missing indexed command control");
+#if !CROSSING_SPATIAL_SHADOW
+                if(grid.Probes>=ordered) throw new InvalidOperationException("Queued-leg controls were indistinguishable");
+#endif
+                grid.Probes=0;
+                if(!Execute(gun.Seat,order) || grid.Probes!=ordered)
+                    throw new InvalidOperationException($"Queued leg borrowed command origins {grid.Probes}/{ordered}");
             }
             finally { grid.Probes=-1; EnterPhase(RidgePhase.Idle); }
         }

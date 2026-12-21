@@ -778,7 +778,7 @@ internal static partial class NetworkChecks
         Wait(() => link.Closed, "volley stream did not close");
         var delivered = link.Consume() ?? throw new InvalidOperationException("terminal frame lost");
         PrivateView(delivered);
-        int retired = expected.FindLastIndex(e=>delivered.Tick-e.Tick>=BattleEvent.Lifetime)+1;
+        int retired = expected.FindLastIndex(e=>delivered.Tick-e.Tick>=BattleEvent.NetworkTicks)+1;
         Require(retired>0 && retired<expected.Count && delivered.EffectsThrough==retired &&
             delivered.Winner == 0 && delivered.Tick == 92 && delivered.Events.Length == expected.Count-retired &&
             delivered.EventSerial == expected.Count, "lost final view or wrong event expiry");
@@ -851,7 +851,7 @@ internal static partial class NetworkChecks
             // Reserve ticks for the last slot and its overflow. Repeating a small
             // volley once per tick at wider capacities would test age expiry
             // before reaching either the writer's or the reader's count limit.
-            int fillTicks = BattleEvent.Lifetime - tick - 2;
+            int fillTicks = BattleEvent.NetworkTicks - tick - 2;
             int fill = Math.Max(first.Events.Length, (BattleEvent.Backlog - 1 - serial + fillTicks - 1) / fillTicks);
             Require(fill <= BattleEvent.Limit, "overflow probe cannot fill the backlog inside a cue lifetime");
             while (serial < BattleEvent.Backlog - 1)
@@ -860,7 +860,7 @@ internal static partial class NetworkChecks
             Require(serial == BattleEvent.Backlog-1 && writer.Send(Batch(1)) &&
                 serial == BattleEvent.Backlog, "last event slot lost");
             var extra = Batch(1);
-            Require(tick <= BattleEvent.Lifetime, "overflow probe expired its first volley by age");
+            Require(tick <= BattleEvent.NetworkTicks, "overflow probe expired its first volley by age");
             extra.Winner = 0;
             if (!server)
             {
@@ -1234,7 +1234,7 @@ internal static partial class NetworkChecks
         { var updatedRow=view.Events[0]; updatedRow.X++; view.Events[0]=updatedRow; }
         Invalid(view, "redacted shooter exposed a source position");
         { var updatedRow=view.Events[0]; updatedRow.X--; view.Events[0]=updatedRow; }
-        { var updatedRow=view.Events[0]; updatedRow.Tick = view.Tick - BattleEvent.Lifetime; view.Events[0]=updatedRow; }
+        { var updatedRow=view.Events[0]; updatedRow.Tick = view.Tick - BattleEvent.NetworkTicks; view.Events[0]=updatedRow; }
         Invalid(view, "expired impact accepted");
         view.Events = Array.Empty<BattleEvent>();
         view.EventSerial = 0;

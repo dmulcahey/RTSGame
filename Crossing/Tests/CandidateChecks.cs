@@ -24,7 +24,7 @@ namespace Crossing
 
             internal SensorRun(Duel game,bool available=true,Random? schedule=null)
             {
-                grid=game.candidates??=new CandidateGrid();
+                grid=game.SensorReader;
                 Available=available;
                 Schedule=schedule;
                 grid.Attach(this);
@@ -289,8 +289,9 @@ namespace Crossing
         internal int TravelBuilds => candidates?.TravelBuilds ?? 0;
         internal static int IndexedRoster => CandidateGrid.MinRoster;
         internal RidgePhase LastCandidateBuild => candidates?.LastBuild ?? RidgePhase.Idle;
-        internal bool SensorsCurrent => candidates?.Ready(this,RidgePhase.Idle)==true;
-        internal bool HasSensorRun => candidates?.Run!=null;
+        private CandidateGrid SensorReader => sightings![0]!.Readers??=new CandidateGrid();
+        internal bool SensorsCurrent => sightings?[0]?.Readers?.Ready(this,RidgePhase.Idle)==true;
+        internal bool HasSensorRun => sightings?[0]?.Readers?.Run!=null;
         partial void CountSensorProbe()
         {
             if (candidates is { Probes: >=0 } grid)
@@ -298,16 +299,18 @@ namespace Crossing
                 Interlocked.Increment(ref grid.Probes);
                 if(Phase==RidgePhase.Combat) ++grid.CombatProbes;
             }
-            if (candidates?.Run is SensorRun run) { run.CheckOwner(); ++run.Probes; }
+            if (sightings?[0]?.Readers?.Run is SensorRun run) { run.CheckOwner(); ++run.Probes; }
         }
 
         internal (DuelView View,int Probes) SensorReport(int seat,bool scan,bool partitions=false,bool cold=false)
         {
+            PrepareKnowledge();
             var grid=candidates??=new CandidateGrid();
-            if(cold) grid.ForgetObservers();
+            var reader=SensorReader;
+            if(cold) reader.ForgetObservers();
             using var run=partitions ? new SensorRun(this) : null;
-            grid.Sensors=!scan;
-            grid.Probes=0;
+            reader.Sensors=!scan;
+            reader.Probes=grid.Probes=0;
             try
             {
                 var report=View(seat);
@@ -317,7 +320,37 @@ namespace Crossing
                     throw new InvalidOperationException("Incomplete partitioned sensor report");
                 return (report,grid.Probes);
             }
-            finally { grid.Sensors=true; grid.Probes=-1; }
+            finally { reader.Sensors=true; reader.Probes=grid.Probes=-1; }
+        }
+
+        // A report primes exact origin hints. Reproduce the effect, then
+        // bracket the same controller read with identical and rival probes.
+        internal (DuelView View,int Cold,int Warm,int Isolated) ControllerSensorWork(int seat)
+        {
+            PrepareKnowledge();
+            var counters=candidates??=new CandidateGrid();
+            var cache=sightings![0]!.Controllers??=new CandidateGrid();
+            try
+            {
+                cache.ForgetObservers();
+                counters.Probes=0;
+                var first=ControllerView(seat);
+                int cold=counters.Probes;
+                counters.Probes=0;
+                ControllerView(seat);
+                int warm=counters.Probes;
+                cache.ForgetObservers();
+                View(HostileViewerForCheck(seat));
+                View(seat);
+                View(seat);
+                counters.Probes=0;
+                var isolated=ControllerView(seat);
+                if(first.Units.Length!=isolated.Units.Length ||
+                    !first.Units.Zip(isolated.Units,(a,b)=>a.SameSighting(b)).All(ok=>ok))
+                    throw new InvalidOperationException("Diagnostic changed a controller disclosure.");
+                return (isolated,cold,warm,counters.Probes);
+            }
+            finally { counters.Probes=-1; }
         }
 
         private int HostileViewerForCheck(int owner) =>
@@ -749,6 +782,7 @@ namespace Crossing
         // Isolated deployments away from the sensor under test.
         internal void StageSensorReserve()
         {
+            using var edit=new Scenario.Edit(this);
             for (int seat=0;seat<SeatCount;++seat)
             for (int i=0;i<32;++i)
                 RidgeAdd(seat,Hull.Patrol,(RidgeLayout.OriginX+(BankOf(seat)==0?-1:1)*(170000+i%8*2300),
@@ -1430,6 +1464,11 @@ namespace Crossing
                 Require(two.Probes==local.Probes && again.Probes==warm.Probes,
                     $"Unequal cold or warm sight tests {local.Probes}/{warm.Probes} vs {two.Probes}/{again.Probes}");
                 Require(local.Probes<reference.Probes,"Full formation did not remove sight tests");
+                var ai=game.ControllerSensorWork(seat);
+                Require(ai.Warm<ai.Cold && ai.Cold==ai.Isolated &&
+                    SeatPacket(ai.View).SequenceEqual(packet) && game.SaveState().SequenceEqual(before),
+                    $"Controller/diagnostic overlap seat {seat} probes {ai.Cold}/{ai.Warm}/{ai.Isolated}");
+                Console.WriteLine($"Controller seat={seat} cold={ai.Cold} warm={ai.Warm} after diagnostic={ai.Isolated}");
                 Console.WriteLine($"Sensor seat={seat} tick={game.Tick} probes={reference.Probes}->{local.Probes}->{warm.Probes} " +
                     $"workers=1/2 packet={ScenarioFiles.Hash(packet)}");
             }
@@ -1778,8 +1817,8 @@ namespace Crossing
                         .SequenceEqual(b.Units.Select(c=>(c.Sighting,c.SeenFrom,c.SeenAfter))),
                     "Omitted volley changed an event or sighting");
             }
-            Require(reduced.Volley<cost.Volley && reduced.Gap<cost.Gap,
-                $"Expected fewer sensor probes on fire and publication gaps {cost} -> {reduced}");
+            Require(reduced.Volley<cost.Volley && reduced.Gap==0 && cost.Gap==0,
+                $"Expected fewer volley probes and no deferred disclosure probes {cost} -> {reduced}");
             Console.WriteLine($"Volley and gap sight tests {cost} -> {reduced}");
             var reference=Duel.RestoreState(field.SaveState());
             int baseline=reference.MapProbes(RidgePhase.Engineering,true);
@@ -1829,7 +1868,8 @@ namespace Crossing
             void Depart(int seat,Contact c) => March(edge,seat,c.Id,(c.X,c.Y));
             Depart(0,observer);
             Order(edge,0,Maneuver.Stop,scout);
-            Require(edge.SensorsCurrent,"Unchanged observer origins were rebuilt or discarded");
+            Require(!edge.SensorsCurrent && !edge.HasSightGap(0) && edge.KnowsActor(0,hidden),
+                "A committed rescan used a stale private report");
             var rescan=Actor(edge,0,hidden);
             Require(!rescan.SameSighting(initial),"March bridged an unpublished scan loss");
             Depart(1,rescan);

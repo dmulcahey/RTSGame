@@ -125,28 +125,16 @@ namespace Crossing
             private readonly List<RidgeOrderResult> outcomes=new();
             private readonly (int Id,Directive Order,RidgeReason Failure)[] steps;
 
-            // Resolve once from the issuing seat. Later changes to the report
+            // Resolve once from the issuing seat. Later changes to the roster
             // must not reassign a remaining slot to a different member.
-            internal Receipt(RidgeArmyGesture command,DuelView report,int[] group)
+            internal Receipt(RidgeArmyGesture command,RidgeFormation.Result plan,int[] group)
             {
                 FirstSequence=command.FirstSequence;
                 Count=group.Length;
                 Orders=orders.AsReadOnly();
                 Outcomes=outcomes.AsReadOnly();
                 steps=new (int,Directive,RidgeReason)[Count];
-                var wanted=new HashSet<int>(group);
-                var eligible=new List<Contact>();
-                foreach (var c in report.Units)
-                    if (wanted.Contains(c.Id) && c.Seat==report.Seat && c.Health>0 && c.BuildTicks==0 &&
-                        RidgeStats.Mobile(c.Kind) && !RidgeStats.Marine(c.Kind) && RidgeActions.MarchNeed(report,c).Length==0)
-                        eligible.Add(c);
-                if (eligible.Count==0 || report.Layout.Blocked(command.X,command.Y))
-                {
-                    Plan=new RidgeFormation.Result();
-                    foreach (var c in eligible) Plan.Unassigned.Add(c.Id);
-                    Plan.Unassigned.Sort();
-                }
-                else Plan=RidgeFormation.Prepare(report,eligible,command.X,command.Y,command.Spacing,command.Turns);
+                Plan=plan;
                 var missing=new HashSet<int>(Plan.Unassigned);
                 int next=0;
                 for (int i=0;i<group.Length;i++)
@@ -227,10 +215,10 @@ namespace Crossing
                 if (full ? command.Revision!=prior.Revision+1 : command.Revision!=prior.Revision) return null;
                 var members=full ? command.ids : prior.Ids;
                 if (members==null || Through>long.MaxValue-members.Length) return null;
-                var report=game.View(seat);
-                if (report.PublicAudience || report.Tick<=0 || report.Winner>=0 || report.Map!=Arena.Ridge ||
-                    !report.Layout.WorldScale) return null;
-                active=new Receipt(command,report,members);
+                if (game.Tick<=0 || game.Winner>=0 || game.Map!=Arena.Ridge) return null;
+                var plan=game.ArmyPlan(seat,command,members);
+                if (plan==null) return null;
+                active=new Receipt(command,plan,members);
                 if (full) groups[command.Group]=(command.Revision,members);
                 history.Enqueue(((byte[])frame.Clone(),active));
                 return Continue(budget);

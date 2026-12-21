@@ -2,12 +2,69 @@
 
 namespace Crossing
 {
+    internal readonly partial struct RuleQuery
+    {
+        internal RidgeDesigns.Support DesignSupport()
+        {
+            if(game!=null) return game.ForecastSupport(Seat);
+            var support=new RidgeDesigns.Support();
+            foreach(var c in view!.Contacts)
+                if(c.Seat==Seat && c.Health>0 && c.BuildTicks==0)
+                    support.Add(c.Kind,!c.Detail.Offline && (c.Kind!=Hull.Clinic || c.GridHeld==0));
+            return support;
+        }
+
+        internal LandmarkStatus ExistingLandmark(Hull kind)
+        {
+            if(game!=null) return game.ExistingLandmark(Seat,kind);
+            foreach(var c in view!.Contacts)
+            {
+                if(c.Seat!=Seat || c.Health<=0) continue;
+                if(c.Kind==kind) return LandmarkStatus.Deployed;
+                foreach(var job in c.Jobs) if(job.Kind==kind) return LandmarkStatus.Queued;
+            }
+            return LandmarkStatus.None;
+        }
+    }
+
+    internal enum LandmarkStatus { None, Deployed, Queued }
+
     public sealed partial class Duel
     {
         // Tickets are unique across a seat's producers. Neither queue position
         // nor an opponent's purchase count is part of an order's identity.
         private readonly int[] lastJobId;
         private readonly Job[] cancelledJobs;
+
+        // A just-issued order may change the owner's clinic forecast before
+        // the next allocation. Running jobs still use the committed ledger.
+        internal RidgeDesigns.Support ForecastSupport(int seat)
+        {
+            var support=new RidgeDesigns.Support();
+            bool forecast=false;
+            foreach(var u in units.Sites)
+            {
+                if(u.Seat!=seat || u.Health<=0 || u.BuildTicks!=0) continue;
+                if(u.Kind!=Hull.Clinic) support.Add(u.Kind,!u.Detail.Offline);
+                else
+                {
+                    if(!forecast) { GridBudgetFor(seat,gridPreview); forecast=true; }
+                    support.Add(u.Kind,!gridPreview.Held.ContainsKey(u.Id));
+                }
+            }
+            return support;
+        }
+
+        internal LandmarkStatus ExistingLandmark(int seat,Hull kind)
+        {
+            foreach(var u in units.ForSeat(seat).Actors)
+            {
+                if(u.Health<=0) continue;
+                if(u.Kind==kind) return LandmarkStatus.Deployed;
+                foreach(var job in u.Training) if(job.Kind==kind) return LandmarkStatus.Queued;
+            }
+            return LandmarkStatus.None;
+        }
 
         private sealed class TrainingOrder
         {
@@ -95,8 +152,8 @@ namespace Crossing
             byte bay=0;
             if (RidgeDesigns.Added(kind))
             {
-                var view=RidgeView(seat);
-                var source=view.Units.Find(c=>c.Id==producer.Id);
+                var view=new RuleQuery(this,seat);
+                var source=view.Contact(producer.Id);
                 if(source==null || RidgeDesigns.Prerequisite(view,source,kind,out bay).Length!=0) return Standby.Research;
             }
             var site = new RidgeProducer(producer.Kind, producer.Id, producer.Training.Count,

@@ -61,8 +61,7 @@ namespace Crossing
             return dx*dx+dy*dy <= (long)a.Reach*a.Reach && v.Layout.FireLine(a.X,a.Y,p.X,p.Y);
         }
 
-        private static bool EmptyWorker(Contact c)=>c.BoardingId==0 &&
-            CampusReport.EmptyWorker(c.Kind,c.Cargo,c.Scrap,c.AmmoPack);
+        private static bool EmptyWorker(Contact c) => RidgeSeatOverview.EmptyWorker(c);
 
         private static bool CampusStillValid(DuelView v,Directive d)
         {
@@ -169,13 +168,12 @@ namespace Crossing
                 ToggleCampus();
             }
             int worker=0,gun=0;
-            bool idle=false,sponsor=false;
-            foreach(var a in v.Units)
+            var facts=Overview(v);
+            bool idle=facts.AvailableWorkers>0,sponsor=facts.Producer!=null;
+            foreach(int row in selectedRows)
             {
-                if(a.Seat!=v.Seat || a.Health<=0) continue;
-                idle|=OpeningWorker(a);
-                sponsor|=a.BuildTicks==0 && RidgeStanding.Producer(a.Kind);
-                if(!selected.Contains(a.Id)) continue;
+                var a=v.Units[row];
+                if(a.Health<=0) continue;
                 if(worker==0 && EmptyWorker(a)) worker=a.Id;
                 if(gun==0 && CanFireAtWorks(v,a)) gun=a.Id;
             }
@@ -329,7 +327,7 @@ namespace Crossing
                 ui.Button(new Rect(420,487,158,34),"Find alloy",()=>
                 {
                     if(!Fresh() || view==null || firstOrdersDismissed || alloy!=OpeningAlloy(view) ||
-                        !view.Units.Exists(u=>u.Seat==v.Seat && u.Health>0 && OpeningWorker(u))) return;
+                        Overview(view).AvailableWorkers==0) return;
                     ToggleCampus();
                     FocusFirstOrder(view,FirstFocus.Alloy,alloy);
                 },size:15);

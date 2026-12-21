@@ -56,16 +56,18 @@ namespace Crossing
         public static RidgeHomestead Survey(DuelView view,int x,int y,int heading=0) =>
             Survey(view.Layout,view.Seat,view.HomePad,view.Config,x,y,heading,InitialHQ(view.Seat,view.Paired),view.BankOf(view.Seat));
 
-        public static bool CanPlaceCrew(DuelView view,int id,int x,int y)
+        public static bool CanPlaceCrew(DuelView view,int id,int x,int y) =>
+            CanPlaceCrew(new RuleQuery(view),id,x,y);
+
+        internal static bool CanPlaceCrew(RuleQuery view,int id,int x,int y)
         {
             var field=view.Layout;
             if(!field.WorldScale || !field.FreePlacement || view.Tick!=0 || view.Plan!=0 ||
                 !field.Contains(x,y) || field.Blocked(x,y)) return false;
-            Contact? own=null;
-            foreach(var c in view.Units)
-                if(c.Id==id && c.Seat==view.Seat && c.Health>0 && RidgeStats.Mobile(c.Kind)) own=c;
-            if(own==null || RidgeStats.Marine(own.Kind) || !RidgeConvoy.Fits(field,own.Kind,x,y)) return false;
-            foreach(var c in view.Units)
+            var own=view.Contact(id);
+            if(own==null || own.Seat!=view.Seat || own.Health<=0 || !RidgeStats.Mobile(own.Kind) ||
+                RidgeStats.Marine(own.Kind) || !RidgeConvoy.Fits(field,own.Kind,x,y)) return false;
+            foreach(var c in view.OwnContacts)
             {
                 if(c.Id==id || c.Seat!=view.Seat || !RidgeStats.Mobile(c.Kind)) continue;
                 long dx=(long)x-c.X,dy=(long)y-c.Y,gap=view.Layout.Scale.Gap(own.Kind,c.Kind);
@@ -297,7 +299,7 @@ namespace Crossing
 
         private bool ChooseCrew(int seat,int id,int x,int y)
         {
-            if(!Participants.Paired || !RidgeHomestead.CanPlaceCrew(RidgeView(seat),id,x,y)) return false;
+            if(!Participants.Paired || !RidgeHomestead.CanPlaceCrew(new RuleQuery(this,seat),id,x,y)) return false;
             var actor=Find(id);
             if(actor==null || actor.Seat!=seat) return false;
             actor.X=actor.TargetX=x;

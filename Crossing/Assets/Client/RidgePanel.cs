@@ -41,52 +41,62 @@ namespace Crossing
             public Contact? First, Producer, Lab, Blocked, Unstaffed;
             public int Guards, Linked, ScrapLoad;
             public Contact? Guard, Ally, HeldGuard;
-            public bool MixedFire, ShowConvoy, Skimmer, Collector;
+            public bool MixedFire, ShowConvoy, Skimmer, Collector, Directing;
+            public Contact? Marching;
             public bool Convoy => Guards>0 && Ally!=null && Count==Guards+1 && Movers==Count;
         }
 
-        private static bool HasBuilder(DuelView v,int pad)
+        private RidgeSeatOverview? overview;
+        private readonly List<int> selectedRows=new();
+        private RidgeTotals cachedTotals;
+        private bool counted;
+
+        private void ResetOverview()
         {
-            if (v.Layout.FreePlacement) return false;
-            foreach (var u in v.Units)
-                if (u.Seat==v.Seat && u.Kind==Hull.Worker && u.Pad==pad && u.State==Work.Build) return true;
-            return false;
+            overview=null;
+            cachedTotals=default;
+            counted=false;
+            selectedRows.Clear();
         }
 
-        private static bool HasBuilder(DuelView v,Contact site)
+        private RidgeSeatOverview Overview(DuelView v)
         {
-            if (!v.Layout.FreePlacement) return HasBuilder(v,site.Pad);
-            foreach (var u in v.Units)
-                if (u.Seat==v.Seat && u.Kind==Hull.Worker && u.Health>0 && u.State==Work.Build &&
-                    u.FoundationId==site.Id) return true;
-            return false;
+            if(overview==null || !ReferenceEquals(overview.View,v))
+            {
+                ResetOverview();
+                overview=new RidgeSeatOverview(v);
+            }
+            return overview;
+        }
+
+        private bool HasBuilder(DuelView v,int pad) => Overview(v).HasBuilder(pad);
+        private bool HasBuilder(DuelView v,Contact site) => Overview(v).HasBuilder(site);
+
+        private bool SameSelection(DuelView v)
+        {
+            if(!counted || selected.Count!=selectedRows.Count) return false;
+            foreach(int i in selectedRows)
+                if(!selected.Contains(v.Units[i].Id)) return false;
+            return true;
         }
 
         private RidgeTotals CountRidge(DuelView v)
         {
-            var t=new RidgeTotals { Roster=RidgeRecruitment.From(v) };
-            foreach (var u in v.Units)
+            var facts=Overview(v);
+            if(SameSelection(v)) return cachedTotals;
+            var t=new RidgeTotals { Roster=facts.Roster, Workers=facts.Workers, Idle=facts.Idle,
+                Army=facts.Army, Scouts=facts.Scouts, Lab=facts.Lab, Blocked=facts.Blocked, Unstaffed=facts.Unstaffed };
+            facts.SelectedRows(selected,selectedRows);
+            foreach(int i in selectedRows)
             {
-                if (u.Seat!=v.Seat) continue;
-                if (RidgeStats.Mobile(u.Kind))
+                var u=v.Units[i];
+                if(u.Health>0)
                 {
-                    if (u.Kind==Hull.Worker)
-                    {
-                        t.Workers++;
-                        if (IdleWorker(u)) t.Idle++;
-                    }
-                    else if (u.Kind==Hull.Scout) t.Scouts++;
-                    else if (RidgeStanding.Armed(u.Kind)) t.Army++;
+                    if(u.Kind==Hull.Patrol || u.Kind==Hull.Heavy || u.Kind==Hull.Lead ||
+                        u.State==Work.Engineer || u.State==Work.Breach || u.State==Work.Resupply ||
+                        u.State==Work.Salvage) t.Directing=true;
+                    if(u.Kind==Hull.Worker && u.Cargo>0 && u.State==Work.Move) t.Marching??=u;
                 }
-                else
-                {
-                    if (u.Kind==Hull.Depot && u.BuildTicks==0 &&
-                        (u.Id==v.ResearchSite || t.Lab==null ||
-                         t.Lab.Id!=v.ResearchSite && u.Queued<t.Lab.Queued)) t.Lab=u;
-                    if (u.Queued>0 && u.State==Work.Blocked) t.Blocked=u;
-                    if (u.BuildTicks>0 && !HasBuilder(v,u)) t.Unstaffed=u;
-                }
-                if (!selected.Contains(u.Id)) continue;
                 t.First??=u;
                 t.Count++;
                 if (RidgeStats.Mobile(u.Kind)) t.Movers++;
@@ -122,14 +132,15 @@ namespace Crossing
             // Count escorts of this specific ally only after identifying
             // the entire selection. Report order can put a guard first.
             if(t.Convoy)
-                foreach(var guard in v.Units)
+                foreach(int i in selectedRows)
                 {
-                    if(guard.Seat!=v.Seat || guard.Kind!=Hull.Patrol || !selected.Contains(guard.Id) ||
-                        guard.EscortId!=t.Ally!.Id) continue;
+                    var guard=v.Units[i];
+                    if(guard.Kind!=Hull.Patrol || guard.EscortId!=t.Ally!.Id) continue;
                     t.Linked++;
                     if(guard.RouteHeld || guard.Standby!=Standby.Ready) t.HeldGuard??=guard;
                 }
-            return t;
+            counted=true;
+            return cachedTotals=t;
         }
 
         private static string RidgeTitle(Hull kind,Side side) => kind switch
@@ -561,20 +572,8 @@ namespace Crossing
             return hover;
         }
 
-        private static Contact? RidgeBuilding(DuelView v,int pad)
-        {
-            if (v.Layout.FreePlacement) return pad==v.HomePad ? RidgeHomeBuilding(v) : null;
-            foreach (var u in v.Units)
-                if (u.Seat==v.Seat && u.Pad==pad && !RidgeStats.Mobile(u.Kind)) return u;
-            return null;
-        }
-
-        private static Contact? RidgeHomeBuilding(DuelView v)
-        {
-            foreach (var u in v.Units)
-                if (u.Seat==v.Seat && u.Kind==Hull.Base && u.Health>0 && u.BuildTicks==0) return u;
-            return null;
-        }
+        private Contact? RidgeBuilding(DuelView v,int pad) => Overview(v).Building(pad);
+        private Contact? RidgeHomeBuilding(DuelView v) => Overview(v).Home;
 
         private string? RidgeActions(DuelView v,RidgeTotals t,float x,float y,out string title)
         {
@@ -938,8 +937,9 @@ namespace Crossing
                 {
                     Hull kind=RidgeLayout.Structure(i);
                     bool ready=RidgeOrders.Build(v,selected,i,kind).Allowed;
-                    if (!inspect && !placement.HasValue && !HasBuilder(v,i) && (compact || !ready)) continue;
-                    string suffix=HasBuilder(v,i) ? " · assigned" : " pad";
+                    bool assigned=HasBuilder(v,i);
+                    if (!inspect && !placement.HasValue && !assigned && (compact || !ready)) continue;
+                    string suffix=assigned ? " · assigned" : " pad";
                     string label=RidgeTitle(kind,v.Own)+suffix;
                     RidgeTag(ridgePads,i,p,15,label,14+label.Length*(compact?7:8),
                         ready ? Mint : Quiet,compact,ready && placement==kind);

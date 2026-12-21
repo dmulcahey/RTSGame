@@ -312,7 +312,7 @@ namespace Crossing
         private int window = FreshTicks;
         internal void Present(DuelView? view, int speed=RidgeWatch.Minimum, bool playbackPaused=false)
         {
-            window = Math.Min(BattleEvent.Lifetime, (FreshTicks*speed+RidgeWatch.Scale-1)/RidgeWatch.Scale);
+            window = Math.Min(BattleEvent.PresentationTicks, (FreshTicks*speed+RidgeWatch.Scale-1)/RidgeWatch.Scale);
             if (view == null || view.Map != Arena.Ridge)
             {
                 if (previous != null) Clear();

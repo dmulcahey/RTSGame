@@ -205,8 +205,8 @@ namespace Crossing
                 laboratory |= u.Kind == Hull.Depot;
                 if (u.Kind == Hull.Base && sides[seat] == Side.FarShore && ColdShop(seat))
                 {
-                    var report = RidgeView(seat);
-                    var hq = report.Units.Find(c => c.Id == u.Id);
+                    var report = new RuleQuery(this,seat);
+                    var hq = report.Contact(u.Id);
                     if (hq != null && RidgeActions.Need(report, hq, FieldOp.Recover, 0) == "") return true;
                 }
                 var producer = new RidgeProducer(u.Kind, u.Id, 0, true);
@@ -222,7 +222,7 @@ namespace Crossing
         }
 
         // A custom rule set can make siege plus a Heavy cheaper than a
-        // Worker. Reserve the recruit's cost in an isolated seat report and
+        // Worker. Reserve the recruit's cost in a local study quote and
         // use ordinary study qualifications. Both doctrines share a quote.
         private bool LastSiege(int seat)
         {
@@ -232,19 +232,21 @@ namespace Crossing
                 stock[seat] < Config.Price(Hull.Heavy) + Config.ProjectAlloy(siege) ||
                 rare[seat] < Config.RareCost(Hull.Heavy) + Config.ProjectRare(siege) ||
                 grid[seat].ComputeSupply < Config.StudyCompute) return false;
-            var plan = RidgeView(seat);
-            var lab = plan.Units.Find(c => c.Seat == seat && c.Kind == Hull.Depot && c.BuildTicks == 0);
-            if (lab == null) return false;
-            plan.Stock -= Config.Price(Hull.Heavy);
-            plan.Rare -= Config.RareCost(Hull.Heavy);
-            if (plan.Doctrine == 0)
+            var plan = new RuleQuery(this,seat);
+            Contact? lab=null;
+            foreach(var depot in units.ForSeat(seat).Depots)
+                if(depot.Health>0 && depot.BuildTicks==0) { lab=plan.Contact(depot.Id); break; }
+            if(lab==null) return false;
+            int alloy=plan.Stock-Config.Price(Hull.Heavy), premium=plan.Rare-Config.RareCost(Hull.Heavy);
+            int branch=plan.Doctrine;
+            if(branch==0)
             {
-                if (!RidgeAdvance.CanStudy(plan, lab, doctrine)) return false;
-                plan.Doctrine = doctrine;
-                plan.Stock -= Config.ProjectAlloy(doctrine);
-                plan.Rare -= Config.ProjectRare(doctrine);
+                if(RidgeAdvance.Need(plan,lab,doctrine,branch,alloy,premium)!="") return false;
+                branch=doctrine;
+                alloy-=Config.ProjectAlloy(doctrine);
+                premium-=Config.ProjectRare(doctrine);
             }
-            return RidgeAdvance.CanStudy(plan, lab, siege);
+            return RidgeAdvance.Need(plan,lab,siege,branch,alloy,premium)=="";
         }
 
         // Grant the entire sea except the target pier itself. Ignore other

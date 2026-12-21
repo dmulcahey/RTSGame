@@ -50,9 +50,11 @@ namespace Crossing
         public static bool Started(Contact c)=>c.Bay!=0 &&
             (!c.WorldScale || c.QueueTotal==0 || c.QueueTicks<c.QueueTotal);
 
-        internal static bool Reserved(DuelView view,RidgeSite site)
+        internal static bool Reserved(DuelView view,RidgeSite site) => Reserved(new RuleQuery(view),site);
+
+        internal static bool Reserved(RuleQuery view,RidgeSite site)
         {
-            foreach(var c in view.Units)
+            foreach(var c in view.Visible)
                 if(Started(c) && Intersects(Lot(c),site)) return true;
             return false;
         }
@@ -62,7 +64,10 @@ namespace Crossing
                 RidgeActions.LiftReach(producer.X,producer.Y,body.X,body.Y) :
                 producer.Distance(body.X,body.Y)<=producer.Scale.Service(body.Kind)+1;
 
-        internal static string AssemblyNeed(DuelView view,Contact producer,Hull kind,Directive order)
+        internal static string AssemblyNeed(DuelView view,Contact producer,Hull kind,Directive order) =>
+            AssemblyNeed(new RuleQuery(view),producer,kind,order);
+
+        internal static string AssemblyNeed(RuleQuery view,Contact producer,Hull kind,Directive order)
         {
             if(!view.Layout.WorldScale || !RidgeDesigns.Landmark(kind) || order.Action!=Maneuver.Train ||
                 order.X!=(int)kind || order.Y!=0 || order.Unit!=producer.Id || Product(producer.Kind)!=kind ||
@@ -74,7 +79,7 @@ namespace Crossing
                 "The assembled body needs unobstructed ground.";
         }
 
-        private static byte Suggest(DuelView view,Contact host,RidgeSite producer)
+        private static byte Suggest(RuleQuery view,Contact host,RidgeSite producer)
         {
             byte result=0;
             double score=double.PositiveInfinity;
@@ -84,8 +89,8 @@ namespace Crossing
                 var area=Lot(producer,i);
                 if(!Reaches(producer,area) || !RidgeConvoy.Fits(view.Layout,area.Kind,area.X,area.Y,area.Heading)) continue;
                 bool busy=Reserved(view,area);
-                foreach(var c in view.Units)
-                    if(c.Health>0 && Duel.IndustryOverlap(area,view,c)) { busy=true;break; }
+                foreach(var c in view.Visible)
+                    if(c.Health>0 && Duel.IndustryOverlap(area,view.FactionOf(c.Seat),c.Kind,c.X,c.Y,c.Heading)) { busy=true;break; }
                 if(busy && !occupied) continue;
                 long dx=(long)host.RallyX-area.X,dy=(long)host.RallyY-area.Y;
                 double cost=host.HasRally ? dx*dx+dy*dy : i;
@@ -99,7 +104,9 @@ namespace Crossing
         // Placement, the AI and payment see precisely the same surveyed map,
         // visible vehicles and own pending works. Never probe the live enemy
         // roster for a better door. Check the physical launch separately.
-        internal static byte Choose(DuelView view,Contact host)
+        internal static byte Choose(DuelView view,Contact host) => Choose(new RuleQuery(view),host);
+
+        internal static byte Choose(RuleQuery view,Contact host)
         {
             Hull kind=Product(host.Kind);
             var site=new RidgeSite(host);
@@ -113,7 +120,7 @@ namespace Crossing
                     RidgeBridgePermit.ReservesGround(view,host.Id,area) ||
                     RidgeActions.PadReserved(view,area)) continue;
                 bool free=true;
-                foreach(var c in view.Units)
+                foreach(var c in view.Visible)
                 {
                     if(c.Health<=0) continue;
                     bool ours=c.Seat==view.Seat;
@@ -150,8 +157,8 @@ namespace Crossing
             if(!layout.WorldScale || !RidgeDesigns.Landmark(kind))
                 return (!layout.WorldScale || !exact) && RidgeEnqueue(producer,kind,order.Y,ref decision);
             if(order.Y!=0 || RidgeFabrication.Product(producer.Kind)!=kind) return false;
-            var v=RidgeView(producer.Seat);
-            var host=v.Units.Find(c=>c.Id==producer.Id);
+            var v=new RuleQuery(this,producer.Seat);
+            var host=v.Contact(producer.Id);
             if(host==null) return false;
             RidgeSite lot;
             if(exact)

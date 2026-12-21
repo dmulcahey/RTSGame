@@ -1,10 +1,163 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
 namespace Crossing
 {
+    // A stamp from an earlier publication can be resolved in a newer
+    // prefix of that journal. Equal numbers from another match cannot.
+    public readonly struct MatchPosition
+    {
+        internal readonly object Source;
+        public readonly int Tick,Applied;
+        internal MatchPosition(object source,int tick,int applied)
+        { Source=source; Tick=tick; Applied=applied; }
+    }
+
+    // Derived only. Never serialize knowledge into canonical save bytes.
+    // A clip can start mid-match, so retain its opening separately. Bound
+    // subsequent immutable checkpoints to one state budget. On eviction
+    // a reader replays from the nearest earlier retained checkpoint.
+    internal sealed class MatchKnowledge
+    {
+        private readonly Dictionary<int,Duel.KnowledgeSnapshot> saved=new();
+        private readonly Queue<int> order=new();
+        private long bytes;
+        internal Duel.KnowledgeSnapshot? At(int mark)
+        {
+            lock(saved) return saved.TryGetValue(mark,out var snapshot) ? snapshot : null;
+        }
+
+        internal void Remember(int mark,Duel game)
+        {
+            if(At(mark)!=null) return;
+            var snapshot=game.CaptureKnowledge();
+            if(mark!=0 && snapshot.Bytes>Duel.StateLimit) return;
+            lock(saved)
+            {
+                if(saved.ContainsKey(mark)) return;
+                if(mark!=0)
+                {
+                    while(bytes+snapshot.Bytes>Duel.StateLimit)
+                    {
+                        int expired=order.Dequeue();
+                        bytes-=saved[expired].Bytes;
+                        saved.Remove(expired);
+                    }
+                    order.Enqueue(mark);
+                    bytes+=snapshot.Bytes;
+                }
+                saved.Add(mark,snapshot);
+            }
+        }
+
+        // Recording a continuation starts a separate append-only branch.
+        internal MatchKnowledge Fork()
+        {
+            var copy=new MatchKnowledge();
+            if(At(0) is { } opening) copy.saved.Add(0,opening);
+            return copy;
+        }
+    }
+
+    public sealed class MatchTimeline
+    {
+        private readonly object source;
+        private readonly ArraySegment<MatchInput> inputs;
+        internal readonly ArraySegment<MatchMark> Marks;
+        internal readonly MatchKnowledge Knowledge;
+        internal readonly RidgeScaleSnapshot Scale;
+        internal readonly int? Seed;
+        internal readonly bool Staged;
+        private readonly bool packed;
+        private readonly int interval,frequency;
+        public int StartTick => Marks[0].Tick;
+        public MatchPosition End { get; }
+
+        internal MatchTimeline(object identity,ArraySegment<MatchInput> entries,ArraySegment<MatchMark> marks,
+            int tick,bool staged,int? seed,RidgeScaleSnapshot scale,MatchKnowledge knowledge,int snapshot,int fingerprint,
+            bool packed=false)
+        {
+            source=identity;
+            inputs=entries;
+            Marks=marks;
+            Staged=staged;
+            this.packed=packed;
+            Seed=seed;
+            Scale=scale;
+            Knowledge=knowledge;
+            End=new MatchPosition(identity,tick,entries.Count);
+            interval=snapshot;
+            frequency=fingerprint;
+        }
+
+        internal int InputTick(int index) => inputs[index].Tick;
+        internal MatchInput Input(int index) => packed ? MatchRecording.ReplayInput(inputs,index) : inputs[index];
+
+        internal int Position(int tick,bool beforeOrders=false)
+        {
+            if(tick<StartTick || tick>End.Tick) throw new ArgumentOutOfRangeException(nameof(tick));
+            int left=0,right=inputs.Count;
+            while(left<right)
+            {
+                int mid=left+(right-left)/2;
+                int at=inputs[mid].Tick;
+                if(at<tick || !beforeOrders && at==tick) left=mid+1;
+                else right=mid;
+            }
+            return left;
+        }
+
+        public MatchPosition At(int tick,int applied=-1)
+        {
+            int last=Position(tick);
+            if(applied==-1) applied=last;
+            if(applied>last || applied<Position(tick,true))
+                throw new ArgumentOutOfRangeException(nameof(applied),"The input position belongs to another tick.");
+            return Stamp(tick,applied);
+        }
+        internal MatchPosition Stamp(int tick,int applied) => new MatchPosition(source,tick,applied);
+        internal void Check(MatchPosition point)
+        {
+            if(point.Source!=source || point.Tick>End.Tick || point.Applied>End.Applied)
+                throw new ArgumentException("Position outside this published history.",nameof(point));
+        }
+
+        public MatchCursor Open(MatchPosition point)
+        {
+            var cursor=new MatchCursor(this);
+            cursor.Seek(point);
+            return cursor;
+        }
+
+        // Issue capture from a live publication. The owner may already
+        // be advancing. Materialize only the entries this reader can see.
+        internal RecordedMatch Export()
+        {
+            var rows=packed ? MatchRecording.Snapshot(inputs) : inputs.ToArray();
+            var marks=Marks.ToArray();
+            var last=marks[marks.Length-1];
+            if(last.Tick!=End.Tick || last.Applied!=End.Applied)
+            {
+                var hash=MatchRecording.Fingerprint(Open(End).VerifiedGame);
+                Array.Resize(ref marks,marks.Length+1);
+                marks[marks.Length-1]=new MatchMark(End.Tick,End.Applied,hash,null);
+            }
+            return new RecordedMatch(rows,marks,interval,frequency,Seed,Staged,Scale,Knowledge);
+        }
+    }
+
+    public sealed partial class RidgeWatch
+    {
+        // Never reach past the displayed generation into a worker's journal.
+        public MatchTimeline History => archive?.Timeline ??
+            (shown!=null ? shown.History : live?.Recording?.PublishTimeline()) ??
+            throw new InvalidOperationException("Watch has no published recording.");
+        public MatchPosition Position => cursor?.Position ?? History.End;
+    }
+
     // Position is (simulation tick, number of consumed records). Tick alone
     // cannot distinguish an edit, a pending single step and a second edit.
     public sealed partial class RecordedMatch
@@ -19,6 +172,7 @@ namespace Crossing
         public int StartTick => Marks[0].Tick;
         public int EndTick => Marks[Marks.Length - 1].Tick;
         public int InputCount => Inputs.Length;
+        public MatchTimeline Timeline { get; }
         public MatchInput Input(int index) => Inputs[index];
         public int CheckpointCount => Marks.Count(m => m.State != null);
         public int FingerprintCount => Marks.Length;
@@ -32,7 +186,7 @@ namespace Crossing
         internal static string Hex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-", "");
 
         internal RecordedMatch(MatchInput[] inputs, MatchMark[] marks, int interval, int frequency, int? seed,
-            bool stagedAtStart = false, RidgeScaleSnapshot? scale = null)
+            bool stagedAtStart = false, RidgeScaleSnapshot? scale = null, MatchKnowledge? knowledge=null)
         {
             Inputs = inputs;
             Marks = marks;
@@ -43,31 +197,18 @@ namespace Crossing
             StateVersion = Duel.CheckpointFormat(marks[0].State ?? throw new InvalidDataException("Missing opening state."), Scale);
             StagedAtStart = stagedAtStart;
             Staged = stagedAtStart || inputs.Any(i => i.Origin == InputOrigin.Fixture);
+            Timeline=new MatchTimeline(new object(),new ArraySegment<MatchInput>(Inputs),
+                new ArraySegment<MatchMark>(Marks),EndTick,Staged,Seed,Scale,knowledge??new MatchKnowledge(),
+                SnapshotEvery,FingerprintEvery);
         }
 
-        public int Position(int tick, bool beforeOrders = false)
-        {
-            if (tick < StartTick || tick > EndTick) throw new ArgumentOutOfRangeException(nameof(tick));
-            int left = 0, right = Inputs.Length;
-            while (left < right)
-            {
-                int mid = left + (right - left) / 2;
-                if (Inputs[mid].Tick < tick || (!beforeOrders && Inputs[mid].Tick == tick)) left = mid + 1;
-                else right = mid;
-            }
-            return left;
-        }
+        public int Position(int tick, bool beforeOrders = false) => Timeline.Position(tick,beforeOrders);
 
         // The archive is immutable. Every fork reconstructs its own mutable
         // objects, including unit references, previous orders and AI memories.
         public Duel Fork(int tick, int applied = -1) => Open(tick, applied).Game;
 
-        public MatchCursor Open(int tick, int applied = -1)
-        {
-            var cursor = new MatchCursor(this);
-            cursor.Seek(tick, applied);
-            return cursor;
-        }
+        public MatchCursor Open(int tick, int applied = -1) => Timeline.Open(Timeline.At(tick,applied));
 
         public void Verify()
         {
@@ -79,10 +220,17 @@ namespace Crossing
 
     public sealed class MatchCursor
     {
-        private readonly RecordedMatch match;
+        private readonly MatchTimeline match;
         private int nextMark;
         private bool ready;
         private Duel game = null!;
+        internal Duel.ActorLease? Columns { get; set; }
+
+        private void Install(Duel replacement)
+        {
+            Columns?.Replace(replacement);
+            game=replacement;
+        }
         public int Tick => game.Tick;
         public int Applied { get; private set; }
         public int RestoredTick { get; private set; }
@@ -91,36 +239,60 @@ namespace Crossing
         internal Duel Game => game;
         internal Duel VerifiedGame => ready ? game : throw new InvalidDataException("Seek a valid replay position.");
 
-        internal MatchCursor(RecordedMatch source) => match = source;
+        internal MatchCursor(RecordedMatch source) : this(source.Timeline) { }
+        internal MatchCursor(MatchTimeline source) => match = source;
+        public MatchPosition Position => match.Stamp(VerifiedGame.Tick,Applied);
+        public DuelView Observe(int pov) => RidgeWatch.Report(VerifiedGame,pov);
 
-        public void Seek(int tick, int applied = -1)
+        public void Seek(int tick, int applied = -1) => Seek(match.At(tick,applied));
+
+        public void Seek(MatchPosition point)
         {
-            if (applied == -1) applied = match.Position(tick);
-            ValidatePosition(tick, applied);
-            int mark = 0;
-            for (int i = match.Marks.Length - 1; i > 0; --i)
+            match.Check(point);
+            int tick=point.Tick,applied=point.Applied;
+            int mark=0,right=match.Marks.Count;
+            while(mark+1<right)
             {
-                var candidate = match.Marks[i];
-                if (candidate.State != null && candidate.Tick <= tick && candidate.Applied <= applied)
-                { mark = i; break; }
+                int mid=mark+(right-mark)/2;
+                var candidate=match.Marks[mid];
+                if(candidate.Tick<=tick && candidate.Applied<=applied) mark=mid;
+                else right=mid;
             }
+            while(mark>0 && match.Marks[mark].State==null) --mark;
             if (!ready || tick < Tick || applied < Applied || match.Marks[mark].Tick > Tick) Restore(mark);
             Advance(tick, applied);
         }
 
-        private void ValidatePosition(int tick, int applied)
-        {
-            if (applied < match.Position(tick, true) || applied > match.Position(tick))
-                throw new ArgumentOutOfRangeException(nameof(applied), "The input position belongs to another tick.");
-        }
-
         private void Restore(int at)
         {
-            ready = false;
             var mark = match.Marks[at];
-            game = Duel.RestoreState(mark.State ?? throw new InvalidDataException("Missing checkpoint."), match.Scale);
+            var snapshot=match.Knowledge.At(at);
+            if(at>0 && snapshot==null)
+            {
+                // A decoded save has canonical state but no derived terrain
+                // history. Warm the missing prefix with this cursor itself,
+                // checking every intervening digest before using any result.
+                int start=at-1;
+                Duel.KnowledgeSnapshot? basis;
+                while((basis=match.Marks[start].State==null ? null : match.Knowledge.At(start))==null && start>0)
+                    --start;
+                if(!ready || Tick>mark.Tick || Applied>mark.Applied || match.Marks[start].Tick>Tick)
+                    LoadCheckpoint(start,basis);
+                Advance(mark.Tick,mark.Applied);
+                snapshot=match.Knowledge.At(at) ?? game.CaptureKnowledge();
+            }
+            LoadCheckpoint(at,snapshot);
+        }
+
+        private void LoadCheckpoint(int at,Duel.KnowledgeSnapshot? snapshot)
+        {
+            ready = false;
+            var mark=match.Marks[at];
+            Install(Duel.RestoreState(mark.State ?? throw new InvalidDataException("Missing checkpoint."), match.Scale));
             MatchStream.Check(game.Tick == mark.Tick, "Checkpoint clock disagrees with its index.");
             game.Inherit(match.Staged, match.Seed);
+            if(snapshot!=null) game.RestoreKnowledge(snapshot);
+            else game.PrepareKnowledge();
             RestoredTick = mark.Tick;
             Applied = mark.Applied;
             nextMark = at;
@@ -133,7 +305,7 @@ namespace Crossing
 
         private void CheckMarks()
         {
-            while (nextMark < match.Marks.Length)
+            while (nextMark < match.Marks.Count)
             {
                 var mark = match.Marks[nextMark];
                 if (mark.Tick > Tick || mark.Applied > Applied) return;
@@ -143,6 +315,7 @@ namespace Crossing
                     throw Diverged($"Expected {RecordedMatch.Hex(mark.Hash)}, got {RecordedMatch.Hex(hash)}.");
                 if (mark.State != null && !MatchRecording.Fingerprint(mark.State).SequenceEqual(hash))
                     throw Diverged("Checkpoint bytes have changed.");
+                if(mark.State!=null) match.Knowledge.Remember(nextMark,game);
                 ++nextMark;
             }
         }
@@ -156,9 +329,9 @@ namespace Crossing
             ready = false;
             while (Tick < tick || Applied < applied)
             {
-                if (Applied < applied && match.Inputs[Applied].Tick == Tick)
+                if (Applied < applied && match.InputTick(Applied) == Tick)
                 {
-                    var item = match.Inputs[Applied];
+                    var item = match.Input(Applied);
                     item.Validate(Applied, game.SeatCount);
                     switch (item.Origin)
                     {
@@ -170,9 +343,12 @@ namespace Crossing
                             if (Tick != item.Tick) throw Diverged("A held step advanced.");
                             break;
                         case InputOrigin.Fixture:
-                            game = Duel.RestoreState(item.Data!, match.Scale);
+                            var previous=game.CaptureKnowledge();
+                            Install(Duel.RestoreState(item.Data!, match.Scale));
                             game.Inherit(true, match.Seed);
                             if (Tick != item.Tick) throw Diverged("A fixture changed the simulation clock.");
+                            game.RestoreKnowledge(previous);
+                            game.PrepareKnowledge();
                             break;
                         default:
                             bool ok = game.Apply(item.Seat, item.Order);

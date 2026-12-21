@@ -197,7 +197,7 @@ namespace Crossing
             for(int i=0;i<eventCount;i++)
             {
                 var e=batch==null ? v.Events[i] : batch[i];
-                if (e.Tick < 0 || e.Tick > v.Tick || v.Tick - e.Tick >= BattleEvent.Lifetime)
+                if (e.Tick < 0 || e.Tick > v.Tick || v.Tick - e.Tick >= BattleEvent.NetworkTicks)
                     throw new InvalidDataException();
                 if (!ValidEvent(e)) throw new InvalidDataException();
                 w.Write(e.Serial); w.Write(e.Tick); w.Write(e.Source); w.Write(e.Target);
@@ -1178,7 +1178,7 @@ namespace Crossing
                     Damage = r.ReadInt32(), Lethal = Flag(r), Repaired = r.ReadInt32()
                 };
                 if (e.Serial != serial + 1 || e.Tick < tick || e.Tick > v.Tick ||
-                    v.Tick - e.Tick >= BattleEvent.Lifetime || !ValidEvent(e) ||
+                    v.Tick - e.Tick >= BattleEvent.NetworkTicks || !ValidEvent(e) ||
                     e.Y<v.Layout.Top || e.TY<v.Layout.Top)
                     throw new InvalidDataException();
                 serial = e.Serial;
@@ -1246,7 +1246,7 @@ namespace Crossing
                     reply = acknowledged > 0;
                     if (reply) Monitor.Pulse(pending);
                     while (inbox.Count != 0 && (inbox.Peek().Serial <= view.EffectsThrough ||
-                        view.Tick - inbox.Peek().Tick >= BattleEvent.Lifetime))
+                        view.Tick - inbox.Peek().Tick >= BattleEvent.NetworkTicks))
                         expired = inbox.Dequeue().Serial;
                     foreach (var e in view.Events)
                     {

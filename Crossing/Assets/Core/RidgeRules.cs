@@ -431,6 +431,7 @@ namespace Crossing
             CivicRelease(u);
             CancelFarAction(u);
             LeaveHarvest(u);
+            if(u.Detail.Deployed) u.ScanChanged();
             if (u.Kind is Hull.Patrol or Hull.Heavy or Hull.Scout) u.Detail=default;
             LeaveEngineering(u);
             u.SiteTerms=null;
@@ -1048,203 +1049,538 @@ namespace Crossing
             return RidgeFabrication.Product(actor.Kind)==default ? common : ViewAssembly(actor,seat,common);
         }
 
-        // One stream belongs to one Duel. Only the writer retains scratch.
-        // All readers hold closed, authorized page directories by reference.
-        private sealed class Publication
+        // The same narrow captures serve a single direct query and the
+        // publisher. Only the latter retains them beyond this authority turn.
+        private readonly struct WorldClock
         {
-            private sealed class Buffer
+            internal readonly int Tick,Winner,Active,Revision;
+            internal readonly Arena Map;
+            internal readonly bool Conflict,Solo,Paused,Dead;
+            internal readonly RidgeConfig Rules,Future;
+            internal readonly RidgeRoster Participants;
+            internal WorldClock(Duel game)
             {
-                internal Contact[] Rows=Array.Empty<Contact>();
-                internal int[] Positions=Array.Empty<int>();
-                internal DuelView.ContactRows? Previous;
-                internal int Count;
-
-                internal Contact[] Reserve(int count)
-                {
-                    if(count>Rows.Length)
-                    {
-                        int capacity=Math.Max(count,2*Rows.Length);
-                        Rows=new Contact[capacity];
-                        Positions=new int[capacity];
-                    }
-                    Count=count;
-                    return Rows;
-                }
-
-                internal void Release()
-                {
-                    Array.Clear(Rows,0,Count);
-                    Array.Clear(Positions,0,Count);
-                    Count=0;
-                }
+                Tick=game.Tick; Winner=game.Winner; Active=game.ActiveMask; Revision=game.ConfigRevision;
+                Map=game.map; Conflict=game.deploymentConflict; Solo=game.Solo; Paused=game.Paused;
+                Dead=game.deadPosition; Rules=game.Config; Future=game.futureStats??Rules;
+                Participants=game.Participants;
             }
-
-            // Raw projections may differ from every committed view (e.g.
-            // held grid or missing firing target). They stay private to the
-            // producer. Cache one attachment per ordered slot, no history.
-            private Contact[] templates=Array.Empty<Contact>();
-            private Contact[] originals=Array.Empty<Contact>();
-            private int cached;
-#if CROSSING_CHECKS
-            private int baked,privateRows;
-#endif
-            private int[] scouts=Array.Empty<int>();
-            private ulong[] attachments=Array.Empty<ulong>();
-            private bool[] renew=Array.Empty<bool>();
-            private readonly Buffer[] views;
-            private int priorCount;
-            private int busy;
-
-            internal Publication(Duel game)
-            {
-                views=new Buffer[game.SeatCount+1];
-                for(int i=0;i<views.Length;i++) views[i]=new Buffer();
-            }
-
-            internal void Enter()
-            {
-                if(System.Threading.Interlocked.CompareExchange(ref busy,1,0)!=0)
-                    throw new InvalidOperationException("A Watch publisher already has a writer.");
-            }
-
-            internal void Begin(Duel game,MapSight sight,bool opening)
-            {
-                int count=game.units.Count;
-                var owners=views[0].Reserve(count);
-                if(count<cached)
-                {
-                    Array.Clear(templates,count,cached-count);
-                    Array.Clear(originals,count,cached-count);
-                }
-                if(templates.Length<count)
-                {
-                    int capacity=owners.Length;
-                    Array.Resize(ref templates,capacity);
-                    Array.Resize(ref originals,capacity);
-                    scouts=new int[capacity];
-                    renew=new bool[capacity];
-                    Array.Resize(ref attachments,capacity);
-                }
-                cached=count;
-#if CROSSING_CHECKS
-                baked=privateRows=0;
-#endif
-                _=game.units.Sites;
-                for(int i=0;i<count;++i)
-                {
-                    var actor=game.units[i];
-                    renew[i]=i>=priorCount || attachments[i]!=actor.Generation;
-                    var template=renew[i] ? null : templates[i];
-                    var original=renew[i] ? null : originals[i];
-                    templates[i]=game.CommonRow(actor,template);
-                    originals[i]=owners[i]=game.OwnerRow(actor,templates[i],original);
-#if CROSSING_CHECKS
-                    if(template==null || !template.SharesPresentation(templates[i])) baked++;
-                    if(original==null || !original.SharesPrivate(originals[i])) privateRows++;
-#endif
-                    scouts[i]=0;
-                    // Only the writer borrows jammer scratch.
-                    if(actor.Kind!=Hull.Scout || opening) continue;
-                    for(int seat=0;seat<game.SeatCount;++seat)
-                        if(game.Disclosed(seat,actor,sight)) scouts[i]|=1<<seat;
-                }
-            }
-
-            internal Contact[] Full => views[0].Rows;
-            internal Contact[] Select(int seat,int count) => views[seat+1].Reserve(count);
-
-            internal Contact Project(Duel game,int seat,int i,int dst)
-            {
-                var buffer=views[seat+1];
-                buffer.Positions[dst]=i;
-                var row=templates[i];
-                if(row.Seat==seat) return Full[i];
-                return RidgeFabrication.Product(row.Kind)==default ? row :
-                    game.ViewAssembly(game.units[i],seat,row);
-            }
-
-            internal DuelView.ContactRows Open(int viewer) =>
-                new DuelView.ContactRows(views[viewer].Rows,views[viewer].Count,true,views[viewer].Previous);
-
-            internal void Seal(Duel game,DuelView[] reports)
-            {
-                for(int i=0;i<views.Length;i++)
-                {
-                    var view=views[i];
-#if CROSSING_CHECKS
-                    reports[i].ProjectionWork=(i==0 ? baked : 0,i==0 ? privateRows : 0,reports[i].Selection.Stamps);
-#endif
-                    reports[i].Publish(new DuelView.ContactRows(view.Previous,view.Rows,view.Count,
-                        reports[i].Seat,view.Positions,renew,Full,i==0 ? null : reports[0].Selection));
-                }
-                // Commit only after every viewer has sealed. No generation
-                // carries a parent report, live unit or unselected roster.
-                for(int i=0;i<views.Length;i++) views[i].Previous=reports[i].Selection;
-                priorCount=game.units.Count;
-                for(int i=0;i<priorCount;i++) attachments[i]=game.units[i].Generation;
-            }
-
-            internal void Discard(DuelView[] reports)
-            {
-                // Parallel.For has joined. Keep rejected projections held by
-                // the fault controls detached from a subsequent serial retry.
-                for(int i=1;i<views.Length;i++)
-                {
-#if CROSSING_CHECKS
-                    if(reports[i] is DuelView failed)
-                    {
-                        var copy=new Contact[failed.Contacts.Length];
-                        for(int j=0;j<copy.Length;j++) copy[j]=failed.Contacts[j].Fork();
-                        failed.Units=copy;
-                    }
-#endif
-                    views[i].Release();
-                }
-                Array.Clear(reports,1,reports.Length-1);
-            }
-
-            internal void Exit()
-            {
-                for(int i=0;i<views.Length;i++) views[i].Release();
-                System.Threading.Volatile.Write(ref busy,0);
-            }
-
-            internal bool Visible(Duel game,int seat,int i,bool opening,MapSight sight)
-            {
-                var actor=templates[i];
-                if(opening && actor.Seat!=seat || actor.Health<=0) return false;
-                if(game.CanSeeThrough(seat,actor.Seat)) return true;
-                if(actor.Kind==Hull.Scout && !opening) return (scouts![i] & (1<<seat))!=0;
-                // Each viewer has exclusive selection scratch. Bypass both
-                // the shared hint lookup and the corresponding hint write.
-                return game.Detect(seat,game.units[i],
-                    sight.Near(game.SensorBounds(actor.X,actor.Y,actor.Kind)),remember:false);
-            }
-
         }
 
-        private DuelView RidgeView(int seat,bool all=false,bool watch=false)
+        private readonly struct SeatLedger
         {
+            private readonly int seat,plan,keepAlloy,keepRare;
+            internal readonly RidgeSeatStock Stock;
+            private readonly int branch,fit,paid,paidRare,delivered,deliveredRare,project,site,left,total;
+            private readonly int evacuated,lost,serial,retired;
+            private readonly bool linked,ready,siege;
+            private readonly Job cancelled;
+            private readonly CrewInfo[] honours;
+            internal readonly GridForecast Grid;
+
+            internal SeatLedger(Duel game,int seat,bool staged=false,Dictionary<int,(int,bool)>? recovery=null)
+            {
+                this.seat=seat;
+                plan=game.plans[seat]; Stock=game.WatchStock(seat);
+                keepAlloy=game.keepAlloy[seat]; keepRare=game.keepRare[seat];
+                var study=game.study[seat];
+                branch=study.Branch; fit=study.Fit; paid=study.Paid; paidRare=study.PaidRare;
+                delivered=study.Delivered; deliveredRare=study.Rare; project=study.Id;
+                site=study.Site; left=study.Left; total=study.Total;
+                siege=study.Siege; linked=study.Linked; ready=game.LinkedSites(seat);
+                serial=game.shotSerial[seat]; retired=game.retiredEffects[seat];
+                evacuated=game.evacuated[seat]; lost=game.lostCrew[seat];
+                cancelled=game.cancelledJobs[seat]; honours=game.CrewHistory(seat);
+                Grid=new GridForecast(game,seat,recovery,staged);
+            }
+
+            internal DuelView Open(in WorldClock clock,bool all)
+            {
+                return new DuelView
+                {
+                    PublicAudience=all,Map=clock.Map,Tick=clock.Tick,Seat=seat,Winner=clock.Winner,
+                    DeploymentConflict=clock.Conflict,Plan=plan,KeepAlloy=keepAlloy,KeepRare=keepRare,
+                    Doctrine=branch,Siege=siege,Fit=fit,NetworkReady=ready,NetworkBuilt=linked,
+                    NetworkActive=linked && ready,StudyPaidAlloy=paid,StudyPaidRare=paidRare,
+                    AlloyFraction=Stock.AlloyFraction,RareFraction=Stock.RareFraction,Delivered=delivered,
+                    DeliveredRare=deliveredRare,Research=project,ResearchSite=site,ResearchTicks=left,
+                    ResearchTotal=total,Stock=this.Stock.Stock,Rare=this.Stock.Rare,EventSerial=serial,EffectsThrough=retired,
+                    Config=clock.Rules,FutureStats=clock.Future,Solo=clock.Solo,Paused=clock.Paused,
+                    DeadPosition=clock.Dead,ConfigRevision=clock.Revision,Cancelled=cancelled,
+                    Evacuated=evacuated,LostCrew=lost,HonourRoll=honours
+                };
+            }
+        }
+
+        private struct GroundSurvey
+        {
+            internal readonly (CampusReport Works,int Pad)[] Homes;
+            private readonly ulong observed;
+            private readonly int[] amounts;
+            private readonly ReportRows<RidgeFeature> features;
+            private readonly ReportRows<RidgePassage> passages;
+            private readonly Resident[] residents;
+            private readonly Wreck[] wrecks;
+            private RidgeMap terrain;
+
+            internal readonly bool SameWrecks(in GroundSurvey other)
+            {
+                if(wrecks.Length!=other.wrecks.Length) return false;
+                for(int i=0;i<wrecks.Length;i++) if(wrecks[i].Id!=other.wrecks[i].Id) return false;
+                return true;
+            }
+
+            internal GroundSurvey(Duel game,int seat,bool all,bool opening,MapSight sight)
+            {
+                terrain=game.layout;
+                Homes=game.KnownHomes(seat,opening,all,sight);
+                amounts=new int[game.remaining.Length];
+                observed=0;
+                for(int i=0;i<amounts.Length;i++)
+                {
+                    amounts[i]=game.ReportedSeam(seat,i,opening,all,out bool seen,sight);
+                    if(seen) observed|=1UL<<i;
+                }
+                features=game.SurveyFeatures(seat,all,sight);
+                passages=new RidgePassage[game.layout.SpanCount];
+                residents=game.ShelterRows(seat,all);
+                wrecks=game.VisibleWrecks(seat,all,sight);
+            }
+
+            // Travel and current passage caches retain a single writer.
+            internal void Resolve(Duel game,int seat,bool all,MapSight sight,
+                IReadOnlyList<Unit> builders,DuelView? direct=null) =>
+                terrain=game.EngineeringSurvey(seat,all,sight,passages,features,direct,builders);
+
+            internal readonly void Apply(DuelView view,in WorldClock clock)
+            {
+                view.HomeWorks=Homes[view.Seat].Works;
+                view.HomePad=Homes[view.Seat].Pad;
+                view.WithRoster(clock.Participants,clock.Active);
+                for(int i=0;i<Homes.Length;i++)
+                {
+                    view.Campuses[i]=Homes[i].Works;
+                    view.HomePads[i]=Homes[i].Pad;
+                }
+                view.Remaining=amounts; view.ObservedSeams=observed; view.Features=features;
+                view.Layout=terrain; view.Passages=passages; view.Residents=residents; view.Wrecks=wrecks;
+            }
+        }
+
+        internal const int PublicationWidth=sizeof(ulong)*8;
+
+        // A world is local to one publisher. Its immutable pages carry no
+        // live Unit, Duel, archive, pooled storage or parent generation.
+        // A consumer pins exactly the generation or authorized report it
+        // holds. Releasing its last managed reference retires that lease.
+        internal sealed class WorldGeneration
+        {
+            private const int Width=PublicationWidth;
+            private readonly struct Actor
+            {
+                internal readonly ulong Attachment;
+                internal readonly Contact Public,Private;
+                internal Actor(Duel game,Unit actor,in Actor prior)
+                {
+                    Attachment=actor.Generation;
+                    bool reuse=Attachment==prior.Attachment;
+                    Public=game.CommonRow(actor,reuse ? prior.Public : null);
+                    Private=game.OwnerRow(actor,Public,reuse ? prior.Private : null);
+                    Public.Close();
+                    Private.Close();
+                }
+            }
+
+            // Count physical rows visited, authorized payload reads, and
+            // actual page payload copies. The last measure excludes object
+            // headers, queue snapshots, temporary indices and allocations.
+            internal struct PublicationWork
+            {
+                internal long WorldVisits,KnowledgeVisits,DisclosureVisits,SelectionVisits,VisibilityTests,AssemblyChecks;
+                internal long ActorPages,KnowledgePages,SelectionPages,PageBytes,ScratchBytes;
+                internal int Reports,Dense;
+                internal long ActorVisits => WorldVisits+KnowledgeVisits+DisclosureVisits+SelectionVisits;
+                internal long Pages => ActorPages+KnowledgePages+SelectionPages;
+            }
+
+            private readonly object accounting=new object();
+            private PublicationWork work;
+            internal PublicationWork Workload { get { lock(accounting) return work; } }
+            private readonly (long Visits,long Tests,long Full,long Local) authority;
+            private static readonly int ActorBytes=sizeof(ulong)+2*IntPtr.Size;
+            private const int MarkBytes=sizeof(long)+2*sizeof(int);
+
+            private struct Delta
+            {
+                internal ulong Public,Private,Rekey;
+            }
+
+            // Rank within a roster word, including bit 63, on both Mono
+            // and the server. Indexes are compacted separately per seat.
+            private static int Rank(ulong bits)
+            {
+                unchecked
+                {
+                    bits-= (bits>>1)&0x5555555555555555UL;
+                    bits=(bits&0x3333333333333333UL)+((bits>>2)&0x3333333333333333UL);
+                    return (int)((((bits+(bits>>4))&0x0f0f0f0f0f0f0f0fUL)*0x0101010101010101UL)>>56);
+                }
+            }
+
+            private static int Take(ref ulong bits)
+            {
+                uint half=unchecked((uint)bits);
+                int offset=0;
+                if(half==0) { half=(uint)(bits>>32); offset=32; }
+                bits&=bits-1;
+                return offset+RidgeBits.TakeBit(ref half);
+            }
+
+            private readonly struct Knowledge
+            {
+                internal readonly ulong Version,Members,Foreign;
+                internal readonly (long Serial,int Since,int After)[]? Marks;
+                internal Knowledge(ulong version,ulong members,ulong foreign,ReadOnlySpan<(long,int,int)> marks,
+                    in Knowledge old)
+                {
+                    Version=version;
+                    Members=members;
+                    Foreign=foreign;
+                    Marks=marks.IsEmpty ? null : old.Marks!=null && marks.SequenceEqual(old.Marks)
+                        ? old.Marks : marks.ToArray();
+                }
+            }
+
+            private sealed class Perspective
+            {
+                internal GroundSurvey Ground;
+                internal readonly Knowledge[] Pages;
+                internal readonly int Count,Updates;
+                internal readonly RidgeExploration? Exploration;
+                internal readonly ReportRows<BattleEvent> Events;
+                internal readonly int Serial;
+                internal readonly Dictionary<int,Contact>? Assemblies;
+                internal readonly long Visits,AssemblyChecks,Rebuilt,Copied;
+                internal readonly ulong[]? Changed;
+                internal readonly bool Dense;
+                internal DuelView.ContactRows? Prior;
+                internal DuelView? Opened;
+
+                internal Perspective(Duel game,WorldGeneration world,int pov,MapSight sight,
+                    WorldGeneration? previous,Delta[] deltas,List<int>? assemblies)
+                {
+                    bool all=pov==RidgeWatch.All;
+                    int seat=all ? 0 : pov;
+                    var old=previous?.lenses[pov+1];
+                    Prior=old==null ? null : System.Threading.Volatile.Read(ref old.Opened)?.Selection;
+                    Ground=new GroundSurvey(game,seat,all,!all && game.layout.FreePlacement && !game.BothReady,sight);
+                    Events=game.audience![pov+1].Snapshot();
+                    Serial=game.WatchSerial(pov);
+                    ref readonly var grid=ref world.ledgers[seat].Grid;
+                    Dense=Prior==null || !grid.Matches(previous!.ledgers[seat].Grid) ||
+                        grid.HasSalvage && !Ground.SameWrecks(old!.Ground);
+                    Exploration=all ? null : game.Exploration(seat);
+                    var priorPages=old?.Pages;
+                    int length=world.pages.Length;
+                    var directory=all ? Array.Empty<Knowledge>() :
+                        priorPages!=null && priorPages.Length==length ? priorPages : new Knowledge[length];
+                    Span<(long,int,int)> marks=stackalloc (long,int,int)[Width];
+                    for(int p=0;p<length;p++)
+                    {
+                        ref readonly var delta=ref deltas[p];
+                        ulong members,dirty;
+                        if(all)
+                        {
+                            int size=world.pages[p].Length;
+                            members=ulong.MaxValue>>(Width-size);
+                            dirty=delta.Private;
+                        }
+                        else
+                        {
+                            var prior=priorPages!=null && p<priorPages.Length ? priorPages[p] : default;
+                            ulong version=game.KnowledgePageVersion(seat,p);
+                            var page=prior;
+                            if(priorPages==null || p>=priorPages.Length || prior.Version!=version)
+                            {
+                                ulong mask=game.KnownMembers(seat,p);
+                                ulong foreign=0;
+                                int used=0;
+                                for(ulong visible=mask;visible!=0;)
+                                {
+                                    int k=Take(ref visible);
+                                    var actor=world.pages[p][k].Public;
+                                    Visits++;
+                                    if(actor.Seat==seat) continue;
+                                    foreign|=1UL<<k;
+                                    marks[used++]=game.KnownSighting(seat,actor.Id);
+                                }
+                                page=new Knowledge(version,mask,foreign,marks.Slice(0,used),prior);
+                                if(directory==priorPages)
+                                {
+                                    directory=(Knowledge[])directory.Clone();
+                                    Copied+=(long)length*(3*sizeof(ulong)+IntPtr.Size);
+                                }
+                                Rebuilt++;
+                                if(page.Marks!=prior.Marks) Copied+=(long)used*MarkBytes;
+                            }
+                            if(priorPages==null || priorPages.Length!=length || prior.Version!=version)
+                            {
+                                directory[p]=page;
+                                Copied+=3*sizeof(ulong)+IntPtr.Size;
+                            }
+                            members=page.Members;
+                            if(members!=prior.Members) Dense=true;
+                            dirty=(delta.Public&page.Foreign)|(delta.Private&~page.Foreign);
+                            if(page.Foreign!=prior.Foreign || page.Marks!=prior.Marks) dirty|=members;
+                        }
+                        Count+=Rank(members);
+                        // If a legal target disappeared, references on any
+                        // other page may need to be redacted or restored.
+                        if((delta.Rekey&members)!=0) Dense=true;
+                        dirty&=members;
+                        if(Dense || dirty==0) continue;
+                        (Changed??=new ulong[length])[p]=dirty;
+                        Updates+=Rank(dirty);
+                    }
+                    Pages=directory;
+                    // Fabrication has a separate sight point. Recheck just
+                    // active producers, even when actor visibility is stable.
+                    if(!all && assemblies!=null)
+                    {
+                        foreach(int index in assemblies)
+                        {
+                            int p=index/Width, k=index%Width;
+                            if((Pages[p].Foreign&(1UL<<k))==0) continue;
+                            var actor=world.pages[p][k].Public;
+                            var value=game.ViewAssembly(game.units[index],seat,actor);
+                            Visits++;
+                            AssemblyChecks++;
+                            if(value==actor) continue;
+                            if(old?.Assemblies==null || !old.Assemblies.TryGetValue(actor.Id,out var prior) ||
+                                !prior.SameExposure(value)) Dense=true;
+                            value.Close();
+                            (Assemblies??=new Dictionary<int,Contact>()).Add(actor.Id,value);
+                        }
+                    }
+                    if(Assemblies?.Count!=old?.Assemblies?.Count || Prior?.Count!=Count || Updates==Count) Dense=true;
+                    if(Dense) { Changed=null; Updates=Count; }
+                }
+            }
+
+            private readonly Actor[][] pages;
+            private readonly WorldClock clock;
+            private readonly SeatLedger[] ledgers;
+            private readonly Perspective[] lenses;
+            private readonly int count;
+            internal readonly long Number;
+            internal RidgeSeatStock SecondStock => SeatCount==RidgeCapacity.PairedSeats ? ledgers[1].Stock : default;
+            internal int Tick => clock.Tick;
+            internal int Winner => clock.Winner;
+            internal int SeatCount => ledgers.Length;
+#if CROSSING_CHECKS
+            private readonly int presentations,privateRows;
+            private int materialized;
+            internal int Materialized => System.Threading.Volatile.Read(ref materialized);
+#endif
+
+            internal WorldGeneration(Duel game,WorldGeneration? previous,bool? parallel)
+            {
+                if(game.audience==null) throw new InvalidOperationException("Missing audience.");
+                Number=checked((previous?.Number??0)+1);
+                var before=previous?.authority??game.KnowledgeWork;
+                game.PrepareKnowledge();
+                authority=game.KnowledgeWork;
+                work.KnowledgeVisits=authority.Visits-before.Visits;
+                work.VisibilityTests=authority.Tests-before.Tests;
+                clock=new WorldClock(game);
+                ledgers=new SeatLedger[game.SeatCount];
+                lenses=new Perspective[game.SeatCount+1];
+                var recovery=new Dictionary<int,(int,bool)>?[SeatCount];
+                List<int>? assemblies=null;
+                count=game.units.Count;
+                pages=new Actor[(count+Width-1)/Width][];
+                var deltas=new Delta[pages.Length];
+                List<Unit>? builders=null;
+                for(int p=0;p<pages.Length;p++)
+                {
+                    int size=Math.Min(Width,count-p*Width);
+                    var old=previous!=null && p<previous.pages.Length ? previous.pages[p] : null;
+                    var page=old!=null && old.Length==size ? old : new Actor[size];
+                    bool sameSize=page==old;
+                    ref var delta=ref deltas[p];
+                    if(!sameSize) work.ActorPages++;
+                    for(int k=0;k<size;k++)
+                    {
+                        var unit=game.units[p*Width+k];
+                        work.WorldVisits++;
+                        if(unit.State==Work.Salvage)
+                            (recovery[unit.Seat]??=new Dictionary<int,(int,bool)>())[unit.Id]=(unit.WreckId,unit.Capturing);
+                        if(unit.Training.Count!=0 && RidgeFabrication.Product(unit.Kind)!=default)
+                            (assemblies??=new List<int>()).Add(p*Width+k);
+                        if(unit.Span>=0 && unit.State==Work.Engineer && RidgeBridgePermit.Builder(unit.Kind))
+                            (builders??=new List<Unit>()).Add(unit);
+                        var prior=old!=null && k<old.Length ? old[k] : default;
+                        var actor=new Actor(game,unit,prior);
+                        if(page==old && actor.Public==prior.Public && actor.Private==prior.Private) continue;
+                        ulong bit=1UL<<k;
+                        if(actor.Public!=prior.Public) delta.Public|=bit;
+                        if(actor.Private!=prior.Private) delta.Private|=bit;
+                        if(prior.Public==null || prior.Public.Id!=actor.Public.Id) delta.Rekey|=bit;
+                        if(page==old)
+                        {
+                            page=(Actor[])page.Clone();
+                            work.ActorPages++;
+                            work.PageBytes+=(long)size*ActorBytes;
+                        }
+                        page[k]=actor;
+                        work.PageBytes+=ActorBytes;
+#if CROSSING_CHECKS
+                        if(prior.Public==null || !actor.Public.SharesPresentation(prior.Public)) presentations++;
+                        if(prior.Private==null || !actor.Private.SharesPrivate(prior.Private)) privateRows++;
+#endif
+                    }
+                    pages[p]=page;
+                }
+                for(int seat=0;seat<SeatCount;seat++) ledgers[seat]=new SeatLedger(game,seat,true,recovery[seat]);
+
+                var sensors=game.layout.FreePlacement && !game.BothReady ? null : game.PublicationSensors();
+                void Prepare(int seat)
+                {
+                    var eyes=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
+                    var lens=new Perspective(game,this,seat,eyes,previous,deltas,assemblies);
+                    lenses[seat+1]=lens;
+                    game.PreparedViewer(seat,lens.Ground.Homes);
+                }
+
+                // Rejected worker output stays unreachable. Join first,
+                // discard all prepared seats, then retry once in order.
+                if(parallel ?? (sensors!=null && Environment.ProcessorCount>1))
+                    RidgePreparation.Run(SeatCount,Prepare,()=>Array.Clear(lenses,1,SeatCount));
+                else for(int seat=0;seat<SeatCount;seat++) Prepare(seat);
+                lenses[0]=new Perspective(game,this,RidgeWatch.All,default,previous,deltas,null);
+                var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
+                IReadOnlyList<Unit> active=builders==null ? Array.Empty<Unit>() : builders;
+                for(int i=0;i<lenses.Length;i++)
+                {
+                    var lens=lenses[i];
+                    lens.Ground.Resolve(game,i==0 ? 0 : i-1,i==0,i==0 ? default : sight,active);
+                    work.DisclosureVisits+=lens.Visits;
+                    work.AssemblyChecks+=lens.AssemblyChecks;
+                    work.KnowledgePages+=lens.Rebuilt;
+                    work.PageBytes+=lens.Copied;
+                }
+            }
+
+            internal DuelView View(int pov)
+            {
+                var lens=lenses[RidgeWatch.Index(pov,SeatCount)];
+                var ready=System.Threading.Volatile.Read(ref lens.Opened);
+                if(ready!=null) return ready;
+                lock(lens)
+                {
+                    if(lens.Opened!=null) return lens.Opened;
+                    int size=lens.Updates;
+                    Contact[]? rows=null;
+                    int[]? positions=null;
+                    try
+                    {
+                        rows=size==0 ? Array.Empty<Contact>() : System.Buffers.ArrayPool<Contact>.Shared.Rent(size);
+                        if(!lens.Dense)
+                            positions=size==0 ? Array.Empty<int>() : System.Buffers.ArrayPool<int>.Shared.Rent(size);
+                        ready=Project(lens,pov,rows,positions);
+                        lens.Prior=null;
+                        lock(accounting)
+                        {
+                            work.Reports++;
+                            if(lens.Dense) work.Dense++;
+                            work.SelectionVisits+=size;
+                            work.SelectionPages+=ready.Selection.RebuiltPages;
+                            work.PageBytes+=ready.Selection.CopiedBytes;
+                            work.ScratchBytes+=(long)size*(IntPtr.Size+(positions==null ? 0 : sizeof(int)));
+                        }
+#if CROSSING_CHECKS
+                        System.Threading.Interlocked.Increment(ref materialized);
+#endif
+                        System.Threading.Volatile.Write(ref lens.Opened,ready);
+                        return ready;
+                    }
+                    finally
+                    {
+                        if(rows!=null && rows.Length!=0) System.Buffers.ArrayPool<Contact>.Shared.Return(rows,true);
+                        if(positions!=null && positions.Length!=0) System.Buffers.ArrayPool<int>.Shared.Return(positions,true);
+                    }
+                }
+            }
+
+            private DuelView Project(Perspective lens,int pov,Contact[] contacts,int[]? positions)
+            {
+                bool all=pov==RidgeWatch.All;
+                int seat=all ? 0 : pov;
+                int dst=0,prefix=0;
+                for(int p=0;lens.Updates!=0 && p<pages.Length;p++)
+                {
+                    var page=pages[p];
+                    ulong members=all ? ulong.MaxValue>>(Width-page.Length) : lens.Pages[p].Members;
+                    for(ulong mask=lens.Dense ? members : lens.Changed![p];mask!=0;)
+                    {
+                        int k=Take(ref mask);
+                        ref readonly var row=ref page[k];
+                        if(positions!=null) positions[dst]=prefix+Rank(members&((1UL<<k)-1));
+                        contacts[dst++]=all || row.Public.Seat==seat ? row.Private :
+                            lens.Assemblies!=null && lens.Assemblies.TryGetValue(row.Public.Id,out var assembly)
+                            ? assembly : row.Public;
+                    }
+                    prefix+=Rank(members);
+                }
+                if(dst!=lens.Updates) throw new InvalidOperationException("Inconsistent perspective membership.");
+                var report=ledgers[seat].Open(clock,all);
+                var selection=new DuelView.ContactRows(contacts,dst,true,lens.Prior);
+                report.Select(selection);
+                report.RedactTargets(true,lens.Dense ? null : lens.Prior);
+                lens.Ground.Apply(report,clock);
+                ledgers[seat].Grid.Apply(report,true);
+                report.Exploration=lens.Exploration;
+                report.Events=lens.Events;
+                report.EventSerial=lens.Serial;
+                if(all) report.EffectsThrough=0;
+                else if(dst!=0)
+                {
+                    int i=0;
+                    for(int p=0;p<lens.Pages.Length;p++)
+                    {
+                        ref readonly var page=ref lens.Pages[p];
+                        for(ulong bits=lens.Dense ? page.Members : lens.Changed![p];bits!=0;i++)
+                        {
+                            int k=Take(ref bits);
+                            ulong bit=1UL<<k;
+                            if((page.Foreign&bit)==0) continue;
+                            var seen=page.Marks![Rank(page.Foreign&(bit-1))];
+                            selection.Stamp(i,seen.Serial,seen.Since,seen.After,positions?[i]);
+                        }
+                    }
+                }
+#if CROSSING_CHECKS
+                report.ProjectionWork=(all ? presentations : 0,all ? privateRows : 0,selection.Stamps);
+#endif
+                report.Publish(new DuelView.ContactRows(lens.Prior,contacts,lens.Count,seat,positions,dst));
+                return report;
+            }
+        }
+
+        partial void CountDirectReport();
+
+        private DuelView RidgeView(int seat,bool all=false,bool watch=false,bool controller=false)
+        {
+            CountDirectReport();
             bool opening=layout.FreePlacement && !BothReady && !all;
-            var sensors=all || opening ? null : PrepareSensors(seat);
+            var sensors=all || opening ? null : PublicationSensors(seat,controller);
             var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
-            var result=PrepareView(seat,all,opening,watch,sight,null);
-            FinishView(result,false,sight);
-            return result;
-        }
-
-        private DuelView PrepareView(int seat,bool all,bool opening,bool watch,MapSight sight,Publication? cut)
-        {
             Contact[] contacts;
             int count=units.Count;
             if(all)
             {
-                if(cut!=null) contacts=cut.Full;
-                else
-                {
-                    contacts=new Contact[units.Count];
-                    for(int i=0;i<contacts.Length;++i) contacts[i]=DescribeActor(units[i],units[i].Seat);
-                }
+                contacts=new Contact[units.Count];
+                for(int i=0;i<contacts.Length;++i) contacts[i]=DescribeActor(units[i],units[i].Seat);
             }
             else
             {
@@ -1258,12 +1594,11 @@ namespace Crossing
                 for(int i=0;i<units.Count;i++)
                 {
                     var u=units[i];
-                    if(cut!=null ? !cut.Visible(this,seat,i,opening,sight) :
-                        opening && u.Seat!=seat || !Disclosed(seat,u,sight,i)) continue;
+                    if(opening && u.Seat!=seat || !Disclosed(seat,u,sight,i)) continue;
                     active[i>>5]|=1u<<(i&31);
                     count++;
                 }
-                contacts=cut?.Select(seat,count) ?? (count==0 ? Array.Empty<Contact>() : new Contact[count]);
+                contacts=count==0 ? Array.Empty<Contact>() : new Contact[count];
                 int dst=0;
                 for(int k=0;k<active.Length;k++)
                 {
@@ -1271,52 +1606,22 @@ namespace Crossing
                     while(bits!=0)
                     {
                         int i=(k<<5)+RidgeBits.TakeBit(ref bits);
-                        contacts[dst]=cut!=null ? cut.Project(this,seat,i,dst) : DescribeActor(units[i],seat);
+                        contacts[dst]=DescribeActor(units[i],seat);
                         dst++;
                     }
                 }
             }
-            ulong observed=0;
-            var amounts = new int[remaining.Length];
-            for (int i = 0; i < amounts.Length; i++)
-            {
-                amounts[i]=ReportedSeam(seat,i,opening,all,out bool seen,sight);
-                if(seen) observed|=1UL<<i;
-            }
-            var result = new DuelView
-            {
-                PublicAudience=all, Map = map, Tick = Tick, Seat = seat, Winner = Winner, Plan = plans[seat],
-                DeploymentConflict=deploymentConflict,
-                KeepAlloy=keepAlloy[seat], KeepRare=keepRare[seat],
-                Layout = layout, HomePad = homePads[seat],
-                Doctrine = study[seat].Branch, Siege = study[seat].Siege, Fit=study[seat].Fit,
-                NetworkReady=LinkedSites(seat),NetworkBuilt=study[seat].Linked,NetworkActive=NetworkOn(seat),
-                StudyPaidAlloy=study[seat].Paid,StudyPaidRare=study[seat].PaidRare,
-                AlloyFraction=alloyFraction[seat], RareFraction=rareFraction[seat],
-                Delivered = study[seat].Delivered, DeliveredRare = study[seat].Rare,
-                Research = study[seat].Id, ResearchSite = study[seat].Site,
-                ResearchTicks = study[seat].Left, ResearchTotal = study[seat].Total,
-                Own = sides[seat], Stock = stock[seat], Rare = rare[seat],
-                Remaining = amounts, ObservedSeams=observed, Events = all || watch ? Array.Empty<BattleEvent>() : RidgeEvents(seat),
-                HomeWorks=ReportWorks(seat,seat),
-                Features=SurveyFeatures(seat,all,sight), EventSerial = shotSerial[seat], EffectsThrough = retiredEffects[seat],
-                Config = Config, FutureStats=futureStats??Config, Solo = Solo, Paused = Paused, DeadPosition = deadPosition, ConfigRevision = ConfigRevision
-            };
-            result.Select(cut?.Open(all ? 0 : seat+1) ?? new DuelView.ContactRows(contacts,count));
-            result.RedactTargets(cut!=null);
-            DescribeParticipants(result,opening,all,sight);
-            result.Cancelled=cancelledJobs[seat];
-            CrewHistory(result);
-            ShelterView(result);
-            return result;
-        }
-
-        // These two consumers borrow the writer's grid budget and passage
-        // history. Retire their scratch before processing the next viewer.
-        private void FinishView(DuelView result,bool shared,MapSight sight)
-        {
-            GridView(result,result.PublicAudience,shared,sight);
-            EngineeringView(result,result.PublicAudience,sight);
+            var clock=new WorldClock(this);
+            var ledger=new SeatLedger(this,seat);
+            var report=ledger.Open(clock,all);
+            report.Select(new DuelView.ContactRows(contacts,count));
+            report.RedactTargets();
+            var ground=new GroundSurvey(this,seat,all,opening,sight);
+            ground.Resolve(this,seat,all,sight,units,report);
+            ground.Apply(report,clock);
+            ledger.Grid.Apply(report,false);
+            if(!all && !watch) report.Events=RidgeEvents(seat);
+            return report;
         }
     }
 }

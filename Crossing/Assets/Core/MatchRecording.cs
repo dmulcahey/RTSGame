@@ -1,7 +1,6 @@
 #nullable enable
 using System;
 using System.Buffers.Binary;
-using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 
@@ -126,8 +125,33 @@ namespace Crossing
         private readonly int interval, frequency;
         private readonly int? seed;
         private readonly bool stagedAtStart;
-        private readonly List<MatchInput> inputs = new();
-        private readonly List<MatchMark> marks = new();
+        // One owner appends. A reader captures the backing array and its
+        // published length together, never the mutable journal or the Duel.
+        // Growth leaves earlier arrays intact until their last reader retires.
+        private sealed class Journal<T>
+        {
+            private T[] rows=Array.Empty<T>();
+            internal int Count { get; private set; }
+            internal ArraySegment<T> Prefix => new ArraySegment<T>(rows,0,Count);
+            internal ref T this[int i]
+            {
+                get
+                {
+                    if((uint)i>=(uint)Count) throw new ArgumentOutOfRangeException(nameof(i));
+                    return ref rows[i];
+                }
+            }
+            internal void Add(T value)
+            {
+                if(Count==rows.Length)
+                    Array.Resize(ref rows,Math.Min(RecordedMatch.MaximumEntries,Math.Max(4,2*Count)));
+                rows[Count++]=value;
+            }
+        }
+        private readonly Journal<MatchInput> inputs = new();
+        private readonly Journal<MatchMark> marks = new();
+        private readonly MatchKnowledge knowledge=new();
+        private readonly object identity=new();
         private int size;
         private bool closed;
         public string? Error { get; private set; }
@@ -136,7 +160,7 @@ namespace Crossing
         public MatchInput Input(int index)
         {
             var item = inputs[index];
-            return item.Origin == InputOrigin.Decision ? WithState(item, Expand(index, item)) : item;
+            return item.Origin == InputOrigin.Decision ? WithState(item, Expand(inputs.Prefix,index,item)) : item;
         }
         public int StartTick => marks[0].Tick;
         public int LastCheckpoint { get; private set; }
@@ -184,6 +208,7 @@ namespace Crossing
             frequency = prior.FingerprintEvery;
             seed = prior.Seed;
             stagedAtStart = prior.StagedAtStart;
+            knowledge=prior.Timeline.Knowledge.Fork();
             foreach (var item in prior.Inputs) Append(item, true);
             foreach (var mark in prior.Marks)
             {
@@ -291,7 +316,7 @@ namespace Crossing
             return prior ? (byte[])next.Clone() : next;
         }
 
-        private byte[] Expand(int index, MatchInput item)
+        private static byte[] Expand(ArraySegment<MatchInput> inputs,int index, MatchInput item)
         {
             var data = item.Data!;
             // Archives and callers own their copies, even for repeated states.
@@ -315,13 +340,18 @@ namespace Crossing
             return state;
         }
 
-        private MatchInput[] Snapshot(int count)
+        internal static MatchInput ReplayInput(ArraySegment<MatchInput> source,int index)
         {
-            var result = new MatchInput[count];
-            inputs.CopyTo(0, result, 0, count);
-            if (controllers != null)
-                for (int i = 0; i < count; ++i)
-                    if (result[i].Origin == InputOrigin.Decision) result[i] = Input(i);
+            var item=source[index];
+            return item.Origin==InputOrigin.Decision && item.Data is { Length: >0 } block && block[0]==Change ?
+                WithState(item,Expand(source,index,item)) : item;
+        }
+
+        internal static MatchInput[] Snapshot(ArraySegment<MatchInput> source)
+        {
+            var result=source.ToArray();
+            for(int i=0;i<result.Length;i++)
+                if(result[i].Origin==InputOrigin.Decision) result[i]=WithState(result[i],Expand(source,i,result[i]));
             return result;
         }
 
@@ -376,6 +406,7 @@ namespace Crossing
             var hash = state == null ? Fingerprint(game) : Fingerprint(state);
             if (!Reserve(RecordedMatch.MarkBytes + (state?.Length ?? 0))) return;
             marks.Add(new MatchMark(game.Tick, inputs.Count, hash, state));
+            if(checkpoint) knowledge.Remember(marks.Count-1,game);
             if (checkpoint) { CheckpointCount++; LastCheckpoint = game.Tick; }
         }
 
@@ -384,15 +415,21 @@ namespace Crossing
         internal RecordedMatch LastValid()
         {
             var last = marks[marks.Count - 1];
-            return new RecordedMatch(Snapshot(last.Applied), marks.ToArray(),
-                interval, frequency, seed, stagedAtStart, scale:game.Scale);
+            return new RecordedMatch(Snapshot(inputs.Prefix.Slice(0,last.Applied)), marks.Prefix.ToArray(),
+                interval, frequency, seed, stagedAtStart, scale:game.Scale, knowledge:knowledge);
         }
+
+        // Call on the producer at the publication boundary, after complete
+        // operations. Overflow closes the journal without certifying its tail.
+        internal MatchTimeline? PublishTimeline() => closed || Error!=null ? null :
+            new MatchTimeline(identity,inputs.Prefix,marks.Prefix,game.Tick,game.StagedSource,
+                seed,game.Scale,knowledge,interval,frequency,packed:true);
 
         public RecordedMatch Capture()
         {
             if (Error != null) throw new InvalidOperationException(Error);
             if (closed) throw new ObjectDisposedException(nameof(MatchRecording));
-            var saved = marks.ToArray();
+            var saved = marks.Prefix.ToArray();
             var last = saved[saved.Length - 1];
             var current = Fingerprint(game);
             if (last.Tick != game.Tick || last.Applied != inputs.Count)
@@ -402,7 +439,7 @@ namespace Crossing
             }
             else if (!System.Linq.Enumerable.SequenceEqual(last.Hash, current))
                 throw new InvalidDataException($"Unrecorded edit at tick {game.Tick}, operation {inputs.Count}.");
-            return new RecordedMatch(Snapshot(inputs.Count), saved, interval, frequency, seed, stagedAtStart, scale:game.Scale);
+            return new RecordedMatch(Snapshot(inputs.Prefix), saved, interval, frequency, seed, stagedAtStart, scale:game.Scale, knowledge:knowledge);
         }
 
         // Implemented only by the checks assembly for explicitly scoped runs.

@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Completion=Crossing.RidgePlantSubmission.Completion;
@@ -21,6 +22,8 @@ namespace Crossing
         private bool disposed,tailQueued;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
         internal long TailMarkers,LateInvalidations;
+        internal long NativeMirrors,ReleasedMirrors,NativeRows,NativeDirtyRows;
+        internal long DensePublishes,SparsePublishes,StablePublishes;
 #endif
 #if UNITY_EDITOR
         internal int? InspectionFrame;
@@ -288,99 +291,204 @@ namespace Crossing
             column=owner.Register();
         }
 
+        private readonly struct UploadRange
+        {
+            internal readonly int Start,Length;
+            internal UploadRange(int start,int length) { Start=start; Length=length; }
+        }
+
+        // One mirror and one range plan per physical input page. Neither is
+        // shared with another generation or allocated for GPU-only output.
         private sealed class Storage : IDisposable
         {
             internal readonly GraphicsBuffer Buffer;
-            internal readonly T[]? Prior;
+            internal NativeArray<T> Prior;
+            internal NativeBitArray Dirty;
+            internal NativeList<UploadRange> Ranges;
             internal int Valid;
-            internal Storage(GraphicsBuffer.Target target,int count,int stride,bool mirrored)
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            private readonly RidgeMetalFrame owner;
+#endif
+            internal Storage(RidgeMetalFrame owner,GraphicsBuffer.Target target,int count,int stride,bool mirrored)
             {
-                if (mirrored) Prior=new T[count];
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                this.owner=owner;
+#endif
                 Buffer=new GraphicsBuffer(target,count,stride);
+                try
+                {
+                    if (!Buffer.IsValid()) throw new ArgumentException("Invalid walker graphics buffer.");
+                    if (!mirrored) return;
+                    Prior=new NativeArray<T>(count,Allocator.Persistent);
+                    Dirty=new NativeBitArray(count,Allocator.Persistent,NativeArrayOptions.ClearMemory);
+                    // Alternating dirty and clean slots maximize the number
+                    // of live ranges. Suffix retirement is a separate write.
+                    Ranges=new NativeList<UploadRange>((count+1)/2,Allocator.Persistent);
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                    owner.NativeMirrors++;
+#endif
+                }
+                catch { Dispose(); throw; }
             }
-            public void Dispose()=>Buffer.Dispose();
+
+            public void Dispose()
+            {
+                if (Ranges.IsCreated)
+                {
+                    Ranges.Dispose();
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                    owner.ReleasedMirrors++;
+#endif
+                }
+                if (Dirty.IsCreated) Dirty.Dispose();
+                if (Prior.IsCreated) Prior.Dispose();
+                Buffer.Dispose();
+            }
         }
 
-        internal bool TryUpload(T[] rows,int count,ulong session,out GraphicsBuffer buffer)
+        internal bool TryUpload(NativeArray<T> rows,int count,ulong session,out GraphicsBuffer buffer)
         {
             buffer=null!;
-            return count<=rows.Length && Prepare(rows,count,session,out buffer);
+            return rows.IsCreated && count<=rows.Length && Prepare(rows,count,session,out buffer);
         }
 
         // GPU-only outputs have no CPU mirror and are never seeded with
         // visible indices or indirect commands by the upload path.
         internal bool TryOutput(int count,ulong session,out GraphicsBuffer buffer) =>
-            Prepare(null,count,session,out buffer);
+            Prepare(default,count,session,out buffer);
 
         internal static bool Fits(int count,int stride,long bytes) =>
             count>0 && stride>0 && stride%sizeof(uint)==0 && (long)count*stride<=Math.Min(bytes,int.MaxValue);
 
-        private bool Prepare(T[]? rows,int count,ulong session,out GraphicsBuffer buffer)
+        private bool Prepare(NativeArray<T> rows,int count,ulong session,out GraphicsBuffer buffer)
         {
             buffer=null!;
             if (!Fits(count,stride,SystemInfo.maxGraphicsBufferSize) ||
                 !owner.Claim(session,ref written,out var storage)) return false;
+            bool publishing=false;
             try
             {
                 var data=(Storage?)storage[column];
-                if (data==null || data.Buffer.count<count || (data.Prior==null)!=(rows==null))
+                if (data==null || data.Buffer.count<count || data.Prior.IsCreated!=rows.IsCreated)
                 {
-                    var replacement=new Storage(target,count,stride,rows!=null);
-                    if (!replacement.Buffer.IsValid()) { replacement.Dispose(); return false; }
+                    // Allocate first, so failed growth leaves the completed
+                    // page intact. A replacement always starts with Valid=0.
+                    var replacement=new Storage(owner,target,count,stride,rows.IsCreated);
+                    storage[column]=replacement;
                     data?.Dispose();
-                    storage[column]=data=replacement;
+                    data=replacement;
                 }
-                if (rows!=null) Publish(data,rows,count);
+                if (rows.IsCreated)
+                {
+                    publishing=true;
+                    Publish(data,rows,count);
+                }
                 owner.Bind(buffer=data.Buffer);
                 return true;
             }
-            catch (Exception issue) when (issue is OutOfMemoryException or UnityException or ArgumentException)
+            catch (Exception issue)
             {
-                // A partial update cannot become the next page's clean mirror.
-                storage[column]?.Dispose();
-                storage[column]=null;
-                return false;
+                // Never accept a partial upload as the next clean mirror.
+                if (publishing)
+                {
+                    var failed=storage[column];
+                    storage[column]=null;
+                    failed?.Dispose();
+                }
+                if (issue is OutOfMemoryException or UnityException or ArgumentException) return false;
+                throw;
             }
         }
 
-        private void Publish(Storage data,T[] rows,int count)
+        private static int Plan(Storage data,NativeArray<T> rows,int count,int stride)
         {
-            var prior=data.Prior!;
-            var source=MemoryMarshal.AsBytes(rows.AsSpan(0,count));
-            var previous=MemoryMarshal.AsBytes(prior.AsSpan(0,count));
-            int first=-1;
-            for (int i=0;i<count;i++)
+            int shared=Math.Min(count,data.Valid);
+            var source=MemoryMarshal.AsBytes(rows.AsReadOnlySpan().Slice(0,shared));
+            var previous=MemoryMarshal.AsBytes(data.Prior.AsReadOnlySpan().Slice(0,shared));
+            var dirty=data.Dirty;
+            // Overwrite every live bit, including previously cleared rows
+            // that became visible again. Never read outside the valid prefix.
+            const int width=sizeof(ulong)*8;
+            for (int start=0;start<shared;start+=width)
             {
-                int offset=i*stride;
-                if (i>=data.Valid || !source.Slice(offset,stride).SequenceEqual(previous.Slice(offset,stride)))
+                int length=Math.Min(width,shared-start);
+                ulong bits=0;
+                for (int bit=0;bit<length;bit++)
                 {
-                    if (first<0) first=i;
+                    int offset=(start+bit)*stride;
+                    if (!source.Slice(offset,stride).SequenceEqual(previous.Slice(offset,stride)))
+                        bits|=1UL<<bit;
                 }
-                else if (first>=0)
-                {
-                    Transfer(data,rows,first,i-first);
-                    first=-1;
-                }
+                dirty.SetBits(start,bits,length);
             }
-            if (first>=0) Transfer(data,rows,first,count-first);
-            // Do not retain an old viewer-visible pose in the unused suffix.
+            if (shared<count) dirty.SetBits(shared,true,count-shared);
+            int changed=dirty.CountBits(0,count);
+            data.Ranges.Clear();
+            if (changed==0) return 0;
+            if (changed==count) data.Ranges.AddNoResize(new UploadRange(0,count));
+            else
+            {
+                // Skip clean words and preserve runs across word boundaries.
+                int first=-1;
+                for (int start=0;start<count;start+=width)
+                {
+                    int length=Math.Min(width,count-start);
+                    ulong bits=dirty.GetBits(start,length);
+                    if (bits==0 && first<0) continue;
+                    for (int bit=0;bit<length;bit++)
+                    {
+                        if ((bits & (1UL<<bit))!=0)
+                        {
+                            if (first<0) first=start+bit;
+                        }
+                        else if (first>=0)
+                        {
+                            data.Ranges.AddNoResize(new UploadRange(first,start+bit-first));
+                            first=-1;
+                        }
+                    }
+                }
+                if (first>=0) data.Ranges.AddNoResize(new UploadRange(first,count-first));
+            }
+            return changed;
+        }
+
+        private void Publish(Storage data,NativeArray<T> rows,int count)
+        {
+            int changed=Plan(data,rows,count,stride);
+            for (int i=0;i<data.Ranges.Length;i++)
+            {
+                var range=data.Ranges[i];
+                Transfer(data,rows,range.Start,range.Length);
+                NativeArray<T>.Copy(rows,range.Start,data.Prior,range.Start,range.Length);
+                owner.BytesCopied+=(long)range.Length*stride;
+            }
             if (count<data.Valid)
             {
-                Array.Clear(prior,count,data.Valid-count);
-                Transfer(data,prior,count,data.Valid-count);
+                data.Prior.AsSpan().Slice(count,data.Valid-count).Clear();
+                Transfer(data,data.Prior,count,data.Valid-count);
             }
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            owner.NativeRows+=count;
+            owner.NativeDirtyRows+=changed;
+            if (changed==count) owner.DensePublishes++;
+            else if (changed!=0 || count<data.Valid) owner.SparsePublishes++;
+            else owner.StablePublishes++;
+#endif
             data.Valid=count;
         }
 
-        private void Transfer(Storage data,T[] source,int start,int count)
+#if UNITY_EDITOR
+        internal Action<int>? InspectTransfer;
+#endif
+        private void Transfer(Storage data,NativeArray<T> source,int start,int count)
         {
+#if UNITY_EDITOR
+            InspectTransfer?.Invoke(start);
+#endif
             data.Buffer.SetData(source,start,start,count);
-            long bytes=(long)count*stride;
             owner.DirtyRanges++;
-            owner.BytesUploaded+=bytes;
-            if (source==data.Prior) return;
-            Array.Copy(source,start,data.Prior!,start,count);
-            owner.BytesCopied+=bytes;
+            owner.BytesUploaded+=(long)count*stride;
         }
     }
 }

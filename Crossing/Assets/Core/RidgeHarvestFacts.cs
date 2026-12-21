@@ -115,7 +115,17 @@ namespace Crossing
             NodeId=u.DropOnly ? -1 : u.NodeId, Flags=layout.WorldScale ? u.Flags : OrderFlags.None
         };
 
-        private RidgeHarvestFacts HarvestFacts(int seat,int node=-1,int carrier=0)
+        // Harvest and formation reservations must agree with the reported
+        // destination even after a paused sight change hides a repair or wreck.
+        private (int X,int Y) ReportedDestination(Unit u,bool opening)
+        {
+            bool idle=u.RepairId>=0 && (Find(u.RepairId) is not Unit repair ||
+                    opening && repair.Seat!=u.Seat || !RidgeVisible(u.Seat,repair)) ||
+                u.State==Work.Salvage && VisibleWreck(u.Seat,u.WreckId)<0;
+            return idle ? (u.MapX,u.MapY) : (u.TargetX,u.TargetY);
+        }
+
+        internal RidgeHarvestFacts HarvestFacts(int seat,int node=-1,int carrier=0)
         {
             bool opening=layout.FreePlacement && !BothReady;
             bool observed=false;
@@ -144,13 +154,9 @@ namespace Crossing
                     stands[count++]=new RidgeHarvestFacts.Stand(u.Id,u.Kind,u.MapX,u.MapY,u.Heading);
                 else if(RidgeHarvestFacts.Stand.Reserves(u.Kind))
                 {
-                    // A hidden repair target or wreck clears the destination
-                    // in the owner's report, including during paused edits.
-                    bool idle=u.RepairId>=0 && (Find(u.RepairId) is not Unit repair ||
-                            opening && repair.Seat!=seat || !RidgeVisible(seat,repair)) ||
-                        u.State==Work.Salvage && VisibleWreck(u.Seat,u.WreckId)<0;
+                    var claim=ReportedDestination(u,opening);
                     stands[count++]=new RidgeHarvestFacts.Stand(u.Id,u.Kind,
-                        idle ? u.MapX : u.TargetX,idle ? u.MapY : u.TargetY);
+                        claim.X,claim.Y);
                 }
             }
             return new RidgeHarvestFacts(seat,BankOf(seat),HostileMask(seat),sides[seat],roads,Config,homePads[seat],

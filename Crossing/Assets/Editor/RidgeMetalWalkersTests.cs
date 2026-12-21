@@ -126,6 +126,11 @@ namespace Crossing.Editor
                 }
 
                 Present(false);
+                var native=company.Metal;
+                Check(native.NativeSelections==5 && native.NativeRows==2*native.NativeSelections &&
+                    native.NativeDirtyRows==native.NativeRows && native.NativeMirrors==2 &&
+                    native.DensePublishes==2 && native.SparsePublishes==0,
+                    "The sweep and pose columns did not both reach Metal.");
                 Present(true,reorder:true);
                 Present(false,seat:1);
                 Present(false,mixed:true);
@@ -141,7 +146,8 @@ namespace Crossing.Editor
                 Present(true,seat:1,viewer:1);
                 company.ReclaimMetal();
                 while (held.Count != 0) held.Dequeue()(false);
-                Check(company.Metal.Pending == 0,"A released holder still owns graphics storage.");
+                Check(company.Metal.Pending == 0 && company.Metal.NativeMirrors==company.Metal.ReleasedMirrors,
+                    "A released holder still owns graphics or native storage.");
                 Present(true,seat:1,viewer:1);
                 foreach (var invalid in new[] { new DuelView(),new DuelView
                 {

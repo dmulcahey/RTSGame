@@ -98,6 +98,15 @@ namespace Crossing
             try
             {
                 if(archive!=null) source=archive;
+                else if(shown!=null)
+                {
+                    // Pin the displayed prefix, even if a later batch is
+                    // still running. Never wait for or copy that future.
+                    var prefix=History;
+                    if(prefix.End.Tick!=tick || prefix.End.Applied!=applied)
+                        return Task.FromResult<string?>(null);
+                    return Task.Run<string?>(() => library.StageIssue(prefix.Export()));
+                }
                 else if(game.Recording is MatchRecording owner) source=CaptureAfterBatch(owner);
                 else return Task.FromResult<string?>(null);
             }
@@ -230,7 +239,7 @@ namespace Crossing
             if (!replay && (!game.Solo || viewer != 0 || !game.Paused || game.StepPending ||
                 game.Winner >= 0 || !game.BothReady) || !(game.Player(viewer) || viewer == RidgeWatch.All && game.CanWatch))
                 throw new InvalidDataException("Capture permission changed.");
-            var v = game.CanWatch ? game.WatchReport(viewer) : game.View(viewer);
+            var v = cursor.Observe(viewer);
             if (v.Map != Arena.Ridge || v.Layout.Code != board || v.ConfigRevision != revision ||
                 v.Config.Encode() != settings || v.Paused != paused || v.Stock != stock || v.Rare != rare ||
                 v.EventSerial != eventSerial)
