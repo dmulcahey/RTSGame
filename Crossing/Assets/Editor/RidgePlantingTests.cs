@@ -339,6 +339,36 @@ namespace Crossing.Editor
                 Compare(.02f,1,wide,Cause.None);
                 previous=null;
                 Compare(0,1,wide,Cause.Eye);
+                // The originally mixed runs now all use the near mesh.
+                // Force a cut inside the group, then grow its partial tail
+                // after the ordered bounds have already been retained.
+                float close=levels[0].screenRelativeTransitionHeight*256/group.size;
+                Compare(0,close,wide,Cause.Scale);
+                Check(field.GroupedSites>=128,"Adjacent visible runs repeated individual LOD tests.");
+                Compare(.1f,close,wide,Cause.Eye,0);
+                Check(field.ReusedSites==160,"Grouped bounds did not survive a pan.");
+                // The entire grove lies outside both lenses. Its near mesh
+                // must still cast, even while the whole group shares a test.
+                Compare(.1f,close,Box(400,500),Cause.Frustum,0);
+                Check(field.GroupedSites>=128,"Offscreen casters lost the group proof.");
+                Compare(.1f,close,wide,Cause.Frustum,0);
+                clearings.Add(new Rect(75,1,.02f,2));
+                field.ClearGround(clearings);
+                Compare(.1f,close,wide,Cause.Ground,1);
+                clearings.Clear();
+                field.ClearOccupied();
+                Compare(.1f,close,wide,Cause.Ground,1);
+                var extra=new ValleyMesh();
+                for (int i=0;i<33;i++)
+                {
+                    var pose=Matrix4x4.Translate(new Vector3(111+i*.05f,0,2));
+                    extra.AddStand(key,pose);
+                    tile.AddStand(key,pose);
+                }
+                field.Add(extra,root.transform);
+                Compare(.1f,close,wide,Cause.Planted,0);
+                Check(field.GroupedSites==tile.Plants!.Count,"Appended run lost its neighbors.");
+                Compare(0,1,wide,Cause.Eye|Cause.Scale);
             }
             finally
             {

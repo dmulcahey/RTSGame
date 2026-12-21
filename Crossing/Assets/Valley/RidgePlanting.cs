@@ -36,6 +36,9 @@ namespace Crossing
         // Individual classifications, whole-span copies and the subset
         // whose ordered bounds were also retained on this preparation.
         internal int IndividualSites, SpanSites, ReusedSites;
+#if UNITY_EDITOR
+        internal int GroupedSites;
+#endif
 
         [System.Flags]
         internal enum Cause
@@ -363,6 +366,9 @@ namespace Crossing
         {
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS
             IndividualSites=SpanSites=ReusedSites=0;
+#if UNITY_EDITOR
+            GroupedSites=0;
+#endif
             LastCause=pending;
             pending=captured ? Cause.None : Cause.FirstView;
             SameSites=ChangedSites=UnseenSites=0;
@@ -526,6 +532,16 @@ namespace Crossing
                 max=Vector3.Max(max,box.max);
             }
 
+            internal void Merge(in Block b)
+            {
+                min=Vector3.Min(min,b.min);
+                max=Vector3.Max(max,b.max);
+                smallest=Mathf.Min(smallest,b.smallest);
+                largest=Mathf.Max(largest,b.largest);
+                covered|=b.covered;
+                Retained=null;
+            }
+
             internal bool Hidden(Vector3 eye,float scale,float casterThreshold,Views planes)
             {
                 // A shadow caster can contribute from outside both views.
@@ -545,9 +561,14 @@ namespace Crossing
             {
                 level=null;
                 if (covered!=0) return false;
-                var nearest=Vector3.Max(min,Vector3.Min(max,eye));
-                float near=(eye-nearest).sqrMagnitude;
-                float far=Vector3.Max(eye-min,max-eye).sqrMagnitude;
+                float x=eye.x<min.x ? eye.x-min.x : eye.x>max.x ? eye.x-max.x : 0;
+                float y=eye.y<min.y ? eye.y-min.y : eye.y>max.y ? eye.y-max.y : 0;
+                float z=eye.z<min.z ? eye.z-min.z : eye.z>max.z ? eye.z-max.z : 0;
+                float near=x*x+y*y+z*z;
+                x=Mathf.Max(eye.x-min.x,max.x-eye.x);
+                y=Mathf.Max(eye.y-min.y,max.y-eye.y);
+                z=Mathf.Max(eye.z-min.z,max.z-eye.z);
+                float far=x*x+y*y+z*z;
                 float low=smallest*scale, high=largest*scale;
                 low*=low;
                 high*=high;
@@ -564,7 +585,12 @@ namespace Crossing
                         break;
                     }
                 }
-                if (level==null || level.Casts || Inside(planes.Direct,min,max)) return true;
+                return level==null || level.Casts || Contained(planes);
+            }
+
+            internal bool Contained(Views planes)
+            {
+                if (Inside(planes.Direct,min,max)) return true;
                 var lower=min;
                 var upper=max;
                 lower.y=2*ValleyFall.Water-max.y;
@@ -593,6 +619,26 @@ namespace Crossing
             internal readonly List<Matrix4x4> Matrices = new();
             internal int First;
             private readonly List<Block> blocks = new();
+            // Four adjacent runs can share one LOD test. Each run retains
+            // its own coverage mask and exact fallback at a batch boundary.
+            private const int Runs=4;
+            private Block[] sections=System.Array.Empty<Block>();
+            private bool dirty;
+
+            private void RebuildSections()
+            {
+                int n=(blocks.Count+Runs-1)/Runs;
+                if (sections.Length<n) sections=new Block[n];
+                for (int i=0;i<n;i++)
+                {
+                    int first=i*Runs, end=Mathf.Min(first+Runs,blocks.Count);
+                    ref var region=ref sections[i];
+                    region=blocks[first];
+                    region.Retained=null;
+                    for (int j=first+1;j<end;j++) region.Merge(blocks[j]);
+                }
+                dirty=false;
+            }
             private readonly Level[] levels;
             private readonly float size;
             private readonly Vector3 focus;
@@ -639,6 +685,7 @@ namespace Crossing
                 float extent = size*Mathf.Max(s.x,Mathf.Max(s.y,s.z));
                 Vector3 center=matrix.MultiplyPoint3x4(focus);
                 var areas=low ? owner.clear : owner.clearTrees;
+                dirty=true;
                 if (sites.Count%Block.Length==0) blocks.Add(new Block(center));
                 var block=blocks[blocks.Count-1];
                 block.Include(center,extent);
@@ -665,6 +712,7 @@ namespace Crossing
 
             internal void Occupied(List<Rect> areas,RidgePlanting owner)
             {
+                dirty=true;
                 for (int i=0; i<sites.Count; i++)
                 {
                     var site=sites[i];
@@ -692,12 +740,28 @@ namespace Crossing
 #endif
                 // Only a single-level trunk can be forced into a casting LOD.
                 bool forceCaster=Trunk && Shed>0 && levels.Length==1;
+                bool spans=foliage>=1 && planes!=null && Shed==0;
+                bool grouped=spans && blocks.Count>1;
+                if (grouped && dirty) RebuildSections();
                 for(int first=0;first<sites.Count;first+=Block.Length)
                 {
+                    if (grouped && first%(Block.Length*Runs)==0)
+                    {
+                        int stop=Mathf.Min(sites.Count,first+Block.Length*Runs);
+                        ref var region=ref sections[first/Block.Length/Runs];
+                        if (region.TrySpan(eye,scale,planes!,levels,out var common) &&
+                            (common==null || common.Append(owner,first,stop,ref region)))
+                        {
+#if UNITY_EDITOR
+                            if (stop-first>Block.Length) owner.GroupedSites+=stop-first;
+#endif
+                            first+=Block.Length*(Runs-1);
+                            continue;
+                        }
+                    }
                     var block=blocks[first/Block.Length];
-                    if (planes!=null && !forceCaster && block.Hidden(eye,scale,casterThreshold,planes)) continue;
                     int end=Mathf.Min(first+Block.Length,sites.Count);
-                    if (foliage>=1 && planes!=null && Shed==0 && block.TrySpan(eye,scale,planes,levels,out var span))
+                    if (spans && block.TrySpan(eye,scale,planes!,levels,out var span))
                     {
                         if (span==null) continue;
                         if (span.Append(owner,first,end,ref block))
@@ -706,6 +770,9 @@ namespace Crossing
                             continue;
                         }
                     }
+                    if (planes!=null && !forceCaster && block.Hidden(eye,scale,casterThreshold,planes)) continue;
+                    // A mixed level run can still fit wholly in one view.
+                    var clipping=planes!=null && block.Contained(planes) ? null : planes;
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS
                     owner.IndividualSites+=end-first;
 #endif
@@ -727,7 +794,7 @@ namespace Crossing
                                 (level==levels[levels.Length-1] &&
                                  (stripped || projected*projected>=level.threshold*distance)))
                             {
-                                level.Add(owner,i,planes);
+                                level.Add(owner,i,clipping);
                                 break;
                             }
                     }
