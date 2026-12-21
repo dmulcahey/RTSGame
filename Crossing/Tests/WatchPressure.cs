@@ -73,7 +73,11 @@ namespace Crossing
             Scenario.Order(game,0,new Directive(Maneuver.Attack,patrol.Id,enemy.Id));
             Scenario.Order(game,1,new Directive(Maneuver.Train,home.Id,(int)Hull.Worker));
             Scenario.Order(game,1,new Directive(Maneuver.Grid,home.Id,RidgeGrid.Suspended));
+            const int all=0, west=1, east=2;
             var first=game.WatchReports();
+            Require(first.Length==1+game.SeatCount && first[all].PublicAudience &&
+                first[west].Seat==0 && !first[west].PublicAudience && first[east].Seat==1 && !first[east].PublicAudience,
+                "Full and seat reports were not published in audience order");
             Contact Row(DuelView view,int id) => view.ReportedContact(id) ??
                 throw new InvalidOperationException($"Missing contact {id} on Watch seat {view.Seat}");
             void CheckSeat(DuelView view)
@@ -81,26 +85,26 @@ namespace Crossing
                 Require(SeatPacket(view).SequenceEqual(SeatPacket(game.WatchReport(view.Seat))),
                     $"Shared rows changed the seat {view.Seat} packet");
             }
-            CheckSeat(first.West);
-            CheckSeat(first.East);
-            Require(Row(first.All,worker.Id)==Row(first.West,worker.Id) &&
-                Row(first.All,enemy.Id)!=Row(first.West,enemy.Id) &&
-                Row(first.West,enemy.Id).Sighting!=0 && Row(first.All,enemy.Id).Sighting==0,
+            CheckSeat(first[west]);
+            CheckSeat(first[east]);
+            Require(Row(first[all],worker.Id)==Row(first[west],worker.Id) &&
+                Row(first[all],enemy.Id)!=Row(first[west],enemy.Id) &&
+                Row(first[west],enemy.Id).Sighting!=0 && Row(first[all],enemy.Id).Sighting==0,
                 "Watch shared an opponent or duplicated an unchanged owner");
-            Require(Row(first.East,home.Id).GridHeld!=0 && Row(first.All,home.Id).GridHeld==0 &&
-                Row(first.West,patrol.Id).AttackId==enemy.Id,"Grid preview leaked or target missing");
-            var prior=SeatPacket(first.West);
+            Require(Row(first[east],home.Id).GridHeld!=0 && Row(first[all],home.Id).GridHeld==0 &&
+                Row(first[west],patrol.Id).AttackId==enemy.Id,"Grid preview leaked or target missing");
+            var prior=SeatPacket(first[west]);
             // A different sighting and grid budget can be published at the
             // same tick. Neither may alter a previously returned report.
             game.SetObserverFixture(enemy.Id,(enemy.X,enemy.Y));
             Scenario.Order(game,1,new Directive(Maneuver.Grid,home.Id,RidgeGrid.Normal));
             var next=game.WatchReports();
-            CheckSeat(next.West);
-            CheckSeat(next.East);
-            Require(next.All.Tick==first.All.Tick && next.West.ReportedContact(enemy.Id)==null &&
-                Row(next.West,patrol.Id).AttackId==-1 && Row(next.All,patrol.Id).AttackId==enemy.Id &&
-                Row(next.East,home.Id).GridHeld==0 && Row(first.East,home.Id).GridHeld!=0 &&
-                prior.SequenceEqual(SeatPacket(first.West)),"Target or grid edits crossed a Watch publication");
+            CheckSeat(next[west]);
+            CheckSeat(next[east]);
+            Require(next[all].Tick==first[all].Tick && next[west].ReportedContact(enemy.Id)==null &&
+                Row(next[west],patrol.Id).AttackId==-1 && Row(next[all],patrol.Id).AttackId==enemy.Id &&
+                Row(next[east],home.Id).GridHeld==0 && Row(first[east],home.Id).GridHeld!=0 &&
+                prior.SequenceEqual(SeatPacket(first[west])),"Target or grid edits crossed a Watch publication");
 
             // The enemy sees the post and the approach, never its policy or
             // boarding reservation. Full can reuse the exact owner rows.
@@ -109,13 +113,13 @@ namespace Crossing
             Scenario.Order(game,0,new Directive(Maneuver.HoldPost,post.Id,1));
             Scenario.Order(game,0,new Directive(Maneuver.Shelter,worker.Id,post.Id));
             var shelter=game.WatchReports();
-            CheckSeat(shelter.West);
-            CheckSeat(shelter.East);
-            Require(Row(shelter.West,worker.Id).BoardingId==post.Id &&
-                Row(shelter.West,worker.Id)==Row(shelter.All,worker.Id) &&
-                Row(shelter.West,post.Id).HoldPost && !Row(shelter.East,post.Id).HoldPost &&
-                Row(shelter.East,worker.Id).BoardingId==0 && !Row(next.West,post.Id).HoldPost &&
-                Row(next.West,worker.Id).BoardingId==0,"Shared shelter facts escaped their seat or tick");
+            CheckSeat(shelter[west]);
+            CheckSeat(shelter[east]);
+            Require(Row(shelter[west],worker.Id).BoardingId==post.Id &&
+                Row(shelter[west],worker.Id)==Row(shelter[all],worker.Id) &&
+                Row(shelter[west],post.Id).HoldPost && !Row(shelter[east],post.Id).HoldPost &&
+                Row(shelter[east],worker.Id).BoardingId==0 && !Row(next[west],post.Id).HoldPost &&
+                Row(next[west],worker.Id).BoardingId==0,"Shared shelter facts escaped their seat or tick");
         }
 
         private static void HeldVolleys(bool scaled)
@@ -179,7 +183,7 @@ namespace Crossing
                 foreach (int bank in new[] { 1, -1, 0 })
                 {
                     int k = bank + 1;
-                    var v=bank<0 ? views.All : bank==0 ? views.West : views.East;
+                    var v=views[k];
                     var events = v.Events.Where(e => e.Serial > seen[k]).ToArray();
                     Require(events.SequenceEqual(expected[k]), $"Lost or duplicated event in view {bank} at {v.Tick}");
                     foreach (var e in events)

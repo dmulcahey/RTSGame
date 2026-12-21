@@ -10,7 +10,7 @@ namespace Crossing
 {
     // The server supplies every walker. RidgeMotion samples terrain and
     // interpolates the poses used for both selection and rendering.
-    internal sealed class RidgeCompany : IDisposable
+    internal sealed partial class RidgeCompany : IDisposable
     {
         // Either lead may be lost and its population slot filled by a walker.
         private const int Capacity = RidgeCapacity.Render.Walkers;
@@ -77,7 +77,98 @@ namespace Crossing
         private readonly View main, river;
         private readonly Dictionary<Mesh,RidgeRampSupport.Pads> pads=new();
         private readonly List<(RidgeRampSupport? direct,RidgeRampSupport? reflection,Matrix4x4 inverse,bool deployed)> decks=new();
-        private bool reflecting;
+        private bool reflecting, collecting, disposed;
+
+        private readonly RidgeProjectionJobs projection;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+        internal static readonly bool DrawAuditEnabled =
+            Environment.GetEnvironmentVariable("CROSSING_DRAW_AUDIT") == "1";
+        private readonly DrawAudit? audit = DrawAuditEnabled ? new DrawAudit() : null;
+        internal DrawDiagnostics Diagnostics => audit?.Data ?? default;
+        internal (int Start,int Count) DirtyRange(int ordinal) => audit == null
+            ? throw new ArgumentOutOfRangeException(nameof(ordinal)) : audit.Ranges[ordinal];
+
+        // Managed arguments at the submission boundary. Unity receives n
+        // transforms but the whole padded width of each property. Neither
+        // number measures the bytes ultimately transferred by the driver.
+        internal struct PassDiagnostics
+        {
+            internal int Calls, Instances, ShadowOnlyCalls, ShadowOnlyInstances, MotionInstances, PropertyRows;
+            internal long TransformBytes, PropertyBytes;
+            internal long SubmittedBytes => TransformBytes + PropertyBytes;
+
+            internal void Submit(int n, int width, bool shadow, bool shared, bool vectors)
+            {
+                Calls++;
+                Instances += n;
+                PropertyRows += width;
+                if (shadow) { ShadowOnlyCalls++; ShadowOnlyInstances += n; }
+                if (vectors) MotionInstances += n;
+                // One matrix (two for Object vectors), four scalar properties,
+                // plant/swing/support, optional deck and five history vectors.
+                const int vector = 4 * sizeof(float), matrix = 4 * vector;
+                TransformBytes += (long)n * matrix * (vectors ? 2 : 1);
+                PropertyBytes += (long)width * (4 * sizeof(float) +
+                    (3 + (shared ? 1 : 0) + (vectors ? 5 : 0)) * vector);
+            }
+        }
+
+        internal struct DrawDiagnostics
+        {
+            internal ulong Sequence, Session;
+            internal int Rows, DirtyRows, DirtyRanges, RetiredRows;
+            internal PassDiagnostics Direct, Mirror;
+        }
+
+        // Source slots precede per-lens compaction. A reorder dirties the
+        // destination slots even when the actors keep motion history. Support,
+        // LOD and previous matrices belong to the individual draws, so this
+        // list must never be used to skip those draws or their property binds.
+        private sealed class DrawAudit
+        {
+            internal DrawDiagnostics Data;
+            internal readonly List<(int Start,int Count)> Ranges = new();
+
+            internal void Begin(in RidgePresentationFrame sample)
+            {
+                Data = new DrawDiagnostics { Sequence = sample.Sequence, Session = sample.Session };
+                Ranges.Clear();
+            }
+
+            internal void Add(int index, bool sameActor, in Walker old, in Walker current)
+            {
+                Data.Rows++;
+                // Equals is component-exact. Unity's == uses an epsilon.
+                if (sameActor && old.Body == current.Body && old.Pose.Equals(current.Pose) &&
+                    old.Deck.Equals(current.Deck) && old.Plane.Equals(current.Plane) &&
+                    old.Flight.Equals(current.Flight) && old.Stride == current.Stride &&
+                    old.Motion == current.Motion && old.Loss == current.Loss) return;
+                int last = Ranges.Count - 1;
+                if (last >= 0 && Ranges[last].Start + Ranges[last].Count == index)
+                    Ranges[last] = (Ranges[last].Start,Ranges[last].Count + 1);
+                else Ranges.Add((index,1));
+                Data.DirtyRows++;
+                Data.DirtyRanges = Ranges.Count;
+            }
+        }
+#endif
+
+#if UNITY_EDITOR
+        // EditMode observes the real command after binding and before handing
+        // it to Unity. The observer reads borrowed arrays synchronously.
+        private readonly Action<RenderParams,Mesh,int>? inspect;
+        internal int InspectionFrame { get; set; }
+        internal RidgeCompany(Action<RenderParams,Mesh,int> inspect) : this()
+        {
+            this.inspect = inspect ?? throw new ArgumentNullException(nameof(inspect));
+            audit = new DrawAudit();
+        }
+#endif
+        private int DisplayFrame =>
+#if UNITY_EDITOR
+            inspect != null ? InspectionFrame :
+#endif
+            Time.frameCount;
 
         // Main lens only. MirrorOnly and ShadowOnly are disjoint subsets of Culled.
         public int Close { get; private set; }
@@ -87,31 +178,56 @@ namespace Crossing
         public int MirrorOnly { get; private set; }
         public int ShadowOnly { get; private set; }
 
-        public RidgeCompany(ValleyScene valley)
+        public RidgeCompany(ValleyScene valley) : this()
         {
             if (valley == null) throw new ArgumentNullException(nameof(valley));
-            main = new View(instances,rows);
-            river = new View(instances,rows);
+        }
+
+        private RidgeCompany()
+        {
+            main = new View(this);
+            river = new View(this);
             cobalt.SetVector("_StripeTint", new Vector4(.045f, .19f, .62f, 0));
             RidgeCondition.Bind(cobalt,false,Side.Custodians);
             RidgeCondition.Bind(gold,false,Side.FarShore);
             RidgeCondition.Bind(ivory,true,Side.Custodians);
             RidgeCondition.Bind(basalt,true,Side.FarShore);
+            projection = new RidgeProjectionJobs(instances.Length);
         }
 
-        public void Begin(Camera lens, Camera mirror, float seconds, float poseDelta)
+        private RidgePresentationFrame frame;
+        public void Begin(Camera lens, Camera mirror, in RidgePresentationFrame sample)
         {
+            if (disposed) throw new ObjectDisposedException(nameof(RidgeCompany));
+            if(sample.Report==null) throw new InvalidOperationException("Missing authorized sample.");
+            if(collecting || !sample.Follows(frame)) Clear();
+            frame=sample;
+            collecting = true;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            audit?.Begin(sample);
+#endif
             decks.Clear();
             Close = Medium = Far = Culled = MirrorOnly = ShadowOnly = 0;
             rows.Begin();
-            main.Begin(lens, true, seconds, poseDelta);
+            main.Begin(lens, true, sample.Seconds, sample.Delta);
             reflecting = mirror.enabled;
             if (reflecting) river.Begin(mirror);
             else river.Clear();
+            projection.Begin(sample,lens,reflecting ? mirror : null);
         }
 
         public void Clear()
         {
+            frame=default;
+            // A failed preparation may have written beyond the last committed
+            // prefix. Drop scratch blocks on abandonment, never on a normal cut.
+            if (collecting) { main.Abandon(); river.Abandon(); }
+            collecting = false;
+            projection.Clear();
+            metal?.Clear();
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            audit?.Begin(default);
+#endif
             decks.Clear();
             Close = Medium = Far = Culled = MirrorOnly = ShadowOnly = 0;
             reflecting = false;
@@ -120,10 +236,14 @@ namespace Crossing
             river.Clear();
         }
 
-        public void Add(int id, long sighting, Side faction, Vector3 position, Quaternion heading, float distance, float weight,
+        public void Add(in RidgeActorKey actor, Vector3 position, Quaternion heading, float distance, float weight,
                         Vector4 deck, bool heavy, Vector4 plane=default, Vector4 flight=default, float loss=0,
-                        Hull kind=Hull.Worker, bool worldScale=false,RidgeScaleSnapshot? snapshot=null)
+                        bool worldScale=false,RidgeScaleSnapshot? snapshot=null)
         {
+            if (!collecting) throw new InvalidOperationException("No active company sample.");
+            int id=actor.Id;
+            Side faction=actor.Faction;
+            Hull kind=actor.Kind;
             var fit = RidgeWalkerFit.For(faction,kind,worldScale,snapshot);
             if (worldScale) heavy = Armoured(kind,faction);
             var pose = Matrix4x4.TRS(position,heading,fit.Body);
@@ -140,16 +260,26 @@ namespace Crossing
                 Mathf.Abs(pose.m00) * size.x + Mathf.Abs(pose.m01) * size.y + Mathf.Abs(pose.m02) * size.z,
                 Mathf.Abs(pose.m10) * size.x + Mathf.Abs(pose.m11) * size.y + Mathf.Abs(pose.m12) * size.z,
                 Mathf.Abs(pose.m20) * size.x + Mathf.Abs(pose.m21) * size.y + Mathf.Abs(pose.m22) * size.z));
-            int index = rows.Add(id - 1,faction,body,sighting,out var last);
-            instances[index] = new Walker { Body = body, Deck = deck, Plane = plane, Flight = flight, Pose = pose,
+            int index = rows.Add(actor,body,out var last);
+            var current = new Walker { Body = body, Deck = deck, Plane = plane, Flight = flight, Pose = pose,
                 Serial = id - 1, Prior = main.Continuous ? last.Motion : -1,
                 Stride = distance / fit.Stride, Motion = weight, Loss = loss };
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            audit?.Add(index,rows.SameSlot(index),instances[index],current);
+#endif
+            instances[index] = current;
             // Low armoured decks can fill more of the command view than a
             // taller walker. Use the short side of the swept footprint for
             // the limited detail slots, before yaw inflates the world AABB.
             float breadth = Mathf.Min(size.x * fit.Body.x, size.z * fit.Body.z);
-            int direct = main.Submit(faction, bounds, index, last.Direct, breadth);
-            int reflected = reflecting ? river.Submit(faction, bounds, index, last.Mirror) : Hidden;
+            projection.Add(index,bounds,breadth,rows.Current[index],last);
+        }
+
+        private void Submit(int index)
+        {
+            ref readonly var actor = ref rows.Current[index].Actor;
+            int direct = main.Submit(actor.Faction,index,projection.Read(frame,index,actor,false));
+            int reflected = reflecting ? river.Submit(actor.Faction,index,projection.Read(frame,index,actor,true)) : Hidden;
             switch (direct)
             {
                 case 0: Close++; break;
@@ -165,26 +295,103 @@ namespace Crossing
 
         public void Draw()
         {
+            if (!collecting) throw new InvalidOperationException("No active company sample.");
+            projection.Schedule();
+            try
+            {
+                // Eligibility reads authorized poses while both jobs read
+                // sweeps. The inspection budget remains one ordered reduction
+                // across all bodies, including the indirect draws.
+                PrepareMetal();
+                projection.Complete();
+                GroupViews();
+                if (metal != null && metal.Active && !metal.Submit(this))
+                {
+                    // No indirect command was issued. Rebuild both lists from
+                    // the same sealed decisions without advancing history.
+                    metal.End();
+                    main.ResetGroups();
+                    river.ResetGroups();
+                    Close = Medium = Far = Culled = MirrorOnly = ShadowOnly = 0;
+                    GroupViews();
+                }
+                main.Draw();
+                if (reflecting) river.Draw();
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                if (audit != null) audit.Data.RetiredRows = rows.RetiredRows;
+#endif
+                collecting = false;
+            }
+            catch
+            {
+                // A failed enrollment can leave scheduled projection readers.
+                // Drain them before returning a failed attempt to the caller.
+                Clear();
+                throw;
+            }
+            finally { if (metal != null && metal.Active) metal.End(); }
+        }
+
+        private void GroupViews()
+        {
+            for (int i = 0; i < projection.Count; ++i) Submit(i);
             int promoted = main.ResolveDetail();
             Close += promoted;
             Medium -= promoted;
-            main.Draw(this);
-            if (reflecting) river.Draw(this);
         }
 
         public void Dispose()
         {
+            if (disposed) return;
+            disposed = true;
+            Clear();
+            metal?.Dispose();
+            projection.Dispose();
             // The shared meshes belong to Resources. Only the paints are local.
-            Object.Destroy(cobalt);
-            Object.Destroy(gold);
-            Object.Destroy(ivory);
-            Object.Destroy(basalt);
+            static void Release(Material paint)
+            {
+#if UNITY_EDITOR
+                if (!Application.isPlaying) { Object.DestroyImmediate(paint); return; }
+#endif
+                Object.Destroy(paint);
+            }
+            Release(cobalt);
+            Release(gold);
+            Release(ivory);
+            Release(basalt);
         }
 
         // A heel may be on the plate while the actor is still on the land
         // roster. Resolve support after submitting both sets to each lens.
-        internal void Ground(RidgeRampSupport.Deck deck,Matrix4x4 inverse,bool deployed) =>
+        internal void Ground(RidgeRampSupport.Deck deck,Matrix4x4 inverse,bool deployed)
+        {
+            if (!collecting) throw new InvalidOperationException("No active company sample.");
             decks.Add((main.Receiver(deck),reflecting ? river.Receiver(deck) : null,inverse,deployed));
+        }
+
+        internal bool EligibleForMetal(int index)
+        {
+            if (!collecting || (uint)index >= (uint)projection.Count)
+                throw new ArgumentOutOfRangeException(nameof(index));
+            ref readonly var actor = ref rows.Current[index].Actor;
+            if (actor.Kind != Hull.Worker || actor.Host != 0 || actor.Slot != 0) return false;
+            // Report membership, including visible opponents, is the grant.
+            // Private owner-only fields never enter the shared draw payload.
+            if (frame.Report.ReportedContact(actor.Id) is not { Health: >0 } contact ||
+                !actor.Equals(new RidgeActorKey(frame.Report,contact)))
+                throw new InvalidOperationException("Worker outside this authorized presentation sample.");
+            ref readonly var walker = ref instances[index];
+            if (walker.Body != (actor.Faction == Side.FarShore ? workerFS : workerCU)) return false;
+            // A worker just outside the ship roster can still have a heel
+            // on its ramp. Keep the per-lens, per-mesh support solver for it.
+            foreach (var item in decks)
+            {
+                var local = item.inverse * walker.Pose;
+                if (item.direct?.Near(local,item.deployed) == true ||
+                    item.reflection?.Near(local,item.deployed) == true) return false;
+            }
+            return true;
+        }
 
         private Vector4 Contact(in Walker walker,Mesh mesh,bool mirror)
         {
@@ -207,16 +414,21 @@ namespace Crossing
         {
             internal struct Row
             {
-                internal int Serial, Direct, Mirror, Motion;
-                internal Side Faction;
+                internal int Direct, Mirror, Motion;
+                internal RidgeActorKey Actor;
                 internal Chassis Body;
-                internal long Sighting;
             }
 
             private Row[] previous = new Row[Capacity];
             internal Row[] Current = new Row[Capacity];
             private readonly Dictionary<int,int> moved = new(Capacity);
             private int count, priorCount;
+
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            internal int RetiredRows => Math.Max(0,priorCount - count);
+            internal bool SameSlot(int index) => index < priorCount &&
+                previous[index].Actor.Equals(Current[index].Actor);
+#endif
 
             internal void Clear()
             {
@@ -232,23 +444,23 @@ namespace Crossing
                 moved.Clear();
             }
 
-            internal int Add(int serial, Side faction, Chassis body, long sighting, out Row last)
+            internal int Add(in RidgeActorKey actor, Chassis body, out Row last)
             {
                 int index = count;
                 if (index == Capacity) throw new InvalidOperationException("Company exceeds the authorized roster.");
                 int slot = index;
-                if (priorCount > 0 && (index >= priorCount || previous[index].Serial != serial))
+                if (priorCount > 0 && (index >= priorCount || previous[index].Actor.Id != actor.Id))
                 {
                     if (moved.Count == 0)
-                        for (int i = 0; i < priorCount; i++) moved.Add(previous[i].Serial,i);
-                    if (!moved.TryGetValue(serial,out slot)) slot = priorCount;
+                        for (int i = 0; i < priorCount; i++) moved.Add(previous[i].Actor.Id,i);
+                    if (!moved.TryGetValue(actor.Id,out slot)) slot = priorCount;
                 }
                 ref var row = ref Current[index];
-                row = new Row { Serial = serial, Faction = faction, Body = body, Sighting = sighting,
+                row = new Row { Actor = actor, Body = body,
                     Direct = -1, Mirror = -1, Motion = -1 };
                 count++;
                 last = slot < priorCount ? previous[slot] : row;
-                if (last.Faction != faction || last.Body != body || last.Sighting != sighting) last = row;
+                if (last.Body != body || !last.Actor.Equals(actor)) last = row;
                 return index;
             }
         }
@@ -288,22 +500,23 @@ namespace Crossing
             private static readonly int Footing = Shader.PropertyToID("_RidgeSupport");
             private static readonly int DeckPose = Shader.PropertyToID("_RidgeDeckPose");
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-            private static readonly bool ProceduralControl =
+            internal static readonly bool ProceduralControl =
                 Environment.GetEnvironmentVariable("CROSSING_PROCEDURAL_WALKERS") == "1";
             private static bool reportedShared, reportedProcedural;
 #endif
             private static readonly int Motion = Shader.PropertyToID("_Motion");
-            private readonly Plane[] planes = new Plane[6];
+            private readonly RidgeCompany company;
             private readonly Walker[] instances;
             private readonly Continuity rows;
             private readonly int[] next = new int[Capacity];
             private MotionHistory? history;
             internal bool Continuous { get; private set; }
 
-            internal View(Walker[] instances, Continuity rows)
+            internal View(RidgeCompany company)
             {
-                this.instances = instances;
-                this.rows = rows;
+                this.company = company;
+                instances = company.instances;
+                rows = company.rows;
             }
 
             private readonly Dictionary<(int x, int z, Side side, int lod, bool shadow, Chassis body), int> cells =
@@ -311,8 +524,9 @@ namespace Crossing
             private readonly (int head, int count)[] chains = new (int,int)[Capacity];
             private readonly Payload?[] payloads = new Payload[Limit+1];
 
-            // The unused tail isn't visible to the shader. The live prefix is
-            // overwritten for every command, including after a sighting cut.
+            // RenderMeshInstanced consumes the live transform prefix, but
+            // MaterialPropertyBlock receives every padded property entry.
+            // Never submit a previous command's tail to another camera or seat.
             private sealed class Payload
             {
                 internal readonly MaterialPropertyBlock Procedural = new(), Posed = new();
@@ -320,6 +534,7 @@ namespace Crossing
                 internal readonly float[] Serial, Stride, Motion, Losses;
                 internal readonly Vector4[] Deck, Plant, Swing, Support;
                 internal MotionHistory.Vectors? Previous;
+                private int live, posed;
 
                 internal Payload(int rows)
                 {
@@ -333,100 +548,78 @@ namespace Crossing
                     Swing = new Vector4[rows];
                     Support = new Vector4[rows];
                 }
+
+                internal void Trim(int n, bool shared)
+                {
+                    // A diagnostic suppression can happen immediately after
+                    // writing a serial, even when no other property was bound.
+                    if (n < Serial.Length) Array.Clear(Serial,n,Serial.Length - n);
+                    if (n < live)
+                    {
+                        int length = live - n;
+                        Array.Clear(Stride,n,length);
+                        Array.Clear(Motion,n,length);
+                        Array.Clear(Losses,n,length);
+                        Array.Clear(Plant,n,length);
+                        Array.Clear(Swing,n,length);
+                        Array.Clear(Support,n,length);
+                    }
+                    live = n;
+                    if (!shared) return;
+                    if (n < posed) Array.Clear(Deck,n,posed - n);
+                    posed = n;
+                }
             }
 
             private Camera lens = null!;
-            private Vector3 eye, forward;
-            private float focalPixels, focalRelative, detailedHeight, articulatedHeight;
-            private bool orthographic, mirror;
+            private bool mirror;
 
-            internal void Clear()
+            internal void Abandon() => Array.Clear(payloads,0,payloads.Length);
+
+            internal void ResetGroups()
             {
                 cells.Clear();
                 detail.Clear();
+            }
+
+            internal void Clear()
+            {
+                ResetGroups();
                 lens = null!;
                 history = null;
             }
 
             internal void Begin(Camera camera, bool primary = false, float seconds = 0, float poseDelta = 0)
             {
-                cells.Clear();
-                detail.Clear();
+                ResetGroups();
                 Continuous = lens == camera;
                 // The motion pass is opt-in. Reflected cells have an independent
                 // camera and never contribute motion to the main temporal image.
                 if (primary && (camera.depthTextureMode & DepthTextureMode.MotionVectors) != 0)
-                    (history ??= new MotionHistory()).Begin(camera, seconds, poseDelta);
+                    (history ??= new MotionHistory()).Begin(camera, seconds, poseDelta, company.DisplayFrame);
                 else history = null;
                 lens = camera;
                 mirror = !primary;
-                eye = camera.transform.position;
-                forward = camera.transform.forward;
-                orthographic = camera.orthographic;
-                float focal = .5f * Mathf.Abs(camera.projectionMatrix.m11);
-                focalPixels = focal * camera.pixelHeight;
-                focalRelative = focal * QualitySettings.lodBias;
-                // Use the same screen-height bias as the prefab LODGroups.
-                // The reflected image and offscreen casters keep their former
-                // cutoffs. Never demote an existing high-resolution inspection.
-                float height = camera.pixelHeight / Mathf.Max(.01f, QualitySettings.lodBias);
-                // At native desktop resolution even an inset jump to 65 m
-                // can leave enough pixels to resolve the hardware.
-                detailedHeight = primary ? Mathf.Clamp(.070f * height, 24, 48) : float.PositiveInfinity;
-                articulatedHeight = primary ? Mathf.Max(8, .022f * height) : float.PositiveInfinity;
-                GeometryUtility.CalculateFrustumPlanes(camera, planes);
             }
 
-            internal RidgeRampSupport? Receiver(RidgeRampSupport.Deck deck) =>
-                deck.For(eye,focalRelative,orthographic);
-
-            internal int Submit(Side faction, Bounds bounds, int index, int prior, float breadth = 0)
+            internal RidgeRampSupport? Receiver(RidgeRampSupport.Deck deck)
             {
-                bool visible = GeometryUtility.TestPlanesAABB(planes, bounds);
-                if (!visible)
-                {
-                    // Keep nearby offscreen casters only in the shadow pass.
-                    // The 1.02 m crown projects ~2 m in the valley sun or up
-                    // to 3.14 m along the deck under the 3.58 m work lights.
-                    bounds.Expand(new Vector3(6.6f, 0, 6.6f));
-                    if (!GeometryUtility.TestPlanesAABB(planes, bounds)) return Hidden;
-                }
+                var view = mirror ? company.projection.Reflection : company.projection.Primary;
+                return deck.For(view.Eye,view.FocalRelative,view.Orthographic);
+            }
 
-                Vector3 center = bounds.center;
-                float depth = orthographic ? 1 : Mathf.Max(.01f, Vector3.Dot(forward, center - eye));
-                float pixelsPerMetre = focalPixels / depth;
-                ref readonly var walker = ref instances[index];
-                var body = walker.Body;
-                var profile = body.Policy;
-                float projected = bounds.size.y * (profile.Pixels ? pixelsPerMetre : focalRelative / depth);
-                // Hysteresis follows the unit's ID across cells, regardless of
-                // submission order. Full rig for inspection, articulated hull
-                // at command scale, cut-down silhouette only at tiny sizes.
-                // Only the same sighting on the immediately preceding frame
-                // can supply hysteresis. The shader keeps its stable gait ID.
-                if (!Continuous) prior = -1;
-                int lod = profile.Select(projected,prior,!visible,mirror);
-                if (lod == profile.Count)
+            internal int Submit(Side faction,int index,in RidgeProjectionJobs.Decision result)
+            {
+                if (result.Pass == RidgeProjectionJobs.Pass.Hidden)
                 {
-                    Remember(index,lod,false);
+                    if (result.Level >= 0) Remember(index,result.Level);
                     return Hidden;
                 }
-                if (visible && !mirror && profile.Pixels && body.Articulated >= 0 && lod > body.Articulated &&
-                    projected >= articulatedHeight * (prior >= 0 && prior <= body.Articulated ? AssistHysteresis : 1))
-                    lod = body.Articulated;
-                int x = Mathf.FloorToInt(center.x / 12), z = Mathf.FloorToInt(center.z / 12);
-                // The inspection budget upgrades only the immediate neighbour
-                // of the finest level. A distant proxy never skips a tier.
-                if (visible && !mirror && profile.Pixels && lod == 1 &&
-                    Mathf.Max(bounds.size.y, breadth) * pixelsPerMetre >= detailedHeight * (prior == 0 ? AssistHysteresis : 1))
-                {
-                    // Prioritize the formation under the reticle. Break ties by
-                    // stable ID and favour the last frame through small pans.
-                    float cost = (center - eye - forward * depth).sqrMagnitude + .04f * depth * depth;
-                    detail.Add((prior == 0 ? cost * .9f : cost, walker.Serial, index, x, z, faction));
-                }
-                else Group(index, x, z, faction, lod, !visible);
-                return visible ? lod : Shadow;
+                bool shadow = result.Pass == RidgeProjectionJobs.Pass.Shadow;
+                if (result.Pass == RidgeProjectionJobs.Pass.Inspection)
+                    detail.Add((result.Priority,instances[index].Serial,index,result.X,result.Z,faction));
+                else Group(index,result.X,result.Z,faction,result.Level,shadow);
+                return shadow ? Shadow : result.Level;
             }
 
             internal int ResolveDetail()
@@ -442,22 +635,18 @@ namespace Crossing
                 return promoted;
             }
 
-            private void Remember(int index, int lod, bool vectors)
+            private void Remember(int index, int lod)
             {
                 ref var row = ref rows.Current[index];
                 if (mirror) row.Mirror = lod;
-                else
-                {
-                    row.Direct = lod;
-                    row.Motion = vectors ? index : -1;
-                }
+                else row.Direct = lod;
             }
 
             private void Group(int index, int x, int z, Side faction, int lod, bool shadow)
             {
                 ref var walker = ref instances[index];
-                Remember(index,lod,!shadow && history != null);
-                history?.Invalidate(index);
+                Remember(index,lod);
+                if (company.metal != null && company.metal.Active && company.metal.Selected[index]) return;
                 var cell = (x, z, faction, lod, shadow, walker.Body);
                 if (!cells.TryGetValue(cell,out int slot))
                 {
@@ -470,7 +659,34 @@ namespace Crossing
                 chain = (index,chain.count + 1);
             }
 
-            internal void Draw(RidgeCompany company)
+            internal Camera Lens => lens;
+            internal bool Vectors => history != null;
+
+            internal RenderParams Parameters(Material paint,ShadowCastingMode shadows) =>
+                new RenderParams(paint)
+                {
+                    camera = lens, layer = 8, shadowCastingMode = shadows,
+                    receiveShadows = true, lightProbeUsage = LightProbeUsage.Off
+                };
+
+            internal RidgeMetalPose Pack(int index,bool primary)
+            {
+                ref readonly var walker = ref instances[index];
+                var old = MotionHistory.Frame.Cut(walker.Pose);
+                if (primary && history != null)
+                {
+                    int level = rows.Current[index].Direct;
+                    int motionClass = walker.Body.Policy.motion[level];
+                    old = history.Record(index,walker,walker.Body.Levels[level],
+                        motionClass == 2 ? 0 : walker.Motion,default,motionClass == 1);
+                    rows.Current[index].Motion = index;
+                }
+                return new RidgeMetalPose(walker.Pose,walker.Serial,walker.Stride,walker.Motion,walker.Loss,
+                    walker.Deck,walker.Plane,walker.Flight,default,
+                    old.Pose,old.Gait,old.Deck,old.Plant,old.Swing,old.Support);
+            }
+
+            internal void Draw()
             {
                 foreach (var pair in cells)
                 {
@@ -485,23 +701,18 @@ namespace Crossing
                     // Layer 8 also keeps the walkers out of the static deck probe.
                     Material paint = body.Heavy ? (shore ? company.basalt : company.ivory)
                         : (shore ? company.gold : company.cobalt);
-                    var draw = new RenderParams(paint)
-                    {
-                        camera = lens, layer = 8,
-                        shadowCastingMode = cell.shadow ? ShadowCastingMode.ShadowsOnly
-                            : caster == cell.lod ? ShadowCastingMode.On : ShadowCastingMode.Off,
-                        receiveShadows = true, lightProbeUsage = LightProbeUsage.Off
-                    };
-                    Batch(company,draw,levels[cell.lod],body.Policy.motion[cell.lod],chains[pair.Value]);
+                    var draw = Parameters(paint,cell.shadow ? ShadowCastingMode.ShadowsOnly
+                        : caster == cell.lod ? ShadowCastingMode.On : ShadowCastingMode.Off);
+                    Batch(draw,levels[cell.lod],body.Policy.motion[cell.lod],chains[pair.Value]);
                     if (!cell.shadow && caster != cell.lod)
                     {
                         draw.shadowCastingMode = ShadowCastingMode.ShadowsOnly;
-                        Batch(company,draw,levels[caster],body.Policy.motion[caster],chains[pair.Value]);
+                        Batch(draw,levels[caster],body.Policy.motion[caster],chains[pair.Value]);
                     }
                 }
             }
 
-            private void Batch(RidgeCompany company,RenderParams draw,Mesh hull,int motionClass,(int head, int count) chain)
+            private void Batch(RenderParams draw,Mesh hull,int motionClass,(int head, int count) chain)
             {
                 // Class 2 has no articulated pads, regardless of tier index.
                 bool articulated = motionClass != 2;
@@ -510,54 +721,63 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
                 shared &= !ProceduralControl;
                 int submitted = 0;
+                bool usedPose = false;
 #endif
-                int width = PropertyRows(chain.count);
-                var data = payloads[width] ??= new Payload(width);
-                var serial = data.Serial;
                 var vectors = draw.shadowCastingMode == ShadowCastingMode.ShadowsOnly ? null : history;
-                MotionHistory.Vectors? previous = null;
-                if (vectors != null)
+                if (vectors != null) draw.motionVectorMode = MotionVectorGenerationMode.Object;
+                int cursor = chain.head, remaining = chain.count;
+                while (cursor >= 0)
                 {
-                    draw.motionVectorMode = MotionVectorGenerationMode.Object;
-                    previous = data.Previous ??= new MotionHistory.Vectors(width);
-                }
-                draw.matProps = shared ? previous?.Posed ?? data.Posed : previous?.Procedural ?? data.Procedural;
-                int n = 0;
-                for (int i = chain.head; i >= 0; i = next[i])
-                {
-                    ref Walker walker = ref instances[i];
-                    data.Poses[n] = walker.Pose;
-                    serial[n] = walker.Serial;
-                    if (shared) data.Deck[n] = walker.Deck;
-                    data.Stride[n] = walker.Stride;
-                    data.Losses[n] = walker.Loss;
-                    data.Plant[n] = walker.Plane;
-                    data.Swing[n] = walker.Flight;
-                    data.Support[n] = support ? company.Contact(walker,hull,mirror) : default;
-                    data.Motion[n] = articulated ? walker.Motion : 0;
-                    vectors?.Record(previous!,i,n,walker,hull,data.Motion[n],data.Support[n],shared);
-                    n++;
-                    if (n == width)
+                    // A limit+1 chain needs a full command and one row. Keep
+                    // the original linked-list order and each mesh's bounds.
+                    int width = PropertyRows(remaining);
+                    var data = payloads[width] ??= new Payload(width);
+                    var serial = data.Serial;
+                    MotionHistory.Vectors? previous = vectors == null ? null :
+                        data.Previous ??= new MotionHistory.Vectors(width);
+                    draw.matProps = shared ? previous?.Posed ?? data.Posed : previous?.Procedural ?? data.Procedural;
+                    int n = 0;
+                    while (cursor >= 0 && n < width)
                     {
-                        Submit(draw,hull,n,data,previous,shared);
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                        submitted += n;
-#endif
-                        n = 0;
+                        int i = cursor;
+                        cursor = next[i];
+                        remaining--;
+                        ref Walker walker = ref instances[i];
+                        data.Poses[n] = walker.Pose;
+                        serial[n] = walker.Serial;
+                        if (shared) data.Deck[n] = walker.Deck;
+                        data.Stride[n] = walker.Stride;
+                        data.Losses[n] = walker.Loss;
+                        data.Plant[n] = walker.Plane;
+                        data.Swing[n] = walker.Flight;
+                        data.Support[n] = support ? company.Contact(walker,hull,mirror) : default;
+                        data.Motion[n] = articulated ? walker.Motion : 0;
+                        if (vectors != null)
+                        {
+                            vectors.Record(previous!,i,n,walker,hull,data.Motion[n],data.Support[n],shared);
+                            // A shadow, reflection or suppressed row has no
+                            // primary draw and cannot publish a history slot.
+                            rows.Current[i].Motion = i;
+                        }
+                        n++;
                     }
+                    if (n == 0) continue;
+                    Submit(draw,hull,n,data,previous,shared);
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                    submitted += n;
+                    usedPose = draw.matProps == data.Posed || draw.matProps == previous?.Posed;
+#endif
                 }
-                if (n != 0) Submit(draw,hull,n,data,previous,shared);
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
                 // A diagnostic inspection may suppress every member of a cell.
                 // Only class 1 can exercise both paths. Report the block actually submitted.
-                if (motionClass == 1 && submitted + n > 0)
+                if (motionClass == 1 && submitted > 0)
                 {
-                    bool usedPose = draw.matProps == data.Posed || draw.matProps == previous?.Posed;
                     ref bool reported = ref (usedPose ? ref reportedShared : ref reportedProcedural);
                     if (!reported)
                     {
                         reported = true;
-                        Debug.Log($"Ridge walker pose {(usedPose ? "shared" : "procedural")} class={motionClass} instances={submitted+n}");
+                        Debug.Log($"Ridge walker pose {(usedPose ? "shared" : "procedural")} class={motionClass} instances={submitted}");
                     }
                 }
 #endif
@@ -567,9 +787,12 @@ namespace Crossing
             // The same path submits main, shadow and reflected cells.
             private void Submit(RenderParams draw, Mesh hull, int n, Payload data, MotionHistory.Vectors? vectors, bool shared)
             {
+                // Keep the transform array and property block together until
+                // the Unity call returns. No deferred work borrows this storage.
                 var properties = draw.matProps!;
                 var serial = data.Serial;
                 var poses = data.Poses;
+                data.Trim(n,shared);
                 if (shared) properties.SetVectorArray(DeckPose,data.Deck);
                 properties.SetFloatArray(Identity, serial);
                 properties.SetFloatArray(Stride, data.Stride);
@@ -578,19 +801,33 @@ namespace Crossing
                 properties.SetVectorArray(Plant,data.Plant);
                 properties.SetVectorArray(Swing,data.Swing);
                 properties.SetVectorArray(Footing,data.Support);
-                if (vectors != null) vectors.Draw(draw,hull,n);
+                vectors?.Bind(properties,n);
+#if UNITY_EDITOR
+                if (company.inspect != null) company.inspect(draw,hull,n);
+                else
+#endif
+                if (vectors != null) Graphics.RenderMeshInstanced(draw,hull,0,vectors.Transforms,n);
                 else Graphics.RenderMeshInstanced(draw, hull, 0, poses, n);
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                if (company.audit != null)
+                {
+                    ref var totals = ref company.audit.Data;
+                    ref var pass = ref (mirror ? ref totals.Mirror : ref totals.Direct);
+                    pass.Submit(n,serial.Length,draw.shadowCastingMode == ShadowCastingMode.ShadowsOnly,shared,vectors != null);
+                }
+#endif
             }
 
             // Keep only the preceding main-lens draw, indexed by the same
             // sighting and chassis key as hysteresis. No lookup by draw order.
             private sealed class MotionHistory
             {
-                private struct Frame
+                internal struct Frame
                 {
                     internal Mesh? Hull;
                     internal Matrix4x4 Pose;
                     internal Vector4 Gait, Deck, Plant, Swing, Support;
+                    internal static Frame Cut(Matrix4x4 pose) => new Frame { Pose=pose, Gait=new Vector4(0,0,0,-1) };
                 }
                 // Field names are Unity's RenderMeshInstanced contract.
                 internal struct TransformPair
@@ -608,6 +845,7 @@ namespace Crossing
                     internal readonly MaterialPropertyBlock Posed = new(), Procedural = new();
                     internal readonly TransformPair[] Transforms;
                     internal readonly Vector4[] Gait, Deck, Plant, Swing, Support;
+                    private int live;
 
                     internal Vectors(int rows)
                     {
@@ -619,15 +857,23 @@ namespace Crossing
                         Support = new Vector4[rows];
                     }
 
-                    internal void Draw(RenderParams draw, Mesh hull, int n)
+                    internal void Bind(MaterialPropertyBlock props, int n)
                     {
-                        var props = draw.matProps!;
+                        if (n < live)
+                        {
+                            int length = live - n;
+                            Array.Clear(Gait,n,length);
+                            Array.Clear(Deck,n,length);
+                            Array.Clear(Plant,n,length);
+                            Array.Clear(Swing,n,length);
+                            Array.Clear(Support,n,length);
+                        }
+                        live = n;
                         props.SetVectorArray(OldGait,Gait);
                         props.SetVectorArray(OldDeck,Deck);
                         props.SetVectorArray(OldPlant,Plant);
                         props.SetVectorArray(OldSwing,Swing);
                         props.SetVectorArray(OldSupport,Support);
-                        Graphics.RenderMeshInstanced(draw,hull,0,Transforms,n);
                     }
                 }
 
@@ -638,25 +884,21 @@ namespace Crossing
                 private float time;
                 private bool continuous;
 
-                internal void Begin(Camera camera, float seconds, float poseDelta)
+                internal void Begin(Camera camera, float seconds, float poseDelta, int displayFrame)
                 {
                     var pixels = new Vector2Int(camera.pixelWidth,camera.pixelHeight);
                     var matrix = camera.nonJitteredProjectionMatrix;
                     bool cut = camera.TryGetComponent<UniversalAdditionalCameraData>(out var data) && data.resetHistory;
-                    continuous = !cut && frame >= 0 && frame + 1 == Time.frameCount && size == pixels &&
+                    continuous = !cut && frame >= 0 && frame + 1 == displayFrame && size == pixels &&
                         projection == matrix && seconds >= time && seconds - time <= poseDelta + 1f / Duel.Rate;
                     (before,now) = (now,before);
-                    frame = Time.frameCount;
+                    frame = displayFrame;
                     time = seconds;
                     projection = matrix;
                     size = pixels;
                 }
 
-                // A diagnostic omission or a shadow-only draw must not leave a
-                // reusable entry from the previous use of this double buffer.
-                internal void Invalidate(int index) => now[index].Hull = null;
-
-                internal void Record(Vectors data, int index, int n, in Walker walker, Mesh hull, float weight, Vector4 pads, bool shared)
+                internal Frame Record(int index,in Walker walker,Mesh hull,float weight,Vector4 pads,bool shared)
                 {
                     now[index] = new Frame {
                         Hull = hull, Pose = walker.Pose, Gait = new Vector4(walker.Stride,weight,walker.Loss,time),
@@ -665,10 +907,15 @@ namespace Crossing
                     bool valid = continuous && walker.Prior >= 0 && before[walker.Prior].Hull == hull;
                     // A negative display time forces zero screen velocity, even
                     // when the camera moved. Never upload a departed sighting.
-                    var old = valid ? before[walker.Prior] : default;
+                    return valid ? before[walker.Prior] : Frame.Cut(walker.Pose);
+                }
+
+                internal void Record(Vectors data, int index, int n, in Walker walker, Mesh hull, float weight, Vector4 pads, bool shared)
+                {
+                    var old = Record(index,walker,hull,weight,pads,shared);
                     data.Transforms[n].objectToWorld = walker.Pose;
-                    data.Transforms[n].prevObjectToWorld = valid ? old.Pose : walker.Pose;
-                    data.Gait[n] = valid ? old.Gait : new Vector4(0,0,0,-1);
+                    data.Transforms[n].prevObjectToWorld = old.Pose;
+                    data.Gait[n] = old.Gait;
                     data.Deck[n] = old.Deck;
                     data.Plant[n] = old.Plant;
                     data.Swing[n] = old.Swing;

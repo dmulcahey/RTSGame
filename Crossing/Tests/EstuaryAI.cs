@@ -54,7 +54,7 @@ namespace Crossing
         // on this report, while distance and firing lines depend on the actor.
         private static void EstuaryPriorities(int seat,RidgeMap chart,RidgeConfig setup)
         {
-            int rival=RidgeSeats.Rival(seat),sign=seat==0 ? 1 : -1,next=0;
+            int rival=(1-seat),sign=seat==0 ? 1 : -1,next=0;
             var v=new DuelView{Seat=seat,Config=setup,Layout=chart.WithSites(Array.Empty<RidgeSite>())};
             Contact Row(int owner,Hull kind,int offset) => new Contact
             {

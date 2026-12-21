@@ -54,29 +54,40 @@ namespace Crossing
             }
         }
 
+        // Both chains belong to one survey. Detach them before either is
+        // resized or retired, and publish only after all writes are submitted.
+        private static void Detach(Material stone)
+        {
+            stone.SetFloat("_ParcelLod",0);
+            stone.SetTexture("_ParcelTint",null);
+            stone.SetTexture("_ParcelRelief",null);
+        }
+
+        internal static void Release(Material stone,RenderTexture? tint,RenderTexture? relief)
+        {
+            Detach(stone);
+            if (tint!=null) tint.Release();
+            if (relief!=null) relief.Release();
+        }
+
         internal static void Compose(Mode mode,RidgeMap layout,Material stone,Texture2D? parcels,Texture2D? soil,
             List<(MeshCollider surface,Rect area)> ridges,List<Object> owned,
             ref RenderTexture? parcelTint,ref RenderTexture? parcelRelief)
         {
-            stone.SetFloat("_ParcelLod",0);
             if (mode==Mode.Detail || !layout.Wilds || parcels==null || soil==null)
             {
-                if (mode!=Mode.Reference)
-                {
-                    stone.SetTexture("_ParcelTint",null);
-                    stone.SetTexture("_ParcelRelief",null);
-                    if (parcelTint!=null) parcelTint.Release();
-                    if (parcelRelief!=null) parcelRelief.Release();
-                    if (mode==Mode.Detail) Debug.Log("Public ground detail only");
-                }
+                Release(stone,parcelTint,parcelRelief);
+                if (mode==Mode.Detail) Debug.Log("Public ground detail only");
                 return;
             }
             int pass=stone.FindPass("ParcelSurvey");
             if (pass<0 || SystemInfo.supportedRenderTargetCount<2)
             {
+                Release(stone,parcelTint,parcelRelief);
                 Debug.LogWarning("No public ground pass or second colour target. Retaining detailed field materials.");
                 return;
             }
+            Detach(stone);
             var plan=new Plan(parcels.width,parcels.height,stone.GetVector("_RouteExtent"),
                 stone.GetFloat("_ParcelDepth"),mode);
             int width=plan.Columns, height=plan.Rows;
@@ -106,11 +117,13 @@ namespace Crossing
             static bool Ready(RenderTexture target) => target.IsCreated() || target.Create();
             if (!Ready(tint) || !Ready(relief))
             {
+                Release(stone,tint,relief);
                 Debug.LogWarning("Ground survey textures unavailable. Retaining detailed field materials.");
                 return;
             }
 
             RenderTexture? fullTint=null, fullRelief=null, depth=null;
+            bool submitted=false;
             try
             {
                 if (plan.FirstMip!=0)
@@ -167,12 +180,14 @@ namespace Crossing
                     }
                 }
                 Graphics.ExecuteCommandBuffer(bake);
+                submitted=true;
             }
             finally
             {
                 if (depth!=null) RenderTexture.ReleaseTemporary(depth);
                 if (fullRelief!=null) RenderTexture.ReleaseTemporary(fullRelief);
                 if (fullTint!=null) RenderTexture.ReleaseTemporary(fullTint);
+                if (!submitted) Release(stone,tint,relief);
             }
             stone.SetTexture("_ParcelTint",tint);
             stone.SetTexture("_ParcelRelief",relief);

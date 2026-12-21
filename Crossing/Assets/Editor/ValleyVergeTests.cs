@@ -68,7 +68,7 @@ namespace Crossing.Editor
                 int lastColumn=(map.LandMargin-map.NearEdge-1)/Span;
                 int lastRow=(map.NorthEnd+RidgeCoast.Slope-RidgeLayout.SouthY+map.Bottom-1)/Span;
                 int edgeRoots=0;
-                for (int bank=0;bank<RidgeMap.Players;bank++)
+                for (int bank=0;bank<RidgeMap.Banks;bank++)
                 {
                     edgeRoots+=Draw(714239,lastColumn,1,bank).Count;
                     edgeRoots+=Draw(714239,2,lastRow,bank).Count;

@@ -23,9 +23,8 @@ namespace Crossing
         private Workers? workers;
         private RidgeMotion.ReportGroups? groups;
         private Dictionary<int, Fitting> live = new(Limit), next = new(Limit);
-        private int seat = -1;
-        private bool audience;
-        private Side own;
+        private DuelView? report;
+        private RidgePresentationFrame frame;
         private float time;
         private int retired;
         private RidgeScaleSnapshot scale = RidgeScale.Default;
@@ -75,6 +74,8 @@ namespace Crossing
 
         public void Begin(DuelView? view,RidgeMotion.ReportGroups current)
         {
+            if(view!=null && current.Frame.Report!=null && !ReferenceEquals(view,current.Frame.Report))
+                throw new InvalidOperationException("Equipment and pose require the same report.");
             if (view != null && scale.PhysicalRevision != view.Layout.Scale.PhysicalRevision)
             {
                 Draw(); // Retire against the outgoing pools before replacing their fits.
@@ -83,37 +84,36 @@ namespace Crossing
                 scale = view.Layout.Scale;
             }
             groups = current;
-            if (view != null && (retired != view.EffectsThrough || seat != view.Seat || own != view.Own || audience!=view.PublicAudience))
+            // The only sample without an actor can fall between two reads
+            // of a held tick. Retire its state when the reader missed a frame.
+            if (view != null && (retired != view.EffectsThrough || report==null ||
+                (frame.Report!=null ? !current.Frame.Follows(frame) : !RidgeSelection.SameSession(report,view))))
             {
                 foreach (var item in live.Values) item.Reset();
                 retired = view.EffectsThrough;
             }
-            audience=view?.PublicAudience==true;
-            seat = view?.Seat ?? -1;
+            report=view;
+            frame=view==null ? default : current.Frame;
             if (view == null)
             {
                 // RidgeField can return straight to the lobby without Draw.
                 Draw();
                 return;
             }
-            own = view.Own;
             time = Shader.GetGlobalFloat(FieldTime);
         }
 
         public Vector4 Add(Contact unit, Side faction, Vector3 position, Quaternion heading,
                            float distance, float weight, Vector3 aim = default)
         {
-            if (seat < 0 || unit.Health <= 0 ||
+            if (report==null || unit.Health <= 0 ||
                 unit.Kind is not (Hull.Worker or Hull.Heavy or Hull.Patrol or Hull.Scout))
                 return default;
 
-            var fitting = Bind(unit.Id, unit.Kind, faction, unit.WorldScale);
-            if (fitting.Sighting != unit.Sighting)
-            {
-                fitting.Reset();
-                fitting.Sighting = unit.Sighting;
-            }
-            bool reports=audience || unit.Seat==seat && faction==own;
+            var key=new RidgeActorKey(report,unit);
+            if(key.Faction!=faction) throw new InvalidOperationException("Walker faction disagrees with the presented seat.");
+            var fitting = Bind(key,unit.WorldScale);
+            bool reports=report.Reports(unit);
             if (unit.Kind == Hull.Worker)
             {
                 // Keep cargo across stops and redirects for the owner and Full Watch.
@@ -130,51 +130,54 @@ namespace Crossing
             return deck;
         }
 
-        internal Vector4 Aboard(Resident passenger, Side faction, Vector3 position, Quaternion heading,
+        internal Vector4 Aboard(in RidgeActorKey passenger, Vector3 position, Quaternion heading,
                                 float distance, float weight, bool worldScale=false)
         {
             // A berth carries identity and role. Stores and weapon state are
             // stowed until the server returns a field contact on disembarkation.
-            var fitting = Bind(passenger.Id, passenger.Kind, faction,worldScale);
-            fitting.Sighting = 0;
-            fitting.Reset();
+            var fitting = Bind(passenger,worldScale);
             var deck = fitting.Pose(passenger.Id, position, heading, distance, weight, time);
             fitting.Posture(false,position,heading,time,surface);
             fitting.Weapon?.Track(position, Vector3.zero, 0, time);
             return deck;
         }
 
-        private Fitting Bind(int id, Hull kind, Side faction,bool worldScale)
+        private Fitting Bind(in RidgeActorKey key,bool worldScale)
         {
             // Most actors keep their fitting. Misses and role changes are
             // the only paths that need the pool for this gauge.
             Fitting fitting;
-            if (live.Remove(id, out var prior))
+            if (live.Remove(key.Id, out var prior))
             {
-                if (prior.Kind==kind && prior.Faction==faction && prior.Fit.Scaled==worldScale)
+                if (prior.Kind==key.Kind && prior.Faction==key.Faction && prior.Fit.Scaled==worldScale)
                     fitting = prior;
                 else
                 {
                     PoolFor(prior.Kind,prior.Faction,prior.Fit.Scaled).Release(prior);
-                    fitting = PoolFor(kind,faction,worldScale).Get();
+                    fitting = PoolFor(key.Kind,key.Faction,worldScale).Get();
                 }
             }
-            else fitting = PoolFor(kind,faction,worldScale).Get();
-            next.Add(id, fitting);
+            else fitting = PoolFor(key.Kind,key.Faction,worldScale).Get();
+            if (!fitting.Key.Equals(key))
+            {
+                fitting.Reset();
+                fitting.Key=key;
+            }
+            next.Add(key.Id, fitting);
             return fitting;
         }
 
         internal RidgeCombatMount? PatrolLeaf(Contact unit) =>
-            live.TryGetValue(unit.Id,out var item) && item.Kind==Hull.Patrol && item.Sighting==unit.Sighting &&
-            item.Faction==Side.FarShore ? item.Weapon : null;
+            report!=null && unit.Kind==Hull.Patrol && CurrentFitting(report,unit) is { Faction:Side.FarShore } item
+                ? item.Weapon : null;
 
         // The shield and retracting tube turn independently of the chassis.
         // Reuse the building picker so both follow the visible LOD and recoil.
         private readonly Dictionary<Mesh,RidgeIndustry.PickMesh> mountedMeshes=new();
         private Fitting? CurrentFitting(DuelView view,Contact unit) =>
-            view.Seat==seat && view.PublicAudience==audience && view.Own==own &&
-            live.TryGetValue(unit.Id,out var item) && item.Kind==unit.Kind && item.Sighting==unit.Sighting &&
-            item.Faction==(unit.Seat==seat ? own : view.Rival) && item.Deck.gameObject.activeInHierarchy ? item : null;
+            report!=null && RidgeSelection.CanReadPose(report,view,unit) &&
+            live.TryGetValue(unit.Id,out var item) && item.Key.Equals(new RidgeActorKey(view,unit)) &&
+            item.Deck.gameObject.activeInHierarchy ? item : null;
 
         internal RidgeIndustry.PickKit? GuardParts(DuelView view,Contact unit)
         {
@@ -200,7 +203,7 @@ namespace Crossing
 
         internal Vector3 CombatPort(DuelView view, Contact unit, Vector3 ground, Vector3 aim)
         {
-            var faction = unit.Seat == view.Seat ? view.Own : view.Rival;
+            var faction = view.FactionOf(unit.Seat);
             if (CurrentFitting(view,unit)?.Weapon is RidgeCombatMount weapon)
                 return weapon.Fire(ground, aim, time);
             return RidgeCombatMount.LastPort(unit.Kind, faction, Fitting.Socket(unit.Kind,faction), ground, aim,unit.WorldScale,unit.Scale);
@@ -332,7 +335,7 @@ namespace Crossing
             private Transform? alloy, rare, secondAlloy, secondRare, pack, support;
             private (int amount, bool rare, int rounds) displayed;
             internal readonly Transform Deck;
-            internal long Sighting;
+            internal RidgeActorKey Key;
             internal readonly RidgeCombatMount? Weapon;
             internal RidgeIndustry.PickKit? Picking;
             internal Transform? Coupling => Kind == Hull.Worker ? pack : Weapon?.Magazine;
@@ -710,7 +713,7 @@ namespace Crossing
             internal void Hide()
             {
                 Deck.gameObject.SetActive(false);
-                Sighting = 0;
+                Key = default;
                 Reset();
             }
         }

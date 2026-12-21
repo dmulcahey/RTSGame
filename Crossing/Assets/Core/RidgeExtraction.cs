@@ -34,10 +34,10 @@ namespace Crossing
             if(actor.Detail.Mode!=FieldOp.None) return "Stop the current assignment first.";
             if(actor.Cargo>0) return actor.Kind==Hull.Sifter ? "Transfer the load first." : "Unload first.";
             var seam=v.Layout.Site(node);
-            if((seam.Seat!=v.Seat || v.Layout.CoastNode(node)) && (!v.Layout.FreePlacement || !v.Observed))
+            if((seam.Seat!=v.Bank || v.Layout.CoastNode(node)) && (!v.Layout.FreePlacement || !v.Observed))
                 return "Bring this deposit into sight.";
             if(v.Amount<=0 ||
-                seam.Type==0 && seam.Seat==v.Seat && node!=HomeNode(v.HomePad))
+                seam.Type==0 && seam.Seat==v.Bank && node!=HomeNode(v.HomePad))
                 return "No material available.";
             leg=HarvestRoute(v,actor,node);
             return leg.Path==null ? "No open approach for this collector." : "";
@@ -118,7 +118,7 @@ namespace Crossing
                 if(mover.Kind==Hull.Sifter)
                 {
                     var rig=new RidgeSite(board.WorldScale,mover.Id,v.Seat,mover.Kind,p.X,p.Y,
-                        board.WorldScale ? RidgeConvoy.Bearing(site.X-p.X,site.Y-p.Y) : 0,board.Scale);
+                        board.WorldScale ? RidgeConvoy.Bearing(site.X-p.X,site.Y-p.Y) : 0,board.Scale,bank:v.Bank);
                     var rear=RidgeConvoy.Door(rig,Hull.Thimble,board.WorldScale ? 3 : i);
                     if(!RidgeConvoy.Fits(board,Hull.Thimble,rear.X,rear.Y) || !board.Visible(p.X,p.Y,rear.X,rear.Y))
                     {
@@ -135,17 +135,17 @@ namespace Crossing
                     traffic=new List<(int,int,int,int)>{ (source.X-r,source.Y-r,source.X+r,source.Y+r) };
                 // The rear is a local socket. Rotating the Sifter rotates
                 // its only receiving bay, even for an idle loaded machine.
-                if(board.WorldScale) Offer(new RidgeSite(source),3);
+                if(board.WorldScale) Offer(new RidgeSite(source,bank:v.Bank),3);
                 else for(int i=0;i<4;i++)
                 {
-                    var p=RidgeConvoy.Door(new RidgeSite(source),mover.Kind,i);
+                    var p=RidgeConvoy.Door(new RidgeSite(source,bank:v.Bank),mover.Kind,i);
                     if(source.NodeId>=0)
                     {
                         var seam=board.Site(source.NodeId);
                         if(Math.Sign(p.X-source.X)!=Math.Sign(source.X-seam.X) ||
                             Math.Sign(p.Y-source.Y)!=Math.Sign(source.Y-seam.Y)) continue;
                     }
-                    Offer(new RidgeSite(source),i);
+                    Offer(new RidgeSite(source,bank:v.Bank),i);
                 }
             }
             else if(node>=0)
@@ -153,7 +153,7 @@ namespace Crossing
                 var seam=board.Site(node);
                 var size=board.Scale.DryOre(seam.Type);
                 var box=board.WorldScale
-                    ? new RidgeSite(node,v.Seat,Hull.Worker,seam.X,seam.Y,size.HalfX,size.HalfY,worldScale:true,scale:board.Scale)
+                    ? new RidgeSite(node,v.Seat,Hull.Worker,seam.X,seam.Y,size.HalfX,size.HalfY,worldScale:true,scale:board.Scale,bank:v.Bank)
                     : new RidgeSite(node,v.Seat,Hull.Worker,seam.X,seam.Y,PadHalfX,NodeHalfZ);
                 for(int i=0;i<(mover.Kind==Hull.Sifter ? 4 : RidgeSite.Faces);i++) Offer(box,i);
             }
@@ -166,10 +166,10 @@ namespace Crossing
             {
                 Stack<(int X,int Y)>? path;
                 if(board.WorldScale && source!=null && (mover.X,mover.Y)!=(p.X,p.Y))
-                    path=ToChute(board,new RidgeSite(source),mover.Kind,mover.X,mover.Y,p.X,p.Y,mover.Heading,null);
+                    path=ToChute(board,new RidgeSite(source,bank:v.Bank),mover.Kind,mover.X,mover.Y,p.X,p.Y,mover.Heading,null);
                 else path=RidgeConvoy.Plan(board,mover.Kind,mover.X,mover.Y,p.X,p.Y,traffic,
                     board.WorldScale ? mover.Heading : -1);
-                if(path==null || !risk && FrontierCampus.Applies(board,v.Seat,mover.X,mover.Y,p.X,p.Y) &&
+                if(path==null || !risk && FrontierCampus.Applies(board,v.Bank,mover.X,mover.Y,p.X,p.Y) &&
                     !v.Safe(mover.Speed,mover.X,mover.Y,path)) continue;
                 return new HarvestLeg(p.Host,p.Face,p.X,p.Y,path);
             }

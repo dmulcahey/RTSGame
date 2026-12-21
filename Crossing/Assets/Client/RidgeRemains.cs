@@ -50,7 +50,7 @@ namespace Crossing
                     shot.TX != w.X || shot.TY != w.Y) continue;
                 foreach (var victim in before.Units)
                     if (victim.Id == w.Id && victim.Health > 0 && victim.Kind == w.Kind)
-                        return new Loss(w, victim.Seat == before.Seat ? before.Own : before.Rival,
+                        return new Loss(w, before.FactionOf(victim.Seat),
                             victim.FaceX == 0 && victim.FaceY == 0 ? Quaternion.identity :
                             Quaternion.LookRotation(new Vector3(victim.FaceX, 0, -victim.FaceY)));
             }
@@ -69,9 +69,8 @@ namespace Crossing
         private void PresentWrecks(DuelView view)
         {
             if (wreckReport == view) return;
-            if (wreckReport != null && (wreckReport.PublicAudience != view.PublicAudience ||
-                wreckReport.Seat != view.Seat || wreckReport.Tick > view.Tick ||
-                wreckReport.Own != view.Own || wreckReport.Rival != view.Rival ||
+            if (wreckReport != null && (!RidgeSelection.SamePerspective(wreckReport,view) ||
+                wreckReport.Tick > view.Tick ||
                 wreckReport.EffectsThrough != view.EffectsThrough || wreckReport.EventSerial > view.EventSerial))
                 ClearWrecks();
             // RidgeField.CutView also calls Present(null) for Audience↔West,

@@ -43,7 +43,7 @@ namespace Crossing
                 while(cursor<units.Length)
                 {
                     var u=units[cursor++];
-                    if(u.Seat!=view.Seat || u.Health<=0 || u.BuildTicks!=0) continue;
+                    if((view.SightMask & (1<<u.Seat))==0 || u.Health<=0 || u.BuildTicks!=0) continue;
                     source=new Source(u.Id,u.X,u.Y,RidgeAdvance.Sight(view,u),true,
                         u.Kind==Hull.Scout && u.Detail.Deployed);
                     return true;
@@ -62,10 +62,10 @@ namespace Crossing
                 if(cursor==units.Length+1)
                 {
                     cursor++;
-                    int relay=RidgeFeature.Service(view.Seat);
-                    if(relay<view.Features.Length && view.Features[relay].Health>0)
+                    int relay=RidgeFeature.Service(view.BankOf(view.Seat));
+                    if(view.Paired && relay<view.Features.Length && view.Features[relay].Health>0)
                     {
-                        var p=view.Layout.ServicePoint(view.Seat);
+                        var p=view.Layout.ServicePoint(view.BankOf(view.Seat));
                         source=new Source(relay,p.X,p.Y,RidgeTactics.Ambient(view.Config,view.Tick,view.Config.RelaySight));
                         return true;
                     }
@@ -92,8 +92,8 @@ namespace Crossing
     internal static class FrontierCampus
     {
         internal const int ReactionSeconds=2;
-        internal static bool Applies(RidgeMap map,int seat,double x,double y,int tx,int ty) =>
-            map.Frontier && Math.Min(y,ty)<MinY && (x<OriginX)==(seat==0) && (tx<OriginX)==(seat==0);
+        internal static bool Applies(RidgeMap map,int bank,double x,double y,int tx,int ty) =>
+            map.Frontier && Math.Min(y,ty)<MinY && RidgeBridgePermit.BankOf(x)==bank && RidgeBridgePermit.BankOf(tx)==bank;
 
         internal static bool Safe(DuelView view,int speed,double x,double y,Stack<(int X,int Y)> path) =>
             Safe(view.Layout,view.Config,view.Seat,view.Units,speed,x,y,path);
@@ -187,7 +187,7 @@ namespace Crossing
         {
             var guns=new List<Contact>();
             foreach(var u in units)
-                if(u.Seat!=worker.Seat && u.Health>0 && u.BuildTicks==0 && Config.Damage(u.Kind)>0 &&
+                if(Hostile(worker.Seat,u.Seat) && u.Health>0 && u.BuildTicks==0 && Config.Damage(u.Kind)>0 &&
                    RidgeVisible(worker.Seat,u))
                     guns.Add(new Contact { Seat=u.Seat,Kind=u.Kind,Health=u.Health,X=u.MapX,Y=u.MapY,
                         WorldScale=layout.WorldScale,Scale=Scale,Heading=u.Heading,FaceX=u.FaceX,FaceY=u.FaceY });
@@ -196,7 +196,7 @@ namespace Crossing
 
         private bool NorthernJob(Unit u) => u.Kind==Hull.Worker && u.Duty==Duty.Off && !Committed(u) &&
             (u.State==Work.Commission || u.State==Work.Gather || u.State==Work.Return) &&
-            FrontierCampus.Applies(layout,u.Seat,u.X,u.Y,u.TargetX,u.TargetY);
+            FrontierCampus.Applies(layout,BankOf(u.Seat),u.X,u.Y,u.TargetX,u.TargetY);
 
         // Committed work takes the ordinary route on both legs. The safety
         // margin remains available to a delegated trip.
@@ -205,7 +205,7 @@ namespace Crossing
             // A standing worker has already checked every sample on its fully
             // observed FieldRoute. Never substitute an unexplored alternative.
             if(Committed(worker) || worker.Duty!=Duty.Off ||
-                !FrontierCampus.Applies(layout,worker.Seat,worker.X,worker.Y,tx,ty))
+                !FrontierCampus.Applies(layout,BankOf(worker.Seat),worker.X,worker.Y,tx,ty))
                 return RidgeRoute(worker,tx,ty);
             if(worker.Speed<=0) return false;
             var path=FrontierCampus.Plan(NorthReport(worker),worker.Speed,worker.X,worker.Y,tx,ty);

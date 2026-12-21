@@ -1,0 +1,98 @@
+#nullable enable
+using System;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+
+namespace Crossing
+{
+    public static partial class DuelChecks
+    {
+        internal static void RosterReplayTools()
+        {
+            var game = MatchFixtures.Create(4);
+            using var recorder = game.Record(2, 1, watch:true);
+            CommitRoster(game);
+            int last = game.SeatCount - 1;
+            var lead = game.View(last).Units.Single(c => c.Seat == last && c.Kind == Hull.Lead);
+            game.Step();
+            var source = recorder.Capture();
+            Require(game.SameFixture(source.Fork(game.Tick)), "Roster fixture did not survive reconstruction");
+
+            var area = Directory.CreateTempSubdirectory("crossing-roster-");
+            string path = Path.Combine(area.FullName, "roster.rcm");
+            ScenarioFiles.Save(path, source.Encode());
+            static JsonElement Query(bool valid, params string[] args)
+            {
+                var stdout = Console.Out;
+                var stderr = Console.Error;
+                using var text = new StringWriter();
+                using var error = new StringWriter();
+                int code;
+                try
+                {
+                    Console.SetOut(text);
+                    Console.SetError(error);
+                    code = ScenarioCommand.Run(args);
+                }
+                finally { Console.SetOut(stdout); Console.SetError(stderr); }
+                Require(code == (valid ? 0 : 2), $"Unexpected replay result for {args[0]}: {error}");
+                if (!valid)
+                {
+                    Require(text.ToString().Length == 0 && error.ToString().Contains("seat", StringComparison.OrdinalIgnoreCase),
+                        "Invalid seat produced output or failed for a different reason");
+                    return default;
+                }
+                return JsonSerializer.Deserialize<JsonElement>(text.ToString());
+            }
+
+            var summary = Query(true, "verify", path);
+            var participants = summary.GetProperty("participants");
+            Require(!summary.GetProperty("paired").GetBoolean() && participants.GetArrayLength() == game.SeatCount &&
+                summary.GetProperty("StartDraw").ValueKind == JsonValueKind.Null &&
+                participants[last].GetProperty("Bank").GetInt32() == game.BankOf(last) &&
+                participants[last].GetProperty("X").GetInt32() == game.Deployment![last].X,
+                "Missing roster identity or start in summary");
+            var recent = Query(true, "replay", path).GetProperty("observations");
+            Require(recent.GetProperty("seats")[last].GetProperty("seat").GetInt32() == last &&
+                recent.GetProperty("ActiveMask").GetInt32() == game.ActiveMask, "Recent report lost a participant");
+            var work = Query(true, "replay", path, "--work-from", "1", "--seat", "3");
+            Require(work.GetProperty("outputs").GetProperty("final").GetString() == source.FinalFingerprint,
+                "Last-seat workload failed to reach the recording endpoint");
+            var why = Query(true, "replay", path, "--why", lead.Id.ToString(), "--field", "Health", "--seat", "3");
+            Require(why.GetProperty("seat").GetInt32() == last && !why.TryGetProperty("observations", out _),
+                "Scoped replay included private reports");
+            Query(false, "replay", path, "--work-from", "1", "--seat", "4");
+            Query(false, "replay", path, "--why", lead.Id.ToString(), "--field", "Health", "--seat", "4");
+
+            string fork = Path.Combine(area.FullName, "fork.rcm");
+            foreach (string policy in new[] { "both", "east", "west", "3,3", "4" })
+                Query(false, "fork", path, "--at", "1", "--ai", policy, "--output", fork);
+            Query(true, "fork", path, "--at", "1", "--ticks", "1", "--ai", "3", "--output", fork);
+            var branch = RecordedMatch.Read(ScenarioFiles.Read(fork));
+            Require(branch.EndTick == game.Tick && branch.InputCount > 0 && branch.Inputs.All(i => i.Seat == last),
+                "Fresh branch drove a different participant");
+            var all = ScenarioCommand.Branch(source, 1, -1, 1, "all");
+            all.Verify();
+            Require(all.EndTick == game.Tick, "All-seat branch did not advance");
+
+            const string script = @"{""version"":1,""tick"":1,""perspective"":3,""ai"":[0,1,2,3],
+                 ""actors"":{""lead"":{""kind"":""Lead"",""seat"":3}},
+                 ""steps"":[{""expect"":{""lead.Seat"":3,""count.3.Lead"":1,""view.SeatCount"":4}},
+                          {""order"":{""seat"":3,""unit"":""lead"",""action"":""Stop""}},
+                          {""perspective"":2},{""expect"":{""view.Seat"":2}}]}";
+            ScenarioScript.Run(script, source).Verify();
+            var pair = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore);
+            using var paired = pair.Record();
+            Require(!pair.SameFixture(game) && !game.SameFixture(pair), "Paired and roster fixtures were interchangeable");
+            string pairPath = Path.Combine(area.FullName, "pair.rcm");
+            ScenarioFiles.Save(pairPath, paired.Capture().Encode());
+            Query(false, "replay", pairPath, "--work-from", "0", "--seat", "2");
+            const string bad = @"{""version"":1,""tick"":0,""steps"":[{""expect"":{""count.2.*"":0}}]}";
+            try { ScenarioScript.Run(bad, paired.Capture()); throw new Exception("A nonexistent seat counted as empty"); }
+            catch (InvalidDataException e) when (e.Message.Contains("seat 2")) { }
+            area.Delete(true);
+            Console.WriteLine("PASS roster summaries, replay perspectives, fresh forks, scripts and paired boundaries");
+        }
+    }
+}

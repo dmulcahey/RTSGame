@@ -14,6 +14,30 @@ namespace Crossing.Editor
             if (!valid) throw new InvalidOperationException(message);
         }
 
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void SignalStylesFollowPublicBanksAcrossViewerChanges()
+        {
+            var pair=new DuelView().PairedView();
+            pair.SwitchPairedViewer(1);
+            Check(ValleyScene.SignalStyle(pair,0)==Side.Custodians &&
+                ValleyScene.SignalStyle(pair,1)==Side.FarShore &&
+                pair.Controls(1) && !pair.Controls(0) && pair.Hostile(0) && !pair.Hostile(1),
+                "Changing viewer changed the paired bank styles or kept the old grants.");
+            var roster=new RidgeRoster(
+                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,1),
+                new RidgeParticipant(1,1,Side.FarShore,RidgeController.Human,1),
+                new RidgeParticipant(2,0,Side.FarShore,RidgeController.Computer,0));
+            for (int seat=0;seat<roster.Count;seat++)
+            {
+                var report=new DuelView { Seat=seat }.WithRoster(roster);
+                Check(ValleyScene.SignalStyle(report,0)==Side.FarShore &&
+                    ValleyScene.SignalStyle(report,1)==Side.Custodians,
+                    "Signal style followed the observer or a seat index instead of the surveyed bank.");
+            }
+        }
+
         private static Plane[] Box(float left,float right) => new[] {
             new Plane(Vector3.right,-left),new Plane(Vector3.left,right),
             new Plane(Vector3.up,3),new Plane(Vector3.down,24),
@@ -499,7 +523,7 @@ namespace Crossing.Editor
                     field.ChangedSites==0,"Appending sites shifted previous decisions.");
                 field.ClearOccupied();
                 Verify(false,close.ToArray(),Far());
-                var view=new DuelView();
+                var view=new DuelView().PairedView();
                 var drive=new Vector4(0,2,20,1);
                 field.Occupied(view,Span<float>.Empty,drive);
                 Verify(false,outside,none);

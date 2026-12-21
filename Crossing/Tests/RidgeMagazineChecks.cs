@@ -67,7 +67,7 @@ namespace Crossing
                 d.View(0).Passages[0].Health == bridge && Actor(d,1,witness).Health == RidgeStats.Hits(Hull.Worker),
                 "Bridge got a free, missing or duplicate shot");
 
-            for (int seat=0;seat<RidgeMap.Players;seat++)
+            for (int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 CourierTerms(seat);
                 CourierInterruption(seat);

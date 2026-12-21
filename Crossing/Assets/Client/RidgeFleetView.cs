@@ -20,6 +20,7 @@ namespace Crossing
         private Dictionary<int,Display> live = new(), next = new();
         private readonly Transform?[] shoals = new Transform?[RidgeCoast.ShoalCount];
         private DuelView? previous;
+        private RidgePresentationFrame priorFrame;
         private RidgeScaleSnapshot scale = RidgeScale.Default;
 
         internal Vector3? DamagePoint(Contact target) =>
@@ -143,6 +144,7 @@ namespace Crossing
             live.Clear();
             foreach(var shoal in shoals) if(shoal!=null) Show(shoal,false);
             previous=null;
+            priorFrame=default;
         }
 
         internal void Present(DuelView? v,RidgeMotion motion)
@@ -160,12 +162,11 @@ namespace Crossing
                 dockSockets.Clear();
                 scale = v.Layout.Scale;
             }
-            if(previous!=null && (motion.NewSession || previous.Layout.Survey!=v.Layout.Survey ||
-                                  previous.PublicAudience!=v.PublicAudience || previous.Seat!=v.Seat ||
+            if(previous!=null && (!motion.Frame.Follows(priorFrame) ||
                                   previous.EffectsThrough!=v.EffectsThrough)) Clear();
             foreach(var c in motion.Groups.Fleet)
             {
-                var faction=c.Seat==v.Seat ? v.Own : v.Rival;
+                var faction=v.FactionOf(c.Seat);
                 DuelView? prior=null;
                 if(live.TryGetValue(c.Id,out var item))
                 {
@@ -189,6 +190,7 @@ namespace Crossing
             (live,next)=(next,live);
             PresentShoals(v);
             previous=v;
+            priorFrame=motion.Frame;
         }
 
         // These are exposed crowns above a wet seam. No stock indicator,
@@ -249,11 +251,11 @@ namespace Crossing
         {
             depth=float.PositiveInfinity;
             if(!Afloat(c.Kind) || c.Health<=0) return false;
-            var faction=c.Seat==v.Seat ? v.Own : v.Rival;
+            var faction=v.FactionOf(c.Seat);
             var centre=Centre(v.Layout,c);
             var rotation=Quaternion.Euler(0,Heading(v.Layout,c,0),0);
             Display? ferry=null;
-            if(previous!=null && previous.Seat==v.Seat && previous.Own==v.Own && previous.PublicAudience==v.PublicAudience &&
+            if(previous!=null && RidgeSelection.CanReadPose(previous,v,c) &&
                live.TryGetValue(c.Id,out var ship) && c.SameSighting(ship.Observed) && ship.Side==faction)
             {
                 centre=ship.Root.position;
@@ -316,7 +318,7 @@ namespace Crossing
             a.y=0;
             a.Normalize();
             ground.y=Water;
-            var faction=c.Seat==v.Seat ? v.Own : v.Rival;
+            var faction=v.FactionOf(c.Seat);
             var factor=v.Layout.WorldScale ? RidgeKit.Factor(v.Layout.Scale.For(faction,c.Kind)) : Vector3.one;
             if(c.Kind==Hull.Dock)
             {

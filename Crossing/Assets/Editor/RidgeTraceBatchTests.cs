@@ -34,8 +34,8 @@ namespace Crossing.Editor
         public void CapturedShotsUseTheObservedTickWhileOrdinaryPlayInterpolates()
         {
             // Empty authorized views isolate the real clock without terrain samples.
-            var before = new DuelView { Tick = 60 };
-            var shot = new DuelView { Tick = 61 };
+            var before = new DuelView { Tick = 60 }.PairedView();
+            var shot = new DuelView { Tick = 61 }.PairedView();
             foreach (float delta in new[] { 0f, 1f / 120, 1f / Duel.Rate, .1f })
             {
                 var motion = new RidgeMotion();
@@ -53,7 +53,7 @@ namespace Crossing.Editor
             ordinary.Advance(before, null!, .1f, 0, false);
             Assert.AreEqual(.45f / Duel.Rate, ordinary.Advance(shot, null!, .5f / Duel.Rate, 0, false), .000001f);
             Assert.AreEqual(60.45f / Duel.Rate, ordinary.Seconds, .000001f);
-            Assert.AreEqual(0f, ordinary.Advance(new DuelView { Tick = 61, Seat = 1 }, null!, .1f, 0, true));
+            Assert.AreEqual(0f, ordinary.Advance(new DuelView { Tick = 61, Seat = 1 }.PairedView(), null!, .1f, 0, true));
             Assert.IsTrue(ordinary.NewSession);
             Assert.AreEqual(61f / Duel.Rate, ordinary.Seconds);
         }
@@ -131,7 +131,7 @@ namespace Crossing.Editor
             var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, rules,
                 freePlacement: false, worldScale: false);
             using var history = game.Record();
-            for (int seat = 0; seat < RidgeMap.Players; seat++)
+            for (int seat = 0; seat < game.SeatCount; seat++)
                 Assert.IsTrue(game.Apply(seat, new Directive(Maneuver.Commit, 1)));
             int Guard(int seat) => game.View(seat).Units.First(u => u.Seat == seat && u.Kind == Hull.Patrol).Id;
             int west = Guard(0), east = Guard(1);
@@ -183,7 +183,7 @@ namespace Crossing.Editor
                         Assert.AreSame(victim,RidgeSelection.ImpactTarget(view,null,shot));
                         Assert.IsNull(RidgeSelection.ImpactTarget(again,view,shot));
                     }
-                    var gun = new Gun(actor.Seat == 0, actor.Kind);
+                    var gun = new Gun(view.FactionOf(actor.Seat) == Side.FarShore, actor.Kind);
                     int slot = pool.Add(shot, RidgeField.World(shot.X, shot.Y),
                         RidgeField.World(shot.TX, shot.TY), 20, 0, gun);
                     Assert.GreaterOrEqual(slot, 0);

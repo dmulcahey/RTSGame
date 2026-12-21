@@ -11,8 +11,8 @@ namespace Crossing
         private const int Window = 4;
         private readonly long frequency, step;
         private readonly TextWriter? notices;
-        private readonly long[] heartbeat = new long[RidgeMap.Players];
-        private readonly int[] lastReport = new int[RidgeMap.Players];
+        private readonly long[] heartbeat = new long[RidgeCapacity.PairedSeats];
+        private readonly int[] lastReport = new int[RidgeCapacity.PairedSeats];
         private int late, early;
         private long polls, previous, shortfallAt = -1;
 
@@ -85,16 +85,18 @@ namespace Crossing
         // writer failures. Use simulation tick offsets, never wall-clock phase.
         internal bool CanWait(Duel duel, int seat, long now, bool changed)
         {
+            if (!duel.Participants.Paired || !duel.Player(seat)) throw new ArgumentOutOfRangeException(nameof(seat));
             // A private rival order must not pull this seat off its cadence.
             // Each issuing peer independently fences its own command results.
             if ((changed && duel.Solo) || duel.Winner != -1 || now >= heartbeat[seat]) return false;
             if (duel.Paused) return true;
             if (duel.Tick == 0 || Stride == 1 || duel.Tick - lastReport[seat] >= Stride) return false;
-            return duel.Tick % Stride != seat * Stride / RidgeMap.Players;
+            return duel.Tick % Stride != seat * Stride / RidgeCapacity.PairedSeats;
         }
 
         internal void Reported(int seat, int tick, long now)
         {
+            if ((uint)seat >= heartbeat.Length) throw new ArgumentOutOfRangeException(nameof(seat));
             heartbeat[seat] = now + frequency;
             lastReport[seat] = tick;
         }

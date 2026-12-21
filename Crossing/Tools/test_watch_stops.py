@@ -40,8 +40,10 @@ class StopTests(unittest.TestCase):
         native.parent.mkdir(parents=True)
         metadata.parent.mkdir(parents=True)
         native.write_bytes(b'arm64')
-        payload = b'\xaf\x1b\xb1\xfaReplaySequence StopFingerprint Assembly-CSharp Crossing.Core Crossing.Link'
-        for invalid in (None, payload[4:], payload.replace(b'StopFingerprint', b''), payload.replace(b'ReplaySequence', b'')):
+        payload = b'\xaf\x1b\xb1\xfaReplaySequence CheckStopAudiences StopFingerprint Assembly-CSharp Crossing.Core Crossing.Link Crossing.PlantCommands'
+        for invalid in (None, payload[4:], payload.replace(b'CheckStopAudiences', b''),
+                        payload.replace(b'Crossing.PlantCommands', b''),
+                        payload.replace(b'StopFingerprint', b''), payload.replace(b'ReplaySequence', b'')):
             if invalid is not None:
                 metadata.write_bytes(invalid)
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
@@ -57,6 +59,21 @@ class StopTests(unittest.TestCase):
         other.write_bytes(b'StopFingerprint')
         with self.assertRaisesRegex(ValueError, 'Ambiguous'):
             stops.backend_inputs(self.out)
+
+    def test_mono_requires_the_production_brg_assembly(self):
+        folder = self.out/'Resources/Data/Managed'
+        folder.mkdir(parents=True)
+        paths = [folder/name for name in ('Assembly-CSharp.dll','Crossing.Core.dll','Crossing.Link.dll',
+                                          'Crossing.PlantCommands.dll')]
+        for path in paths[:3]:
+            path.write_bytes(b'ReplaySequence CheckStopAudiences StopFingerprint')
+        with self.assertRaises(ValueError):
+            stops.backend_inputs(self.out)
+        paths[3].write_bytes(b'unrelated native assembly')
+        with self.assertRaises(ValueError):
+            stops.backend_inputs(self.out)
+        paths[3].write_bytes(b'PlantCommands')
+        self.assertEqual(stops.backend_inputs(self.out), paths)
 
     def test_cursor_and_pinned_count(self):
         self.assertEqual(self.ready()['shots'][0]['actor'],3)
@@ -108,6 +125,46 @@ class StopTests(unittest.TestCase):
         plan['privacy'][1] = ['west3', 'east2']
         with self.assertRaisesRegex(ValueError, 'share an operation'):
             self.ready(plan)
+
+    def test_only_the_requested_roster_perspectives_are_authorized(self):
+        paired, maximum = stops.participant_limits()
+        original = dict(SeatCount=maximum, paired=False, CanWatch=True, participants=[
+            dict(Id=i, Bank=0) for i in range(maximum)])
+        receipt = dict(cursor=dict(self.cursor, pov=maximum-1, actors={'hq':dict(
+            self.cursor['actors']['hq'], seat=maximum-1)}), Tick=2, Applied=6, fingerprint='a'*64,
+            original=original)
+        first = dict(name='last', action='seek', cursor=receipt, actor='hq', camera='home')
+        def switch(name, seat):
+            return dict(name=name, action='switch', camera='home', cursor=dict(self.cursor,pov=seat,actors={}))
+        shots = [first, switch('third', paired), switch('home', 0), switch('full', -1),
+                 switch('return', maximum-1)]
+        spec = dict(version=1, shots=shots, expected=[s['name'] for s in shots])
+        names = ['last', 'third', 'home', 'full']
+        for group in ([], [names[:-1]], [names[1:]], [['last','third']], [names+['return']]):
+            with self.subTest(group=group), self.assertRaisesRegex(ValueError, '[Pp]rivacy'):
+                self.ready(dict(spec, privacy=group))
+        spec['privacy'] = [names]
+        plan = self.ready(spec)
+        self.assertEqual((plan['seats'], plan['paired']), (maximum, False))
+        self.assertEqual(plan['privacy'], [dict(names=names)])
+        self.assertEqual(plan['shots'][0]['owner'], maximum-1)
+        short = dict(original, SeatCount=maximum-1, participants=original['participants'][:-1])
+        for delta in (dict(original=short), dict(original=dict(original, CanWatch=False)),
+                      dict(cursor=dict(receipt['cursor'], pov=maximum)),
+                      dict(cursor=dict(receipt['cursor'], actors={'hq':dict(self.cursor['actors']['hq'],seat=maximum)}))):
+            altered = dict(first, cursor=dict(receipt, **delta))
+            with self.assertRaises(ValueError):
+                self.ready(dict(spec, shots=[altered, *shots[1:]]))
+        rows = {s['name']:dict(pov=s['pov'], packet=str(i)*64, contacts=[i+1], owners=[i])
+                for i,s in enumerate(plan['shots'])}
+        rows['full'].update(packet='', contacts=[1,2,3], owners=[0,1,2])
+        stops.check_privacy(names, rows)
+        with self.assertRaisesRegex(ValueError, 'Repeated packet'):
+            stops.check_privacy(names, dict(rows, third=dict(rows['third'], packet=rows['last']['packet'])))
+        with self.assertRaisesRegex(ValueError, 'outside audience'):
+            stops.check_privacy(names, dict(rows, last=dict(rows['last'], contacts=[12])))
+        with self.assertRaisesRegex(ValueError, 'outside audience'):
+            stops.check_privacy(names, dict(rows, last=dict(rows['last'], owners=[1])))
 
     def test_replay_position_and_motion(self):
         shift = dict(name='move',action='step',cursor=dict(self.cursor,tick=3,first=7,applied=7,inputs=0),camera='home')
@@ -181,8 +238,9 @@ class StopTests(unittest.TestCase):
                      plan=identity['sequence'],sourceSha256=self.source,frameSha256=stops.sha(path.read_bytes()),
                      pixelsSha256=stops.sha(image.transpose(Image.Transpose.FLIP_TOP_BOTTOM).tobytes()),
                      tick=2,first=5,applied=6,last=7,pov=0,held=True,paused=True,audience=False,rate=30,
+                     seats=stops.participant_limits()[0], paired=True,
                      seconds=2/30,actor=3,kind='Base',seat=0,x=4,y=8,heading=0,subject=zero,through=1,
-                     serial=1,cue=[1,0,0,0],events=[1],contacts=[3],sight=[2],frame=i,readback=i,rendered=3,
+                     serial=1,cue=[1,0,0,0],events=[1],contacts=[3],owners=[0],sight=[2],frame=i,readback=i,rendered=3,
                      settled=2,authority='f'*64,packet='a'*64,sky='daylight',sun=1,key=dict(zero,w=1),
                      channel=0,environment=0,camera='subject',centre=zero,distance=10,near=.1,far=100,fov=90,
                      eye=dict(x=0,y=10*v,z=-10*v),rotation=dict(x=sin(p/2),y=0,z=0,w=cos(p/2)),
@@ -245,7 +303,8 @@ class StopTests(unittest.TestCase):
         self.assertEqual(result['coverage']['west']['onMesh'],41*61)
         self.assertEqual(result['tiers']['west']['levels'],[('hq',1)])
         for change in (dict(tick=1),dict(applied=5),dict(frame=1,readback=1),dict(through=0),
-                       dict(cue=[1,1,0,0]),dict(contacts=[]),dict(packet=''),dict(actor=25),
+                       dict(cue=[1,1,0,0]),dict(contacts=[]),dict(owners=[1]),dict(owners=[False]),
+                       dict(packet=''),dict(actor=25),
                        dict(seat=1),dict(pov=1),dict(rendered=2),dict(settled=0),dict(eye=dict(x=1,y=2,z=3)),
                        dict(sun=-1),dict(sky=''),dict(projection=[.625,0,.1,0,*self.rows[0]['projection'][4:]]),
                        dict(pixelsSha256='f'*64),dict(frameSha256='e'*64),dict(channel=12)):
@@ -561,8 +620,8 @@ class StopTests(unittest.TestCase):
         player.write_bytes(b'test')
         player.chmod(0o700)
         managed.mkdir(parents=True)
-        for name in ('Assembly-CSharp.dll','Crossing.Core.dll','Crossing.Link.dll'):
-            (managed/name).write_bytes(b'ReplaySequence StopFingerprint')
+        for name in ('Assembly-CSharp.dll','Crossing.Core.dll','Crossing.Link.dll','Crossing.PlantCommands.dll'):
+            (managed/name).write_bytes(b'ReplaySequence CheckStopAudiences StopFingerprint PlantCommands')
 
         def capture(args, folder, config, plan, available):
             available()
@@ -590,7 +649,7 @@ class StopTests(unittest.TestCase):
         self.assertEqual(result['binding'], dict(scope='sequence', player=player_hash))
         self.assertEqual(result['comparison']['binding'], result['binding'])
         original = (first/'identity.json').read_bytes()
-        for name in ('The Crossing','Assembly-CSharp.dll','watch.py','WatchReadbacks.cs','WatchReadbackOrder.cs'):
+        for name in ('The Crossing','Assembly-CSharp.dll','Crossing.PlantCommands.dll','watch.py','WatchReadbacks.cs','WatchReadbackOrder.cs'):
             self.assertIn(name, json.loads(original)['inputs'])
             changed = json.loads(original)
             changed['inputs'][name] = 'a'*64

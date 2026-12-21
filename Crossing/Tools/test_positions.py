@@ -22,9 +22,10 @@ class PositionTests(unittest.TestCase):
                          receipt='stop.json')
         self.stop = dict(Tick=12, Applied=6, RestoredTick=10, fingerprint='F'*64,
                          cursor=dict(tick=12, first=5, last=7, inputs=1, applied=6, pov=0, rules='12345678',
-                                     sourceSha256=p.sha(self.match), actors={'unit': dict(id=7)}),
+                                     sourceSha256=p.sha(self.match), actors={'unit': dict(id=7, seat=0)}),
                          observations=dict(Paused=True, Tick=12),
-                         original=dict(Staged=False, CanWatch=False, StartTick=10, EndTick=12, InputCount=7))
+                         original=dict(Staged=False, CanWatch=False, StartTick=10, EndTick=12, InputCount=7,
+                                       paired=True, SeatCount=p.stops.participant_limits()[0], participants=None))
         self.pin(self.stop)
 
     def pin(self, spec):
@@ -76,7 +77,7 @@ class PositionTests(unittest.TestCase):
                 self.rows(invalid)
         other['original']['CanWatch'] = False
         self.pin(dict(version=1, shots=shots, expected=['seat', 'all']))
-        with self.assertRaisesRegex(ValueError, 'perspective'):
+        with self.assertRaisesRegex(ValueError, 'audience|perspective'):
             self.rows(dict(seat, receiptSha256=self.item['receiptSha256']))
 
     def test_several_cameras_can_share_one_cursor_without_duplicate_commands(self):
@@ -163,6 +164,25 @@ class PositionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'boundary'):
             p.equivalent(row, clip, before, dict(after, start=1), 12)
 
+    def test_roster_receipt_keeps_last_seat_and_rejects_first_stale_id(self):
+        _, maximum = p.stops.participant_limits()
+        people = [dict(Id=i, Bank=0) for i in range(maximum)]
+        self.stop['original'].update(SeatCount=maximum, paired=False, participants=people)
+        self.stop['cursor'].update(pov=maximum-1, actors={'unit': dict(id=7, seat=maximum-1)})
+        self.pin(self.stop)
+        row, = self.rows()
+        start, _ = p.window(row, 0)
+        self.assertEqual(p.workload(row, start)['args'][5], str(maximum-1))
+        for change in (dict(pov=maximum), dict(pov=True), dict(actors={'unit': dict(id=7, seat=maximum)})):
+            self.pin(dict(self.stop, cursor=dict(self.stop['cursor'], **change)))
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.rows()
+        for change in (dict(SeatCount=maximum-1, participants=people[:-1]), dict(paired=True),
+                       dict(participants=[*people[:-1], people[0]]), dict(SeatCount=maximum+1)):
+            self.pin(dict(self.stop, original=dict(self.stop['original'], **change)))
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.rows()
+
     def test_issue_import_binds_only_the_captured_report(self):
         attrs = {'view.Tick':12, 'view.ConfigRevision':1, 'view.Stock':220, 'view.Rare':0,
                  'subject.Health':15, 'subject.X':90, 'subject.Y':60}
@@ -230,12 +250,13 @@ class PositionTests(unittest.TestCase):
     def test_issue_lookup_keeps_the_original_sidecars_pinned(self):
         self.match.rename(self.root / 'match.rcm')
         note, steps = self.root / 'issue.json', self.root / 'steps.json'
-        self.stop['cursor'].update(last=6, actors={'subject':dict(id=7)})
+        self.stop['cursor'].update(last=6, actors={'subject':dict(id=7, seat=0)})
         self.stop['original'].update(arena='Ridge', Seed=None, BoardCode='fixed', InputCount=6,
                                      FinalFingerprint=self.stop['fingerprint'], CanWatch=True)
         self.pin(self.stop)
         note.write_text(json.dumps(dict(replay=True, inspected=7, selected=[7], tick=12, applied=6, inputs=1,
-                                        viewer=0, checkpoint=10, board='fixed', rules='12345678', paused=True,
+                                        viewer=0, contacts=[dict(id=7, seat=0)],
+                                        checkpoint=10, board='fixed', rules='12345678', paused=True,
                                         hasSeed=False, seed=0, finalFingerprint=self.stop['fingerprint'],
                                         sourceSha256=self.stop['cursor']['sourceSha256'])))
         row = dict(self.item, replay='match.rcm', capture=p.issue_files(self.root))
@@ -251,7 +272,7 @@ class PositionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Changed issue'):
                 self.rows(row)
             path.write_bytes(prior)
-        for edit in (dict(pov=1), dict(pov=-1), dict(actors={'subject':dict(id=8)})):
+        for edit in (dict(pov=1), dict(pov=-1), dict(actors={'subject':dict(id=8, seat=0)})):
             self.pin(dict(self.stop, cursor=dict(self.stop['cursor'], **edit)))
             with self.assertRaisesRegex(ValueError, 'authoritative replay'):
                 self.rows(dict(row, receiptSha256=self.item['receiptSha256']))

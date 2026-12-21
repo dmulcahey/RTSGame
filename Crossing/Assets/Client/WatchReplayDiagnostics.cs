@@ -25,7 +25,15 @@ namespace Crossing
                 File.WriteAllBytes(path, history.Encode());
                 if (recover)
                     Debug.Log($"Watch failure displayed {player.Tick}/{player.Applied}, saved {history.EndTick}/{history.InputCount}.");
-                var match = RecordedMatch.Decode(File.ReadAllBytes(path));
+                var bytes = File.ReadAllBytes(path);
+                if (recover && history.Staged)
+                {
+                    // Recovery can end at the opening, before movement and combat.
+                    // Validate the saved prefix without exposing a playable import.
+                    RidgeWatchWorkload.VerifySaved(history, bytes);
+                    return;
+                }
+                var match = RecordedMatch.Decode(bytes);
                 match.Verify();
                 if (!recover && (match.EndTick != player.Tick || match.InputCount != player.Applied ||
                     match.InputCount != recording.InputCount))
@@ -128,7 +136,8 @@ namespace Crossing
         {
             public string build = Application.buildGUID, name = "", sourceSha256 = "", finalFingerprint = "";
             public string board = "", rules = "", camera = "", frameSha256 = "", pixelsSha256 = "";
-            public int frame, pov, tick, first, applied, last, rendered, rate = Duel.Rate;
+            public int frame, pov, tick, first, applied, last, rendered, seats, rate = Duel.Rate;
+            public bool paired;
             public float seconds, distance, pitch, yaw, fov;
             public Vector3 centre, eye;
         }
@@ -140,8 +149,8 @@ namespace Crossing
             var data = File.ReadAllBytes(source);
             var archive = RecordedMatch.Decode(data);
             var player = new RidgeWatch(archive);
-            if (pov == RidgeWatch.All && !player.CanWatchAll)
-                throw new InvalidDataException("No audience history. Choose west or east.");
+            if (!player.CanObserve(pov) || !player.Paired && (Setting("VIEW") is "west" or "east"))
+                throw new InvalidDataException("No report available for that viewer.");
             int tick = int.Parse(Setting("TICK")), count = int.Parse(Setting("INPUTS"));
             int first = archive.Position(tick, true), last = archive.Position(tick);
             if (count < -1 || count > last - first)
@@ -194,6 +203,7 @@ namespace Crossing
                 name = name, sourceSha256 = WatchDigest(data), finalFingerprint = archive.FinalFingerprint,
                 board = view.Layout.Code, rules = view.Config.Digest, camera = preset, frame = Time.frameCount,
                 pov = watchPov, tick = player.Tick, first = player.FirstAtTick, applied = player.Applied,
+                seats = player.SeatCount, paired = player.Paired,
                 last = player.LastAtTick, rendered = rendered() - initial, seconds = ridge.UnitTime,
                 centre = camera.SurveyCentre, distance = camera.Distance, eye = lens.transform.position,
                 pitch = lens.transform.eulerAngles.x, yaw = lens.transform.eulerAngles.y, fov = lens.fieldOfView

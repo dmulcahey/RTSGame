@@ -29,6 +29,14 @@
       "source": "builtin",
       "dependencies": {}
     },
+    "com.unity.inputsystem": {
+      "version": "6.7.0",
+      "depth": 0,
+      "source": "builtin",
+      "dependencies": {
+        "com.unity.modules.uielements": "1.0.0"
+      }
+    },
     "com.unity.nuget.mono-cecil": {
       "version": "1.11.6",
       "depth": 1,

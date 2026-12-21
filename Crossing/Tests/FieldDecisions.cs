@@ -34,7 +34,7 @@ namespace Crossing
             int sign= Math.Sign(m.Pad(occupied).X-RidgeLayout.OriginX);
             var edge=(X:m.Pad(occupied).X+sign*radius,Y:m.Pad(occupied).Y);
             var quiet=(edge.X,m.Site(node).Y);
-            Require(d.View(rival).HomePad==occupied && opening.RivalHomePad<0 &&
+            Require(d.View(rival).HomePad==occupied && opening.HomeFor(1-opening.Seat)<0 &&
                 radius>cfg.Sight(Hull.Patrol) && radius<cfg.Sight(Hull.Scout) &&
                 m.Visible(edge.X,edge.Y,m.Pad(occupied).X,m.Pad(occupied).Y),
                 "Reference basin or sight fixture changed");
@@ -45,14 +45,14 @@ namespace Crossing
             d.SetObserverFixture(guard,edge);
             d.Step();
             bool Visible() => d.View(seat).Units.Any(u=>u.Id==target);
-            Require(!Visible() && d.View(seat).RivalHomePad<0,"Guard had scout sight");
+            Require(!Visible() && d.View(seat).HomeFor(rival)<0,"Guard had scout sight");
             var original=opening.Units.Single(u=>u.Id==guard);
             d.SetObserverFixture(guard,(original.X,original.Y));
             d.SetObserverFixture(scout,quiet);
             d.Step();
             var blank=ShelterPacket(d,seat);
             Require(blank.Observed(node) && blank.Remaining[node]==0 &&
-                !blank.Observed(RidgeLayout.HomeNode(occupied)) && blank.RivalHomePad<0 && !Visible(),
+                !blank.Observed(RidgeLayout.HomeNode(occupied)) && blank.HomeFor(1-blank.Seat)<0 && !Visible(),
                 "An empty basin exposed a second home");
             void Travel((int X,int Y) p)
             {
@@ -61,11 +61,11 @@ namespace Crossing
                 Until(d,limit,()=>At(Actor(d,seat,scout),p),"Survey path blocked");
             }
             Travel(edge);
-            Require(Visible() && d.View(seat).RivalHomePad==occupied &&
+            Require(Visible() && d.View(seat).HomeFor(rival)==occupied &&
                 !d.Apply(seat,new Directive(Maneuver.Attack,scout,target)),
                 "Survey failed to discover HQ or enabled a scout weapon");
             Travel(quiet);
-            Require(!Visible() && d.View(seat).RivalHomePad==occupied &&
+            Require(!Visible() && d.View(seat).HomeFor(rival)==occupied &&
                 !d.Apply(seat,new Directive(Maneuver.Attack,guard,target)),
                 "Last-known district provided current targeting");
             Travel(edge);

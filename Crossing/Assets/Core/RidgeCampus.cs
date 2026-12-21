@@ -34,6 +34,10 @@ namespace Crossing
         public bool AtBerth => Radial==RidgeMap.BayInner || Radial==RidgeMap.BayOuter;
         public bool HasNorthernOre(Side side)=>side==Side.FarShore && Online && Rack>0;
         public int RecoveryCost(RidgeConfig cfg)=>Committed?cfg.WorksRecovery:0;
+        // These fixed campuses belong to the paired bank scenario. An
+        // extended survey also supports explicit, independent deployments.
+        public static bool Enabled(bool paired,RidgeMap survey,RidgeConfig rules) =>
+            paired && survey.Extended && rules.WorksEnabled;
         public static bool EmptyWorker(Hull kind,int cargo,int scrap,int ammoPack)=>
             kind==Hull.Worker && cargo==0 && scrap==0 && ammoPack==0;
         internal bool HasCentre=>X!=0 || Y!=0;
@@ -96,28 +100,28 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        private readonly CampusReport[] works=new CampusReport[2];
-        private readonly int[] worksVolley=new int[2], driveCarry=new int[2], worksSponsor=new int[2];
-        private readonly int[] reserveSpent=new int[2],basisHP=new int[2],basisMax=new int[2],lastHP=new int[2];
-        private readonly SitePhase[] previousWorks=new SitePhase[2];
+        private readonly CampusReport[] works;
+        private readonly int[] worksVolley, driveCarry, worksSponsor;
+        private readonly int[] reserveSpent, basisHP, basisMax, lastHP;
+        private readonly SitePhase[] previousWorks;
         private void StartWorks()
         {
-            if(!layout.Extended || !Config.WorksEnabled) return;
-            for(int s=0;s<2;s++)
+            if(!CampusReport.Enabled(Participants.Paired,layout,Config)) return;
+            for(int s=0;s<SeatCount;s++)
             {
                 works[s]=new CampusReport {Phase=SitePhase.Cold,Radial=OpeningR(s),Max=Config.WorksHP,Health=Config.WorksHP,
                     WorldScale=layout.WorldScale,Scale=Scale};
-                if(layout.FreePlacement) (works[s].X,works[s].Y)=layout.Campus(s,sides[s]==Side.FarShore?0:2);
+                if(layout.FreePlacement) (works[s].X,works[s].Y)=layout.Campus(BankOf(s),sides[s]==Side.FarShore?0:2);
             }
         }
-        private int OpeningR(int seat)=>Math.Abs(layout.Campus(seat,sides[seat]==Side.FarShore?0:2).X-RidgeLayout.OriginX);
+        private int OpeningR(int seat)=>Math.Abs(layout.Campus(BankOf(seat),sides[seat]==Side.FarShore?0:2).X-RidgeLayout.OriginX);
         private int ReserveSize(int seat,RidgeConfig cfg) => works[seat].Independent || (layout.FreePlacement
             ? sides[seat]==Side.FarShore && CampusReport.PrimeAt(layout,works[seat].X,works[seat].Y)
             : works[seat].Radial==RidgeMap.BayInner)
             ?cfg.WorksPrime:cfg.WorksStock;
         private void RetuneWorks(RidgeConfig next)
         {
-            for(int s=0;s<2;s++)
+            for(int s=0;s<SeatCount;s++)
             {
                 ref var k=ref works[s];
                 if(k.Phase==SitePhase.None) continue;
@@ -191,11 +195,21 @@ namespace Crossing
             return new CampusReport {Phase=k.Pending?SitePhase.Cold:k.Phase,Radial=k.Radial,Max=k.Max,Health=k.Health,X=k.X,Y=k.Y,
                 Committed=k.Committed,Independent=k.Independent,Heading=k.Heading,WorldScale=k.WorldScale,Scale=k.Scale};
         }
+        // The paired works directive carries no target ID. Only that
+        // survey has fixed campuses, with one eligible hostile owner.
+        private int WorksTarget(int seat)
+        {
+            if(Participants.Paired)
+                for(int owner=0;owner<SeatCount;owner++)
+                    if(Hostile(seat,owner) && works[owner].Health>0) return owner;
+            return -1;
+        }
+
         private bool FireOnWorks(Unit u)
         {
             if(!u.AimWorks) return false;
-            int s=1-u.Seat;
-            if(works[s].Health<=0 || !Stationary(u) || !CoversWorks(u,s))
+            int s=WorksTarget(u.Seat);
+            if(s<0 || !Stationary(u) || !CoversWorks(u,s))
             { u.AimWorks=false;return false; }
             if(u.Cooldown==0)
             {
@@ -209,6 +223,7 @@ namespace Crossing
         private Unit? Sponsor(int seat)=>units.Sites.Find(u=>u.Seat==seat && u.Health>0 && u.BuildTicks==0 && RidgeStanding.Producer(u.Kind));
         private bool WorksOrder(int seat,Directive d)
         {
+            if(!InPlay(seat)) return false;
             ref var k=ref works[seat];
             if(k.Phase==SitePhase.None || !RidgeStanding.Valid(d.Action,d.Unit,d.X,d.Y)) return false;
             var action=(WorksAction)d.X;
@@ -217,8 +232,9 @@ namespace Crossing
             if(d.Unit!=0 && (a==null || a.Seat!=seat || a.Health<=0 || a.BuildTicks>0)) return false;
             if(action==WorksAction.Attack)
             {
+                int target=WorksTarget(seat);
                 if(a==null || !Stationary(a) || !RidgeStats.Mobile(a.Kind) || a.Damage<=0 || !HasRound(a) ||
-                    works[1-seat].Health<=0 || !CoversWorks(a,1-seat) || ReportWorks(seat,1-seat).Phase==SitePhase.None) return false;
+                    target<0 || !CoversWorks(a,target) || ReportWorks(seat,target).Phase==SitePhase.None) return false;
                 ReleaseTask(a);RidgeStop(a);a.Duty=Duty.Off;a.AimWorks=true;
                 return true;
             }
@@ -261,7 +277,7 @@ namespace Crossing
             if(action!=WorksAction.Commission)
             {
                 if(a==null || !CampusReport.EmptyWorker(a.Kind,a.Cargo,a.Scrap,a.AmmoPack) || stock[seat]<cost) return false;
-                var goal=k.CrewGoal(layout,seat,action);
+                var goal=k.CrewGoal(layout,BankOf(seat),action);
                 if(!layout.WorldScale && !NorthRoute(a,goal.X,goal.Y) &&
                     !(layout.FreePlacement && action==WorksAction.Rebuild && RouteRecovery(a))) return false;
                 ReleaseTask(a);a.Duty=Duty.Off;a.State=Work.Commission;a.Escrow=cost;
@@ -291,7 +307,7 @@ namespace Crossing
             if(k.Phase==SitePhase.Cold && k.Independent)
             {
                 k.Independent=false;k.Radial=OpeningR(seat);k.Heading=0;
-                if(layout.FreePlacement) (k.X,k.Y)=layout.Campus(seat,2);
+                if(layout.FreePlacement) (k.X,k.Y)=layout.Campus(BankOf(seat),2);
             }
             k.Pending=false;k.TargetX=k.TargetY=k.TargetHeading=0;
             k.Left=k.Total=k.Quote=k.Builder=worksSponsor[seat]=0;
@@ -305,7 +321,7 @@ namespace Crossing
             int seat=u.Seat;
             ref var k=ref works[seat];
             bool full=u.Cargo!=0;
-            var p=full?k.Door(layout,seat,true):k.Ore(layout,seat);
+            var p=full?k.Door(layout,BankOf(seat),true):k.Ore(layout,BankOf(seat));
             if(Distance2(u,p.X,p.Y)>1)
             {
                 if(layout.WorldScale && !(u.Path?.Count>0) && (Tick+u.Id)%(Rate/2)==0) NextHaul(u,p);
@@ -320,7 +336,7 @@ namespace Crossing
                 stock[seat]+=amount;study[seat].Delivered+=amount;
                 RidgeCredit(u);
                 u.Cargo=u.CargoKind=0;u.LoadNode=-1;
-                p=k.Ore(layout,seat);
+                p=k.Ore(layout,BankOf(seat));
                 if(k.Rack==0) ReleaseTask(u); else NextHaul(u,p);
                 return;
             }
@@ -328,7 +344,7 @@ namespace Crossing
             if(!HarvestTick(u,false,k.Rack)) return;
             k.Rack-=u.Cargo;reserveSpent[seat]+=u.Cargo;
             u.LoadNode=RidgeLayout.HomeNode(homePads[seat]);
-            p=k.Door(layout,seat,true);
+            p=k.Door(layout,BankOf(seat),true);
             NextHaul(u,p);
         }
         private void NextHaul(Unit u,(int X,int Y) p)
@@ -340,10 +356,10 @@ namespace Crossing
         }
         private void WorksStep()
         {
-            for(int seat=0;seat<2;seat++)
+            for(int seat=0;seat<SeatCount;seat++)
             {
                 ref var k=ref works[seat];
-                if(k.Phase==SitePhase.None) continue;
+                if(!InPlay(seat) || k.Phase==SitePhase.None) continue;
                 Unit? a=k.Builder!=0?Find(k.Builder):null;
                 int damage=worksVolley[seat];worksVolley[seat]=0;
                 if(damage>0 && k.Health>0 && (k.Health=Math.Max(0,k.Health-damage))==0)
@@ -385,7 +401,7 @@ namespace Crossing
                 {
                     if(layout.WorldScale && !WorksFaceReady(a)) continue;
                     var p=layout.WorldScale || layout.FreePlacement && k.Phase==SitePhase.Rebuilding
-                        ? (X:a.TargetX,Y:a.TargetY) : k.Door(layout,seat);
+                        ? (X:a.TargetX,Y:a.TargetY) : k.Door(layout,BankOf(seat));
                     if(Distance2(a,p.X,p.Y)>1) continue;
                     if(k.Pending && !PlacePlant(seat))
                     {

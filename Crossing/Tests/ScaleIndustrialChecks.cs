@@ -99,7 +99,7 @@ namespace Crossing
             Require(held.HomeWorks.Pending && held.HomeWorks.TargetHeading==heading &&
                 held.HomeWorks.Left==d.Config.WorksBuild && held.Stock==start.Stock-d.Config.WorksBuildPrice &&
                 held.Units.Single(c=>c.Id==worker.Id).RouteHeld,"Occupied plant lost a paid order");
-            Require(ShelterPacket(d,1-seat).AwayWorks.TargetHeading==0,"Leaked pending plant heading");
+            Require(ShelterPacket(d,1-seat).WorksFor(seat).TargetHeading==0,"Leaked pending plant heading");
             d.DamagePost(sponsor.Id,0);
             d.StageReach(blocker,(worker.X,worker.Y));
             Advance(d,d.Config.WorksBuild);

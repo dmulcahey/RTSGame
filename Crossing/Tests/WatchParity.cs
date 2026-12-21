@@ -53,7 +53,7 @@ namespace Crossing
                         var shown = watch.Display(seat);
                         Require(shown.EffectsThrough == v.EventSerial && shown.Events.SequenceEqual(v.Events),
                             label + $" retained old cues or changed the history for seat {seat}");
-                        Require(v.Seat == seat && v.Config.Fog && v.RivalHomePad < 0 &&
+                        Require(v.Seat == seat && v.Config.Fog && v.HomeFor(1-v.Seat) < 0 &&
                             v.Units.All(c => c.Seat == seat), label + " leaked rival");
                         Require(SeatPacket(v).SequenceEqual(SeatPacket(reference.View(seat))),
                             label + $" changed seat {seat} after looking");

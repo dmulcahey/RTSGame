@@ -24,8 +24,12 @@ namespace Crossing
             // references mirror that same immutable match definition.
             if (owner == typeof(RidgeMap) && field == "<Scale>k__BackingField") return true;
             if ((owner == typeof(RidgeSite) || owner == typeof(CampusReport)) && field == "scale") return true;
+            // Target origin and engagement scratch are rebuilt before each
+            // query or volley. The selected SIMD processor and its counters
+            // belong to this process. A restore uses the current processor.
             if (owner == typeof(Duel)) return field is "stagedSource" or "recordedSeed" or "recording" or "intactEdge" or "siteBuffer" or
-                "candidates" or "sightings" or "observedIds" or
+                "<CandidateKernel>k__BackingField" or
+                "candidates" or "focusOrigins" or "engagements" or "sightings" or "observedIds" or
                 "gridPreview" or "civicTeams" or "clinicForecast";
             // restoreCoast remembers an unsaved editor toggle. The board
             // version already encodes the deployed shoreline profile.
@@ -77,6 +81,15 @@ namespace Crossing
                             throw new InvalidOperationException("Review the actor roster persistence contract.");
                         stored = rows[0].FieldType;
                     }
+                    // Site lists still encode exactly one ordered RidgeSite array.
+                    if (type == typeof(RidgeMap) && stored == typeof(RidgeMap.Rows<RidgeSite>))
+                    {
+                        var parts = stored.GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic);
+                        if (parts.Length != 1 || parts[0].FieldType != typeof(RidgeSite[]) ||
+                            !parts[0].IsPrivate || !parts[0].IsInitOnly)
+                            throw new InvalidOperationException("Review map site storage and persistence.");
+                        stored = parts[0].FieldType;
+                    }
                     schema.Add(Name(type)+"."+field.Name, Name(stored));
                     Visit(stored);
                 }
@@ -91,7 +104,11 @@ namespace Crossing
             // legacy byte sequence is checked independently in ScaleWire.
             // Ridge retains arena 2 and its reserved zero actor flag. The
             // retired site/owner arrays never contributed bytes on Ridge.
-            const string expected = "00D666A67A1AC35500B542DEC054B82B3FE75032559A2EA84B2C6F596A39FD49";
+            // Explicit rosters persist participant declarations, permissions,
+            // active seats and exact surveyed starts. Restore rebuilds home
+            // geometry, site banks, team masks and the support scratch list.
+            // Include those derived shapes here to flag contract drift.
+            const string expected = "8AFCB91F34B96441157FA36A69656B8FF6926A9B4720FFB7DC3BC921FDAA9A5F";
             if (actual != expected)
                 throw new InvalidOperationException($"Match schema {actual} has {schema.Count} entries. Review new fields, compatibility and state coverage.");
             Console.WriteLine($"PASS match schema {schema.Count} entries, state v{Duel.StateFormat}, simulation v{Duel.SimulationVersion}");

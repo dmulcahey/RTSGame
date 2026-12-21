@@ -19,14 +19,14 @@ namespace Crossing
         internal RidgeDefence(DuelView report,Contact producer)
         {
             view=report;
-            Producer=new RidgeSite(producer);
+            Producer=new RidgeSite(producer,bank:view.BankOf(producer.Seat));
             // A reported attacker takes precedence over the normal route
             // from the nearest open span. Never query the other seat.
             Contact? enemy=null;
             long best=long.MaxValue;
             foreach(var c in view.Units)
             {
-                if(c.Seat==view.Seat || c.Health<=0 || c.BuildTicks!=0 || view.Config.Damage(c.Kind)==0) continue;
+                if(!view.Hostile(c.Seat) || c.Health<=0 || c.BuildTicks!=0 || view.Config.Damage(c.Kind)==0) continue;
                 long d=RidgeTargeting.Line(c,producer).Square;
                 if(d>best || d==best && enemy!=null && enemy.Id<c.Id) continue;
                 best=d;
@@ -65,7 +65,7 @@ namespace Crossing
         internal int Coverage(Contact tower)
         {
             int total=0;
-            var lot=new RidgeSite(tower);
+            var lot=new RidgeSite(tower,bank:view.BankOf(tower.Seat));
             var gun=RidgeBody.From(tower);
             var sight=new RidgeTactics.SightRange(view.Config,RidgeAdvance.Sight(view,tower));
             foreach(var p in lanes)
@@ -246,13 +246,13 @@ namespace Crossing
                     {
                         if (view.Layout.WetNode(id)) continue;
                         var node=view.Layout.Site(id);
-                        if (view.Remaining[id]<=0 || exhausted[id] || node.Seat!=view.Seat && !view.Observed(id)) continue;
+                        if (view.Remaining[id]<=0 || exhausted[id] || node.Seat!=view.BankOf(view.Seat) && !view.Observed(id)) continue;
                         if (overrun(node.X,node.Y)) continue;
-                        if (node.Seat==view.Seat && !IsRare(node.Type)) LocalAlloy=true;
+                        if (node.Seat==view.BankOf(view.Seat) && !IsRare(node.Type)) LocalAlloy=true;
                         seams.Add(id);
                         double distance=double.PositiveInfinity;
                         foreach (var receiver in safe)
-                            distance=Math.Min(distance,DeliveryLeg(id,new RidgeSite(receiver)));
+                            distance=Math.Min(distance,DeliveryLeg(id,ReportedSite(view,receiver)));
                         haul[id]=distance;
                         if (distance<=local && !IsRare(node.Type)) work++;
                     }
@@ -312,7 +312,7 @@ namespace Crossing
                     int rareHands=assigned.Sum()-oreHands;
                     bool seekRare=oreHands>=3 && rareHands<Math.Max(1,Mills);
                     // Prefer a short walk and a clear return, then permit longer
-                    // hauls on our own survey. Enemy ore needs a current sighting.
+                    // hauls on our own survey. Remote ore needs a current sighting.
                     double Cost(int id)
                     {
                         var n=view.Layout.Site(id);
@@ -326,7 +326,7 @@ namespace Crossing
                     {
                         var n=view.Layout.Site(id);
                         if (assigned[id]>=SlotCount) return false;
-                        if (n.Seat!=view.Seat && LocalAlloy && Distance(worker,n.X,n.Y)>Squared(local)) return false;
+                        if (n.Seat!=view.BankOf(view.Seat) && LocalAlloy && Distance(worker,n.X,n.Y)>Squared(local)) return false;
                         if (worker.Cargo>0) return IsRare(n.Type)==(worker.CargoKind!=0);
                         return !IsRare(n.Type) || seekRare && haul[id]<=local;
                     }
@@ -354,7 +354,7 @@ namespace Crossing
                         Distance(idle, carrier.X, carrier.Y) > Squared(2 * WalkerGap)) return false;
                     foreach (var receiver in safe)
                     {
-                        var site = new RidgeSite(receiver);
+                        var site = ReportedSite(view,receiver);
                         int apron = site.HalfX + RidgeSite.Access + WalkerGap;
                         if (Distance(idle, site.X, site.Y) > Squared(apron) ||
                             Distance(carrier, site.X, site.Y) > Squared(apron + WalkerGap) ||
@@ -452,7 +452,7 @@ namespace Crossing
                         bool rare=IsRare(p.Type);
                         if (haul[id]<=local && (Mills>0 || !rare) || rare && !needsRare) continue;
                         double walk=Math.Sqrt(workers.Min(c=>Distance(c,p.X,p.Y)));
-                        if (p.Seat!=view.Seat && LocalAlloy && walk>local) continue;
+                        if (p.Seat!=view.BankOf(view.Seat) && LocalAlloy && walk>local) continue;
                         // A crew already at an exposed resource has a reason to
                         // build there, including across the river. Avoid paying
                         // for a tail of ore once research facilities exist.
@@ -506,7 +506,7 @@ namespace Crossing
 
                     var map=view.Layout;
                     int near=focus.Node>=0 ? Partner(focus.Node) : -1;
-                    var shape=new RidgeSite(map.WorldScale,0,view.Seat,kind,0,0,scale:map.Scale);
+                    var shape=new RidgeSite(map.WorldScale,0,view.Seat,kind,0,0,scale:map.Scale,bank:view.BankOf(view.Seat));
                     var producer=kind==Hull.Tower && map.WorldScale ?
                         Array.Find(safe,c=>c.X==focus.X && c.Y==focus.Y) : null;
                     var defence=producer==null ? null : new RidgeDefence(view,producer);
@@ -532,7 +532,7 @@ namespace Crossing
                     var choices=new List<(double Score,int X,int Y)>();
                     void Consider(int x,int y)
                     {
-                        var site=new RidgeSite(map.WorldScale,0,view.Seat,kind,x,y,scale:map.Scale);
+                        var site=new RidgeSite(map.WorldScale,0,view.Seat,kind,x,y,scale:map.Scale,bank:view.BankOf(view.Seat));
                         if (!map.Fits(site) || overrun(x,y)) return;
                         foreach (var c in view.Units)
                             if (RidgeStats.Mobile(c.Kind) && RidgeConvoy.Blocks(site,c.Kind,c.X,c.Y)) return;
@@ -606,7 +606,7 @@ namespace Crossing
                         if (RidgeSiting.Probe(view,crew.Id,kind,point.X,point.Y).Length!=0) continue;
                         if(map.WorldScale)
                         {
-                            var proposed=new RidgeSite(true,0,view.Seat,kind,point.X,point.Y,scale:view.Layout.Scale);
+                            var proposed=new RidgeSite(true,0,view.Seat,kind,point.X,point.Y,scale:view.Layout.Scale,bank:view.BankOf(view.Seat));
                             if(!proposed.WorkFrontage(map).Any(p=>map.Clear(crew.X,crew.Y,p.X,p.Y) ||
                                 FieldRoute(crew.X,crew.Y,p.X,p.Y,map)!=null)) continue;
                         }
@@ -634,6 +634,12 @@ namespace Crossing
             {
                 var map=view.Layout;
                 observedTick=view.Tick;
+                // The public roster can widen a terrain sweep. It never
+                // supplies a start location or evidence of an occupied lot.
+                int homeBank=view.BankOf(view.Seat);
+                bool sharedBank=false;
+                for (int owner=0;owner<view.SeatCount;++owner)
+                    if (view.Hostile(owner) && view.BankOf(owner)==homeBank) { sharedBank=true; break; }
                 // The neutral geology is public, including vacant basins.
                 // Only an actual report can add an occupied coordinate.
                 if (search.Count==0)
@@ -642,7 +648,7 @@ namespace Crossing
                     {
                         if (map.WetNode(id)) continue;
                         var n=map.Site(id);
-                        if (n.Seat!=view.Seat) search.Add(new Observation(n.X,n.Y));
+                        if (sharedBank || n.Seat!=homeBank) search.Add(new Observation(n.X,n.Y));
                     }
                 }
                 // Use exactly the geometry the player may remember. A last
@@ -650,7 +656,7 @@ namespace Crossing
                 // or retired report must not live on in a second AI cache.
                 foreach (var building in map.Structures)
                 {
-                    if (building.Seat==view.Seat || building.Kind==Hull.Dock) continue;
+                    if (!view.Hostile(building.Seat) || building.Kind==Hull.Dock) continue;
                     var report=search.Find(p=>p.BuildingId==building.Id);
                     if (report==null)
                     {
@@ -665,7 +671,7 @@ namespace Crossing
                     var p=search[i];
                     if (p.BuildingId!=0)
                     {
-                        if (!map.Structures.Any(c=>c.Id==p.BuildingId)) search.RemoveAt(i);
+                        if (!map.Structures.Any(c=>c.Id==p.BuildingId && view.Hostile(c.Seat))) search.RemoveAt(i);
                         continue;
                     }
                     if (RidgeVision.Current(view,p.Point.X,p.Point.Y)) p.Last=view.Tick+1;
@@ -677,12 +683,16 @@ namespace Crossing
                 {
                     sweeping=true;
                     int pitch=Math.Max(2*LaneHalfWidth,view.Config.Sight(Hull.Scout));
-                    int dir=view.Seat==0 ? 1 : -1;
-                    for (int x=Bank+pitch/2;x<map.Margin;x+=pitch)
-                    for (int y=(map.Coast?.BaseY??map.Top)+pitch/2;y<map.Bottom;y+=pitch)
+                    for (int bank=0;bank<RidgeMap.Banks;++bank)
                     {
-                        int px=OriginX+dir*x;
-                        if (!map.Blocked(px,y)) search.Add(new Observation(px,y));
+                        if (bank==homeBank && !sharedBank) continue;
+                        int dir=bank==0 ? -1 : 1;
+                        for (int x=Bank+pitch/2;x<map.Margin;x+=pitch)
+                        for (int y=(map.Coast?.BaseY??map.Top)+pitch/2;y<map.Bottom;y+=pitch)
+                        {
+                            int px=OriginX+dir*x;
+                            if (!map.Blocked(px,y)) search.Add(new Observation(px,y));
+                        }
                     }
                 }
             }
@@ -707,7 +717,7 @@ namespace Crossing
             private static (int X,int Y) GuardPoint(DuelView view,Contact guard,Contact? producer,int index)
             {
                 if (producer==null) return (guard.X,guard.Y);
-                var site=new RidgeSite(producer);
+                var site=ReportedSite(view,producer);
                 for (int slot=0;slot<BerthCount;++slot)
                 {
                     var p=site.Muster((slot+index)%BerthCount);

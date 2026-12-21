@@ -47,7 +47,9 @@ class ExperimentTests(unittest.TestCase):
         record = b"local-copy"
         fingerprint = "AB"*32
         (folder/"sequence.json").write_text(json.dumps(dict(shots=[stop])))
-        (folder/"frames.jsonl").write_text(json.dumps(dict(stop, authority=fingerprint)))
+        frame = dict(stop, authority=fingerprint, seats=experiment.participant_limits()[0], paired=True,
+                     audience=False, contacts=[23], owners=[0], serial=1, events=[1])
+        (folder/"frames.jsonl").write_text(json.dumps(frame))
         raw = self.prepare(issue="verify")
         self.assertEqual(self.cmd, ["-ridge-verify-issue"])
         a, b = "a"*32, "b"*32
@@ -55,7 +57,8 @@ class ExperimentTests(unittest.TestCase):
         (folder/"unity.log").write_text(log)
         root = folder/"home"/"RidgeIssues"
         note = dict(version=1, tick=18, applied=4, inputs=0, checkpoint=17, viewer=0, replay=True, paused=True,
-                    stock=9, rare=1, revision=1, eventSerial=0, hasSeed=False, seed=0, inspected=23, selected=[],
+                    stock=9, rare=1, revision=1, eventSerial=1, events=[dict(serial=1)],
+                    hasSeed=False, seed=0, inspected=23, selected=[],
                     contacts=[dict(id=23, seat=0, kind="Worker", x=20, y=5, health=100)], expectation="None",
                     description="Watch issue capture", sourceSha256=experiment.sha(record),
                     finalFingerprint=fingerprint.lower())
@@ -73,6 +76,25 @@ class ExperimentTests(unittest.TestCase):
         for invalid in ("", log+"\n"+log, log.replace("applied=4", "applied=3"), log.replace(b, a)):
             with self.assertRaises(ValueError):
                 experiment.proof(folder, raw, invalid)
+        for change in (dict(contacts=[]), dict(contacts=[23, 99]), dict(owners=[1]), dict(audience=True),
+                       dict(pov=False), dict(events=[]), dict(serial=2)):
+            (folder/"frames.jsonl").write_text(json.dumps(dict(frame, **change)))
+            with self.assertRaises(ValueError):
+                experiment.proof(folder, raw, log)
+        (folder/"frames.jsonl").write_text(json.dumps(frame))
+        _, maximum = experiment.participant_limits()
+        def move(seat):
+            (folder/"sequence.json").write_text(json.dumps(dict(shots=[dict(stop, pov=seat)])))
+            (folder/"frames.jsonl").write_text(json.dumps(dict(frame, pov=seat, seats=maximum, paired=False)))
+            for path in (root/a/"issue.json", root/b/"issue.json"):
+                path.write_text(json.dumps(dict(json.loads(path.read_bytes()), viewer=seat)))
+            (root/b/"steps.json").write_text(json.dumps(dict(steps, perspective=seat)))
+            return log.replace("viewer=0", f"viewer={seat}")
+        experiment.proof(folder, raw, move(maximum-1))
+        with self.assertRaises(ValueError):
+            experiment.proof(folder, raw, move(maximum))
+        move(0)
+        (folder/"frames.jsonl").write_text(json.dumps(frame))
         experiment.confirm(folder, raw)
         manifest = experiment.sha(raw)
         self.assertEqual(experiment.binding(folder, manifest)["factors"], {"issue":"verify"})
@@ -212,6 +234,34 @@ class ExperimentTests(unittest.TestCase):
         profile.write_text("workload=0\nthermalHigh=2\n")
         with self.assertRaisesRegex(ValueError, "Conflicting local workload"):
             experiment.binding(self.directory, experiment.sha(raw))
+
+    def test_brg_requires_culled_commands_and_zero_double_submission(self):
+        root = self.directory
+        for name in ("brg", "silent", "drop"):
+            self.directory = root/name
+            self.directory.mkdir()
+            self.env = {"CROSSING_EXPERIMENT": str(self.input)}
+            raw = self.prepare(plants=name)
+            self.assertEqual(self.env["CROSSING_PLANT_DRAWS"], name)
+            active, original = (2 if name == "brg" else 0), (9 if name == "silent" else 0)
+            log = (f"Ridge plant path {name}\nRidge plant submissions indexed={original+1} direct=0 probes=27\n"
+                   "Plant BRG groups=1 released=0 uploadBytes=864 rows=9 contexts=2 cameras=2 "
+                   f"candidates=6 commands={active} emitted={6 if active else 0} original={original} fallback=0\n"
+                   "Plant completion fences=3 readbacks=0 pending=0 errors=0 deferredFenceFrames=0\n")
+            self.assertEqual(experiment.proof(self.directory, raw, log)[0], {"plants": name})
+            faults = [("groups=1", "groups=0"), ("uploadBytes=864", "uploadBytes=0"),
+                      ("candidates=6", "candidates=0"), ("contexts=2", "contexts=0"),
+                      ("cameras=2", "cameras=1"), ("fallback=0", "fallback=1"),
+                      ("direct=0", "direct=1"), ("errors=0", "errors=1"),
+                      (f"commands={active}", f"commands={2-active}"),
+                      (f"emitted={6 if active else 0}", "emitted=1"),
+                      (f"original={original}", f"original={9-original}")]
+            for good, bad in faults:
+                with self.subTest(path=name, fault=bad), self.assertRaises(ValueError):
+                    experiment.proof(self.directory, raw, log.replace(good, bad))
+            if name != "brg":
+                with self.assertRaisesRegex(ValueError, "functional BRG"):
+                    experiment.decode(raw, timing=True)
 
     def test_plant_submission_proof_requires_actual_rows(self):
         root = self.directory

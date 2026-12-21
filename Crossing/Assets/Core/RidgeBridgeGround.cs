@@ -23,8 +23,9 @@ namespace Crossing
             ? new[] { (ShelfTop, SouthY-ShelfEntry), (MinY, Bottom) }
             : Wilds ? new[] { NorthLip, (MainY-NorthReach, MainY+SouthReach) }
             : new[] { (MainY-34000, MainY+8000) };
-        // Terrain may sample this presentation copy many times per tile.
-        public (int Min,int Max)[] BridgeShores => Volatile.Read(ref shores) ?? PublishGeometry(ref shores,DryGround());
+        // Readers share the cached shore limits without exposing the backing array.
+        public Rows<(int Min,int Max)> BridgeShores => new Rows<(int,int)>(
+            Volatile.Read(ref shores) ?? PublishGeometry(ref shores,DryGround()));
 
         public static bool DecksOverlap(int a,int b) =>
             Math.Abs((long)a-b) < BridgeHalfWidth*2;

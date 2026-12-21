@@ -11,11 +11,15 @@ import batch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmark"))
 import isolation
+sys.path.append(str(Path(__file__).resolve().parents[1] / "Tools"))
+import watch_stops as stops
 
 
 def compare(reference, candidate):
-    """Check equal state, command/event history and both filtered reports."""
+    """Check equal state, command/event history and every filtered report."""
     a, b = (runner.read(d / "case.json") for d in (reference, candidate))
+    seats, draw = stops.case_roster(a)
+    stops.case_roster(b)
     for key in set(a) | set(b):
         if key not in {"pace", "speed"} and a.get(key) != b.get(key):
             raise ValueError(f"Different input {key}")
@@ -27,9 +31,9 @@ def compare(reference, candidate):
     def checkpoints(folder):
         result = runner.read(folder / "result.json")
         end, winner = result["tick"], result["winner"]
+        stops.outcome(winner, seats, draw)
         if (result["status"] != "passed" or result["missed"] or
                 type(end) is not int or not 0 < end <= budget or
-                type(winner) is not int or winner not in (-1, 0, 1, 2) or
                 (winner == -1 and end != budget) or
                 result["kind"] != ("window" if winner == -1 else "terminal")):
             raise ValueError(f"Invalid completion in {folder}")
@@ -40,6 +44,10 @@ def compare(reference, candidate):
                 if tick == end or type(row["tick"]) is not int or row["tick"] != min(tick + interval, end):
                     raise ValueError(f"Unexpected checkpoint after tick {tick} in {folder}")
                 tick = row["tick"]
+                try:
+                    stops.check_packets(row.get("seats"), seats)
+                except ValueError as exc:
+                    raise ValueError(f"Invalid checkpoint at tick {tick} in seats: {exc}") from exc
                 if a.get("fields") and not (isinstance(row.get("fieldHashes"), dict) and row["fieldHashes"]):
                     raise ValueError(f"Missing field hashes at tick {tick} in {folder}")
                 yield row
@@ -134,13 +142,14 @@ def verify(worker, root, ticks):
     results = []
     for name, scenario, west, compact, starts, winner in [
             ("wide", "live", 1, 0, 0, None), ("compact", "live", 0, 1, 8, None),
-            ("strike", "strike", 0, 0, 0, 0), ("draw", "draw", 1, 0, 0, 2)]:
+            ("strike", "strike", 0, 0, 0, 0), ("draw", "draw", 1, 0, 0, "draw")]:
         for speed in (1, 8, 10, 0):
             case = run(f"{name}-{speed}", "--", "--ticks", ticks, "--speed", speed,
                        "--pace", 0, "--scenario", scenario, "--west", west,
                        "--compact", compact, "--starts", starts)
             result = runner.read(case / "result.json")
-            if winner is not None and result["winner"] != winner:
+            outcome = stops.outcome(result["winner"], *stops.case_roster(runner.read(case / "case.json")))
+            if winner is not None and outcome != winner:
                 raise ValueError(f"Wrong winner in {case}")
             baseline = root / (name + "-1")
             count = compare(baseline, case)

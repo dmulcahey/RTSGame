@@ -9,7 +9,7 @@
     "command": {"orders": 1000},
     "save": {"mobile": 500, "sites": 64, "orders": 1000, "remembered": 255},
     "wire": {"mobile": 500, "sites": 64, "orders": 1001, "remembered": 255},
-    "render": {"mobile": 500, "sites": 64, "remembered": 255, "apertures": 500, "drawBatch": 128}
+    "render": {"mobile": 500, "sites": 64, "remembered": 255, "apertures": 1000, "drawBatch": 128}
   },
   "foundations": {"Tower": [12000, 12000], "Base": [16000, 12000], "Depot": [11000, 8000], "Dock": [24000, 30000]},
   "designs": [

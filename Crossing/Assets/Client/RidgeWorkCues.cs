@@ -211,13 +211,14 @@ namespace Crossing
 
         // Match the received position to a real service face. The report
         // has no receiver ID, so ambiguous or missing matches stay silent.
-        private static bool AtDoor(RidgeMap map,Contact host,Hull kind,(int X,int Y) at,bool receipt)
+        private static bool AtDoor(DuelView view,Contact host,Hull kind,(int X,int Y) at,bool receipt)
         {
+            var map=view.Layout;
             if (host.Kind==Hull.Dock)
                 return RidgeStats.Marine(kind) && map.Coast!=null &&
                     map.Coast.TryDock(host.X,host.Y,out var dock,heading:host.WorldScale ? host.Heading : null) && dock.Berth==at;
             if (RidgeStats.Marine(kind)) return false;
-            var site=new RidgeSite(host);
+            var site=new RidgeSite(host,bank:view.BankOf(host.Seat));
             if (receipt && kind==Hull.Worker)
             {
                 for (int i=0;i<RidgeLayout.SlotCount;i++)
@@ -258,7 +259,7 @@ namespace Crossing
                 if (host.Health<=0 || host.BuildTicks!=0 || host.Seat!=load.Seat ||
                     !(host.Kind==Hull.Dock || RidgeStanding.Producer(host.Kind)) ||
                     RidgeSelection.Find(before,host.Id) is not { } old || !host.SameSighting(old) ||
-                    old.BuildTicks!=0 || !AtDoor(view.Layout,host,load.Kind,(empty.X,empty.Y),true)) continue;
+                    old.BuildTicks!=0 || !AtDoor(view,host,load.Kind,(empty.X,empty.Y),true)) continue;
                 if (receiver!=null) return;
                 receiver=host;
             }
@@ -270,7 +271,7 @@ namespace Crossing
             {
                 // One clamp for this delivery lane. The common work light can
                 // be a storey above it and several carriers may arrive together.
-                var shoe=RidgeIndustry.Intake(receiver,view.Own,center,from,out var facing);
+                var shoe=RidgeIndustry.ServicePoint(receiver,view.FactionOf(receiver.Seat),center,from,out var facing,true,view.BankOf(receiver.Seat));
                 if (load.Scrap!=0 || !field.Handoff(view,empty,shoe,load.CargoKind==1,receiver.Id,facing))
                     Catch(shoe,tone,8,true,facing:facing);
                 return;
@@ -286,7 +287,7 @@ namespace Crossing
             if (job.Returning || (old.Seat==view.Seat && view.Cancelled.Id==job.Id)) return false;
             foreach (var child in view.Units)
                 if (child.Seat==old.Seat && child.Health>0 && child.Kind==job.Kind &&
-                    RidgeSelection.Find(before,child.Id)==null && AtDoor(view.Layout,old,child.Kind,(child.X,child.Y),false))
+                    RidgeSelection.Find(before,child.Id)==null && AtDoor(view,old,child.Kind,(child.X,child.Y),false))
                 {
                     direction=field.Member(child)-field.Member(old);
                     return true;

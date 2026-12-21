@@ -1,4 +1,5 @@
 #nullable enable
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -174,8 +175,7 @@ namespace Crossing
         private sealed class Track
         {
             public Pose Pose;
-            public long Sighting;
-            public int Host,Slot;
+            public RidgeActorKey Key;
             public bool First { get; private set; }
             internal const int History=6;
             private readonly (int tick, Vector3 position, int heading)[] samples = new (int, Vector3, int)[History];
@@ -183,8 +183,16 @@ namespace Crossing
 
             // A lifted workshop can return in a new place with its original
             // identity even if no intermediate report reached this observer.
-            public bool Relocated(Contact unit,int station)
+            public bool Relocated(Contact unit,int station,int tick)
             {
+                // An in-place correction can replace a paused report. No
+                // elapsed time means the integrator cannot consume this move.
+                if(tick==samples[head].tick)
+                {
+                    var point=RidgeField.World(unit.X,unit.Y,station);
+                    var prior=samples[head].position;
+                    if(point.x!=prior.x || point.z!=prior.z) return true;
+                }
                 if (!RidgeDesigns.Building(unit.Kind) || !unit.WorldScale && !RidgeDesigns.Added(unit.Kind)) return false;
                 // An in-place turn may put a different corner on the high
                 // side of a grade. Recompute the footing from this report.
@@ -193,15 +201,14 @@ namespace Crossing
                 return site.x != Pose.Position.x || site.z != Pose.Position.z;
             }
 
-            public void Start(DuelView view, Contact unit, ValleyScene valley)
+            public void Start(DuelView view, Contact unit, ValleyScene valley,in RidgeActorKey key)
             {
-                Sighting=unit.Sighting;
-                Host=Slot=0;
+                Key=key;
                 count = head = 0;
-                float facing = unit.Seat == 0 ? 90 : -90;
+                float facing = view.BankOf(unit.Seat) == 0 ? 90 : -90;
                 if (unit.WorldScale && (RidgeDesigns.Added(unit.Kind) || !RidgeStats.Mobile(unit.Kind)))
                     facing = unit.Heading * .1f;
-                else if (RidgeDesigns.Added(unit.Kind)) facing = RidgeSpecialistView.Heading(unit);
+                else if (RidgeDesigns.Added(unit.Kind)) facing = RidgeSpecialistView.Heading(view,unit);
                 Vector3 point;
                 if (RidgeFleetView.Afloat(unit.Kind))
                 {
@@ -213,13 +220,12 @@ namespace Crossing
                     point = RidgeField.World(unit.X,unit.Y,view.Layout.Station);
                     point.y = Surface(valley,point,unit.Kind);
                     if (!RidgeStats.Mobile(unit.Kind))
-                        point = RidgeIndustry.Bearing(view.Layout,unit,point,out _);
+                        point = RidgeIndustry.Bearing(view,unit,point,out _);
                 }
                 Pose = new Pose
                 {
                     Position = point, Heading = facing, Facing = facing,
-                    Seat = unit.Seat, Kind = unit.Kind,
-                    Faction = unit.Seat == view.Seat ? view.Own : view.Rival,
+                    Seat = key.Seat, Kind = key.Kind, Faction = key.Faction,
                     Height = RidgeField.Height(view,unit), Radius = RidgeField.Radius(view,unit)
                 };
                 if(unit.Kind==Hull.Ferry) Ferry(view,unit,ref Pose,facing,0,true);
@@ -282,7 +288,7 @@ namespace Crossing
                 Pose.Incline=default;
             }
 
-            public void Board(in Pose ship,in Resident rider,int tick,bool fresh,RidgeScaleSnapshot scale)
+            public void Board(in Pose ship,in Resident rider,in RidgeActorKey key,int tick,bool fresh,RidgeScaleSnapshot scale)
             {
                 var point=RidgeGangway.Point(ship.Faction,rider.DeckSlot-1,rider.Ramp,scale);
                 var size=scale.For(ship.Faction,Hull.Ferry);
@@ -293,23 +299,19 @@ namespace Crossing
                 var at=new Vector3(point.X*.001f,(RidgeCoast.BankHeight-RidgeCoast.Water)*.001f+tread,z);
                 if(fresh)
                 {
-                    // Only the owning seat and Full can see a passenger. A
-                    // pooled rival track must lose its serial before landing.
-                    Sighting=0;
                     count=head=0;
-                    Pose=new Pose { Position=at,Kind=rider.Kind,Faction=ship.Faction,Seat=ship.Seat };
+                    Pose=new Pose { Position=at,Kind=key.Kind,Faction=key.Faction,Seat=key.Seat };
                 }
-                else if(Host==0) Reframe(ship,true);
-                Host=rider.Host;
-                Slot=rider.DeckSlot;
+                else if(Key.Host==0) Reframe(ship,true);
+                Key=key;
                 Pose.Damage=RidgeCondition.Loss(rider.Health,rider.Maximum);
                 Push(tick,at,0);
             }
 
-            public void Land(in Pose ship,DuelView view,Contact unit)
+            public void Land(in Pose ship,DuelView view,Contact unit,in RidgeActorKey key)
             {
                 Reframe(ship,false);
-                Host=Slot=0;
+                Key=key;
                 Pose.Height=RidgeField.Height(view,unit);
                 Pose.Radius=RidgeField.Radius(view,unit);
             }
@@ -338,7 +340,7 @@ namespace Crossing
         private Dictionary<int,Track> aboard = new(), loading = new();
         internal bool Rider(int host,int id,out Pose pose)
         {
-            if(aboard.TryGetValue(id,out var track) && track.Host==host)
+            if(aboard.TryGetValue(id,out var track) && track.Key.Host==host)
             {
                 pose=track.Pose;
                 return true;
@@ -354,6 +356,7 @@ namespace Crossing
         // order. A classification is independent of camera, detail and pose.
         internal sealed class ReportGroups
         {
+            internal RidgePresentationFrame Frame;
             internal readonly List<Contact> Company=new(),Fleet=new(),Industry=new(),Specialists=new();
             private readonly Dictionary<int,(Contact Mover,bool Crane)> lifts=new();
 
@@ -362,6 +365,7 @@ namespace Crossing
 
             internal void Clear()
             {
+                Frame=default;
                 Company.Clear();
                 restrained.Clear();
                 Fleet.Clear();
@@ -372,10 +376,10 @@ namespace Crossing
 
             internal void Add(DuelView view,Contact unit,bool mobile)
             {
+                if(unit.Health<=0) return;
                 bool specialist=RidgeDesigns.Added(unit.Kind);
                 bool afloat=RidgeFleetView.Afloat(unit.Kind);
                 if(mobile && !afloat && !specialist && unit.Kind!=Hull.Lead) Company.Add(unit);
-                if(unit.Health<=0) return;
                 if(afloat) Fleet.Add(unit);
                 if(!mobile && unit.Kind!=Hull.Dock && !specialist) Industry.Add(unit);
                 if(!specialist) return;
@@ -423,12 +427,19 @@ namespace Crossing
         internal sealed class Passenger { internal Pose Pose; }
         private readonly Dictionary<int,Passenger> passengers = new();
         internal void Disembark(int id,Passenger passenger) => passengers.Add(id,passenger);
-        private readonly int[] leads = new int[2];
+        private int[] leads = Array.Empty<int>();
         private DuelView? latest;
         private const float Rate = Duel.Rate;
         private float clock;
         public float Seconds => Mathf.Max(0,clock) / Rate;
         public bool NewSession { get; private set; }
+        private ulong sequence,session;
+        internal RidgePresentationFrame Frame => Groups.Frame;
+        private float Seal(DuelView report,float delta)
+        {
+            Groups.Frame=new RidgePresentationFrame(report,++sequence,session,Seconds,delta);
+            return delta;
+        }
         public ref readonly Pose this[int id]
         {
             get
@@ -440,10 +451,25 @@ namespace Crossing
         public bool Visible(int id) => live.ContainsKey(id);
         // Input may already have a replacement report before presentation
         // samples it. The old pose cannot supply a pick for a new sighting.
-        internal bool Visible(Contact unit) => live.TryGetValue(unit.Id,out var track) &&
-            track.Sighting==unit.Sighting && track.Pose.Seat==unit.Seat && track.Pose.Kind==unit.Kind;
-        internal long? Sighting(int id) => live.TryGetValue(id,out var track) ? track.Sighting : null;
-        public int Lead(int seat) => leads[seat];
+        internal bool Visible(Contact unit) => latest!=null && Visible(latest,unit);
+        internal bool Visible(DuelView view,Contact unit) => latest!=null && unit.Health>0 &&
+            live.TryGetValue(unit.Id,out var track) && ReferenceEquals(view.ReportedContact(unit.Id),unit) &&
+            RidgeSelection.CanReadPose(latest,view,unit) && track.Key.Equals(new RidgeActorKey(view,unit));
+        internal RidgeActorKey? Actor(int id) => live.TryGetValue(id,out var track) || aboard.TryGetValue(id,out track)
+            ? track.Key : null;
+        public int Lead(int seat) => (uint)seat<(uint)leads.Length ? leads[seat] : 0;
+
+        internal int NextLead(int after,bool includeCurrent=true)
+        {
+            if((uint)after>=(uint)leads.Length) return 0;
+            int count=includeCurrent ? leads.Length : leads.Length-1;
+            for(int i=1;i<=count;i++)
+            {
+                int id=leads[(after+i)%leads.Length];
+                if(id!=0) return id;
+            }
+            return 0;
+        }
 
         public void Clear()
         {
@@ -454,42 +480,46 @@ namespace Crossing
             aboard.Clear();
             live.Clear();
             latest = null;
+            session++;
             clock = 0;
-            leads[0] = leads[1] = 0;
+            Array.Clear(leads,0,leads.Length);
         }
 
         private void Observe(DuelView view, ValleyScene valley)
         {
             ClearGroups();
-            leads[0] = leads[1] = 0;
+            Array.Clear(leads,0,leads.Length);
+            if(leads.Length!=view.SeatCount) leads=new int[view.SeatCount];
             bool continuous=view.Layout.WorldScale && latest!=null && view.Tick-latest.Tick<=Track.History;
             foreach (var unit in view.Units)
             {
+                // A casualty can still be in the report for event resolution.
+                // It cannot supply a pick or a track for a later use of its ID.
+                if(unit.Health<=0) continue;
+                var key=new RidgeActorKey(view,unit);
                 if (live.TryGetValue(unit.Id,out var track))
                 {
                     live.Remove(unit.Id);
                     // A different opening site repositions the same IDs at
                     // tick zero. It is a placement, not travel across the map.
-                    if (view.Tick == 0 && view.Layout.FreePlacement || track.Pose.Kind != unit.Kind ||
-                        track.Pose.Seat != unit.Seat || track.Sighting != unit.Sighting ||
-                        track.Relocated(unit,view.Layout.Station))
-                        track.Start(view,unit,valley);
+                    if (view.Tick == 0 && view.Layout.FreePlacement || !track.Key.Equals(key) ||
+                        track.Relocated(unit,view.Layout.Station,view.Tick))
+                        track.Start(view,unit,valley,key);
                 }
                 else if(continuous && view.Reports(unit) && aboard.TryGetValue(unit.Id,out var rider) &&
-                        rider.Pose.Kind==unit.Kind && rider.Pose.Seat==unit.Seat &&
-                        (live.TryGetValue(rider.Host,out var ship) || next.TryGetValue(rider.Host,out ship)) &&
-                        ship.Pose.Kind==Hull.Ferry && ship.Pose.Seat==unit.Seat)
+                        rider.Key.CanTransfer(key,view) &&
+                        (live.TryGetValue(rider.Key.Host,out var ship) || next.TryGetValue(rider.Key.Host,out ship)))
                 {
                     aboard.Remove(unit.Id);
                     track=rider;
-                    track.Land(ship.Pose,view,unit);
+                    track.Land(ship.Pose,view,unit,key);
                 }
                 else
                 {
                     track = spare.Count == 0 ? new Track() : spare.Pop();
                     // Forget old heading, terrain, stride and every sample on
                     // reveal. An invisible interval must never become a path.
-                    track.Start(view,unit,valley);
+                    track.Start(view,unit,valley,key);
                 }
                 track.Push(view.Tick,unit,view.Layout.Station,view.Paused || view.Winner>=0);
                 next.Add(unit.Id,track);
@@ -504,18 +534,16 @@ namespace Crossing
                 {
                     if(rider.Health<=0 || (uint)(rider.DeckSlot-1)>=RidgeGangway.Stations ||
                         !next.TryGetValue(rider.Host,out var ship) || ship.Pose.Kind!=Hull.Ferry ||
-                        !view.PublicAudience && ship.Pose.Seat!=view.Seat) continue;
+                        view.ReportedContact(rider.Host) is not { Health:>0 } host || !view.Reports(host)) continue;
+                    var key=RidgeActorKey.Passenger(ship.Key,rider);
                     Track track;
                     bool fresh=false;
-                    if(continuous && aboard.TryGetValue(rider.Id,out var stored) &&
-                        stored.Host==rider.Host && stored.Slot==rider.DeckSlot &&
-                        stored.Pose.Seat==ship.Pose.Seat && stored.Pose.Kind==rider.Kind)
+                    if(continuous && aboard.TryGetValue(rider.Id,out var stored) && stored.Key.Equals(key))
                     {
                         aboard.Remove(rider.Id);
                         track=stored;
                     }
-                    else if(continuous && live.TryGetValue(rider.Id,out var walker) &&
-                        walker.Pose.Seat==ship.Pose.Seat && walker.Pose.Kind==rider.Kind)
+                    else if(continuous && live.TryGetValue(rider.Id,out var walker) && key.CanTransfer(walker.Key,latest!))
                     {
                         live.Remove(rider.Id);
                         track=walker;
@@ -525,7 +553,7 @@ namespace Crossing
                         fresh=true;
                         track=spare.Count==0 ? new Track() : spare.Pop();
                     }
-                    track.Board(ship.Pose,rider,view.Tick,fresh,view.Layout.Scale);
+                    track.Board(ship.Pose,rider,key,view.Tick,fresh,view.Layout.Scale);
                     loading.Add(rider.Id,track);
                 }
             foreach(var missing in aboard.Values) spare.Push(missing);
@@ -620,10 +648,7 @@ namespace Crossing
         {
             // A visible ferry must renew each transfer from this report.
             passengers.Clear();
-            NewSession = latest == null || view.Tick < latest.Tick ||
-                latest.Seat != view.Seat || latest.Own != view.Own || latest.PublicAudience != view.PublicAudience ||
-                latest.Layout.WorldScale != view.Layout.WorldScale ||
-                latest.Layout.Scale.PhysicalRevision != view.Layout.Scale.PhysicalRevision;
+            NewSession = latest == null || !RidgeSelection.SameSession(latest,view);
             float prior = clock;
             if (NewSession)
             {
@@ -643,7 +668,7 @@ namespace Crossing
             }
             if (view != latest) Observe(view,valley);
             float dt = NewSession ? 0 : Mathf.Clamp((clock - prior) / Rate,0,.1f);
-            if (dt <= 0) return 0;
+            if (dt <= 0) return Seal(view,0);
             foreach (var (unit,track) in movingActors)
             {
                 bool reported = unit.WorldScale && RidgeDesigns.Added(unit.Kind);
@@ -718,7 +743,7 @@ namespace Crossing
                 AnimateWalker(ref pose,pair.Key,true,delta,previous,delta.sqrMagnitude>1e-12f,dt,lintelStride,view.Layout.Scale);
                 pose.Position=p;
             }
-            return dt;
+            return Seal(view,dt);
         }
     }
 }

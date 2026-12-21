@@ -257,7 +257,7 @@ namespace Crossing
             InvalidScale(() => Capacity.Resolve(mobile:Capacity.Mobile+1));
             InvalidScale(() => Capacity.Resolve(sites:Capacity.Sites+1));
             var limit = Capacity.Resolve(mobile:Capacity.InitialMobile-1);
-            int missing = RidgeMap.Players * (Capacity.Mobile - limit.Mobile);
+            int missing = RidgeCapacity.PairedSeats * (Capacity.Mobile - limit.Mobile);
             var fixture = basis.WithProfile(limit);
             Require(!basis.Profile.Compatible(limit.Identity) && !limit.Compatible("capacity/0") &&
                 basis.PhysicalRevision != fixture.PhysicalRevision &&

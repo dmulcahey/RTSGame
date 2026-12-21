@@ -5,12 +5,70 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        private bool Contested(int mask)
+        {
+            for(int i=0;i<SeatCount;++i)
+                if((mask & (1<<i))!=0) return (mask & ~Participants.FriendlyMask(i))!=0;
+            return false;
+        }
+
+        private void Withdraw(int seat) => Settle(ActiveMask & ~(1<<seat));
+
+        // Settle a simultaneous volley exactly once. A surviving team wins
+        // through its lowest active seat in stable roster order. A surrendered
+        // army cannot continue industrial work or leave observers behind.
+        private void Settle(int survivors)
+        {
+            survivors &= ActiveMask;
+            if(!Contested(survivors))
+            {
+                Winner=RidgeOutcome.Draw;
+                for(int i=0;i<SeatCount;i++)
+                    if((survivors & (1<<i))!=0) { Winner=i; break; }
+                // The paired match ends at the decision. Freeze both players'
+                // last observation rights, including pending paid tickets.
+                // Winner closes command admission and all future simulation.
+                if(Participants.Paired) return;
+            }
+            if(survivors==ActiveMask) return;
+            int lost=ActiveMask & ~survivors;
+            ActiveMask=survivors;
+            foreach(var actor in units)
+                if((lost & (1<<actor.Seat))!=0)
+                {
+                    actor.Health=0;
+                    DestroyOrders(actor);
+                    CrewLost(actor);
+                    if(actor.Kind==Hull.Worker) ReleaseTask(actor);
+                    else if(actor.Kind==Hull.Clinic) CivicRelease(actor);
+                }
+            units.RemoveAll(actor=>(lost & (1<<actor.Seat))!=0);
+            houseLifts.RemoveAll(lift=>(lost & (1<<lift.Mover.Seat))!=0);
+            for(int i=quarters.Count-1;i>=0;--i)
+                if((lost & (1<<quarters[i].Host.Seat))!=0) CloseRoom(i);
+            for(int i=0;i<SeatCount;i++)
+            {
+                if((lost & (1<<i))!=0)
+                {
+                    opponents[i]=null;
+                    reports[i]=null;
+                }
+                if((Participants.SightMask(i) & lost)==0) continue;
+                if(sightings!=null) sightings[i]=null;
+                retiredEffects[i]=shotSerial[i];
+                recentShots[i].Clear();
+                audience?[i+1].Clear();
+            }
+            InvalidateDerived();
+            RefreshBuildings();
+        }
+
         // Resolve elimination first, then evaluate the settled volley, deposits,
         // refunds and production. Never infer incapacity from elapsed time,
         // an empty map, one failed path or a seat's incomplete observations.
         private bool RidgeDeadPosition()
         {
-            if (HousedCount(0) != 0 || HousedCount(1) != 0) return false;
+            for(int i=0;i<SeatCount;i++) if(HousedCount(i)!=0) return false;
             int fleets = 0, docks = 0;
             foreach (var u in units)
             {
@@ -19,8 +77,9 @@ namespace Crossing
                 else if (RidgeStats.Mobile(u.Kind)) return false;
                 else if (u.Kind == Hull.Dock && u.BuildTicks == 0) docks |= 1 << u.Seat;
             }
-            for (int seat = 0; seat < RidgeMap.Players; ++seat)
+            for (int seat = 0; seat < SeatCount; ++seat)
             {
+                if(!InPlay(seat)) continue;
                 if (works[seat].Busy || works[seat].Phase == SitePhase.Moving) return false;
                 if (LastRecruit(seat)) return false;
             }
@@ -53,13 +112,13 @@ namespace Crossing
                 if (!RidgeStats.Marine(u.Kind))
                 {
                     // Even an unarmed boat could still enter a shore gun's arc.
-                    if ((fleets & (1 << (1 - u.Seat))) != 0 &&
+                    if ((fleets & HostileMask(u.Seat)) != 0 &&
                         SeaWithinReach(u.MapX, u.MapY, reach)) return false;
                     continue;
                 }
                 foreach (var target in units)
                 {
-                    if (target.Seat == u.Seat) continue;
+                    if (!Hostile(u.Seat,target.Seat)) continue;
                     if (RidgeStats.Marine(target.Kind))
                     {
                         // Give both independently rounded hull centres room.
@@ -81,7 +140,7 @@ namespace Crossing
                     else if (SeaWithinReach(target.MapX, target.MapY, reach)) return false;
                 }
                 foreach (var site in CurrentPassages.Supports)
-                    if (site.Seat != u.Seat && works[site.Seat].Health > 0 &&
+                    if (Hostile(u.Seat,site.Seat) && works[site.Seat].Health > 0 &&
                         SeaWithinReach(site.X, site.Y, reach, site.HalfX, site.HalfY)) return false;
             }
             return true;
@@ -96,7 +155,7 @@ namespace Crossing
             int hull=sailing ? Scale.For(sides[gun.Seat],gun.Kind).HalfY : 0;
             foreach(var target in units)
             {
-                if(target.Seat==gun.Seat || target.Health<=0) continue;
+                if(!Hostile(gun.Seat,target.Seat) || target.Health<=0) continue;
                 if(RidgeStats.Marine(target.Kind))
                 {
                     int extent=Scale.For(sides[target.Seat],target.Kind).HalfY;
@@ -106,9 +165,9 @@ namespace Crossing
                 else if(sailing && ReachesSea(CombatBody(target),reach,hull,
                     target.Kind==Hull.Dock ? SiteOf(target) : (RidgeSite?)null)) return true;
             }
-            if(sailing)
+            for(int rival=0;sailing && rival<SeatCount;rival++)
             {
-                int rival=1-gun.Seat;
+                if(!Hostile(gun.Seat,rival)) continue;
                 var shop=works[rival];
                 if(shop.Health>0 && shop.Phase!=SitePhase.None)
                 {

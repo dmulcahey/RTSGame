@@ -222,7 +222,7 @@ namespace Crossing
         {
             if (focus==FirstFocus.Works)
             {
-                var site=v.HomeWorks.Point(v.Layout,v.Seat);
+                var site=v.HomeWorks.Point(v.Layout,v.BankOf(v.Seat));
                 ridge!.CameraPath.SurveyFocus(site.X,site.Y,true);
                 ToggleCampus();
             }

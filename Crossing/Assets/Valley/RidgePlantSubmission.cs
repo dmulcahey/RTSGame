@@ -46,15 +46,6 @@ namespace Crossing
             }
 #endif
         }
-    }
-
-#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-    // Only the authorized, already culled RidgePlanting stream enters this
-    // experiment. Never transfer actor identities, previous sightings or deck
-    // animation through these static pose slots.
-    internal sealed partial class RidgePlantSubmission : IDisposable
-    {
-        internal enum Preparation { Indirect, Jobs, Compute }
         internal enum Completion { Unsupported, Fence, Readback }
 
         // GraphicsFence.passed checks both capabilities for the only
@@ -71,15 +62,126 @@ namespace Crossing
         {
             internal int Pending { get; private set; }
             internal bool Failed { get; private set; }
-            internal bool Complete => Pending==0 && !Failed;
-            internal void Submit() => Pending++;
+            internal bool Closed { get; private set; }
+            internal bool Complete => Pending==0 && !Failed && !Closed;
+            private Action? release;
+            internal void Submit()
+            {
+                if (Closed) throw new ObjectDisposedException(nameof(Markers));
+                Pending++;
+            }
             internal void Resolve(bool error)
             {
                 if (Pending<=0) throw new InvalidOperationException("Unexpected plant completion.");
                 Pending--;
                 Failed|=error;
+                if (Pending==0 && Closed) Finish();
+            }
+            internal void Close(Action dispose)
+            {
+                if (Closed) return;
+                Closed=true;
+                release=dispose;
+                if (Pending==0) Finish();
+            }
+            private void Finish()
+            {
+                var finish=release!;
+                release=null;
+                finish();
             }
         }
+
+        // Each instance owns one generation. An error disqualifies it for
+        // reuse. Even a failed callback must drain before disposing its source.
+        internal sealed class Consumption
+        {
+            private readonly Completion method=DeviceCompletion;
+            private readonly Action<AsyncGPUReadbackRequest> resolved;
+            private GraphicsFence fence;
+            private Markers markers;
+            private bool fenced,retiring;
+            internal bool Retired=>retiring || markers.Failed;
+            internal bool Complete=>!retiring && markers.Complete && (!fenced || fence.passed);
+
+            internal Consumption() => resolved=Resolve;
+
+#if UNITY_EDITOR
+            internal Action<bool> DeferReadback()
+            {
+                markers.Submit();
+                return error=>markers.Resolve(error);
+            }
+#endif
+
+            internal void Seal(GraphicsBuffer source)
+            {
+                if (method==Completion.Fence)
+                {
+                    fence=Graphics.CreateGraphicsFence(GraphicsFenceType.AsyncQueueSynchronisation,
+                        SynchronisationStageFlags.AllGPUOperations);
+                    fenced=true;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                    fences++;
+#endif
+                }
+                else if (method==Completion.Readback)
+                {
+                    markers.Submit();
+                    try { AsyncGPUReadback.Request(source,sizeof(uint),0,resolved); }
+                    catch { markers.Resolve(true); throw; }
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                    requested++;
+#endif
+                }
+                else throw new NotSupportedException("No plant completion signal.");
+            }
+
+            private void Resolve(AsyncGPUReadbackRequest request)
+            {
+                bool error=request.hasError;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                completed++;
+                if (error) failed++;
+#endif
+                markers.Resolve(error);
+                if (error) Debug.LogWarning("Plant readback failed. Retiring storage.");
+            }
+
+            // RenderMesh* queues work for every camera. A cut detaches the
+            // owner immediately, but the last signal must follow those draws.
+            // Never block the render loop or wait for unrelated GPU requests.
+            internal async void Retire(GraphicsBuffer? unsealed,bool thisFrame,Action release)
+            {
+                if (retiring) return;
+                retiring=true;
+                try
+                {
+                    var exit=Application.exitCancellationToken;
+                    if (thisFrame && Application.isPlaying) await Awaitable.EndOfFrameAsync(exit);
+                    if (unsealed!=null && !exit.IsCancellationRequested) Seal(unsealed);
+                    while (fenced && !exit.IsCancellationRequested && !fence.passed)
+                    {
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                        deferredFrames++;
+#endif
+                        await Awaitable.NextFrameAsync(exit);
+                    }
+                }
+                catch (OperationCanceledException) { }
+                finally { markers.Close(release); }
+            }
+        }
+    }
+
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+    // Only the authorized, already culled RidgePlanting stream enters this
+    // experiment. Never transfer actor identities, previous sightings or deck
+    // animation through these static pose slots.
+    internal sealed partial class RidgePlantSubmission : IDisposable
+    {
+        internal enum Preparation { Indirect, Jobs, Compute }
+
         // Plant populations are independent of the mobile actor ceiling.
         // Diagnostic budget for three in-flight frames. Each pose buffer
         // uses 2 MiB slabs. An 80 KiB argument page covers the measured
@@ -88,7 +190,8 @@ namespace Crossing
         internal const int Depth=3, BlockRows=2*1024*1024/MatrixBytes;
         internal const long BufferBudget=104L*1024*1024;
         internal const long RowBytes=MatrixBytes+NormalBytes+MatrixBytes;
-        internal const long ScratchBytes=BlockRows*(MatrixBytes+NormalBytes+sizeof(byte));
+        // Include the shared Metal identity map in the maximum reservation.
+        internal const long ScratchBytes=BlockRows*(MatrixBytes+NormalBytes+sizeof(byte)+sizeof(int));
         internal static readonly int MaxDraws=80*1024/GraphicsBuffer.IndirectDrawIndexedArgs.size;
         internal static readonly int PoolBlocks=(int)((BufferBudget-BufferBytes(0,Depth))/(BlockRows*RowBytes));
         // A single planting may occupy a full equal share. Opening, positioning
@@ -165,7 +268,8 @@ namespace Crossing
         // A wood/canopy pair for each preparation and one survey turnover.
         // Extra dirty runs have 2 KiB of (offset,length) metadata. Beyond
         // this, transfer a complete span while keeping the exact change count.
-        private const int MaterialLimit=2*(3+1), ExtraRanges=2*1024/(2*sizeof(int));
+        private const int MaterialLimit=2*(3+1);
+        internal const int ExtraRanges=2*1024/(2*sizeof(int));
         private readonly Vector2Int[] ranges=new Vector2Int[1+ExtraRanges];
         private readonly Preparation mode;
         private readonly bool mapped;
@@ -173,7 +277,8 @@ namespace Crossing
         private readonly int kernel, groupSize;
         private readonly Page?[] pages=new Page[Depth];
         private readonly Stack<Block> idle=new(PoolBlocks);
-        private int resident,peakReserved;
+        private int resident,peakReserved,peakBlocks;
+        private Markers identityReaders;
         // At most one entry per accepted draw. Clear on every frame switch.
         private readonly Locations locations;
         internal long Reused { get; private set; }
@@ -193,6 +298,11 @@ namespace Crossing
         internal long Changed { get; private set; }
         internal long Uploaded { get; private set; }
         internal long Writes { get; private set; }
+        internal long FullTransfers { get; private set; }
+        internal long CommandWrites { get; private set; }
+        internal long PayloadBytes=>Uploaded*(compute!=null ? MatrixBytes : MatrixBytes+NormalBytes) +
+            Draws*GraphicsBuffer.IndirectDrawIndexedArgs.size;
+        internal int LeasedBlocks=>resident-idle.Count;
         internal long Draws { get; private set; }
         internal int Fallbacks { get; private set; }
         internal int Busy { get; private set; }
@@ -313,62 +423,43 @@ namespace Crossing
         private sealed class Page : IDisposable
         {
             internal Region Span;
-            private GraphicsFence fence;
-            private readonly Completion completion;
-            private readonly Action<AsyncGPUReadbackRequest> resolved;
-            private Markers markers;
+            private readonly Consumption readers=new();
+            private readonly RidgePlantSubmission? owner;
             private bool disposed;
+            internal bool Released { get; private set; }
 #if UNITY_EDITOR
             internal bool Inspected;
+            internal Action<bool> DeferReadback()=>readers.DeferReadback();
 #endif
             internal readonly GraphicsBuffer Args;
             internal readonly Block?[] Storage=new Block?[PoolBlocks];
             internal int Cursor, Groups, Acquired;
-            internal bool Retired => markers.Failed;
+            internal bool Retired => readers.Retired;
             private readonly Material?[] originals=new Material?[MaterialLimit], copies=new Material?[MaterialLimit];
             private int materials;
 
-            internal Page()
+            internal Page(RidgePlantSubmission? owner=null)
             {
-                completion=DeviceCompletion;
-                if (completion==Completion.Unsupported) throw new NotSupportedException("No plant completion signal.");
-                resolved=Resolve;
+                if (DeviceCompletion==Completion.Unsupported) throw new NotSupportedException("No plant completion signal.");
                 Args=new GraphicsBuffer(GraphicsBuffer.Target.IndirectArguments,MaxDraws,
                     GraphicsBuffer.IndirectDrawIndexedArgs.size);
+                this.owner=owner;
+                if (owner!=null) owner.identityReaders.Submit();
             }
 
             internal void Seal()
             {
-                if (completion==Completion.Fence)
-                    fence=Graphics.CreateGraphicsFence(GraphicsFenceType.AsyncQueueSynchronisation,
-                        SynchronisationStageFlags.AllGPUOperations);
-                else
-                {
-                    // A completion callback for the first word of the issued
-                    // indirect command. Never read poses or wait on a request.
-                    markers.Submit();
-                    AsyncGPUReadback.Request(Args,sizeof(uint),0,resolved);
-                }
+                if (disposed) throw new ObjectDisposedException(nameof(Page));
+                readers.Seal(Args);
                 Span.Fenced=true;
-            }
-
-            private void Resolve(AsyncGPUReadbackRequest request)
-            {
-                markers.Resolve(request.hasError);
-                if (request.hasError) Debug.LogWarning("Plant command readback failed. Retiring page.");
-                if (disposed && markers.Pending==0) Args.Dispose();
             }
 
             internal bool Open(int blocks)
             {
-                bool complete=false;
+                if (disposed || !Span.Open(Span.Fenced && readers.Complete,blocks)) return false;
 #if UNITY_EDITOR
-                complete=Inspected;
                 Inspected=false;
 #endif
-                if (!complete && Span.Fenced)
-                    complete=completion==Completion.Fence ? fence.passed : markers.Complete;
-                if (!Span.Open(complete,blocks)) return false;
                 Cursor=Groups=0;
                 Array.Clear(originals,0,materials);
                 materials=0;
@@ -389,16 +480,37 @@ namespace Crossing
 
             public void Dispose()
             {
+                if (disposed) return;
                 disposed=true;
+                // All blocks, material copies and the shared identity buffer
+                // have the same GPU readers as the indirect arguments.
+                bool queued=owner!=null && owner.page==this && owner.frame==Time.frameCount;
+#if UNITY_EDITOR
+                if (Inspected) queued=false;
+#endif
+                bool seal=Span.Used>0 && (queued || !Span.Fenced);
+                readers.Retire(seal ? Args : null,seal && queued,Release);
+            }
+
+            private void Release()
+            {
                 foreach (var block in Storage) block?.Dispose();
-                // An outstanding readback owns its source until the last callback.
-                if (markers.Pending==0) Args.Dispose();
+                Args.Dispose();
                 foreach (var copy in copies)
                     if (copy!=null)
                     {
                         if (Application.isPlaying) UnityEngine.Object.Destroy(copy);
                         else UnityEngine.Object.DestroyImmediate(copy);
                     }
+                Array.Clear(Storage,0,Acquired);
+                Array.Clear(originals,0,materials);
+                Array.Clear(copies,0,copies.Length);
+                Released=true;
+                if (owner!=null)
+                {
+                    owner.resident-=Acquired;
+                    owner.identityReaders.Resolve(false);
+                }
             }
         }
 
@@ -453,7 +565,9 @@ namespace Crossing
             {
                 frame=tick;
                 locations.Clear();
-                page=pages[(tick&int.MaxValue)%Depth] ??= new Page();
+                int slot=(tick&int.MaxValue)%Depth;
+                if (pages[slot]?.Released==true) pages[slot]=null;
+                page=pages[slot] ??= new Page(this);
                 if (!page.Open(PoolBlocks-resident+idle.Count+page.Acquired))
                 {
                     unavailable=page.Retired ? Refusal.Retired : Refusal.InFlight;
@@ -470,6 +584,7 @@ namespace Crossing
                 }
             }
             if (page==null) return Reject(unavailable);
+            if (page.Retired) return Reject(Refusal.Retired);
             if (batches>MaxDraws-page.Span.Draws) return Reject(Refusal.Commands);
             pending=batches;
             count=size;
@@ -513,8 +628,12 @@ namespace Crossing
             int runs=Plan(dirty,ranges.AsSpan(0,ranges.Length-owner.Span.Extra),out int updates);
             Changed+=updates;
             if (runs>1) owner.Span.Extra+=runs-1;
-            if (runs==1 && ranges[0].y!=updates && compute==null)
-                for (int i=0;i<count;i++) if (dirty[i]==0) job.Output[i]=Normals.Of(source[i]);
+            if (runs==1 && ranges[0].y!=updates)
+            {
+                FullTransfers++;
+                if (compute==null)
+                    for (int i=0;i<count;i++) if (dirty[i]==0) job.Output[i]=Normals.Of(source[i]);
+            }
             for (int i=0;i<runs;i++)
             {
                 int start=ranges[i].x,length=ranges[i].y;
@@ -540,7 +659,11 @@ namespace Crossing
                 throw new InvalidOperationException("Invalid plant lease.");
             Block block;
             if (idle.Count!=0) block=idle.Pop();
-            else { block=new Block(mapped,mode==Preparation.Compute); resident++; }
+            else
+            {
+                block=new Block(mapped,mode==Preparation.Compute);
+                peakBlocks=Math.Max(peakBlocks,++resident);
+            }
             // Unused tails left by draw boundaries were never initialized.
             block.Valid=block.Used;
             block.Used=0;
@@ -563,6 +686,12 @@ namespace Crossing
         }
 
         internal Action<RenderParams,Mesh,GraphicsBuffer,GraphicsBuffer,GraphicsBuffer,int,int>? Inspect;
+        internal GraphicsBuffer? Identity=>identity;
+        internal Action<bool> DeferReadback()
+        {
+            if(page==null || !page.Inspected) throw new InvalidOperationException();
+            return page.DeferReadback();
+        }
         // In the editor, Inspect replaces the draw and reads both buffers
         // synchronously. Only this isolated path may release without a fence.
         internal void CompleteInspection()
@@ -616,6 +745,7 @@ namespace Crossing
                 }
                 int command=page.Span.Draws;
                 page.Args.SetData(commands,0,command,recorded);
+                CommandWrites++;
                 page.Cursor=cursor;
                 page.Span.Append(count,recorded,reused);
                 Poses+=count;
@@ -663,24 +793,78 @@ namespace Crossing
             page.Seal();
         }
 
+        // Keep detached blocks charged to the pool until their last reader.
+        // The next Begin cannot borrow a retiring page or its row locations.
+        internal void Reclaim()
+        {
+            if (pending!=0) throw new InvalidOperationException("Unfinished plant submission.");
+            foreach (var p in pages) p?.Dispose();
+            while (idle.Count>0)
+            {
+                idle.Pop().Dispose();
+                resident--;
+            }
+            page=null;
+            frame=-1;
+            locations.Clear();
+        }
+
         public void Dispose()
         {
             if (disposed) return;
             disposed=true;
             RenderPipelineManager.endContextRendering-=Seal;
-            identity?.Dispose();
+            Array.Clear(draws,0,recorded);
+            recorded=pending=0;
+            Reclaim();
+            identityReaders.Close(()=>identity?.Dispose());
             source.Dispose();
             changed.Dispose();
             normals.Dispose();
-            foreach (var p in pages) p?.Dispose();
-            foreach (var block in idle) block.Dispose();
         }
 
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
         private static bool configured;
         private static RidgePlantSubmission? active;
+        internal static void ReclaimActive()=>active?.Reclaim();
         internal static bool Reference { get; private set; }
+        internal static bool Grouped { get; private set; }
+        internal static bool SilentGroup { get; private set; }
+        internal static bool SuppressGroup { get; private set; }
+        private static long registered,released,groupBytes,groupRows,groupOriginal,groupFallbacks;
+        private static long contexts,callbacks,candidates,commandCount,emittedRows;
+        internal static void Registered()=>registered++;
+        internal static void GroupReleased()=>released++;
+        internal static void GroupUpload(long bytes)=>groupBytes+=bytes;
+        internal static void GroupSubmit(int count)=>groupRows+=count;
+        internal static void GroupFallback()=>groupFallbacks++;
+        internal static void OriginalGroupRows(int count)=>groupOriginal+=count;
+        internal static void GroupContext(int cameras,int selected,int commands,int emitted)
+        {
+            // Count only callbacks from a completed render context. A pixel
+            // omission control independently verifies the resulting image.
+            contexts++;
+            callbacks+=cameras;
+            candidates+=selected;
+            commandCount+=commands;
+            emittedRows+=emitted;
+        }
         private static long directRows, indexedRows, probeRows;
+        private static long poseRows,poseRanges,selectionDirty,selectionRows,selectionRanges;
+        private static long fences,requested,completed,failed,deferredFrames;
+        internal static void ResidentPoses(int count)
+        {
+            poseRows+=count;
+            poseRanges++;
+        }
+        internal static void ResidentSelection(int changed,int count)
+        {
+            selectionDirty+=changed;
+            selectionRows+=count;
+            selectionRanges++;
+        }
+        private static void ReportConsumption() => Debug.Log($"Plant completion fences={fences} " +
+            $"readbacks={requested} pending={requested-completed} errors={failed} deferredFenceFrames={deferredFrames}");
         internal static void Submitted(int direct,int indexed,int probes)
         {
             directRows+=direct;
@@ -691,6 +875,13 @@ namespace Crossing
         private static void ReportPath()
         {
             Debug.Log($"Ridge plant submissions indexed={indexedRows} direct={directRows} probes={probeRows}");
+            if(Grouped)
+                Debug.Log($"Plant BRG groups={registered} released={released} uploadBytes={groupBytes} rows={groupRows} " +
+                    $"contexts={contexts} cameras={callbacks} candidates={candidates} commands={commandCount} emitted={emittedRows} original={groupOriginal} fallback={groupFallbacks}");
+            long bytes=poseRows*(MatrixBytes+NormalBytes)+selectionRows*sizeof(int);
+            Debug.Log($"Plant resident uploads posePairs={poseRows} poseRanges={poseRanges} " +
+                $"selectionChanges={selectionDirty} selectionRows={selectionRows} selectionRanges={selectionRanges} payloadBytes={bytes}");
+            ReportConsumption();
             Application.quitting-=ReportPath;
         }
         internal static RidgePlantSubmission? Active
@@ -700,20 +891,19 @@ namespace Crossing
                 if (configured) return active;
                 configured=true;
                 var name=Environment.GetEnvironmentVariable("CROSSING_PLANT_DRAWS");
-                if (string.IsNullOrEmpty(name) || name is "reference" or "resident")
+                if (string.IsNullOrEmpty(name)) name="brg";
+                if (name is "reference" or "resident" or "brg" or "silent" or "drop")
                 {
                     Reference=name=="reference";
+                    Grouped=name is "brg" or "silent" or "drop";
+                    SilentGroup=name=="silent";
+                    SuppressGroup=SilentGroup || name=="drop";
                     Application.quitting+=ReportPath;
-                    Debug.Log("Ridge plant path "+(Reference ? "reference" : "resident"));
+                    Debug.Log("Ridge plant path "+name);
                     return null;
                 }
                 Reference=true;
                 var upload=Environment.GetEnvironmentVariable("CROSSING_PLANT_UPLOAD") ?? "setdata";
-                if (name=="brg")
-                {
-                    Debug.LogWarning("Plant BRG unavailable. ValleySurface lacks DOTS instancing and unsafe callbacks are disabled.");
-                    return null;
-                }
                 if (!(name is "indirect" or "jobs" or "compute") || !(upload is "mapped" or "setdata") ||
                     !SystemInfo.supportsComputeShaders || !SystemInfo.supportsIndirectArgumentsBuffer ||
                     DeviceCompletion==Completion.Unsupported || SystemInfo.graphicsShaderLevel<45)
@@ -734,17 +924,20 @@ namespace Crossing
         {
             if (active==null) return;
             var s=active;
-            long bytes=s.Uploaded*(s.compute!=null ? MatrixBytes : MatrixBytes+NormalBytes) + s.Draws*GraphicsBuffer.IndirectDrawIndexedArgs.size;
             int blocks=s.resident,pages=0;
-            foreach (var page in s.pages) if (page!=null) pages++;
+            foreach (var page in s.pages) if (page!=null && !page.Released) pages++;
             var counters=new System.Text.StringBuilder();
             foreach (Refusal reason in Enum.GetValues(typeof(Refusal)))
                 counters.Append(' ').Append(reason).Append('=').Append(s.Refused(reason));
             Debug.Log($"Plant capacity groups={s.peakGroups} poses={s.peakRows} commands={s.peakCommands} " +
                 $"residentBlocks={blocks} bufferBytes={BufferBytes(blocks,pages)} refusals{counters}");
             Debug.Log($"Plant residency peakRows={s.peakReserved} reused={s.Reused} idleBlocks={s.idle.Count}");
+            Debug.Log($"Plant leases heldBlocks={s.LeasedBlocks} peakBlocks={s.peakBlocks} " +
+                $"fullTransfers={s.FullTransfers} extraRows={s.Uploaded-s.Changed} argumentWrites={s.CommandWrites} " +
+                $"identityBytes={(s.identity==null ? 0 : BlockRows*sizeof(int))} directRows={directRows} probes={probeRows}");
+            ReportConsumption();
             Debug.Log($"Plant draws {s.mode} mapped={s.mapped} draws={s.Draws} poses={s.Poses} " +
-                $"changed={s.Changed} uploaded={s.Uploaded} ranges={s.Writes} payloadBytes={bytes} fallback={s.Fallbacks} busy={s.Busy}");
+                $"changed={s.Changed} uploaded={s.Uploaded} ranges={s.Writes} payloadBytes={s.PayloadBytes} fallback={s.Fallbacks} busy={s.Busy}");
             active=null;
             Application.quitting-=Stop;
             s.Dispose();

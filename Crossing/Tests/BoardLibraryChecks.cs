@@ -27,11 +27,11 @@ namespace Crossing
                 map.Width==RidgeMap.WidthMetres(map.Span!=0,true) && map.GroveCount<=RidgeFeature.GroveSlots &&
                 !sea.Navigable(origin,map.MainY) && !RidgeMap.TryBlueprint("11"+map.Blueprint().Substring(2),out _),
                 "Flank survey identity or river mouth");
-            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 int sign=seat==0?-1:1;
-                var seam=sea.Seams[RidgeMap.Players+seat];
-                var shoal=sea.Shoals[RidgeMap.Players+seat];
+                var seam=sea.Seams[RidgeCapacity.PairedSeats+seat];
+                var shoal=sea.Shoals[RidgeCapacity.PairedSeats+seat];
                 var high=Enumerable.Range(RidgeLayout.SiteCount,old.DrySites-RidgeLayout.SiteCount)
                     .Where(i=>!map.CoastNode(i) && map.Site(i).Seat==seat && map.Site(i)!=old.Site(i))
                     .Select(i=>map.Site(i)).ToArray();
@@ -190,7 +190,7 @@ namespace Crossing
                     var other=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,loadedA.Setup,false,loadedA.Map,
                         seat==0 ? 1 : RidgeMap.StartsPerBank);
                     Require(game.View(seat).HomePad!=other.View(seat).HomePad &&
-                        game.View(1-seat).RivalHomePad<0 &&
+                        game.View(1-seat).HomeFor(seat)<0 &&
                         SeatPacket(game.View(1-seat)).SequenceEqual(SeatPacket(other.View(1-seat))) &&
                         game.BoardAgreement==other.BoardAgreement,
                         "Map fixed a private opening or exposed a change to the enemy");

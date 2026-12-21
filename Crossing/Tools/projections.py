@@ -1,6 +1,7 @@
 """Reject a missing or stale scale projection before compiling any reader."""
 from pathlib import Path
 import argparse
+from runpy import run_path
 import hashlib
 import json
 import os
@@ -33,10 +34,13 @@ def check(project, cache=None):
         return {p.relative_to(root).as_posix():digest(p) for p in inputs}
     # Hash exactly the readers inspected by the catalogue. A change to
     # unrelated code rechecks its bindings without changing build identities.
+    # The sealed workspace invokes this tool through run_path, without Tools on sys.path.
+    registry = run_path(str(project/"Tools/capacity_contract.py"))
     def intact(readers):
-        return bool(readers) and all(
-            (k.startswith("Crossing/Assets/") or k == "Crossing/Diagnostics/Probe.cs")
-            and ".." not in Path(k).parts and digest(root/k) == v for k, v in readers.items())
+        expected = set(registry["SOURCES"])
+        actual = set(readers)
+        return (actual == expected or actual == expected | {registry["GRAPH"]}) and all(
+            digest(root/k) == v for k, v in readers.items())
 
     before = read_inputs()
     try:

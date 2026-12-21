@@ -107,6 +107,36 @@ def check_import(library, version, lock):
                 and record.get("source") == package["source"], f"Stale imported {name}. {remedy}")
 
 
+def player_settings(project):
+    # Match the serialized Unity 6000.7 Standalone enums and reject duplicate
+    # selections before an Editor import or an expensive player build.
+    folder = project / "ProjectSettings"
+    settings = (folder / "ProjectSettings.asset").read_text()
+    for key, expected in (("scriptingBackend", "1"), ("platformArchitecture", "1"),
+                          ("il2cppCompilerConfiguration", "1"), ("il2cppCodeGeneration", "0")):
+        blocks = re.findall(rf"^  {key}:\n((?:    [^\n]*\n)+)", settings, re.M)
+        require(len(blocks) == 1 and re.findall(r"^    Standalone: (.*)$", blocks[0], re.M) == [expected],
+                f"Restore IL2CPP, Apple silicon, Release and OptimizeSpeed in ProjectSettings.asset ({key}).")
+    require(re.findall(r"^  additionalIl2CppArgs: (.*)$", settings, re.M) == ["--compiler-flags=-ffp-contract=off"],
+            "Restore the IL2CPP contraction setting in ProjectSettings.asset.")
+    graphics = (folder / "GraphicsSettings.asset").read_text()
+    require(re.findall(r"^  m_BrgStripping: (.*)$", graphics, re.M) == ["2"],
+            "Keep all BatchRendererGroup shader variants in GraphicsSettings.asset.")
+
+
+def mac_player_module(contents, version, paths):
+    support = contents.parents[1] / "PlaybackEngines/MacStandaloneSupport"
+    player = support / "Variations/macos_arm64_player_nondevelopment_il2cpp/UnityPlayer.app/Contents"
+    remedy = f"Install Mac Build Support (IL2CPP) for the selected Unity {version} ARM64 Editor."
+    for key, path in (("player", player / "MacOS/UnityPlayer"),
+                      ("player_runtime", player / "Frameworks/UnityPlayer.dylib"),
+                      ("il2cpp", contents / "Resources/Scripting/il2cpp/build/deploy/il2cpp")):
+        paths[key] = file(path, remedy)
+        arm64(path)
+    require(os.access(paths["il2cpp"], os.X_OK), remedy)
+    paths["il2cpp_core"] = file(support / "il2cpp/unityaot/arm64/lib/System.Private.CoreLib.dll", remedy)
+
+
 def editor(project, paths, versions, operation, assemblies):
     source = (project / "ProjectSettings/ProjectVersion.txt").read_text()
     match = re.fullmatch(r"m_EditorVersion: (\d+\.\d+\.\d+f\d+)\s+m_EditorVersionWithRevision: \1 \(([a-f0-9]{12})\)\s*", source)
@@ -122,10 +152,7 @@ def editor(project, paths, versions, operation, assemblies):
     arm64(engine)
     versions.update(editor=version, revision=revision)
     paths["editor"] = engine
-    settings = (project / "ProjectSettings/ProjectSettings.asset").read_text()
-    for name, expected in (("scriptingBackend", "0"), ("platformArchitecture", "1")):
-        require(re.search(rf"^  {name}:\n(?:    [^\n]*\n)*?    Standalone: {expected}$", settings, re.M),
-                "Select Mono and Apple silicon for Standalone in the Crossing project settings.")
+    player_settings(project)
     manifest = read(project / "Packages/manifest.json")["dependencies"]
     lock = read(project / "Packages/packages-lock.json")["dependencies"]
     for package, pin in manifest.items():
@@ -158,9 +185,7 @@ def editor(project, paths, versions, operation, assemblies):
         check_import(directory.parent, version, lock)
         paths["assemblies"] = directory
     else:
-        module = contents.parents[1] / "PlaybackEngines/MacStandaloneSupport/Variations/macos_arm64_player_nondevelopment_mono"
-        paths["player"] = file(module / "UnityPlayer.app/Contents/MacOS/UnityPlayer", f"Install matching Mac Mono support for {version}.")
-        arm64(paths["player"])
+        mac_player_module(contents, version, paths)
 
 
 def native(paths, versions):

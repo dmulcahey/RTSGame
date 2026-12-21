@@ -406,13 +406,13 @@ namespace Crossing
                 ("capacity", Capacity.Mobile), ("queueLimit", Capacity.Queue)), solo:false);
             using var history = Scenario.Record(d, 2, 1, seed:68231);
             CapacityStart(d);
-            for (int seat = 0; seat < RidgeMap.Players; seat++)
+            for (int seat = 0; seat < RidgeCapacity.PairedSeats; seat++)
             {
                 var v = d.View(seat);
                 d.CapacityFixture(seat, Hull.Tower, Capacity.Sites - Capacity.SiteCount(v));
                 d.CapacityFixture(seat, Hull.Worker, Capacity.Mobile - RidgeRecruitment.From(v).Live);
             }
-            for (int seat = 0; seat < RidgeMap.Players; seat++)
+            for (int seat = 0; seat < RidgeCapacity.PairedSeats; seat++)
             {
                 var v = ShelterPacket(d,seat);
                 int worker = Own(d,seat,Hull.Worker).Id;

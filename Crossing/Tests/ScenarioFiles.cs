@@ -128,13 +128,24 @@ namespace Crossing
         internal static object Summary(RecordedMatch match)
         {
             var game = match.Fork(match.StartTick, 0);
+            bool paired = game.Participants.Paired;
+            var participants = paired ? null : Enumerable.Range(0, game.SeatCount).Select(seat =>
+            {
+                var row = game.Participants[seat];
+                var start = game.Deployment![seat];
+                return new {
+                    row.Id, row.Team, row.Bank, faction = row.Faction.ToString(), controller = row.Controller.ToString(),
+                    row.Neutral, row.Sight, row.Control, start.Basin, start.X, start.Y, start.Heading
+                };
+            }).ToArray();
             return new {
                 revision = RecordedMatch.GameRevision, simulation = Duel.SimulationVersion, state = match.StateVersion,
                 archive = match.SourceVersion, rate = Duel.Rate, arena = game.Map.ToString(), game.BoardCode,
-                game.FreeSites, match.WorldScale, game.StartDraw, match.Seed, rulesVersion = RidgeConfig.Version,
+                game.FreeSites, match.WorldScale, StartDraw = paired ? game.StartDraw : (int?)null,
+                paired, game.SeatCount, participants, match.Seed, rulesVersion = RidgeConfig.Version,
                 presetVersion = game.Config.PresetVersion, layoutVersion = RidgeMap.Version,
-                rules = game.Config.Digest, west = game.West.ToString(),
-                east = game.East.ToString(), game.Solo, game.CanWatch, match.Staged, match.StartTick, match.EndTick,
+                rules = game.Config.Digest, west = paired ? game.West.ToString() : null,
+                east = paired ? game.East.ToString() : null, game.Solo, game.CanWatch, match.Staged, match.StartTick, match.EndTick,
                 match.InputCount, match.CheckpointCount, match.FingerprintCount,
                 match.SnapshotEvery, match.FingerprintEvery, match.FinalFingerprint
             };
@@ -146,7 +157,7 @@ namespace Crossing
                 i.Tick, i.Seat, origin = i.Origin.ToString(), action = i.Order.Action.ToString(),
                 i.Order.Unit, i.Order.X, i.Order.Y, i.Order.Heading, i.Order.Flags, i.Order.X2, i.Order.Y2, i.Accepted
             }).ToArray();
-            var seats = new[] {0, 1}.Select(seat =>
+            var seats = Enumerable.Range(0, game.SeatCount).Select(seat =>
             {
                 var v = game.View(seat);
                 return new {
@@ -158,7 +169,8 @@ namespace Crossing
                         e.Damage, e.Repaired, e.Lethal }).ToArray()
                 };
             }).ToArray();
-            return new { game.Tick, game.Paused, game.Winner, game.ConfigRevision, rules = game.Config.Encode(), inputs, seats };
+            return new { game.Tick, game.Paused, game.Winner, game.ActiveMask, game.ConfigRevision,
+                rules = game.Config.Encode(), inputs, seats };
         }
 
         // A failed step can leave the live object graph half-mutated. Keep

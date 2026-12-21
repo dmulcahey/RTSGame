@@ -62,7 +62,7 @@ namespace Crossing
                 Contact? craft=null;
                 foreach (var u in v.Units)
                 {
-                    if (!Selected(v,ids,u) || !RidgeStats.Marine(u.Kind)) continue;
+                    if (!Commandable(v,ids,u) || !RidgeStats.Marine(u.Kind)) continue;
                     if (craft!=null) return new Order("Select one vessel to enter the berth.");
                     craft=u;
                 }
@@ -114,9 +114,9 @@ namespace Crossing
             int ships=0,docks=0;
             foreach (var u in v.Units)
             {
-                if (!Selected(v,ids,u)) continue;
+                if (!Commandable(v,ids,u)) continue;
                 if (RidgeStats.Marine(u.Kind)) ships++;
-                if (u.Kind==Hull.Dock) docks++;
+                if (u.Seat==v.Seat && u.Kind==Hull.Dock) docks++;
             }
             if (ships+docks==0) return new Order("Choose a vessel to sail or a dock to set a rally.");
             if (!RidgeFleet.Navigable(v.Layout,target.X,target.Y,v.Seat))

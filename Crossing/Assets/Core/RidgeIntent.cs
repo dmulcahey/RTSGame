@@ -32,7 +32,7 @@ namespace Crossing
                     return RidgeStats.Marine(u.Kind) ? RidgeFleet.Navigable(known, d.X, d.Y, u.Seat) :
                         known.Contains(d.X, d.Y) && (RidgeConvoy.Large(u.Kind) || RidgeConvoy.Fits(known, u.Kind, d.X, d.Y));
                 case Maneuver.Attack:
-                    return u.Damage > 0 && Find(d.X) is Unit enemy && enemy.Seat != u.Seat && RidgeVisible(u.Seat, enemy);
+                    return u.Damage > 0 && Find(d.X) is Unit enemy && Hostile(u.Seat,enemy.Seat) && RidgeVisible(u.Seat, enemy);
                 case Maneuver.Repair:
                     return u.Kind == Hull.Worker && Find(d.X) is Unit damaged && Repairable(u, damaged);
                 case Maneuver.Resupply:

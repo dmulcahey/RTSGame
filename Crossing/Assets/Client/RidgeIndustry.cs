@@ -25,41 +25,43 @@ namespace Crossing
         private const int DryLimit = RidgeLayout.MaxSites - RidgeCoast.ShoalCount;
         private readonly Transform[] trays = new Transform[DryLimit];
         private readonly Transform[,] loads = new Transform[DryLimit, Batches];
-        private const int Capacity = RidgeMap.Players * RidgeCapacity.Render.Sites;
+        private const int Capacity = RidgeCapacity.Render.SiteCapacity;
         private Dictionary<int, Building> buildings = new(Capacity), next = new(Capacity);
         private readonly List<Building> idle = new(Capacity);
         private bool fog;
-        private int seat = -1, tick = -1;
+        private int tick = -1;
+        private DuelView? perspective;
 
         internal static float Height(Hull kind) => kind == Hull.Base ? 2.35f : 1.82f;
         internal static float Radius(Hull kind) => kind == Hull.Tower ? RidgeLayout.TowerHalf * .001f : SiteRadius;
         internal static float Height(DuelView view, Contact u) => u.WorldScale
-            ? .5f * view.Layout.Scale.For(u.Seat == view.Seat ? view.Own : view.Rival,u.Kind).HeightM
+            ? .5f * view.Layout.Scale.For(view.FactionOf(u.Seat),u.Kind).HeightM
             : Height(u.Kind);
         internal static float Radius(DuelView view, Contact u)
         {
             if (!u.WorldScale) return Radius(u.Kind);
-            var size = view.Layout.Scale.For(u.Seat == view.Seat ? view.Own : view.Rival,u.Kind);
+            var size = view.Layout.Scale.For(view.FactionOf(u.Seat),u.Kind);
             return .5f * Mathf.Max(size.WidthM,size.DepthM);
         }
 
         // Reference ground for the kit, picking, effects and labels. Keep
         // the sill over the actual centre grade and extend the skirt downhill.
         // Historical lots instead raised the whole site over their high lip.
-        internal static Vector3 Bearing(RidgeMap map, Contact u, Vector3 surface, out float depth)
+        internal static Vector3 Bearing(DuelView view, Contact u, Vector3 surface, out float depth)
         {
+            var map=view.Layout;
             depth = PlateDepth;
             if (u.WorldScale && !RidgeStats.Mobile(u.Kind))
             {
                 // Blueprint and landing contacts can be local constructions.
                 // Their footing still belongs to the presented survey.
-                var footing = new RidgeSite(true,u.Id,u.Seat,u.Kind,u.X,u.Y,u.Heading,map.Scale).Foundation(map);
+                var footing = new RidgeSite(true,u.Id,u.Seat,u.Kind,u.X,u.Y,u.Heading,map.Scale,bank:view.BankOf(u.Seat)).Foundation(map);
                 surface.y = footing.Floor * .001f;
                 depth = Mathf.Max(depth, PadHeight + footing.Fill * .001f + .025f);
                 return surface;
             }
             if (!map.FreePlacement || RidgeStats.Mobile(u.Kind)) return surface;
-            var grade = new RidgeSite(u).Grade(map);
+            var grade = new RidgeSite(u,bank:view.BankOf(u.Seat)).Grade(map);
             float top = Mathf.Max(surface.y + PadHeight, grade.High * .001f + .02f);
             depth = Mathf.Max(depth, top - grade.Low * .001f + .025f);
             surface.y = top - PadHeight;
@@ -257,26 +259,26 @@ namespace Crossing
             return basePlate;
         }
 
-        private Building Acquire(Contact contact, Side faction)
+        private Building Acquire(Contact contact, Side faction,int bank)
         {
             // Keep each bank’s native kit, LOD groups and rest bearing together.
             for (int i = idle.Count - 1; i >= 0; i--)
             {
                 var candidate = idle[i];
-                if (candidate.Seat != contact.Seat || candidate.Faction != faction || candidate.Kind != contact.Kind ||
+                if (candidate.Seat != contact.Seat || candidate.Bank!=bank || candidate.Faction != faction || candidate.Kind != contact.Kind ||
                     candidate.WorldScale != contact.WorldScale)
                     continue;
                 idle.RemoveAt(i);
                 return candidate;
             }
-            return Create(contact,faction,lifts.Scale);
+            return Create(contact,faction,lifts.Scale,bank);
         }
 
-        private Building Create(Contact contact,Side faction,RidgeScaleSnapshot scale)
+        private Building Create(Contact contact,Side faction,RidgeScaleSnapshot scale,int bank)
         {
-            var shape = new RidgeSite(contact);
+            var shape = new RidgeSite(contact,bank:bank);
             var plate = Pad(Vector3.zero, "Foundation", shape.LocalHalfX, shape.LocalHalfY, out var skirt);
-            try { return new Building(plate, skirt, faction, contact, works, foliage, lifts, scale); }
+            try { return new Building(plate, skirt, faction, contact, works, foliage, lifts, scale, bank); }
             catch
             {
                 Show(plate,false);
@@ -300,7 +302,7 @@ namespace Crossing
                     foreach (var unit in view.Units)
                     {
                         if (!buildings.TryGetValue(unit.Id,out var prior) || prior.Matches(scale)) continue;
-                        var current = Create(unit,prior.Faction,scale);
+                        var current = Create(unit,view.FactionOf(unit.Seat),scale,view.BankOf(unit.Seat));
                         staged.Add(unit.Id,current);
                         current.Resume(prior,unit,view,ground);
                     }
@@ -354,13 +356,15 @@ namespace Crossing
         {
             cuts.Present(view);
             // A new match may reuse every numerical id from the previous one.
-            if (seat >= 0 && (view == null || view.Map != Arena.Ridge || view.Seat != seat || view.Tick < tick ||
+            if (perspective!=null && (view == null || view.Map != Arena.Ridge ||
+                !RidgeSelection.SamePerspective(perspective,view) || view.Tick < tick ||
                 view.Config.Fog != fog || survey != view.Layout.Survey))
             {
                 Show(root, false);
                 ClearWrecks();
                 RetireMissing();
-                seat = tick = -1;
+                perspective=null;
+                tick = -1;
             }
             if (view == null || view.Map != Arena.Ridge)
                 return;
@@ -383,7 +387,7 @@ namespace Crossing
                     trays[i].parent.localPosition = ground.Ground(p.X,p.Y) + Vector3.up * (PadHeight * fit.y);
                 }
             }
-            seat = view.Seat;
+            perspective = view;
             tick = view.Tick;
             fog = view.Config.Fog;
             PresentWrecks(view);
@@ -392,10 +396,11 @@ namespace Crossing
             // Only today's contacts can create a renderer, lamp or shadow.
             foreach (var u in groups.Industry)
             {
-                if (buildings.TryGetValue(u.Id, out var building))
+                if (buildings.TryGetValue(u.Id, out var building) && building.Seat==u.Seat && building.Kind==u.Kind &&
+                    building.Faction==view.FactionOf(u.Seat) && building.Bank==view.BankOf(u.Seat))
                     buildings.Remove(u.Id);
                 else
-                    building = Acquire(u, u.Seat == view.Seat ? view.Own : view.Rival);
+                    building = Acquire(u,view.FactionOf(u.Seat),view.BankOf(u.Seat));
                 building.Present(u, view, ground);
                 next.Add(u.Id, building);
             }
@@ -427,7 +432,7 @@ namespace Crossing
             private const float RackFeet = RidgeBuildingFit.RackFeet, RackTop = RidgeBuildingFit.RackTop;
             internal readonly Side Faction;
             internal readonly Hull Kind;
-            internal readonly int Seat;
+            internal readonly int Seat, Bank;
             internal readonly bool WorldScale;
             private readonly Transform plate, skirt, site, delivery, frame, fittings;
             internal Transform PickRoot => plate;
@@ -463,12 +468,13 @@ namespace Crossing
             }
 
             internal Building(Transform pad, Transform skirt, Side side, Contact u, Material works,
-                Material foliage, RidgeBuildingCabin lifts, RidgeScaleSnapshot scale)
+                Material foliage, RidgeBuildingCabin lifts, RidgeScaleSnapshot scale,int bank)
             {
                 cabins = lifts;
                 Faction = side;
                 Kind = u.Kind;
                 Seat = u.Seat;
+                Bank = bank;
                 WorldScale = u.WorldScale;
                 plate = pad;
                 this.skirt = skirt;
@@ -480,7 +486,7 @@ namespace Crossing
                 delivery = Child(site, "Construction delivery");
                 frame = Child(site, "Support");
                 fittings = Child(site, "Commissioned fittings");
-                rest = Quaternion.Euler(0, u.Seat == 0 ? 90 : -90, 0);
+                rest = Quaternion.Euler(0, bank == 0 ? 90 : -90, 0);
                 string tower = custodian ? "WatchTowerCU" : "WatchTowerFS";
                 if (watch && !WorldScale)
                 {
@@ -511,7 +517,7 @@ namespace Crossing
                 else
                 {
                     if (!office) site.localRotation = Quaternion.Euler(0, 180, 0);
-                    if (custodian) Custodian(fittings, works, foliage, office, u.Seat);
+                    if (custodian) Custodian(fittings, works, foliage, office, bank);
                     else FarShore(fittings, works, office);
                 }
                 if (WorldScale && (office || watch))
@@ -663,7 +669,7 @@ namespace Crossing
             // CU-K01/K11. A glazed service booth faces home ore. The outpost
             // uses a separate measuring counter, with the window at its real sill.
             private static void Custodian(Transform parent, Material works, Material foliage, bool office,
-                                          int seat)
+                                          int bank)
             {
                 float edge = office ? 2.22f : 1.84f;
                 float height = office ? 2.48f : Roof;
@@ -680,7 +686,7 @@ namespace Crossing
                 // EastWeighBay spans z -1.70..2.8725. Turn its long axis onto
                 // the 5.30 m pad, seat the counter's +6 mm feet and let the rear
                 // wall enclose one post. The counter clears the opposite post.
-                float sign = seat == 0 ? -1 : 1;
+                float sign = bank == 0 ? -1 : 1;
                 var bay = RidgeKit.Place(parent, "EastWeighBay", new Vector3(-.28f * sign, -.006f, 0), works);
                 bay.localRotation = Quaternion.Euler(0, sign * 90, 0);
                 RidgeGlass.Place(bay, "EastShopGlass");
@@ -755,7 +761,7 @@ namespace Crossing
                     y = u.Y;
                     heading = u.Heading;
                     plate.localRotation = Quaternion.Euler(0, heading * .1f, 0);
-                    var point = Bearing(view.Layout, u, field.Ground(x,y), out float depth);
+                    var point = Bearing(view, u, field.Ground(x,y), out float depth);
                     plate.localPosition = point + Vector3.up * PadHeight;
                     var scale = skirt.localScale;
                     scale.y = depth / PlateDepth;

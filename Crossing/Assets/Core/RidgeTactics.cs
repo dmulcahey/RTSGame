@@ -105,7 +105,7 @@ namespace Crossing
             if(target.Seat!=v.Seat || !RidgeStats.Mobile(target.Kind)) return default;
             foreach(var source in v.Units)
             {
-                if(source.Seat==v.Seat || source.FiringAt!=target.Id) continue;
+                if(!v.Hostile(source.Seat) || source.FiringAt!=target.Id) continue;
                 bool Visible(int id)=>id<v.Features.Length && v.Features[id].Seen && v.Features[id].Health>0;
                 int Edge(Contact u)=>Fringe(v.Layout,v.Config.EdgeDepth,u.Kind,u.X,u.Y,Visible);
                 int x=target.X,y=target.Y,dx=source.X-x,dy=source.Y-y;
@@ -247,10 +247,10 @@ namespace Crossing
                    Pass(OriginX+InnerCrest) && Pass(OriginX+OuterCrest);
         }
 
-        public (int X,int Y) ServicePoint(int seat)
+        public (int X,int Y) ServicePoint(int bank)
         {
-            var p=Cover(seat,1);
-            return (p.X+(seat==0?1:-1)*(p.Width+50),p.Y);
+            var p=Cover(bank,1);
+            return (p.X+(bank==0?1:-1)*(p.Width+50),p.Y);
         }
     }
 
@@ -258,21 +258,21 @@ namespace Crossing
     {
         // Preserve both banks' original feature IDs. The estuary appends
         // west/east pairs to the same bounded report and clearing mask.
-        public const int PerBank=RidgeMap.Breaks+1, Fixed=RidgeMap.Players*PerBank,
-            Limit=sizeof(ulong)*8, GroveSlots=(Limit-Fixed)/RidgeMap.Players;
-        private const int InlandSlots=8, FirstExtra=Fixed+RidgeMap.Players*InlandSlots;
-        public static int Grove(int seat,int index)=>index<InlandSlots
-            ? Fixed+InlandSlots*seat+index : FirstExtra+(index-InlandSlots)*RidgeMap.Players+seat;
+        public const int PerBank=RidgeMap.Breaks+1, Fixed=RidgeMap.Banks*PerBank,
+            Limit=sizeof(ulong)*8, GroveSlots=(Limit-Fixed)/RidgeMap.Banks;
+        private const int InlandSlots=8, FirstExtra=Fixed+RidgeMap.Banks*InlandSlots;
+        public static int Grove(int bank,int index)=>index<InlandSlots
+            ? Fixed+InlandSlots*bank+index : FirstExtra+(index-InlandSlots)*RidgeMap.Banks+bank;
         public static bool IsGrove(int id)=>(uint)(id-Fixed)<Limit-Fixed;
         public static int Bank(int id)=>id<Fixed ? id/PerBank :
-            id<FirstExtra ? (id-Fixed)/InlandSlots : (id-FirstExtra)%RidgeMap.Players;
+            id<FirstExtra ? (id-Fixed)/InlandSlots : (id-FirstExtra)%RidgeMap.Banks;
         public static int GroveIndex(int id)=>id<FirstExtra ? (id-Fixed)%InlandSlots :
-            InlandSlots+(id-FirstExtra)/RidgeMap.Players;
+            InlandSlots+(id-FirstExtra)/RidgeMap.Banks;
         public static (int X,int Y,int Width,int Depth) Woodlot(RidgeMap map,int id)=>
             map.Grove(Bank(id),GroveIndex(id));
         public int Health;
         public bool Seen;
-        public static int Service(int seat)=>seat*PerBank+RidgeMap.Breaks;
+        public static int Service(int bank)=>bank*PerBank+RidgeMap.Breaks;
         public static bool Relay(int id)=>id<Fixed && id%PerBank==RidgeMap.Breaks;
         public static int Strength(RidgeConfig config,int id)=>Relay(id)?config.RelayHealth:config.TreeHealth;
         public static bool Exists(RidgeMap map,int id)=>(uint)id<Limit &&
@@ -307,8 +307,18 @@ namespace Crossing
     public sealed partial class Duel
     {
         private readonly int[] siteHits=new int[RidgeFeature.Limit], siteVolley=new int[RidgeFeature.Limit];
-        private readonly int[,] witnessed=new int[RidgeMap.Players,RidgeFeature.Limit];
+        private readonly int[,] witnessed;
         private int FeatureHealth(int id)=>Math.Max(0,RidgeFeature.Strength(Config,id)-siteHits[id]);
+        internal bool HasFeature(int id)=>RidgeFeature.Exists(layout,id) &&
+            (Participants.Paired || !RidgeFeature.Relay(id));
+        private bool MayFireOnFeature(int seat,int id)
+        {
+            if(!InPlay(seat) || !HasFeature(id)) return false;
+            if(!RidgeFeature.Relay(id)) return true;
+            for(int owner=0;owner<SeatCount;owner++)
+                if(Hostile(seat,owner) && id==RidgeFeature.Service(BankOf(owner))) return true;
+            return false;
+        }
         private void RetireEvents()=>Array.Copy(shotSerial,retiredEffects,shotSerial.Length);
         private void SetHull(Unit u,double dx,double dy)
         {
@@ -337,8 +347,8 @@ namespace Crossing
             }
             int id=order.X;
             if(u.Kind==Hull.Worker) return FellOrder(u,id);
-            if(id==RidgeFeature.Service(u.Seat)||!RidgeStats.Mobile(u.Kind)||u.Damage<=0||!Stationary(u)||!HasRound(u)||
-                !RidgeFeature.Exists(layout,id)||FeatureHealth(id)==0||!SiteReach(u,id,LiveReach(u))) return false;
+            if(!MayFireOnFeature(u.Seat,id)||!RidgeStats.Mobile(u.Kind)||u.Damage<=0||!Stationary(u)||!HasRound(u)||
+                FeatureHealth(id)==0||!SiteReach(u,id,LiveReach(u))) return false;
             ReleaseTask(u);
             RidgeStop(u);
             u.AimSite=id;
@@ -355,7 +365,18 @@ namespace Crossing
             Stationary(scout) && !scout.Emitting ? Jammer(scout,knownOnly:true) : 0;
         private int Jammer(Unit observer,bool knownOnly=false)
         {
-            var sources=units.ForSeat(RidgeSeats.Rival(observer.Seat));
+            int hostile=HostileMask(observer.Seat);
+            for(int owner=0;owner<SeatCount;owner++)
+            {
+                if((hostile & (1<<owner))==0) continue;
+                int jammer=JammerFrom(observer,owner,knownOnly);
+                if(jammer!=0) return jammer;
+            }
+            return 0;
+        }
+        private int JammerFrom(Unit observer,int owner,bool knownOnly)
+        {
+            var sources=units.ForSeat(owner);
             var emitters=sources.Emitters();
             if(emitters.Count==0) return 0;
             int x=observer.MapX,y=observer.MapY,reach=Config.JamRadius;
@@ -374,14 +395,15 @@ namespace Crossing
                 if(i>0 && Heard(emitters[i])) return emitters[i].Id;
             return 0;
         }
-        private bool Detect(int seat,Unit u,MapSight observers=default)
+        private bool Detect(int seat,Unit u,MapSight observers=default,bool remember=true)
         {
+            if(!InPlay(seat)) return false;
             int x=u.MapX,y=u.MapY;
             if(!Config.Fog) return true;
             if(layout.WorldScale && !RidgeBody.IsPoint(u.Kind))
                 return BodyVisible(seat,CombatBody(u),observers:observers);
             if(RidgeDesigns.Added(u.Kind)) return BodyVisible(seat,u.Kind,x,y,u.FaceX,u.FaceY);
-            if(!Concealed(u)) return RidgeVisible(seat,x,y,observers,u.Id);
+            if(!Concealed(u)) return RidgeVisible(seat,x,y,observers,remember ? u.Id : 0);
             var eyes=new ObserverScan(this,seat,observers);
             while(eyes.Next(out var eye,out int i))
             {
@@ -421,7 +443,8 @@ namespace Crossing
             if(u.State==Work.Fell) return false;
             int id=u.AimSite;
             if(id<0) return false;
-            if(FeatureHealth(id)==0||!SiteReach(u,id,LiveReach(u))) { u.AimSite=-1; return true; }
+            if(!MayFireOnFeature(u.Seat,id)||FeatureHealth(id)==0||!SiteReach(u,id,LiveReach(u)))
+            { u.AimSite=-1; return true; }
             if(u.Cooldown==0)
             {
                 SpendRound(u);
@@ -432,15 +455,21 @@ namespace Crossing
         }
         private bool ServiceSight(int seat,int x,int y,bool fullDay=false)
         {
-            if(FeatureHealth(RidgeFeature.Service(seat))<=0) return false;
-            var p=layout.ServicePoint(seat);
+            if(!Participants.Paired || !InPlay(seat)) return false;
+            int bank=BankOf(seat);
+            if(FeatureHealth(RidgeFeature.Service(bank))<=0) return false;
+            var p=layout.ServicePoint(bank);
             int reach=RidgeTactics.Ambient(Config,fullDay?0:Tick,Config.RelaySight);
             return RidgeSpan(p.X,p.Y,x,y)<=(long)reach*reach &&
                 CurrentPassages.FireLine(p.X,p.Y,x,y);
         }
         private bool SeesFeature(int seat,int id,MapSight sight=default)
         {
-            if(!Config.Fog || id==RidgeFeature.Service(seat)) return true;
+            if(!InPlay(seat) || !HasFeature(id)) return false;
+            if(!Config.Fog) return true;
+            if(RidgeFeature.Relay(id))
+                for(int owner=0;owner<SeatCount;owner++)
+                    if(CanSeeThrough(seat,owner) && id==RidgeFeature.Service(BankOf(owner))) return true;
             var scan=new ObserverScan(this,seat,sight.Near(RidgeFeature.Bounds(layout,id)));
             while(scan.Next(out var u,out _))
             {
@@ -458,7 +487,7 @@ namespace Crossing
                 if(was==to) continue;
                 int Ratio(int hits) => hits>=was?to:Math.Min(to-1,(hits*to+was/2)/was);
                 siteHits[i]=Ratio(siteHits[i]);
-                for(int s=0;s<RidgeMap.Players;s++) witnessed[s,i]=Ratio(witnessed[s,i]);
+                for(int s=0;s<SeatCount;s++) witnessed[s,i]=Ratio(witnessed[s,i]);
             }
         }
         private void ResolveFeatures()
@@ -466,7 +495,8 @@ namespace Crossing
             ResolveFelling();
             foreach(var u in units)
                 if(u.State!=Work.Fell && u.AimSite>=0 &&
-                    (!HasRound(u) || siteVolley[u.AimSite]>=FeatureHealth(u.AimSite))) u.AimSite=-1;
+                    (!MayFireOnFeature(u.Seat,u.AimSite) || !HasRound(u) ||
+                    siteVolley[u.AimSite]>=FeatureHealth(u.AimSite))) u.AimSite=-1;
             ulong open=CurrentPassages.ClearedMask;
             for(int i=0;i<RidgeFeature.Limit;i++)
             {
@@ -481,7 +511,7 @@ namespace Crossing
             for(int i=0;i<RidgeFeature.Limit;i++)
             {
                 if(siteHits[i]==0) continue;
-                for(int s=0;s<RidgeMap.Players;s++)
+                for(int s=0;s<SeatCount;s++)
                     if(witnessed[s,i]!=siteHits[i] && SeesFeature(s,i)) witnessed[s,i]=siteHits[i];
             }
         }
@@ -499,7 +529,7 @@ namespace Crossing
         {
             var state=new RidgeFeature[RidgeFeature.Limit];
             for(int id=0;id<state.Length;id++)
-                if(RidgeFeature.Exists(layout,id)) state[id]=ReportedFeature(seat,all,id,sight);
+                if(HasFeature(id)) state[id]=ReportedFeature(seat,all,id,sight);
             return state;
         }
     }

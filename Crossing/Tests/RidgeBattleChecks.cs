@@ -246,7 +246,7 @@ namespace Crossing
             foreach (int seat in new[] { 0, 1 })
             {
                 var view = d.View(seat);
-                Require(view.Winner == 2 && view.Events.Count(e =>
+                Require(view.Winner == RidgeOutcome.Draw && view.Events.Count(e =>
                     e.Tick == d.Tick && e.Lethal && (e.Target == west || e.Target == east)) == 2,
                     "Final volley biased one seat or dropped a lethal hit");
             }

@@ -103,6 +103,7 @@ namespace Crossing
                 "Empty clip");
             Advance(solo, 6);
             var quiet = new RidgeWatch(record.Capture());
+            CheckWatchAudiences(quiet,solo.SeatCount,false);
             Refuse<InvalidOperationException>(() => quiet.Display(RidgeWatch.All));
             Refuse<ArgumentOutOfRangeException>(() => quiet.Observe(2));
             quiet.PlaybackPaused = false;
@@ -163,12 +164,16 @@ namespace Crossing
 
         private static void InterruptedWatchChecks()
         {
+            InterruptedWatch(new RidgeWatch(Side.FarShore, RidgeConfig.Standard, RidgeMap.Generate(68231), 7),RidgeWatch.MaxGap);
+        }
+
+        private static void InterruptedWatch(RidgeWatch live,long elapsedMicros)
+        {
             // Recovery can race the next write even if the player never
             // polls again. A good batch belongs in a diagnostic history.
-            var live = new RidgeWatch(Side.FarShore, RidgeConfig.Standard, RidgeMap.Generate(68231), 7);
             using var journal = live.StartRecording();
             live.SpeedTenths = RidgeWatch.Maximum;
-            live.PollLive(RidgeWatch.MaxGap);
+            live.PollLive(elapsedMicros);
             var good = live.CaptureAfterBatch(journal, recover:true);
             good.Verify();
             Require(good.EndTick > live.Tick && live.PollLive(1) == good.EndTick && live.Applied == good.InputCount,
@@ -180,11 +185,17 @@ namespace Crossing
             }
             var match = live.WatchFixture;
             match.PhaseChanged += Interrupt;
+            var held = live.Observe(live.SeatCount-1);
+            var packet = SeatPacket(held);
             try
             {
                 live.PollLive(RidgeWatch.MaxGap);
                 RejectRecording(live.DrainLive, "unreported worker exception");
                 RejectRecording(() => live.PollLive(1), "unreported polling exception");
+                CheckWatchAudiences(live,match.SeatCount,true);
+                Require(held.Tick==good.EndTick && packet.SequenceEqual(SeatPacket(held)) &&
+                    packet.SequenceEqual(SeatPacket(live.Observe(held.Seat))),
+                    "Worker failure replaced or mutated a completed Watch generation");
                 var saved = live.CaptureAfterBatch(journal, recover:true);
                 saved.Verify();
                 Require(saved.EndTick == prior.EndTick && saved.InputCount == prior.InputCount &&
@@ -232,6 +243,7 @@ namespace Crossing
             {
                 live.SpeedTenths = reference.SpeedTenths = RidgeWatch.Maximum;
                 Require(live.PollLive(grant) == 0 && entered.Wait(timeout), "Watch worker never entered");
+                CheckWatchAudiences(live,reference.SeatCount,true);
                 live.SpeedTenths = RidgeWatch.Minimum;
                 for (int i = 0; i < slices; i++)
                 {
@@ -352,12 +364,12 @@ namespace Crossing
             while (game.Tick < 3000 && game.Winner < 0)
             {
                 game.Step();
-                if (game.WatchSerials.All == prior) continue;
+                if (game.WatchSerial(RidgeWatch.All) == prior) continue;
                 if (first != 0) break;
                 first = game.Tick;
-                prior = game.WatchSerials.All;
+                prior = game.WatchSerial(RidgeWatch.All);
             }
-            Require(first > 0 && game.WatchSerials.All > prior, $"Missing second volley at {game.Tick}");
+            Require(first > 0 && game.WatchSerial(RidgeWatch.All) > prior, $"Missing second volley at {game.Tick}");
             var watch = new RidgeWatch(record.Capture());
             foreach (int pov in new[] { RidgeWatch.All, 0, 1 })
             {

@@ -38,13 +38,25 @@ namespace Crossing
             SitePhase.Active => k.Arrears>0?"Civic debt":side==Side.FarShore?"Kiln online":"Civic link online",
             SitePhase.Isolated => "Independent works", _ => ""
         };
+        // WorksAction.Attack has no target slot. Only a paired board
+        // supports that order, and it requires a currently reported site.
+        private static int SpottedWorks(DuelView v)
+        {
+            if(v.SeatCount==RidgeCapacity.PairedSeats)
+                for(int seat=0;seat<v.SeatCount;seat++)
+                    if(v.Hostile(seat) && v.WorksFor(seat).Phase!=SitePhase.None) return seat;
+            return -1;
+        }
+
         private static bool CanFireAtWorks(DuelView v,Contact a)
         {
-            var enemy=v.AwayWorks;
+            int owner=SpottedWorks(v);
+            if(owner<0) return false;
+            var enemy=v.WorksFor(owner);
             if(enemy.Health<=0 || !RidgeStats.Mobile(a.Kind) || a.State!=Work.Idle || a.Damage<=0 ||
                 a.Kind==Hull.Heavy && a.Rounds==0) return false;
             if(v.Layout.WorldScale) return enemy.Phase!=SitePhase.None && RidgeTargeting.WithinWorks(v,a);
-            var p=enemy.Face(v.Layout,1-v.Seat,v.Rival,a.X,a.Y);
+            var p=enemy.Face(v.Layout,owner,v.FactionOf(owner),a.X,a.Y);
             long dx=a.X-p.X,dy=a.Y-p.Y;
             return dx*dx+dy*dy <= (long)a.Reach*a.Reach && v.Layout.FireLine(a.X,a.Y,p.X,p.Y);
         }
@@ -120,7 +132,7 @@ namespace Crossing
                 view.HomeWorks.Heading==k.Heading && view.HomeWorks.TargetHeading==k.TargetHeading &&
                 view.HomeWorks.Target==k.Target && view.HomeWorks.Builder==k.Builder &&
                 view.HomeWorks.Pending==k.Pending && view.HomeWorks.TargetX==k.TargetX && view.HomeWorks.TargetY==k.TargetY &&
-                (k.Phase!=SitePhase.Cold || view.HomeWorks.Point(view.Layout,v.Seat)==k.Point(v.Layout,v.Seat));
+                (k.Phase!=SitePhase.Cold || view.HomeWorks.Point(view.Layout,view.BankOf(view.Seat))==k.Point(v.Layout,v.BankOf(v.Seat)));
             void Issue(WorksAction action,int actor)
             {
                 if(!Fresh() || view==null) return;
@@ -148,9 +160,11 @@ namespace Crossing
             void Frame(bool own)
             {
                 if(!Fresh() || view==null) return;
-                var target=own?view.HomeWorks:view.AwayWorks;
+                int owner=own ? view.Seat : SpottedWorks(view);
+                if(owner<0) return;
+                var target=view.WorksFor(owner);
                 if(target.Phase==SitePhase.None) return;
-                var p=target.Point(view.Layout,own?v.Seat:1-v.Seat);
+                var p=target.Point(view.Layout,view.BankOf(owner));
                 ridge!.CameraPath.SurveyFocus(p.X,p.Y,true);
                 ToggleCampus();
             }
@@ -194,7 +208,7 @@ namespace Crossing
             {
                 if(fs && free)
                 {
-                    var p=k.Point(v.Layout,v.Seat);
+                    var p=k.Point(v.Layout,v.BankOf(v.Seat));
                     bool moving=k.Phase==SitePhase.Moving;
                     int x=moving?k.TargetX:p.X,y=moving?k.TargetY:p.Y;
                     string reason=moving?CampusReport.AnchorPreview(v,x,y,k.TargetHeading):CampusReport.AnchorPreview(v);
@@ -298,9 +312,10 @@ namespace Crossing
                 }
             }
             ui.Fill(new Rect(31,401,546,1),Hair);
-            var e=v.AwayWorks;
-            if(e.Phase!=SitePhase.None)
+            int opposing=SpottedWorks(v);
+            if(opposing>=0)
             {
+                var e=v.WorksFor(opposing);
                 Row(409,$"Spotted support    ·    {e.Health} / {e.Max} HP",Coral);
                 ui.Button(new Rect(30,442,269,33),"View target",()=>Frame(false),size:16);
                 Key(1,442,gun>0?$"Attack with #{gun}":"Select a gun in range",WorksAction.Attack,gun,gun!=0);

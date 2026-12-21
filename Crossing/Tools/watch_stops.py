@@ -1,4 +1,6 @@
 """Private sequence planning and independent readback for the Watch diagnostics player."""
+import csv
+from functools import cache
 import hashlib
 import json
 from math import isfinite, isclose
@@ -8,8 +10,8 @@ import re
 SIZE = (1440, 900)
 INSPECTION = Path(__file__).resolve().parent / 'Atlas/inspection'
 CAMERA = ('camera', 'eye', 'rotation', 'centre', 'distance', 'fov', 'near', 'far', 'projection', 'worldToCamera')
-POSITION = ('sourceSha256', 'tick', 'first', 'applied', 'last', 'pov', 'authority', 'board', 'rules', 'paused')
-PRIVATE = ('packet', 'serial', 'through', 'contacts', 'sight', 'events')
+POSITION = ('sourceSha256', 'tick', 'first', 'applied', 'last', 'pov', 'seats', 'paired', 'authority', 'board', 'rules', 'paused')
+PRIVATE = ('packet', 'serial', 'through', 'contacts', 'owners', 'sight', 'events')
 LIGHT = ('sky', 'sun', 'key', 'channel', 'environment')
 SUBJECT = ('actor', 'kind', 'seat', 'x', 'y', 'heading', 'subject')
 
@@ -38,6 +40,94 @@ def valid_hash(s):
 
 def integers(obj, names):
     return all(type(obj.get(k)) is int and -(2**31) <= obj[k] < 2**31 for k in names)
+
+
+@cache
+def participant_limits():
+    """Read the verified capacity once per launcher, never once per frame."""
+    import scale
+    limits = scale.check(scale.ROOT, scale.decode(scale.SOURCE.read_bytes()))["limits"]
+    return limits["players"], limits["participants"]
+
+
+def roster_size(count, paired):
+    minimum, maximum = participant_limits()
+    require(type(count) is int and minimum <= count <= maximum and type(paired) is bool and
+            (not paired or count == minimum), 'Invalid replay roster')
+    return count
+
+
+ALIASES = {"all": -1, "west": 0, "east": 1}
+
+
+def viewpoint(token, replay):
+    if token in ALIASES:
+        return ALIASES[token]
+    paired, maximum = participant_limits()
+    limit = maximum if replay else paired
+    require(re.fullmatch(r"0|[1-9][0-9]{0,9}", token) and int(token) < limit,
+            f"Choose all, west, east or a seat ID from 0 to {limit-1}")
+    return int(token)
+
+
+def case_roster(case):
+    count = roster_size(case.get("seats"), case.get("paired"))
+    draw = case.get("draw")
+    # The worker and player supply RidgeOutcome.Draw independently. Its
+    # value must be disjoint from every admissible ID, including vacant IDs.
+    require(type(draw) is int and participant_limits()[1] <= draw < 2**31, 'Invalid draw code')
+    return count, draw
+
+
+def outcome(winner, count, draw):
+    require(type(winner) is int and (winner == draw or -1 <= winner < count), 'Invalid winner')
+    return 'draw' if winner == draw else winner
+
+
+def check_packets(packets, count):
+    require(isinstance(packets, list) and len(packets) == count and all(map(valid_hash, packets)) and
+            len({p.lower() for p in packets}) == count, 'Missing, repeated or malformed private seat hash')
+
+
+def live_roster(fields):
+    require(fields.get('paired') in ('True', 'False') and all(
+        re.fullmatch(r'[1-9][0-9]{0,9}', fields.get(key, '')) for key in ('seats', 'draw')),
+        'Missing or malformed player roster')
+    return dict(seats=int(fields['seats']), paired=fields['paired'] == 'True', draw=int(fields['draw']))
+
+
+def seat_rows(path, roster, cycles, ticks, warmup):
+    count, draw = case_roster(roster)
+    require(all(type(n) is int and n > 0 for n in (cycles, ticks, warmup)) and warmup <= ticks,
+            'Invalid live cycle schedule')
+    with path.open(newline='') as stream:
+        table = csv.DictReader(stream, strict=True)
+        require(table.fieldnames == ['cycle','tick','winner','seat','hash'], 'Unexpected seat packet columns')
+        rows = list(table)
+    require(len(rows) == (cycles+1)*count, 'Incomplete seat packet lifecycle')
+    for index, row in enumerate(rows):
+        cycle, seat = divmod(index, count)
+        require(None not in row and row['cycle'] == str(cycle) and row['seat'] == str(seat) and
+                row['tick'] == str(ticks if cycle else warmup) and
+                row['winner'] == rows[cycle*count]['winner'] and
+                re.fullmatch(r'-1|0|[1-9][0-9]{0,9}', row['winner'] or ''),
+                f'Wrong final packet position or winner at cycle {cycle}, seat {seat}')
+        if seat == 0:
+            outcome(int(row['winner']), count, draw)
+            check_packets([r['hash'] for r in rows[index:index+count]], count)
+    return rows
+
+
+def declared_roster(original):
+    count = roster_size(original.get('SeatCount'), original.get('paired'))
+    participants = original.get('participants')
+    if original['paired']:
+        require(participants is None, 'Unexpected paired roster')
+    else:
+        require(isinstance(participants, list) and len(participants) == count and
+                all(isinstance(row, dict) and type(row.get('Id')) is int and row['Id'] == i
+                    for i, row in enumerate(participants)), 'Invalid replay participant IDs')
+    return count
 
 
 def numbers(v, size):
@@ -77,6 +167,23 @@ def prepare(request, source):
         require(c.get('environment', 0) in (-1, 0, 1) and (not c.get('sun') or numbers(c['sun'], 2))
                 and sum(map(bool, (binding, c.get('sun'), c.get('environment')))) <= 1, 'Mixed inspection changes')
         presets.setdefault(c['view'], []).append(c)
+    # A raw cursor can be checked only against installed capacity here. The
+    # diagnostic player checks every shot against its decoded match before
+    # selecting any perspective. Full receipts also pin the actual roster.
+    _, maximum = participant_limits()
+    roster = None
+    audience = None
+    for item in request['shots']:
+        original = item['cursor'].get('original', {})
+        if 'SeatCount' in original or 'paired' in original or 'participants' in original:
+            declared = (declared_roster(original), original['paired'])
+            require(roster is None or roster == declared, 'Inconsistent replay roster')
+            roster = declared
+        if 'CanWatch' in original:
+            require(type(original['CanWatch']) is bool and (audience is None or audience is original['CanWatch']),
+                    'Inconsistent replay audience')
+            audience = original['CanWatch']
+    count = maximum if roster is None else roster[0]
     prev = None
     staged = None
     for item in request['shots']:
@@ -91,9 +198,10 @@ def prepare(request, source):
                 and (staged is None or marker == staged), f'{name} inconsistent fixture provenance')
         staged = marker
         require(integers(cursor, ('tick','first','last','inputs','applied','pov')) and
-                cursor['sourceSha256'] == source and cursor['tick'] >= 0 and cursor['pov'] in (-1,0,1) and
+                cursor['sourceSha256'] == source and cursor['tick'] >= 0 and -1 <= cursor['pov'] < count and
                 0 <= cursor['first'] <= cursor['applied'] <= cursor['last'] and
                 cursor['applied'] == cursor['first'] + cursor['inputs'], f'{name} invalid SUITE cursor')
+        require(cursor['pov'] != -1 or audience is not False, 'Full perspective is unavailable')
         if 'cursor' in result:
             require(valid_hash(result['fingerprint']) and result['Tick'] == cursor['tick'] and
                     result['Applied'] == cursor['applied'], f'{name} inconsistent replay receipt')
@@ -113,7 +221,8 @@ def prepare(request, source):
             require(actor in cursor['actors'], f'{name} actor is absent from this cursor')
             unit = cursor['actors'][actor]
             require(integers(unit, ('id','seat','x','y','heading')) and unit['id'] > 0 and unit['kind'] and
-                    unit['seat'] in (0,1), f'{name} invalid actor')
+                    0 <= unit['seat'] < count, f'{name} invalid actor')
+            shot['owner'] = unit['seat']
         camera = item['camera']
         pose = item.get('pose', [])
         require(camera in ('home','overview','pose','focus','subject') and
@@ -153,22 +262,27 @@ def prepare(request, source):
     positions = {}
     for shot in shots:
         positions.setdefault((shot['tick'], shot['applied']), set()).add(shot['pov'])
-    required = {k for k,seats in positions.items() if {0,1} <= seats}
+    required = {k for k,seats in positions.items() if len(seats - {-1}) >= 2}
     for key in ('identical','motion','privacy'):
         for group in request.get(key, []):
             require(isinstance(group,list) and len(group) == len(set(group)) >= 2 and set(group) <= set(by_name),
                     f'Missing or repeated {key} group member')
             if key == 'privacy':
                 seats = [by_name[n]['pov'] for n in group]
-                require(len(seats) == len(set(seats)) and {0,1} <= set(seats), 'Privacy group needs both seats')
+                require(len(seats) == len(set(seats)) and len(set(seats) - {-1}) >= 2,
+                        'A privacy group needs distinct player seats')
                 require(len({(by_name[n]['tick'],by_name[n]['applied']) for n in group}) == 1,
                         'Privacy group must share an operation')
                 opening = by_name[group[0]]
                 position = (opening['tick'], opening['applied'])
                 require(set(seats) == positions[position], 'Missing perspective in privacy group')
                 required.discard(position)
-    require(not required, 'Missing privacy group for paired seat captures')
+    require(not required, 'Missing privacy group for shared replay positions')
     plan = dict(sourceSha256=source, shots=shots, requestSha256=sha(canonical(request)))
+    if roster is not None:
+        plan['seats'], plan['paired'] = roster
+    if request.get('privacy'):
+        plan['privacy'] = [dict(names=group) for group in request['privacy']]
     if staged:
         plan['staged'] = True
     return plan
@@ -192,7 +306,8 @@ def progress(folder):
 def backend_inputs(contents):
     """Bind exactly one player backend and require the diagnostic entry points."""
     data = contents / 'Resources/Data'
-    mono = [data/'Managed'/name for name in ('Assembly-CSharp.dll','Crossing.Core.dll','Crossing.Link.dll')]
+    assemblies = ('Assembly-CSharp','Crossing.Core','Crossing.Link','Crossing.PlantCommands')
+    mono = [data/'Managed'/(name+'.dll') for name in assemblies]
     native = contents/'Frameworks/GameAssembly.dylib'
     metadata = data/'il2cpp_data/Metadata/global-metadata.dat'
     missing = 'Rebuild with the Watch overlay first'
@@ -201,11 +316,12 @@ def backend_inputs(contents):
         payload = read(metadata)
         require(native.is_file() and not native.is_symlink() and native.stat().st_size > 0
                 and payload.startswith(b'\xaf\x1b\xb1\xfa')
-                and all(symbol in payload for symbol in (b'ReplaySequence', b'StopFingerprint',
-                                                          b'Assembly-CSharp', b'Crossing.Core', b'Crossing.Link')), missing)
+                and all(symbol in payload for symbol in (b'ReplaySequence', b'CheckStopAudiences', b'StopFingerprint',
+                                                          *(name.encode('ascii') for name in assemblies))), missing)
         return [native, metadata]
-    require(b'ReplaySequence' in read(mono[0]) and b'StopFingerprint' in read(mono[1])
-            and mono[2].is_file(), missing)
+    client = read(mono[0])
+    require(b'ReplaySequence' in client and b'CheckStopAudiences' in client and b'StopFingerprint' in read(mono[1])
+            and read(mono[2]) and b'PlantCommands' in read(mono[3]), missing)
     return mono
 
 
@@ -213,6 +329,7 @@ def bind(folder, request_path, source, player, root, player_hash):
     # This preflight is local to the optional overlay. The existing single stop needs no extra dependencies.
     import numpy
     import PIL
+    from workspace import unique
     require(player.is_file(), 'Build the disposable diagnostics player')
     require(valid_hash(player_hash), 'Missing diagnostic player identity')
     receipt = root / 'AtlasInspection/staged.json'
@@ -225,7 +342,7 @@ def bind(folder, request_path, source, player, root, player_hash):
         require(candidate.resolve().is_relative_to(root / 'Crossing') and sha(read(candidate)) == digest,
                 f'Overlay changed {path}')
     request = read(request_path)
-    spec = json.loads(request)
+    spec = json.loads(request, object_pairs_hook=unique)
     plan = prepare(spec, source)
     (folder/'request.json').write_bytes(request)
     (folder/'sequence.json').write_bytes(canonical(plan))
@@ -309,6 +426,9 @@ def check_camera(row, shot):
 
 def check_row(row, shot, item, plan_hash, source):
     name = row['name']
+    count = roster_size(row.get('seats'), row.get('paired'))
+    require(integers(row, ('pov','actor','seat')) and -1 <= row['pov'] < count and
+            (not row['actor'] or 0 <= row['seat'] < count), f'{name} invalid viewer or owner')
     require(row['plan'] == plan_hash and row['sourceSha256'] == source and valid_hash(row['authority']),
             f'{name} wrong input or unverified authority')
     match(shot, row, ('tick','applied','first','last','pov','actor'))
@@ -342,8 +462,10 @@ def check_row(row, shot, item, plan_hash, source):
     audience = row['pov'] == -1
     require(row['audience'] is audience and (row['packet'] == '' if audience else valid_hash(row['packet'])),
             f'{name} private packet missing or attached to audience')
-    require(len(row['contacts']) == len(row['sight']) == len(set(row['contacts'])) and
-            all(n > 0 for n in row['contacts']) and
+    require(len(row['contacts']) == len(row['owners']) == len(row['sight']) == len(set(row['contacts'])) and
+            all(type(n) is int and n > 0 for n in row['contacts']) and
+            all(type(s) is int and 0 <= s < count for s in row['owners']) and
+            (not row['actor'] or row['owners'][row['contacts'].index(row['actor'])] == row['seat']) and
             all(s == -1 if audience else s in (0,1,2) for s in row['sight']), f'{name} invalid contacts or sight')
     events = row['events']
     require(events == sorted(set(events)) and all(0 < e <= row['serial'] for e in events) and
@@ -448,8 +570,9 @@ def parts(row):
 
 def bound(folder, source, plan=None):
     """Validate a retained request and the exact player instructions without decoding images."""
+    from workspace import unique
     raw = read(folder/'request.json')
-    spec = json.loads(raw)
+    spec = json.loads(raw, object_pairs_hook=unique)
     expected = prepare(spec, source)
     encoded = read(folder/'sequence.json')
     identity = json.loads(read(folder/'identity.json'))
@@ -507,6 +630,16 @@ def readback_evidence(folder, log, shots=None, records=None):
     return dict(mode=mode, audit=sha(raw))
 
 
+def check_privacy(group, rows):
+    views = {rows[n]['pov']:rows[n] for n in group}
+    packets = [row['packet'].lower() for seat,row in views.items() if seat >= 0]
+    require(len(packets) == len(set(packets)), 'Repeated packet across private seats')
+    if -1 in views:
+        public = set(zip(views[-1]['contacts'], views[-1]['owners'], strict=True))
+        require(all(set(zip(row['contacts'], row['owners'], strict=True)) <= public for row in views.values()),
+                'Unknown contact outside audience')
+
+
 def verify(folder, source, plan=None):
     spec, expected, identity = bound(folder, source, plan)
     from workspace import unique
@@ -529,7 +662,7 @@ def verify(folder, source, plan=None):
         logged = re.findall(r'^ATLASINSPECT (\S+) frame=(\d+) .* case=(\{.*\})$',log,re.M)
         require(len(logged) == len(pres), 'Missing or duplicate inspection result')
         observed = {label:(int(frame),json.loads(c)) for label,frame,c in logged}
-    coverage, positions, tiers = {}, {}, {}
+    coverage, positions, tiers, disclosures = {}, {}, {}, {}
     for shot,item in zip(expected['shots'], spec['shots']):
         name = shot['name']
         group = [name]
@@ -543,9 +676,15 @@ def verify(folder, source, plan=None):
         for label in group:
             r = rows[label]
             check_row(r, shot, item, identity['sequence'], source)
-            match(records[0],r,('build','unity','gpu','quality','board'))
+            match(records[0],r,('build','unity','gpu','quality','board','seats','paired'))
+            if 'seats' in expected:
+                require((r['seats'], r['paired']) == (expected['seats'], expected['paired']),
+                        f'{label} replay roster differs from player')
             key = r['tick'],r['applied']
             match(positions.setdefault(key,r),r,('authority','rules'))
+            # Repeated camera stops can have different playback cutoffs.
+            # None may acquire another seat's contacts or event stream.
+            match(disclosures.setdefault((*key, r['pov']), r), r, ('contacts','owners','sight','events','serial'))
             if '-inspect-' not in label:
                 match(positions[key],r,LIGHT)
             decode(folder,r)
@@ -567,11 +706,7 @@ def verify(folder, source, plan=None):
         tiers[name] = dict(submitted=len(rows[name]['parts']), levels=sorted({
             (p['group'],p['tier']) for p in rows[name]['parts'] if p['group']}))
     for group in spec.get('privacy',[]):
-        views = {rows[n]['pov']:rows[n] for n in group}
-        require(views[0]['packet'] != views[1]['packet'], 'Repeated packet across private seats')
-        if -1 in views:
-            for seat in (0,1):
-                require(set(views[seat]['contacts']) <= set(views[-1]['contacts']), 'Unknown contact outside audience')
+        check_privacy(group, rows)
     for group in spec.get('identical',[]):
         a = rows[group[0]]
         for n in group[1:]:

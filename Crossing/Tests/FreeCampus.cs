@@ -63,7 +63,7 @@ namespace Crossing
                     active.Point(first.Layout,seat)==p && !shop.Apply(seat,drive),"Free shop ring or reserve");
                 var door=active.Door(first.Layout,seat);
                 int heavy=shop.SpanFixture(rival,Hull.Heavy,0,door.X-OriginX,door.Y-board.MainY);
-                var spotted=ShelterPacket(shop,rival).AwayWorks;
+                var spotted=ShelterPacket(shop,rival).WorksFor(seat);
                 Require((spotted.X,spotted.Y)==p && spotted.TargetX==0 && spotted.TargetY==0 &&
                     spotted.Rack==0 && spotted.Builder==0,"Observed shop reports private fields");
                 Order(shop,rival,Maneuver.Found,heavy,5);

@@ -30,8 +30,7 @@ namespace Crossing
             private readonly List<(int bucket,int x,int z)> ordered = new();
             private int[] counts = Array.Empty<int>();
             private RidgeMap? survey;
-            private int viewer;
-            private bool audience;
+            private DuelView? perspective;
             internal int Texels { get; private set; }
             internal Vector4 Grid { get; private set; }
 
@@ -43,7 +42,8 @@ namespace Crossing
                     Clear();
                     return true;
                 }
-                bool changed = survey != view.Layout.Survey || viewer != view.Seat || audience != view.PublicAudience;
+                bool changed = survey != view.Layout.Survey || perspective==null || !RidgeSelection.SamePerspective(perspective,view);
+                if(changed) known.Clear();
                 int n = 0;
                 // The report itself is the visibility boundary. No remembered
                 // sites, pending plans, or shoreline anchors of docks.
@@ -57,13 +57,13 @@ namespace Crossing
                             prev.Heading != c.Heading || prev.Kind != c.Kind || sighting != c.Sighting ||
                             from != c.SeenFrom || after != c.SeenAfter || prev.Scale.PhysicalRevision != c.Scale.PhysicalRevision)
                         {
-                            known[n] = (new RidgeSite(c),c.Sighting,c.SeenFrom,c.SeenAfter);
+                            known[n] = (new RidgeSite(c,bank:view.BankOf(c.Seat)),c.Sighting,c.SeenFrom,c.SeenAfter);
                             changed = true;
                         }
                     }
                     else
                     {
-                        known.Add((new RidgeSite(c),c.Sighting,c.SeenFrom,c.SeenAfter));
+                        known.Add((new RidgeSite(c,bank:view.BankOf(c.Seat)),c.Sighting,c.SeenFrom,c.SeenAfter));
                         changed = true;
                     }
                     n++;
@@ -71,8 +71,7 @@ namespace Crossing
                 if (n < known.Count) { known.RemoveRange(n,known.Count-n); changed = true; }
                 if (!changed) return false;
                 survey = view.Layout.Survey;
-                viewer = view.Seat;
-                audience = view.PublicAudience;
+                perspective=view;
                 Prepare(view.Layout);
                 return true;
             }
@@ -81,6 +80,7 @@ namespace Crossing
             {
                 known.Clear();
                 survey = null;
+                perspective = null;
                 ResetPages();
             }
 

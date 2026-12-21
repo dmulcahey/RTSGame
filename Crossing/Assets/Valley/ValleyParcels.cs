@@ -293,9 +293,9 @@ namespace Crossing
             {
                 int middle=(band.Min+band.Max)/2;
                 float lane=RidgeLayout.LaneHalfWidth*.001f;
-                for (int seat=0;seat<RidgeMap.Players;seat++)
+                for (int bank=0;bank<RidgeMap.Banks;bank++)
                 {
-                    int sign=seat==0 ? -1 : 1;
+                    int sign=bank==0 ? -1 : 1;
                     int x=RidgeLayout.OriginX+sign*RidgeMap.ApproachOffset;
                     Trace(Texel(x,band.Min),Texel(x,band.Max),lane,.42f,landing:true);
                     var stand=Texel(x,middle);
@@ -359,11 +359,11 @@ namespace Crossing
                 RidgeMap.ThirdHalf*.001f,RidgeLayout.Bank*.001f));
             stone.SetVector("_LowBanks",new Vector4(southBank.x,southBank.y,middleBank.x,middleBank.y));
 
-            for (int seat=0;seat<RidgeMap.Players;seat++)
+            for (int bank=0;bank<RidgeMap.Banks;bank++)
             {
                 for (int i=0;i<map.CoverCount+map.GroveCount;i++)
                 {
-                    var g=i<map.CoverCount ? map.Cover(seat,i) : map.Grove(seat,i-map.CoverCount);
+                    var g=i<map.CoverCount ? map.Cover(bank,i) : map.Grove(bank,i-map.CoverCount);
                     if (map.Coastal && i>=map.CoverCount)
                     {
                         int dx=Mathf.Max(0,g.Width-g.Depth), dy=Mathf.Max(0,g.Depth-g.Width);
@@ -378,19 +378,19 @@ namespace Crossing
                 // never travels there. No active-campus information is read.
                 for (int i=0;i<2;i++)
                 {
-                    var bay=map.Campus(seat,i);
+                    var bay=map.Campus(bank,i);
                     var berth=new CampusReport { Radial=Mathf.Abs(bay.X-RidgeLayout.OriginX) };
-                    Track(berth.Door(map,seat,true),berth.Ore(map,seat),1.84f);
+                    Track(berth.Door(map,bank,true),berth.Ore(map,bank),1.84f);
 
                     // Let the inbound wheels cut the corner onto the public
                     // service street. Stay within the feeder and the apron.
                     int gate=map.GateRadius(i);
                     int sense=i==0 ? 1 : -1;
-                    float bias=(seat==0 ? west : east).ServiceBias*sense;
+                    float bias=(bank==0 ? west : east).ServiceBias*sense;
                     int turn=Mathf.RoundToInt(RidgeMap.StreetWidth*(.58f+.19f*bias));
                     Vector2 Inlet(int r,int n)
                     {
-                        var q=map.SurveyPoint(seat,r,n);
+                        var q=map.SurveyPoint(bank,r,n);
                         return Texel(q.X,q.Y);
                     }
                     var start=Inlet(gate,RidgeMap.Street-turn);
@@ -407,20 +407,20 @@ namespace Crossing
                 }
                 for (int i=0;i<RidgeMap.StartsPerBank;i++)
                 {
-                    int pad=RidgeLayout.Candidate(seat,i);
+                    int pad=RidgeLayout.Candidate(bank,i);
                     Track(map.ExitAt(pad,0),map.BuildAt(RidgeLayout.HomePost(pad)));
                     int node=RidgeLayout.HomeNode(pad);
                     for (int slot=0;slot<RidgeLayout.SlotCount;slot++)
                         Track(map.PickupAt(node,slot),map.DeliveryAt(pad,slot,false),.59f);
                 }
             }
-            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
             for(int i=0;i<map.WorkyardCount;i++)
             {
-                var lot=map.Workyard(seat,i);
+                var lot=map.Workyard(bank,i);
                 int radius=lot.Depth;
                 Trace(Texel(lot.X-lot.Width+radius,lot.Y),Texel(lot.X+lot.Width-radius,lot.Y),radius*.001f+.5f,.32f);
-                var door=map.WorkyardEntrance(seat,i);
+                var door=map.WorkyardEntrance(bank,i);
                 // CourtApron slopes to grade between the two drains. Carry
                 // its wheel marks to the road and loose ballast to each wing.
                 int front=lot.Y+(door.Y<lot.Y ? -radius : radius);

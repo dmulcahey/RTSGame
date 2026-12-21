@@ -11,6 +11,11 @@ namespace Crossing
     {
         public readonly int Id, Seat, X, Y, HalfX, HalfY, LocalHalfX, LocalHalfY, Heading;
         public readonly bool WorldScale;
+        // Collision-only shapes need no frontage. Surveys with more than
+        // the paired seats supply the owner's declared bank for navigation.
+        private readonly int bank;
+        public int Bank => (uint)bank<RidgeMap.Banks ? bank :
+            throw new InvalidOperationException("A site frontage requires its owner's bank.");
         private readonly RidgeScaleSnapshot? scale;
         public RidgeScaleSnapshot Scale => scale ?? RidgeScale.Default;
         internal RidgeMarine Marine=>WorldScale ? Scale.Marine : RidgeMarine.Legacy;
@@ -21,10 +26,12 @@ namespace Crossing
         // The bearing plate can step down this far across the footprint.
         public const int MaxRelief=600;
 
-        public RidgeSite(int id,int seat,Hull kind,int x,int y)
-            : this(false,id,seat,kind,x,y) { }
-        public RidgeSite(Contact c) : this(c.WorldScale,c.Id,c.Seat,c.Kind,c.X,c.Y,c.Heading,c.Scale) { }
-        public RidgeSite(bool worldScale,int id,int seat,Hull kind,int x,int y,int heading=0,RidgeScaleSnapshot? scale=null)
+        public RidgeSite(int id,int seat,Hull kind,int x,int y,int? bank=null)
+            : this(false,id,seat,kind,x,y,bank:bank) { }
+        public RidgeSite(Contact c,int? bank=null)
+            : this(c.WorldScale,c.Id,c.Seat,c.Kind,c.X,c.Y,c.Heading,c.Scale,bank) { }
+        public RidgeSite(bool worldScale,int id,int seat,Hull kind,int x,int y,int heading=0,
+            RidgeScaleSnapshot? scale=null,int? bank=null)
         {
             int halfX,halfY;
             if (worldScale || RidgeDesigns.Added(kind))
@@ -40,11 +47,13 @@ namespace Crossing
                 halfX=kind==Hull.Tower ? TowerHalf : PadHalfX;
                 halfY=kind==Hull.Tower ? TowerHalf : PadHalfZ;
             }
-            this=new RidgeSite(id,seat,kind,x,y,halfX,halfY,heading,worldScale,scale);
+            this=new RidgeSite(id,seat,kind,x,y,halfX,halfY,heading,worldScale,scale,bank);
         }
         public RidgeSite(int id,int seat,Hull kind,int x,int y,int halfX,int halfY,int heading=0,bool worldScale=false,
-            RidgeScaleSnapshot? scale=null)
+            RidgeScaleSnapshot? scale=null,int? bank=null)
         {
+            if(bank.HasValue && (uint)bank.Value>=RidgeMap.Banks) throw new ArgumentOutOfRangeException(nameof(bank));
+            this.bank=bank ?? ((uint)seat<RidgeCapacity.PairedSeats ? seat : -1);
             if ((uint)heading>=3600) throw new ArgumentOutOfRangeException(nameof(heading));
             this.scale=scale;
             Id=id; Seat=seat; Kind=kind; X=x; Y=y; Heading=heading; WorldScale=worldScale;
@@ -68,7 +77,7 @@ namespace Crossing
         // misses a rotated site or a change to one local axis. The zeroed
         // default struct has no rotation basis, unlike a zero-degree site.
         public bool SameOccupancy(in RidgeSite other) =>
-            Id==other.Id && Seat==other.Seat && Kind==other.Kind && X==other.X && Y==other.Y &&
+            Id==other.Id && Seat==other.Seat && bank==other.bank && Kind==other.Kind && X==other.X && Y==other.Y &&
             LocalHalfX==other.LocalHalfX && LocalHalfY==other.LocalHalfY && HalfX==other.HalfX && HalfY==other.HalfY &&
             cosine==other.cosine && sine==other.sine &&
             Heading==other.Heading && WorldScale==other.WorldScale && Scale==other.Scale;
@@ -319,7 +328,7 @@ namespace Crossing
 
         // Four centre stands, then two further stands on each face. Keep
         // every one within repair distance, even on a narrow watch post.
-        private int Forward => Seat==0 ? 1 : -1;
+        internal int Forward => Bank==0 ? 1 : -1;
         private (int X,int Y) Stand(int index,bool build,int clearance)
         {
             if ((uint)index>=Faces) throw new ArgumentOutOfRangeException(nameof(index));
@@ -336,7 +345,7 @@ namespace Crossing
         public (int X,int Y) Exit(int index) => Stand(index,false,ServiceOffset);
         public (int X,int Y) ExitAt(int index,int clearance) => Stand(index,false,clearance);
         public (int X,int Y) Delivery(int slot,bool north) =>
-            ToWorld(RidgeMap.Lane(Seat,slot,north),(north ? -1 : 1)*(LocalHalfY+ServiceOffset));
+            ToWorld(RidgeMap.Lane(Bank,slot,north),(north ? -1 : 1)*(LocalHalfY+ServiceOffset));
 
         // Keep the original choices first. A partially obstructed frontage
         // can also have a usable interval between or beyond those samples.
@@ -374,53 +383,51 @@ namespace Crossing
     public sealed partial class RidgeMap
     {
         public bool FreePlacement { get; }
-        public RidgeSite[] Structures { get; private set; }=Array.Empty<RidgeSite>();
-        public RidgeSite[] Supports { get; private set; }=Array.Empty<RidgeSite>();
-
-        // The public report contract exposes ordinary arrays. Give its reader
-        // detached copies, retaining only the immutable terrain and geometry.
-        internal RidgeMap DetachedSites()
+        // A map owns each populated array. Reports expose value reads only.
+        // Array.AsReadOnly over an array can still publish its SyncRoot.
+        public readonly struct Rows<T> : IReadOnlyList<T>
         {
-            if(Structures.Length==0 && Supports.Length==0) return this;
-            var copy=(RidgeMap)MemberwiseClone();
-            if(Structures.Length!=0) copy.Structures=(RidgeSite[])Structures.Clone();
-            if(Supports.Length!=0) copy.Supports=(RidgeSite[])Supports.Clone();
-            copy.shores=null;
-            return copy;
+            private readonly T[]? items;
+            internal Rows(T[] owned) => items=owned;
+            private T[] Storage => items??Array.Empty<T>();
+            internal ReadOnlySpan<T> Span => items;
+            internal bool SameStorage(Rows<T> other) => ReferenceEquals(items,other.items);
+            public int Length => items?.Length??0;
+            int IReadOnlyCollection<T>.Count => Length;
+            public T this[int index] => Storage[index];
+            public ArraySegment<T>.Enumerator GetEnumerator() => new ArraySegment<T>(Storage).GetEnumerator();
+            IEnumerator<T> IEnumerable<T>.GetEnumerator() => GetEnumerator();
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
         }
+
+        public Rows<RidgeSite> Structures { get; }
+        public Rows<RidgeSite> Supports { get; }
 
         // An order, a seat report and a physical collision check can each
         // have different knowledge. Never attach occupants to Survey itself.
-        public RidgeMap WithSites(RidgeSite[] structures,RidgeSite[]? supports=null)
+        public RidgeMap WithSites(IReadOnlyList<RidgeSite> structures,IReadOnlyList<RidgeSite>? supports=null)
         {
             if (structures==null) throw new ArgumentNullException(nameof(structures));
             return PublishSites(Snapshot(Structures,structures),
                 Snapshot(Supports,supports??Array.Empty<RidgeSite>()));
         }
 
-        // Consume the duel's scratch list before reusing it for equipment.
-        // No list, temporary array or mutable observer is retained by a map.
-        internal RidgeMap WithObservedSites(List<RidgeSite> buffer,int seat,Side side,
-            CampusReport own,CampusReport away)
-        {
-            var buildings=Snapshot(Structures,buffer);
-            buffer.Clear();
-            RidgeSiting.AddEquipment(buffer,this,seat,side,own,away);
-            return PublishSites(buildings,Snapshot(Supports,buffer));
-        }
+        // Only immutable snapshots outlive the duel's observation buffers.
+        internal RidgeMap WithObservedSites(List<RidgeSite> buildings,List<RidgeSite> equipment) =>
+            PublishSites(Snapshot(Structures,buildings),Snapshot(Supports,equipment));
 
-        private RidgeMap PublishSites(RidgeSite[] buildings,RidgeSite[] equipment)
+        private RidgeMap PublishSites(Rows<RidgeSite> buildings,Rows<RidgeSite> equipment)
         {
-            if (FreePlacement && ReferenceEquals(Structures,buildings) && ReferenceEquals(Supports,equipment))
+            if (FreePlacement && Structures.SameStorage(buildings) && Supports.SameStorage(equipment))
                 return this;
             return new RidgeMap(this,OpenMask,deckSites,BuiltMask,ClearedMask,buildings,equipment);
         }
 
-        private static RidgeSite[] Snapshot(RidgeSite[] prior,IReadOnlyList<RidgeSite> next)
+        private static Rows<RidgeSite> Snapshot(Rows<RidgeSite> prior,IReadOnlyList<RidgeSite> next)
         {
-            if (ReferenceEquals(prior,next)) return prior;
+            if (next is Rows<RidgeSite> rows && prior.SameStorage(rows)) return prior;
             int count=next.Count;
-            if (count==0) return Array.Empty<RidgeSite>();
+            if (count==0) return default;
             if (prior.Length==count)
             {
                 int i=0;
@@ -429,7 +436,7 @@ namespace Crossing
             }
             var result=new RidgeSite[count];
             for(int i=0;i<count;i++) result[i]=next[i];
-            return result;
+            return new Rows<RidgeSite>(result);
         }
 
         // Cut the stand line at the actual movement walls. A graph corner
@@ -506,7 +513,7 @@ namespace Crossing
         {
             if (candidate.Kind==Hull.Dock) return RidgeSiting.FitsDock(this,candidate);
             int x=candidate.X,y=candidate.Y,hx=candidate.HalfX,hy=candidate.HalfY;
-            if ((uint)candidate.Seat>=Players ||
+            if ((uint)candidate.Seat>=RidgeCapacity.Participants ||
                 (candidate.Id>=0 && !RidgeDesigns.Building(candidate.Kind)) ||
                 candidate.LocalHalfX<=0 || candidate.LocalHalfY<=0 ||
                 hx<=0 || hy<=0 || hx>Margin || hy>(Bottom-Top)/2 ||

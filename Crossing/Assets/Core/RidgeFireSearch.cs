@@ -62,6 +62,7 @@ namespace Crossing
                     long distance=shot.Square;
                     if(!MayWin(rank,distance)) return;
                     var enemy=Seen[row];
+                    if(!view.Hostile(enemy.Seat)) return;
                     bool marine=RidgeStats.Marine(enemy.Kind) || enemy.Kind==Hull.Dock;
                     if((marine || enemy.Kind==Hull.Scout) && distance>range) return;
                     bool canFire=shot.Within(view.Layout,Unit.Reach);
@@ -183,7 +184,7 @@ namespace Crossing
                         Bounds=Box.Of(body);
                         MinId=c.Id;
                         Limited=RidgeStats.Marine(c.Kind) || c.Kind is Hull.Dock or Hull.Scout;
-                        Reach=Decision.Armed(view,c) ? view.Config.Reach(c.Kind) : -1;
+                        Reach=view.Hostile(c.Seat) && Decision.Armed(view,c) ? view.Config.Reach(c.Kind) : -1;
                         heavy=Rank(Hull.Heavy,c,view,ref jammers);
                         patrol=Rank(Hull.Patrol,c,view,ref jammers);
                         ordinary=Rank(Hull.Lead,c,view,ref jammers);

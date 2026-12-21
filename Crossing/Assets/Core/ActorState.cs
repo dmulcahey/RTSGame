@@ -42,13 +42,13 @@ namespace Crossing
         private void ActorState(MatchStream stream)
         {
             if (stream.Reading) candidates = null;
-            var actors = new ActorTable(stream, ScaledMatch, sides);
+            var actors = new ActorTable(stream, this);
             units.Transfer(stream, actors.RosterEntry, ScaledMatch ? RidgeCapacity.Save.Contacts : 200_000);
             stream.List(quarters, actors.Room, ScaledMatch ? RidgeCapacity.Save.Contacts : 200_000);
             stream.List(houseLifts, actors.Lift);
             if (stream.Reading && ScaledMatch)
             {
-                for (int seat=0;seat<RidgeMap.Players;++seat)
+                for (int seat=0;seat<SeatCount;++seat)
                 {
                     int occupied=HousedCount(seat), buildings=0;
                     foreach (var u in units)
@@ -81,15 +81,15 @@ namespace Crossing
         {
             private readonly MatchStream s;
             private readonly bool scaled;
-            private readonly Side[] banks;
+            private readonly Duel game;
             private readonly Dictionary<int, Unit> seen = new();
             private readonly Func<TrainingOrder, TrainingOrder> ticket;
 
-            internal ActorTable(MatchStream stream, bool worldScale, Side[] sides)
+            internal ActorTable(MatchStream stream, Duel game)
             {
                 s = stream;
-                scaled = worldScale;
-                banks = sides;
+                scaled = game.ScaledMatch;
+                this.game = game;
                 ticket = Ticket;
             }
 
@@ -112,11 +112,12 @@ namespace Crossing
                     return linked;
                 }
                 MatchStream.Check(id > 0 && seen.Count < 200_000 && !seen.ContainsKey(id), "Invalid actor definition.");
+                MatchStream.Check(game.Participants.Paired || id < game.nextId[0], "Unissued actor identity.");
                 int seat = s.Number(u?.Seat ?? 0);
-                MatchStream.Check((uint)seat < RidgeMap.Players, "Invalid actor seat.");
+                MatchStream.Check(game.Player(seat), "Invalid actor seat.");
                 Hull kind = u?.Kind ?? default;
                 s.Field(ref kind);
-                if (s.Reading) u = new Unit(id, seat, kind, 0, 0, banks[seat]);
+                if (s.Reading) u = new Unit(id, seat, kind, 0, 0, game.Participants[seat].Faction);
                 seen.Add(id, u!);
                 Fields(u!);
                 // The only nested unit edge is a ticket's donor. A donor
@@ -173,6 +174,7 @@ namespace Crossing
                 s.Field(ref u.SalvageBasis); s.Field(ref u.WreckId); s.Field(ref u.Scrap);
                 s.Field(ref u.Rounds); s.Field(ref u.AmmoPack); s.Field(ref u.ResupplyId); s.Field(ref u.FaceX); s.Field(ref u.FaceY);
                 s.Field(ref u.AimSite); s.Field(ref u.AimWorks); s.Field(ref u.Capturing); u.TransferSignal(s);
+                MatchStream.Check(game.Participants.Paired || !u.AimWorks, "Invalid fixed works target.");
                 s.Field(ref u.LoadNode); s.Field(ref u.Slot); s.Field(ref u.Receiver); s.Field(ref u.ServiceAt);
                 s.Field(ref u.GatherLoad); s.Field(ref u.RallyX); s.Field(ref u.RallyY);
 
@@ -237,7 +239,7 @@ namespace Crossing
                     if (scaled && host.Kind == Hull.Ferry)
                     {
                         MatchStream.Check((uint)crew.Slot<RidgeGangway.Stations && (slots & (1<<crew.Slot))==0 &&
-                            (uint)crew.WorkTicks<=RidgeGangway.Length(banks[host.Seat],crew.Slot,s.Scale) &&
+                            (uint)crew.WorkTicks<=RidgeGangway.Length(game.Participants[host.Seat].Faction,crew.Slot,s.Scale) &&
                             (!moving || crew.WorkTicks==0), "Invalid ferry crew position.");
                         slots|=1<<crew.Slot;
                         moving|=crew.WorkTicks>0;

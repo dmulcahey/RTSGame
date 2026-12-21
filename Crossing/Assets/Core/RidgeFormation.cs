@@ -56,7 +56,7 @@ namespace Crossing
             int x,int y,int minimumPitch,int quarterTurns=0,int searchRings=DiamondRings)
         {
             if (searchRings<1) throw new ArgumentOutOfRangeException(nameof(searchRings));
-            if (view.PublicAudience || !RidgeSeats.Player(view.Seat) || view.Map!=Arena.Ridge ||
+            if (view.PublicAudience || !view.InPlay(view.Seat) || view.Map!=Arena.Ridge ||
                 !view.Layout.WorldScale || eligible.Count==0)
                 throw new ArgumentException("Expected a player land formation.");
             var selected=new HashSet<Contact>(eligible);

@@ -139,7 +139,7 @@ namespace Crossing
                         var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,m,assignment, freePlacement:false);
                         var v=d.View(seat);
                         var packet=SeatPacket(v);
-                        Require(v.RivalHomePad<0 && v.Layout.Blueprint()==m.Blueprint() &&
+                        Require(v.HomeFor(1-v.Seat)<0 && v.Layout.Blueprint()==m.Blueprint() &&
                             (frame==null || frame.SequenceEqual(packet)),"Hidden selection altered public survey or opening");
                         frame=packet;
                         packets++;

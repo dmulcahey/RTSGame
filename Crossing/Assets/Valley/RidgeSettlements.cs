@@ -44,12 +44,12 @@ namespace Crossing
         // kit faces local -Z and the service yard extends along local +Z.
         // Orient before baking because instanced plants store world poses.
         internal static GameObject HomeWard(Transform basin, Material alloy, Material foliage,
-                                            Side faction, int seat, Vector3 entrance, RidgeMap survey)
+                                            Side faction, int bank, Vector3 entrance, RidgeMap survey)
         {
             const int liveLayer = 8;
             var host = Child(basin,"Ridge | home ward");
             host.gameObject.layer = liveLayer;
-            host.SetPositionAndRotation(entrance,Quaternion.Euler(0,seat==1 ? 90 : -90,0));
+            host.SetPositionAndRotation(entrance,Quaternion.Euler(0,bank==1 ? 90 : -90,0));
             var site = host.gameObject.AddComponent<RidgeSettlements>();
             site.works = alloy;
             site.leaf = foliage;

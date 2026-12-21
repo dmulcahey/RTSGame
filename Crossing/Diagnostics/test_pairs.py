@@ -29,10 +29,20 @@ class PairsTest(unittest.TestCase):
         more = pairs._fixture()
         for row in more:
             row["case"]["starts"] = 1
-        result = pairs.analyze(more + pairs._fixture((2, -1)))
+        result = pairs.analyze(more + pairs._fixture((pairs.fixture_roster()["draw"], -1)))
         self.assertEqual((result["draws"], result["windows"]), (8,8))
         self.assertFalse(result["alerts"])
         self.assertEqual(result["boards"], 8)
+
+    def test_nonpaired_victory_is_neither_a_draw_nor_a_bank_sample(self):
+        paired, maximum = pairs.stops.participant_limits()
+        rows = pairs._fixture((paired, paired), size=1)
+        with self.assertRaisesRegex(ValueError, "winner"):
+            pairs.analyze(rows)
+        for row in rows:
+            row["case"].update(seats=maximum, paired=False)
+        result = pairs.analyze(rows)
+        self.assertEqual((result["draws"], result["boards"], result["unpaired"]), (0, 0, 0))
 
     def test_not_supported_after_swap(self):
         rows = pairs._fixture(trips=(2000,6000), loads=(30,300), size=1)

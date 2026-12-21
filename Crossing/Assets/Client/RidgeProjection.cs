@@ -1,0 +1,474 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using Unity.Burst;
+using Unity.Collections;
+using Unity.Jobs;
+using UnityEngine;
+
+namespace Crossing
+{
+    // Freeze once per lens. Deck support, the native readers and the diagnostic
+    // reference share projection, assist and inspection eligibility.
+    internal readonly struct RidgeProjection
+    {
+        // The 1.02 m crown projects ~2 m in valley sun or up to 3.14 m
+        // along a deck under work lights. Expand the diameter, not the height.
+        internal static Vector3 ShadowPadding => new(6.6f,0,6.6f);
+        internal readonly Vector3 Eye, Forward;
+        internal readonly float FocalRelative;
+        internal readonly bool Orthographic, Mirror;
+        internal readonly float focalPixels, detailedHeight, articulatedHeight;
+        internal const float MinimumDepth = .01f;
+
+        internal RidgeProjection(Camera camera,bool mirror)
+        {
+            Mirror = mirror;
+            Eye = camera.transform.position;
+            Forward = camera.transform.forward;
+            Orthographic = camera.orthographic;
+            float focal = .5f * Mathf.Abs(camera.projectionMatrix.m11);
+            focalPixels = focal * camera.pixelHeight;
+            FocalRelative = focal * QualitySettings.lodBias;
+            float height = camera.pixelHeight / Mathf.Max(.01f,QualitySettings.lodBias);
+            detailedHeight = Mathf.Clamp(.070f * height,24,48);
+            articulatedHeight = Mathf.Max(8,.022f * height);
+        }
+
+        internal float Depth(Vector3 center) =>
+            Orthographic ? 1 : Mathf.Max(MinimumDepth,Vector3.Dot(Forward,center - Eye));
+
+        internal float Height(float height,bool pixels,float depth) =>
+            height * ((pixels ? focalPixels : FocalRelative) / depth);
+
+        // Keep inspection promotions in the ordered reduction on the main
+        // thread. Only the immediate neighbour of the finest level qualifies.
+        internal bool Assist(ref int lod,int articulated,int prior,float projected,float breadth,float depth)
+        {
+            if (articulated >= 0 && lod > articulated &&
+                projected >= articulatedHeight * (prior >= 0 && prior <= articulated ? RidgeCompany.AssistHysteresis : 1))
+                lod = articulated;
+            return lod == 1 && Mathf.Max(projected,Height(breadth,true,depth)) >=
+                detailedHeight * (prior == 0 ? RidgeCompany.AssistHysteresis : 1);
+        }
+    }
+
+    // Both jobs consume one immutable stream of sampled, world-space sweeps.
+    // Only grouping and the ordered inspection budget run after completion.
+    // No report, mesh, transform, or Unity object crosses the job boundary.
+    internal sealed class RidgeProjectionJobs : IDisposable
+    {
+        internal enum Pass : byte { Hidden, Shadow, Color, Inspection, Boundary, Candidate }
+        internal struct Decision
+        {
+            internal Pass Pass;
+            internal int Level, X, Z;
+            internal float Priority;
+            internal bool Boundary;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            internal bool Burst;
+#endif
+        }
+
+        private struct Cut { internal float Threshold, Rise, Fall; }
+        private struct Policy
+        {
+            internal int Start, Count, Shadow, Reflection, Articulated;
+            internal bool Pixels;
+        }
+        private struct Sweep
+        {
+            internal Bounds Bounds;
+            internal float Breadth;
+            internal int Direct, Mirror;
+            internal Policy Policy;
+        }
+
+        [BurstCompile(FloatMode=FloatMode.Strict)]
+        private struct Project : IJobParallelFor
+        {
+            [ReadOnly] public NativeArray<Sweep> Rows;
+            [ReadOnly] public NativeArray<Cut> Cuts;
+            [ReadOnly] public NativeArray<Plane> Planes;
+            [WriteOnly] public NativeArray<Decision> Output;
+            public RidgeProjection View;
+
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            // Job worker count or a compiler setting cannot establish that
+            // this invocation ran through Burst. The managed path clears it.
+            [BurstDiscard] private static void Managed(ref bool burst) => burst = false;
+#endif
+            public void Execute(int index)
+            {
+                var decision = Select(Rows[index]);
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                decision.Burst = true;
+                Managed(ref decision.Burst);
+#endif
+                Output[index] = decision;
+            }
+
+            private Decision Select(in Sweep row)
+            {
+                var center = row.Bounds.center;
+                var extent = row.Bounds.extents;
+                var expanded = extent + .5f * RidgeProjection.ShadowPadding;
+                var magnitude = new Vector3(Mathf.Abs(center.x),Mathf.Abs(center.y),Mathf.Abs(center.z)) + expanded;
+                bool visible = true;
+                for (int p = 0; p < Planes.Length; ++p)
+                {
+                    var plane = Planes[p];
+                    var normal = plane.normal;
+                    var absolute = new Vector3(Mathf.Abs(normal.x),Mathf.Abs(normal.y),Mathf.Abs(normal.z));
+                    float distance = Vector3.Dot(normal,center) + plane.distance;
+                    // Centre + radius and the extreme vertex can round to
+                    // opposite signs on a tangent plane. Each expression has
+                    // at most eight roundings along an input path. Bound both
+                    // with gamma(8) for binary32, then ask Unity on overlap.
+                    const float UnitRoundoff = 1f / (1 << 24);
+                    const float Gamma = 8 * UnitRoundoff / (1 - 8 * UnitRoundoff);
+                    float error = 2 * Gamma * (Vector3.Dot(absolute,magnitude) + Mathf.Abs(plane.distance));
+                    float gap = distance + Vector3.Dot(absolute,extent);
+                    if (gap > error) continue;
+                    if (gap >= -error) return new Decision { Pass = Pass.Boundary };
+                    gap = distance + Vector3.Dot(absolute,expanded);
+                    if (gap < -error) return new Decision { Level = -1 };
+                    if (gap <= error) return new Decision { Pass = Pass.Boundary };
+                    visible = false;
+                }
+                return Resolve(row,visible);
+            }
+
+            internal Decision Resolve(in Sweep row,bool visible)
+            {
+                var policy = row.Policy;
+                float depth = View.Depth(row.Bounds.center);
+                float size = View.Height(row.Bounds.size.y,policy.Pixels,depth);
+                int prior = View.Mirror ? row.Mirror : row.Direct;
+                int level = Mathf.Max(visible ? 0 : policy.Shadow,View.Mirror ? policy.Reflection : 0);
+                for (; level < policy.Count; ++level)
+                {
+                    var cut = Cuts[policy.Start + level];
+                    if (size >= (prior < 0 ? cut.Threshold : prior > level ? cut.Rise : cut.Fall)) break;
+                }
+                return Finish(row,View,visible,prior,level,depth,size);
+            }
+        }
+
+        // Out-of-frustum rows forget the last LOD. Policy culls remember
+        // Count. Only primary color rows can occupy a detail slot.
+        private static Decision Finish(in Sweep row,in RidgeProjection view,bool visible,int prior,int level,
+                                       float depth,float size)
+        {
+            if (level == row.Policy.Count) return new Decision { Level = level };
+            bool detail = visible && !view.Mirror && row.Policy.Pixels &&
+                view.Assist(ref level,row.Policy.Articulated,prior,size,row.Breadth,depth);
+            var center = row.Bounds.center;
+            return new Decision { Level = level, Pass = !visible ? Pass.Shadow : detail ? Pass.Candidate : Pass.Color,
+                X = Mathf.FloorToInt(center.x / 12), Z = Mathf.FloorToInt(center.z / 12) };
+        }
+
+        // Burst and the managed player can round this squared distance one
+        // ULP apart, changing the last inspection slot or a stable-ID tie.
+        // Compute the ordering key once on the same side of the join as
+        // the ordered budget, using the original sweep and lens.
+        private static Decision Rank(Decision result,in Sweep row,in RidgeProjection view)
+        {
+            if (result.Pass != Pass.Candidate) return result;
+            var center = row.Bounds.center;
+            float depth = view.Depth(center);
+            float cost = (center - view.Eye - view.Forward * depth).sqrMagnitude + .04f * depth * depth;
+            result.Priority = row.Direct == 0 ? cost * .9f : cost;
+            result.Pass = Pass.Inspection;
+            return result;
+        }
+
+        private sealed class Reader : IDisposable
+        {
+            private readonly Plane[] planes = new Plane[6];
+            private NativeArray<Plane> frustum;
+            internal NativeArray<Decision> Output;
+            internal RidgeProjection View { get; private set; }
+            private Camera? lens;
+            internal bool Continuous { get; private set; }
+            internal void Capture(Camera? camera,bool mirror,bool continuing,int capacity)
+            {
+                Continuous = continuing && camera != null && camera == lens;
+                lens = camera;
+                if (!camera) return;
+                if (!frustum.IsCreated) frustum = new NativeArray<Plane>(planes.Length,Allocator.Persistent);
+                if (!Output.IsCreated) Output = new NativeArray<Decision>(capacity,Allocator.Persistent);
+                GeometryUtility.CalculateFrustumPlanes(camera!,planes);
+                frustum.CopyFrom(planes);
+                View = new RidgeProjection(camera!,mirror);
+            }
+            internal void CopyPlanes(Vector4[] destination)
+            {
+                if (destination.Length != planes.Length) throw new ArgumentException("Expected all frustum planes.");
+                for (int i = 0; i < planes.Length; ++i)
+                {
+                    var n = planes[i].normal;
+                    destination[i] = new Vector4(n.x,n.y,n.z,planes[i].distance);
+                }
+            }
+            internal JobHandle Schedule(NativeArray<Sweep> rows,NativeArray<Cut> cuts,int count)
+            {
+                // Retain the prototype's work granularity until measured.
+                const int Batch = 128;
+                return new Project { Rows=rows,Cuts=cuts,Planes=frustum,View=View,Output=Output }.Schedule(count,Batch);
+            }
+            private bool InView(Bounds bounds,out bool visible)
+            {
+                visible = GeometryUtility.TestPlanesAABB(planes,bounds);
+                if (visible) return true;
+                bounds.Expand(RidgeProjection.ShadowPadding);
+                return GeometryUtility.TestPlanesAABB(planes,bounds);
+            }
+
+            internal Decision ResolveBoundary(in Sweep row,NativeArray<Cut> cuts)
+            {
+                if (!InView(row.Bounds,out bool visible)) return new Decision { Level = -1 };
+                return new Project { View=View, Cuts=cuts }.Resolve(row,visible);
+            }
+
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            internal Decision Reference(in Sweep row,RidgeLod.Profile policy)
+            {
+                if (!InView(row.Bounds,out bool visible)) return new Decision { Level = -1 };
+                float depth = View.Depth(row.Bounds.center);
+                float size = View.Height(row.Bounds.size.y,policy.Pixels,depth);
+                int prior = View.Mirror ? row.Mirror : row.Direct;
+                int level = policy.Select(size,prior,!visible,View.Mirror);
+                return Rank(Finish(row,View,visible,prior,level,depth,size),row,View);
+            }
+#endif
+            public void Dispose()
+            {
+                if (Output.IsCreated) Output.Dispose();
+                if (frustum.IsCreated) frustum.Dispose();
+                lens = null;
+            }
+        }
+
+        private readonly Reader direct = new(), mirror = new();
+        private readonly Dictionary<RidgeLod.Profile,Policy> policies = new();
+        private readonly RidgeActorKey[] actors;
+        internal RidgeProjection Primary => direct.View;
+        internal RidgeProjection Reflection => mirror.View;
+        internal int Count => count;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+        private static readonly string? Control = Environment.GetEnvironmentVariable("CROSSING_PROJECTION_CHECK");
+        private readonly RidgeLod.Profile[]? references;
+        private bool? primaryCompiled, reflectionCompiled;
+#endif
+        private NativeArray<Sweep> rows;
+        private NativeList<Cut> cuts;
+        private RidgePresentationFrame frame;
+        private JobHandle readers;
+        private enum Stage { Empty, Collecting, Scheduled, Ready, Disposed }
+        private Stage stage;
+        private int count;
+        private bool reflecting;
+
+        internal RidgeProjectionJobs(int capacity)
+        {
+            if (capacity <= 0) throw new ArgumentOutOfRangeException(nameof(capacity));
+            actors = new RidgeActorKey[capacity];
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            if (Control == "1" || Control == "managed") references = new RidgeLod.Profile[capacity];
+#endif
+            rows = new NativeArray<Sweep>(capacity,Allocator.Persistent);
+            try { cuts = new NativeList<Cut>(Allocator.Persistent); }
+            catch { rows.Dispose(); throw; }
+        }
+
+        internal void Begin(in RidgePresentationFrame sample,Camera primary,Camera? reflection)
+        {
+            if (stage == Stage.Disposed) throw new ObjectDisposedException(nameof(RidgeProjectionJobs));
+            if (stage == Stage.Scheduled) throw new InvalidOperationException("Projection readers still own the frame.");
+            if (sample.Report == null || !primary) throw new ArgumentException("Missing authorized frame or primary lens.");
+            if (reflection != null && (!reflection.enabled || primary == reflection ||
+                primary.worldToCameraMatrix.Equals(reflection.worldToCameraMatrix)))
+                throw new ArgumentException("Expected a distinct active reflection camera.");
+            bool continuing = stage == Stage.Ready && sample.Follows(frame);
+            stage = Stage.Empty;
+            direct.Capture(primary,false,continuing,actors.Length);
+            mirror.Capture(reflection,true,continuing,actors.Length);
+            reflecting = reflection != null;
+            frame = sample;
+            count = 0;
+            stage = Stage.Collecting;
+        }
+
+        internal void Add(int index,Bounds bounds,float breadth,in RidgeCompany.Continuity.Row current,
+                          in RidgeCompany.Continuity.Row previous)
+        {
+            if (stage != Stage.Collecting || index != count || count == actors.Length)
+                throw new InvalidOperationException("Invalid projection slot.");
+            var profile = current.Body.Policy;
+            if (!policies.TryGetValue(profile,out var policy))
+            {
+                policy = new Policy { Start = cuts.Length, Count = profile.Count, Pixels = profile.Pixels,
+                    Shadow = profile.shadow, Reflection = profile.reflection, Articulated = current.Body.Articulated };
+                for (int i = 0; i < profile.Count; ++i)
+                    cuts.Add(new Cut { Threshold=profile.thresholds[i], Rise=profile.rise[i], Fall=profile.fall[i] });
+                policies.Add(profile,policy);
+            }
+            bool same = previous.Body == current.Body && previous.Actor.Equals(current.Actor);
+            actors[index] = current.Actor;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            if (references != null) references[index] = profile;
+#endif
+            rows[index] = new Sweep { Bounds=bounds, Breadth=breadth, Policy=policy,
+                Direct=same && direct.Continuous ? previous.Direct : -1,
+                Mirror=same && mirror.Continuous ? previous.Mirror : -1 };
+            ++count;
+        }
+
+        internal void Schedule()
+        {
+            if (stage != Stage.Collecting) throw new InvalidOperationException("Missing projection inputs.");
+            stage = Stage.Scheduled;
+            if (count == 0) return;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            if (Control == "managed")
+            {
+                for (int i = 0; i < count; ++i)
+                {
+                    direct.Output[i] = direct.Reference(rows[i],references![i]);
+                    if (reflecting) mirror.Output[i] = mirror.Reference(rows[i],references![i]);
+                }
+                return;
+            }
+#endif
+            var thresholds = cuts.AsArray();
+            readers = direct.Schedule(rows,thresholds,count);
+            if (reflecting)
+            {
+                var other = mirror.Schedule(rows,thresholds,count);
+                try { readers = JobHandle.CombineDependencies(readers,other); }
+                catch { other.Complete(); throw; }
+            }
+        }
+
+        internal void Complete()
+        {
+            if (stage != Stage.Scheduled) throw new InvalidOperationException("Projection already completed or not scheduled.");
+            readers.Complete();
+            readers = default;
+            stage = Stage.Ready;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            if (references != null && count > 0)
+            {
+                bool first = true, second = true;
+                for (int i = 0; i < count; ++i)
+                {
+                    first &= Compare(i,false);
+                    if (reflecting) second &= Compare(i,true);
+                }
+                if (primaryCompiled == first && (!reflecting || reflectionCompiled == second)) return;
+                primaryCompiled = first;
+                if (reflecting) reflectionCompiled = second;
+                Debug.Log($"PROJECTION control={Control} checked={count} primaryBurst={first} mirror={reflecting} mirrorBurst={reflecting && second}");
+            }
+#endif
+        }
+
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+        private bool Compare(int index,bool reflected)
+        {
+            var job = Read(frame,index,actors[index],reflected);
+            if (Control == "managed") return false;
+            var expected = (reflected ? mirror : direct).Reference(rows[index],references![index]);
+            if (expected.Pass != job.Pass || expected.Level != job.Level || expected.X != job.X ||
+                expected.Z != job.Z || expected.Priority != job.Priority)
+                throw new InvalidOperationException($"Projection mismatch at {frame.Sequence}/{index} mirror={reflected}: " +
+                    $"managed {expected.Pass}/{expected.Level}/{expected.Priority:G9}, " +
+                    $"job {job.Pass}/{job.Level}/{job.Priority:G9} Burst={job.Burst}.");
+            return job.Burst;
+        }
+#endif
+
+        internal Decision Read(in RidgePresentationFrame sample,int index,in RidgeActorKey actor,bool reflected)
+        {
+            if (stage != Stage.Ready || frame.Sequence != sample.Sequence || frame.Session != sample.Session ||
+                !ReferenceEquals(frame.Report,sample.Report) || (uint)index >= (uint)count ||
+                !actors[index].Equals(actor) || (reflected && !reflecting))
+                throw new InvalidOperationException("Stale projection or unavailable lens.");
+            var reader = reflected ? mirror : direct;
+            var result = reader.Output[index];
+            if (result.Pass != Pass.Boundary && result.Pass != Pass.Candidate) return result;
+            var row = rows[index];
+            if (result.Pass == Pass.Boundary)
+            {
+                var resolved = reader.ResolveBoundary(row,cuts.AsArray());
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                resolved.Burst = result.Burst;
+#endif
+                resolved.Boundary = true;
+                result = resolved;
+            }
+            result = Rank(result,row,reader.View);
+            reader.Output[index] = result;
+            return result;
+        }
+
+        internal RidgeProjection GpuLens(bool reflected,Vector4[] planes)
+        {
+            if (stage != Stage.Ready || (reflected && !reflecting))
+                throw new InvalidOperationException("No completed projection for this lens.");
+            var reader = reflected ? mirror : direct;
+            reader.CopyPlanes(planes);
+            return reader.View;
+        }
+
+        internal Bounds WorldBounds(int index)
+        {
+            if (stage != Stage.Ready || (uint)index >= (uint)count)
+                throw new InvalidOperationException("Missing world sweep.");
+            return rows[index].Bounds;
+        }
+
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+        internal (float Breadth,int Prior) PrimaryInput(int index) => (rows[index].Breadth,rows[index].Direct);
+#endif
+
+        internal RidgeWalkerCompute.Input GpuInput(in RidgePresentationFrame sample,int index,
+                                                   in RidgeActorKey actor,bool promoted)
+        {
+            if (actor.Kind != Hull.Worker || actor.Host != 0 || actor.Slot != 0)
+                throw new ArgumentException("Only unmounted workers enter the indirect stream.");
+            var primary = Read(sample,index,actor,false);
+            var reflected = reflecting ? Read(sample,index,actor,true) : default;
+            var row = rows[index];
+            return new RidgeWalkerCompute.Input(actor,row.Bounds,row.Breadth,row.Policy.Count,row.Policy.Shadow,
+                row.Direct,row.Mirror,primary,reflected,promoted);
+        }
+
+        internal void Clear()
+        {
+            if (stage == Stage.Disposed) return;
+            // Abandonment drains the fences without publishing or comparing
+            // a partial sample, even when the second schedule failed.
+            if (stage == Stage.Scheduled)
+            {
+                readers.Complete();
+                readers = default;
+            }
+            frame = default;
+            count = 0;
+            stage = Stage.Empty;
+        }
+
+        public void Dispose()
+        {
+            if (stage == Stage.Disposed) return;
+            Clear();
+            direct.Dispose();
+            mirror.Dispose();
+            rows.Dispose();
+            cuts.Dispose();
+            stage = Stage.Disposed;
+        }
+    }
+}

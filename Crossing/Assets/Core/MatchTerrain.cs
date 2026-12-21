@@ -12,16 +12,33 @@ namespace Crossing
         {
             private readonly MatchStream io;
             private readonly List<RidgeMap> maps = new();
+            private readonly RidgeRoster roster;
+            internal RidgeMap Survey => maps[0];
 
-            internal Layers(MatchStream stream, RidgeMap? source, bool scaled, RidgeScaleSnapshot scale)
+            internal Layers(MatchStream stream, RidgeMap? source, bool scaled, RidgeScaleSnapshot scale, RidgeRoster roster)
             {
                 io = stream;
+                this.roster = roster;
                 int[] values = source?.plan ?? new int[Fields];
                 io.Fixed(values);
                 maps.Add(source?.Survey ?? new RidgeMap(values, scaled, scale));
             }
 
-            internal RidgeMap? Transfer(RidgeMap? layer)
+            internal static void CheckSurvey(MatchStream io, RidgeMap survey)
+            {
+                foreach (int value in survey.plan)
+                    MatchStream.Check(io.Number() == value, "Deployment survey changed during replay.");
+            }
+
+            // A roster's immutable starting layout is derived by RidgeDeployment.
+            // Later layers may reference this exact object. Register it in both
+            // directions, avoiding a second copy with a different reference ID.
+            internal void RegisterDeployment(RidgeMap layout)
+            {
+                if (layout != Survey) maps.Add(layout);
+            }
+
+            internal RidgeMap? Transfer(RidgeMap? layer,bool observed=false)
             {
                 // First-turn terrain on a newly constructed game is unrelated
                 // to the number of buildings and supports in the saved layer.
@@ -46,8 +63,10 @@ namespace Crossing
                     io.Fixed(deck);
                 }
                 bool free = io.Flag(layer?.FreePlacement ?? false);
-                var structures = free ? Sites(layer?.Structures) : null;
-                var supports = free ? Sites(layer?.Supports) : null;
+                var limits = new RidgeCapacity.SiteLimits(survey,roster.Count,roster.Paired);
+                int maximum = Math.Min(RidgeCapacity.Save.SiteLayerCapacity,observed ? limits.Layer : limits.Live);
+                Rows<RidgeSite>? structures = free ? Sites(layer?.Structures,maximum) : null;
+                Rows<RidgeSite>? supports = free ? Sites(layer?.Supports,roster.Paired ? limits.Layer : 0) : null;
                 if (io.Reading)
                 {
                     int valid = (1 << survey.SpanCount) - 1;
@@ -78,17 +97,20 @@ namespace Crossing
                 return layer;
             }
 
-            private RidgeSite[] Sites(RidgeSite[]? source)
+            private Rows<RidgeSite> Sites(Rows<RidgeSite>? source,int maximum)
             {
-                int n = io.Count(source?.Length ?? 0, maps[0].WorldScale ? RidgeCapacity.Save.Remembered : 4*RidgeConfig.MaxBuildingsPerSide);
+                int n = io.Count(source?.Length ?? 0, maximum);
                 // Snapshot uses identity to avoid publishing a change and
                 // replanning paths when the reported sites are still empty.
-                if (n == 0) return Array.Empty<RidgeSite>();
-                var items = source ?? new RidgeSite[n];
+                if (n == 0) return default;
+                var items = io.Reading ? new RidgeSite[n] : null;
+                var ids = roster.Paired ? null : new HashSet<int>();
                 for (int i = 0; i < n; ++i)
                 {
-                    var site = items[i];
+                    var site = source?[i] ?? default;
                     int id = io.Number(site.Id), seat = io.Number(site.Seat);
+                    MatchStream.Check(roster.Contains(seat) && (ids==null || id>0 && ids.Add(id)),
+                        "Invalid site owner or duplicate structure.");
                     Hull kind = site.Kind;
                     io.Field(ref kind);
                     int x = io.Number(site.X), y = io.Number(site.Y);
@@ -99,13 +121,14 @@ namespace Crossing
                     int heading = scaled ? io.Number(site.Heading) : 0;
                     if (scaled)
                     {
-                        MatchStream.Check((uint)seat < Players && DirectiveCodec.Point(x,y) &&
+                        MatchStream.Check(DirectiveCodec.Point(x,y) &&
                             halfX > 0 && halfY > 0 && halfX <= maps[0].Margin && halfY <= maps[0].Margin &&
                             DirectiveCodec.Bearing(heading), "Invalid oriented footprint.");
                     }
-                    if (io.Reading) items[i] = new RidgeSite(id, seat, kind, x, y, halfX, halfY, heading, scaled, maps[0].Scale);
+                    if (items != null) items[i] = new RidgeSite(id, seat, kind, x, y, halfX, halfY, heading, scaled,
+                        maps[0].Scale, bank:roster[seat].Bank);
                 }
-                return items;
+                return items != null ? new Rows<RidgeSite>(items) : source.GetValueOrDefault();
             }
         }
     }

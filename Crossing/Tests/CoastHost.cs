@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Linq;
 using Crossing;
 
 internal static partial class NetworkChecks
@@ -57,7 +58,7 @@ internal static partial class NetworkChecks
         var dock=RidgeSiting.Site(memory.Layout,id,1-memory.Seat,Hull.Dock,lip.X,lip.Y);
         memory.Layout=memory.Layout.WithSites(new[]{dock},memory.Layout.Supports);
         var prior=RoundTrip(memory);
-        var site=Array.Find(prior.Layout.Structures,s=>s.Id==id);
+        var site=prior.Layout.Structures.FirstOrDefault(s=>s.Id==id);
         var box=lip.DockBounds;
         Require(!Array.Exists(prior.Units,c=>c.Id==id) && site.Kind==Hull.Dock &&
             (site.X-site.HalfX,site.Y-site.HalfY,site.X+site.HalfX,site.Y+site.HalfY)==box,
@@ -104,7 +105,7 @@ internal static partial class NetworkChecks
             var remote=peer.Latest!;
             PrivateView(remote);
             Require(!Array.Exists(remote.Units,c=>c.Id==worker || c.Kind==Hull.Dock) &&
-                !Array.Exists(remote.Layout.Structures,s=>s.Kind==Hull.Dock),"undisclosed dock reservation");
+                !remote.Layout.Structures.Any(s=>s.Kind==Hull.Dock),"undisclosed dock reservation");
             Wait(()=>owner.Latest!.Tick>remote.Tick,"foreign stop receipt");
             Require(Actor(owner.Latest!,worker).Placement && owner.Latest!.Stock==paid.Stock,
                 "foreign stop cancelled a dock");

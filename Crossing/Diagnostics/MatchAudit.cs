@@ -161,7 +161,7 @@ namespace Crossing
     {
         internal void AuditEconomy(MatchAudit audit)
         {
-            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int seat=0;seat<SeatCount;seat++)
                 audit.ObserveBank(Tick,seat,study[seat].Delivered,study[seat].Rare,
                     alloyFraction[seat],rareFraction[seat],stock[seat],rare[seat]);
             AuditCarriers(audit);

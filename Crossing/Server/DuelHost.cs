@@ -32,14 +32,14 @@ namespace Crossing
                 board=specified;
             }
             using var listener = new TcpListener(address, port);
-            var players = new List<Peer>(2);
+            var players = new List<Peer>(RidgeCapacity.PairedSeats);
             try
             {
                 using var owner = HostLibrary.Open(bot);
                 listener.Start(8);
                 Console.WriteLine("READY " + ((IPEndPoint)listener.LocalEndpoint).Port);
                 Console.Out.Flush();
-                if (!Lobby(listener, Encoding.ASCII.GetBytes(args[3]), bot ? 1 : 2, players)) return 3;
+                if (!Lobby(listener, Encoding.ASCII.GetBytes(args[3]), bot ? 1 : RidgeCapacity.PairedSeats, players)) return 3;
                 listener.Stop();
                 Side first = players[0].Side;
                 Side other = bot ? RidgeSeats.OtherFaction(first) : players[1].Side;
@@ -48,6 +48,7 @@ namespace Crossing
                 if (owner?.Restored != null)
                 {
                     game = owner.Restored;
+                    if (!game.Participants.Paired || !game.Solo || game.Participants[0].Faction != first) return 3;
                     players[0].Resume(game.View(0).EventSerial);
                 }
                 else
@@ -142,16 +143,13 @@ namespace Crossing
                 for (int seat = 0; seat < players.Count; seat++)
                 {
                     if (cadence.CanWait(duel, seat, clock.ElapsedTicks, changed) &&
-                        players[seat].CanDefer(seat == 0 ? duel.WatchSerials.West : duel.WatchSerials.East)) continue;
+                        players[seat].CanDefer(duel.WatchSerial(seat))) continue;
                     if (!players[seat].Send(duel.View(seat)) && duel.Winner == -1)
                     {
                         duel.Submit(seat, new Directive(Maneuver.Concede), InputOrigin.Host);
                         recording?.Dispose();
-                        if (players.Count == RidgeMap.Players)
-                        {
-                            int rival = RidgeSeats.Rival(seat);
-                            players[rival].Send(duel.View(rival));
-                        }
+                        for (int other = 0; other < players.Count; other++)
+                            if (other != seat) players[other].Send(duel.View(other));
                         return;
                     }
                     cadence.Reported(seat, duel.Tick, clock.ElapsedTicks);
@@ -183,6 +181,8 @@ namespace Crossing
         {
             private readonly (Directive Order, RidgeOrderResult Result)[] history =
                 new (Directive, RidgeOrderResult)[DuelOrders.Window];
+            private Duel? match;
+            private int viewer;
             internal long Received { get; private set; }
 
             internal bool Decide(Duel game, int seat, long sequence, Directive order,
@@ -190,7 +190,10 @@ namespace Crossing
             {
                 changed = false;
                 result = default;
-                if (sequence <= 0 || sequence <= Received - history.Length) return false;
+                if (!game.Participants.Paired || !game.Player(seat) ||
+                    game.Participants[seat].Controller != RidgeController.Human ||
+                    match != null && (match != game || seat != viewer) ||
+                    sequence <= 0 || sequence <= Received - history.Length) return false;
                 ref var entry = ref history[sequence % history.Length];
                 if (sequence <= Received)
                 {
@@ -199,6 +202,8 @@ namespace Crossing
                     return true;
                 }
                 if (sequence != Received + 1) return false;
+                match = game;
+                viewer = seat;
                 result = Decide(game, seat, order, out changed);
                 entry = (order, result);
                 Received = sequence;
@@ -392,6 +397,7 @@ namespace Crossing
 
             public bool Send(DuelView? view)
             {
+                if (view != null && !RidgeRoster.PairedLobby(view,Side,view.Solo)) return Stop("invalid lobby assignment");
                 ReportDue = false;
                 return views.Send(view) || Stop(views.Failure);
             }

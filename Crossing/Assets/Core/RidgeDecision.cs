@@ -10,7 +10,7 @@ namespace Crossing
     {
         // The report describes one committed position. Filtering must retain
         // contact order, including ties. Never refetch sightings in response
-        // to an order. Both Watch seats plan from the same tick.
+        // to an order. All Watch seats plan from the same tick.
         private sealed partial class RidgeOpponent
         {
             internal sealed class Decision : IDisposable
@@ -34,7 +34,7 @@ namespace Crossing
                 [Flags]
                 private enum Group : byte
                 {
-                    Team=1, Worker=2, Scout=4, Army=8, Gun=16, Producer=32
+                    Team=1, Worker=2, Scout=4, Army=8, Gun=16, Producer=32, Enemy=64
                 }
 
                 private static Contact[] Slots(int n) => n==0 ? Array.Empty<Contact>() : new Contact[n];
@@ -43,22 +43,25 @@ namespace Crossing
                 {
                     View=view;
                     this.submit=submit;
-                    int rival=RidgeSeats.Rival(view.Seat);
-                    int team=0,workers=0,scouts=0,army=0,guns=0,producers=0;
+                    int team=0,seen=0,workers=0,scouts=0,army=0,guns=0,producers=0;
                     var contacts=view.Units;
                     using var membership = new RidgeCapacity.Scratch<Group>(contacts.Length);
                     var groups = membership.Items;
                     for(int i=0;i<contacts.Length;i++)
                     {
                         var c=contacts[i];
-                        if(c.Seat==rival)
+                        if(c.Seat!=view.Seat)
                         {
+                            if(!view.Player(c.Seat)) throw new ArgumentException("Invalid seat in an opponent report.");
+                            // Teammates and neutral contacts can block a lane, but
+                            // neither supply this seat's economy nor threaten it.
+                            if(!view.Hostile(c.Seat)) { groups[i]=0; continue; }
+                            seen++;
                             bool gun=Armed(view,c);
-                            groups[i]=gun ? Group.Gun : 0;
+                            groups[i]=gun ? Group.Enemy|Group.Gun : Group.Enemy;
                             if(gun) guns++;
                             continue;
                         }
-                        if(c.Seat!=view.Seat) throw new ArgumentException("Invalid seat in an opponent report.");
                         team++;
                         Group group=Group.Team;
                         if(RidgeStanding.Producer(c.Kind))
@@ -87,7 +90,6 @@ namespace Crossing
                         groups[i]=group;
                     }
                     Team=Slots(team); Producers=Slots(producers);
-                    int seen=contacts.Length-team;
                     Seen=Slots(seen);
                     Workers=Slots(workers); Scouts=Slots(scouts); Army=Slots(army); Guns=Slots(guns);
                     for(int i=contacts.Length-1;i>=0;i--)
@@ -95,7 +97,7 @@ namespace Crossing
                         var c=contacts[i];
                         var group=groups[i];
                         if((group&Group.Team)!=0) Team[--team]=c;
-                        else
+                        else if((group&Group.Enemy)!=0)
                         {
                             Seen[--seen]=c;
                             if(c.Kind==Hull.Heavy) heavy=true;
@@ -258,7 +260,7 @@ namespace Crossing
                 internal bool Raid()
                 {
                     foreach(var c in Guns)
-                        if(HomeBank(View.Seat,c.X) && !RidgeStats.Marine(c.Kind)) return true;
+                        if(HomeBank(View.BankOf(View.Seat),c.X) && !RidgeStats.Marine(c.Kind)) return true;
                     if(View.Layout.FreePlacement && Guns.Length>0)
                         foreach(ref readonly var zone in Alerts)
                         {
@@ -289,7 +291,7 @@ namespace Crossing
                     for(int i=0;i<Seen.Length;i++)
                     {
                         ClassifiedTarget();
-                        if(!HomeBank(View.Seat,Seen[i].X)) continue;
+                        if(!HomeBank(View.BankOf(View.Seat),Seen[i].X)) continue;
                         defended[i]=true;
                         nearby++;
                     }

@@ -9,7 +9,7 @@ namespace Crossing
     {
         internal static void ScoutOrders()
         {
-            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 SplitScoutOrders(seat);
                 var empty=ScoutLanding(seat,0);

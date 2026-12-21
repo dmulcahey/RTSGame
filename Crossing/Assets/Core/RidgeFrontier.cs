@@ -76,10 +76,10 @@ namespace Crossing
                 {
                     int shoal=id-DrySites;
                     var water=Coast!.Shoals[shoal];
-                    return (shoal%Players,3,water.X,water.Y);
+                    return (shoal%Banks,3,water.X,water.Y);
                 }
                 int index=id-InlandSites,bank=index/2,material=index%2;
-                var seam=Coast!.Seams[material*Players+bank];
+                var seam=Coast!.Seams[material*Banks+bank];
                 return (bank,3+material,seam.X,seam.Y);
             }
             int offset=id-SiteCount,seat=offset%PairSize/2;
@@ -97,7 +97,7 @@ namespace Crossing
         }
         public (int X,int Y,int Width,int Depth) Grove(int seat,int id)
         {
-            if((uint)seat>=Players)throw new ArgumentOutOfRangeException(nameof(seat));
+            if((uint)seat>=Banks)throw new ArgumentOutOfRangeException(nameof(seat));
             if((uint)id>=GroveCount)throw new ArgumentOutOfRangeException(nameof(id));
             return woodland[RidgeFeature.Grove(seat,id)];
         }

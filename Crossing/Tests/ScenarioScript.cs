@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -136,7 +137,7 @@ namespace Crossing
             internal void Next(string? waiting = null)
             {
                 int tick = Game.Tick;
-                foreach (int seat in AI) Game.Think(seat);
+                foreach (int seat in AI) if (Game.InPlay(seat)) Game.Think(seat);
                 Game.Step();
                 if (Game.Tick != tick + 1)
                     throw Failure($"expected tick {tick + 1}, actual {Game.Tick} (clock held){waiting}");
@@ -155,6 +156,7 @@ namespace Crossing
             private readonly HashSet<string> actors = new();
             private readonly Dictionary<string, Type> saved = new();
             private int remaining = RecordedMatch.MaximumEntries;
+            private int highestSeat;
 
             internal Script(JsonElement root)
             {
@@ -162,10 +164,18 @@ namespace Crossing
                 if (Number(Need(root, "version")) != Version) throw Invalid("unsupported script version.");
                 Tick = Number(Need(root, "tick"), 0);
                 Applied = root.TryGetProperty("applied", out var applied) ? Number(applied, 0) : -1;
-                int seat = root.TryGetProperty("perspective", out var perspective) ? Number(perspective, 0, 1) : 0;
+                int seat = root.TryGetProperty("perspective", out var perspective) ? Seat(perspective) : 0;
                 int[] ai = root.TryGetProperty("ai", out var controllers) ? Seats(controllers) : Array.Empty<int>();
                 var select = root.TryGetProperty("actors", out var aliases) ? Select(aliases) : null;
-                Steps.Add(b => { b.Perspective = seat; b.AI = ai; select?.Invoke(b); }); // setup is step zero
+                // Each declaration has a contiguous seat ID. Validate every
+                // reference at setup, before even the first order can run.
+                Steps.Add(b =>
+                {
+                    if (!b.Game.Player(highestSeat)) throw Invalid($"seat {highestSeat} is outside the recording.");
+                    b.Perspective = seat;
+                    b.AI = ai;
+                    select?.Invoke(b);
+                });
                 var steps = Need(root, "steps");
                 if (steps.ValueKind != JsonValueKind.Array) throw Invalid("steps must be an array.");
                 foreach (var step in steps.EnumerateArray())
@@ -178,10 +188,19 @@ namespace Crossing
                 if (Assertions == 0) throw Invalid("at least one assertion is required.");
             }
 
-            private static int[] Seats(JsonElement e)
+            private int Seat(JsonElement e) => TrackSeat(Number(e, 0, RidgeCapacity.Participants - 1));
+
+            private int TrackSeat(int seat)
             {
-                if (e.ValueKind != JsonValueKind.Array || e.GetArrayLength() > 2) throw Invalid("ai must be an array of seats.");
-                var seats = e.EnumerateArray().Select(item => Number(item, 0, 1)).ToArray();
+                highestSeat = Math.Max(seat, highestSeat);
+                return seat;
+            }
+
+            private int[] Seats(JsonElement e)
+            {
+                if (e.ValueKind != JsonValueKind.Array || e.GetArrayLength() > RidgeCapacity.Participants)
+                    throw Invalid("ai must be an array of seats.");
+                var seats = e.EnumerateArray().Select(Seat).ToArray();
                 if (seats.Distinct().Count() != seats.Length) throw Invalid("duplicate AI seat.");
                 return seats;
             }
@@ -198,7 +217,7 @@ namespace Crossing
                 switch (op)
                 {
                     case "perspective":
-                        int seat = Number(e, 0, 1);
+                        int seat = Seat(e);
                         return b => b.Perspective = seat;
                     case "ai":
                         int[] seats = Seats(e);
@@ -244,7 +263,7 @@ namespace Crossing
                     Fields(s, "id", "kind", "seat", "index");
                     int? id = s.TryGetProperty("id", out var i) ? Number(i, 1) : null;
                     Hull? kind = s.TryGetProperty("kind", out var k) ? (Hull)Member(typeof(Hull), Text(k)) : null;
-                    int? seat = s.TryGetProperty("seat", out var p) ? Number(p, 0, 1) : null;
+                    int? seat = s.TryGetProperty("seat", out var p) ? Seat(p) : null;
                     int? index = s.TryGetProperty("index", out var n) ? Number(n, 0) : null;
                     if (kind == null && id == null || id != null && index != null) throw Invalid($"invalid selector for '{key}'.");
                     selectors.Add((b, v) =>
@@ -285,7 +304,7 @@ namespace Crossing
             {
                 Fields(e, "action", "seat", "unit", "x", "y", "heading", "flags", "x2", "y2");
                 var action = (Maneuver)Member(typeof(Maneuver), Text(Need(e, "action")));
-                int? seat = e.TryGetProperty("seat", out var p) ? Number(p, 0, 1) : null;
+                int? seat = e.TryGetProperty("seat", out var p) ? Seat(p) : null;
                 var unit = Argument(e, "unit");
                 var x = Argument(e, "x");
                 var y = Argument(e, "y");
@@ -304,15 +323,22 @@ namespace Crossing
                 };
             }
 
-            // Restrict reflection to public scalar fields of the named report
+            // Restrict reflection to public scalar data of the named report
             // types. No arbitrary object traversal, methods or private state.
             private (Type, Read) Path(string path)
             {
                 var parts = path.Split('.');
                 if (parts.Length < 2 || parts.Length > 3) throw Invalid($"unknown path '{path}'.");
-                if (parts[0] == "count" && parts.Length == 3 && parts[1] is "0" or "1" or "*")
+                if (parts[0] == "count" && parts.Length == 3)
                 {
-                    int? seat = parts[1] == "*" ? null : parts[1][0] - '0';
+                    int? seat = null;
+                    if (parts[1] != "*")
+                    {
+                        if (!int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int id) ||
+                            id >= RidgeCapacity.Participants || id.ToString(CultureInfo.InvariantCulture) != parts[1])
+                            throw Invalid($"unknown path '{path}'.");
+                        seat = TrackSeat(id);
+                    }
                     Hull? kind = parts[2] == "*" ? null : (Hull)Member(typeof(Hull), parts[2]);
                     return (typeof(int), (_, v) => v.Units.Count(u => (seat == null || u.Seat == seat) && (kind == null || u.Kind == kind)));
                 }
@@ -323,6 +349,7 @@ namespace Crossing
                 if (key == "view" && parts.Length == 2)
                 {
                     if (parts[1] == "WorldScale") return (typeof(bool), (_,v) => v.Layout.WorldScale);
+                    if (parts[1] == "SeatCount") return (typeof(int), (_,v) => v.SeatCount);
                     owner = typeof(DuelView);
                     row = (_, v) => v;
                 }
@@ -359,12 +386,16 @@ namespace Crossing
                     else throw Invalid($"unknown actor path '{path}'.");
                 }
                 else throw Invalid($"unknown path '{path}'.");
-                var field = owner.GetField(parts[^1], BindingFlags.Public | BindingFlags.Instance);
-                if (field == null) throw Invalid($"unknown field '{path}'.");
-                var type = field.FieldType;
-                if (type == typeof(byte)) return (typeof(int), (b, v) => row(b, v) is object o ? (int)(byte)field.GetValue(o)! : null);
+                const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
+                var field = owner.GetField(parts[^1],flags);
+                // Owner-only Contact data is sparse. Keep the same scalar
+                // whitelist for its public properties and inline fields.
+                var property = owner == typeof(Contact) ? owner.GetProperty(parts[^1],flags) : null;
+                var type = field?.FieldType ?? property?.PropertyType ?? throw Invalid($"unknown field '{path}'.");
+                object? ReadValue(object item) => field != null ? field.GetValue(item) : property!.GetValue(item);
+                if (type == typeof(byte)) return (typeof(int), (b, v) => row(b, v) is object o ? (int)(byte)ReadValue(o)! : null);
                 if (type != typeof(int) && type != typeof(bool) && !type.IsEnum) throw Invalid($"unsupported field '{path}'.");
-                return (type, (b, v) => row(b, v) is object item ? field.GetValue(item) : null);
+                return (type, (b, v) => row(b, v) is object item ? ReadValue(item) : null);
             }
 
             private Func<Branch, object> Operand(JsonElement e, Type type)

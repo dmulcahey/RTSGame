@@ -17,16 +17,16 @@ namespace Crossing
         private int SurveyWoods()
         {
             // Grove placement tests both banks' screens and inland lots.
-            for(int seat=0;seat<Players;++seat)
+            for(int seat=0;seat<Banks;++seat)
             for(int i=0;i<Breaks;++i)
                 woodland[seat*RidgeFeature.PerBank+i]=SurveyCover(seat,i);
             int inland=InlandGroves;
-            for(int seat=0;seat<Players;++seat)
+            for(int seat=0;seat<Banks;++seat)
             for(int i=0;i<inland;++i)
                 woodland[RidgeFeature.Grove(seat,i)]=SurveyGrove(seat,i);
             if(!Coastal) return inland;
             var belts=PlantWoods();
-            for(int seat=0;seat<Players;++seat)
+            for(int seat=0;seat<Banks;++seat)
             for(int i=0;i<belts.Length;++i)
                 woodland[RidgeFeature.Grove(seat,inland+i)]=belts[i].At(seat);
             return inland+belts.Length;
@@ -38,8 +38,8 @@ namespace Crossing
             // The first intact edge wins in bank order, including the
             // interleaved estuary IDs appended after the inland lots.
             int count=CoverCount+(Wilds?GroveCount:0);
-            var ids=new int[Players*count];
-            for(int seat=0;seat<Players;++seat)
+            var ids=new int[Banks*count];
+            for(int seat=0;seat<Banks;++seat)
             for(int i=0;i<count;++i)
                 ids[seat*count+i]=i<CoverCount ? seat*RidgeFeature.PerBank+i : RidgeFeature.Grove(seat,i-CoverCount);
             return ids;
@@ -115,7 +115,7 @@ namespace Crossing
             // Reserve every possible opening, mining face and public shop.
             // Sampling only the chosen home would disclose private starts.
             var obstacles=new List<(int X,int Y,int W,int D)>();
-            for(int seat=0;seat<Players;seat++)
+            for(int seat=0;seat<Banks;seat++)
             {
                 for(int i=0;i<InlandGroves;i++) obstacles.Add(woodland[RidgeFeature.Grove(seat,i)]);
                 for(int i=0;i<CoverCount;i++) obstacles.Add(Cover(seat,i));

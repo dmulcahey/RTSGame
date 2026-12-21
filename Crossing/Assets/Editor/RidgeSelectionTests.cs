@@ -13,10 +13,10 @@ namespace Crossing.Editor
             var own = new Contact { Id = 7, Health = 12 };
             var lost = new Contact { Id = int.MaxValue, Health = 4, Seat = 1, Sighting = 9, SeenFrom = 11 };
             var dead = new Contact { Id = 22, Health = 0 };
-            var report = new DuelView { Tick = 12, Seat = 0, Units = new[] { lost, own, dead } };
+            var report = new DuelView { Tick = 12, Seat = 0, Units = new[] { lost, own, dead } }.PairedView();
             var retained = report.WithEvents(new[] { new BattleEvent { Tick = 12 } });
             var privateOwner = new Contact { Id = lost.Id, Seat = 1, Health = 4, Cargo = 20 };
-            var rival = new DuelView { Tick = report.Tick, Seat = 1, Units = new[] { privateOwner } };
+            var rival = new DuelView { Tick = report.Tick, Seat = 1, Units = new[] { privateOwner } }.PairedView();
             Assert.AreSame(lost,RidgeSelection.Find(report,lost.Id));
             Assert.AreSame(privateOwner,RidgeSelection.Find(rival,lost.Id));
             Assert.IsNull(RidgeSelection.Find(rival,own.Id));
@@ -47,7 +47,7 @@ namespace Crossing.Editor
             var last = new Contact { Id = high, Health = 5 };
             var first = new Contact { Id = high-3, Health = 10 };
             var dead = new Contact { Id = high-1, Health = -1 };
-            var report = new DuelView { Units = new[] { last, first, dead } };
+            var report = new DuelView { Units = new[] { last, first, dead } }.PairedView();
             Assert.AreSame(first,RidgeSelection.Find(report,first.Id));
             Assert.AreSame(last,RidgeSelection.Find(report,last.Id));
             Assert.IsNull(RidgeSelection.Find(report,high-2));

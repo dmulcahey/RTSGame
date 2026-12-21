@@ -7,7 +7,7 @@ namespace Crossing
 {
     // One placement source for simulation, AI, picking and Unity. All points
     // are signed wire millimetres. X increases east, Y increases south.
-    // A seat owns a bank even when the host changes faction.
+    // Bank geometry is independent of participant IDs and factions.
     public static class RidgeLayout
     {
         public const int OriginX = 6000, SouthY = 4000, NorthY = SouthY - 26000;
@@ -155,7 +155,7 @@ namespace Crossing
         public const int Breaks = 4;
         public (int X,int Y,int Width,int Depth) Cover(int seat,int i)
         {
-            if((uint)seat>=Players) throw new ArgumentOutOfRangeException(nameof(seat));
+            if((uint)seat>=Banks) throw new ArgumentOutOfRangeException(nameof(seat));
             if((uint)i>=Breaks) throw new ArgumentOutOfRangeException(nameof(i));
             return woodland[seat*RidgeFeature.PerBank+i];
         }
@@ -186,7 +186,7 @@ namespace Crossing
         public bool Active(RidgeConfig config,int node)
         {
             var site=Site(node);
-            if(WetNode(node)) return (node-DrySites)/Players<config.ShoalPairs;
+            if(WetNode(node)) return (node-DrySites)/Banks<config.ShoalPairs;
             if(CoastNode(node)) return !IsRare(site.Type) || config.CoastSeams>1;
             if(site.Type==0) return true;
             bool rare=IsRare(site.Type);
@@ -195,7 +195,7 @@ namespace Crossing
             bool inland=desired==0 ? (rare ? plan[1]>=0 : (D(0,11)&4)==0) : desired==1;
             return (site.Type>=3)==inland;
         }
-        private static int Limit(int i) => i == 0 ? 0 : i == LandFields ? MaxStarts - Players : i == 63 ? StationSteps : i == 62 ? 2 : i == 1 ? 1 : ((i-2)%30) switch
+        private static int Limit(int i) => i == 0 ? 0 : i == LandFields ? MaxStarts - Banks : i == 63 ? StationSteps : i == 62 ? 2 : i == 1 ? 1 : ((i-2)%30) switch
         {
             0 => 6, 1 => 5, 2 => 1, 3 or 4 or 5 => 3, 6 => 1, 7 => 2,
             8 => 5, 9 => 5, 10 => 6, 11 => 30000, _ => 100
@@ -368,7 +368,7 @@ namespace Crossing
             movementIndex=Battlefield.WallIndex.Build(walls);
         }
         private RidgeMap(RidgeMap survey,int mask,int[]? sites,int built,ulong cleared,
-            RidgeSite[]? structures=null,RidgeSite[]? supports=null,int? cables=null)
+            Rows<RidgeSite>? structures=null,Rows<RidgeSite>? supports=null,int? cables=null)
         {
             original=survey.Survey;
             Scale=survey.Scale;
@@ -392,7 +392,7 @@ namespace Crossing
             Supports=supports??survey.Supports;
             terrain=FreePlacement==survey.FreePlacement && survey.ClearedMask==cleared
                 ? survey.terrain : Terrain();
-            footprints=FreePlacement==survey.FreePlacement && ReferenceEquals(Structures,survey.Structures)
+            footprints=FreePlacement==survey.FreePlacement && Structures.SameStorage(survey.Structures)
                 ? survey.footprints : Footprints(0);
             walls=MovementWalls();
             terrainIndex=ReferenceEquals(terrain,survey.terrain) ? survey.terrainIndex : Battlefield.WallIndex.Build(terrain);
@@ -449,7 +449,7 @@ namespace Crossing
             return false;
         }
         public bool Visible(int x,int y,int tx,int ty) => Battlefield.Clear(terrain,x,y,tx,ty,index:terrainIndex) &&
-            Battlefield.Clear(footprints,x,y,tx,ty,true,Structures,index:footprintIndex);
+            Battlefield.Clear(footprints,x,y,tx,ty,true,Structures.Span,index:footprintIndex);
         internal bool Clear(double x,double y,double tx,double ty) =>
             Battlefield.Clear(walls,x,y,tx,ty,survey:WorldScale ? this : null,index:movementIndex);
         internal Stack<(int X,int Y)>? Route(double x,double y,int tx,int ty,
@@ -673,7 +673,7 @@ namespace Crossing
             else if(Wilds) obstacles.RemoveRange(2,4);
             for(int seat=0;seat<2;seat++) for(int i=0;i<CoverCount;i++) obstacles.Add(Cut(seat,i));
             if(Extended) AddNorthernLimits(obstacles);
-            for(int seat=0;seat<Players;seat++) for(int i=0;i<GroveCount;i++)
+            for(int seat=0;seat<Banks;seat++) for(int i=0;i<GroveCount;i++)
             {
                 if(Wilds && Cleared(RidgeFeature.Grove(seat,i)))continue;
                 var g=Grove(seat,i);
@@ -685,8 +685,8 @@ namespace Crossing
         internal (int L, int T, int R, int B)[] Footprints(int clearance)
         {
             int buildings=FreePlacement ? Structures.Length : PadCount;
-            int equipment=clearance==0 ? 0 : FreePlacement ? Supports.Length : Extended ? Players : 0;
-            var walls = new (int L, int T, int R, int B)[buildings + DrySites + Players*WorkyardCount + equipment];
+            int equipment=clearance==0 ? 0 : FreePlacement ? Supports.Length : Extended ? Banks : 0;
+            var walls = new (int L, int T, int R, int B)[buildings + DrySites + Banks*WorkyardCount + equipment];
             (int, int, int, int) Box(int x, int y, int halfX, int halfZ) =>
                 (x - halfX - clearance, y - halfZ - clearance, x + halfX + clearance, y + halfZ + clearance);
             if (FreePlacement && clearance>0)
@@ -729,15 +729,15 @@ namespace Crossing
             }
             // Preserve the continuous reservation for historical surveys.
             if(Extended && clearance>0)
-                for(int seat=0;seat<Players;seat++)
+                for(int seat=0;seat<Banks;seat++)
                 {
                     int civic=Math.Abs(Campus(seat,2).X-OriginX)-CivicWidth/2;
                     int left=Math.Min(civic,BayInner-RingDiameter/2), right=BayOuter+RingDiameter/2;
                     var mid=SurveyPoint(seat,(right+left)/2,Spine);
                     walls[PadCount+DrySites+seat]=Box(mid.X,mid.Y,(right-left)/2,RingDiameter/2);
                 }
-            int next=walls.Length-Players*WorkyardCount;
-            for(int seat=0;seat<Players;seat++)
+            int next=walls.Length-Banks*WorkyardCount;
+            for(int seat=0;seat<Banks;seat++)
             for(int i=0;i<WorkyardCount;i++)
             {
                 var lot=Workyard(seat,i);

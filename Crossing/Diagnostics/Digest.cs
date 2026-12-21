@@ -22,7 +22,7 @@ namespace Crossing
             return field.Name switch
             {
                 nameof(bridgeDamage) or nameof(bridgeVolley) or nameof(bridgeFalls) => new int[PassageCapacity],
-                nameof(history) => new RidgePassage?[RidgeMap.Players,PassageCapacity],
+                nameof(history) => new RidgePassage?[SeatCount,PassageCapacity],
                 _ => null
             };
         }

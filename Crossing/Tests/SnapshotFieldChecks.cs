@@ -58,7 +58,7 @@ namespace Crossing
                 Require(restored.SnapshotFields(heavy.Id) == actual && bytes.SequenceEqual(restored.SaveState()),
                     $"Checkpoint lost {field}");
 
-                for (int seat = 0; seat < RidgeMap.Players; seat++)
+                for (int seat = 0; seat < RidgeCapacity.PairedSeats; seat++)
                 {
                     string at = $"{field}, seat {seat}";
                     Contact Unit(DuelView view) => view.Units.Single(u => u.Id == heavy.Id);

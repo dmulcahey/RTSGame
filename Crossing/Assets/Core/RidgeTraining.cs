@@ -6,8 +6,8 @@ namespace Crossing
     {
         // Tickets are unique across a seat's producers. Neither queue position
         // nor an opponent's purchase count is part of an order's identity.
-        private readonly int[] lastJobId = new int[RidgeMap.Players];
-        private readonly Job[] cancelledJobs = new Job[RidgeMap.Players];
+        private readonly int[] lastJobId;
+        private readonly Job[] cancelledJobs;
 
         private sealed class TrainingOrder
         {

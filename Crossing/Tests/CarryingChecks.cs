@@ -99,7 +99,7 @@ namespace Crossing
         private static void CarryingRoads(RidgeMap map)
         {
             int mid=SouthY-(RidgeMap.ShelfEntry+RidgeMap.OldNorth)/2;
-            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             for(int gate=0;gate<2;gate++)
             {
                 int x=map.SurveyPoint(seat,map.GateRadius(gate),0).X;
@@ -252,7 +252,7 @@ namespace Crossing
                 survey:survey,worldScale:true);
             CapacityStart(d);
             int reach=Bank+d.View(0).Layout.Scale.Wall(Hull.Lead);
-            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 int id=Own(d,seat,Hull.Lead).Id;
                 int y=survey.SpanY(seat);
@@ -260,7 +260,7 @@ namespace Crossing
                 March(d,seat,id,(OriginX-reach,y));
             }
             Advance(d,CarryingSeconds*Duel.Rate);
-            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 var lead=Own(d,seat,Hull.Lead);
                 int remaining=Math.Max(0,2*reach-CarryingSeconds*lead.Speed);

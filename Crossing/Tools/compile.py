@@ -15,6 +15,7 @@ import tempfile
 import time
 
 import managed as dotnet
+import multiplayer
 import projections
 import toolchain
 
@@ -25,6 +26,7 @@ import submissions
 MANAGED = {'checks':'Tests/Checks.csproj', 'diagnostics':'Diagnostics/Diagnostics.csproj',
            'server':'Server/CrossingServer.csproj'}
 UNITY = ('client', 'diagnostic-client', 'editor')
+PLANTS = Path('Valley/PlantCommands/Crossing.PlantCommands.asmdef')
 BASE = ('UNITY_STANDALONE', 'UNITY_STANDALONE_OSX', 'UNITY_6000_0_OR_NEWER')
 DEFINES = {'client': (), 'diagnostic-client': ('CROSSING_DIAGNOSTICS',), 'editor': ('UNITY_EDITOR',)}
 
@@ -92,6 +94,16 @@ def include_watch(project, product):
         product[assembly].append(source)
 
 
+def plant_commands(assets):
+    # Only the callback copying native BRG results can use unsafe code.
+    path = assets/PLANTS
+    definition = json.loads(path.read_bytes())
+    if (definition.get('name') != path.stem or definition.get('allowUnsafeCode') is not True or
+            definition.get('autoReferenced') is not True or definition.get('references') != ['Unity.Collections']):
+        raise ValueError(f'Incorrect BRG output assembly: {path}')
+    return path
+
+
 def unity(project, target, output, extra, references, defines, env, profile):
     tools = toolchain.resolve('preflight', project, assemblies=references)
     paths = {k:Path(v) for k,v in tools['paths'].items()}
@@ -116,10 +128,13 @@ def unity(project, target, output, extra, references, defines, env, profile):
         player_refs.extend(sorted(platform.glob('UnityEditor*.dll')))
         player_refs.extend(p for p in sorted(packages.glob('Unity*.dll')) if 'Editor' in p.name)
     assets = project/'Assets'
-    product = {'Core':[], 'Link':[], 'Editor':[], 'Client':[]}
+    plants = plant_commands(assets)
+    product = {'Core':[], 'Link':[], 'Editor':[], 'Client':[], 'PlantCommands':[]}
     for source in sorted(assets.rglob('*.cs')):
         parts = source.relative_to(assets).parts[:-1]
         name = 'Editor' if 'Editor' in parts else parts[0] if parts and parts[0] in ('Core','Link') else 'Client'
+        if source.is_relative_to(plants.parent):
+            name = 'PlantCommands'
         product[name].append(source)
     for assembly, path in extra:
         if assembly == 'Editor' and target != 'editor':
@@ -143,6 +158,8 @@ def unity(project, target, output, extra, references, defines, env, profile):
         if not sources:
             raise ValueError(f'No {name} sources')
         inputs = shared + (package_inputs if engine else []) + sources + refs
+        if name == 'PlantCommands':
+            inputs.append(plants)
         def state():
             return {**fingerprints(inputs), 'defines':list(flags), 'profile':profile,
                     'versions':tools['versions'], 'sourceOrder':[str(p) for p in sources]}
@@ -163,6 +180,8 @@ def unity(project, target, output, extra, references, defines, env, profile):
             args = [paths['dotnet'], paths['csc'], '-nologo', '-noconfig', '-nostdlib+', '-deterministic+',
                     '-target:library', '-langversion:9.0', '-optimize'+('+' if profile=='Release' else '-'),
                     '-define:'+','.join(flags), '-out:'+str(out)]
+            if name == 'PlantCommands':
+                args.append('-unsafe+')
             args += ['-r:'+str(p) for p in refs] + sources
             log = output/(assembly+'.log')
             duration = run(args, output, log, env)
@@ -176,9 +195,10 @@ def unity(project, target, output, extra, references, defines, env, profile):
         return out
     core = build('Core','Crossing.Core',[])
     link = build('Link','Crossing.Link',[core])
-    app = build('Client','Assembly-CSharp',[core,link],True)
+    commands = build('PlantCommands',plants.stem,[],True)
+    app = build('Client','Assembly-CSharp',[core,link,commands],True)
     if target == 'editor':
-        build('Editor','Assembly-CSharp-Editor',[core,link,app],True)
+        build('Editor','Assembly-CSharp-Editor',[core,link,commands,app],True)
     return dict(versions=tools['versions'], assemblies=info)
 
 
@@ -281,7 +301,7 @@ def checked_results(items, rows):
                     result.get('evidence') != projections.digest(output/'managed.json')):
                 raise ValueError(f'Missing or changed {target} build evidence')
         else:
-            layers = {'Core', 'Link', 'Client'}
+            layers = {'Core', 'Link', 'Client', 'PlantCommands'}
             if target == 'editor':
                 layers.add('Editor')
             if set(result.get('assemblies', {})) != layers:
@@ -323,7 +343,9 @@ def main(argv=None):
         for target in targets:
             if target in MANAGED and not (project/MANAGED[target]).is_file():
                 raise ValueError(f'Missing {project/MANAGED[target]}')
-        return projections.check(project, cache=False)[0]
+        proof = projections.check(project, cache=False)[0]
+        multiplayer.check(project, args.source)
+        return proof
 
     for target in targets:
         folder = base/args.profile/target

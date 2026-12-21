@@ -251,6 +251,7 @@ namespace Crossing
                 int cells=width*height, words=Words-summary;
                 int retained=(heads.Length+coarse.Length+sensorX.Length+sensorY.Length+ranges.Length)*sizeof(int)+
                     hints.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<SightLine>()+
+                    identities.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<OriginIdentity>()+
                     windows.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<AimWindow>()+
                     targets.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<AimClass>()+(excluded.Length+selected.Length)*sizeof(uint)+
                     links.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<Link>()+
@@ -274,7 +275,7 @@ namespace Crossing
         {
             if (candidates is { Probes: >=0 } grid)
             {
-                ++grid.Probes;
+                Interlocked.Increment(ref grid.Probes);
                 if(Phase==RidgePhase.Combat) ++grid.CombatProbes;
             }
             if (candidates?.Run is SensorRun run) { run.CheckOwner(); ++run.Probes; }
@@ -299,12 +300,15 @@ namespace Crossing
             finally { grid.Sensors=true; grid.Probes=-1; }
         }
 
+        private int HostileViewerForCheck(int owner) =>
+            Enumerable.Range(0,SeatCount).First(viewer=>Hostile(viewer,owner));
+
         internal void CheckConcealedFocus(int id)
         {
             var target=Find(id)!;
             EnterPhase(RidgePhase.Pursuit);
             CandidateGrid? focus=null;
-            int seat=RidgeSeats.Rival(target.Seat);
+            int seat=HostileViewerForCheck(target.Seat);
             try
             {
                 target.State=Work.Move;
@@ -415,7 +419,7 @@ namespace Crossing
             Verify(true,true);
             // Place a new obstruction without changing either endpoint.
             var map=CurrentPassages;
-            var block=new RidgeSite(true,nextId[eye.Seat],eye.Seat,Hull.Tower,
+            var block=new RidgeSite(true,int.MaxValue,eye.Seat,Hull.Tower,
                 (eye.MapX+target.MapX)/2,target.MapY,scale:Scale);
             physicalSpans=map.WithSites(new[]{block});
             Verify(false);
@@ -491,6 +495,111 @@ namespace Crossing
                 throw new InvalidOperationException("Group orders reset uninterrupted contacts");
         }
 
+        // A disposable match with actual participant grants. Only the actors,
+        // their transfer and elimination are staged. Every comparison uses
+        // the production broad phase and the independent ordered scan.
+        internal static void CheckOriginTransfer(Duel game)
+        {
+            const int before=3,after=5;
+            if(!game.InPlay(before) || !game.InPlay(after))
+                throw new InvalidOperationException("Missing transfer participants");
+            var roster=game.units;
+            roster.Clear();
+            var point=(RidgeLayout.OriginX,game.layout.MainY);
+            while(roster.Count<CandidateGrid.MinRoster-2)
+                game.RidgeAdd(roster.Count%game.SeatCount,Hull.Scout,point);
+            var peer=game.RidgeAdd(after,Hull.Scout,point);
+            var actor=game.RidgeAdd(before,Hull.Scout,point);
+            var grid=new CandidateGrid();
+            var report=new CandidateGrid();
+
+            void Compare(int viewer,CandidateGrid index,bool shared,string stage)
+            {
+                var rows=new uint[index.Words];
+                index.Targets(rows,0,0,int.MaxValue);
+                var indexed=new ObserverScan(game,viewer,new MapSight(index,rows));
+                var serial=new ObserverScan(game,viewer,default);
+                var targets=new CandidateRows(rows,roster.Count,shared ? index.ExcludeNonHostile(viewer) : default);
+                for(int i=0;i<roster.Count;i++)
+                {
+                    var unit=roster[i];
+                    if(shared && game.Hostile(viewer,unit.Seat) && targets.Next()!=i)
+                        throw new InvalidOperationException($"Hostile row {stage} viewer {viewer} slot {i}");
+                    if(!game.CanSeeThrough(viewer,unit.Seat) || unit.Health<=0 || unit.BuildTicks!=0) continue;
+                    if(!indexed.Next(out var origin,out int row) || indexed.Observer(row)!=unit ||
+                        !serial.Next(out var expected,out int ordered) || serial.Observer(ordered)!=unit ||
+                        origin.X!=expected.X || origin.Y!=expected.Y || origin.Sight!=expected.Sight)
+                        throw new InvalidOperationException($"Observer {stage} viewer {viewer} slot {i}");
+                }
+                if(indexed.Next(out _,out _) || serial.Next(out _,out _) || shared && targets.Next()!=-1)
+                    throw new InvalidOperationException($"Surplus row {stage} viewer {viewer}");
+            }
+
+            void Check(bool reuse,string stage)
+            {
+                if(grid.CanReuse(game)!=reuse || grid.SharedOrigins(game)!=reuse)
+                    throw new InvalidOperationException($"CoversOrigins incorrectly classified {stage}");
+                grid.BuildSensors(game,null);
+                for(int viewer=0;viewer<game.SeatCount;viewer++)
+                {
+                    Compare(viewer,grid,true,stage);
+                    report.BuildSensors(game,viewer);
+                    Compare(viewer,report,false,stage);
+                }
+            }
+
+            grid.Build(game,RidgePhase.Combat);
+            grid.VolleyOrigins(game);
+            Check(true,"unchanged combat roster");
+            foreach(int invalid in new[]{-1,game.SeatCount})
+            {
+                bool combat=false,observation=false,reportRejected=false;
+                try { _=grid.ExcludeNonHostile(invalid); }
+                catch(ArgumentOutOfRangeException) { combat=true; }
+                try { _=grid.ExcludeObservers(invalid); }
+                catch(ArgumentOutOfRangeException) { observation=true; }
+                try { report.BuildSensors(game,invalid); }
+                catch(ArgumentOutOfRangeException) { reportRejected=true; }
+                if(!combat || !observation || !reportRejected)
+                    throw new InvalidOperationException($"Accepted viewer outside roster {invalid}");
+            }
+            if(!roster.Remove(actor)) throw new InvalidOperationException("Transfer missed actor");
+            var next=new Unit(actor.Id,after,actor.Kind,actor.MapX,actor.MapY,game.Participants[after].Faction);
+            roster.Add(next);
+            if(grid.LiveObserver(game,before,roster.Count-1))
+                throw new InvalidOperationException("Transferred actor kept an earlier observer hint");
+            Check(false,"owner 3->5 at unchanged slot and point");
+            Check(true,"unchanged transferred actor");
+            next.X+=1;
+            Check(false,"movement within the cell");
+            next.X=actor.X;
+            Check(false,"return to the same point");
+            next.BuildTicks=1;
+            Check(false,"observer under construction");
+            next.BuildTicks=0;
+            Check(false,"observer completed");
+            next.Health=0;
+            Check(false,"observer lost");
+            next.Health=next.Maximum;
+            Check(false,"observer restored");
+            roster.Remove(peer);
+            roster.Add(peer);
+            Check(false,"reordered equal-owner actors");
+            roster.Remove(peer);
+            game.RidgeAdd(after,peer.Kind,point);
+            Check(false,"replacement at same owner and point");
+            int active=game.ActiveMask;
+            try
+            {
+                game.ActiveMask&=~(1<<after);
+                Check(false,"eliminated owner");
+            }
+            finally { game.ActiveMask=active; }
+            Check(false,"restored grants");
+            roster.Remove(next);
+            Check(false,"removed observer");
+        }
+
         internal void CheckObserverOrigins()
         {
             var grid=new CandidateGrid();
@@ -510,7 +619,7 @@ namespace Crossing
                 var scan=new ObserverScan(this,seat,sight,fullDay);
                 foreach(var actor in units)
                 {
-                    if(actor.Seat!=seat || actor.Health<=0 || actor.BuildTicks!=0) continue;
+                    if(!CanSeeThrough(seat,actor.Seat) || actor.Health<=0 || actor.BuildTicks!=0) continue;
                     if(!scan.Next(out var source,out int index) || scan.Observer(index)!=actor ||
                        source.X!=Round(actor.X) || source.Y!=Round(actor.Y) ||
                        source.Sight!=FieldSight(actor,fullDay))
@@ -518,12 +627,12 @@ namespace Crossing
                 }
                 if(scan.Next(out _,out _)) throw new InvalidOperationException("Stale observer row");
             }
-            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int seat=0;seat<SeatCount;seat++)
             {
                 Compare(null,seat);
                 Compare(seat,seat);
                 bool refused=false;
-                try { _=new ObserverScan(this,RidgeSeats.Rival(seat),new MapSight(grid,new uint[grid.Words])); }
+                try { _=new ObserverScan(this,HostileViewerForCheck(seat),new MapSight(grid,new uint[grid.Words])); }
                 catch(InvalidOperationException) { refused=true; }
                 if(!refused) throw new InvalidOperationException("Private observer rows crossed banks");
             }
@@ -557,7 +666,7 @@ namespace Crossing
             // live opponent. Check each returned row as well as the count.
             var fallen=units.Skip(units.Count/2).First(u=>u.Kind==Hull.Patrol);
             fallen.Health=0;
-            SensorReport(RidgeSeats.Rival(fallen.Seat),false,true);
+            SensorReport(HostileViewerForCheck(fallen.Seat),false,true);
             Compare(null,0);
             Compare(null,1);
             Compare(0,0,true);
@@ -576,7 +685,7 @@ namespace Crossing
                 var sight=new MapSight(grid,new uint[grid.Words]);
                 foreach(var actor in units)
                 {
-                    int seat=RidgeSeats.Rival(actor.Seat);
+                    int seat=HostileViewerForCheck(actor.Seat);
                     if(Disclosed(seat,actor,sight)!=RidgeVisible(seat,actor))
                         throw new InvalidOperationException("Volley disclosed the wrong actor");
                 }
@@ -592,7 +701,7 @@ namespace Crossing
             grid.Sensors=!scan;
             try
             {
-                for(int seat=0;seat<RidgeMap.Players;seat++) View(seat);
+                for(int seat=0;seat<SeatCount;seat++) View(seat);
                 grid.Probes=grid.CombatProbes=0;
                 Step();
                 int volley=grid.CombatProbes;
@@ -608,9 +717,9 @@ namespace Crossing
         // Isolated deployments away from the sensor under test.
         internal void StageSensorReserve()
         {
-            for (int seat=0;seat<RidgeMap.Players;++seat)
+            for (int seat=0;seat<SeatCount;++seat)
             for (int i=0;i<32;++i)
-                RidgeAdd(seat,Hull.Patrol,(RidgeLayout.OriginX+(seat==0?-1:1)*(170000+i%8*2300),
+                RidgeAdd(seat,Hull.Patrol,(RidgeLayout.OriginX+(BankOf(seat)==0?-1:1)*(170000+i%8*2300),
                     layout.Bottom-6000-i/8*2300));
         }
 
@@ -619,7 +728,7 @@ namespace Crossing
 
         partial void CountGradeProbe()
         {
-            if(candidates!=null) ++candidates.Grades;
+            if(candidates!=null) Interlocked.Increment(ref candidates.Grades);
         }
 
         internal void CheckGradeBand(int id)
@@ -651,7 +760,7 @@ namespace Crossing
                 if (!layout.Contains(x,y) || CurrentPassages.Blocked(x,y) ||
                     ServiceSight(seat,x,y)!=relay || ShopSight(seat,x,y)==relay ||
                     units.Any(u=>u.Seat==seat && RidgeSees(u,x,y,ObserverSight(u,x,y)))) continue;
-                return RidgeAdd(1-seat,Hull.Worker,(x,y)).Id;
+                return RidgeAdd(HostileViewerForCheck(seat),Hull.Worker,(x,y)).Id;
             }
             throw new InvalidOperationException($"No isolated service contact relay={relay}");
         }
@@ -886,7 +995,7 @@ namespace Crossing
             int x=west+4*grid.Pitch, y=layout.Top+3*grid.Pitch;
             for (int i=0;i<Limit.Contacts;++i)
             {
-                RidgeAdd(i%RidgeMap.Players,i<Limit.Walkers ? Hull.Patrol : Hull.Tower,
+                RidgeAdd(i%SeatCount,i<Limit.Walkers ? Hull.Patrol : Hull.Tower,
                     i==0 ? (west,layout.Top) : i==Limit.Contacts-1 ? (east,layout.Bottom) : (x,y));
                 if (units.Count==Limit.Walkers/2 || units.Count==Limit.Walkers)
                 {
@@ -1032,8 +1141,8 @@ namespace Crossing
                 int oldest=0;
                 int Drop(int x,int y)
                 {
-                    var victim=new Unit(nextId[1],1,Hull.Patrol,x,y,sides[1]) { SalvageBasis=Config.Price(Hull.Patrol) };
-                    nextId[1]+=2;
+                    var victim=RidgeAdd(1,Hull.Patrol,(x,y));
+                    units.Remove(victim);
                     GridSalvage(west,victim,new MapSight(grid,rows),ref oldest);
                     return victim.Id;
                 }
@@ -1058,7 +1167,7 @@ namespace Crossing
                     throw new InvalidOperationException("Visible salvage replaced or rescanned");
             }
             finally { grid.Probes=-1; EnterPhase(RidgePhase.Idle); }
-            for(int seat=0;seat<RidgeMap.Players;++seat)
+            for(int seat=0;seat<SeatCount;++seat)
                 if(!View(seat).Wrecks.Select(w=>w.Id).SequenceEqual(
                     wrecks.Where(w=>RidgeVisible(seat,w.X,w.Y)).Select(w=>w.Id)))
                     throw new InvalidOperationException("Salvage report crossed the sight boundary");
@@ -1146,11 +1255,11 @@ namespace Crossing
                 if (gun.Damage<=0 || gun.BuildTicks!=0) continue;
                 grid.Targets(rows,Round(gun.X),Round(gun.Y),LiveReach(gun)+RidgeBody.Bound(gun.Kind,Scale));
                 var all=new CandidateRows(rows,units.Count);
-                var enemies=new CandidateRows(rows,units.Count,grid.Friendly(gun.Seat));
+                var enemies=new CandidateRows(rows,units.Count,grid.ExcludeNonHostile(gun.Seat));
                 for (int i=all.Next();i>=0;i=all.Next())
                 {
                     ++before;
-                    if (units[i].Seat==gun.Seat) continue;
+                    if (!Hostile(gun.Seat,units[i].Seat)) continue;
                     if (enemies.Next()!=i) throw new InvalidOperationException($"Missing target {i} for {gun.Id}");
                     ++after;
                 }
@@ -1171,8 +1280,8 @@ namespace Crossing
                 for (int x = dense ? RidgeLayout.OriginX + 32000 : RidgeLayout.OriginX - layout.Margin + 6000;
                     x < RidgeLayout.OriginX + layout.Margin - 6000 && placed < crew; x+=pitch)
                 {
-                    int seat = placed % RidgeMap.Players;
-                    int goal=x+(seat==0?1:-1)*1300;
+                    int seat = placed % SeatCount;
+                    int goal=x+(BankOf(seat)==0?1:-1)*1300;
                     if (!RidgeConvoy.Fits(CurrentPassages,Hull.Patrol,x,y) ||
                         !RidgeConvoy.Clear(CurrentPassages,Hull.Patrol,x,y,goal,y) ||
                         !RidgeConvoy.Fits(CurrentPassages,Hull.Patrol,goal,y)) continue;
@@ -1183,7 +1292,7 @@ namespace Crossing
             int accepted=0;
             foreach(var c in units.Where(u=>u.Kind==Hull.Patrol))
             {
-                var order=new Directive(Maneuver.March,c.Id,Round(c.X)+(c.Seat==0?1:-1)*1300,Round(c.Y));
+                var order=new Directive(Maneuver.March,c.Id,Round(c.X)+(BankOf(c.Seat)==0?1:-1)*1300,Round(c.Y));
                 if(Apply(c.Seat,order)) ++accepted;
             }
             return accepted;
@@ -1277,7 +1386,7 @@ namespace Crossing
             foreach (var game in new[]{one,two})
             {
                 CapacityStart(game);
-                for (int seat=0;seat<RidgeMap.Players;++seat)
+                for (int seat=0;seat<game.SeatCount;++seat)
                 {
                     var v=game.View(seat);
                     int hq=v.Units.Single(c=>c.Seat==seat && c.Kind==Hull.Base).Id;
@@ -1295,7 +1404,7 @@ namespace Crossing
                 one.Step(); two.Step();
                 if (one.Tick%Duel.Rate!=0) continue;
                 contacts=moving=0;
-                for (int seat=0;seat<RidgeMap.Players;++seat)
+                for (int seat=0;seat<one.SeatCount;++seat)
                 {
                     var v=one.View(seat);
                     Require(SeatPacket(v).SequenceEqual(SeatPacket(two.View(seat))),
@@ -1304,9 +1413,9 @@ namespace Crossing
                     moving+=v.Units.Count(c=>c.Seat==seat && c.Kind==Hull.Scout && c.State==Work.Move);
                 }
                 Require(one.SaveState().SequenceEqual(two.SaveState()),$"Live authority drift at {one.Tick}");
-                if (one.ActorMembership.Field==expected && contacts==RidgeMap.Players && moving>0) break;
+                if (one.ActorMembership.Field==expected && contacts==one.SeatCount && moving>0) break;
             }
-            Require(one.ActorMembership.Field==expected && contacts==RidgeMap.Players && moving>0 && run.Joined>0,
+            Require(one.ActorMembership.Field==expected && contacts==one.SeatCount && moving>0 && run.Joined>0,
                 $"Paid scouts at {one.Tick} actors={one.ActorMembership.Field}/{expected} contacts={contacts} moving={moving}");
             var bytes=a.Capture().Encode();
             Require(bytes.SequenceEqual(b.Capture().Encode()),"Paid opening histories changed");
@@ -1356,7 +1465,7 @@ namespace Crossing
             using (var unavailable=new Duel.SensorRun(two,false))
             {
                 Same();
-                Require(unavailable.Fallback==RidgeMap.Players && unavailable.Started==0,
+                Require(unavailable.Fallback==two.SeatCount && unavailable.Started==0,
                     "Unavailable worker did not take the direct path");
             }
             int pending;
@@ -1392,7 +1501,7 @@ namespace Crossing
             using (var again=new Duel.SensorRun(two))
             {
                 Same();
-                Require(again.Joined==RidgeMap.Players,"Sensor dispatch did not re-enter");
+                Require(again.Joined==two.SeatCount,"Sensor dispatch did not re-enter");
             }
             var bytes=a.Capture().Encode();
             Require(bytes.SequenceEqual(b.Capture().Encode()),"Recorded command, result or tick trace changed");
@@ -1436,7 +1545,7 @@ namespace Crossing
                         direct.Advance(end,count);
                         using (var run=new Duel.SensorRun(trial,schedule:schedule))
                         {
-                            for (int seat=0;seat<RidgeMap.Players;++seat)
+                            for (int seat=0;seat<trial.SeatCount;++seat)
                             {
                                 var reference=direct.Game.SensorReport(seat,true).View;
                                 // Only the owner sees the changed rally coordinate.
@@ -1445,7 +1554,7 @@ namespace Crossing
                                 Require(SeatPacket(reference).SequenceEqual(SeatPacket(trial.View(seat))),
                                     $"Sensor packet seed {seed}, tick {end}/{count}, seat {seat}");
                             }
-                            Require(run.Joined==RidgeMap.Players && run.Fallback==0,"Seeded split did not run");
+                            Require(run.Joined==trial.SeatCount && run.Fallback==0,"Seeded split did not run");
                             owner+=run.OwnerFirst;
                             worker+=run.WorkerFirst;
                             concurrent+=run.Joined-run.OwnerFirst-run.WorkerFirst;
@@ -1533,7 +1642,7 @@ namespace Crossing
                 int full=scan.MapProbes(phase,true), tested=grid.MapProbes(phase,false);
                 Require(tested<full,$"Building observers scanned the full reserve at {phase}: {tested}/{full}");
                 Require(grid.SaveState().SequenceEqual(scan.SaveState()),"Building memory changed the simulation");
-                for(int seat=0;seat<RidgeMap.Players;seat++)
+                for(int seat=0;seat<grid.SeatCount;seat++)
                 {
                     var v=grid.View(seat);
                     Require(SeatPacket(v).SequenceEqual(SeatPacket(scan.View(seat))),"Building observation changed a packet");
@@ -1543,7 +1652,7 @@ namespace Crossing
                     Require((live!=null)==(!service && gap<=reach) && known==(live!=null || serial!=0),
                         "A building face, hidden lot or remembered wall changed");
                     bool visible=service && gap<=reach;
-                    Require((v.AwayWorks.Phase!=SitePhase.None)==visible &&
+                    Require((v.WorksFor(1).Phase!=SitePhase.None)==visible &&
                         v.Layout.Supports.Any(s=>s.Seat==1)==visible,"Service wing lost or leaked the district");
                     if(live==null) continue;
                     Require(live.Sighting>serial,"Reacquisition kept the previous sighting");
@@ -1583,7 +1692,7 @@ namespace Crossing
             var directOrders=Duel.RestoreState(field.SaveState());
             var localOrders=Duel.RestoreState(field.SaveState());
             foreach(var phase in new[]{RidgePhase.Command,RidgePhase.Standing,RidgePhase.Intents,RidgePhase.End})
-                for(int seat=0;seat<RidgeMap.Players;seat++)
+                for(int seat=0;seat<field.SeatCount;seat++)
                 {
                     var plain=directOrders.OrderReport(seat,phase,true);
                     var indexedOrder=localOrders.OrderReport(seat,phase,false);
@@ -1595,7 +1704,7 @@ namespace Crossing
             var cost=ordered.DisclosureProbes(true);
             var reduced=shared.DisclosureProbes(false);
             Require(ordered.SaveState().SequenceEqual(shared.SaveState()),"Shared volley changed the field");
-            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int seat=0;seat<ordered.SeatCount;seat++)
             {
                 var a=ordered.View(seat);
                 var b=shared.View(seat);
@@ -1612,7 +1721,7 @@ namespace Crossing
             int indexed=field.MapProbes(RidgePhase.Engineering,false);
             Require(indexed<baseline,$"Passage observation scanned every origin {indexed}/{baseline}");
             Require(field.SaveState().SequenceEqual(reference.SaveState()),"Indexed passage memory changed");
-            for (int seat=0;seat<RidgeMap.Players;++seat) CompareSensors(field,seat,true);
+            for (int seat=0;seat<field.SeatCount;++seat) CompareSensors(field,seat,true);
             var brute=Duel.RestoreState(field.SaveState());
             brute.UseCandidateScans(blockers:true,shooters:true);
             field.Step(); brute.Step();
@@ -1620,7 +1729,7 @@ namespace Crossing
                 field.SaveState().SequenceEqual(brute.SaveState()),"Combat under fog diverged from the full scan");
             Require(!field.SensorsCurrent,"Step kept the idle sensor read");
             var cold=Duel.RestoreState(field.SaveState());
-            for (int seat=0;seat<RidgeMap.Players;++seat)
+            for (int seat=0;seat<field.SeatCount;++seat)
             {
                 var packet=SeatPacket(CompareSensors(field,seat,true));
                 Require(packet.SequenceEqual(SeatPacket(brute.SensorReport(seat,true).View)),"Combat changed a filtered report");
@@ -1737,14 +1846,14 @@ namespace Crossing
             using var capture=Scenario.Record(game,6,3,seed:68231);
             CapacityStart(game);
             game.StageScaleDuel();
-            for (int seat=0;seat<RidgeMap.Players;++seat)
+            for (int seat=0;seat<game.SeatCount;++seat)
                 game.CapacityFixture(seat,Hull.Tower,Limit.Sites - Limit.SiteCount(game.View(seat)));
-            int crew=RidgeMap.Players*game.Config.Capacity;
+            int crew=game.SeatCount*game.Config.Capacity;
             Require(game.StageMarchingLines(crew,true)==crew,"Incomplete standard volley");
-            int window=crew + RidgeMap.Players*Limit.Sites;
+            int window=crew + game.SeatCount*Limit.Sites;
             for (int i=0;i<Duel.Rate+2;i++) game.Step();
             var restored=CapacityReplay(capture,game);
-            for(int seat=0;seat<RidgeMap.Players;++seat)
+            for(int seat=0;seat<game.SeatCount;++seat)
             {
                 var report=game.View(seat);
                 Require(report.EventSerial>window && report.Events.Length==window &&
@@ -1760,16 +1869,16 @@ namespace Crossing
         private static void ReducedVolleyHistory()
         {
             int initial=Limit.InitialMobile;
-            int window=RidgeMap.Players*(initial+Limit.Sites);
+            int window=Limit.PairedSeats*(initial+Limit.Sites);
             int perSeat=Math.Min(Limit.Mobile,window);
-            if (RidgeMap.Players*perSeat<=window) return;
+            if (Limit.PairedSeats*perSeat<=window) return;
             var rules=CapacityRules(("fog",0),("capacity",perSeat),("rangePercent",100));
             var game=CapacityGame(rules,solo:true);
             using var capture=Scenario.Record(game,6,3,seed:68231);
             CapacityStart(game);
             game.StageScaleDuel();
             Scenario.Audience(game);
-            int crew=RidgeMap.Players*perSeat;
+            int crew=game.SeatCount*perSeat;
             Require(game.StageMarchingLines(crew,true)==crew,"Incomplete lowered-policy volley");
             Adjust(game,GridField("capacity"),initial);
             game.Step();
@@ -1782,7 +1891,7 @@ namespace Crossing
                 game.AudienceView().Events.Length==report.Events.Length,
                 "Missing first volley at a viewer boundary");
             var restored=CapacityReplay(capture,game);
-            for(int seat=0;seat<RidgeMap.Players;++seat)
+            for(int seat=0;seat<game.SeatCount;++seat)
                 Require(game.View(seat).Events.SequenceEqual(restored.View(seat).Events),
                     "Lowered-policy volley diverged on recovery");
             Console.WriteLine($"PASS lowered to {initial} with {perSeat} live per side, {report.EventSerial} events intact");
@@ -1831,7 +1940,7 @@ namespace Crossing
                 using var capture=Scenario.Record(game,6,3,seed:68231);
                 CapacityStart(game);
                 game.StageScaleDuel();
-                for (int seat=0;seat<RidgeMap.Players;++seat)
+                for (int seat=0;seat<game.SeatCount;++seat)
                     game.CapacityFixture(seat,Hull.Tower,Limit.Sites - Limit.SiteCount(game.View(seat)));
                 int orders=game.StageMarchingLines(Limit.Walkers,dense);
                 var initial=capture.Capture();

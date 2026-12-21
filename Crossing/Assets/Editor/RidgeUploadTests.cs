@@ -21,7 +21,7 @@ namespace Crossing.Editor
         public void DisplayGroupsKeepReportOrderAndPrivateLifts()
         {
             var rows=new RidgeMotion.ReportGroups();
-            var view=new DuelView { Seat=0 };
+            var view=new DuelView { Seat=0 }.PairedView();
             var dock=new Contact { Id=17,Seat=0,Kind=Hull.Dock,Health=1 };
             var ferry=new Contact { Id=11,Seat=0,Kind=Hull.Ferry,Health=1 };
             var site=new Contact { Id=33,Seat=0,Kind=Hull.Depot,Health=1,WorldScale=true };
@@ -55,7 +55,7 @@ namespace Crossing.Editor
             site.WorldScale=false;
             Group();
             Check(rows.Lift(site,out _)==null,"Held pickup animated a legacy site");
-            view.Seat=1;
+            view.SwitchPairedViewer(1);
             Group();
             Check(rows.Lift(crane,out _)==null && rows.Lift(site,out _)==null,"Private mover leaked across seats");
             var watch=new RidgeWatch(Side.FarShore,RidgeConfig.Standard,RidgeMap.Generate(68231),0);
@@ -185,7 +185,7 @@ namespace Crossing.Editor
                     var units=new List<Contact>();
                     if (visible) units.Add(observer);
                     if (unit!=null) units.Add(unit);
-                    return new DuelView { Map=Arena.Ridge, Tick=time, Seat=0, Units=units.ToArray(), EventSerial=last };
+                    return new DuelView { Map=Arena.Ridge, Tick=time, Seat=0, Units=units.ToArray(), EventSerial=last }.PairedView();
                 }
                 var prior=View(tick-1,before,serial-1);
                 var current=View(tick,now,serial);
@@ -307,7 +307,7 @@ namespace Crossing.Editor
                 new RidgeSite(3,1,Hull.Depot,x+4*step,y,step/4,3*step,heading,true)
             });
             var report=new DuelView { Map=Arena.Ridge, Layout=Wall(450), Config=RidgeConfig.Standard,
-                Seat=0, Paused=true, Units=new[]{scout,other} };
+                Seat=0, Paused=true, Units=new[]{scout,other} }.PairedView();
             int columns=(2*terrain.Margin+step-1)/step, rows=(terrain.Bottom-terrain.Top+step-1)/step;
             var states=new int[columns*rows];
             void Sample(string label,bool change=true,bool advance=true)
@@ -385,7 +385,7 @@ namespace Crossing.Editor
             using var shroud=new RidgeShroud();
             const int x=RidgeLayout.OriginX-50000,y=RidgeLayout.SouthY;
             DuelView View(int tick,int seat,params Contact[] units) =>
-                new DuelView { Tick=tick,Seat=seat,Map=Arena.Ridge,Units=units };
+                new DuelView { Tick=tick,Seat=seat,Map=Arena.Ridge,Units=units }.PairedView();
             var scout=new Contact { Kind=Hull.Scout,Seat=1,Health=1,Id=7,X=x,Y=y };
             void Present(DuelView report,int state)
             {
@@ -442,7 +442,7 @@ namespace Crossing.Editor
             var site=new Contact { Id=2, Kind=Hull.Base, Seat=1, Health=1, X=x+4000, Y=y, Sighting=1 };
             var near=new Contact { Id=1, Kind=Hull.Worker, Seat=0, Health=1, X=x, Y=y };
             var far=new Contact { Id=3, Kind=Hull.Worker, Seat=0, Health=1, X=x, Y=y };
-            var prior=new DuelView { Map=Arena.Ridge, Tick=9, Seat=0, Units=new[] { near,far,site } };
+            var prior=new DuelView { Map=Arena.Ridge, Tick=9, Seat=0, Units=new[] { near,far,site } }.PairedView();
             // Sight along the clear approach road puts the near face just inside range.
             far.X-=RidgeTactics.Sight(prior,far,x,y)-1000;
             foreach (bool centreVisible in new[] { false,true })
@@ -450,7 +450,7 @@ namespace Crossing.Editor
                 var view=new DuelView { Map=Arena.Ridge, Tick=10, Seat=0, EventSerial=1,
                     Units=centreVisible ? new[] { near,far } : new[] { far },
                     Events=new[] { new BattleEvent { Tick=10, Serial=1, Target=site.Id,
-                        Damage=1, Lethal=true, TX=x, TY=y } } };
+                        Damage=1, Lethal=true, TX=x, TY=y } } }.PairedView();
                 Check(RidgeVision.Current(view,x,y) && RidgeVision.Current(view,site.X,site.Y)==centreVisible,
                     $"Visibility of face {RidgeVision.Current(view,x,y)} and centre {RidgeVision.Current(view,site.X,site.Y)} expected true and {centreVisible}.");
                 bool checkedMarks=false;

@@ -43,8 +43,9 @@ def inputs():
 
 def binaries():
     app = watch.PLAYER.parents[2]
-    managed = app / 'Contents/Resources/Data/Managed'
-    require(b'ScaleSession' in scale.snapshot(managed / 'Assembly-CSharp.dll'),
+    code = stops.backend_inputs(app / 'Contents')
+    require(any(b'ScaleSession' in scale.snapshot(p) for p in code
+                if p.name in ('Assembly-CSharp.dll', 'global-metadata.dat')),
             'Prepare the Watch diagnostic player first.')
     # No host, installed app or live connection participates in Watch replay.
     return {str(p.relative_to(app)): projections.digest(p)

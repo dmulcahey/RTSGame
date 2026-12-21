@@ -114,7 +114,7 @@ namespace Crossing
             Vector2 delta=Point(view.Layout,unit.X,unit.Y)-from;
             float length=delta.magnitude;
             if (length<.001f || length>1.5f) return 0; // never join teleports or disembarkation
-            Side side=unit.Seat==view.Seat ? view.Own : view.Rival;
+            Side side=view.FactionOf(unit.Seat);
             bool heavy=RidgeCompany.Armoured(unit.Kind,side);
             var fit=RidgeWalkerFit.For(side,unit.Kind,unit.WorldScale,unit.Scale);
             float track=fit.PlantRadius;
@@ -145,7 +145,7 @@ namespace Crossing
                 !old.Jobs[0].Returning && !unit.Jobs[0].Returning && unit.Jobs[0].Id==old.Jobs[0].Id &&
                 (unit.QueueTicks<old.QueueTicks || unit.DeployTicks<old.DeployTicks);
             if (!build && !working) return;
-            var site=new RidgeSite(unit);
+            var site=new RidgeSite(unit,bank:view.BankOf(unit.Seat));
             var p=build ? site.Approach(0) : site.Exit(0);
             Stamp(view,Point(view.Layout,p.X,p.Y),build ? 1.85f : 1.32f,build ? 22 : 10);
         }
@@ -180,8 +180,7 @@ namespace Crossing
             var prior=previous;
             if (view==prior) return;
             if (view==null || view.Map!=Arena.Ridge) { Cut(); return; }
-            if (prior!=null && (prior.Seat!=view.Seat || prior.PublicAudience!=view.PublicAudience ||
-                prior.Own!=view.Own || prior.Rival!=view.Rival || prior.ConfigRevision!=view.ConfigRevision ||
+            if (prior!=null && (!RidgeSelection.SamePerspective(prior,view) || prior.ConfigRevision!=view.ConfigRevision ||
                 prior.Config.Fog!=view.Config.Fog || prior.EffectsThrough!=view.EffectsThrough ||
                 prior.Layout.FreePlacement!=view.Layout.FreePlacement ||
                 prior.EventSerial>view.EventSerial || view.Tick<prior.Tick || view.Tick-prior.Tick>BattleEvent.Lifetime ||

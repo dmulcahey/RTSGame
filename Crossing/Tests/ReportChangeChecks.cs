@@ -8,7 +8,7 @@ using Crossing;
 
 internal static partial class NetworkChecks
 {
-    private static void ReportChangeChecks()
+    internal static (Duel Game,DuelView First,DuelView Second) ReportCodecChecks()
     {
         using var changes = new ReportChanges();
         var receiver = new DuelTransport.Receiver();
@@ -68,7 +68,8 @@ internal static partial class NetworkChecks
             return altered;
         }
         const int epoch = sizeof(byte), seat = epoch + sizeof(int), reference = seat + sizeof(int),
-            distance = reference + sizeof(long), length = distance + sizeof(int), bytes = length + sizeof(int),
+            distance = reference + sizeof(long), source = distance + sizeof(int), length = source + sizeof(int),
+            bytes = length + sizeof(int),
             offset = bytes + sizeof(int), count = offset + sizeof(int), payload = count + sizeof(ushort);
         Invalid(delta[..^1]);
         Invalid(Set(delta,epoch,99));
@@ -77,6 +78,8 @@ internal static partial class NetworkChecks
         Invalid(Set(delta,distance,0));
         Invalid(Set(delta,distance,ReportPolicy.DefaultDepth+1));
         Invalid(Set(Set(delta,reference,-1),reference+sizeof(int),int.MaxValue));
+        Invalid(Set(delta,source,DuelTransport.MaxReport+1));
+        Invalid(Set(delta,source,BitConverter.ToInt32(delta,source)-1));
         Invalid(Set(delta,length,DuelTransport.MaxReport+1));
         Invalid(Set(delta,bytes,int.MaxValue));
         Invalid(Set(delta,offset,-1));
@@ -126,6 +129,14 @@ internal static partial class NetworkChecks
         Console.WriteLine($"PASS full {start.Length}, changed {delta.Length} + ack {DuelTransport.CommandBytes}, " +
             $"delayed {delayed.Length}, skipped full compression, bounded references and recovery");
 
+        ReportPolicyChecks(first);
+        ReceiveBuffers();
+        return (game,first,second);
+    }
+
+    private static void ReportChangeChecks()
+    {
+        var (game,first,second)=ReportCodecChecks();
         using var listener = new TcpListener(IPAddress.Loopback,0);
         listener.Start(1);
         string token = Guid.NewGuid().ToString("N");
@@ -157,9 +168,7 @@ internal static partial class NetworkChecks
         Require(link.Latest?.Winner == 1 && link.TryReadReceipt(out var receipt) && receipt.Sequence == sequence &&
             peer.SentChanges == 1, "standalone terminal receipt");
         Console.WriteLine("PASS private loopback delta, same-tick recovery, standalone result and terminal command");
-        ReportPolicyChecks(first);
         DelayedFrames();
-        ReceiveBuffers();
     }
 
     private static void ReportPolicyChecks(DuelView first)
@@ -184,10 +193,14 @@ internal static partial class NetworkChecks
             disabled.Percent==0 && disabled.Depth==ReportPolicy.AnchorInterval &&
             settings.Depth==disabled.Depth && bytes.Length==DuelTransport.CapabilityBytes,
             "Link negotiation changed a setting");
-        foreach (var (index, bad) in new[] { (0,0), (0,ReportPolicy.AnchorInterval+1), (1,ReportPolicy.FullPercent+1) })
+        const int retiredChanges=8;
+        foreach (var (index, bad) in new[] { (-1,retiredChanges), (0,0), (0,ReportPolicy.AnchorInterval+1), (1,ReportPolicy.FullPercent+1) })
         {
             var malformed=(byte[])bytes.Clone();
-            malformed[4*sizeof(int)+sizeof(byte)+index]=(byte)bad;
+            int policy=bytes.Length-Encoding.ASCII.GetByteCount(RidgeScale.Default.PhysicalRevision)-2;
+            Require(bytes[policy-1]==DuelTransport.Changes && bytes[policy]==settings.Depth &&
+                bytes[policy+1]==settings.Percent,"Wrong policy offset");
+            malformed[policy+index]=(byte)bad;
             using var reader=new BinaryReader(new MemoryStream(malformed));
             Require(!DuelTransport.Compatible(reader,out _,out _),"Invalid report policy admitted");
         }
@@ -223,14 +236,15 @@ internal static partial class NetworkChecks
         Require(oldest?.Length == width && slots < ReportPolicy.DefaultDepth, "byte budget precondition");
         Require(ReferenceEquals(history.Retain(slots+1,width),oldest) && history.Find(1) == null,
             "added a reference over the byte budget");
-        var displaced = history.Find(slots);
-        history.Retain(2*slots,width,new byte[width]);
+        var displaced = history.Find(2);
+        history.Retain(slots+2,width,new byte[width]);
         Require(displaced != null && !ReferenceEquals(history.Take(width),displaced), "spare exceeded the history byte budget");
-        history.Retain(slots+2,width-1);
-        Require(history.Find(slots+1) == null,"resized history leaked old dimensions");
+        history.Retain(slots+3,width-1);
+        Require(history.Find(slots+2)?.Length==width && history.Find(slots+3)?.Length==width-1 &&
+            history.Find(3)==null,"mixed lengths exceeded the byte budget or lost a retained revision");
         try
         {
-            history.Retain(slots+3,DuelTransport.MaxReport+1);
+            history.Retain(slots+4,DuelTransport.MaxReport+1);
             throw new InvalidOperationException("oversized history admitted");
         }
         catch (InvalidDataException) { }

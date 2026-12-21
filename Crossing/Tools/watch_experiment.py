@@ -4,11 +4,11 @@ import re
 from pathlib import Path
 
 from workspace import unique
-from watch_stops import canonical, read, readback_evidence, require, sha
+from watch_stops import canonical, integers, participant_limits, read, readback_evidence, require, roster_size, sha
 
 # Provide only the factors under test. No arbitrary launch switches or paths.
 VALUES = {
-    "plants": ("reference", "resident", "indirect", "jobs", "compute"),
+    "plants": ("reference", "resident", "brg", "silent", "drop", "indirect", "jobs", "compute"),
     "upload": ("setdata", "mapped"),
     "ground": ("reference", "detail", "mip1"),
     "reflection": ("reference", "packed"),
@@ -63,6 +63,7 @@ def decode(raw, *, timing=False):
     require(("upload" in values) == (values.get("plants") in ("indirect", "jobs", "compute")),
             "Choose an upload method for indirect, jobs or compute only")
     if timing:
+        require(values.get("plants") not in ("silent", "drop"), "Use a functional BRG control")
         require(values.setdefault("readback", "sync") == "sync", "Separate capture trials from timing")
         require("device" not in values, "Separate Admin checks from timing")
         require("arm" not in values, "Use a functional graphics reservation for MetalFX")
@@ -117,9 +118,11 @@ def readback_matches(folder, text, mode):
 def issue_stop(folder):
     plan = json.loads(read(folder/"sequence.json"), object_pairs_hook=unique)
     shots = plan["shots"]
+    _, maximum = participant_limits()
+    count = roster_size(plan["seats"], plan.get("paired")) if "seats" in plan else maximum
     require(plan.get("staged", False) is False and shots
             and all(type(s.get("generation", 0)) is int and not s.get("generation") for s in shots)
-            and type(shots[-1]["pov"]) is int and shots[-1]["pov"] in (0, 1),
+            and type(shots[-1]["pov"]) is int and 0 <= shots[-1]["pov"] < count,
             "Issue verification requires a played seat replay without rematches")
     return shots[-1]
 
@@ -135,13 +138,15 @@ def issue_pin(folder, text):
     from positions import issue_flight, issue_opening
     lines = re.findall(r"^Issue panel verified (.*)$", text, re.M)
     match = len(lines) == 1 and re.fullmatch(
-        r"tick=(\d+) applied=(\d+) viewer=([01]) capture=([a-f0-9]{32}) test=([a-f0-9]{32}) refused=unavailable",
+        r"tick=(\d+) applied=(\d+) viewer=(0|[1-9]\d*) capture=([a-f0-9]{32}) test=([a-f0-9]{32}) refused=unavailable",
         lines[0])
     require(match and match[4] != match[5], "Missing or conflicting issue panel evidence")
     last = issue_stop(folder)
     frame = json.loads(read(folder/"frames.jsonl").splitlines()[-1], object_pairs_hook=unique)
     cursor = tuple(map(int, match.groups()[:3]))
-    require(frame["name"] == last["name"] and all(
+    count = roster_size(frame.get("seats"), frame.get("paired"))
+    require(frame["name"] == last["name"] and frame["audience"] is False and cursor[2] < count and all(
+        integers(row, ("tick", "applied", "pov")) and
         (row["tick"], row["applied"], row["pov"]) == cursor for row in (last, frame)),
         "Issue panel changed the displayed cursor")
     base = folder/"home"/"RidgeIssues"
@@ -160,6 +165,15 @@ def issue_pin(folder, text):
         steps = json.loads(files["steps.json"], object_pairs_hook=unique) if test == "Actor" else None
         issue_opening(note, steps)
         issue_flight(note)
+        require([c["id"] for c in note["contacts"]] == frame["contacts"] and
+                [c["seat"] for c in note["contacts"]] == frame["owners"] and
+                all(c["seat"] < count for c in note["contacts"]),
+                "Issue contacts differ from the displayed report")
+        events = [e["serial"] for e in note["events"]]
+        displayed = set(frame["events"])
+        require(note["eventSerial"] == frame["serial"] and events == sorted(set(events)) and
+                all(type(e) is int and e in displayed for e in events),
+                "Issue exposed events outside the displayed report")
         if steps is not None:
             require(len(steps["steps"]) == 1 and not note.get("flight"), "Unexpected actor test contents")
         require(note["replay"] is True and note["description"] == description and note["expectation"] == test
@@ -199,13 +213,29 @@ def proof(folder, raw, text, *, timing=False, exports=None):
               (info["plugin"] == "disabled" if values["instrumentation"] == "cpu"
                else info["plugin"] != "disabled" and bool(read(folder/"metal.csv").strip())))
     if "plants" in values:
-        if values["plants"] in ("reference", "resident"):
-            # Startup selects a policy. Require actual post-capture submissions
-            # in that policy, with no mixed or fallback rows in the timed path.
-            only("plants", r"^Ridge plant path (\w+)$", values["plants"])
+        path = values["plants"]
+        if path in ("reference", "resident", "brg", "silent", "drop"):
+            # Count completed contexts and camera callbacks, not just an enabled
+            # setting. The drop control must also change a matched camera image.
+            only("plants", r"^Ridge plant path (\w+)$", path)
             rows = re.findall(r"^Ridge plant submissions indexed=(\d+) direct=(\d+) probes=\d+$", text, re.M)
-            index = int(values["plants"] == "reference")
-            check("plants", len(rows) == 1 and int(rows[0][index]) > 0 and int(rows[0][1-index]) == 0)
+            check("plants", len(rows) == 1)
+            indexed, direct = map(int, rows[0])
+            if path in ("reference", "resident"):
+                good, bad = (direct, indexed) if path == "reference" else (indexed, direct)
+                check("plants", good > 0 and bad == 0 and "Plant BRG groups=" not in text)
+            else:
+                groups = re.findall(
+                    r"^Plant BRG groups=(\d+) released=(\d+) uploadBytes=(\d+) rows=(\d+) "
+                    r"contexts=(\d+) cameras=(\d+) candidates=(\d+) commands=(\d+) emitted=(\d+) original=(\d+) fallback=(\d+)$",
+                    text, re.M)
+                check("plants", len(groups) == 1)
+                created, released, uploaded, selected, contexts, cameras, visible, commands, emitted, original, fallback = map(int, groups[0])
+                check("plants", created >= released and min(created, uploaded, selected, contexts, visible) > 0
+                      and cameras >= contexts and direct == fallback == 0 and indexed >= original
+                      and original == (selected if path == "silent" else 0)
+                      and (0 < commands <= emitted == visible if path == "brg" else commands == emitted == 0)
+                      and re.findall(r"^Plant completion .* errors=(\d+) ", text, re.M) == ["0"])
         else:
             rows = re.findall(r"^Plant draws (\w+) mapped=(\w+) draws=(\d+) poses=(\d+) .*fallback=(\d+) busy=(\d+)$", text, re.M)
             check("plants", len(rows) == 1 and rows[0][0].lower() == values["plants"]

@@ -164,7 +164,39 @@ namespace Crossing
             ObserveIssue();
         }
 
+        private RidgeInputSystem input=null!;
+
+        private void OnEnable()=>input=new RidgeInputSystem(keys,Application.isFocused);
+        private void OnDisable()
+        {
+            input.Dispose();
+            CancelPointer();
+        }
+
+        private void CancelPointer()
+        {
+            dragging=sliding=seeking=keyboardAim=false;
+            fieldGesture=FieldGesture.Context;
+            captureKey=null;
+        }
+
         private void Update()
+        {
+            var events=input.Events;
+            try
+            {
+                if (events.Interrupted) CancelPointer();
+                if (events.Overflow) Notice("Pointer input overflow. Repeat the action.");
+                UpdateDesk();
+            }
+            finally
+            {
+                if (!events.LeftHeld) dragging=false;
+                events.EndFrame();
+            }
+        }
+
+        private void UpdateDesk()
         {
             if (retiring?.IsCompleted == true) FinishRetiring();
             PollLibrary();
@@ -202,7 +234,7 @@ namespace Crossing
                 }
             }
             if (ui.W == 0 || Scale <= 0 || (view != null && view.Winner >= 0 && Time.unscaledTime-resultTime < 1)) return;
-            RidgeInput(Pointer);
+            if (input.Focused) RidgeInput(Pointer);
         }
 
         private static Rect Box(Vector2 a, Vector2 b) => Rect.MinMaxRect(

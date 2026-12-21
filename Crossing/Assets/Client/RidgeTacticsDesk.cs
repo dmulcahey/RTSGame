@@ -38,7 +38,7 @@ namespace Crossing
         {
             if((uint)id>=v.Features.Length || !v.Features[id].Seen || v.Features[id].Health==0 ||
                 !RidgeStats.Mobile(u.Kind) || u.State!=Work.Idle || u.Damage<=0 ||
-                u.Kind==Hull.Heavy && u.Rounds==0 || id==RidgeFeature.Service(v.Seat)) return false;
+                u.Kind==Hull.Heavy && u.Rounds==0 || id==RidgeFeature.Service(v.BankOf(v.Seat))) return false;
             var p=RidgeFeature.Point(v.Layout,id,u.X,u.Y);
             if (v.Layout.WorldScale) return RidgeTargeting.Within(v.Layout,u,p.X,p.Y,u.Reach);
             long x=u.X-p.X,y=u.Y-p.Y;

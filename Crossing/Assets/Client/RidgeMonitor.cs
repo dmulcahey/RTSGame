@@ -109,8 +109,8 @@ namespace Crossing
                 return;
             }
             bool mine=c.Seat==v.Seat;
-            string title=$"{(mine?"Own":"Rival")} {RidgeTitle(c.Kind,mine?v.Own:v.Rival)}   #{c.Id}      {c.Health} / {c.Maximum} HP";
-            if(!mine) { monitorBody!.text=title+"\n\nRival orders, crew, cargo and settings are private.";return; }
+            string title=$"{Relation(v,c.Seat)} {RidgeTitle(c.Kind,v.FactionOf(c.Seat))}   #{c.Id}      {c.Health} / {c.Maximum} HP";
+            if(!mine) { monitorBody!.text=title+"\n\nOrders, crew, cargo and settings are private.";return; }
             var details=$"{title}      {100f*c.Health/c.Maximum:0.#}%\n\n{InspectedTask(v,c)}\n"+
                 $"Movement  {c.Speed*.001f:0.###} m/s      Shot  {c.Damage}      Reach  {c.Reach*.001f:0.##} m      Cycle  {c.Period} ticks\n"+
                 $"Stats  {(c.ActorStats??v.Config).Digest}      Fire  {c.Fire}      Assignment  {c.Duty}      Cargo  {c.Cargo}\n";

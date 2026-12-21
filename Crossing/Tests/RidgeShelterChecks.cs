@@ -119,7 +119,7 @@ namespace Crossing
         private static void OpeningShelterChecks()
         {
             var map = RidgeMap.Generate(615,true);
-            for (int seat=0;seat<RidgeMap.Players;seat++)
+            for (int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             for (int index=0;index<RidgeConfig.Default.StartingGuards;index++)
             {
                 var d = Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,null,true,map,5, freePlacement:false);

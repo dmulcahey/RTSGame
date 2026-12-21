@@ -26,7 +26,7 @@ namespace Crossing
         private bool GroupsMatch()
         {
             if(!units.Sites.SequenceEqual(units.Where(u=>!RidgeStats.Mobile(u.Kind)))) return false;
-            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 var team=units.ForSeat(seat);
                 var all=units.Where(u=>u.Seat==seat).ToArray();
@@ -76,7 +76,7 @@ namespace Crossing
                 {
                     if(RidgeStats.Mobile(kind) && (RidgeEconomy.Trainer(kind) || RidgeStanding.Producer(kind) ||
                         RidgeGrid.CanPrioritize(kind))) return false;
-                    for(int seat=0;seat<RidgeMap.Players;seat++)
+                    for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
                         units.Add(new Unit(id++,seat,kind,0,0,sides[seat]));
                 }
             if(!GroupsMatch()) return false;
@@ -101,7 +101,7 @@ namespace Crossing
             units.Clear();
             var cover=layout.Cover(0,0);
             int x=cover.X-cover.Width-Config.EdgeDepth/2,y=cover.Y;
-            int rival=RidgeSeats.Rival(0);
+            int rival=1;
             var listener=new Unit(1,0,Hull.Scout,x,y,sides[0]);
             units.Add(listener);
             Unit Add(int offset)
@@ -267,7 +267,7 @@ namespace Crossing
             var game = CapacityGame(CapacityRules(("fog",0)),solo:false);
             using var history = Scenario.Record(game,2,1,seed:68231);
             CapacityStart(game);
-            for (int seat=0; seat<RidgeMap.Players; ++seat)
+            for (int seat=0; seat<RidgeCapacity.PairedSeats; ++seat)
             {
                 var view = game.View(seat);
                 game.CapacityFixture(seat,Hull.Tower,Limit.Sites - Limit.SiteCount(view));
@@ -278,7 +278,7 @@ namespace Crossing
             var scan = CapacityReplay(history,game);
             scan.UseActorScan();
             int commands = 0;
-            for (int seat=0; seat<RidgeMap.Players; ++seat)
+            for (int seat=0; seat<RidgeCapacity.PairedSeats; ++seat)
             {
                 var view = game.View(seat);
                 foreach (var actor in view.Units.Where(u => u.Seat == seat && RidgeStats.Mobile(u.Kind)))

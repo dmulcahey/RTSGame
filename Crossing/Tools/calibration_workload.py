@@ -165,8 +165,9 @@ def execute(resource, output):
         report = project / "Crossing/Logs/diagnostics.log"
         text = report.read_text(errors="replace")
         require("Crossing built with 0 errors, 0 warnings" in text, "Unclean Editor build")
-        folder = project / "Crossing/Builds/Diagnostics/The Crossing.app/Contents/Resources/Data/Managed"
-        binaries = {k: sha(folder/k) for k in ("Assembly-CSharp.dll", "Crossing.Core.dll", "Crossing.Link.dll")}
+        from watch_stops import backend_inputs
+        contents = project / "Crossing/Builds/Diagnostics/The Crossing.app/Contents"
+        binaries = {file.name: sha(file) for file in backend_inputs(contents)}
         result = [binaries, sha(project/"AtlasInspection/staged.json")]
         archived = output / "build.log"
         archived.write_bytes(report.read_bytes())

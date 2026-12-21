@@ -252,7 +252,7 @@ namespace Crossing
             ui.Surface(faction);
             FactionMark(new Vector2(42,faction.center.y),v.Own);
             ui.Text(new Rect(68,16,135,27),NameOf(v.Own),19,White,true);
-            ui.Fit(new Rect(68,41,135,21),practicing ? "Solo practice" : "vs "+NameOf(v.Rival),15,practicing ? Mint : Quiet);
+            ui.Fit(new Rect(68,41,135,21),practicing ? "Solo practice" : v.SeatCount==RidgeCapacity.PairedSeats ? "vs "+NameOf(v.FactionOf(v.Hostile(0) ? 0 : 1)) : $"{v.SeatCount} players",15,practicing ? Mint : Quiet);
 
             var ledger=new Rect(218,HeaderY,660,HeaderHeight);
             ui.Surface(ledger);
@@ -803,7 +803,7 @@ namespace Crossing
             {
                 if (!label.Box.Contains(point)) continue;
                 if (labels==ridgeNodes && !RidgeSelection.KnownNode(current,label.Id)) return -1;
-                if (labels==ridgePads && !RidgeLayout.Allowed(current.Seat,current.HomePad,label.Id)) return -1;
+                if (labels==ridgePads && !RidgeLayout.Allowed(current.BankOf(current.Seat),current.HomePad,label.Id)) return -1;
                 if (labels==ridgeContacts && RidgeSelection.Find(current,label.Id)==null) return -1;
                 return label.Id;
             }
@@ -899,7 +899,7 @@ namespace Crossing
             if (!builders || v.Layout.FreePlacement) return;
             for (int i=0;i<RidgeLayout.PadCount;i++)
             {
-                if (!RidgeLayout.Allowed(v.Seat,v.HomePad,i)) continue;
+                if (!RidgeLayout.Allowed(v.BankOf(v.Seat),v.HomePad,i)) continue;
                 Hull kind=RidgeLayout.Structure(i);
                 if (placement.HasValue && placement.Value!=kind || RidgeBuilding(v,i)!=null) continue;
                 var pad=v.Layout.Pad(i);
@@ -953,7 +953,7 @@ namespace Crossing
                 string amount=v.Observed(i) ? left.ToString() : "?";
                 bool empty=v.Observed(i) && left==0;
                 var site=v.Layout.Site(i);
-                bool spare=site.Type==0 && site.Seat!=v.Seat && v.RivalHomePad<0;
+                bool spare=site.Type==0 && RidgeSelection.KnownHome(v,site.Seat,i,out bool disclosed) && !disclosed;
                 string text=empty ? (spare ? "No supply" : name+" depleted") : name+" "+amount;
                 Color tint=empty ? Quiet : rare ? Amber : White;
                 RidgeTag(ridgeNodes,i,p,compact ? 11 : 15,text,16+text.Length*8,tint,true);
@@ -962,8 +962,8 @@ namespace Crossing
 
         // Two leads may pass in one screen pixel at survey distance. Their
         // slots are per seat and repopulated only from currently seen actors.
-        private readonly (Rect Body,float Radius,Contact? Unit)[] ridgeLeads=
-            new (Rect,float,Contact?)[2];
+        private (Rect Body,float Radius,Contact? Unit)[] ridgeLeads=
+            System.Array.Empty<(Rect,float,Contact?)>();
 
         private bool RidgeMarkers(DuelView v,bool builders,Rect projects,bool skimmers=false,bool collectors=false)
         {
@@ -997,7 +997,8 @@ namespace Crossing
             if (projects.width>0) ridgePins.Add(projects);
             RidgeGroundMarks(v,builders,focal,pointer,nodeLabel);
             if (v.Layout.FreePlacement && planning) DrawPlannedSites(v);
-            ridgeLeads[0]=ridgeLeads[1]=default;
+            if(ridgeLeads.Length!=v.SeatCount) ridgeLeads=new (Rect,float,Contact?)[v.SeatCount];
+            else System.Array.Clear(ridgeLeads,0,ridgeLeads.Length);
             healthBars.Clear();
             Contact? detail=null;
             Vector2 detailPoint=default;
@@ -1007,8 +1008,8 @@ namespace Crossing
                 var u=v.Units[i];
                 bool mobile=RidgeStats.Mobile(u.Kind);
                 bool own=u.Seat==v.Seat;
-                bool chosen=own && selected.Contains(u.Id);
-                if (chosen) RidgeDestination(v,u,mobile);
+                bool chosen=selected.Contains(u.Id) && RidgeSelection.CanSelect(v,u);
+                if (chosen && own) RidgeDestination(v,u,mobile);
                 var pixel=RidgeSelection.Pixel(scene,v,i);
                 if (pixel.z<lens.nearClipPlane || pixel.z>lens.farClipPlane || !lens.pixelRect.Contains(pixel)) continue;
                 var p=new Vector2(pixel.x/scale,ui.H-pixel.y/scale);
@@ -1026,8 +1027,8 @@ namespace Crossing
                 {
                     ridgePins.Add(Center(p,Mathf.Clamp(2*r,8,80)));
                     if(!mobile && chosen && u.WorldScale && u.Kind!=Hull.Dock)
-                        DrawSiteFootprint(new RidgeSite(u),White);
-                    else RidgeBody(u,p,r,radius,chosen,own ? Mint : Copper);
+                        DrawSiteFootprint(new RidgeSite(u,bank:v.BankOf(u.Seat)),White);
+                    else RidgeBody(u,p,r,radius,chosen,ReportTint(v,u.Seat));
                     if(mobile)
                     {
                         float d=(p-pointer).sqrMagnitude, range=Mathf.Max(r,10);
@@ -1051,15 +1052,22 @@ namespace Crossing
             {
                 var (body,radius,u)=ridgeLeads[i];
                 if (u==null) continue;
-                bool own=u.Seat==v.Seat;
-                var side=own ? v.Own : v.Rival;
-                Color tint=own ? Mint : Copper;
-                bool chosen=own && selected.Contains(u.Id);
-                var other=ridgeLeads[1-i];
+                var side=v.FactionOf(u.Seat);
+                Color tint=ReportTint(v,u.Seat);
+                bool chosen=selected.Contains(u.Id) && RidgeSelection.CanSelect(v,u);
                 float sign=side==Side.FarShore ? -1 : 1;
-                float dx=body.center.x-other.Body.center.x;
-                if (other.Unit!=null && Mathf.Abs(dx)>2) sign=Mathf.Sign(dx);
-                bool split=other.Unit!=null && radius<28 && other.Radius<28 && body.Overlaps(other.Body);
+                bool split=false;
+                for(int j=0;j<ridgeLeads.Length;j++)
+                {
+                    var other=ridgeLeads[j];
+                    if(j==i || other.Unit==null) continue;
+                    float dx=body.center.x-other.Body.center.x;
+                    bool overlaps=radius<28 && other.Radius<28 && body.Overlaps(other.Body);
+                    if(!overlaps && v.SeatCount!=RidgeCapacity.PairedSeats) continue;
+                    if(Mathf.Abs(dx)>2) sign=Mathf.Sign(dx);
+                    else if(side==v.FactionOf(j)) sign=i<j ? -1 : 1;
+                    if(overlaps) { split=true; break; }
+                }
                 if (split)
                 {
                     var half=body;
@@ -1081,16 +1089,16 @@ namespace Crossing
             foreach (var u in v.Units)
             {
                 if (RidgeStats.Mobile(u.Kind)) continue;
-                var world=scene.Member(u)+Vector3.up*RidgeField.Height(v,u);
+                var world=scene.Member(v,u)+Vector3.up*RidgeField.Height(v,u);
                 if (!ui.Project(lens,world,out var point)) continue;
                 bool compact=RidgeCompact(lens,world,focal);
                 bool own=u.Seat==v.Seat;
-                bool chosen=own && selected.Contains(u.Id);
+                bool chosen=selected.Contains(u.Id) && RidgeSelection.CanSelect(v,u);
                 float radius=RidgeField.Radius(v,u)*focal/lens.WorldToScreenPoint(world).z;
                 bool inspectSite=scene.CameraPath.FocusId==u.Id || unitLabel==u.Id ||
                     (pointer-point).sqrMagnitude<=Mathf.Max(144,radius*radius);
                 bool expanded=chosen || inspectSite;
-                string name=RidgeTitle(u.Kind,own ? v.Own : v.Rival);
+                string name=RidgeTitle(u.Kind,v.FactionOf(u.Seat));
                 // The physical state is public on visible depots. Progress,
                 // payment and production stay with the owner.
                 if (u.FieldStage>0) name+=u.FieldStage switch
@@ -1107,7 +1115,7 @@ namespace Crossing
                 {
                     // Only fitted sections are observable on a scouted site.
                     var project=RidgeFabrication.Product(u.Kind);
-                    name+=$" · {RidgeTitle(project,own ? v.Own : v.Rival)} {u.Fabricated}/{RidgeFabrication.Complete}";
+                    name+=$" · {RidgeTitle(project,v.FactionOf(u.Seat))} {u.Fabricated}/{RidgeFabrication.Complete}";
                 }
                 else if (own && u.Queued>0) name+=expanded ? $" · {u.Queued} queued" : $" +{u.Queued}";
                 if(inspectSite && u.Maximum>0 && name.Length<=10) name+=$"  {u.Health}/{u.Maximum}";
@@ -1123,7 +1131,7 @@ namespace Crossing
                     if(silhouette.HasValue) gap=13;
                 }
                 RidgeTag(ridgeContacts,u.Id,point,gap,name,17+name.Length*(shortTag ? 8 : 9),
-                    own ? Mint : Copper,shortTag,chosen,flank,silhouette);
+                    ReportTint(v,u.Seat),shortTag,chosen,flank,silhouette);
             }
             foreach(var w in v.Wrecks)
             {
@@ -1149,11 +1157,10 @@ namespace Crossing
             RidgeSiteTags(v,builders || collectors,skimmers,pointer,nodeLabel,padLabel);
             if (detail!=null && detailGap<ui.H*.25f && !PlacingBridge && !PlacingCampus)
             {
-                bool mine=detail.Seat==v.Seat;
-                string title=RidgeTitle(detail.Kind,mine ? v.Own : v.Rival);
+                string title=RidgeTitle(detail.Kind,v.FactionOf(detail.Seat));
                 if(detail.Maximum>0) title+=$"  {detail.Health}/{detail.Maximum}";
                 // An inspection readout never becomes a new click target.
-                RidgeTag(null,detail.Id,detailPoint,detailGap,title,16+title.Length*8,mine ? Mint : Copper,true);
+                RidgeTag(null,detail.Id,detailPoint,detailGap,title,16+title.Length*8,ReportTint(v,detail.Seat),true);
             }
             GroupCaptions(v);
             return visible;
@@ -1166,9 +1173,9 @@ namespace Crossing
             if(scene.CameraPath.Silhouette(v,u) is Rect bounds)
                 return Rect.MinMaxRect(bounds.xMin/Scale,ui.H-bounds.yMax/Scale,
                     bounds.xMax/Scale,ui.H-bounds.yMin/Scale);
-            var size=v.Layout.Scale.For(u.Seat==v.Seat ? v.Own : v.Rival,u.Kind);
-            var rotation=Quaternion.Euler(0,scene.CameraPath.Bearing(u),0);
-            var ground=scene.Member(u);
+            var size=v.Layout.Scale.For(v.FactionOf(u.Seat),u.Kind);
+            var rotation=Quaternion.Euler(0,scene.CameraPath.Bearing(v,u),0);
+            var ground=scene.Member(v,u);
             Vector2 low=Vector2.positiveInfinity,high=Vector2.negativeInfinity;
             float scale=Scale;
             for(int i=0;i<8;i++)
@@ -1220,7 +1227,7 @@ namespace Crossing
             Vector3 Point(Contact actor,int x,int y)
             {
                 Vector3 p=RidgeField.World(x,y,v.Layout.Station);
-                p.y=scene.Member(actor).y+RidgeField.Height(v,actor);
+                p.y=scene.Member(v,actor).y+RidgeField.Height(v,actor);
                 return p;
             }
             if(!ui.Project(scene.Lens,Point(target,shot.TX,shot.TY),out var end) ||
@@ -1247,7 +1254,7 @@ namespace Crossing
                 if (u.Placement && u.FoundationId<=0 && u.State==Work.Build)
                 {
                     if (u.PlannedKind==Hull.Dock) DrawShorePlan(v,false,u.PlannedX,u.PlannedY,heading:u.PlannedHeading);
-                    else DrawSiteFootprint(new RidgeSite(u.WorldScale,0,v.Seat,u.PlannedKind,u.PlannedX,u.PlannedY,u.PlannedHeading,v.Layout.Scale),Amber);
+                    else DrawSiteFootprint(new RidgeSite(u.WorldScale,0,v.Seat,u.PlannedKind,u.PlannedX,u.PlannedY,u.PlannedHeading,v.Layout.Scale,bank:v.BankOf(u.Seat)),Amber);
                 }
                 if ((u.X!=u.TargetX || u.Y!=u.TargetY) &&
                     ui.Project(scene.Lens,scene.Ground(u.TargetX,u.TargetY),out var goal))
@@ -1268,7 +1275,7 @@ namespace Crossing
             else if (u.State==Work.Blocked)
                 for (int i=0;i<(v.Layout.FreePlacement ? RidgeSite.ExitCount : RidgeLayout.SlotCount);i++)
                 {
-                    var exit=v.Layout.FreePlacement ? RidgeConvoy.Door(new RidgeSite(u),u.Next,i) : v.Layout.ExitAt(u.Pad,i);
+                    var exit=v.Layout.FreePlacement ? RidgeConvoy.Door(new RidgeSite(u,bank:v.BankOf(u.Seat)),u.Next,i) : v.Layout.ExitAt(u.Pad,i);
                     if (ui.Project(scene.Lens,scene.Ground(exit.X,exit.Y),out var mark))
                         ui.Edge(Center(mark,17),Coral,2);
                 }

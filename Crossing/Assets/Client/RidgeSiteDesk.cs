@@ -120,7 +120,7 @@ namespace Crossing
         {
             var order=ResolveRidge(v,pixel);
             if (!order.Allowed || !RidgeSiting.IsPlacement(order.Action)) return;
-            var site=RidgeSiting.Site(v.Layout,0,v.Seat,kind,order.X,order.Y,order.Heading);
+            var site=RidgeSiting.Site(v.Layout,0,v.Seat,kind,order.X,order.Y,order.Heading,bank:v.BankOf(v.Seat));
             ridge!.SpecialistPreview(v,site,RidgeSiting.InUse(v,site,order.WorkerId) ? Amber : Mint);
         }
 
@@ -133,7 +133,7 @@ namespace Crossing
             ink=order.Allowed ? Mint : Coral;
             if (target.What==RidgeSelection.Subject.None) return order.Hint;
             bool landing=kind==Hull.Ferry;
-            var site=landing ? default : RidgeSiting.Site(v.Layout,0,v.Seat,kind,target.X,target.Y,heading);
+            var site=landing ? default : RidgeSiting.Site(v.Layout,0,v.Seat,kind,target.X,target.Y,heading,bank:v.BankOf(v.Seat));
             bool obstructed=!landing && order.Allowed && RidgeSiting.InUse(v,site,order.WorkerId);
             if (obstructed) ink=Amber;
             if (landing || kind==Hull.Dock)
@@ -255,7 +255,7 @@ namespace Crossing
                 if (d.Action is Maneuver.PlaceDock or Maneuver.Land)
                     DrawShorePlan(v,d.Action==Maneuver.Land,d.X,d.Y,heading:d.Heading);
                 else if (RidgeSiting.IsPlacement(d.Action))
-                    DrawSiteFootprint(RidgeSiting.Site(v.Layout,0,v.Seat,RidgeSiting.Kind(d.Action),d.X,d.Y,d.Heading),Amber);
+                    DrawSiteFootprint(RidgeSiting.Site(v.Layout,0,v.Seat,RidgeSiting.Kind(d.Action),d.X,d.Y,d.Heading,bank:v.BankOf(v.Seat)),Amber);
                 else if (v.Layout.WorldScale && d.Action==Maneuver.SiteWorks)
                     DrawSiteFootprint(WorksGhost(v,x,y,d.Heading).Footprint(v.Seat,v.Own),Amber);
                 else if (v.Layout.WorldScale && (d.Flags&OrderFlags.Exact)!=0 &&
@@ -263,7 +263,7 @@ namespace Crossing
                     owner.Seat==v.Seat && OperationSiteKind(owner,d) is Hull payload)
                 {
                     (x,y)=(d.X2,d.Y2);
-                    DrawSiteFootprint(new RidgeSite(true,0,v.Seat,payload,x,y,d.Heading,v.Layout.Scale),Amber);
+                    DrawSiteFootprint(new RidgeSite(true,0,v.Seat,payload,x,y,d.Heading,v.Layout.Scale,bank:v.BankOf(v.Seat)),Amber);
                 }
                 else continue;
                 if (ui.Project(ridge!.Lens,ridge.Ground(x,y),out var p))

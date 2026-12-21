@@ -69,7 +69,9 @@ namespace Crossing
             data.requiresDepthOption = CameraOverrideOption.Off;
             data.volumeLayerMask = 0;
             data.renderShadows = true;
-            reflected.targetTexture = view;
+            // The active mirror must be bound for adaptive resizing before Prepare.
+            // Leave Ridge's unused companion unbound until its first visible pass.
+            if (!wideRiver || suffix != "B") reflected.targetTexture = view;
         }
 
         private static void CheckPacked()
@@ -178,6 +180,7 @@ namespace Crossing
                 !(sea.HasValue && GeometryUtility.TestPlanesAABB(planes, sea.Value))) return;
             WaterInView = true;
             if (Disabled) return;
+            if (reflected.targetTexture == null) reflected.targetTexture = view;
             viewState.Ensure(view, Packed);
             Vector3 origin = source.transform.position;
             Vector3 mirror = origin;
@@ -211,11 +214,27 @@ namespace Crossing
 
         public void Dispose()
         {
+            // Destroy is deferred in play. Never send a final pass to the
+            // display, or clear the replacement scene's globals on late unload.
+            reflected.enabled = false;
             reflected.targetTexture = null;
+            if (Shader.GetGlobalTexture(texture) == view)
+            {
+                Shader.SetGlobalVector(eye, Vector4.zero);
+                Shader.SetGlobalMatrix(clipMatrix, Matrix4x4.zero);
+                Shader.SetGlobalTexture(texture, null);
+            }
             view.Release();
-            Object.Destroy(view);
-            Object.Destroy(reflected.gameObject);
-            Shader.SetGlobalVector(eye, Vector4.zero);
+            if (Application.isPlaying)
+            {
+                Object.Destroy(view);
+                Object.Destroy(reflected.gameObject);
+            }
+            else
+            {
+                Object.DestroyImmediate(view);
+                Object.DestroyImmediate(reflected.gameObject);
+            }
         }
     }
 }

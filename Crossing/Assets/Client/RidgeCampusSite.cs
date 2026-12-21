@@ -119,7 +119,7 @@ namespace Crossing
             var k=v.HomeWorks;
             var goal=(d.X,d.Y);
             bool travelling=(k.Pending || k.Phase==SitePhase.Moving) && (k.TargetX,k.TargetY)==goal && k.TargetHeading==d.Heading;
-            bool arrived=k.Point(v.Layout,v.Seat)==goal && k.Heading==d.Heading;
+            bool arrived=k.Point(v.Layout,v.BankOf(v.Seat))==goal && k.Heading==d.Heading;
             if(d.Unit==0 && (travelling || arrived))
                 Notice(travelling?"Foundry moving. Anchor separately after it stops.":"Foundry at destination. Check anchor clearance.");
             else if(d.Unit!=0 && k.Builder==d.Unit && (travelling || k.Independent && arrived))
@@ -162,11 +162,11 @@ namespace Crossing
             int heading=v.Layout.WorldScale ? choosing ? aimHeading??0 : k.TargetHeading : 0;
             if(!choosing && k.Online)
             {
-                if(fs || k.Independent) Mark(k.Door(v.Layout,v.Seat),"Access");
+                if(fs || k.Independent) Mark(k.Door(v.Layout,v.BankOf(v.Seat)),"Access");
                 if(fs && (k.Rack>0 || k.Builder!=0))
                 {
-                    Mark(k.Door(v.Layout,v.Seat,true),"Unload");
-                    if(k.Rack>0) Mark(k.Ore(v.Layout,v.Seat),"Ore");
+                    Mark(k.Door(v.Layout,v.BankOf(v.Seat),true),"Unload");
+                    if(k.Rack>0) Mark(k.Ore(v.Layout,v.BankOf(v.Seat)),"Ore");
                 }
                 return;
             }

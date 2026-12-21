@@ -483,7 +483,7 @@ namespace Crossing
                 }
                 Stroke(left,near,right,far,Ink,7);
                 Stroke(left,near,right,far,guide,3);
-                for (int bank=0;bank<2;bank++)
+                for (int bank=0;bank<RidgeMap.Banks;bank++)
                 {
                     var p=Project(bank==0 ? west : east,bank==0 ? near : far);
                     if (p.z<=lens.nearClipPlane) continue;

@@ -51,10 +51,11 @@ namespace Crossing
     {
         internal void TakeCommand()
         {
-            if (StagedSource || Map != Arena.Ridge || Tick == 0 || !BothReady || Winner >= 0)
+            if (!Participants.Paired || StagedSource || Map != Arena.Ridge || Tick == 0 || !BothReady || Winner >= 0)
                 throw new InvalidOperationException("Choose a position during a Ridge match.");
             if (Solo) return;
             Solo = true;
+            Participants = RidgeRoster.Pair(sides[0], sides[1], true);
             opponents[0] = opponents[1] = null;
         }
 

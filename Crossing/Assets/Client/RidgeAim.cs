@@ -201,9 +201,9 @@ namespace Crossing
         private RidgeSite? PreviewLot(DuelView v,int x,int y,int heading)
         {
             if (PlacingCampus) return WorksGhost(v,x,y,heading).Footprint(v.Seat,v.Own);
-            if (!positioningOperation) return RidgeSiting.Site(v.Layout,0,v.Seat,placement??Hull.Base,x,y,heading);
+            if (!positioningOperation) return RidgeSiting.Site(v.Layout,0,v.Seat,placement??Hull.Base,x,y,heading,bank:v.BankOf(v.Seat));
             if (SiteOperator(v) is Contact owner && OperationSiteKind(owner,operationSite) is Hull kind)
-                return new RidgeSite(true,operationLoad,v.Seat,kind,x,y,heading,v.Layout.Scale);
+                return new RidgeSite(true,operationLoad,v.Seat,kind,x,y,heading,v.Layout.Scale,bank:v.BankOf(v.Seat));
             return null;
         }
 

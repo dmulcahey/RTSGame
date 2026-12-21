@@ -11,14 +11,14 @@ namespace Crossing
     {
         // Persist finished public geometry, never the generator seed or deployment.
         // The same validated record is handed to the helper and both players.
-        public const int Players = 2, StartsPerBank=3, MaxStarts=Players*StartsPerBank;
+        public const int Banks = 2, StartsPerBank=3, MaxStarts=Banks*StartsPerBank;
         // The pair playing this match is independent of the number of starts.
         // Field 64 encodes withheld slots so a zero-filled plan offers all six.
         public int Capacity => MaxStarts-plan[LandFields];
-        public int Slots(int bank) => (Capacity+Players-1-bank)/Players;
+        public int Slots(int bank) => (Capacity+Banks-1-bank)/Banks;
         public RidgeMap WithCapacity(int count)
         {
-            if(count<Players || count>MaxStarts) throw new ArgumentOutOfRangeException(nameof(count));
+            if(count<Banks || count>MaxStarts) throw new ArgumentOutOfRangeException(nameof(count));
             var raw=(int[])plan.Clone();
             raw[LandFields]=MaxStarts-count;
             return Revised(raw);
@@ -52,7 +52,7 @@ namespace Crossing
             Frontier ? FrontierVersion : Extended ? Version : plan[GapIndex]==0 ? CapacityVersion : SpacingVersion;
         private int GeometryHash(bool legacy=false)
         {
-            int hash=legacy ? 4*31+Players : BoardVersion*31+Capacity;
+            int hash=legacy ? 4*31+Banks : BoardVersion*31+Capacity;
             for (int i=0; i<LandFields; i++) hash=unchecked(hash*16777619 ^ plan[i]);
             if (!legacy && BoardVersion>=SpacingVersion) hash=unchecked(hash*16777619 ^ plan[GapIndex]);
             if(!legacy && Extended) hash=unchecked(hash*16777619 ^ plan[Extension]);
@@ -164,7 +164,7 @@ namespace Crossing
             if (legacy && BoardVersion!=CapacityVersion)
                 throw new InvalidOperationException("Variable spacing requires a newer board format.");
             var line=new StringBuilder();
-            line.Append(legacy ? 4 : BoardVersion).Append(',').Append(legacy ? Players : Capacity);
+            line.Append(legacy ? 4 : BoardVersion).Append(',').Append(legacy ? Banks : Capacity);
             for(int i=0;i<LandFields;i++) line.Append(',').Append(plan[i].ToString(CultureInfo.InvariantCulture));
             if (BoardVersion>=SpacingVersion) line.Append(',').Append(plan[GapIndex].ToString(CultureInfo.InvariantCulture));
             if(Extended) line.Append(',').Append(plan[Extension].ToString(CultureInfo.InvariantCulture));
@@ -183,7 +183,7 @@ namespace Crossing
             if(numbers.Length!=LandFields+2+(extended ? 2 : spaced ? 1 : 0) ||
                (legacy && numbers[1]!="2") ||
                !int.TryParse(numbers[1],NumberStyles.None,CultureInfo.InvariantCulture,out int count) ||
-               count<Players || count>MaxStarts) return false;
+               count<Banks || count>MaxStarts) return false;
             var raw=new int[Fields];
             raw[LandFields]=legacy ? 0 : MaxStarts-count;
             for(int i=0;i<LandFields;i++)

@@ -47,8 +47,7 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        private readonly Queue<CrewInfo>[] honourRoll =
-            { new Queue<CrewInfo>(CrewInfo.RollLimit), new Queue<CrewInfo>(CrewInfo.RollLimit) };
+        private readonly Queue<CrewInfo>[] honourRoll;
 
         // Reading, including a paused view or AI query, cannot create a
         // record or take casualties. Only actual simulation events do so.

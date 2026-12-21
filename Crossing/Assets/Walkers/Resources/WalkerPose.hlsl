@@ -13,6 +13,28 @@ CBUFFER_START(UnityPerMaterial)
     float4 _RidgeScar;
 CBUFFER_END
 
+#if defined(CROSSING_WALKER_INDIRECT)
+// Only the hardware instance index and the current bin identify a visible
+// slot. Neither the display serial nor the position in a report does.
+#define RIDGE_WALKER_INSTANCE_ID uint instanceID : SV_InstanceID;
+#if !defined(SHADER_API_METAL)
+    #define UNITY_INDIRECT_DRAW_ARGS IndirectDrawIndexedArgs
+    #include "UnityIndirect.cginc"
+#endif
+struct RidgeWalkerRow
+{
+    float4 WorldX, WorldY, WorldZ;
+    float4 NormalX, NormalY, NormalZ;
+    float4 State, Deck, Plant, Swing, Support;
+    float4 PreviousX, PreviousY, PreviousZ;
+    float4 PreviousGait, PreviousDeck, PreviousPlant, PreviousSwing, PreviousSupport;
+};
+StructuredBuffer<RidgeWalkerRow> _RidgeWalkerPoses;
+StructuredBuffer<uint> _RidgeWalkerVisible;
+uint _RidgeWalkerFirst, _RidgeWalkerMotionClass;
+static uint ridgeWalkerSlot;
+#else
+#define RIDGE_WALKER_INSTANCE_ID UNITY_VERTEX_INPUT_INSTANCE_ID
 UNITY_INSTANCING_BUFFER_START(WalkerInstance)
     UNITY_DEFINE_INSTANCED_PROP(float, _Stride)
     UNITY_DEFINE_INSTANCED_PROP(float, _Motion)
@@ -23,6 +45,7 @@ UNITY_INSTANCING_BUFFER_START(WalkerInstance)
     UNITY_DEFINE_INSTANCED_PROP(float4, _RidgeSupport)
     UNITY_DEFINE_INSTANCED_PROP(float4, _RidgeDeckPose)
 UNITY_INSTANCING_BUFFER_END(WalkerInstance)
+#endif
 
 float _FieldTime;
 
@@ -34,8 +57,63 @@ struct WalkerVertex
     float4 joint : TEXCOORD0;
     float4 surface : TEXCOORD1;
     float4 detail : TEXCOORD2;
-    UNITY_VERTEX_INPUT_INSTANCE_ID
+    RIDGE_WALKER_INSTANCE_ID
 };
+
+void SetupWalker(WalkerVertex input)
+{
+    #if defined(CROSSING_WALKER_INDIRECT)
+        // One command per bin, always with startInstance zero. As in
+        // RidgePlantPoses, Metal already supplies the bin-local index.
+        #if defined(SHADER_API_METAL)
+            uint instance = input.instanceID;
+        #else
+            InitIndirectDrawArgs(0);
+            uint instance = GetIndirectInstanceID(input.instanceID);
+        #endif
+        ridgeWalkerSlot = _RidgeWalkerVisible[_RidgeWalkerFirst + instance];
+    #else
+        UNITY_SETUP_INSTANCE_ID(input);
+    #endif
+}
+
+float WalkerSerial()
+{
+    #if defined(CROSSING_WALKER_INDIRECT)
+        return _RidgeWalkerPoses[ridgeWalkerSlot].State.w;
+    #else
+        return UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _UnitSerial);
+    #endif
+}
+
+float WalkerLoss()
+{
+    #if defined(CROSSING_WALKER_INDIRECT)
+        return _RidgeWalkerPoses[ridgeWalkerSlot].State.z;
+    #else
+        return UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _RidgeLoss);
+    #endif
+}
+
+float3 WalkerWorld(float3 local)
+{
+    #if defined(CROSSING_WALKER_INDIRECT)
+        RidgeWalkerRow row = _RidgeWalkerPoses[ridgeWalkerSlot];
+        return mul(float3x4(row.WorldX,row.WorldY,row.WorldZ),float4(local,1));
+    #else
+        return TransformObjectToWorld(local);
+    #endif
+}
+
+float3 WalkerNormal(float3 local)
+{
+    #if defined(CROSSING_WALKER_INDIRECT)
+        RidgeWalkerRow row = _RidgeWalkerPoses[ridgeWalkerSlot];
+        return SafeNormalize(mul(local,float3x3(row.NormalX.xyz,row.NormalY.xyz,row.NormalZ.xyz)));
+    #else
+        return TransformObjectToWorldNormal(local);
+    #endif
+}
 
 float2 RotatePlane(float2 value, float2 cosineSine)
 {
@@ -69,7 +147,7 @@ void PoseWalkerAt(inout float3 p, inout float3 n, float4 joint, float4 gait, flo
 
     float travelMeters = gait.x;
     float weight = saturate(gait.y);
-    float serial = UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _UnitSerial);
+    float serial = WalkerSerial();
     float seed = frac(serial * .618034);
     // Heavy uses -1 and -2 for its two articulated levels. The shared
     // positive value 2 remains the nonmoving tactical silhouette.
@@ -275,6 +353,16 @@ void PoseWalkerAt(inout float3 p, inout float3 n, float4 joint, float4 gait, flo
 
 void PoseWalker(inout float3 p, inout float3 n, float4 joint)
 {
+#if defined(CROSSING_WALKER_INDIRECT)
+    RidgeWalkerRow row = _RidgeWalkerPoses[ridgeWalkerSlot];
+    // Policy comes from the mesh actually drawn. A mirror or a cheaper
+    // caster can use a different articulation class for the same actor.
+    float weight = _RidgeWalkerMotionClass == 2 ? 0 : row.State.y;
+    float4 gait = float4(row.State.x,weight,row.State.z,_FieldTime);
+    float4 deck = _RidgeWalkerMotionClass == 1 ? row.Deck : 0;
+    float4 support = _RidgeWalkerMotionClass == 2 ? 0 : row.Support;
+    PoseWalkerAt(p,n,joint,gait,deck,support,row.Plant,row.Swing);
+#else
     float4 gait = float4(UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _Stride),
                          UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _Motion),
                          UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _RidgeLoss), _FieldTime);
@@ -282,6 +370,7 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
                  UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _RidgeSupport),
                  UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _HeavyPlant),
                  UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _HeavySwing));
+#endif
 }
 
 struct WalkerDepth
@@ -292,11 +381,11 @@ struct WalkerDepth
 
 WalkerDepth DepthVertex(WalkerVertex input)
 {
-    UNITY_SETUP_INSTANCE_ID(input);
+    SetupWalker(input);
     PoseWalker(input.positionOS, input.normalOS, input.joint);
     WalkerDepth output;
-    output.positionCS = TransformObjectToHClip(input.positionOS);
-    output.normalWS = TransformObjectToWorldNormal(input.normalOS);
+    output.positionCS = TransformWorldToHClip(WalkerWorld(input.positionOS));
+    output.normalWS = WalkerNormal(input.normalOS);
     return output;
 }
 

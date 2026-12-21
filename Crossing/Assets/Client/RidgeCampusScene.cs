@@ -11,17 +11,18 @@ namespace Crossing
     {
         private readonly Transform root;
         private readonly Material works;
-        private readonly Renderer[,][] parts=new Renderer[2,5][];
-        private readonly Transform?[,] shapes=new Transform?[2,5];
-        private readonly RidgeCampusArt.RunningGear[] gear={new(),new()};
-        private readonly Transform?[] ore=new Transform?[2],load=new Transform?[2],scar=new Transform?[2];
+        private readonly Renderer[,][] parts=new Renderer[RidgeCapacity.PairedSeats,5][];
+        private readonly Transform?[,] shapes=new Transform?[RidgeCapacity.PairedSeats,5];
+        private readonly RidgeCampusArt.RunningGear[] gear=new RidgeCampusArt.RunningGear[RidgeCapacity.PairedSeats];
+        private readonly Transform?[] ore=new Transform?[RidgeCapacity.PairedSeats],load=new Transform?[RidgeCapacity.PairedSeats],scar=new Transform?[RidgeCapacity.PairedSeats];
         private readonly (int survey,string revision,int part,int x,int y,int heading,bool scaled,bool mine)?[] poses=
-            new (int,string,int,int,int,int,bool,bool)?[2];
+            new (int,string,int,int,int,int,bool,bool)?[RidgeCapacity.PairedSeats];
         private bool fog;
         private RidgeScaleSnapshot scale=RidgeScale.Default;
         internal RidgeCampusScene(Transform parent,Material works)
         {
             this.works=works;
+            for(int i=0;i<gear.Length;i++) gear[i]=new RidgeCampusArt.RunningGear();
             root=new GameObject("Reach | industrial supports"){layer=8}.transform;
             root.SetParent(parent,false);
         }
@@ -78,7 +79,7 @@ namespace Crossing
                 .ToWorld(0,-offset);
         }
 
-        private void PlaceOre(RidgeMap map,int seat,CampusReport k,(int X,int Y) point)
+        private void PlaceOre(RidgeMap map,int seat,int bank,CampusReport k,(int X,int Y) point)
         {
             if(ore[seat]==null)
             {
@@ -86,7 +87,7 @@ namespace Crossing
                 var floor=ore[seat]!.Find("Load");
                 load[seat]=RidgeKit.Place(floor,"AssayAlloy",Vector3.zero,works);
             }
-            var source=k.Ore(map,seat);
+            var source=k.Ore(map,bank);
             var tray=ore[seat]!;
             tray.localScale=k.WorldScale?RidgeKit.Factor("Campus-Ore",map.Scale):Vector3.one;
             if(k.WorldScale)
@@ -121,7 +122,7 @@ namespace Crossing
 
         internal void Present(DuelView? view)
         {
-            if(view==null || view.HomeWorks.Phase==SitePhase.None)
+            if(view==null || view.SeatCount!=RidgeCapacity.PairedSeats || view.HomeWorks.Phase==SitePhase.None)
             {
                 foreach(var train in gear)train.Report(0,-1,SitePhase.None,Vector3.zero);
                 Array.Clear(poses,0,poses.Length);
@@ -134,7 +135,7 @@ namespace Crossing
             {
                 // Car and shaft share an authored sill. Retire the hierarchy
                 // as a unit so an absolute fit cannot compound its old scale.
-                for (int seat=0;seat<2;seat++)
+                for (int seat=0;seat<view.SeatCount;seat++)
                     for (int part=0;part<5;part++)
                     {
                         var old=shapes[seat,part];
@@ -149,11 +150,12 @@ namespace Crossing
                 scale=map.Scale;
                 Array.Clear(poses,0,poses.Length);
             }
-            for(int s=0;s<2;s++)
+            for(int s=0;s<view.SeatCount;s++)
             {
                 bool own=s==view.Seat;
-                var k=own?view.HomeWorks:view.AwayWorks;
-                bool shop=(own?view.Own:view.Rival)==Side.FarShore;
+                int bank=view.BankOf(s);
+                var k=view.WorksFor(s);
+                bool shop=view.FactionOf(s)==Side.FarShore;
                 bool visible=k.Phase!=SitePhase.None;
                 // A pending CU crew order leaves the physical terrace and
                 // its linked service wing here until the report switches.
@@ -169,7 +171,7 @@ namespace Crossing
                 Show(scar[s],offline);
                 if(!visible){poses[s]=null;continue;}
                 var host=Shape(s,part);
-                var point=k.Point(map,s);
+                var point=k.Point(map,bank);
                 // Public service-edge queries traverse survey obstacles.
                 // Resolve once per actual site, never once per rendered frame.
                 var pose=(survey:map.Fingerprint,revision:map.Scale.PhysicalRevision,part,x:point.X,y:point.Y,heading:k.Heading,scaled:k.WorldScale,mine);
@@ -181,14 +183,14 @@ namespace Crossing
                     if(map.FreePlacement && part!=0)
                         floor.y=k.Footprint(s,shop?Side.FarShore:Side.Custodians).Grade(map).Low*.001f;
                     RidgeSpecialistFit.Resize(host,Fit(part,k.WorldScale,map.Scale));
-                    host.SetLocalPositionAndRotation(floor,Entrance(map,k,s,part,point));
+                    host.SetLocalPositionAndRotation(floor,Entrance(map,k,bank,part,point));
                     if(linked)
                     {
                         var service=Shape(s,3);
                         RidgeSpecialistFit.Resize(service,Fit(3,k.WorldScale,map.Scale));
-                        service.localPosition=Ground(map,map.Campus(s,3));
+                        service.localPosition=Ground(map,map.Campus(bank,3));
                     }
-                    if(mine)PlaceOre(map,s,k,point);
+                    if(mine)PlaceOre(map,s,bank,k,point);
                     poses[s]=pose;
                 }
                 if(part==0)
@@ -196,7 +198,7 @@ namespace Crossing
                     if(map.FreePlacement)gear[s].Observe(view.Tick,view.Seat,k.Phase,point,k.Heading,host.localScale,k.WorldScale);
                     else
                     {
-                        var a=map.Campus(s,0);var b=map.Campus(s,1);
+                        var a=map.Campus(bank,0);var b=map.Campus(bank,1);
                         gear[s].Report(view.Tick,view.Seat,k.Phase,new Vector3(b.X-a.X,0,a.Y-b.Y));
                     }
                 }
@@ -216,18 +218,18 @@ namespace Crossing
         // the same transformed meshes at both LODs, with no simulation collider.
         internal bool Pick(DuelView view,Ray ray)
         {
-            if(view.HomeWorks.Phase==SitePhase.None || !root.gameObject.activeInHierarchy) return false;
-            for(int seat=0;seat<2;seat++)
+            if(view.SeatCount!=RidgeCapacity.PairedSeats || view.HomeWorks.Phase==SitePhase.None || !root.gameObject.activeInHierarchy) return false;
+            for(int seat=0;seat<view.SeatCount;seat++)
             {
-                var report=seat==view.Seat?view.HomeWorks:view.AwayWorks;
+                var report=view.WorksFor(seat);
                 if(report.Phase==SitePhase.None)continue;
-                int current=Part(report,(seat==view.Seat?view.Own:view.Rival)==Side.FarShore);
+                int current=Part(report,view.FactionOf(seat)==Side.FarShore);
                 if(poses[seat] is not { } shown || shown.survey!=view.Layout.Fingerprint || shown.revision!=view.Layout.Scale.PhysicalRevision ||
                     shown.part!=current || shown.scaled!=report.WorldScale)continue;
                 // A moving report can arrive before the next rendered frame.
                 // Pick the published kit at the position the player can see.
                 if(report.Phase!=SitePhase.Moving && (shown.heading!=report.Heading ||
-                    (current!=0 || report.WorldScale) && (shown.x,shown.y)!=report.Point(view.Layout,seat)))continue;
+                    (current!=0 || report.WorldScale) && (shown.x,shown.y)!=report.Point(view.Layout,view.BankOf(seat))))continue;
                 for(int i=0;i<5;i++)
                 {
                     if(i!=current && !(i==3 && current==2))continue;

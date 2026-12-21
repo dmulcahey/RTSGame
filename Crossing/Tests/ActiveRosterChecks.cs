@@ -1,0 +1,326 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        // A staged cut begins after the real simultaneous deployment. Keep the
+        // headquarters, leads, guards and harvesters. No actor or order is
+        // injected once the recording starts.
+        internal void StageWatchRoster(int active)
+        {
+            using var edit=new Scenario.Edit(this);
+            int[] need=Enumerable.Range(0,SeatCount)
+                .Select(i=>active/SeatCount+(i<active%SeatCount ? 1 : 0)).ToArray();
+            int missing=active;
+            var field=CurrentPassages;
+            // The dense mixed ranks and 200 mm first stride come from the
+            // 50k placement control. Resolve actual clearances at this scale.
+            const int stride=200;
+            Hull[] ranks={Hull.Patrol,Hull.Patrol,Hull.Scout,Hull.Worker,
+                Hull.Worker,Hull.Worker,Hull.Worker,Hull.Scout,Hull.Worker,
+                Hull.Scout,Hull.Heavy,Hull.Worker,Hull.Worker,Hull.Worker,Hull.Worker,Hull.Worker};
+            var kinds=ranks.Distinct().ToArray();
+            var half=kinds.ToDictionary(k=>k,k=>kinds.Max(other=>
+                Scale.Gap(k,other)-Scale.Gap(other,other)/2));
+            int bucket=kinds.Append(Hull.Lead).Max(k=>kinds.Max(j=>Scale.Gap(k,j)))+2*stride;
+            var occupied=new Dictionary<(int,int),List<(Hull Kind,int Left,int Right,int Y)>>();
+            bool Reserve(Hull kind,int x,int y,int target)
+            {
+                int left=Math.Min(x,target),right=Math.Max(x,target);
+                int col=(x-RidgeLayout.MinX)/bucket,row=(y-layout.Top)/bucket;
+                for(int i=col-1;i<=col+1;i++)
+                for(int j=row-1;j<=row+1;j++)
+                {
+                    if(!occupied.TryGetValue((i,j),out var lanes)) continue;
+                    foreach(var other in lanes)
+                    {
+                        long dx=Math.Max(0,Math.Max(left-other.Right,other.Left-right));
+                        long dy=y-other.Y, gap=Scale.Gap(kind,other.Kind);
+                        if(dx*dx+dy*dy<gap*gap) return false;
+                    }
+                }
+                if(!occupied.TryGetValue((col,row),out var cell))
+                    occupied.Add((col,row),cell=new());
+                cell.Add((kind,left,right,y));
+                return true;
+            }
+            foreach(var u in units)
+            {
+                if(!RidgeStats.Mobile(u.Kind)) continue;
+                if(!Reserve(u.Kind,u.MapX,u.MapY,u.MapX))
+                    throw new InvalidDataException("Opening crews overlap.");
+                need[u.Seat]--;
+                missing--;
+            }
+            if(need.Any(n=>n<1)) throw new ArgumentException("Each seat needs room for a front patrol.");
+
+            var marches=new List<(int Seat,Directive Order)>(missing);
+            bool Add(int seat,Hull kind,int x,int y,int direction)
+            {
+                int target=x+direction*stride;
+                if(!RidgeConvoy.Clear(field,kind,x,y,target,y) ||
+                    !RidgeConvoy.Clear(TravelFor(seat),kind,x,y,target,y) ||
+                    RampOccupied(kind,x,y) || !Reserve(kind,x,y,target)) return false;
+                var actor=RidgeAdd(seat,kind,(x,y));
+                marches.Add((seat,new Directive(Maneuver.March,actor.Id,target,y,flags:OrderFlags.Direct)));
+                --need[seat];
+                --missing;
+                return true;
+            }
+
+            // A contested bridge gives even the smallest cohort immediate
+            // contact. Everyone else moves on independent swept lanes.
+            int pitch=2*half[Hull.Patrol]+stride;
+            for(int seat=0;seat<SeatCount;seat++)
+            {
+                int dx=(2*seat+1-SeatCount)*pitch/2;
+                if(!Add(seat,Hull.Patrol,RidgeLayout.OriginX+dx,layout.MainY,Math.Sign(dx)))
+                    throw new InvalidOperationException($"No legal patrol lane for participant {seat}.");
+            }
+
+            // Stagger equal-width ranks, reserving the entire forward stride
+            // even if a neighbour stops. Finish the rows nearest the crossing
+            // first and keep opposing armies away from the opening HQs.
+            var rows=new List<(Hull Kind,int Y,int Pitch,int Start)>();
+            int cursor=layout.Top,previous=0;
+            for(int rank=0;cursor<layout.Bottom;rank++)
+            {
+                Hull kind=ranks[rank%ranks.Length];
+                int radius=half[kind],step=2*radius+stride;
+                int y=cursor+radius;
+                if(previous==radius)
+                {
+                    long dx=step/2-stride;
+                    y=cursor-radius+(int)Math.Ceiling(Math.Sqrt(4L*radius*radius-dx*dx));
+                }
+                int start=RidgeLayout.Bank+radius+(rank%2)*(step/2);
+                rows.Add((kind,y,step,start));
+                previous=radius;
+                cursor=y+radius;
+            }
+            var bases=units.Where(u=>u.Kind==Hull.Base).ToArray();
+            int sector=2*Config.Sight(Hull.Patrol);
+            foreach(var row in rows.OrderBy(r=>Math.Abs(r.Y-layout.MainY)))
+            {
+                if(missing==0) break;
+                for(int offset=row.Start;offset<layout.LandMargin-stride && missing>0;offset+=row.Pitch)
+                for(int bank=0;bank<RidgeMap.Banks && missing>0;bank++)
+                {
+                    int sign=bank==0 ? -1 : 1;
+                    int x=RidgeLayout.OriginX+sign*offset;
+                    int seat=(bank+offset/sector+(row.Y-layout.Top)/sector)%SeatCount;
+                    while(need[seat]==0) seat=(seat+1)%SeatCount;
+                    // Assign nearby reinforcements to their local garrison.
+                    // Sites sharing a neighbourhood cannot host hostile starts.
+                    bool near=false, contested=false;
+                    foreach(var h in bases)
+                    {
+                        if(Distance2(h,x,row.Y)>=(long)sector*sector) continue;
+                        if(near) { contested=true; break; }
+                        seat=h.Seat;
+                        near=true;
+                    }
+                    if(contested || need[seat]==0) continue;
+                    Add(seat,row.Kind,x,row.Y,sign);
+                }
+            }
+            if(missing!=0) throw new InvalidOperationException(
+                $"Only {active-missing}/{active} legal mobile lanes on {layout.Code}. Missing per seat {string.Join(',',need)}.");
+            InvalidateDerived();
+            RefreshBuildings();
+            foreach(var (seat,order) in marches)
+                if(!Apply(seat,order)) throw new InvalidOperationException($"Rejected staged march for actor {order.Unit}.");
+            Inherit(true,SourceSeed);
+        }
+    }
+
+    public static partial class DuelChecks
+    {
+        // The integrated profile owns the qualification ladder. A smaller
+        // installed profile must refuse at admission, before allocating lanes.
+        internal static RecordedMatch ActiveRoster(int active,int participants,int ticks)
+        {
+            const int seed=68231;
+            if(participants!=RidgeCapacity.PairedSeats && participants!=RidgeCapacity.Participants)
+                throw new ArgumentOutOfRangeException(nameof(participants));
+            if(ticks<1) throw new ArgumentOutOfRangeException(nameof(ticks));
+            var standard=RidgeConfig.Standard;
+            int limit=RidgeCapacity.MobilePerSeat(participants,RidgeCapacity.Default);
+            if(active/participants<standard.StartingWorkers+standard.StartingGuards+2 ||
+                active>(long)participants*limit) throw new ArgumentOutOfRangeException(nameof(active),
+                $"Need a lead, opening crews and a front patrol per seat. Installed limit is {limit} per seat.");
+            int capacity=(active+participants-1)/participants;
+            if(!standard.TrySet(RidgeConfig.IndexOf("capacity"),capacity,out var rules))
+                throw new ArgumentException("Invalid mobile capacity.");
+            if(!RidgeMap.TryRollBoard(seed,false,rules.CoverCount,null,out var map))
+                throw new InvalidOperationException("No playable integrated survey.");
+            var roster=new RidgeRoster(MatchFixtures.People(participants,computers:true));
+            var game=new Duel(new RidgeDeployment(roster,map,rules));
+            // Nearby deployments can exchange fire at tick one. Open every
+            // audience before the first step so their event streams agree.
+            game.OpenAudience();
+            game.WatchTick();
+            int openingShots=game.WatchSerial(RidgeWatch.All);
+            game.StageWatchRoster(active);
+            using var recording=Scenario.Record(game,watch:true);
+            for(int i=0;i<ticks && game.Winner<0;i++) game.WatchTick();
+            var match=recording.Capture();
+            Require(match.StagedAtStart && match.StartTick==1 && match.EndTick-match.StartTick==ticks &&
+                game.WatchSerial(RidgeWatch.All)>openingShots && match.Inputs.All(i=>
+                    i.Origin is InputOrigin.Controller or InputOrigin.Decision),
+                "Staged Watch stopped early, had no combat or accepted a non-AI input.");
+            return match;
+        }
+
+        internal static object WorkloadReference(RidgeWatchWorkload workload,Duel end)
+        {
+            var full=end.WatchReport(RidgeWatch.All);
+            return new {
+                version=1,active=workload.Active,seats=workload.SeatCount,rate=Duel.Rate,
+                startTick=workload.StartTick,endTick=workload.EndTick,firstApplied=0,applied=workload.InputCount,
+                decisions=workload.Decisions,controllers=workload.Controllers,seed=workload.Seed,survey=workload.Survey,
+                board=workload.Board,rules=workload.Rules,staged=workload.Staged,paired=workload.Paired,
+                controller=workload.Controller,winner=workload.Winner,draw=RidgeOutcome.Draw,
+                moved=workload.Moved(full),events=workload.EventDelta(full),mobile=workload.Mobile(full),
+                sourceSha256=workload.SourceSha256,canonicalHash=workload.CanonicalHash,
+                openingFingerprint=workload.OpeningFingerprint,finalFingerprint=workload.FinalFingerprint,
+                fullHash=workload.FullDigest(full),seatsHash=Enumerable.Range(0,workload.SeatCount)
+                    .Select(seat=>ScenarioFiles.Hash(SeatPacket(end.View(seat)))).ToArray()
+            };
+        }
+
+        // Independently check the small replay cut. Compare each pair of
+        // horizontal segments directly, without the staging grid or its radii.
+        private static bool ClearRosterCut(RidgeMap field,Contact[] actors)
+        {
+            foreach(var a in actors)
+            {
+                if(a.Y!=a.TargetY || !RidgeConvoy.Clear(field,a.Kind,a.X,a.Y,a.TargetX,a.TargetY))
+                    return false;
+                foreach(var b in actors)
+                {
+                    if(a==b) continue;
+                    int gap=field.Scale.Gap(a.Kind,b.Kind);
+                    if(RidgeFleet.Obstructs(b.X,b.Y,a.X,a.Y,a.TargetX,a.TargetY,gap) ||
+                        RidgeFleet.Obstructs(b.TargetX,b.TargetY,a.X,a.Y,a.TargetX,a.TargetY,gap))
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        internal static void ActiveRosterChecks()
+        {
+            const int active=100,ticks=2;
+            foreach(int participants in new[]{RidgeCapacity.PairedSeats,RidgeCapacity.Participants})
+            {
+                static void Reject(int count,int seats,int duration,string parameter)
+                {
+                    try { ActiveRoster(count,seats,duration); }
+                    catch(ArgumentOutOfRangeException e) when(e.ParamName==parameter) { return; }
+                    throw new Exception("Admitted invalid Watch fixture "+parameter);
+                }
+                int limit=RidgeCapacity.MobilePerSeat(participants,RidgeCapacity.Default);
+                Reject(participants*limit+1,participants,ticks,"active");
+                Reject(active,participants,0,"ticks");
+                Reject(active,participants+1,ticks,"participants");
+                var bytes=ActiveRoster(active,participants,ticks).Encode();
+                var history=RecordedMatch.Read(bytes);
+                history.Verify();
+                RejectRecording(()=>RecordedMatch.Decode(bytes),"staged Watch player import");
+                RejectRecording(()=>new RidgeWatch(history),"staged ordinary Watch");
+                var opening=history.Window(history.StartTick,history.StartTick,0,0);
+                var recovery=opening.Encode();
+                RidgeWatchWorkload.VerifySaved(opening,recovery);
+                RidgeWatchWorkload.VerifySaved(history,bytes);
+                RejectRecording(()=>RidgeWatchWorkload.VerifySaved(history,recovery),"truncated completion as recovery");
+                recovery[recovery.Length/2]^=1;
+                RejectRecording(()=>RidgeWatchWorkload.VerifySaved(opening,recovery),"corrupt staged recovery");
+                void BadCut(byte[] data,int count,int seats,int steps,string label) =>
+                    RejectRecording(()=>RidgeWatchWorkload.Read(data,count,seats,steps),label);
+                // A player can submit the exact same order and reach the same
+                // state. The input provenance must still fail both validators.
+                var altered=history.Inputs.ToArray();
+                int command=Array.FindIndex(altered,input=>input.Origin==InputOrigin.Controller);
+                Require(command>=0,"No controller orders in the activity control.");
+                var oldCommand=altered[command];
+                altered[command]=new MatchInput(oldCommand.Tick,oldCommand.Seat,oldCommand.Order,
+                    InputOrigin.Player,oldCommand.Accepted);
+                var forged=new RecordedMatch(altered,history.Marks,history.SnapshotEvery,
+                    history.FingerprintEvery,history.Seed,true,history.Scale);
+                forged.Verify();
+                var changed=forged.Encode();
+                BadCut(changed,active,participants,ticks,"player order relabelled as an AI workload");
+                RejectRecording(()=>RidgeWatchWorkload.VerifySaved(history,changed),"changed input with identical final state");
+                BadCut(bytes,active-1,participants,ticks,"incorrect opening total");
+                BadCut(bytes,active,participants==RidgeCapacity.PairedSeats ? RidgeCapacity.Participants :
+                    RidgeCapacity.PairedSeats,ticks,"incorrect participant count");
+                BadCut(bytes,active,0,ticks,"missing participant count");
+                BadCut(bytes,0,participants,ticks,"missing mobile total");
+                BadCut(bytes,active,participants,0,"missing duration");
+                BadCut(bytes,active,participants,ticks-1,"short duration");
+                BadCut(history.Window(history.StartTick+1,history.EndTick).Encode(),active,participants,ticks-1,
+                    "wrong opening epoch");
+                BadCut(history.Window(history.StartTick,history.EndTick).Encode(),active,participants,ticks,
+                    "same-tick opening after the AI inputs");
+                var workload=new RidgeWatchWorkload(bytes,active,participants,ticks,out var end);
+                var watch=workload.Open(out var journal);
+                using var owner=journal;
+                Require(watch.Tick==history.StartTick && watch.Applied==0 && !watch.Playback &&
+                    workload.Decisions>=participants && workload.Decisions+workload.Controllers==history.InputCount &&
+                    workload.SourceSha256==ScenarioFiles.Hash(bytes).ToLowerInvariant(),"Wrong live opening cursor.");
+                RejectRecording(()=>workload.Validate(watch,owner),"premature worker completion");
+                var initial=watch.Observe(RidgeWatch.All);
+                var crews=initial.Units.Where(c=>RidgeStats.Mobile(c.Kind)).ToDictionary(c=>c.Id);
+                Require(initial.PublicAudience && crews.Count==active && watch.SeatCount==participants &&
+                    initial.Config.Capacity==(active+participants-1)/participants &&
+                    crews.Values.All(c=>c.Health>0),"Incorrect active opening.");
+                var lanes=crews.Values.ToArray();
+                Require(ClearRosterCut(initial.Layout,lanes),"Restored Watch lanes intersect.");
+                lanes[0]=lanes[1].Fork();
+                Require(!ClearRosterCut(initial.Layout,lanes),"Accepted overlapping Watch lanes.");
+                for(int seat=0;seat<participants;seat++)
+                {
+                    var view=watch.Observe(seat);
+                    int expected=active/participants+(seat<active%participants ? 1 : 0);
+                    var counts=RidgeRecruitment.From(view);
+                    Require(initial.Participants[seat].Controller==RidgeController.Computer &&
+                        counts.Mobile==expected && counts.Occupied==expected &&
+                        history.Inputs.Any(i=>i.Seat==seat && i.Origin==InputOrigin.Decision),
+                        $"Wrong population or missing AI decision on seat {seat}.");
+                }
+                RejectRecording(()=>workload.FullDigest(initial),"stale Full observation");
+                watch.PollLive((ticks*1_000_000L+Duel.Rate-1)/Duel.Rate);
+                watch.DrainLive();
+                watch.PollLive(1);
+                var replay=workload.Validate(watch,owner);
+                var after=watch.Observe(RidgeWatch.All);
+                Require(after.Tick==history.EndTick && after.Events.Any(hit=>hit.Tick>initial.Tick && hit.Damage>0) &&
+                    after.Units.Any(c=>crews.TryGetValue(c.Id,out var old) && (c.X!=old.X || c.Y!=old.Y)),
+                    "Watch worker produced no movement or damage.");
+                Require(replay.Encode().SequenceEqual(bytes),"Fresh worker changed AI inputs or authoritative state.");
+                var full=end.WatchReport(RidgeWatch.All);
+                string observed=workload.FullDigest(after);
+                Require(observed==workload.FullDigest(full) && workload.Moved(after)>0 &&
+                    workload.EventDelta(after)>0 && workload.Mobile(after)>=workload.Moved(after),
+                    "Full worker observation diverged or is idle.");
+                RejectRecording(()=>workload.FullDigest(watch.Observe(0)),"private seat as Full");
+                var incomplete=full.WithEvents(full.Events);
+                incomplete.Units=full.Units.Skip(1).ToArray();
+                Require(observed!=workload.FullDigest(incomplete) &&
+                    observed!=workload.FullDigest(full.WithEvents(Array.Empty<BattleEvent>())),
+                    "Full digest accepted missing contacts or events.");
+                for(int seat=0;seat<participants;seat++)
+                    Require(SeatPacket(watch.Observe(seat)).SequenceEqual(SeatPacket(end.View(seat))),
+                        $"Private worker report diverged on seat {seat}.");
+                Console.WriteLine($"PASS staged {active} mobile actors, {participants} AI seats, tick {history.StartTick} to {after.Tick}, " +
+                    $"movement, damage, private reports, replay and worker {history.FinalFingerprint}");
+            }
+        }
+    }
+}

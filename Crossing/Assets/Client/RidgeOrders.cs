@@ -31,7 +31,7 @@ namespace Crossing
                 new Order(Target,Action,X,Y,Eligible,Hint,WorkerId,Revision,Heading,flags);
         }
 
-        private static bool Active(DuelView v) => v.Map==Arena.Ridge && v.Tick>0 && v.Winner<0;
+        private static bool Active(DuelView v) => v.Map==Arena.Ridge && v.Tick>0 && v.Winner<0 && !v.PublicAudience && v.InPlay(v.Seat);
         private static bool Includes(IReadOnlyCollection<int> ids,int id)
         {
             if (ids is HashSet<int> set) return set.Contains(id);
@@ -42,6 +42,11 @@ namespace Crossing
         private static bool Selected(DuelView v,IReadOnlyCollection<int> ids,Contact c) =>
             c.Seat==v.Seat && c.Health>0 && c.BuildTicks==0 && Includes(ids,c.Id);
 
+        // A control grant covers movement and attacks only. Production,
+        // construction, cargo and other private orders still require ownership.
+        private static bool Commandable(DuelView v,IReadOnlyCollection<int> ids,Contact c) =>
+            RidgeSelection.CanSelect(v,c) && c.BuildTicks==0 && Includes(ids,c.Id);
+
         // Placement mode represents a kind. The final click resolves the
         // actual site. A busy forward pad cannot disable an empty inland one.
         internal static int PadFor(DuelView v,Hull kind)
@@ -50,7 +55,7 @@ namespace Crossing
             int fallback=-1,open=-1;
             for (int pad=0;pad<RidgeLayout.PadCount;pad++)
             {
-                if (!RidgeLayout.Allowed(v.Seat,v.HomePad,pad) || RidgeLayout.Structure(pad)!=kind) continue;
+                if (!RidgeLayout.Allowed(v.BankOf(v.Seat),v.HomePad,pad) || RidgeLayout.Structure(pad)!=kind) continue;
                 fallback=pad;
                 bool busy=false,resume=false;
                 foreach(var u in v.Units)
@@ -223,7 +228,7 @@ namespace Crossing
         internal static Order Build(DuelView v,IReadOnlyCollection<int> ids,int pad,Hull? requested=null)
         {
             if (v.Layout.FreePlacement) return new Order("Choose a building, then click the ground.");
-            if (!Active(v) || (uint)pad>=RidgeLayout.PadCount || !RidgeLayout.Allowed(v.Seat,v.HomePad,pad))
+            if (!Active(v) || (uint)pad>=RidgeLayout.PadCount || !RidgeLayout.Allowed(v.BankOf(v.Seat),v.HomePad,pad))
                 return new Order("Choose an available pad on your bank.");
             Hull kind=RidgeLayout.Structure(pad);
             if (requested.HasValue && requested!=kind)
@@ -363,7 +368,7 @@ namespace Crossing
                         new Order(target,Maneuver.Gather,node,0,workers,"Return the last load to a working depot");
                 if (wet) return workers==0 ? new Order("Select a skimmer to recover alloy here.") :
                     new Order(target,Maneuver.Gather,node,0,workers,$"Recover alloy   ·   {workers} selected   ·   Return to dock");
-                if(workers==0 && (v.Layout.Site(node).Seat==v.Seat || v.Layout.FreePlacement && v.Observed(node)))
+                if(workers==0 && (v.Layout.Site(node).Seat==v.BankOf(v.Seat) || v.Layout.FreePlacement && v.Observed(node)))
                 {
                     int supply=0;
                     foreach(var u in v.Units)
@@ -395,9 +400,10 @@ namespace Crossing
                 if (picked.Seat==v.Seat && picked.Health<picked.Maximum) return Repair(v,ids,picked);
                 if (picked.Seat==v.Seat)
                     return new Order($"Left-click to select {Name(picked.Kind)}   ·   {picked.Health} / {picked.Maximum} HP");
+                if (!v.Hostile(picked.Seat)) return new Order("Choose a hostile target.");
                 int attackers=0;
                 foreach (var u in v.Units)
-                    if (Selected(v,ids,u) && CanAttack(v,u,picked)) attackers++;
+                    if (Commandable(v,ids,u) && CanAttack(v,u,picked)) attackers++;
                 if (attackers==0) return new Order("Select fighters or an armed building in range.");
                 return new Order(target,Maneuver.Attack,picked.Id,0,attackers,
                     $"Attack {Name(picked.Kind)}   ·   {picked.Health} / {picked.Maximum} HP");
@@ -409,14 +415,14 @@ namespace Crossing
             Contact? mover=null;
             foreach (var u in v.Units)
             {
-                if (!Selected(v,ids,u)) continue;
+                if (!Commandable(v,ids,u)) continue;
                 if (RidgeStats.Mobile(u.Kind) && !RidgeStats.Marine(u.Kind))
                 {
                     string need=RidgeActions.MarchNeed(v,u);
                     if (need.Length==0) { mobile++; mover=u; }
                     else held??=need;
                 }
-                if (LandRally(u.Kind)) producers++;
+                if (u.Seat==v.Seat && LandRally(u.Kind)) producers++;
             }
             if (mobile==1 && mover!=null && !PointFits(v.Layout,mover.Kind,target.X,target.Y))
                 return new Order($"Choose wider ground for {Name(mover.Kind)}.");
@@ -499,7 +505,7 @@ namespace Crossing
             int count=0;
             foreach (var u in v.Units)
             {
-                if (!Selected(v,ids,u)) continue;
+                if (!(current.Action==Maneuver.Attack ? Commandable(v,ids,u) : Selected(v,ids,u))) continue;
                 bool eligible=current.Action switch
                 {
                     Maneuver.Gather=>v.Layout.WetNode(current.X) ?
@@ -538,16 +544,16 @@ namespace Crossing
             long sx=0,sy=0;
             foreach (var unit in view.Units)
             {
-                if (unit.Seat!=view.Seat || unit.Health<=0 || !RidgeStats.Mobile(unit.Kind) ||
+                if (!RidgeSelection.CanSelect(view,unit) || !RidgeStats.Mobile(unit.Kind) ||
                     RidgeStats.Marine(unit.Kind)!=water) continue;
-                if (Selected(view,ids,unit) && (water || RidgeActions.MarchNeed(view,unit).Length==0))
+                if (Commandable(view,ids,unit) && (water || RidgeActions.MarchNeed(view,unit).Length==0))
                 {
                     if (unit.Kind==Hull.Lead) pending.Insert(0,unit);
                     else pending.Add(unit);
                     sx+=unit.X;
                     sy+=unit.Y;
                 }
-                else if (!view.Layout.WorldScale || !water && !exact && ids.Count>=minimum)
+                else if (unit.Seat==view.Seat && (!view.Layout.WorldScale || !water && !exact && ids.Count>=minimum))
                     reserved.Add((unit.TargetX,unit.TargetY,unit.Kind));
             }
             if (pending.Count==0) return 0;
@@ -671,7 +677,7 @@ namespace Crossing
                 {
                     0=>(a,b),1=>(-b,a),2=>(-a,-b),_=>(b,-a)
                 };
-                int tx=x+(view.Seat==0 ? -dx : dx)*pitch,ty=y+dy*pitch;
+                int tx=x+(view.BankOf(view.Seat)==0 ? -dx : dx)*pitch,ty=y+dy*pitch;
                 if (MarchBlocked(view,tx,ty,water)) continue;
                 Array.Clear(fit,0,fit.Length);
                 int best=-1;

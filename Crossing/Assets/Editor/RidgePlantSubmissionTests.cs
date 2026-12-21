@@ -111,6 +111,24 @@ namespace Crossing.Editor
             markers.Resolve(true);
             markers.Resolve(false);
             Check(!markers.Complete && markers.Pending==0,"Later success hid a failed readback.");
+            int releases=0;
+            markers.Close(()=>releases++);
+            markers.Close(()=>releases++);
+            Check(releases==1,"Retirement did not release a failed page exactly once.");
+            markers=new Stream.Markers();
+            markers.Submit();
+            markers.Submit();
+            markers.Close(()=>releases++);
+            markers.Resolve(true);
+            Check(releases==1 && markers.Pending==1,"Released before the final callback.");
+            markers.Resolve(false);
+            Check(releases==2 && !markers.Complete,"Retired storage became writable.");
+            bool rejected=false;
+            try { markers.Submit(); } catch(ObjectDisposedException) { rejected=true; }
+            Check(rejected,"A closed holder accepted another reader.");
+            rejected=false;
+            try { markers.Resolve(false); } catch(InvalidOperationException) { rejected=true; }
+            Check(rejected && releases==2,"A duplicate callback released the same holder twice.");
         }
 
 #if UNITY_INCLUDE_TESTS
@@ -326,14 +344,22 @@ namespace Crossing.Editor
                 !RidgePlanting.Submissions.FitsTable(RidgePlanting.Capacity,bytes-1) &&
                 !RidgePlanting.Submissions.FitsTable(RidgePlanting.Capacity+1,bytes) &&
                 !RidgePlanting.Submissions.FitsTable(int.MaxValue,int.MaxValue),"Plant buffer overflow.");
+            // Two packed 3x4 columns per pose and a zero-filled two-matrix
+            // header. The last indexed row must fit the raw buffer exactly.
+            const int packed=(2+2*RidgePlanting.Capacity)*12*sizeof(float);
+            Check(RidgePlanting.FitsGroup(RidgePlanting.Capacity,packed) &&
+                !RidgePlanting.FitsGroup(RidgePlanting.Capacity,packed-1) &&
+                !RidgePlanting.FitsGroup(RidgePlanting.Capacity+1,packed) &&
+                !RidgePlanting.FitsGroup(0,packed) && !RidgePlanting.FitsGroup(int.MaxValue,long.MaxValue),
+                "BRG row arithmetic exceeded the buffer.");
             Check(!Stream.Normals.TryAffine(default,out _),"Degenerate plant pose admitted.");
             var normals=Stream.Normals.Of(m);
             Check(normals.X.x==-12 && normals.X.y==2 && normals.Y.y==8 && normals.Z.z==6,
                 "Signed inverse transpose changed.");
         }
 
-        // Only the test reads GPU data synchronously. The measured player
-        // does not request a readback or block on an outstanding page.
+        // Only the test reads poses synchronously. The player uses completion
+        // signals and never waits synchronously for an outstanding page.
         private static T[] Read<T>(GraphicsBuffer buffer,int offset,int length) where T:struct
         {
             var result=new T[length];
@@ -375,12 +401,12 @@ namespace Crossing.Editor
             try
             {
                 const int limit=RidgePlanting.Capacity;
-                void Add(RidgePlanting field,int count,float x)
+                void Add(RidgePlanting field,int count,float x,float height=6)
                 {
                     var tile=new ValleyMesh();
                     for(int i=0;i<count;i++)
                         tile.AddStand("NurseryGreen",Matrix4x4.TRS(
-                            new Vector3(x,0,1+i*.001f),Quaternion.Euler(0,i,0),new Vector3(3,6,4)));
+                            new Vector3(x,0,1+i*.001f),Quaternion.Euler(0,i,0),new Vector3(3,height,4)));
                     field.Add(tile,root);
                 }
 
@@ -415,6 +441,78 @@ namespace Crossing.Editor
                     return total;
                 }
 
+                var grove=new RidgePlanting(leaves,8,false);
+                var bank=new RidgePlanting(leaves,7,false);
+                var casts=new RidgePlanting(leaves,8,true);
+                Add(grove,limit+1,1);
+                Add(bank,1,3);
+                Add(casts,1,4,32);
+                void Select()
+                {
+                    table.Begin(lens,false,false);
+                    table.Add(grove);
+                    table.Add(bank);
+                    table.Add(casts);
+                }
+                Select();
+                var expected=new List<Matrix4x4>();
+                grove.Inspect(lens,QualitySettings.lodBias,(_,_,data,start,n)=>{
+                    for(int i=0;i<n;i++) expected.Add(data[start+i]);
+                });
+                Check(expected.Count==limit+1,"Unexpected BRG fixture LOD.");
+                var all=Box(-20,20,-20,50);
+                table.InspectGroup(all,1u<<8,(data,rows,draws,stored,area)=>{
+                    Check(rows.Length==expected.Count && stored==limit+2 && draws==1 &&
+                        table.GroupRows==stored,"Missing overflow row, merged layers or admitted caster.");
+                    const int words=12,header=2*words;
+                    for(int i=0;i<header;i++) Check(data[i]==0,"Nonzero DOTS default.");
+                    int inverse=(data.Length+header)/2;
+                    for(int i=0;i<rows.Length;i++)
+                    {
+                        var pose=expected[i];
+                        var inv=Matrix4x4.identity;
+                        Check(Matrix4x4.Inverse3DAffine(pose,ref inv) && area.Contains(pose.GetColumn(3)),
+                            "Degenerate pose or group bounds missed a site.");
+                        for(int c=0;c<4;c++)
+                        for(int r=0;r<3;r++)
+                        {
+                            int offset=rows[i]*words+c*3+r;
+                            Check(data[header+offset]==pose[r,c] && data[inverse+offset]==inv[r,c],
+                                "Published BRG transform differed from the selected pose.");
+                        }
+                    }
+                });
+                table.InspectGroup(all,1u<<7,(_,rows,draws,_,_)=>Check(rows.Length==1 && draws==1,
+                    "Layer-filtered camera reused another camera's selection."));
+                table.InspectGroup(Box(500,600),uint.MaxValue,(_,rows,draws,_,_)=>Check(rows.Length==0 && draws==0,
+                    "An excluded camera emitted stale draws."));
+                grove.ClearGround(new List<Rect>{new Rect(.9f,.5f,.2f,2)},true);
+                Select();
+                table.InspectGroup(all,uint.MaxValue,(_,rows,_,stored,_)=>Check(rows.Length==1 &&
+                    table.GroupRows==1 && stored==limit+2,"Occupancy left obsolete BRG selections."));
+                grove.ClearGround(new List<Rect>(),true);
+                Select();
+                table.InspectGroup(all,uint.MaxValue,(_,rows,_,stored,_)=>Check(rows.Length==limit+2 && stored==rows.Length,
+                    "Restoring occupancy duplicated resident poses."));
+                Action? release=null;
+                var prior=table.DeferGroupRelease(action=>release=action);
+                table.Begin(lens,true,false);
+                Check(table.GroupRows==0 && prior.IsValid() && release!=null,
+                    "Pressure retained old selections or freed a queued group.");
+                table.Begin(lens,false,false);
+                table.Add(bank);
+                table.InspectGroup(all,uint.MaxValue,(_,rows,_,stored,_)=>Check(stored==1 && rows.Length==1 &&
+                    rows[0]==0,"An observer replacement inherited another field's BRG rows."));
+                Action? finish=null;
+                var current=table.DeferGroupRelease(action=>finish=action);
+                release!();
+                Check(!prior.IsValid() && current.IsValid() && table.GroupRows==1,
+                    "A late BRG completion crossed into the new observer.");
+                table.Clear();
+                Check(table.GroupRows==0 && current.IsValid() && finish!=null,
+                    "A retired field retained BRG draws or released storage too early.");
+                finish!();
+                Check(!current.IsValid(),"A completed BRG buffer remained live.");
                 var first=new RidgePlanting(leaves,8,false);
                 var next=new RidgePlanting(leaves,8,false);
                 var last=new RidgePlanting(leaves,8,false);
@@ -471,6 +569,33 @@ namespace Crossing.Editor
                 table.Allocation=null;
                 table.Begin(lens,true,false);
                 CheckRows(1,last);
+                CheckRows(1,last);
+                Check(table.SelectionWrites==0,"A repeated lens reported a previous upload.");
+                table.Clear();
+                var generations=new List<GraphicsBuffer>();
+                table.Allocation=(count,stride)=>{
+                    var buffer=new GraphicsBuffer(GraphicsBuffer.Target.Structured,count,stride);
+                    generations.Add(buffer);
+                    return buffer;
+                };
+                var releases=new List<Action>();
+                CheckRows(1,next);
+                table.DeferResidentRelease(releases.Add);
+                CheckRows(1,last);
+                Check(releases.Count==1 && generations.Count==6 && generations.TrueForAll(b=>b.IsValid()),
+                    "Equal-size viewer replacement reused or freed queued storage.");
+                table.DeferResidentRelease(releases.Add);
+                table.Begin(lens,true,false);
+                Check(releases.Count==2 && table.Retained==0 && generations.TrueForAll(b=>b.IsValid()),
+                    "Pressure freed a queued table or retained its selection.");
+                CheckRows(1,next);
+                releases[1]();
+                releases[0]();
+                for(int i=0;i<generations.Count;i++)
+                    Check(generations[i].IsValid()==(i>=6),"A late callback crossed into the replacement table.");
+                CheckRows(1,next);
+                table.Clear();
+                Check(generations.TrueForAll(b=>!b.IsValid()),"A submitted or idle table survived disposal.");
                 Debug.Log("Resident plant slots, partial writes, allocation fallback, substitutions, cuts and pressure passed.");
             }
             finally
@@ -534,6 +659,86 @@ namespace Crossing.Editor
             Capture(0,5,33);
             field.ClearOccupied();
             Capture(0,5,1059);
+        }
+
+        private static void VerifyBoundedWrites(Stream stream,Material surface,Mesh mesh,bool compute)
+        {
+            // Exceed the disjoint-run metadata by exactly one run. The full
+            // upload must also regenerate every unchanged normal from scratch.
+            const int runs=Stream.ExtraRanges+2;
+            var poses=new Matrix4x4[runs*2];
+            for(int i=0;i<poses.Length;i++) poses[i]=Matrix4x4.Translate(Vector3.right*i);
+            int draws=(poses.Length+RidgePlanting.Capacity-1)/RidgePlanting.Capacity;
+            for(int pass=0;pass<3;pass++)
+            {
+                if(pass==1)
+                    for(int i=0;i<poses.Length;i+=2) poses[i].m00=2;
+                long before=stream.Changed,uploaded=stream.Uploaded,forced=stream.FullTransfers;
+                long bytes=stream.PayloadBytes,commands=stream.CommandWrites;
+                Check(stream.Begin(pass*Stream.Depth,poses.Length,draws),"Failed to reuse a completed page.");
+                for(int i=0;i<poses.Length;i+=RidgePlanting.Capacity)
+                    stream.Add(new RenderParams(surface),mesh,i,Math.Min(RidgePlanting.Capacity,poses.Length-i));
+                stream.Inspect=(_,_,transforms,basis,_,command,_)=>{
+                    if(command!=0) return;
+                    var actual=Read<Matrix4x4>(transforms,0,poses.Length);
+                    var normals=Read<Stream.Normals>(basis,0,poses.Length);
+                    for(int i=0;i<poses.Length;i++) VerifyPose(poses[i],actual[i],normals[i]);
+                };
+                Check(stream.Submit(poses),"Fragmented pose update failed.");
+                int writes=pass==2 ? 0 : poses.Length;
+                Check(stream.Changed-before==(pass==1 ? runs : writes) && stream.Uploaded-uploaded==writes &&
+                    stream.FullTransfers-forced==(pass==1 ? 1 : 0),"Dirty and full ranges were conflated.");
+                Check(stream.CommandWrites-commands==1 && stream.PayloadBytes-bytes==
+                    writes*(Stream.MatrixBytes+(compute ? 0 : Stream.NormalBytes))+
+                    draws*GraphicsBuffer.IndirectDrawIndexedArgs.size,"Incorrect plant payload accounting.");
+                stream.CompleteInspection();
+            }
+        }
+
+        private static void VerifyRetirement(Material surface,Mesh mesh)
+        {
+            using var stream=new Stream(Stream.Preparation.Indirect,false);
+            var identity=stream.Identity;
+            var resources=new List<(GraphicsBuffer poses,GraphicsBuffer basis,GraphicsBuffer args,Material variant)>();
+            bool Live(int index)
+            {
+                var item=resources[index];
+                bool valid=item.poses.IsValid();
+                Check(valid==item.basis.IsValid() && valid==item.args.IsValid() && valid==(item.variant!=null),
+                    "The page released only part of its draw resources.");
+                return valid;
+            }
+            void Issue(int frame)
+            {
+                Check(stream.Begin(frame,1,1),"Could not acquire an independent page.");
+                stream.Add(new RenderParams(surface),mesh,0,1);
+                stream.Inspect=(settings,_,poses,basis,args,_,_)=>{
+                    VerifyPose(Matrix4x4.identity,Read<Matrix4x4>(poses,0,1)[0],Read<Stream.Normals>(basis,0,1)[0]);
+                    resources.Add((poses,basis,args,settings.material));
+                };
+                Check(stream.Submit(new[]{Matrix4x4.identity}),"Missing inspected draw.");
+                stream.CompleteInspection();
+            }
+            Issue(0);
+            var first=stream.DeferReadback();
+            var last=stream.DeferReadback();
+            Check(!stream.Begin(Stream.Depth,1,1) && stream.Refused(Stream.Refusal.InFlight)==1,
+                "Frame age granted access to an unresolved page.");
+            stream.Reclaim();
+            Check(stream.LeasedBlocks==1 && Live(0) && !stream.Begin(Stream.Depth,1,1),
+                "Pressure returned a live block or command page to the pool.");
+            Issue(1);
+            var other=stream.DeferReadback();
+            Check(stream.Reused==0 && stream.LeasedBlocks==2 && Live(0) && Live(1),
+                "The new generation borrowed a retiring range.");
+            stream.Dispose();
+            first(true);
+            other(false);
+            Check(Live(0) && !Live(1) && stream.LeasedBlocks==1 && (identity==null || identity.IsValid()),
+                "A failed or out-of-order callback released the other camera's resources.");
+            last(false);
+            Check(!Live(0) && stream.LeasedBlocks==0 && (identity==null || !identity.IsValid()),
+                "The final callback leaked the old lease or shared identity.");
         }
 
         private static void VerifyScale(Stream stream,Material surface,Mesh mesh)
@@ -713,11 +918,13 @@ namespace Crossing.Editor
                 Check(!UnityEditor.ShaderUtil.ShaderHasError(surface.shader),"ValleySurface shader errors.");
                 var mesh=RidgeKit.RequirePrefab("NurseryGreen").GetComponent<LODGroup>().GetLODs()[0].renderers[0]
                     .GetComponent<MeshFilter>().sharedMesh;
+                VerifyRetirement(surface,mesh);
                 foreach (var mode in new[]{Stream.Preparation.Indirect,Stream.Preparation.Jobs,Stream.Preparation.Compute})
                     foreach (bool mapped in new[]{false,true})
                     {
                         using (var field=new Stream(mode,mapped)) VerifyField(field,surface,root.transform);
                         using var stream=new Stream(mode,mapped);
+                        VerifyBoundedWrites(stream,surface,mesh,mode==Stream.Preparation.Compute);
                         VerifyScale(stream,surface,mesh);
                         SharedFrame(stream,surface,mesh);
                         SurveyFrame(stream,surface,mesh);

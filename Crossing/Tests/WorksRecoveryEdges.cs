@@ -34,10 +34,10 @@ namespace Crossing
                 var active=ShelterPacket(d,seat).HomeWorks;
                 var door=active.Door(map,seat);
                 Require(active.Committed && active.Rack>0 && !map.Blocked(door.X,door.Y),"Service door blocked");
-                Require(d.View(other).AwayWorks.Phase==SitePhase.None &&
+                Require(d.View(other).WorksFor(seat).Phase==SitePhase.None &&
                     !d.Apply(other,new Directive(Maneuver.Found,heavy,5)),"Unknown worksite was targetable");
                 d.StageReach(heavy,door);
-                var observed=ShelterPacket(d,other).AwayWorks;
+                var observed=ShelterPacket(d,other).WorksFor(seat);
                 Require(observed.Online && observed.Rack==0 && observed.Quote==0 &&
                     observed.Builder==0 && observed.Left==0,"Missing visible target or private service leak");
                 Order(d,other,Maneuver.Found,heavy,5);
@@ -46,7 +46,7 @@ namespace Crossing
                 Require(hit.Phase==SitePhase.Disabled && hit.Committed && hit.Health==0 &&
                     Actor(d,other,heavy).Rounds==safe.Rounds-1,"Legal face shot failed or spent incorrect ammunition");
                 d.StageReach(heavy,(safe.X,safe.Y));
-                Require(d.View(other).AwayWorks.Phase==SitePhase.None,"Remote camera retained a hidden site");
+                Require(d.View(other).WorksFor(seat).Phase==SitePhase.None,"Remote camera retained a hidden site");
                 d.StageReach(worker,door);
                 int balance=d.View(seat).Stock;
                 Require(!d.Apply(other,job) && d.Apply(seat,job) && !d.Apply(seat,job),"Recovery owner or duplicate payment");

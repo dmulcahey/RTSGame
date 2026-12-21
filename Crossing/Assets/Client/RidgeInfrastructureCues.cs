@@ -7,7 +7,7 @@ namespace Crossing
     internal sealed partial class RidgeEffects
     {
         private readonly ValleyCollapse.Break?[] failures = new ValleyCollapse.Break?[RidgeMap.MaxPassages];
-        private readonly Transform?[] signalRemains = new Transform?[RidgeMap.Players];
+        private readonly Transform?[] signalRemains = new Transform?[RidgeMap.Banks];
         private static readonly int WaterCount = Shader.PropertyToID("_RidgeWaterCount");
         private static readonly int WaterHits = Shader.PropertyToID("_RidgeWaterHits");
         private static readonly int WaterLifetime = Shader.PropertyToID("_RidgeWaterLifetime");

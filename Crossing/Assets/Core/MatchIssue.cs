@@ -90,7 +90,7 @@ namespace Crossing
         {
             if (!PlaybackPaused || Tick != tick || Applied != applied || archive?.Staged == true ||
                 archive == null && !CanCaptureLiveIssue(game.Recording) ||
-                !(viewer is 0 or 1 || viewer == All && CanWatchAll))
+                !(game.Player(viewer) || viewer == All && CanWatchAll))
                 return Task.FromResult<string?>(null);
             RecordedMatch source;
             // The player can close the draft and resume before disk I/O ends.
@@ -189,7 +189,7 @@ namespace Crossing
         {
             replay = replayApplied >= 0;
             if (view.Map != Arena.Ridge || replayApplied < -1 ||
-                !(viewer is 0 or 1 && !view.PublicAudience && viewer == view.Seat ||
+                !(view.Player(viewer) && !view.PublicAudience && viewer == view.Seat ||
                   viewer == RidgeWatch.All && view.PublicAudience && replay && test == IssueTest.None) ||
                 !replay && (!view.Solo || viewer != 0 || view.Tick <= 0 || !view.Paused || view.Winner >= 0))
                 throw new InvalidDataException("Unavailable capture perspective.");
@@ -227,7 +227,7 @@ namespace Crossing
             var game = cursor.Game;
             stepPending = game.StepPending;
             if (!replay && (!game.Solo || viewer != 0 || !game.Paused || game.StepPending ||
-                game.Winner >= 0 || !game.BothReady) || viewer == RidgeWatch.All && !game.CanWatch)
+                game.Winner >= 0 || !game.BothReady) || !(game.Player(viewer) || viewer == RidgeWatch.All && game.CanWatch))
                 throw new InvalidDataException("Capture permission changed.");
             var v = game.CanWatch ? game.WatchReport(viewer) : game.View(viewer);
             if (v.Map != Arena.Ridge || v.Layout.Code != board || v.ConfigRevision != revision ||

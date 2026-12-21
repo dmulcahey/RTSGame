@@ -23,7 +23,7 @@ namespace Crossing
         internal readonly RidgeMap Layout;
         internal readonly RidgeConfig Config;
         internal readonly Side Own;
-        internal readonly int Seat, HomePad, Amount, Warnings;
+        internal readonly int Seat, Bank, HomePad, Amount, Warnings;
         internal readonly bool Observed, Closed;
         private readonly Contact[] contacts;
         private readonly Stand[]? stands;
@@ -32,7 +32,7 @@ namespace Crossing
 
         internal RidgeHarvestFacts(DuelView report,int node=-1)
         {
-            Seat=report.Seat; Own=report.Own; Layout=report.Layout; Config=report.Config;
+            Seat=report.Seat; Bank=report.BankOf(Seat); Own=report.Own; Layout=report.Layout; Config=report.Config;
             HomePad=report.HomePad; Closed=RidgeActions.KilnClosed(report.HomeWorks);
             Observed=report.Observed(node);
             Amount=(uint)node<report.Remaining.Length ? report.Remaining[node] : -1;
@@ -45,7 +45,7 @@ namespace Crossing
         internal RidgeHarvestFacts(int seat,Side own,RidgeMap layout,RidgeConfig config,int pad,
             bool closed,int warnings,bool observed,int amount,Stand[] positions,int used,Contact? target,Contact[] threats)
         {
-            Seat=seat; Own=own; Layout=layout; Config=config; HomePad=pad; Closed=closed;
+            Seat=seat; Bank=RidgeLayout.Owner(pad); Own=own; Layout=layout; Config=config; HomePad=pad; Closed=closed;
             Warnings=warnings; Observed=observed; Amount=amount;
             stands=positions; count=used; carrier=target; contacts=threats;
         }
@@ -69,13 +69,13 @@ namespace Crossing
             {
                 var s=stands[index];
                 if(!RidgeStanding.Producer(s.Kind)) return false;
-                site=new RidgeSite(Layout.WorldScale,s.Id,Seat,s.Kind,s.X,s.Y,s.Heading,Layout.Scale);
+                site=new RidgeSite(Layout.WorldScale,s.Id,Seat,s.Kind,s.X,s.Y,s.Heading,Layout.Scale,bank:Bank);
             }
             else
             {
                 var c=contacts[index];
                 if(c.Seat!=Seat || !Stand.Receiver(c.Kind,c.BuildTicks,c.Health)) return false;
-                site=new RidgeSite(c);
+                site=new RidgeSite(c,bank:Bank);
             }
             return true;
         }
@@ -128,7 +128,7 @@ namespace Crossing
                 if(u.Health<=0) continue;
                 if(u.Seat!=seat)
                 {
-                    if(!opening && roads.Frontier && u.BuildTicks==0 && Config.Damage(u.Kind)>0 && RidgeVisible(seat,u))
+                    if(Hostile(seat,u.Seat) && !opening && roads.Frontier && u.BuildTicks==0 && Config.Damage(u.Kind)>0 && RidgeVisible(seat,u))
                         (threats??=new List<Contact>()).Add(new Contact
                         {
                             Seat=u.Seat, Kind=u.Kind, X=u.MapX, Y=u.MapY, Health=u.Health,

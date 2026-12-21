@@ -15,7 +15,7 @@ namespace Crossing
                 (GridField("Base.hp"),20),(GridField("Patrol.damage"),48),
                 (GridField("guardVsBuilding"),100),(GridField("startingGuards"),1));
             int build=cfg.Duration(Hull.Depot);
-            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             foreach(int work in new[]{0,build-1,build})
             {
                 var d=Match(cfg);
@@ -42,7 +42,7 @@ namespace Crossing
                 d.Step();
                 int expected=work==0 ? 2 : work==build ? -1 : other;
                 Require(d.Winner==expected,$"Wrong last-site decision, seat {seat}, completed ticks {work}, winner {d.Winner}");
-                for(int observer=0;observer<RidgeMap.Players;observer++)
+                for(int observer=0;observer<RidgeCapacity.PairedSeats;observer++)
                 {
                     var v=ShelterPacket(d,observer);
                     Require(v.Tick==fire && v.Winner==expected && !v.DeadPosition &&

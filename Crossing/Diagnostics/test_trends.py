@@ -73,7 +73,8 @@ class TrendTests(unittest.TestCase):
             for folder in (case, repeat):
                 folder.mkdir()
                 runner.save(folder/"case.json", dict(rate=30, rules="x", board="b", west="FarShore",
-                            starts=0, ticks=601, measurementVersion=1, interval=601))
+                            starts=0, ticks=601, measurementVersion=1, interval=601,
+                            **discovery.pairs.fixture_roster()))
                 runner.save(folder/"report.json", dict(status="passed", kind="window", auditHash="test",
                             winner=-1, tick=601, stateHash="same", reproduced=True))
                 runner.save(folder/"manifest.json", dict(platform="test"))

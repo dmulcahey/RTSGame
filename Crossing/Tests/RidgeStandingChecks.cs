@@ -236,7 +236,7 @@ namespace Crossing
     {
         private static void StandingChecks()
         {
-            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 Match().ServiceSight(seat);
                 foreach(bool ammunition in new[]{false,true})

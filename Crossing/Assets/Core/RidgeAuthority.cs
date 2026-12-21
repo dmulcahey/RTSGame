@@ -13,13 +13,13 @@ namespace Crossing
         Clock,          // prior light, tick and expired events
         Grid,           // surviving facilities and held work
         Pursuit, Travel,// targets, then sequential poses and collisions
-        Combat,         // volley from both seats, then damage
+        Combat,         // volleys from all seats, then damage
         Features, Engineering, // damaged features, works and passages
         Casualties,     // crew, jobs, survivors and vacated lots
         Shelter, Escort, Works,
         Observation,    // rebuilt walls and first seat memory
         Allocation,     // current budgets and held flags
-        Victory,        // both seats' survivors after the same volley
+        Victory,        // all seats' survivors after the same volley
         Economy,        // per seat, civic through landmarks
         Work,           // actors present at pass entry, including training
         Research,       // study and discovery
@@ -38,9 +38,19 @@ namespace Crossing
         internal void InvalidateDerived() => Revision++;
         internal bool SameFixture(Duel other) => map == other.map &&
             layout.Fingerprint == other.layout.Fingerprint && layout.WorldScale == other.layout.WorldScale &&
-            layout.FreePlacement == other.layout.FreePlacement && StartDraw == other.StartDraw &&
-            sides[0] == other.sides[0] && Solo == other.Solo && Tick == other.Tick &&
+            layout.FreePlacement == other.layout.FreePlacement &&
+            Participants.SameAs(other.Participants) && SameStarts(other) && ActiveMask == other.ActiveMask &&
+            Solo == other.Solo && Tick == other.Tick &&
             Paused == other.Paused && BothReady == other.BothReady;
+
+        private bool SameStarts(Duel other)
+        {
+            if (Participants.Paired) return StartDraw == other.StartDraw;
+            for (int seat = 0; seat < SeatCount; ++seat)
+                if (!Deployment![seat].Equals(other.Deployment![seat])) return false;
+            return true;
+        }
+
         private void EnterPhase(RidgePhase phase,bool sameOrigins=false)
         {
             // A publisher can skip an entire committed position, including
@@ -80,7 +90,7 @@ namespace Crossing
             private readonly int seat;
             private int tick, through;
             private long operation, serial;
-            private Dictionary<int,(Hull Kind,long Serial,int Since,int After)> current = new(), next = new();
+            private Dictionary<int,(int Owner,Hull Kind,long Serial,int Since,int After)> current = new(), next = new();
 
             internal Sightings(int seat) => this.seat = seat;
 
@@ -106,13 +116,13 @@ namespace Crossing
                 if (tick!=game.Tick || operation+1!=game.Operation || through!=game.shotSerial[seat]) return;
                 if (scanner!=null && game.Config.Fog)
                 {
-                    if (scanner.Seat==seat)
+                    if (game.CanSeeThrough(seat,scanner.Seat))
                     {
                         if (!Stationary(scanner)) LoseScan(game,scanner);
                     }
                     else if (current.ContainsKey(scanner.Id) && game.Concealed(scanner))
                     {
-                        // A rival coming to rest can hide, or remain just
+                        // A scout coming to rest can hide, or remain just
                         // visible to another stationary scan.
                         if (!game.SeenAfterRedirect(seat,scanner)) current.Remove(scanner.Id);
                         checkedScouts=false;
@@ -159,7 +169,7 @@ namespace Crossing
                 if (!game.layout.FreePlacement || game.BothReady)
                 {
                     foreach (var entry in current)
-                        if (game.Find(entry.Key) is Unit actor && actor.Seat != seat &&
+                        if (game.Find(entry.Key) is Unit actor && actor.Seat == entry.Value.Owner &&
                             actor.Kind == entry.Value.Kind && game.Disclosed(seat,actor,eyes))
                             next.Add(entry.Key,entry.Value);
 
@@ -181,7 +191,7 @@ namespace Crossing
             {
                 if (id > 0 && !next.ContainsKey(id) && game.Find(id) is Unit actor &&
                     actor.Seat != seat && game.Disclosed(seat,actor,eyes))
-                    next.Add(id,(actor.Kind,0,game.Tick,through));
+                    next.Add(id,(actor.Seat,actor.Kind,0,game.Tick,through));
             }
 
             internal void Publish(Duel game,DuelView report)
@@ -189,8 +199,10 @@ namespace Crossing
                 foreach (var actor in report.Units)
                 {
                     if (actor.Seat == seat) continue;
-                    if (!current.TryGetValue(actor.Id,out var seen) || seen.Kind != actor.Kind)
-                        seen = (actor.Kind,0,report.Tick,through);
+                    // A captured actor can retain both its ID and hull.
+                    // Never attach its former owner's event history.
+                    if (!current.TryGetValue(actor.Id,out var seen) || seen.Owner != actor.Seat || seen.Kind != actor.Kind)
+                        seen = (actor.Seat,actor.Kind,0,report.Tick,through);
                     // An endpoint lost before publication consumes no serial.
                     if (seen.Serial == 0) seen.Serial = checked(++serial);
                     actor.Sighting = seen.Serial;

@@ -51,7 +51,7 @@ namespace Crossing
         private readonly Transform desk, root;
         private readonly Material ink, contact;
         private readonly Material glints = new Material(Resources.Load<Shader>("RidgeImpulse"));
-        private const int Works = RidgeCapacity.Render.Sites * RidgeMap.Players;
+        private const int Works = RidgeCapacity.Render.SiteCapacity;
         private readonly List<ParticleSystem> particles = new(4 + Works);
         private readonly List<ParticleSystemRenderer> heldBounds = new(4);
         private readonly ParticleSystem muzzle, impact, fracture, weld;
@@ -314,8 +314,7 @@ namespace Crossing
                 if (previous != null) Clear();
                 return;
             }
-            if (previous != null && (previous.Seat != view.Seat || previous.Own != view.Own ||
-                previous.PublicAudience!=view.PublicAudience ||
+            if (previous != null && (!RidgeSelection.SamePerspective(previous,view) ||
                 view.Tick == 0 && previous.Tick > 0)) Clear();
             if (previous != null && view.Tick < previous.Tick) return;
             if (previous == null || previous.Layout.WorldScale != view.Layout.WorldScale)
@@ -438,7 +437,7 @@ namespace Crossing
                 foreach(var wreck in next.Wrecks)
                     if(wreck.Id==unit.WreckId && wreck.Reusable)
                     {
-                        Service(unit.Seat==next.Seat ? next.Own : next.Rival, field.Ground(wreck.X, wreck.Y) + Vector3.up * .24f,
+                        Service(next.FactionOf(unit.Seat), field.Ground(wreck.X, wreck.Y) + Vector3.up * .24f,
                             Vector3.up, ActionCue.Fit);
                         break;
                     }
@@ -465,11 +464,11 @@ namespace Crossing
         // exposed fitting has no dependence on an attacker's position.
         private static Vector3 Vent(DuelView view,Contact target)
         {
-            if (RidgeDesigns.Added(target.Kind)) return RidgeSpecialistView.Vent(target);
+            if (RidgeDesigns.Added(target.Kind)) return RidgeSpecialistView.Vent(view,target);
             bool tower=target.Kind==Hull.Tower;
             if(!target.WorldScale)
                 return tower ? new Vector3(.34f,2.53f,0) : new Vector3(1.58f,3.625f,-1.27f);
-            var fit=new RidgeBuildingFit(target.Seat==view.Seat ? view.Own : view.Rival,target.Kind,target.Scale);
+            var fit=new RidgeBuildingFit(view.FactionOf(target.Seat),target.Kind,target.Scale);
             var corner=tower ? new Vector3(fit.Ring*.2f,fit.Bearing,0) :
                 new Vector3(fit.Width*.30f,fit.Top,-fit.Depth*.30f);
             return Quaternion.Euler(0,target.Heading*.1f,0)*corner+Vector3.up*RidgeIndustry.PadHeight;
@@ -555,7 +554,7 @@ namespace Crossing
                 return RidgeField.World(x, y, view.Layout.Station) + Vector3.up * RidgeFleetView.Water;
             var surface = field.Ground(x,y);
             return body == null || body.X != x || body.Y != y ? surface :
-                RidgeIndustry.Bearing(view.Layout,body,surface,out _);
+                RidgeIndustry.Bearing(view,body,surface,out _);
         }
 
         // The outpost canopy is mounted backwards on the same slab.
@@ -571,13 +570,13 @@ namespace Crossing
         {
             Vector3 from = Vector3.ProjectOnPlane(origin - center, Vector3.up);
             Vector3 point;
-            Side faction=target!=null && target.Seat!=view.Seat ? view.Rival : view.Own;
+            Side faction=target!=null ? view.FactionOf(target.Seat) : view.Own;
             bool marine = target != null && RidgeFleetView.Afloat(target.Kind);
             if (target == null) point = center + Vector3.up * .5f;
             else if (current && field.DamagePoint(view, target) is Vector3 scar) point = scar;
             else if (marine) point = field.FleetHitPoint(view, target, center, from);
             else if (target.WorldScale && target.Kind is Hull.Base or Hull.Depot or Hull.Tower)
-                point = RidgeIndustry.ServicePoint(target,faction,center,from);
+                point = RidgeIndustry.ServicePoint(target,faction,center,from,out _,bank:view.BankOf(target.Seat));
             else if (target.Kind == Hull.Base || target.Kind == Hull.Depot)
                 point = ServicePost(target.Kind, center, from);
             else if (target.Kind == Hull.Tower)
@@ -627,8 +626,7 @@ namespace Crossing
             lastContacts.Clear();
             var old=previous;
             if (view==null || old==null || view.EventSerial<=serial || view.Tick!=old.Tick+1 ||
-                view.Seat!=old.Seat || view.PublicAudience!=old.PublicAudience || view.Own!=old.Own ||
-                view.Rival!=old.Rival || view.EffectsThrough!=old.EffectsThrough ||
+                !RidgeSelection.SamePerspective(old,view) || view.EffectsThrough!=old.EffectsThrough ||
                 view.Layout.Survey!=old.Layout.Survey || view.ConfigRevision!=old.ConfigRevision ||
                 view.Layout.Scale.PresentationRevision!=old.Layout.Scale.PresentationRevision) return;
             foreach (var shot in view.Events)
@@ -662,9 +660,9 @@ namespace Crossing
             // The battery still checks clearance and selects a single bore.
             if(actor.WorldScale && actor.Kind==Hull.Base && victim.Kind==Hull.Tower && victim.BuildTicks==0)
             {
-                var source=new RidgeBuildingFit(actor.Seat==view.Seat ? view.Own : view.Rival,actor.Kind,field.Presentation);
+                var source=new RidgeBuildingFit(view.FactionOf(actor.Seat),actor.Kind,field.Presentation);
                 var pivot=field.Member(actor)+Vector3.up*RidgeIndustry.PadHeight+
-                    Quaternion.Euler(0,camera.Bearing(actor),0)*source.BatteryStation;
+                    Quaternion.Euler(0,camera.Bearing(view,actor),0)*source.BatteryStation;
                 if(camera.ImpactPoint(view,victim,pivot,face,out var upper,upperWorks:true)) return upper;
             }
             if(camera.ImpactPoint(view,victim,from,face,out var hit)) return hit;
@@ -676,15 +674,15 @@ namespace Crossing
                 // need a fitted panel or the exposed upper works instead.
                 var middle=centre+Vector3.up*RidgeField.Height(view,victim);
                 if (camera.ImpactPoint(view,victim,from,middle,out hit)) return hit;
-                var panel=field.DamagePoint(view,victim) ?? centre+RidgeSpecialistView.Vent(victim);
+                var panel=field.DamagePoint(view,victim) ?? centre+RidgeSpecialistView.Vent(view,victim);
                 if (camera.ImpactPoint(view,victim,from,panel,out hit)) return hit;
                 return camera.ImpactPoint(view,victim,from,middle,out hit,upperWorks:true) ? hit : face;
             }
-            var side=victim.Seat==view.Seat ? view.Own : view.Rival;
+            var side=view.FactionOf(victim.Seat);
             var fit=new RidgeBuildingFit(side,victim.Kind,field.Presentation);
             var bearing=centre+Vector3.up*(RidgeIndustry.PadHeight+fit.Bearing);
             if(camera.ImpactPoint(view,victim,from,bearing,out hit)) return hit;
-            var socket=RidgeIndustry.ServicePoint(victim,side,centre,from-centre);
+            var socket=RidgeIndustry.ServicePoint(victim,side,centre,from-centre,out _,bank:view.BankOf(victim.Seat));
             return camera.ImpactPoint(view,victim,from,socket,out hit) ? hit : socket;
         }
 
@@ -721,7 +719,7 @@ namespace Crossing
                 if (marine) hit = field.FleetHitPoint(view, victim!, target, Vector3.ProjectOnPlane(origin - target, Vector3.up));
                 bool wall = victim!=null && victim.WorldScale && !marine && RidgeDesigns.Building(victim.Kind)
                     && (!specialist || victim.BuildTicks==0);
-                if (specialist && !wall) hit = field.SpecialistHitPoint(victim!,target,origin-target);
+                if (specialist && !wall) hit = field.SpecialistHitPoint(view,victim!,target,origin-target);
                 Vector3 displacement = Vector3.ProjectOnPlane(hit - origin, Vector3.up);
                 Vector3 aim = displacement.normalized;
                 bool mounted = wall && !shot.Lethal;

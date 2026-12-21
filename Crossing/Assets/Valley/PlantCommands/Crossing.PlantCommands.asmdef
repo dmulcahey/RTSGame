@@ -1,0 +1,7 @@
+{
+  "name": "Crossing.PlantCommands",
+  "rootNamespace": "Crossing",
+  "references": ["Unity.Collections"],
+  "allowUnsafeCode": true,
+  "autoReferenced": true
+}

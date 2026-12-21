@@ -99,8 +99,8 @@ namespace Crossing
         private const int PermitCount = WorksCount + 1, PlacementCount = 187, CoastCount = 218, SpecialistCount = 295;
         private const int MaxHeadquarters = 4, MaxDepots = 12, MaxTowers = 8;
         public const int MaxDocks = 4, MaxFerryCapacity = 8, MaxCoastAlloy = 10000;
-        public const int MaxCoastSeams = RidgeCoast.SeamCount / RidgeMap.Players;
-        public const int MaxShoalPairs = RidgeCoast.ShoalCount / RidgeMap.Players;
+        public const int MaxCoastSeams = RidgeCoast.SeamCount / RidgeMap.Banks;
+        public const int MaxShoalPairs = RidgeCoast.ShoalCount / RidgeMap.Banks;
         // Historical presets and recordings use these per-design ceilings.
         // Current matches share the site pool defined by RidgeCapacity.
         public const int MaxSupportBuildings = 10;

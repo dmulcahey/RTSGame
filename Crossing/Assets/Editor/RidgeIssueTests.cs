@@ -94,11 +94,11 @@ namespace Crossing.Editor
         {
             var own=new Contact { Id=9, Seat=0, Health=15, State=Work.Move };
             var rival=new Contact { Id=5, Seat=1, Health=10 };
-            var v=new DuelView { Tick=10, Map=Arena.Ridge, Solo=true, Paused=true, Units=new[]{own,rival} };
+            var v=new DuelView { Tick=10, Map=Arena.Ridge, Solo=true, Paused=true, Units=new[]{own,rival} }.PairedView();
             if (!MatchIssue.Allowed(IssueTest.Arrive,v,own) || MatchIssue.Allowed(IssueTest.Arrive,v,rival) ||
                 MatchIssue.Allowed(IssueTest.Actor,v,null) || MatchIssue.Allowed(IssueTest.FinishQueue,v,own) ||
                 !MatchIssue.Allowed(IssueTest.LoseSight,v,rival)) throw new InvalidOperationException("Wrong subject.");
-            v.Seat=1;
+            v.SwitchPairedViewer(1);
             if (MatchIssue.Allowed(IssueTest.LoseSight,v,own) || !MatchIssue.Allowed(IssueTest.Position,v,null))
                 throw new InvalidOperationException("East gained a solo clock action or lost read access.");
         }

@@ -1,0 +1,226 @@
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Security.Cryptography;
+using static Crossing.MatchStream;
+
+namespace Crossing
+{
+    public sealed partial class RecordedMatch
+    {
+        // Compare the same canonical archive across runtimes, independent of
+        // DEFLATE block choices. Keep the exact input file hash separately.
+        internal string WorkloadHash() => RidgeWatchWorkload.Digest(WriteBody);
+    }
+
+    // Privileged local controls only. Player imports still use Decode, which
+    // refuses staged data. An accepted source never becomes a playback desk.
+    public sealed class RidgeWatchWorkload
+    {
+        private readonly RecordedMatch source;
+        private readonly Dictionary<int,(int X,int Y)> opening = new();
+        private readonly int openingSerial;
+        public int Active => opening.Count;
+        public int SeatCount { get; }
+        public int StartTick => source.StartTick;
+        public int EndTick => source.EndTick;
+        public int InputCount => source.InputCount;
+        public int Decisions { get; }
+        public int Controllers => InputCount-Decisions;
+        public int Seed { get; }
+        public int Survey { get; }
+        public int Winner { get; }
+        public string Board { get; }
+        public string Rules { get; }
+        public bool Staged => source.StagedAtStart;
+        public bool Paired { get; }
+        public string Controller { get; }
+        public string SourceSha256 { get; }
+        public string CanonicalHash { get; }
+        public string OpeningFingerprint => RecordedMatch.Hex(source.Marks[0].Hash);
+        public string FinalFingerprint => source.FinalFingerprint;
+
+        public static RidgeWatchWorkload Read(string path,int active,int participants,int ticks)
+        {
+            using var reader=new BinaryReader(File.OpenRead(path));
+            long size=reader.BaseStream.Length;
+            Check(size>0 && size<=RecordedMatch.FileLimit,"Invalid workload file length.");
+            var bytes=reader.ReadBytes((int)size);
+            Check(bytes.Length==size && reader.BaseStream.ReadByte()==-1,"Workload length changed while reading.");
+            return Read(bytes,active,participants,ticks);
+        }
+
+        public static RidgeWatchWorkload Read(byte[] source,int active,int participants,int ticks) =>
+            new RidgeWatchWorkload(source,active,participants,ticks,out _);
+
+        // The reference writer can consume the fully verified cursor directly.
+        internal RidgeWatchWorkload(byte[] bytes,int active,int participants,int ticks,out Duel end)
+        {
+            Check(active>0 && (participants==RidgeCapacity.PairedSeats || participants==RidgeCapacity.Participants)
+                && ticks>0,"Missing or invalid workload counts.");
+            source=RecordedMatch.Read(bytes);
+            Check(Staged && source.WorldScale && StartTick==1 && source.Marks[0].Applied==0 &&
+                EndTick-StartTick==ticks,"Expected a complete staged Watch cut from tick one.");
+            Seed=source.Seed ?? throw new InvalidDataException("Missing workload seed.");
+            // The default fork already includes that tick's orders. Verification
+            // and live execution both start before the very first AI decision.
+            var cursor=source.Open(StartTick,0);
+            var game=cursor.Game;
+            SeatCount=game.SeatCount;
+            Paired=game.Participants.Paired;
+            Check(SeatCount==participants && !Paired && game.CanWatch && game.BothReady &&
+                game.Map==Arena.Ridge && !game.Solo && game.Winner==RidgeOutcome.Playing &&
+                game.Config.Capacity==((long)active+participants-1)/participants,
+                "Wrong deployment, capacity or Watch audience.");
+            Board=game.BoardCode;
+            Rules=game.Config.Digest;
+            Controller=game.Participants[0].Controller.ToString();
+            var initial=game.WatchReport(RidgeWatch.All);
+            Survey=initial.Layout.BoardVersion;
+            openingSerial=initial.EventSerial;
+            var counts=new int[SeatCount];
+            foreach(var unit in initial.Units)
+            {
+                if(!RidgeStats.Mobile(unit.Kind)) continue;
+                Check((uint)unit.Seat<SeatCount && unit.Health>0 && opening.TryAdd(unit.Id,(unit.X,unit.Y)),
+                    "Invalid mobile in workload opening.");
+                counts[unit.Seat]++;
+            }
+            var decided=new bool[SeatCount];
+            foreach(var input in source.Inputs)
+            {
+                Check((uint)input.Seat<SeatCount && input.Tick<EndTick &&
+                    (input.Origin is InputOrigin.Decision or InputOrigin.Controller),
+                    "Expected only AI inputs before the final tick.");
+                if(input.Origin!=InputOrigin.Decision) continue;
+                Decisions++;
+                if(input.Tick==StartTick) decided[input.Seat]=true;
+            }
+            for(int seat=0;seat<SeatCount;seat++)
+                Check(game.InPlay(seat) && game.Participants[seat].Controller==RidgeController.Computer &&
+                    counts[seat]==active/SeatCount+(seat<active%SeatCount ? 1 : 0) && decided[seat],
+                    $"Invalid population or missing opening AI decision for seat {seat}.");
+
+            // As in RecordedMatch.Verify, traverse every input and checkpoint.
+            cursor.Advance(EndTick,InputCount);
+            end=cursor.Game;
+            Winner=end.Winner;
+            var last=end.WatchReport(RidgeWatch.All);
+            Check(Moved(last)>0 && EventDelta(last)>0,"The workload must include movement and combat.");
+            SourceSha256=RecordedMatch.Hex(MatchRecording.Fingerprint(bytes)).ToLowerInvariant();
+            CanonicalHash=source.WorkloadHash();
+        }
+
+        public RidgeWatch Open(out MatchRecording journal)
+        {
+            var game=source.Fork(StartTick,0);
+            var watch=new RidgeWatch(game);
+#if CROSSING_DIAGNOSTICS
+            watch.LiveStop=EndTick;
+#endif
+            journal=game.Record(source.SnapshotEvery,source.FingerprintEvery,watch:true);
+            return watch;
+        }
+
+        public RecordedMatch Validate(RidgeWatch live,MatchRecording journal)
+        {
+            Check(!live.Playback && live.SeatCount==SeatCount && live.Tick==EndTick &&
+                live.Applied==InputCount && live.Winner==Winner,"Wrong workload publication or input position.");
+            var result=live.CaptureAfterBatch(journal);
+            Check(result.FinalFingerprint==FinalFingerprint && result.WorkloadHash()==CanonicalHash,
+                "Live AI inputs or checkpoints differ from the reference.");
+            return result;
+        }
+
+        // A failed worker may recover only its opening checkpoint or an
+        // earlier complete prefix. Verify the bytes without returning a
+        // playable archive or treating a prefix as a completed workload.
+        public static void VerifySaved(RecordedMatch expected,byte[] data)
+        {
+            var saved=RecordedMatch.Read(data);
+            Check(expected.StagedAtStart && saved.StagedAtStart &&
+                expected.WorkloadHash()==saved.WorkloadHash(),
+                "Saved workload differs from the captured staged journal.");
+            saved.Verify();
+        }
+
+        private void RequireFull(DuelView full)
+        {
+            Check(full.PublicAudience && full.Tick==EndTick && full.SeatCount==SeatCount &&
+                full.Winner==Winner && full.Paired==Paired && full.Layout.Code==Board &&
+                full.Layout.BoardVersion==Survey && full.Config.Digest==Rules,
+                "Expected the final Full observation for this workload.");
+        }
+
+        public int Mobile(DuelView full)
+        {
+            RequireFull(full);
+            int count=0;
+            foreach(var actor in full.Units)
+                if(RidgeStats.Mobile(actor.Kind) && actor.Health>0) count++;
+            return count;
+        }
+
+        public int Moved(DuelView full)
+        {
+            RequireFull(full);
+            int count=0;
+            foreach(var actor in full.Units)
+                if(RidgeStats.Mobile(actor.Kind) && actor.Health>0 && opening.TryGetValue(actor.Id,out var old) &&
+                    (actor.X!=old.X || actor.Y!=old.Y)) count++;
+            return count;
+        }
+
+        public int EventDelta(DuelView full)
+        {
+            RequireFull(full);
+            return full.EventSerial-openingSerial;
+        }
+
+        internal static string Digest(Action<BinaryWriter> write)
+        {
+            using var hash=SHA256.Create();
+            using(var sink=new CryptoStream(Stream.Null,hash,CryptoStreamMode.Write))
+            using(var writer=new BinaryWriter(new BufferedStream(sink)))
+                write(writer);
+            return RecordedMatch.Hex(hash.Hash!);
+        }
+
+        // A local observation control, separate from the authoritative archive
+        // and each private wire packet. Full is never sent through DuelWire.
+        public string FullDigest(DuelView full)
+        {
+            RequireFull(full);
+            return Digest(w=>{
+                w.Write(full.Tick); w.Write(full.Winner); w.Write(full.ActiveMask);
+                w.Write(Board); w.Write(Rules); w.Write(full.SeatCount);
+                foreach(var p in full.Participants)
+                {
+                    w.Write(p.Team); w.Write(p.Bank); w.Write((int)p.Faction); w.Write((int)p.Controller);
+                }
+                w.Write(full.Units.Length);
+                foreach(var a in full.Units)
+                {
+                    w.Write(a.Id); w.Write(a.Seat); w.Write((int)a.Kind); w.Write((int)a.Detail.Mode);
+                    w.Write(a.Detail.Target); w.Write(a.Detail.Left); w.Write(a.Detail.Total);
+                    w.Write(a.Detail.Deployed); w.Write(a.Detail.Fitted); w.Write(a.Detail.Offline);
+                    w.Write(a.X); w.Write(a.Y); w.Write(a.Heading); w.Write(a.FaceX); w.Write(a.FaceY);
+                    w.Write(a.Health); w.Write(a.Maximum); w.Write(a.TargetX); w.Write(a.TargetY);
+                    w.Write(a.FiringAt); w.Write(a.AttackId); w.Write((int)a.State); w.Write((int)a.Duty);
+                    w.Write(a.BuildTicks); w.Write(a.FieldStage); w.Write(a.QueueTicks); w.Write(a.Queued);
+                    w.Write(a.WorkTicks); w.Write(a.Cargo); w.Write(a.CargoKind); w.Write(a.RepairId);
+                }
+                w.Write(full.EventSerial); w.Write(full.EffectsThrough); w.Write(full.Events.Length);
+                foreach(var e in full.Events)
+                {
+                    w.Write(e.Serial); w.Write(e.Tick); w.Write(e.Source); w.Write(e.Target);
+                    w.Write(e.X); w.Write(e.Y); w.Write(e.TX); w.Write(e.TY);
+                    w.Write(e.Damage); w.Write(e.Repaired); w.Write(e.Lethal);
+                }
+            });
+        }
+    }
+}
+#endif

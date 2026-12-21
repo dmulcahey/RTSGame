@@ -33,33 +33,30 @@ namespace Crossing
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
 
-        // Both the authority and the decoder derive support collision
-        // from the same permitted pair of reports. The guest never needs
-        // the opposing order, inventory, destination or sponsor.
-        public static RidgeSite[] Equipment(RidgeMap map,int seat,Side side,CampusReport own,CampusReport away)
+        // Both the authority and the decoder derive support collision from
+        // the same reports in owner order. A structure keeps its actor's
+        // owner even when several participants share a faction or a bank.
+        public static RidgeSite[] Equipment(DuelView v)
         {
-            if(own.Phase==SitePhase.None && away.Phase==SitePhase.None) return Array.Empty<RidgeSite>();
-            var result=new List<RidgeSite>(4);
-            AddEquipment(result,map,seat,side,own,away);
-            return result.ToArray();
+            List<RidgeSite>? result=null;
+            for(int owner=0;owner<v.SeatCount;owner++)
+            {
+                var report=v.WorksFor(owner);
+                if(report.Phase==SitePhase.None) continue;
+                result??=new List<RidgeSite>();
+                AddEquipment(result,v.Layout,owner,v.FactionOf(owner),report);
+            }
+            return result?.ToArray() ?? Array.Empty<RidgeSite>();
         }
 
-        internal static void AddEquipment(List<RidgeSite> result,RidgeMap map,int seat,Side side,
-            CampusReport own,CampusReport away)
+        internal static void AddEquipment(List<RidgeSite> result,RidgeMap map,int owner,Side faction,
+            CampusReport report)
         {
-            for(int i=0;i<RidgeMap.Players;i++)
-            {
-                var report=i==seat ? own : away;
-                if(report.Phase==SitePhase.None) continue;
-                Side faction=i==seat ? side : RidgeSeats.OtherFaction(side);
-                result.Add(report.Footprint(i,faction));
-                if(faction==Side.Custodians)
-                {
-                    bool canCancel=report.Independent && !report.Committed && report.Phase==SitePhase.Seating;
-                    if(canCancel) result.Add(CampusReport.Landed(i,map));
-                    if(!report.Independent || canCancel) result.Add(CampusReport.Service(i,map));
-                }
-            }
+            result.Add(report.Footprint(owner,faction));
+            if(faction!=Side.Custodians) return;
+            bool canCancel=report.Independent && !report.Committed && report.Phase==SitePhase.Seating;
+            if(canCancel) result.Add(CampusReport.Landed(owner,map));
+            if(!report.Independent || canCancel) result.Add(CampusReport.Service(owner,map));
         }
 
         private static Contact? Worker(DuelView v,int id)
@@ -198,7 +195,7 @@ namespace Crossing
             sharedBlock=true;
             if((uint)heading>=3600 || heading!=0 && !v.Layout.WorldScale || !v.Layout.Contains(x,y))
                 return "Position or heading outside this map.";
-            var site=checkedSite ?? Site(v.Layout,0,v.Seat,kind,x,y,heading);
+            var site=checkedSite ?? Site(v.Layout,0,v.Seat,kind,x,y,heading,v.BankOf(v.Seat));
             sharedBlock=!checkedSite.HasValue && !ForPlacement(v,site).Fits(site);
             if(sharedBlock) return kind==Hull.Dock ?
                 v.Layout.WorldScale ? "The dock needs a supported shore and deep water." : "Needs a clear shore, service face and launch lane." :
@@ -211,7 +208,7 @@ namespace Crossing
             foreach(var c in v.Units)
             {
                 if(c.Seat!=v.Seat || c.Id==worker || !c.Placement || c.FoundationId!=0) continue;
-                var other=Site(v.Layout,0,v.Seat,c.PlannedKind,c.PlannedX,c.PlannedY,c.PlannedHeading);
+                var other=Site(v.Layout,0,v.Seat,c.PlannedKind,c.PlannedX,c.PlannedY,c.PlannedHeading,v.BankOf(v.Seat));
                 if(v.Layout.WorldScale ? site.Overlaps(other) : Math.Abs(other.X-site.X)<=site.HalfX+other.HalfX && Math.Abs(other.Y-site.Y)<=site.HalfY+other.HalfY)
                     return "Another worker has reserved this site.";
             }
@@ -230,7 +227,7 @@ namespace Crossing
                 if(c.Id!=worker && c.Placement && c.FoundationId==id) return "A worker is already building here.";
             }
             return foundation==null ? "Choose an unfinished building." : v.Layout.WorldScale ? "" :
-                Access(v,crew,Site(v.Layout,id,v.Seat,foundation.Kind,foundation.X,foundation.Y,foundation.Heading),out _);
+                Access(v,crew,Site(v.Layout,id,v.Seat,foundation.Kind,foundation.X,foundation.Y,foundation.Heading,v.BankOf(v.Seat)),out _);
         }
 
         private static string Access(DuelView v,Contact crew,RidgeSite site,out bool noFace)
@@ -266,7 +263,7 @@ namespace Crossing
         {
             foreach(var u in v.Units)
                 if(u.Id!=builder && u.Health>0 && (site.WorldScale ?
-                    Duel.OnFootprint(v.Layout,site,u.Seat==v.Seat ? v.Own : v.Rival,u.Kind,u.X,u.Y,u.Heading,u.FaceX,u.FaceY) :
+                    Duel.OnFootprint(v.Layout,site,v.FactionOf(u.Seat),u.Kind,u.X,u.Y,u.Heading,u.FaceX,u.FaceY) :
                     Duel.OccupiesSite(site,u.Kind,u.X,u.Y))) return true;
             foreach(var wreck in v.Wrecks)
                 if(site.Contains(wreck.X,wreck.Y)) return true;
@@ -276,7 +273,7 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        private RidgeSite SiteOf(Unit u) => RidgeSiting.Site(layout,u.Id,u.Seat,u.Kind,u.MapX,u.MapY,u.Heading);
+        private RidgeSite SiteOf(Unit u) => RidgeSiting.Site(layout,u.Id,u.Seat,u.Kind,u.MapX,u.MapY,u.Heading,BankOf(u.Seat));
 
         private bool SiteVisible(int seat,RidgeSite site,MapSight sight)
         {
@@ -290,7 +287,27 @@ namespace Crossing
         // Physical and remembered walls are immutable map layers. Do not
         // mutate the survey or attach the opponent’s plans to a travel map.
         private readonly List<RidgeSite> siteBuffer=new List<RidgeSite>(RidgeCapacity.Remembered);
+        private readonly List<RidgeSite> supportBuffer=new();
         private readonly HashSet<int> observedIds=new();
+
+        private RidgeMap WithObservedSites(RidgeMap map,int observer,MapSight sight=default)
+        {
+            supportBuffer.Clear();
+            for(int owner=0;owner<SeatCount;owner++)
+            {
+                var report=works[owner];
+                if(report.Phase==SitePhase.None) continue;
+                if(observer>=0 && observer!=owner)
+                {
+                    if(!BothReady) continue;
+                    report=ReportWorks(observer,owner,sight);
+                    if(report.Phase==SitePhase.None) continue;
+                }
+                RidgeSiting.AddEquipment(supportBuffer,map,owner,sides[owner],report);
+            }
+            return map.WithObservedSites(siteBuffer,supportBuffer);
+        }
+
         private void RefreshBuildings()
         {
             if(!layout.FreePlacement) return;
@@ -304,8 +321,9 @@ namespace Crossing
                 int i=siteBuffer.Count;
                 if(i<physical.Structures.Length && u.Kind!=Hull.Dock)
                 {
-                    ref readonly var previous=ref physical.Structures[i];
+                    var previous=physical.Structures[i];
                     if(previous.Id==u.Id && previous.Seat==u.Seat && previous.Kind==u.Kind &&
+                        previous.Bank==BankOf(u.Seat) &&
                         previous.X==u.MapX && previous.Y==u.MapY &&
                         previous.Heading==u.Heading && previous.Scale==Scale)
                     {
@@ -315,7 +333,7 @@ namespace Crossing
                 }
                 siteBuffer.Add(SiteOf(u));
             }
-            physicalSpans=physical.WithObservedSites(siteBuffer,0,sides[0],works[0],works[1]);
+            physicalSpans=WithObservedSites(physical,-1);
             ObserveBuildings();
         }
 
@@ -323,7 +341,8 @@ namespace Crossing
         {
             if(!layout.FreePlacement) return;
             var sensors=BothReady ? PrepareSensors() : null;
-            for(int seat=0;seat<RidgeMap.Players;seat++) Observe(seat);
+            for(int seat=0;seat<SeatCount;seat++)
+                if(InPlay(seat)) Observe(seat);
 
             void Observe(int seat)
             {
@@ -332,9 +351,10 @@ namespace Crossing
                 siteBuffer.Clear();
                 foreach(var site in CurrentPassages.Structures)
                 {
-                    if(site.Seat!=seat && (!BothReady || !SiteVisible(seat,site,sight))) continue;
+                    if(site.Seat!=seat && (!BothReady || !CanSeeThrough(seat,site.Seat) && !SiteVisible(seat,site,sight))) continue;
                     siteBuffer.Add(site);
-                    if(site.Seat!=seat && Config.Fog && site.Id==RidgeHomestead.OpeningId(site.Seat,0)+RidgeMap.Players)
+                    if(Participants.Paired && site.Seat!=seat && Config.Fog &&
+                        site.Id==FoundingId(site.Seat))
                         discovered[seat]=homePads[site.Seat];
                 }
                 // A previously spotted building out of sight persists at
@@ -343,11 +363,12 @@ namespace Crossing
                 {
                     // The list owns report order. Membership is local to this
                     // seat and observation, even for two passes in one tick.
+                    int limit=new RidgeCapacity.SiteLimits(layout,SeatCount,Participants.Paired).WithMemory(siteBuffer.Count);
                     observedIds.Clear();
                     bool indexed=false;
                     foreach(var prior in known.Structures)
                     {
-                        if(siteBuffer.Count==(layout.WorldScale ? RidgeCapacity.Remembered : 4*RidgeConfig.MaxBuildingsPerSide)) break;
+                        if(siteBuffer.Count>=limit) break;
                         if(prior.Seat==seat) continue;
                         if(!indexed)
                         {
@@ -361,8 +382,7 @@ namespace Crossing
                         observedIds.Add(prior.Id);
                     }
                 }
-                var rival=BothReady ? ReportWorks(seat,RidgeSeats.Rival(seat),sight) : default;
-                var next=known.WithObservedSites(siteBuffer,seat,sides[seat],works[seat],rival);
+                var next=WithObservedSites(known,seat,sight);
                 reports[seat]=next;
                 if(next!=known && BothReady && Tick>0) ReplanSites(seat,known,next);
             }
@@ -407,12 +427,12 @@ namespace Crossing
             }
         }
 
-        private static void ChangedSites(RidgeSite[] prior,RidgeSite[] next,List<RidgeSite> changed)
+        private static void ChangedSites(RidgeMap.Rows<RidgeSite> prior,RidgeMap.Rows<RidgeSite> next,List<RidgeSite> changed)
         {
-            if(ReferenceEquals(prior,next)) return;
+            if(prior.SameStorage(next)) return;
             for(int i=0;i<next.Length;i++)
             {
-                ref readonly var site=ref next[i];
+                var site=next[i];
                 if(i<prior.Length && site.SameOccupancy(prior[i])) continue;
                 // Live reports precede stale memory. A change in reporting
                 // order alone is not a change in the pathfinding surface.
@@ -451,7 +471,7 @@ namespace Crossing
             {
                 var kind=RidgeSiting.Kind(order.Action);
                 if(RidgeSiting.Probe(view,worker.Id,kind,order.X,order.Y,order.Heading,out decision.Reason).Length!=0) return false;
-                site=RidgeSiting.Site(view.Layout,0,worker.Seat,kind,order.X,order.Y,order.Heading);
+                site=RidgeSiting.Site(view.Layout,0,worker.Seat,kind,order.X,order.Y,order.Heading,BankOf(worker.Seat));
             }
             bool routed=RouteBuilder(worker,site);
             if(!routed && !layout.WorldScale) return false;
@@ -514,7 +534,7 @@ namespace Crossing
             // The original escrow, coordinates and quote stay on the worker.
             if((Tick+worker.Id)%Rate!=0) return;
             var site=RidgeSiting.Site(layout,0,worker.Seat,worker.PlannedKind,worker.PlannedX,
-                worker.PlannedY,worker.PlannedHeading);
+                worker.PlannedY,worker.PlannedHeading,BankOf(worker.Seat));
             if(!RouteBuilder(worker,site)) return;
             worker.RouteHeld=false;
             worker.Standby=Standby.Ready;
@@ -544,7 +564,7 @@ namespace Crossing
 
         private bool CanCommitSite(Unit worker)
         {
-            var site=RidgeSiting.Site(layout,0,worker.Seat,worker.PlannedKind,worker.PlannedX,worker.PlannedY,worker.PlannedHeading);
+            var site=RidgeSiting.Site(layout,0,worker.Seat,worker.PlannedKind,worker.PlannedX,worker.PlannedY,worker.PlannedHeading,BankOf(worker.Seat));
             if(!CurrentPassages.Fits(site) || MeetsActiveBridge(site) || PadReserved(site)) return false;
             foreach(var actor in units)
                 if(actor.Health>0 && (layout.WorldScale ?

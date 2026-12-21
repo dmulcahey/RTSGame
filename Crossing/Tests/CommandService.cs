@@ -40,10 +40,10 @@ namespace Crossing
                     var gun=d.SpanFixture(rival,Hull.Heavy,0,0);
                     var original=Actor(d,rival,gun);
                     Order(d,rival,Maneuver.Stance,gun,(int)FirePolicy.Free);
-                    Require(d.View(rival).AwayWorks.Phase==SitePhase.None,"Hidden support visible");
+                    Require(d.View(rival).WorksFor(seat).Phase==SitePhase.None,"Hidden support visible");
                     d.StageReach(gun,door);
                     var report=ShelterPacket(d,rival);
-                    Require(report.AwayWorks.Online,"Attacker never observed the works");
+                    Require(report.WorksFor(seat).Online,"Attacker never observed the works");
                     d.AskToFound(rival);
                     d.Step();
                     Require(d.View(seat).HomeWorks.Phase==SitePhase.Disabled &&

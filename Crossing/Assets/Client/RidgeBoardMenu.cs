@@ -238,7 +238,7 @@ namespace Crossing
             ui.Button(new Rect(x+374,y+279,126,44),$"+ {RidgeMap.StationStep/1000} m",()=>ChangeBoard(board?.Span>0,RidgeMap.StationStep),enabled:board?.Station<RidgeMap.MaxStation);
             string spans=board==null ? "Bridge positions" : $"Bridges   {board.Station/1000}  /  {board.GapMetres+board.Station/1000} m";
             ui.Text(new Rect(x+130,y+279,240,44),spans,17,White,true,TextAnchor.MiddleCenter);
-            ui.Button(new Rect(x,y+333,126,39),"Fewer",()=>Slots(-1),enabled:board?.Capacity>RidgeMap.Players);
+            ui.Button(new Rect(x,y+333,126,39),"Fewer",()=>Slots(-1),enabled:board?.Capacity>RidgeCapacity.PairedSeats);
             ui.Button(new Rect(x+374,y+333,126,39),"More",()=>Slots(1),enabled:board?.Capacity<RidgeMap.MaxStarts);
             ui.Text(new Rect(x+130,y+333,240,39),$"{board?.Capacity??RidgeMap.MaxStarts} starts   ·   1v1",17,White,true,TextAnchor.MiddleCenter);
             ui.Button(new Rect(x,y+376,126,32),"Narrower",()=>SpanSpacing(-1),enabled:board?.GapMetres>RidgeMap.MinGapMetres,size:15);

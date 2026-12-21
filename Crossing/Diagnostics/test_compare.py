@@ -1,3 +1,5 @@
+import csv
+import hashlib
 import json
 import tempfile
 import unittest
@@ -6,6 +8,8 @@ from pathlib import Path
 import runner
 from verify import compare
 from compare import rendered
+import pairs
+import watch_stops as stops
 
 
 class ParityTests(unittest.TestCase):
@@ -16,15 +20,17 @@ class ParityTests(unittest.TestCase):
         for folder in self.paths:
             folder.mkdir()
 
-    def write(self, ticks, winner=-1, budget=85, fields=False):
-        self.rows = [dict(tick=tick, winner=-1, digest="abc", seats=["one", "two"],
+    def write(self, ticks, winner=-1, budget=85, fields=False, roster=None):
+        roster = roster or pairs.fixture_roster()
+        self.hashes = [hashlib.sha256(f"packet-{i}".encode()).hexdigest().upper() for i in range(roster["seats"])]
+        self.rows = [dict(tick=tick, winner=-1, digest="abc", seats=self.hashes.copy(),
                           orders=1, events=2, missed=0, history="xyz") for tick in ticks]
         self.rows[-1]["winner"] = winner
         if fields:
             for row in self.rows:
                 row["fieldHashes"] = {"units[0].Health": "full"}
         for folder, speed in zip(self.paths, (1, 10)):
-            runner.save(folder / "case.json", dict(speed=speed, interval=30, ticks=budget, fields=fields))
+            runner.save(folder / "case.json", dict(speed=speed, interval=30, ticks=budget, fields=fields, **roster))
             runner.save(folder / "result.json", dict(self.rows[-1], status="passed", stateHash="xyz",
                                                     kind="window" if winner == -1 else "terminal"))
             self.trace(folder)
@@ -32,17 +38,26 @@ class ParityTests(unittest.TestCase):
     def trace(self, folder):
         (folder / "checkpoints.jsonl").write_text("\n".join(map(json.dumps, self.rows)))
 
-    def test_live_control_requires_actual_rules_and_both_seats(self):
-        self.write([30, 60, 85])
+    def live(self, roster, view="all", winner=-1):
+        self.write([30, 60, 85], roster=roster, winner=winner)
         core, player = self.paths
         settings = dict(seed=68231, compact=False, lobby=True, west="FarShore", starts=0, ticks=85)
         case = dict(runner.read(core / "case.json"), **settings, code="B", scenario="live", fault="none")
-        runner.save(player / "case.json", dict(settings, view="all", cycles=1))
-        runner.save(player / "summary.json", dict(cycles=[{}]))
-        metadata = "board=B pov=-1 west=FarShore starts=0 rules=ABCD1234"
-        seats = "cycle,tick,winner,west,east\n0,85,-1,one,two\n1,85,-1,one,two\n"
+        runner.save(core / "case.json", dict(case, rulesDigest="ABCD1234"))
+        runner.save(player / "case.json", dict(settings, view=view, cycles=1, warmup_ticks=85))
+        metadata = (f"board=B pov={stops.viewpoint(view, True)} west=FarShore starts=0 rules=ABCD1234 "
+                    f"seats={roster['seats']} paired={roster['paired']} draw={roster['draw']}")
+        seats = "cycle,tick,winner,seat,hash\n" + "".join(
+            f"{cycle},85,{winner},{seat},{digest}\n" for cycle in range(2) for seat,digest in enumerate(self.hashes))
         (player / "player.txt").write_text(metadata)
         (player / "seats.csv").write_text(seats)
+        runner.save(player / "summary.json", dict(cycles=[{}], seats=list(csv.DictReader(seats.splitlines())),
+                    files={"seats.csv":stops.sha(seats.encode())}))
+        return case, settings, metadata, seats
+
+    def test_live_control_requires_actual_rules_and_both_seats(self):
+        case, settings, metadata, seats = self.live(pairs.fixture_roster())
+        core, player = self.paths
         for wrong in (case, dict(case, rulesDigest="00000000")):
             runner.save(core / "case.json", wrong)
             with self.assertRaisesRegex(ValueError, "rules digest"):
@@ -53,15 +68,58 @@ class ParityTests(unittest.TestCase):
             runner.save(player / "case.json", dict(settings, lobby=lobby, view="all", cycles=1))
             with self.assertRaisesRegex(ValueError, "lobby"):
                 rendered(core, player)
-        runner.save(player / "case.json", dict(settings, view="all", cycles=1))
+        runner.save(player / "case.json", dict(settings, view="all", cycles=1, warmup_ticks=85))
         for change in ("west=Custodians", "starts=1"):
             (player / "player.txt").write_text(metadata + " " + change)
             with self.assertRaisesRegex(ValueError, "faction"):
                 rendered(core, player)
         (player / "player.txt").write_text(metadata)
-        (player / "seats.csv").write_text(seats.replace("one,two", "two,one"))
+        (player / "seats.csv").write_text(seats.replace(self.hashes[1], "C"*64))
         with self.assertRaisesRegex(ValueError, "Private reports"):
             rendered(core, player)
+
+    def test_all_final_packets_and_last_slot_are_checked_against_the_worker(self):
+        paired, maximum = stops.participant_limits()
+        roster = dict(pairs.fixture_roster(), paired=False, seats=maximum)
+        _, _, metadata, table = self.live(roster, view=str(maximum-1), winner=paired)
+        core, player = self.paths
+        self.assertEqual(rendered(core, player), 1)
+        rows = table.splitlines(keepends=True)
+        unknown = rows[-1].replace(f",{maximum-1},", f",{maximum},")
+        for change in (rows[:-1], rows+[rows[-1]], rows[:-1]+[rows[-2]], rows[:-1]+[unknown],
+                       rows[:-2]+[rows[-1], rows[-2]], rows[:-1]+[rows[-1].replace(self.hashes[-1], "bad")],
+                       rows[:-1]+[rows[-1].replace(self.hashes[-1], self.hashes[0])],
+                       rows[:-1]+[rows[-1].replace(f",85,{paired},", ",85,-1,")]):
+            (player / "seats.csv").write_text("".join(change))
+            with self.assertRaises(ValueError):
+                rendered(core, player)
+        for seat, digest in enumerate(self.hashes):
+            altered = table.replace(digest, "B"*64)
+            (player / "seats.csv").write_text(altered)
+            with self.assertRaisesRegex(ValueError, f"Private reports.*seat {seat}"):
+                rendered(core, player)
+        (player / "seats.csv").write_text(table)
+        (player / "player.txt").write_text(metadata.replace(f"seats={maximum}",f"seats={maximum-1}"))
+        with self.assertRaisesRegex(ValueError, "rosters"):
+            rendered(core, player)
+        self.live(roster, winner=roster["draw"])
+        self.assertEqual(rendered(core, player), 1)
+
+    def test_identically_corrupted_worker_packets_and_winners_fail(self):
+        paired, maximum = stops.participant_limits()
+        roster = dict(pairs.fixture_roster(), paired=False, seats=maximum)
+        for winner in (maximum, True, -2):
+            self.write([30, 60, 85], roster=roster, winner=winner)
+            with self.assertRaisesRegex(ValueError, "winner"):
+                compare(*self.paths)
+        self.write([30, 60, 85], roster=roster)
+        for packets in (self.hashes[:-1], self.hashes+[self.hashes[0]], self.hashes[:-1]+[self.hashes[0]],
+                        self.hashes[:-1]+["invalid"], self.hashes[:paired]):
+            self.rows[-1]["seats"] = packets
+            for path in self.paths:
+                self.trace(path)
+            with self.assertRaisesRegex(ValueError, "seats"):
+                compare(*self.paths)
 
     def test_changed_trace_is_rejected(self):
         for key in ("digest", "history", "seats", "orders", "winner"):
@@ -90,7 +148,7 @@ class ParityTests(unittest.TestCase):
 
     def test_terminal_windows(self):
         for ticks in ([3], [30], [30, 31], [30, 60, 85]):
-            self.write(ticks, winner=2)
+            self.write(ticks, winner=pairs.fixture_roster()["draw"])
             self.assertEqual(compare(*self.paths), len(ticks))
         self.write([30, 60, 85])
         self.rows[0]["winner"] = 1

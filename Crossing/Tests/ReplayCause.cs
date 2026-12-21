@@ -34,7 +34,7 @@ namespace Crossing
         internal static Change? Query(RecordedMatch source, int seat, int actor, string field,
             string change, int from, int start, int tick, int stop, int inputs = -1)
         {
-            if (!RidgeSeats.Player(seat) || actor <= 0 || change is not ("first" or "last"))
+            if (seat < 0 || actor <= 0 || change is not ("first" or "last"))
                 throw new ArgumentException("Select a player seat, positive actor and first or last change.");
             var read = Read(field);
             if (from < source.StartTick || from > tick || tick > source.EndTick || tick - from > 180)
@@ -51,6 +51,7 @@ namespace Crossing
                 throw new ArgumentException("Choose a shorter interval near a retained checkpoint.");
 
             var cursor = source.Open(from, start);
+            if (!cursor.Game.Player(seat)) throw new ArgumentException("Select a seat in this recording.");
             Contact? Visible(Duel game)
             {
                 var view = game.View(seat);

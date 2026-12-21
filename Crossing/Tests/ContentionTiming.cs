@@ -142,8 +142,8 @@ namespace Crossing
             var game = Duel.RidgeVolleyFixture(repair:true,scaled:true);
             var reference = Duel.RestoreState(game.SaveState());
             var cadence = new HostCadence(frequency);
-            var through = new int[RidgeMap.Players];
-            var pending = new bool[RidgeMap.Players];
+            var through = new int[game.SeatCount];
+            var pending = new bool[game.SeatCount];
             game.OrderChanged += result => { if ((uint)result.Seat < pending.Length) pending[result.Seat] = true; };
             var stride = new int[polls];
             var lag = new long[polls];
@@ -165,9 +165,9 @@ namespace Crossing
                 cadence.Advance(now,left[i]);
                 stride[i] = cadence.Stride;
                 game.Step();
-                for (int seat=0; seat<RidgeMap.Players; seat++)
+                for (int seat=0; seat<game.SeatCount; seat++)
                 {
-                    int serial = seat == 0 ? game.WatchSerials.West : game.WatchSerials.East;
+                    int serial = game.WatchSerial(seat);
                     if (cadence.CanWait(game,seat,now,false) && through[seat] == serial && !pending[seat]) continue;
                     var view = game.View(seat);
                     Require(view.EventSerial == serial && view.Events.Length >= serial-through[seat],
@@ -187,12 +187,12 @@ namespace Crossing
             Advance(reference,polls);
             var recovery = JsonSerializer.Serialize(new {
                 blocked, polls, frequency, step, stride, lag, left, cadence.LostClock, reports, recovered, elapsed,
-                game.WatchSerials.West, game.WatchSerials.East
+                West=game.WatchSerial(0), East=game.WatchSerial(1)
             });
             if (timed) Console.WriteLine("CONTENTION_PRESSURE " + recovery);
             Require(stride[blocked-1] == 4 && cadence.Stride == 1 && recovered > blocked &&
-                reports < polls * RidgeMap.Players, "Host failed to recover after forced stalls: " + recovery);
-            Require(through[0] == game.WatchSerials.West && through[1] == game.WatchSerials.East &&
+                reports < polls * game.SeatCount, "Host failed to recover after forced stalls: " + recovery);
+            Require(through.Select((serial,seat) => serial==game.WatchSerial(seat)).All(ok=>ok) &&
                 !pending.Any(p => p), "Pending authority after forced stalls");
             Require(game.SaveState().SequenceEqual(reference.SaveState()),"Host state changed after forced stalls");
         }

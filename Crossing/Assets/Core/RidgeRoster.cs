@@ -96,7 +96,8 @@ namespace Crossing
                 }
             }
 
-            private readonly Team[] teams=new Team[RidgeMap.Players];
+            private readonly Team[] teams;
+            internal ActorRoster(int count) => teams=new Team[count];
             private bool grouped;
 
             // Survey geometry and utility allocation must keep the original

@@ -253,6 +253,13 @@ namespace Crossing.Editor
                     }
                     RenderTexture? tint=null, relief=null;
                     void Compose(Mode mode) => ValleyComposite.Compose(mode,map,stone,parcels,soil,ridges,owned,ref tint,ref relief);
+                    void Detached(string stage) => Check(stone.GetFloat("_ParcelLod")==0 &&
+                        stone.GetTexture("_ParcelTint")==null && stone.GetTexture("_ParcelRelief")==null &&
+                        (tint==null || !tint.IsCreated()) && (relief==null || !relief.IsCreated()),
+                        $"Ground survey still bound or allocated after {stage}.");
+                    Compose(Mode.Detail);
+                    Detached("inactive startup");
+                    Check(tint==null && relief==null,"An inactive survey acquired resident targets.");
                     // In the Editor the survey pass may still be queued
                     // when the one-shot public survey is submitted.
                     int pass=stone.FindPass("ParcelSurvey");
@@ -348,15 +355,23 @@ namespace Crossing.Editor
                             Match(relief!,source[m].slope);
                         }
                         Compose(Mode.Detail);
-                        Check(stone.GetFloat("_ParcelLod")==0 && !tint!.IsCreated() && !relief!.IsCreated(),
-                            "Detailed view retained a previous survey.");
+                        Detached("detail fallback");
                     }
                     Compose(Mode.Reference);
+                    var nativeTint=tint;
+                    var nativeRelief=relief;
+                    ValleyComposite.Compose(Mode.Reference,map,stone,null,soil,ridges,owned,ref tint,ref relief);
+                    Detached("missing survey source");
+                    Compose(Mode.Reference);
                     Check(stone.GetFloat("_ParcelLod")==.5f && owned.Count==count &&
+                        tint==nativeTint && relief==nativeRelief && stone.GetTexture("_ParcelTint")==tint &&
+                        stone.GetTexture("_ParcelRelief")==relief &&
                         source[0].color.SequenceEqual(Read(tint!,1)) && source[0].slope.SequenceEqual(Read(relief!,1)),
                         "Failed to restore the native pair.");
                     Check(roots==habitat.Growth(map.Dress(0),-56,200) && stone.GetTexture("_Habitat")==soil &&
                         stone.GetTexture("_Parcels")==parcels,"Replaced or changed the source habitat.");
+                    ValleyComposite.Release(stone,tint,relief);
+                    Detached("scene unload");
                     Debug.Log($"PASS ground {map.Code} full-resolution public survey and all 10 retained mip pairs");
                 }
                 finally

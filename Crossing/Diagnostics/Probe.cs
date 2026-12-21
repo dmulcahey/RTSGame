@@ -38,7 +38,7 @@ namespace Crossing
         private static readonly Queue<string> recent = new();
         private static readonly IncrementalHash history = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         private static readonly List<double> costs = new();
-        private static readonly int[] serials = new int[3];
+        private static int[] serials = Array.Empty<int>();
         private static int orders, events, missed, peakTick;
         private static long started;
         private static double peak, postWarmupPeak;
@@ -85,7 +85,7 @@ namespace Crossing
             Coverage.Event(pov,e);
             if(pov==-1 && e.Damage>0) damageEvents++;
             events++;
-            if(e.Serial!=++serials[pov+1]) missed++;
+            if(e.Serial!=++serials[RidgeWatch.Index(pov,serials.Length-1)]) missed++;
             Log($"event {pov} {e.Tick} {e.Serial} {e.Source} {e.Target} {e.X} {e.Y} {e.TX} {e.TY} {e.Damage} {e.Repaired} {e.Lethal}");
         }
         internal static void Before(Duel game)
@@ -203,8 +203,8 @@ namespace Crossing
         {
             var state=Digest.Capture(game);
             string digest=Hash(JsonSerializer.SerializeToUtf8Bytes(state));
-            var seats=new[]{0,1}.Select(i=>Hash(Snapshot(game.View(i)))).ToArray();
-            Log($"state {game.Tick} {game.Winner} {digest} {seats[0]} {seats[1]}");
+            var seats=Enumerable.Range(0,game.SeatCount).Select(i=>Hash(Snapshot(game.View(i)))).ToArray();
+            Log($"state {game.Tick} {game.Winner} {digest} {string.Join(" ",seats)}");
             trace.WriteLine(JsonSerializer.Serialize(new {tick=game.Tick,winner=game.Winner,digest,seats,fieldHashes=fields?state:null,
                 history=Convert.ToHexString(history.GetCurrentHash()),orders,events,missed,
                 deliveries=Audit?.Deliveries(),damageEvents=lite?(int?)null:damageEvents,units=game.LiveActorCount,
@@ -236,7 +236,7 @@ namespace Crossing
             if(!Directory.Exists(folder)) throw new ArgumentException("Missing output directory");
             if(flags.Remove("--route",out var route))
             {
-                int seat=Number("seat",0,0,RidgeMap.Players-1);
+                int seat=Number("seat",0,0,RidgeCapacity.PairedSeats-1);
                 if(flags.Count!=0 || route is not ("blocked" or "detour"))
                     throw new ArgumentException("Expected --route blocked|detour [--seat 0|1]");
                 Beat(0,"route");
@@ -301,8 +301,10 @@ namespace Crossing
             var watch = scenario == "live" ? RidgeWatch.LiveControl(west, map, starts) :
                 new RidgeWatch(west, DuelChecks.StrikeRules(), map, starts);
             var game=watch.Match;
+            serials=new int[game.SeatCount+1];
             recording = new ProbeHistory(game, scenario + "/" + fault, args, folder);
             Write("case.json",new {seed,compact,lobby,starts,west=west.ToString(),board=map.Blueprint(),code=map.Code,
+                seats=game.SeatCount, paired=game.Participants.Paired, draw=RidgeOutcome.Draw,
                 rules=game.Config.Encode(),rulesDigest=game.Config.Digest,scenario,fault,trigger,ticks,speed,pace,interval,fields,lite,audit,rate=Duel.Rate,thinkTicks=game.Config.ThinkTicks,
                 runtime=Environment.Version.ToString(),freePlacement=true,measurementVersion=1});
             using var trace=new StreamWriter(PathOf("checkpoints.jsonl"));

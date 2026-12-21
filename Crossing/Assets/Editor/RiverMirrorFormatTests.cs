@@ -3,6 +3,7 @@ using System;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
 using Object = UnityEngine.Object;
 
 namespace Crossing.Editor
@@ -102,6 +103,147 @@ namespace Crossing.Editor
                 Debug.Log($"RIVER FILTER level=0.5 fraction={value}");
             }
             finally { RenderTexture.active = previous; RenderTexture.ReleaseTemporary(sample); }
+        }
+
+        // One isolated -batchmode -force-metal -executeMethod for the joined
+        // revision. Leave packed HDR and the live Rescue collapse to their controls.
+        public static void VerifyTargetLifetimes()
+        {
+            VerifyDeferredTargets();
+            VerifyPrecreatedTarget();
+            ValleyCompositeTests.VerifyGraphics();
+            Debug.Log("PASS river and public survey target lifetimes.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test, NUnit.Framework.Explicit("Requires offscreen Metal")]
+#endif
+        public static void VerifyDeferredTargets()
+        {
+            RequireMetal();
+            var inset = new RenderTexture(64, 36, 24);
+            var root = new GameObject("Inactive river lens");
+            var lens = root.AddComponent<Camera>();
+            var command = new GameObject("Command lens").AddComponent<Camera>();
+            command.enabled = false;
+            int eye = Shader.PropertyToID("_RiverEyeB"), view = Shader.PropertyToID("_RiverViewB");
+            int projection = Shader.PropertyToID("_RiverProjectionB");
+            int wake = Shader.PropertyToID("_ValleyWake"), active = Shader.PropertyToID("_ValleyWakeOn");
+            var oldEye = Shader.GetGlobalVector(eye);
+            var oldView = Shader.GetGlobalTexture(view);
+            var oldProjection = Shader.GetGlobalMatrix(projection);
+            var oldWake = Shader.GetGlobalTexture(wake);
+            float oldActive = Shader.GetGlobalFloat(active);
+            int Live(string prefix) => Array.FindAll(Resources.FindObjectsOfTypeAll<RenderTexture>(),
+                t => t.name.StartsWith(prefix, StringComparison.Ordinal) && t.IsCreated()).Length;
+            try
+            {
+                ViewRig.PrepareInset(command, lens, inset, true, false, false);
+                Require(!lens.enabled && lens.targetTexture == null && !inset.IsCreated(),
+                    "An inactive Ridge feed was allocated.");
+                ViewRig.PrepareInset(command, lens, inset, true, true, false);
+                Require(lens.targetTexture == inset && command.targetTexture == null && inset.IsCreated(),
+                    "First follow failed to prepare its feed.");
+                ViewRig.PrepareInset(command, lens, inset, true, true, true);
+                Require(command.targetTexture == inset && lens.targetTexture == null,
+                    "Swapping views retained a second feed writer.");
+                ViewRig.PrepareInset(command, lens, inset, true, false, false);
+                Require(command.targetTexture == null && lens.targetTexture == null,
+                    "The retired feed retained a writer.");
+                inset.Release();
+                ViewRig.PrepareInset(command, lens, inset, false, false, false);
+                Require(lens.targetTexture == inset && inset.IsCreated(),
+                    "Rescue no longer primes its feed.");
+                lens.targetTexture = null;
+
+                using (var rescue = new RiverMirror(lens, "B"))
+                    Require(rescue.Lens.targetTexture != null, "Rescue lost its companion mirror.");
+                using (var primary = new RiverMirror(command, "A", wideRiver: true))
+                    Require(primary.Lens.targetTexture != null, "The adaptive controller lost mirror A before first use.");
+                int companions = Live("Reflected radiance B");
+                using (var mirror = new RiverMirror(lens, "B", wideRiver: true))
+                {
+                    mirror.Prepare();
+                    Require(!mirror.Lens.enabled && mirror.Lens.targetTexture == null &&
+                        Live("Reflected radiance B") == companions, "An inactive Ridge mirror was bound or allocated.");
+                    lens.transform.position = new Vector3(0, 5, -8);
+                    lens.transform.LookAt(Vector3.up * ValleyFall.Water);
+                    lens.cullingMask &= ~((1 << RiverMirror.Return) | (1 << 4));
+                    lens.enabled = true;
+                    mirror.Prepare();
+                    Require(!mirror.WaterInView && mirror.Lens.targetTexture == null &&
+                        Live("Reflected radiance B") == companions, "A dry lens acquired a reflection.");
+                    lens.cullingMask |= 1 << 4;
+                    mirror.Prepare();
+                    var target = mirror.Lens.targetTexture ?? throw new InvalidOperationException("No mirror target at first use.");
+                    Require(mirror.Lens.enabled && target.IsCreated() && Shader.GetGlobalTexture(view) == target,
+                        "First use failed to bind the reflected target.");
+                    Require(mirror.Lens.GetUniversalAdditionalCameraData().renderShadows &&
+                        (mirror.Lens.cullingMask & (1 << RiverMirror.Return)) != 0 &&
+                        (mirror.Lens.cullingMask & ((1 << RiverMirror.Landscape) | (1 << 4) | (1 << 5))) == 0,
+                        "Mirror shadows, terrain or exclusion layers changed.");
+                    mirror.Prepare();
+                    Require(mirror.Lens.targetTexture == target, "The next pass replaced its target.");
+                    mirror.Lens.targetTexture = null;
+                    target.Release();
+                    target.width = 960;
+                    target.height = 540;
+                    mirror.Prepare();
+                    Require(mirror.Lens.targetTexture == target && target.IsCreated() && target.mipmapCount == 10 &&
+                        Shader.GetGlobalTexture(view) == target, "The resized target was not restored.");
+                    lens.enabled = false;
+                }
+                Require(Shader.GetGlobalTexture(view) == null && Shader.GetGlobalVector(eye) == Vector4.zero &&
+                    Shader.GetGlobalMatrix(projection) == Matrix4x4.zero, "A retired reflection remained published.");
+                lens.enabled = true;
+                using (var replacement = new RiverMirror(lens, "B", wideRiver: true))
+                {
+                    using (var previous = new RiverMirror(lens, "B", wideRiver: true))
+                    {
+                        previous.Prepare();
+                        replacement.Prepare();
+                    }
+                    Require(Shader.GetGlobalTexture(view) == replacement.Lens.targetTexture &&
+                        Shader.GetGlobalVector(eye).w == 1, "Late unload invalidated the replacement mirror.");
+                }
+                lens.enabled = false;
+
+                Require(Live("Reflected radiance B") == companions, "Unloaded mirror storage is still live.");
+                int before = Live("Meridian wake ");
+                using (var waves = new ValleyWaves(Texture2D.blackTexture, prepare: false))
+                {
+                    var flat = Shader.GetGlobalTexture(wake);
+                    Require(flat && flat.width == 1 && flat.height == 1 && Shader.GetGlobalFloat(active) == 0,
+                        "The first frame needs a bound, inactive wake.");
+                    waves.Present(-1);
+                    Require(Live("Meridian wake ") == before && Shader.GetGlobalTexture(wake) == flat,
+                        "An inactive collapse initialized its solver.");
+                }
+                Require(Shader.GetGlobalTexture(wake) == null && Shader.GetGlobalFloat(active) == 0,
+                    "A retired wake remained bound.");
+                var retired = new ValleyWaves(Texture2D.blackTexture, prepare: false);
+                using (var replacement = new ValleyWaves(Texture2D.blackTexture, prepare: false))
+                {
+                    var flat = Shader.GetGlobalTexture(wake);
+                    retired.Dispose();
+                    Require(flat && Shader.GetGlobalTexture(wake) == flat && Live("Meridian wake ") == before,
+                        "Late unload invalidated the replacement wake.");
+                }
+                Debug.Log("PASS deferred river targets, mirror resize, replacement and unload.");
+            }
+            finally
+            {
+                Shader.SetGlobalVector(eye, oldEye);
+                Shader.SetGlobalTexture(view, oldView);
+                Shader.SetGlobalMatrix(projection, oldProjection);
+                Shader.SetGlobalTexture(wake, oldWake);
+                Shader.SetGlobalFloat(active, oldActive);
+                command.targetTexture = lens.targetTexture = null;
+                Object.DestroyImmediate(command.gameObject);
+                inset.Release();
+                Object.DestroyImmediate(inset);
+                Object.DestroyImmediate(root);
+            }
         }
 
         // Exercise the reference independently of packed format availability.

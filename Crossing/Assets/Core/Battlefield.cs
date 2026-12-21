@@ -109,7 +109,7 @@ namespace Crossing
         }
 
         internal static bool Clear((int L, int T, int R, int B)[] walls, double x, double y, double tx, double ty,
-            bool siteSight = false, RidgeSite[]? structures = null, RidgeMap? survey=null,
+            bool siteSight = false, ReadOnlySpan<RidgeSite> structures = default, RidgeMap? survey=null,
             int halfX=RidgeLayout.Clearance,int halfY=RidgeLayout.Clearance,int first=0,
             WallIndex? index=null)
         {
@@ -132,11 +132,11 @@ namespace Crossing
                     if(i==walls.Length) break;
                 }
                 var w=walls[i];
-                if (oriented || siteSight && structures!=null && i<structures.Length && structures[i].WorldScale)
+                if (oriented || siteSight && !structures.IsEmpty && i<structures.Length && structures[i].WorldScale)
                 {
                     if (x<w.L-.5 && tx<w.L-.5 || x>w.R+.5 && tx>w.R+.5 ||
                         y<w.T-.5 && ty<w.T-.5 || y>w.B+.5 && ty>w.B+.5) continue;
-                    if (siteSight && structures!=null && i<structures.Length)
+                    if (siteSight && !structures.IsEmpty && i<structures.Length)
                     {
                         if (structures[i].IntersectsPath(x,y,tx,ty,0,0,true)) return false;
                         continue;
@@ -151,12 +151,12 @@ namespace Crossing
                                   (tx * 2 == w.L + w.R && ty * 2 == w.T + w.B))) continue;
                 // Dock anchors and ships in the slip are off centre. Only
                 // their own footprint is exempt from this sight ray.
-                if(siteSight && structures!=null && i<structures.Length && structures[i].Kind==Hull.Dock &&
+                if(siteSight && !structures.IsEmpty && i<structures.Length && structures[i].Kind==Hull.Dock &&
                     ((x>=w.L && x<=w.R && y>=w.T && y<=w.B) ||
                      (tx>=w.L && tx<=w.R && ty>=w.T && ty<=w.B))) continue;
                 // An exposed face can be a sight or weapon endpoint. Never
                 // exempt the far face, a ray beyond it or a movement path.
-                if(siteSight && structures!=null && i<structures.Length && RidgeDesigns.Added(structures[i].Kind) &&
+                if(siteSight && !structures.IsEmpty && i<structures.Length && RidgeDesigns.Added(structures[i].Kind) &&
                     ((ty>=w.T && ty<=w.B && (tx==w.L && x<w.L || tx==w.R && x>w.R)) ||
                      (tx>=w.L && tx<=w.R && (ty==w.T && y<w.T || ty==w.B && y>w.B)))) continue;
                 double enter = 0, leave = 1;
@@ -166,32 +166,28 @@ namespace Crossing
             return true;
         }
 
-        // Only static land tests can be shared. The map owns the river and
-        // deck state. Walls, site arrays and clearance can differ even when
-        // the map identity matches. Never carry a route or a traffic verdict.
+        // The seat's authorized map owns the river, deck permissions and
+        // clearings. Walls, site arrays and clearance can still differ even
+        // when map identity matches. Only static land edges enter the rows.
         [ThreadStatic] private static CornerRows[]? recent;
         static partial void RouteWork(bool reusedEdge);
         static partial void RoutePass(bool limited, int candidates);
+        static partial void RouteCopied();
+        static partial void RouteGuided(bool built);
         private sealed class CornerRows
         {
             // Four tables share 1 MiB of edge bits per thread. Two bits per
             // directed edge give a table 1024 corners. Overflow uses Clear.
-            private const int Tables=4, Limit=1024;
+            private const int Tables=4;
+            internal const int Limit=1024;
+            internal SharedDestination? Destination;
             private readonly byte[][] cells=new byte[Limit][];
             private readonly Dictionary<(int,int),int> index=new();
             private readonly WeakReference<RidgeMap> owner;
             private int halfX,halfY;
             private (int,int,int,int)[]? walls;
-            private RidgeSite[] sites=Array.Empty<RidgeSite>(),supports=Array.Empty<RidgeSite>();
 
             private CornerRows(RidgeMap map) => owner=new WeakReference<RidgeMap>(map);
-
-            private static bool Same(RidgeSite[] a,RidgeSite[] b)
-            {
-                if(a.Length!=b.Length) return false;
-                for(int i=0;i<a.Length;i++) if(!a[i].SameOccupancy(b[i])) return false;
-                return true;
-            }
 
             internal static CornerRows? Get(RidgeMap map,(int,int,int,int)[] geometry,int hx,int hy)
             {
@@ -217,13 +213,13 @@ namespace Crossing
                     table.owner.SetTarget(map);
                     table.halfX=hx; table.halfY=hy;
                     table.walls=null;
+                    table.Destination=null;
                     return null;
                 }
-                if(table.walls!=null &&
-                    Same(table.sites,map.Structures) && Same(table.supports,map.Supports)) return table;
+                // Owner identity fixes both site lists. The caller still owns geometry.
+                if(table.walls!=null) return table;
                 table.walls=((int,int,int,int)[])geometry.Clone();
-                table.sites=(RidgeSite[])map.Structures.Clone();
-                table.supports=(RidgeSite[])map.Supports.Clone();
+                table.Destination=null;
                 table.index.Clear();
                 foreach(var line in table.cells) if(line!=null) Array.Clear(line,0,line.Length);
                 return table;
@@ -247,6 +243,60 @@ namespace Crossing
                 bool free=Clear(walls!,x,y,tx,ty,survey:survey,halfX:halfX,halfY:halfY,index:index);
                 line[at]|=(byte)((free?1:2)<<shift);
                 return free;
+            }
+        }
+
+        // One destination per verified graph. Include the entire ordered
+        // traffic suffix because parked boxes also contribute corners. This
+        // owns geometric answers only. Order legality, hazard policy and
+        // unit-specific safety checks remain with the caller on every trip.
+        private sealed class SharedDestination
+        {
+            private int tx,ty,next;
+            private (int,int,int,int)[] traffic=Array.Empty<(int,int,int,int)>();
+            // The repeated-order trial cycles through three distinct starts.
+            // Bound retained path storage to three corner rows, regardless
+            // of army size. An evicted start simply runs forward again.
+            private readonly (double X,double Y,(int,int)[]? Path,int Count)[] starts=
+                new (double,double,(int,int)[]?,int)[3];
+            internal int Scans;
+            internal double[]? Distance;
+
+            internal bool Matches(int x,int y,ReadOnlySpan<(int,int,int,int)> parked) =>
+                x==tx && y==ty && parked.SequenceEqual(traffic);
+
+            internal void Reset(int x,int y,ReadOnlySpan<(int,int,int,int)> parked)
+            {
+                tx=x; ty=y; next=Scans=0;
+                Distance=null;
+                if(traffic.Length!=parked.Length) traffic=parked.ToArray();
+                else parked.CopyTo(traffic);
+                for(int i=0;i<starts.Length;i++) starts[i].Count=0;
+            }
+
+            internal bool Copy(double x,double y,Stack<(int,int)> route)
+            {
+                foreach(var start in starts)
+                {
+                    if(start.Count==0 || start.X!=x || start.Y!=y) continue;
+                    // Every successful stack contains at least its goal.
+                    // A saved failure (-1) returns an empty stack here.
+                    route.Clear();
+                    for(int i=start.Count-1;i>=0;i--) route.Push(start.Path![i]);
+                    return true;
+                }
+                return false;
+            }
+
+            internal void Remember(double x,double y,Stack<(int,int)>? route)
+            {
+                ref var start=ref starts[next];
+                next=(next+1)%starts.Length;
+                start.X=x; start.Y=y;
+                start.Count=route?.Count??-1;
+                if(route==null) return;
+                if(start.Path==null || start.Path.Length<route.Count) start.Path=new (int,int)[route.Count];
+                route.CopyTo(start.Path,0);
             }
         }
 
@@ -320,6 +370,13 @@ namespace Crossing
             var cache=oriented!=null && piers==null
                 ? CornerRows.Get(oriented,geometry,halfX,halfY) : null;
             int fixedWalls=geometry.Length;
+            var shared=cache?.Destination;
+            if(shared!=null && !shared.Matches(tx,ty,walls.AsSpan(fixedWalls))) shared=null;
+            if(shared!=null && shared.Copy(x,y,route))
+            {
+                RouteCopied();
+                return route.Count==0 ? null : route;
+            }
             bool traffic=false;
             bool Edge(int a,int b,double ax,double ay,int bx,int by)
             {
@@ -383,6 +440,58 @@ namespace Crossing
             // graph on a miss. The tuning here changes work only.
             const double discount=255.0/256;
             const int smallGraph=32;
+            // A reverse pass scans at most N rows of N candidates. Wait
+            // until forward queries for this exact destination have already
+            // scanned that much. Short local searches, changing reports and
+            // isolated goals keep the ordinary forward estimate. The cache's
+            // existing row limit bounds both scratch space and retained data.
+            if(cache!=null && estimate && points.Length>smallGraph &&
+                points.Length<=CornerRows.Limit && walls.Length<=CornerRows.Limit)
+            {
+                if(shared==null)
+                {
+                    shared=cache.Destination??=new SharedDestination();
+                    shared.Reset(tx,ty,walls.AsSpan(fixedWalls));
+                }
+                if(shared.Scans>=points.Length*points.Length)
+                {
+                    RouteGuided(shared.Distance==null);
+                    shared.Distance??=Distances(points);
+                }
+            }
+            else shared=null;
+            var guide=shared?.Distance;
+            // Relax incoming edges in the original direction. Distances
+            // only tighten the discounted lower bound. Reversing a successor
+            // chain would change equal-cost paths and even their first step.
+            double[] Distances(ReadOnlySpan<(int X,int Y,int Row)> graph)
+            {
+                var distance=new double[graph.Length];
+                Array.Fill(distance,double.PositiveInfinity);
+                distance[0]=0;
+                using var closedCorners=new RidgeCapacity.Scratch<bool>(graph.Length);
+                var closed=closedCorners.Items;
+                closed.Clear();
+                for(int j=0;j>=0;)
+                {
+                    closed[j]=true;
+                    ref readonly var goal=ref graph[j];
+                    int next=-1;
+                    double best=double.PositiveInfinity;
+                    for(int i=1;i<graph.Length;i++)
+                    {
+                        if(closed[i]) continue;
+                        ref readonly var origin=ref graph[i];
+                        double dx=(double)origin.X-goal.X,dy=(double)origin.Y-goal.Y;
+                        double cost=distance[j]+Math.Sqrt(dx*dx+dy*dy);
+                        if(cost<distance[i] && Edge(origin.Row,goal.Row,origin.X,origin.Y,goal.X,goal.Y))
+                            distance[i]=cost;
+                        if(distance[i]<best) { next=i; best=distance[i]; }
+                    }
+                    j=next;
+                }
+                return distance;
+            }
             double startX=x,startY=y;
             double direct=Math.Sqrt((x-tx)*(x-tx)+(y-ty)*(y-ty));
             double bound=estimate && points.Length>smallGraph ? direct*1.5+1 : double.PositiveInfinity;
@@ -419,6 +528,9 @@ namespace Crossing
                 {
                     double dx=(double)points[i].X-tx,dy=(double)points[i].Y-ty;
                     double remaining=estimate ? Math.Sqrt(dx*dx+dy*dy)*discount : 0;
+                    // Infinity excludes a corner only when the complete
+                    // directed graph has no route from it to this goal.
+                    if(guide!=null) remaining=Math.Max(remaining,guide[i]*discount);
                     if (remaining>=bound) continue;
                     if (limited && i>0)
                     {
@@ -430,12 +542,13 @@ namespace Crossing
                         X=points[i].X,Y=points[i].Y,Remaining=remaining };
                 }
                 RoutePass(limited,count);
-                if(!limited && count>smallGraph && Enclosed(nodes.Slice(0,count),startX,startY)) return null;
-                int from=-1, source=-1;
+                if(!limited && count>smallGraph && Enclosed(nodes.Slice(0,count),startX,startY)) break;
+                int from=-1, source=-1, scans=0;
                 x=startX; y=startY;
                 double cost=0;
                 while(from!=0)
                 {
+                    scans+=count;
                     int next=-1;
                     double best=bound;
                     for(int i=0;i<count;i++)
@@ -467,14 +580,18 @@ namespace Crossing
                     x=nodes[from].X; y=nodes[from].Y;
                     source=nodes[from].Row;
                 }
+                if(shared!=null && guide==null) shared.Scans+=scans;
                 if(from==0)
                 {
                     for(int i=nodes[0].Via;i>=0;i=nodes[i].Via) route.Push((nodes[i].X,nodes[i].Y));
+                    shared?.Remember(startX,startY,route);
                     return route;
                 }
-                if(!limited) return null;
+                if(!limited) break;
                 bound=double.PositiveInfinity;
             }
+            shared?.Remember(startX,startY,null);
+            return null;
         }
     }
 }

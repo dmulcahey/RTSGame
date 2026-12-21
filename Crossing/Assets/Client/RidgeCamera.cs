@@ -17,11 +17,13 @@ namespace Crossing
         private float CommandPitch = DefaultPitch;
         private readonly Camera lens;
         private readonly ViewRig rig;
-        private readonly Transform lintel, walker;
+        private readonly Transform lintel,walker;
+        private readonly System.Collections.Generic.List<(Transform Root,bool Small)> leads=new();
+        internal void RegisterLead(Transform root,bool small) => leads.Add((root,small));
         private readonly RidgeMotion motion;
 
         private RidgeIndustry.PickKit? VisibleKit(DuelView report,Contact target) =>
-            industry!=null && ReferenceEquals(report,view) && motion.Visible(target) &&
+            industry!=null && ReferenceEquals(report,view) && motion.Visible(report,target) &&
             industry.TryPickKit(report,target,out var kit) ? kit : null;
 
         internal RidgeIndustry.PickKit.LastSurface? LastSurface(DuelView report,Contact target) =>
@@ -51,7 +53,7 @@ namespace Crossing
         private float lift;
         private bool active, followSmall, panorama;
         private Hull focusedKind;
-        private long? focusedSighting;
+        private RidgeActorKey? focusedActor;
         private Vector2 cursor, pan, panVelocity;
         private float wheel;
         public int Seat { get; private set; }
@@ -101,8 +103,10 @@ namespace Crossing
         {
             this.rig = rig;
             lens = rig.Tactical;
-            this.lintel = lintel;
-            this.walker = walker;
+            this.lintel=lintel;
+            this.walker=walker;
+            RegisterLead(lintel,true);
+            RegisterLead(walker,false);
             this.motion = motion;
         }
 
@@ -148,7 +152,7 @@ namespace Crossing
         {
             if (!active || mode < 0 || mode > 2) return;
             if (mode == 0) { Focus(0); return; }
-            int id = motion.Lead(mode == 1 ? Seat : 1 - Seat);
+            int id = mode == 1 ? motion.Lead(Seat) : motion.NextLead(Seat,false);
             if (id != 0) Focus(id);
         }
 
@@ -202,7 +206,7 @@ namespace Crossing
                         clear=false;
                         break;
                     }
-                    var site=new RidgeSite(c);
+                    var site=new RidgeSite(c,bank:view.BankOf(c.Seat));
                     var test=ray;
                     if(c.WorldScale)
                     {
@@ -224,11 +228,11 @@ namespace Crossing
         // network buffer or follow a predicted order destination.
         public void Focus(int id)
         {
-            var sighting = motion.Sighting(id);
-            if (!active || (id != 0 && !sighting.HasValue)) return;
+            var sample=view;
+            if (!active || sample==null || id!=0 && !motion.Visible(id)) return;
             commandAim = Span;
             FocusId = id;
-            focusedSighting = sighting;
+            focusedActor = id==0 ? null : motion.Actor(id);
             if (id == 0)
             {
                 Mode = 0;
@@ -240,14 +244,14 @@ namespace Crossing
             focusedKind = pose.Kind;
             Mode = pose.Seat == Seat ? 1 : 2;
             followSmall = !Support && pose.Faction == Side.FarShore;
-            bool scaled=view?.Layout.WorldScale==true;
-            float bearing=scaled && Structure && pose.Kind!=Hull.Dock && view!=null
-                ? (RidgeSelection.Find(view,id)?.Heading??0)*.1f : 0;
+            bool scaled=sample.Layout.WorldScale;
+            float bearing=scaled && Structure && pose.Kind!=Hull.Dock
+                ? (RidgeSelection.Find(sample,id)?.Heading??0)*.1f : 0;
             if (RidgeDesigns.Added(pose.Kind))
             {
                 float runout=Structure ? BayReach(id) : 0;
-                float extent=SpecialistRange(pose,lens.fieldOfView,lens.aspect,runout,view?.Layout.Scale);
-                FlyTo(extent,SpecialistPitch,Structure ? bearing+(pose.Seat == 0 ? -22 : 22)
+                float extent=SpecialistRange(pose,lens.fieldOfView,lens.aspect,runout,sample.Layout.Scale);
+                FlyTo(extent,SpecialistPitch,Structure ? bearing+(sample.BankOf(pose.Seat) == 0 ? -22 : 22)
                     : InspectionYaw(pose.Heading+148,SpecialistPitch,scaled ? extent : float.PositiveInfinity));
                 return;
             }
@@ -261,13 +265,13 @@ namespace Crossing
                 var size=view!.Layout.Scale.For(pose.Faction,pose.Kind);
                 float angle=Structure ? SpecialistPitch : 48;
                 float framing=RidgeLensFit.Body(size,pose.Height,angle,lens.fieldOfView,lens.aspect);
-                float preferred=Structure ? bearing+(pose.Seat==0 ? -22 : 22) : pose.Heading+148;
+                float preferred=Structure ? bearing+(sample.BankOf(pose.Seat)==0 ? -22 : 22) : pose.Heading+148;
                 FlyTo(framing,angle,InspectionYaw(preferred,angle,framing));
                 return;
             }
             if (Structure)
             {
-                FlyTo((pose.Kind==Hull.Depot ? 6.7f : 4.7f) * Mathf.Max(pose.Radius,pose.Height) * AspectScale,43,pose.Seat == 0 ? -22 : 22);
+                FlyTo((pose.Kind==Hull.Depot ? 6.7f : 4.7f) * Mathf.Max(pose.Radius,pose.Height) * AspectScale,43,sample.BankOf(pose.Seat) == 0 ? -22 : 22);
                 return;
             }
             // A rolling unit can leave a building as close to its walls as a
@@ -358,7 +362,13 @@ namespace Crossing
             Mode = FocusId = 0;
             followSmall = false;
             int bank = east ? 1 : 0;
-            var home=RidgeHomestead.FoundingHQ(view,bank);
+            Contact? home=null;
+            for(int seat=0;seat<view.SeatCount;seat++)
+            {
+                if(view.BankOf(seat)!=bank) continue;
+                home=RidgeHomestead.FoundingHQ(view,seat);
+                if(home!=null) break;
+            }
             if (home==null)
             {
                 commandAim = Span;
@@ -368,7 +378,7 @@ namespace Crossing
             float sign=east ? 1 : -1;
             if(view.Layout.WorldScale)
             {
-                var size=view.Layout.Scale.For(home.Seat==view.Seat ? view.Own : view.Rival,home.Kind);
+                var size=view.Layout.Scale.For(view.FactionOf(home.Seat),home.Kind);
                 commandAim=RidgeField.World(home.X,home.Y,view.Layout.Station);
                 commandAim.y=view.Layout.Grade(home.X,home.Y)*.001f+.5f*size.HeightM;
                 sign=home.X==RidgeLayout.OriginX ? sign : Mathf.Sign(home.X-RidgeLayout.OriginX);
@@ -396,7 +406,7 @@ namespace Crossing
                 {
                     if(unit.Seat!=Seat || unit.Health<=0) continue;
                     var size=view.Layout.Scale.For(view.Own,unit.Kind);
-                    var body=new RidgeSite(unit);
+                    var body=new RidgeSite(unit,bank:view.BankOf(unit.Seat));
                     var ground=RidgeField.World(unit.X,unit.Y,view.Layout.Station);
                     ground.y=view.Layout.Grade(unit.X,unit.Y)*.001f;
                     bounds.Encapsulate(new Bounds(ground+Vector3.up*(.5f*size.HeightM),
@@ -548,7 +558,7 @@ namespace Crossing
         {
             var map=entry.Layout;
             float hudHeight=1/FieldHud.LayoutScale(lens.aspect,1f);
-            var frame=new RidgeLensFit.Yard(CommandPitch,lens.fieldOfView,lens.aspect,1-2*166/hudHeight);
+            var frame=new RidgeLensFit.Yard(CommandPitch,lens.fieldOfView,lens.aspect,(float)(1d-2d*166/hudHeight));
             Vector3 yard=centre;
             void Include(int x,int y,RidgeSize size,int halfX,int halfY)
             {
@@ -558,12 +568,13 @@ namespace Crossing
                 if((point-yard).sqrMagnitude>window*window) return;
                 frame.Include(point.x,.001f*map.Grade(x,y),point.z,.001f*halfX,size.HeightM,.001f*halfY);
             }
-            int last=RidgeHomestead.OpeningId(Seat,RidgeLayout.SlotCount+RidgeMap.GuardStartCount);
+            int last=entry.SeatCount==RidgeCapacity.PairedSeats ?
+                RidgeHomestead.OpeningId(Seat,RidgeLayout.SlotCount+RidgeMap.GuardStartCount) : int.MaxValue;
             foreach(var unit in entry.Units)
             {
                 if(unit.Seat!=Seat || unit.Id>last || unit.Health<=0) continue;
                 var size=entry.Layout.Scale.For(entry.Own,unit.Kind);
-                var body=new RidgeSite(unit.Id,unit.Seat,unit.Kind,unit.X,unit.Y,size.HalfX,size.HalfY,unit.Heading,true,map.Scale);
+                var body=new RidgeSite(unit.Id,unit.Seat,unit.Kind,unit.X,unit.Y,size.HalfX,size.HalfY,unit.Heading,true,map.Scale,bank:entry.BankOf(unit.Seat));
                 Include(unit.X,unit.Y,size,body.HalfX,body.HalfY);
             }
             var seam=map.Site(RidgeLayout.HomeNode(entry.HomePad));
@@ -633,7 +644,7 @@ namespace Crossing
             }
             // A dropped absence must release the old tether too. An explicit
             // refocus above has already bound the newly observed contact.
-            if (FocusId != 0 && motion.Sighting(FocusId) != focusedSighting) Detach();
+            if (FocusId != 0 && (!motion.Visible(FocusId) || !System.Nullable.Equals(motion.Actor(FocusId),focusedActor))) Detach();
             if (wheel != 0)
             {
                 if (commandAim != Span)
@@ -731,8 +742,7 @@ namespace Crossing
                 : PointerOffset(before, ray, distance) - PointerOffset(after, ray, next);
             Vector3 eye = centre - before * Vector3.forward * distance;
             Vector3 step = centre + shift - after * Vector3.forward * next - eye;
-            if (eye.y + step.y < LocalGrade(eye+step,0)+.012f || Intersects(eye,step,walker,new Vector3(.66f,.79f,.75f)) ||
-                Intersects(eye,step,lintel,new Vector3(.112f,.055f,.112f)) ||
+            if (eye.y + step.y < LocalGrade(eye+step,0)+.012f || IntersectsLead(eye,step) ||
                 (Support && IntersectsSupport(eye, step)))
             {
                 targetDistance = distance;
@@ -781,6 +791,17 @@ namespace Crossing
                     pose.Radius + .22f, pose.Height * 1.15f, pose.Radius + .22f));
             Quaternion inverse = Quaternion.Inverse(pose.Rotation);
             return Intersects(inverse * (eye - pose.Position), inverse * step, new Vector3(.45f,.62f,.75f));
+        }
+
+        private bool IntersectsLead(Vector3 eye,Vector3 step)
+        {
+            for(int i=0;i<leads.Count;i++)
+            {
+                var actor=leads[i];
+                if(Intersects(eye,step,actor.Root,actor.Small ?
+                    new Vector3(.112f,.055f,.112f) : new Vector3(.66f,.79f,.75f))) return true;
+            }
+            return false;
         }
 
         private static bool Intersects(Vector3 eye, Vector3 step, Transform actor, Vector3 half) =>

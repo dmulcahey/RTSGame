@@ -238,12 +238,22 @@ namespace Crossing
 
         public static bool WithinWorks(DuelView view,Contact gun)
         {
-            if(view.AwayWorks.Health<=0) return false;
-            if(view.Layout.WorldScale)
-                return WorksLine(view.Layout,RidgeBody.From(gun),view.AwayWorks,1-view.Seat,view.Rival)
-                    .Within(view.Layout,gun.Reach);
-            var p=view.AwayWorks.Face(view.Layout,1-view.Seat,view.Rival,gun.X,gun.Y);
-            return Within(view.Layout,gun,p.X,p.Y,gun.Reach);
+            for(int owner=0;owner<view.SeatCount;owner++)
+            {
+                if(!view.Hostile(owner)) continue;
+                var campus=view.WorksFor(owner);
+                if(campus.Health<=0) continue;
+                var side=view.FactionOf(owner);
+                if(view.Layout.WorldScale)
+                {
+                    if(WorksLine(view.Layout,RidgeBody.From(gun),campus,owner,side)
+                        .Within(view.Layout,gun.Reach)) return true;
+                    continue;
+                }
+                var p=campus.Face(view.Layout,owner,side,gun.X,gun.Y);
+                if(Within(view.Layout,gun,p.X,p.Y,gun.Reach)) return true;
+            }
+            return false;
         }
     }
 
@@ -253,7 +263,7 @@ namespace Crossing
             RidgeBody.From(u.Kind,u.MapX,u.MapY,u.Heading,u.FaceX,u.FaceY,sides[u.Seat],Scale);
 
         private bool InWorksRange(Unit u,int seat) =>
-            RidgeTargeting.WorksLine(layout,CombatBody(u),works[seat],seat,sides[seat])
+            Hostile(u.Seat,seat) && RidgeTargeting.WorksLine(layout,CombatBody(u),works[seat],seat,sides[seat])
                 .Within(CurrentPassages,LiveReach(u));
 
         private bool CoversFrom(Unit u,in RidgeBody target,int x,int y,int reach,RidgeMap known)

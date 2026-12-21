@@ -235,7 +235,13 @@ class IsolationTests(unittest.TestCase):
         self.folder, self.output = base / "evidence", base / "raw"
         self.output.mkdir()
         app = base / "Fixture.app"
-        binary = app / "Contents/Resources/Data/Managed/Assembly-CSharp.dll"
+        binary = app / "Contents/Frameworks/GameAssembly.dylib"
+        metadata = app / "Contents/Resources/Data/il2cpp_data/Metadata/global-metadata.dat"
+        metadata.parent.mkdir(parents=True)
+        metadata.write_bytes(b"metadata")
+        verify = mock.patch.object(measure.player_native, "verify_player", return_value=(binary, metadata))
+        self.verify = verify.start()
+        self.addCleanup(verify.stop)
         binary.parent.mkdir(parents=True)
         binary.write_bytes(b"fixture")
         self.sample = dict(overlap=[], peakProcess=80, otherCpu=100)
@@ -293,13 +299,24 @@ class IsolationTests(unittest.TestCase):
         log, = self.folder.glob("*-crossing-preflight.log")
         self.assertIn("blocked by Unity", log.read_text())
 
+    def test_wrong_backend_is_rejected_before_launch(self):
+        self.verify.side_effect = ValueError("Not the native player")
+        with self.assertRaisesRegex(ValueError, "native player"):
+            self.launch()
+        self.player.assert_not_called()
+        self.retired("failed")
+
     def test_isolated_slow_run_is_kept(self):
         report = dict(status="slow", mode="quality", individuals="4000", cohorts="1",
                       distinct="False", width="2560", height="1440")
         with mock.patch.object(measure, "evaluate", return_value=report):
             self.launch()
         self.assertEqual(json.loads((self.folder / "result.json").read_text()), report)
-        self.assertEqual(json.loads((self.folder / "isolation.json").read_text())["status"], "slow")
+        evidence = json.loads((self.folder / "isolation.json").read_text())
+        self.assertEqual(evidence["status"], "slow")
+        self.assertEqual(evidence["backend"], "IL2CPP")
+        self.assertEqual(evidence["sha256"], measure.hashlib.sha256(b"fixture").hexdigest())
+        self.assertEqual(evidence["metadataSha256"], measure.hashlib.sha256(b"metadata").hexdigest())
         self.assertFalse((self.folder / "retired.txt").exists())
 
     def test_timeout_saves_partial_output_and_excludes_stale_data(self):

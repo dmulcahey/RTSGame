@@ -11,7 +11,7 @@ namespace Crossing
         // damage or map positions are injected after setup.
         internal static void WorkLanes()
         {
-            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 int fog=GridField("fog");
                 var cfg=Preset((GridField("Worker.ticks"),30),(GridField("startingWorkers"),SlotCount),

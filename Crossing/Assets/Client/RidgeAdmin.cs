@@ -715,8 +715,8 @@ namespace Crossing
             else
             {
                 ui.Label(x, y + 432, "SIDES   /   SHARED RULES", Mint, 605);
-                Side west = v.Seat == 0 ? v.Own : v.Rival;
-                Side east = v.Seat == 1 ? v.Own : v.Rival;
+                Side west = v.FactionOf(0);
+                Side east = v.FactionOf(1);
                 ui.Text(new Rect(x, y + 467, 600, 34), $"West    {NameOf(west)}{(v.Seat == 0 ? "   • You" : "")}", 19, White, true);
                 ui.Text(new Rect(x, y + 502, 600, 34), $"East     {NameOf(east)}{(v.Seat == 1 ? "   • You" : "")}", 19, White, true);
                 ui.Text(new Rect(x, y + 542, 600, 62),
@@ -1173,11 +1173,11 @@ namespace Crossing
                 return;
             }
             bool mine = c.Seat == v.Seat;
-            string role = RidgeTitle(c.Kind,mine ? v.Own : v.Rival);
-            ui.Text(new Rect(43, y + 36, 478, 34), $"{(mine ? "Own" : "Rival")} {role}  #{c.Id}      {c.Health} / {c.Maximum} HP", 21, White, true);
+            string role = RidgeTitle(c.Kind,v.FactionOf(c.Seat));
+            ui.Text(new Rect(43, y + 36, 478, 34), $"{Relation(v,c.Seat)} {role}  #{c.Id}      {c.Health} / {c.Maximum} HP", 21, White, true);
             if (!mine)
             {
-                Line(85,"Rival orders, crew, local stats and cargo are private.",Quiet);
+                Line(85,"Orders, crew, local stats and cargo are private.",Quiet);
                 Line(115,"Choose a unit you own for a single-unit edit.",Quiet);
                 return;
             }

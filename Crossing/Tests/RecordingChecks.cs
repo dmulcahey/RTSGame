@@ -237,10 +237,10 @@ namespace Crossing
                 var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, rules, false, map, worldScale:version != 2);
                 using var recording = game.Record(seed:seed);
                 int changedWithoutOrders = 0;
-                var prior = new byte[RidgeMap.Players][];
+                var prior = new byte[RidgeCapacity.PairedSeats][];
                 void Play(Duel d)
                 {
-                    for (int seat = 0; seat < RidgeMap.Players; ++seat)
+                    for (int seat = 0; seat < RidgeCapacity.PairedSeats; ++seat)
                     {
                         int first = recording.InputCount;
                         d.Think(seat);

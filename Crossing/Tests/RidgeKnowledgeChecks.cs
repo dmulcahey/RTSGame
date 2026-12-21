@@ -174,7 +174,7 @@ namespace Crossing
             bool Same(Duel x,Duel y) => SeatPacket(x.View(seat)).SequenceEqual(SeatPacket(y.View(seat))) &&
                 SeatPacket(x.WatchReport(seat)).SequenceEqual(SeatPacket(y.WatchReport(seat)));
             Require(Same(d,empty) && d.View(rival).Units.Any(c=>c.Id==id) &&
-                d.View(seat).Own==Side.Custodians && d.View(seat).Rival==Side.FarShore,
+                d.View(seat).Own==Side.Custodians && d.View(seat).FactionOf(1-d.View(seat).Seat)==Side.FarShore,
                 "An undiscovered occupant or faction changed a seat's initial report");
 
             // Compare fresh AI on isolated branches, including every attempted
@@ -316,8 +316,22 @@ namespace Crossing
             {
                 var preview=d.WatchReport(pov);
                 var replacement=new RidgeSite(true,123,0,Hull.Depot,RidgeLayout.OriginX,0);
-                preview.Layout.Structures[0]=replacement;
-                if(preview.Layout.Supports.Length!=0) preview.Layout.Supports[0]=replacement;
+                var retained=preview.Layout;
+                Require(ReferenceEquals(retained,d.WatchReport(pov).Layout),"Repeated publication detached sites");
+                void Private(object rows)
+                {
+                    Require(rows is not System.Collections.IList && rows is not System.Collections.ICollection &&
+                        rows is not System.Collections.Generic.IList<RidgeSite>,"Writable or recoverable row storage");
+                }
+                Private(retained.Structures);
+                Private(retained.Supports);
+                Private(retained.BridgeShores);
+                var edited=retained.Structures.ToArray();
+                edited[0]=replacement;
+                var next=retained.WithSites(edited,retained.Supports);
+                edited[0]=default;
+                Require(next.Structures[0].SameOccupancy(replacement) &&
+                    !retained.Structures[0].SameOccupancy(replacement),"External edit retained by site generation");
                 Require(before.SequenceEqual(d.SaveState()),"Reader changed authoritative sites for perspective "+pov);
             }
             Require(!d.Apply(RidgeWatch.All,Ready) && !d.Apply(2,Ready),"Watch or out-of-range seat submitted an order");
@@ -325,7 +339,7 @@ namespace Crossing
             try { _=d.View(RidgeWatch.All); }
             catch(ArgumentOutOfRangeException) { rejected=true; }
             Require(rejected,"Live client requested audience");
-            Console.WriteLine("PASS isolated site arrays and Watch authority");
+            Console.WriteLine("PASS immutable site publication and Watch authority");
         }
         internal static void RidgeKnowledgeChecks()
         {

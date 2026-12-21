@@ -1,6 +1,11 @@
 """Advisory paired screens for Watch. Only compare opposite assignments of the same start."""
 from collections import Counter, defaultdict
 from math import sqrt
+from pathlib import Path
+import sys
+
+sys.path.append(str(Path(__file__).resolve().parents[1] / "Tools"))
+import watch_stops as stops
 
 FACTIONS = ("FarShore", "Custodians")
 BANKS = ("west", "east")
@@ -76,6 +81,9 @@ def analyze(records):
     outcomes = Counter()
     for record in records:
         c = record["case"]
+        winner = stops.outcome(record["result"]["winner"], *stops.case_roster(c))
+        if not c["paired"]:
+            continue
         west = c["west"]
         if west not in FACTIONS:
             raise ValueError("Unknown west assignment")
@@ -86,7 +94,7 @@ def analyze(records):
             duplicates += 1
             continue
         slot[west] = record
-        outcomes[record["result"]["winner"]] += 1
+        outcomes[winner] += 1
 
     pairs, alerts, boards = [], [], {}
     for identity, slot in sorted(slots.items()):
@@ -112,7 +120,7 @@ def analyze(records):
         pairs.append(pair)
         alerts.extend(_map_alerts(pair))
     result = dict(pairs=pairs, alerts=alerts, boards=len(boards), duplicates=duplicates,
-                  unpaired=len(slots)-len(pairs), windows=outcomes[-1], draws=outcomes[2],
+                  unpaired=len(slots)-len(pairs), windows=outcomes[-1], draws=outcomes["draw"],
                   terminalWins={bank: outcomes[i] for i, bank in enumerate(BANKS)})
     for kind, labels in (("bank", BANKS), ("faction", FACTIONS)):
         result[kind] = _screen(kind, labels, boards.values(), alerts)
@@ -139,11 +147,17 @@ def markdown(result):
     return lines + [""]
 
 
+def fixture_roster():
+    paired, maximum = stops.participant_limits()
+    # A deliberately synthetic outcome ensures no detector assumes a seat ID.
+    return dict(seats=paired, paired=True, draw=maximum+1)
+
+
 def _fixture(winners=(0, 1), trips=(6900, 6900), loads=(100, 100), size=8):
     """Synthetic observations with known directional effects. Never enter natural sample counts."""
     return [dict(key=f"fixture-{i}-{s}",
                  case=dict(west=west, board=str(i), starts=0, code=f"B{i}", rules="default",
-                           ticks=18000, rate=30),
+                           ticks=18000, rate=30, **fixture_roster()),
                  audit=dict(map=dict(banks=[dict(pad=j, bestTripMm=v) for j, v in enumerate(trips)]),
                             banks=[dict(deliveries=v) for v in loads]),
                  result=dict(tick=18000, winner=winners[s]))
@@ -175,7 +189,7 @@ def controls():
     checks["neutral"] = not analyze(_fixture((0, 0), size=4) + _fixture((1, 1))[8:])["alerts"]
     checks["repeat"] = not analyze(_fixture(size=1)*10)["alerts"]
     checks["cutoff"] = not analyze(_fixture((0, -1)))["alerts"]
-    checks["draw"] = not analyze(_fixture((2, 1)))["alerts"]
+    checks["draw"] = not analyze(_fixture((fixture_roster()["draw"], 1)))["alerts"]
     checks["shorter-trip-gap"] = not analyze(_fixture(trips=(4000, 5999), size=1))["alerts"]
     checks["small-delivery-sample"] = not analyze(_fixture(loads=(99, 10), size=1))["alerts"]
     return checks

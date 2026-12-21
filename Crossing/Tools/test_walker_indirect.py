@@ -1,0 +1,99 @@
+"""Check the CPU and vertex contracts for the indirect walker before a player build."""
+from pathlib import Path
+import re
+import unittest
+
+
+ASSETS = Path(__file__).resolve().parents[1] / 'Assets'
+WALKERS = ASSETS / 'Walkers/Resources'
+SOURCES = {'binding': ASSETS / 'Client/RidgeMetalPose.cs', 'pose': WALKERS / 'WalkerPose.hlsl',
+           'surface': WALKERS / 'WalkerSurface.hlsl', 'shader': WALKERS / 'CrossingWalker.shader'}
+
+
+def check(binding, pose, surface, shader):
+    def compact(source):
+        return re.sub(r'\s+', '', re.sub(r'//[^\n]*|/\*.*?\*/', '', source, flags=re.S))
+
+    def require(source, *expressions):
+        source = compact(source)
+        for expression in expressions:
+            if compact(expression) not in source:
+                raise ValueError('Missing walker binding ' + expression)
+
+    def layout(source, struct, vector):
+        body = source.split('struct ' + struct, 1)[-1].split('{', 1)[-1].split('}', 1)[0]
+        return [name for fields in re.findall(r'\b' + vector + r'\s+([\w, ]+);', body)
+                for name in fields.replace(' ', '').split(',')]
+
+    fields = layout(binding, 'RidgeMetalPose', 'Vector4')
+    if not fields or fields != layout(pose, 'RidgeWalkerRow', 'float4'):
+        raise ValueError('Mismatched walker buffer layout')
+    require(binding, '[StructLayout(LayoutKind.Sequential)]', f'Bytes={len(fields)}*4*sizeof(float)',
+            'State=new Vector4(stride,weight,loss,serial)', 'Matrix4x4.Inverse3DAffine(pose,ref inverse)',
+            'bool valid=previousGait.w>=0', 'PreviousGait=valid ? previousGait : new Vector4(0,0,0,-1)')
+    for i, axis in enumerate('XYZ'):
+        require(binding, f'World{axis}=pose.GetRow({i})', f'Normal{axis}=inverse.GetRow({i})',
+                f'Previous{axis}=valid ? previousPose.GetRow({i}) : default')
+    for name in ('Deck', 'Plant', 'Swing', 'Support'):
+        require(binding, f'{name}={name.lower()};', f'Previous{name}=valid ? previous{name} : default;')
+
+    keyword = 'CROSSING_WALKER_INDIRECT'
+    require(binding, f'Keyword="{keyword}"', 'material.EnableKeyword(Keyword)')
+    for name, value, kind in [('Poses', 'poses', 'Buffer'), ('Visible', 'visible', 'Buffer'),
+                               ('First', 'offset', 'Integer'), ('MotionClass', 'motionClass', 'Integer')]:
+        prop = '_RidgeWalker' + name
+        require(binding, f'{name}=Shader.PropertyToID("{prop}")', f'block.Set{kind}({name},{value})')
+        require(pose, prop)
+    require(pose, 'StructuredBuffer<RidgeWalkerRow> _RidgeWalkerPoses;', 'StructuredBuffer<uint> _RidgeWalkerVisible;',
+            'uint instanceID : SV_InstanceID;', 'ridgeWalkerSlot=_RidgeWalkerVisible[_RidgeWalkerFirst+instance];',
+            'return _RidgeWalkerPoses[ridgeWalkerSlot].State.w;', 'return _RidgeWalkerPoses[ridgeWalkerSlot].State.z;',
+            'mul(float3x4(row.WorldX,row.WorldY,row.WorldZ),float4(local,1))',
+            'mul(local,float3x3(row.NormalX.xyz,row.NormalY.xyz,row.NormalZ.xyz))',
+            '_RidgeWalkerMotionClass==2 ? 0 : row.State.y', '_RidgeWalkerMotionClass==1 ? row.Deck : 0',
+            'float4(row.State.x,weight,row.State.z,_FieldTime)', 'PoseWalkerAt(p,n,joint,gait,deck,support,row.Plant,row.Swing)')
+    require(surface, 'input.joint.w>1.5 ? 0 : WalkerSerial()', 'input.joint.x==0 ? WalkerLoss() : 0')
+
+    passes = dict(re.findall(r'Name "([^"]+)".*?HLSLPROGRAM(.*?)ENDHLSL', shader, re.S))
+    for name, vertex in [('Walker', 'WalkerForward'), ('DepthOnly', 'DepthVertex'), ('DepthNormals', 'DepthVertex'),
+                         ('ShadowCaster', 'WalkerShadow'), ('MotionVectors', 'WalkerMotion')]:
+        program = passes.get(name, '')
+        require(program, '#pragma vertex ' + vertex, '#pragma multi_compile_instancing', '#include "WalkerPose.hlsl"',
+                '#pragma multi_compile_local_vertex _ ' + keyword, '#pragma target 4.5 ' + keyword)
+        source = {'WalkerForward': surface, 'DepthVertex': pose}.get(vertex, program)
+        entry = source.split(vertex + '(WalkerVertex input)', 1)[-1].split('\n}', 1)[0]
+        require(entry, 'SetupWalker(input);', 'PoseWalker(input.positionOS,input.normalOS,input.joint);',
+                'WalkerWorld(input.positionOS)')
+        if vertex != 'WalkerMotion':
+            require(entry, 'WalkerNormal(input.normalOS)')
+    require(passes['MotionVectors'], 'float4 gait=row.PreviousGait;', 'output.previousCS=output.currentCS;',
+            'if(gait.w>=0)', 'PoseWalkerAt(previous,normal,input.joint,gait,row.PreviousDeck,row.PreviousSupport,'
+            'row.PreviousPlant,row.PreviousSwing);', 'float3x4(row.PreviousX,row.PreviousY,row.PreviousZ)',
+            'mul(_PrevViewProjMatrix,float4(oldWorld,1))')
+
+
+class WalkerIndirect(unittest.TestCase):
+    def setUp(self):
+        self.files = {key: path.read_text() for key, path in SOURCES.items()}
+
+    def test_published_channels(self):
+        check(**self.files)
+
+    def test_reject_misbound_pass_or_actor(self):
+        for source, before, after in (
+                ('pose', 'WorldX, WorldY', 'WorldY, WorldX'),
+                ('binding', 'stride,weight,loss,serial', 'stride,weight,serial,loss'),
+                ('binding', 'valid ? previousDeck : default', 'previousDeck'),
+                ('binding', 'SetBuffer(Visible,visible)', 'SetBuffer(Visible,poses)'),
+                ('pose', '_RidgeWalkerVisible[_RidgeWalkerFirst + instance]', 'instance'),
+                ('pose', 'row.NormalX.xyz', 'row.WorldX.xyz'),
+                ('shader', '#pragma multi_compile_local_vertex _ CROSSING_WALKER_INDIRECT', ''),
+                ('shader', 'row.PreviousPlant,row.PreviousSwing', 'row.PreviousSwing,row.PreviousPlant'),
+                ('surface', 'SetupWalker(input);', '')):
+            with self.subTest(source=source, corruption=before):
+                self.assertIn(before, self.files[source])
+                with self.assertRaises(ValueError):
+                    check(**(self.files | {source: self.files[source].replace(before, after, 1)}))
+
+
+if __name__ == '__main__':
+    unittest.main()

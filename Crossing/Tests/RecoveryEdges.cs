@@ -36,7 +36,7 @@ namespace Crossing
             const int project = 1;
             int price = RidgeConfig.Default.Price(Hull.Worker);
             var rules = Preset((GridField("doctrine.alloy"), price));
-            for (int seat = 0; seat < RidgeMap.Players; seat++)
+            for (int seat = 0; seat < RidgeCapacity.PairedSeats; seat++)
             {
                 var d = Match(rules);
                 int lab = d.StageLastYard(seat, project);

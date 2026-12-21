@@ -19,8 +19,91 @@ namespace Crossing
         private readonly ViewRig rig;
         private readonly RidgePlanting.Submissions plants;
         private readonly Mesh carrier;
-        private readonly Material paint;
-        private readonly Transform walker;
+        // The lobby rigs become the first visible instance of each design.
+        // Additional participants need independent articulated poses and paint.
+        private sealed class LeadActor : IDisposable
+        {
+            internal readonly Transform Root;
+            internal readonly RidgeFilm Model;
+            internal readonly bool Small;
+            private readonly Material? paint;
+            private float fold=.075f;
+            private RidgeActorKey? actor;
+
+            internal LeadActor(Transform parent,Mesh carrier,bool small)
+            {
+                Small=small;
+                if(small)
+                {
+                    Model=new RidgeFilm(parent,true);
+                    Root=Model.Root;
+                }
+                else
+                {
+                    paint=WalkerFactory.Paint(false);
+                    paint.SetVector("_StripeTint",new Vector4(.045f,.19f,.62f,0));
+                    paint.SetFloat("_UnitSerial",0);
+                    Root=new GameObject("April | field carrier").transform;
+                    Root.SetParent(parent,false);
+                    Root.gameObject.AddComponent<MeshFilter>().sharedMesh=carrier;
+                    Root.gameObject.AddComponent<MeshRenderer>().sharedMaterial=paint;
+                    Model=new RidgeFilm(Root,false);
+                }
+                foreach(var part in Root.GetComponentsInChildren<Transform>(true)) part.gameObject.layer=8;
+            }
+
+            internal void Hide()
+            {
+                if(Root.gameObject.activeSelf) Model.Pose(0,Small ? .075f : 0,0);
+                Show(Root,false);
+                fold=.075f;
+                actor=null;
+            }
+
+            internal void Place(in RidgeMotion.Pose pose,in RidgeActorKey key,float dt,float time,bool scaled,
+                RidgeScaleSnapshot scale)
+            {
+                Show(Root,true);
+                Root.SetPositionAndRotation(pose.Position,pose.Rotation);
+                if(Small)
+                {
+                    if(!actor.HasValue || !key.Equals(actor.Value)) fold=.075f;
+                    actor=key;
+                    Model.SetLintelGameplay(true,scaled,scale);
+                    fold=Mathf.MoveTowards(fold,pose.Weight>0 ? .18f : .075f,dt*.72f);
+                    Model.Pose(pose.Travel,fold,pose.Damage,pose.ContactPlane,pose.Flight);
+                }
+                else Mount(pose,time,scaled,scale);
+            }
+
+            internal void Mount(in RidgeMotion.Pose pose,float time,bool scaled,RidgeScaleSnapshot scale)
+            {
+                var fit=RidgeWalkerFit.For(Side.Custodians,Hull.Lead,scaled,scale);
+                float walking=pose.Travel/fit.Stride;
+                var swing=pose.Flight;
+                if(scaled) swing.w=-fit.Body.x/fit.Body.z;
+                paint!.SetFloat("_Motion",pose.Weight);
+                paint.SetFloat("_Stride",walking);
+                paint.SetVector("_HeavyPlant",pose.ContactPlane);
+                paint.SetVector("_HeavySwing",swing);
+                Model.SeatCarrier(Root,fit,walking,pose.Weight,time);
+                Model.Pose(walking,pose.Weight,pose.Damage);
+            }
+
+            public void Dispose()
+            {
+                Model.Dispose();
+                if(paint!=null)
+                {
+                    Object.Destroy(paint);
+                    Object.Destroy(Root.gameObject);
+                }
+            }
+        }
+
+        private readonly List<LeadActor> leads=new();
+        private readonly LeadActor april,lintel;
+        private LeadActor?[] assigned=Array.Empty<LeadActor?>();
         private readonly AmbientMode oldAmbient = RenderSettings.ambientMode;
         private readonly Color oldSky = RenderSettings.ambientSkyColor;
         private readonly Color oldHorizon = RenderSettings.ambientEquatorColor;
@@ -31,7 +114,6 @@ namespace Crossing
         private int captured;
         private RidgeMap? reflectedSurvey;
         private bool reflectedFreePlacement, showingWorkyards;
-        private readonly RidgeFilm april, lintel;
         private readonly RidgeIndustry industry;
         private readonly RidgeSpecialistView specialists;
         private readonly RidgeFleetView fleet;
@@ -61,8 +143,6 @@ namespace Crossing
                 1=>new Color(.83f,.92f,1),2=>new Color(.74f,.84f,1),3=>new Color(1,.89f,.84f),_=>Color.white
             });
         }
-        private float fold = .075f;
-        private long lintelSighting;
         private readonly RidgeMotion motion = new RidgeMotion();
         internal RidgeCompany Company { get; }
         public Camera Lens => rig.Tactical;
@@ -113,16 +193,9 @@ namespace Crossing
             sky.shadows = LightShadows.None;
             rig.Close.enabled = false;
             carrier = WalkerFactory.MakeCarrier();
-            paint = WalkerFactory.Paint(false);
-            paint.SetVector("_StripeTint", new Vector4(.045f,.19f,.62f,0));
-            paint.SetFloat("_UnitSerial",0);
-            walker = new GameObject("April | field carrier").transform;
-            walker.SetParent(root,false);
-            walker.gameObject.AddComponent<MeshFilter>().sharedMesh = carrier;
-            walker.gameObject.AddComponent<MeshRenderer>().sharedMaterial = paint;
-            april = new RidgeFilm(walker,false);
-            lintel = new RidgeFilm(root,true);
-            CameraPath = new RidgeCamera(rig,lintel.Root,walker,motion);
+            leads.Add(april=new LeadActor(root,carrier,false));
+            leads.Add(lintel=new LeadActor(root,carrier,true));
+            CameraPath = new RidgeCamera(rig,lintel.Root,april.Root,motion);
             // Match the valley sky, river horizon and wet bridge. Runtime
             // geometry has no baked ambient probes in an empty startup scene.
             RenderSettings.ambientMode = AmbientMode.Trilight;
@@ -160,10 +233,6 @@ namespace Crossing
             // The bridge is intact for this encounter. Capture its shaded
             // girders, sky and deck once. Neither moving machine may be baked
             // into that view, or it will leave a ghost when it walks away.
-            const int moving = 8;
-            foreach (var actor in new[] {walker,lintel.Root})
-                foreach (var part in actor.GetComponentsInChildren<Transform>(true))
-                    part.gameObject.layer = moving;
             var point = new Vector3(0,1.25f,0);
             return Shop(root,"Span",point,point,new Vector3(16,3.1f,10.2f),256);
         }
@@ -271,7 +340,9 @@ namespace Crossing
 
         // Update may see a reinforcement before LateUpdate has its first
         // pose. Resolve the authorized contact, never the former array slot.
-        public Vector3 Member(Contact unit) => motion.Visible(unit)
+        public Vector3 Member(Contact unit) => Member(unit,motion.Visible(unit));
+        internal Vector3 Member(DuelView report,Contact unit) => Member(unit,motion.Visible(report,unit));
+        private Vector3 Member(Contact unit,bool sampled) => sampled
             ? motion[unit.Id].Position : RidgeFleetView.Afloat(unit.Kind)
             ? RidgeFleetView.Centre(layout,unit) : Ground(unit.X,unit.Y);
 
@@ -284,8 +355,8 @@ namespace Crossing
         internal RidgeIndustry.PickKit? StructureParts(Contact unit,Dictionary<Mesh,RidgeIndustry.PickMesh> meshes) =>
             specialists.StructureParts(unit,meshes);
 
-        internal Vector3 SpecialistHitPoint(Contact unit,Vector3 ground,Vector3 from) =>
-            specialists.Surface(unit,ground,from);
+        internal Vector3 SpecialistHitPoint(DuelView view,Contact unit,Vector3 ground,Vector3 from) =>
+            specialists.Surface(view,unit,ground,from);
 
         internal void SpecialistPreview(DuelView view,RidgeSite site,Color ink) =>
             specialists.Preview(view,site,ink);
@@ -305,9 +376,9 @@ namespace Crossing
         internal Vector3? DamagePoint(DuelView view,Contact target)
         {
             if (target.Kind == Hull.Lead || target.BuildTicks != 0 || target.Health <= 0 ||
-                !motion.Visible(target)) return null;
+                !motion.Visible(view,target)) return null;
             ref readonly var pose = ref motion[target.Id];
-            if (pose.Faction != (target.Seat == view.Seat ? view.Own : view.Rival)) return null;
+            if (pose.Faction != (view.FactionOf(target.Seat))) return null;
             if (RidgeFleetView.Afloat(target.Kind)) return fleet.DamagePoint(target);
             if (RidgeDesigns.Added(target.Kind)) return specialists.DamagePoint(target);
             if (!RidgeStats.Mobile(target.Kind)) return industry.DamagePoint(target);
@@ -339,7 +410,7 @@ namespace Crossing
         internal Vector3? AssemblyPoint(Contact site,int stroke) => specialists.AssemblyPoint(site,stroke);
 
         private static bool Small(DuelView view, Contact unit) =>
-            (unit.Seat == view.Seat ? view.Own : view.Rival) == Side.FarShore;
+            (view.FactionOf(unit.Seat)) == Side.FarShore;
 
         // One physical centre and selection radius for picking, indicators,
         // camera inspection and hit effects. Screen-space assistance is separate.
@@ -425,7 +496,40 @@ namespace Crossing
             y = layout.MainY - Mathf.RoundToInt(hit.z*1000);
             return true;
         }
-        public Transform Actor(Side side) => side == Side.FarShore ? lintel.Root : walker;
+        public Transform Actor(Side side) => side == Side.FarShore ? lintel.Root : april.Root;
+
+        private void ResetLeads(int count)
+        {
+            foreach(var actor in leads) actor.Hide();
+            if(assigned.Length!=count) assigned=new LeadActor?[count];
+            else Array.Clear(assigned,0,count);
+        }
+
+        private LeadActor AssignLead(int seat,bool small)
+        {
+            foreach(var actor in leads)
+                if(actor.Small==small && Array.IndexOf(assigned,actor)<0)
+                    return assigned[seat]=actor;
+            var extra=new LeadActor(april.Root.parent,carrier,small);
+            leads.Add(extra);
+            CameraPath.RegisterLead(extra.Root,small);
+            return assigned[seat]=extra;
+        }
+
+        private void PresentLeads(DuelView match,float dt)
+        {
+            for(int seat=0;seat<match.SeatCount;seat++)
+            {
+                if(!fleet.LeadPose(match,motion,seat,out int id,out var pose) || motion.Actor(id) is not RidgeActorKey key)
+                {
+                    assigned[seat]?.Hide();
+                    continue;
+                }
+                var actor=assigned[seat] ?? AssignLead(seat,match.FactionOf(seat)==Side.FarShore);
+                actor.Place(pose,key,dt,UnitTime,layout.WorldScale,layout.Scale);
+            }
+        }
+
         // Resolve input against this frame's roster, even when a reveal or
         // deletion arrived between Update and the preceding LateUpdate.
         public void SetMode(int mode) { requestedMode = mode; requestedFocus = -1; }
@@ -433,10 +537,12 @@ namespace Crossing
 
         internal void NextLead()
         {
-            int own=CameraPath.Seat;
-            int first=Mode==2 ? own : 1-own;
-            if(motion.Lead(first)==0) first=1-first;
-            if(motion.Lead(first)!=0) SetMode(first==own ? 1 : 2);
+            if(presented==null) return;
+            int after=CameraPath.Seat;
+            if(CameraPath.FocusId!=0 && motion.Visible(CameraPath.FocusId))
+                after=motion[CameraPath.FocusId].Seat;
+            int id=motion.NextLead(after);
+            if(id!=0) Focus(id);
         }
 
         private readonly RidgeBindings defaults=new RidgeBindings();
@@ -526,7 +632,7 @@ namespace Crossing
             var physical = report?.Layout.Scale ?? RidgeScale.Default;
             if (Presentation.PhysicalRevision != physical.PhysicalRevision ||
                 report == null || presented == null || report.Tick < presented.Tick ||
-                report.Seat != presented.Seat || report.PublicAudience != presented.PublicAudience ||
+                !RidgeSelection.SamePerspective(presented,report) ||
                 !ReferenceEquals(report.Layout.Survey,presented.Layout.Survey))
             {
                 if (presented!=null || report!=null) plants.Clear();
@@ -541,8 +647,8 @@ namespace Crossing
         internal void CutView(int through,bool preserve=false)
         {
             plants.Clear();
-            // ReadWatch has already collected both ordinary reports for this
-            // tick. Remove the outgoing overlay without erasing either bank.
+            // ReadWatch has collected the filtered reports for this tick.
+            // Keep each observer’s history when removing the outgoing overlay.
             // ResetRidge / Present(null) owns session teardown.
             presented = null;
             shroud.CutDisplay();
@@ -570,27 +676,21 @@ namespace Crossing
             CameraPath.Observe(match);
             Atmosphere(match);
             workload.Present(rig);
+            if(workload.Trim && workload.Reclaim>=RidgeWorkload.Stage.Uploads) Company.ReclaimMetal();
             valley.Budget(workload);
             specialists.Budget(workload);
             valley.BindSurvey(match);
             valley.PresentPassages(match);
             float poseDelta = dt;
-            float walking = 0, crawling = 0, weight = 0, active = 0;
-            Vector4 carrierPlant=default, carrierSwing=default;
-            Vector4 lintelPlant=default, lintelSwing=default;
-            float aprilDamage = 0, lintelDamage = 0;
-            bool scaledLeads = match?.Layout.WorldScale==true;
-            var carrierFit = RidgeWalkerFit.For(Side.Custodians,Hull.Lead,scaledLeads,layout.Scale);
-            lintel.SetLintelGameplay(match != null,scaledLeads,layout.Scale);
             if (match == null)
             {
                 motion.Clear();
                 Company.Clear();
-                Show(walker,true);
+                if(assigned.Length!=0) ResetLeads(0);
+                Show(april.Root,true);
                 Show(lintel.Root,true);
-                fold = .075f;
                 // On the same steel deck as the live encounter, away from the white stripe.
-                walker.SetPositionAndRotation(new Vector3(-3,0,1), Quaternion.Euler(0,125,0));
+                april.Root.SetPositionAndRotation(new Vector3(-3,0,1), Quaternion.Euler(0,125,0));
                 lintel.Root.SetPositionAndRotation(new Vector3(3,0,1), Quaternion.Euler(0,224,0));
             }
             else
@@ -601,47 +701,14 @@ namespace Crossing
                 // Ordinary replay and live performance trials retain interpolation.
                 sampleTick = playbackPaused && Time.captureDeltaTime > 0;
 #endif
-                poseDelta = motion.Advance(match,valley,dt*speed/RidgeWatch.Scale,lintel.Stride,sampleTick);
+                poseDelta = motion.Advance(match,valley,dt*speed/RidgeWatch.Scale,lintel.Model.Stride,sampleTick);
                 if (motion.NewSession)
                 {
                     Company.Clear();
                     if(preserveLens) CameraPath.SwitchObserver(match);
                     else CameraPath.Start(match,fullMap);
                     preserveLens=false;
-                    fold = .075f;
-                }
-                int farSeat = match.Own == Side.FarShore ? match.Seat : 1 - match.Seat;
-                // An authorized rider keeps the owner's zero serial aboard.
-                long sighting = motion.Sighting(motion.Lead(farSeat)) ?? 0;
-                if (sighting != lintelSighting) fold = .075f;
-                lintelSighting = sighting;
-                bool small=fleet.LeadPose(match,motion,farSeat,poseDelta,lintel.Stride,out var far);
-                bool carrier=fleet.LeadPose(match,motion,1-farSeat,poseDelta,lintel.Stride,out var custodian);
-                // Disable the entire rig, including its shadow, light and
-                // reflected geometry. No substitute for a missing lead.
-                if (!small && lintel.Root.gameObject.activeSelf) lintel.Pose(0,.075f,0);
-                if (!carrier && walker.gameObject.activeSelf) april.Pose(0,0,0);
-                Show(lintel.Root,small);
-                Show(walker,carrier);
-                if (small)
-                {
-                    lintel.Root.SetPositionAndRotation(far.Position,far.Rotation);
-                    active = far.Weight;
-                    lintelDamage = far.Damage;
-                    crawling = far.Travel;
-                    lintelPlant = far.ContactPlane;
-                    lintelSwing = far.Flight;
-                }
-                else fold = .075f;
-                if (carrier)
-                {
-                    walker.SetPositionAndRotation(custodian.Position,custodian.Rotation);
-                    walking = custodian.Travel / carrierFit.Stride;
-                    weight = custodian.Weight;
-                    carrierPlant = custodian.ContactPlane;
-                    carrierSwing = custodian.Flight;
-                    if (scaledLeads) carrierSwing.w = -carrierFit.Body.x/carrierFit.Body.z;
-                    aprilDamage = custodian.Damage;
+                    ResetLeads(match.SeatCount);
                 }
             }
             // The landscape, reflected water and units share one display
@@ -649,19 +716,12 @@ namespace Crossing
             UnitTime = match == null ? time : motion.Seconds;
             valley.Present(UnitTime,-1,true,false,true);
             Shader.SetGlobalFloat("_FieldTime",UnitTime);
-            if (walker.gameObject.activeSelf)
+            if(match!=null) PresentLeads(match,poseDelta);
+            else
             {
-                paint.SetFloat("_Motion",weight);
-                paint.SetFloat("_Stride",walking);
-                paint.SetVector("_HeavyPlant",carrierPlant);
-                paint.SetVector("_HeavySwing",carrierSwing);
-                april.SeatCarrier(walker,carrierFit,walking,weight,UnitTime);
-                april.Pose(walking,weight,aprilDamage);
-            }
-            if (lintel.Root.gameObject.activeSelf)
-            {
-                fold = Mathf.MoveTowards(fold,active > 0 ? .18f : .075f,poseDelta*.72f);
-                lintel.Pose(crawling,fold,lintelDamage,lintelPlant,lintelSwing);
+                april.Mount(default,UnitTime,false,layout.Scale);
+                lintel.Model.SetLintelGameplay(false);
+                lintel.Model.Pose(0,.075f,0);
             }
             Side own = match?.Own ?? chosen;
             if (match != null)
@@ -674,8 +734,8 @@ namespace Crossing
             // Keep original sector bounds for the six faces of a static capture.
             plants.Begin(Lens,!workload.Speculate,captured<ProbeCount);
             valley.FrameShops(plants,UnitTime,workload.Foliage);
-            if (walker.gameObject.activeSelf) april.SetLens(Lens);
-            if (lintel.Root.gameObject.activeSelf) lintel.SetLens(Lens);
+            foreach(var actor in leads)
+                if(actor.Root.gameObject.activeSelf) actor.Model.SetLens(Lens);
             // Capture before enabling any destructible site or combat light.
             PresentReflections();
             wear.Present(match);
@@ -690,7 +750,7 @@ namespace Crossing
             roles.Begin(match,motion.Groups);
             if (match != null)
             {
-                Company.Begin(Lens,rig.DeckMirror,UnitTime,poseDelta);
+                Company.Begin(Lens,rig.DeckMirror,motion.Frame);
                 foreach (var c in motion.Groups.Company)
                 {
                     ref readonly var pose = ref motion[c.Id];
@@ -701,9 +761,9 @@ namespace Crossing
                     var aim = (c.Kind is Hull.Patrol or Hull.Heavy) && focus > 0 && motion.Visible(focus)
                         ? motion[focus].Position - pose.Position : Vector3.zero;
                     var deck = roles.Add(c,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,aim);
-                    Company.Add(c.Id,c.Sighting,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,deck,
+                    Company.Add(new RidgeActorKey(match,c),pose.Position,rotation,pose.Travel,pose.Weight,deck,
                         RidgeCompany.Armoured(c.Kind,pose.Faction),pose.ContactPlane,pose.Flight,RidgeCondition.Loss(c),
-                        kind:c.Kind,worldScale:c.WorldScale,snapshot:layout.Scale);
+                        worldScale:c.WorldScale,snapshot:layout.Scale);
                 }
                 fleet.Riders(match,Company,roles);
                 Company.Draw();
@@ -745,12 +805,10 @@ namespace Crossing
             specialists.Dispose();
             industry.Dispose();
             Company.Dispose();
-            lintel.Dispose();
-            april.Dispose();
+            foreach(var actor in leads) actor.Dispose();
             rig.Dispose();
             valley.Dispose();
             Object.Destroy(scenery);
-            Object.Destroy(paint);
             Object.Destroy(carrier);
         }
     }

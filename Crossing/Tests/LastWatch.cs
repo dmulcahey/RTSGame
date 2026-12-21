@@ -34,7 +34,7 @@ namespace Crossing
             {
                 d.Step();
                 Require(d.Winner<0 && d.BothReady,"Temporary darkness forced a dead-position draw");
-                for(int seat=0;seat<RidgeMap.Players;seat++)
+                for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
                 {
                     var v=ShelterPacket(d,seat);
                     Require(!v.DeadPosition && v.Units.All(c=>c.Seat==seat) && v.EventSerial==0,
@@ -42,7 +42,7 @@ namespace Crossing
                 }
             }
             d.Step();
-            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 var v=ShelterPacket(d,seat);
                 Require(v.Tick==dawn && v.Winner<0 && !v.DeadPosition &&

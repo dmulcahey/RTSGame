@@ -151,7 +151,7 @@ namespace Crossing
                 if (Applied < applied && match.Inputs[Applied].Tick == Tick)
                 {
                     var item = match.Inputs[Applied];
-                    item.Validate(Applied);
+                    item.Validate(Applied, game.SeatCount);
                     switch (item.Origin)
                     {
                         case InputOrigin.Decision:

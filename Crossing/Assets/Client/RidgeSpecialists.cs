@@ -347,7 +347,7 @@ namespace Crossing
             foreach (var candidate in FieldOrders.Targets(v,actor,op))
             {
                 int target=candidate.Id;
-                var side=candidate.Seat==v.Seat ? v.Own : v.Rival;
+                var side=v.FactionOf(candidate.Seat);
                 string name=RidgeTitle(candidate.Kind,side)+$" #{target}";
                 long dx=actor.X-candidate.X,dy=actor.Y-candidate.Y;
                 string distance=$"{Math.Sqrt(dx*dx+dy*dy)*.001:0.#} m";

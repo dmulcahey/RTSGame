@@ -35,17 +35,20 @@ namespace Crossing
         internal const int UnscaledFileVersion = 2;
         public const int FileVersion = 3;
         public const int ProfileFileVersion = 4;
+        public const int RosterFileVersion = 5;
 
         private static int ArchiveFor(int state) => state switch
         {
             Duel.UnscaledStateFormat => UnscaledFileVersion,
             Duel.StateFormat => FileVersion,
             Duel.ProfileStateFormat => ProfileFileVersion,
+            Duel.RosterStateFormat => RosterFileVersion,
             _ => throw new InvalidDataException("Unsupported checkpoint format.")
         };
         internal static int ArchiveState(int archive, RidgeScaleSnapshot scale)
         {
-            int state = Duel.StateFor(archive != UnscaledFileVersion, scale);
+            int state = archive == RosterFileVersion ? Duel.RosterStateFormat :
+                Duel.StateFor(archive != UnscaledFileVersion, scale);
             MatchStream.Check(archive == ArchiveFor(state),
                 "Incompatible match format or physical profile. Open it with its original game version.");
             return state;
@@ -234,14 +237,12 @@ namespace Crossing
                 var payload = Block(input);
                 MatchStream.Check(tick >= prior, "Unordered input history.");
                 events[i] = new MatchInput(tick, seat, action, kind, ok, payload);
-                events[i].Validate(i);
-                if (kind == InputOrigin.Fixture)
-                    MatchStream.Check(Duel.CheckpointFormat(payload!, scale) == stateVersion, "Fixture scale changed during replay.");
                 prior = tick;
             }
             count = io.Count(0, Math.Min(MaximumEntries - count, length / MarkBytes));
             MatchStream.Check(count > 0, "No opening checkpoint.");
             var marks = new MatchMark[count];
+            RidgeDeployment? opening = null;
             int lastTick = 0, lastPosition = 0;
             for (int i = 0; i < marks.Length; ++i)
             {
@@ -251,14 +252,26 @@ namespace Crossing
                     (applied == events.Length || events[applied].Tick >= tick), "Invalid checkpoint index.");
                 var hash = Exact(input, HashLength);
                 var state = Block(input);
+                MatchStream.Check(i > 0 || state != null && applied == 0, "Incomplete opening checkpoint.");
                 if (state != null) MatchStream.Check(MatchRecording.Fingerprint(state).SequenceEqual(hash) &&
-                    Duel.CheckpointFormat(state, scale, i == 0 ? expectedRules : null) == stateVersion, "Damaged or incompatible checkpoint.");
+                    Duel.InspectCheckpoint(state, scale, i == 0 ? expectedRules : null, opening, out opening) == stateVersion,
+                    "Damaged or incompatible checkpoint.");
                 marks[i] = new MatchMark(tick, applied, hash, state);
                 lastTick = tick;
                 lastPosition = applied;
             }
-            MatchStream.Check(marks[0].Applied == 0 && marks[0].State != null && lastPosition == events.Length &&
+            MatchStream.Check(lastPosition == events.Length &&
                 input.BaseStream.Position == input.BaseStream.Length, "Incomplete match history.");
+            // Inputs precede the opening mark on disk. Validate against that
+            // exact roster, including records a later checkpoint could skip.
+            int seats = opening?.Roster.Count ?? RidgeCapacity.PairedSeats;
+            for (int i = 0; i < events.Length; ++i)
+            {
+                events[i].Validate(i, seats);
+                if (events[i].Origin == InputOrigin.Fixture)
+                    MatchStream.Check(Duel.InspectCheckpoint(events[i].Data!, scale, null, opening, out _) == stateVersion,
+                        "Fixture format changed during replay.");
+            }
             return new RecordedMatch(events, marks, snapshot, frequency, seed, staged, scale);
         }
     }

@@ -153,7 +153,7 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        private readonly int[] keepAlloy=new int[RidgeMap.Players], keepRare=new int[RidgeMap.Players];
+        private readonly int[] keepAlloy, keepRare;
 
         private bool StandingOrder(Unit u,Directive o)
         {

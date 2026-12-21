@@ -65,9 +65,9 @@ def check_deck(roles, company, draw, shader, surface):
     assert f'UNITY_DEFINE_INSTANCED_PROP(float4, {key})' in shader
     assert f'UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, {key})' in shader
     assert 'new Vector4(1 - 2 * tilt.x * tilt.x, 2 * tilt.x * tilt.w, bounce, sway)' in roles
-    assert 'bool shared = motionClass == 1;' in company and 'draw.matProps = shared ? posed : procedural;' in company
-    assert 'if (shared) deckPoses[n] = walker.Deck;' in company
-    assert 'if (properties == posed || properties == vectors?.Posed) properties.SetVectorArray(DeckPose,deckPoses);' in company
+    assert 'bool shared = motionClass == 1;' in company and 'draw.matProps = shared ? previous?.Posed ?? data.Posed : previous?.Procedural ?? data.Procedural;' in company
+    assert 'if (shared) data.Deck[n] = walker.Deck;' in company
+    assert 'if (shared) properties.SetVectorArray(DeckPose,data.Deck);' in company
     assert all(part in shader for part in ('if (deck.x == 0)', 'float2 tilt = deck.xy;',
                                           'float bounce = deck.z;', 'float sway = deck.w;'))
     for vertex in (shader, surface, draw):
@@ -83,8 +83,19 @@ def check_deck(roles, company, draw, shader, surface):
         key = '_RidgeOld' + name
         assert f'Shader.PropertyToID("{key}")' in company
         assert f'UNITY_ACCESS_INSTANCED_PROP(WalkerHistory, {key})' in motion
-    assert 'prevObjectToWorld = valid ? old.Pose : walker.Pose;' in company
-    assert 'gait[n] = valid ? old.Gait : new Vector4(0,0,0,-1);' in company
+        assert f'data.{name}[n] = old.{name};' in company, name
+        assert f'props.SetVectorArray(Old{name},{name});' in company, name
+    # The same preceding primary sample feeds both submissions. An invalid
+    # match carries no motion or prior channels through a different slot.
+    compact = re.sub(r'\s+', '', company)
+    assert 'FrameCut(Matrix4x4pose)=>newFrame{Pose=pose,Gait=newVector4(0,0,0,-1)};' in compact
+    assert 'boolvalid=continuous&&walker.Prior>=0&&before[walker.Prior].Hull==hull;' in compact
+    assert 'returnvalid?before[walker.Prior]:Frame.Cut(walker.Pose);' in compact
+    assert 'varold=Record(index,walker,hull,weight,pads,shared);' in compact
+    assert 'data.Transforms[n].prevObjectToWorld=old.Pose;' in compact
+    assert 'varold=MotionHistory.Frame.Cut(walker.Pose);if(primary&&history!=null)' in compact
+    assert 'old=history.Record(index,walker,walker.Body.Levels[level],' in compact
+    assert 'walker.Deck,walker.Plane,walker.Flight,default,old.Pose,old.Gait,old.Deck,old.Plant,old.Swing,old.Support);' in compact
     assert 'output.previousCS = output.currentCS;' in motion and 'if (gait.w >= 0)' in motion
     assert 'PoseWalkerAt(previous,normal,input.joint,gait,' in motion
     assert 'mul(_PrevViewProjMatrix, mul(UNITY_PREV_MATRIX_M,float4(previous,1)))' in motion

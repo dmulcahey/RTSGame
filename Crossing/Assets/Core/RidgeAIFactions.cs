@@ -74,7 +74,7 @@ namespace Crossing
 
                 private bool Launchable(Contact host,Hull kind)
                 {
-                    var site=new RidgeSite(host);
+                    var site=ReportedSite(view,host);
                     for (int i=0;i<RidgeSite.ExitCount;i++)
                     {
                         var p=RidgeConvoy.Door(site,kind,i);
@@ -91,7 +91,7 @@ namespace Crossing
                     foreach (var u in ours)
                     {
                         if (u.Queued==0 && !RidgeDesigns.Added(u.Kind) || !RidgeDesigns.Building(u.Kind)) continue;
-                        var site=new RidgeSite(u);
+                        var site=ReportedSite(view,u);
                         Hull? k=u.Queued>0 ? u.Next : LargestJob(u.Kind);
                         if (k is Hull job && RidgeConvoy.Large(job) &&
                             Doors(site,job,lot)==0 && Doors(site,job)>0) return false;
@@ -121,7 +121,7 @@ namespace Crossing
                     var drops=RidgeActions.DropSites(second,yard.Kind,yard.Id)
                         .Where(s=>map.Fits(s) && !RidgeActions.PadReserved(view,s)).ToArray();
                     if (drops.Length==0) return false;
-                    var from=new RidgeSite(first);
+                    var from=ReportedSite(view,first);
                     for(int i=0;i<RidgeSite.ExitCount;i++)
                     {
                         var start=RidgeConvoy.Door(from,Hull.Mover,i);
@@ -140,7 +140,7 @@ namespace Crossing
                 {
                     var map=view.Layout;
                     Hull job=LargestJob(kind) ?? Hull.Worker;
-                    var shape=new RidgeSite(map.WorldScale,0,view.Seat,kind,0,0,scale:map.Scale);
+                    var shape=new RidgeSite(map.WorldScale,0,view.Seat,kind,0,0,scale:map.Scale,bank:view.BankOf(view.Seat));
                     int step=Math.Max(2*Clearance,Math.Min(shape.HalfX,shape.HalfY));
                     var prior=ours.FirstOrDefault(c=>c.Kind==kind);
                     bool lifting=false;
@@ -160,7 +160,7 @@ namespace Crossing
                         if (lifting && !RidgeActions.LiftReach(cx,cy,x,y)) return;
                         if (prior!=null && Distance(prior,x,y)<Squared(RidgeActions.CraneReach*2)) return;
                         if (forward && FrontDistance(x,y)>=rear) return;
-                        var lot=new RidgeSite(map.WorldScale,0,view.Seat,kind,x,y,scale:map.Scale);
+                        var lot=new RidgeSite(map.WorldScale,0,view.Seat,kind,x,y,scale:map.Scale,bank:view.BankOf(view.Seat));
                         if (!map.Fits(lot) || overrun(x,y) || RidgeActions.PadReserved(view,lot)) return;
                         foreach(var c in view.Units)
                             if (RidgeStats.Mobile(c.Kind) && RidgeConvoy.Blocks(lot,c.Kind,c.X,c.Y)) return;
@@ -191,7 +191,7 @@ namespace Crossing
                     }
                     foreach (var p in choices.OrderBy(p=>p.Cost).Take(8))
                     {
-                        if (forward && !FreightLane(prior!,new RidgeSite(map.WorldScale,0,view.Seat,kind,p.X,p.Y,scale:map.Scale))) continue;
+                        if (forward && !FreightLane(prior!,new RidgeSite(map.WorldScale,0,view.Seat,kind,p.X,p.Y,scale:map.Scale,bank:view.BankOf(view.Seat)))) continue;
                         foreach (var hand in hands.Take(3))
                         {
                             if (RidgeSiting.Probe(view,hand.Id,kind,p.X,p.Y).Length!=0) continue;
@@ -337,7 +337,7 @@ namespace Crossing
                 if(!RidgeConvoy.Fits(view.Layout,actor.Kind,x,y) ||
                     !RidgeConvoy.Clear(view.Layout,actor.Kind,actor.X,actor.Y,x,y) ||
                     plan.UnderFire(x,y,(int)Math.Ceiling(Math.Sqrt(distance))) ||
-                    RidgeActions.PadReserved(view,new RidgeSite(actor.Id,actor.Seat,actor.Kind,x,y,r,r,scale:view.Layout.Scale))) return false;
+                    RidgeActions.PadReserved(view,new RidgeSite(actor.Id,actor.Seat,actor.Kind,x,y,r,r,scale:view.Layout.Scale,bank:view.BankOf(actor.Seat)))) return false;
                 foreach(var c in view.Units)
                 {
                     if(c==actor || !RidgeStats.Mobile(c.Kind) || RidgeStats.Marine(c.Kind)) continue;
@@ -345,7 +345,7 @@ namespace Crossing
                     if(c.Seat!=view.Seat) continue;
                     if(TargetOverlap(actor.Kind,x,y,c.Kind,c.TargetX,c.TargetY,view.Layout.Scale) ||
                         c.Placement && c.FoundationId==0 && RidgeConvoy.Blocks(
-                            RidgeSiting.Site(view.Layout,c.Id,c.Seat,c.PlannedKind,c.PlannedX,c.PlannedY),
+                            RidgeSiting.Site(view.Layout,c.Id,c.Seat,c.PlannedKind,c.PlannedX,c.PlannedY,bank:view.BankOf(c.Seat)),
                             actor.Kind,x,y)) return false;
                 }
                 return true;

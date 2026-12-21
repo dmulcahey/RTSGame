@@ -38,6 +38,9 @@ internal static partial class NetworkChecks
             accepted && lost.Stage == RidgeOrderStage.Reserved && lost.Ticket > 0 && lost.Alloy > 0 && lost.Pending == 1,
             "first reservation");
         long applied = game.Operation;
+        Require(!history.Decide(game,game.SeatCount,first,train,out _,out _) &&
+            !history.Decide(game,1,first,train,out _,out _) && game.Operation==applied,
+            "retry returned a decision to another participant");
         Require(client.Retry(first), "lost acknowledgement must be retryable");
         var retry = client.Dequeue();
         Require(history.Decide(game, 0, retry.Sequence, retry.Order, out accepted, out var replay) &&
@@ -209,6 +212,7 @@ internal static partial class NetworkChecks
     {
         var game = FrozenGame();
         var start = game.View(0);
+        ParticipantFrames(start);
         Require(game.Apply(0,new Directive(Maneuver.Reserve,0,20,10)), "same-tick update");
         var middle = game.View(0);
         Require(game.Apply(0,new Directive(Maneuver.Reserve,0,40,10)), "same-tick replacement");
@@ -249,6 +253,7 @@ internal static partial class NetworkChecks
             Require(first[0] == (compressed ? DuelTransport.Gzip : DuelTransport.Report), "wrong negotiated codec");
             var prior = Receive(receiver,first,null);
             Reject(() => Receive(receiver,current[..^1],prior),"truncated report");
+            Reject(() => Receive(receiver,current,null),"missing private baseline");
             Require(receiver.Revision==1, "partial input advanced baseline");
             Reject(() => Receive(receiver,Packet(last,3,compressed,through:1),prior),"missing outcome");
             var recovered = Receive(receiver,current,prior);
@@ -481,6 +486,10 @@ internal static partial class NetworkChecks
         Require(wrongCapacity.Length==DuelTransport.CapabilityBytes &&
             BitConverter.ToInt32(wrongCapacity,sizeof(int))==RidgeCapacity.Mobile,
             "Capacity test requires a complete live offer");
+        var wrongRoster=(byte[])wrongCapacity.Clone();
+        BitConverter.GetBytes(RidgeCapacity.Participants-1).CopyTo(wrongRoster,4*sizeof(int));
+        using(var probe=new BinaryReader(new MemoryStream(wrongRoster,false)))
+            Require(!DuelTransport.Compatible(probe,out _,out _),"undersized participant catalogue admitted");
         BitConverter.GetBytes(RidgeCapacity.Mobile+1).CopyTo(wrongCapacity,sizeof(int));
         send.Write(wrongCapacity);
         Wait(()=> peer.CheckInvite(token)==false,"incompatible capacity admitted");

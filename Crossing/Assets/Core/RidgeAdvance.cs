@@ -130,7 +130,7 @@ namespace Crossing
             internal int Fit;
             internal void Clear() { Paid=PaidRare=Id=Left=Total=0; Site=-1; }
         }
-        private readonly Study[] study = { new Study(),new Study() };
+        private readonly Study[] study;
         // Count distinct completed depots. On freely sited maps a rebuilt
         // depot can rejoin a link, but cannot inherit a dead lab's study.
         private bool LinkedSites(int seat)

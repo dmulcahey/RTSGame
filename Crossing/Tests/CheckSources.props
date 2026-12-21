@@ -1,5 +1,8 @@
 <Project>
   <!-- Both executables exercise the same server, link and presentation helpers. -->
+  <PropertyGroup>
+    <DefineConstants>$(DefineConstants);CROSSING_CHECKS</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Assets/Core/*.cs" />
     <Compile Include="../Assets/Link/*.cs" />

@@ -66,10 +66,6 @@ namespace Crossing
     }
     public sealed class Contact
     {
-        // Jobs and orders have already been captured for this owner and
-        // remain read-only through the entire lifetime of the publication.
-        internal Contact Fork() => (Contact)MemberwiseClone();
-
         public FieldDetail Detail;
         public int Id, Seat, X, Y, Health, Maximum, TargetX, TargetY, FiringAt;
         // These identify a continuous observation in one viewing session.
@@ -91,46 +87,109 @@ namespace Crossing
             Scale = scale ?? throw new System.ArgumentNullException(nameof(scale));
         // Derived from the public seat assignment, never a separate wire value.
         public Side? Faction;
-        public int Heading, PlannedHeading;
-        public byte GridMode;
-        public RidgeStudy Lab;
-        public OrderFlags Flags;
-        public Directive[] Orders = System.Array.Empty<Directive>();
+        public int Heading, FaceX, FaceY;
         public Hull Kind;
-        public int Pad = -1, NodeId = -1, Cargo, CargoKind, BuildTicks, AttackId = -1, RepairId = -1;
-        public int QueueTicks, Queued, RallyX, RallyY, WorkTicks, DeployTicks;
-        public Job[] Jobs=System.Array.Empty<Job>();
-        public CrewInfo Crew;
-        public int Veteran;
-        public int QueueTotal, BuildTotal, PaidAlloy, PaidRare;
-        // Plans are known to the ordering seat. Only committed foundations
-        // take up physical space or acquire a public actor identity.
-        public bool Placement;
-        public Hull PlannedKind;
-        public int PlannedX, PlannedY, FoundationId;
-        public Hull Next;
-        public FirePolicy Fire;
-        public Duty Duty;
-        public Standby Standby;
-        public Hull Product;
-        public int Maintain, RallyNode=-1;
-        public bool HasRally;
-        public bool RouteHeld;
-        public int EscortId, FieldStage;
-        // A visible landmark build has an assigned door and a coarse physical
-        // stage. The producer's ticket, rates and clock remain owner-only.
+        public int Pad=-1, BuildTicks, FieldStage;
+        // A visible assembly has a bay and a coarse construction stage.
+        // Plans for an uncommitted foundation are private.
+        public int PlannedX, PlannedY, PlannedHeading;
         public byte Bay, Fabricated;
-        public int Speed, Reach, Damage, Period;
-        public RidgeConfig? ActorStats;
-        public int Span=-1;
-        public int BoardingId, WreckId, Scrap;
-        public int Rounds, AmmoPack, ResupplyId, FaceX, FaceY, AimSite=-1;
-        public bool Capturing, Concealed, Jamming;
-        // A listening scout identifies only a currently visible disruptor.
-        public int JammerId;
-        public bool HoldPost, BlockedExit, Evacuating;
-        public byte GridHeld;
-        public Work State;
+        public Job[] Jobs=Array.Empty<Job>();
+
+        // Enemy and allied sight never carry the private payload. Only the
+        // owner and a privileged local observer may share it. Fork before a
+        // per-view edit so target and grid redaction cannot change another
+        // recipient. Captured orders and jobs are never edited in place.
+        private sealed class OwnerFacts
+        {
+            internal OrderFlags Flags;
+            internal byte GridMode, GridHeld;
+            internal int NodeId=-1, AttackId=-1, RepairId=-1, RallyNode=-1, Span=-1, AimSite=-1;
+            internal int Cargo, CargoKind, QueueTicks, Queued, RallyX, RallyY, WorkTicks;
+            internal int DeployTicks, Veteran, QueueTotal, BuildTotal, PaidAlloy, PaidRare, FoundationId;
+            internal int Maintain, EscortId, Speed, Reach, Damage, Period, BoardingId;
+            internal int WreckId, Scrap, Rounds, AmmoPack, ResupplyId, JammerId;
+            internal bool Placement, HasRally, RouteHeld, Capturing, Concealed, Jamming, HoldPost;
+            internal bool BlockedExit, Evacuating;
+            internal Hull PlannedKind, Next, Product;
+            internal Work State;
+            internal Duty Duty;
+            internal CrewInfo Crew;
+            internal RidgeStudy Lab;
+            internal FirePolicy Fire;
+            internal Standby Standby;
+            internal RidgeConfig? ActorStats;
+            internal Directive[] Orders=Array.Empty<Directive>();
+
+            internal OwnerFacts Fork() => (OwnerFacts)MemberwiseClone();
+        }
+
+        private OwnerFacts? facts;
+        private OwnerFacts Owner => facts ??= new OwnerFacts();
+        internal bool HasOwnerFacts => facts!=null;
+        internal Contact Fork()
+        {
+            var copy=(Contact)MemberwiseClone();
+            copy.facts=facts?.Fork();
+            return copy;
+        }
+
+        public OrderFlags Flags { get => facts?.Flags ?? default; set => Owner.Flags=value; }
+        public byte GridMode { get => facts?.GridMode ?? 0; set => Owner.GridMode=value; }
+        public byte GridHeld { get => facts?.GridHeld ?? 0; set => Owner.GridHeld=value; }
+        public int NodeId { get => facts?.NodeId ?? -1; set => Owner.NodeId=value; }
+        public int AttackId { get => facts?.AttackId ?? -1; set => Owner.AttackId=value; }
+        public int RepairId { get => facts?.RepairId ?? -1; set => Owner.RepairId=value; }
+        public int RallyNode { get => facts?.RallyNode ?? -1; set => Owner.RallyNode=value; }
+        public int Span { get => facts?.Span ?? -1; set => Owner.Span=value; }
+        public int AimSite { get => facts?.AimSite ?? -1; set => Owner.AimSite=value; }
+        public int Cargo { get => facts?.Cargo ?? 0; set => Owner.Cargo=value; }
+        public int CargoKind { get => facts?.CargoKind ?? 0; set => Owner.CargoKind=value; }
+        public int QueueTicks { get => facts?.QueueTicks ?? 0; set => Owner.QueueTicks=value; }
+        public int Queued { get => facts?.Queued ?? 0; set => Owner.Queued=value; }
+        public int RallyX { get => facts?.RallyX ?? 0; set => Owner.RallyX=value; }
+        public int RallyY { get => facts?.RallyY ?? 0; set => Owner.RallyY=value; }
+        public int WorkTicks { get => facts?.WorkTicks ?? 0; set => Owner.WorkTicks=value; }
+        public int DeployTicks { get => facts?.DeployTicks ?? 0; set => Owner.DeployTicks=value; }
+        public int Veteran { get => facts?.Veteran ?? 0; set => Owner.Veteran=value; }
+        public int QueueTotal { get => facts?.QueueTotal ?? 0; set => Owner.QueueTotal=value; }
+        public int BuildTotal { get => facts?.BuildTotal ?? 0; set => Owner.BuildTotal=value; }
+        public int PaidAlloy { get => facts?.PaidAlloy ?? 0; set => Owner.PaidAlloy=value; }
+        public int PaidRare { get => facts?.PaidRare ?? 0; set => Owner.PaidRare=value; }
+        public int FoundationId { get => facts?.FoundationId ?? 0; set => Owner.FoundationId=value; }
+        public int Maintain { get => facts?.Maintain ?? 0; set => Owner.Maintain=value; }
+        public int EscortId { get => facts?.EscortId ?? 0; set => Owner.EscortId=value; }
+        public int Speed { get => facts?.Speed ?? 0; set => Owner.Speed=value; }
+        public int Reach { get => facts?.Reach ?? 0; set => Owner.Reach=value; }
+        public int Damage { get => facts?.Damage ?? 0; set => Owner.Damage=value; }
+        public int Period { get => facts?.Period ?? 0; set => Owner.Period=value; }
+        public int BoardingId { get => facts?.BoardingId ?? 0; set => Owner.BoardingId=value; }
+        public int WreckId { get => facts?.WreckId ?? 0; set => Owner.WreckId=value; }
+        public int Scrap { get => facts?.Scrap ?? 0; set => Owner.Scrap=value; }
+        public int Rounds { get => facts?.Rounds ?? 0; set => Owner.Rounds=value; }
+        public int AmmoPack { get => facts?.AmmoPack ?? 0; set => Owner.AmmoPack=value; }
+        public int ResupplyId { get => facts?.ResupplyId ?? 0; set => Owner.ResupplyId=value; }
+        public int JammerId { get => facts?.JammerId ?? 0; set => Owner.JammerId=value; }
+        public bool Placement { get => facts?.Placement ?? false; set => Owner.Placement=value; }
+        public bool HasRally { get => facts?.HasRally ?? false; set => Owner.HasRally=value; }
+        public bool RouteHeld { get => facts?.RouteHeld ?? false; set => Owner.RouteHeld=value; }
+        public bool Capturing { get => facts?.Capturing ?? false; set => Owner.Capturing=value; }
+        public bool Concealed { get => facts?.Concealed ?? false; set => Owner.Concealed=value; }
+        public bool Jamming { get => facts?.Jamming ?? false; set => Owner.Jamming=value; }
+        public bool HoldPost { get => facts?.HoldPost ?? false; set => Owner.HoldPost=value; }
+        public bool BlockedExit { get => facts?.BlockedExit ?? false; set => Owner.BlockedExit=value; }
+        public bool Evacuating { get => facts?.Evacuating ?? false; set => Owner.Evacuating=value; }
+        public Hull PlannedKind { get => facts?.PlannedKind ?? default; set => Owner.PlannedKind=value; }
+        public Hull Next { get => facts?.Next ?? default; set => Owner.Next=value; }
+        public Hull Product { get => facts?.Product ?? default; set => Owner.Product=value; }
+        public Work State { get => facts?.State ?? default; set => Owner.State=value; }
+        public Duty Duty { get => facts?.Duty ?? default; set => Owner.Duty=value; }
+        public CrewInfo Crew { get => facts?.Crew ?? default; set => Owner.Crew=value; }
+        public RidgeStudy Lab { get => facts?.Lab ?? default; set => Owner.Lab=value; }
+        public FirePolicy Fire { get => facts?.Fire ?? default; set => Owner.Fire=value; }
+        public Standby Standby { get => facts?.Standby ?? default; set => Owner.Standby=value; }
+        public RidgeConfig? ActorStats { get => facts?.ActorStats; set => Owner.ActorStats=value; }
+        public Directive[] Orders { get => facts?.Orders ?? Array.Empty<Directive>(); set => Owner.Orders=value; }
     }
 
     // Serial is local to one seat. A hidden shooter is represented by Source = -1
@@ -153,15 +212,24 @@ namespace Crossing
             return start == previous || (start > previous && start <= retired);
         }
         public static int HistoryLimit(bool worldScale) => worldScale ? Limit :
-            RidgeMap.Players*(RidgeEconomy.Capacity + RidgeConfig.MaxBuildingsPerSide);
+            RidgeCapacity.PairedSeats*(RidgeEconomy.Capacity + RidgeConfig.MaxBuildingsPerSide);
         // The recent tail participates in checkpoint fingerprints. A bigger
         // installation must not change a replay of the same match rules.
-        // The physical profile pins the starting allowance and site count.
-        internal static int SeatWindow(bool worldScale, RidgeConfig rules) => worldScale
-            ? RidgeMap.Players * (Math.Max(RidgeCapacity.InitialMobile, rules.Capacity) + RidgeCapacity.Sites)
-            : HistoryLimit(false);
-        internal static int ObserverWindow(bool worldScale, RidgeConfig rules) =>
-            Math.Max(RidgeCapacity.ObserverFloor, SeatWindow(worldScale, rules));
+        // Preserve the paired opening allowance. Extended deployments reserve
+        // every participant's admitted mobile and site slots, including allies.
+        internal static int SeatWindow(bool worldScale, RidgeConfig rules, RidgeRoster roster)
+        {
+            if (!worldScale) return HistoryLimit(false);
+            int mobile = roster.Paired ? Math.Max(RidgeCapacity.InitialMobile, rules.Capacity) : rules.Capacity;
+            return roster.Count * (mobile + RidgeCapacity.Sites);
+        }
+        internal static int ObserverWindow(bool worldScale, RidgeConfig rules, RidgeRoster roster) =>
+            Math.Max(RidgeCapacity.ObserverFloor, SeatWindow(worldScale, rules, roster));
+
+        internal static void Expire(Queue<BattleEvent> events, int tick)
+        {
+            while (events.Count != 0 && tick - events.Peek().Tick >= Lifetime) events.Dequeue();
+        }
 
         // Lower admission can shorten the historical tail, but a host reads
         // once per tick. Do not drop the start of an unsent volley or size
@@ -178,7 +246,7 @@ namespace Crossing
         public bool Lethal;
     }
 
-    public sealed class DuelView
+    public sealed partial class DuelView
     {
         public int Tick, Seat, Winner = -1, Stock, Plan, Rare, KeepAlloy, KeepRare;
         public RidgeConfig Config = RidgeConfig.Default, FutureStats = RidgeConfig.Default;
@@ -196,12 +264,12 @@ namespace Crossing
         public int PowerSupply, PowerUsed, PowerDemand, ComputeSupply, ComputeUsed, ComputeDemand, GridPriority, Salvaged;
         public RidgeMap Layout = RidgeMap.Reference;
         public int AlloyFraction, RareFraction;
-        public int HomePad, RivalHomePad = -1;
+        public int HomePad;
         public int Doctrine, Research, ResearchSite = -1, ResearchTicks, ResearchTotal, Delivered, DeliveredRare;
         public bool Siege, NetworkReady, NetworkBuilt, NetworkActive;
         public int Fit, StudyPaidAlloy, StudyPaidRare;
         public int ConfigRevision;
-        public Side Own, Rival;
+        public Side Own;
         public Arena Map;
         private ContactRows contacts=ContactRows.Empty;
         public Contact[] Units
@@ -218,7 +286,7 @@ namespace Crossing
         // Suppress transient cues through this serial after sight narrows,
         // a replay cut, or expiration at either end of the live connection.
         public int EffectsThrough;
-        public CampusReport HomeWorks, AwayWorks;
+        public CampusReport HomeWorks;
         public RidgeFeature[] Features = System.Array.Empty<RidgeFeature>();
         public BattleEvent[] Events = System.Array.Empty<BattleEvent>();
 

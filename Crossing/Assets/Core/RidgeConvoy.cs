@@ -45,7 +45,7 @@ namespace Crossing
             int side = index % 4, along = index < 4 ? 0 : index < 8 ? 1 : -1;
             int sign = (side & 1) == 0 ? 1 : -1;
             return side < 2
-                ? site.ToWorld((site.Seat == 0 ? sign : -sign) * (hx + distance),along * hy)
+                ? site.ToWorld((site.Bank == 0 ? sign : -sign) * (hx + distance),along * hy)
                 : site.ToWorld(along * hx,-sign * (hy + distance));
         }
 
@@ -192,7 +192,7 @@ namespace Crossing
             // MovementWalls places already inflated foundations, deposits
             // and supports between bare terrain and water/deck closures.
             int lotsEnd = terrain.Length + footprints.Length +
-                (FreePlacement ? Supports.Length : Extended ? Players : 0);
+                (FreePlacement ? Supports.Length : Extended ? Banks : 0);
             int bufferedEnd = lotsEnd + (WorldScale && Wilds && Coast!=null ? Coast.WaterBoxes.Length : 0);
             int i = 0;
             foreach (var w in walls)

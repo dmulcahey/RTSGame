@@ -12,7 +12,7 @@ namespace Crossing
         // both wire views with the quoted guard counter and one final rounding.
         internal static void FieldAngles()
         {
-            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 foreach(int side in new[]{-1,1})
                 {

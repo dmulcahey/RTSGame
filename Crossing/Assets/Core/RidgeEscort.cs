@@ -158,7 +158,7 @@ namespace Crossing
                     Gap(guard, target) * Math.Sqrt(vx * vx + vy * vy))
                 {
                     ahead = true;
-                    bearing = heading + (guard.Seat == 0 ? 1 : -1) * Math.PI / 2;
+                    bearing = heading + (BankOf(guard.Seat) == 0 ? 1 : -1) * Math.PI / 2;
                 }
             }
             var plan = PassagePlan(guard, guard.X, guard.Y);

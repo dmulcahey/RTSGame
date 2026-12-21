@@ -78,8 +78,8 @@ namespace Crossing
         };
 
         internal static Vector3 Vent(Hull kind) => Vector3.up * RidgeIndustry.PadHeight + Seam(kind);
-        internal static Vector3 Vent(Contact u) => Vector3.up * RidgeIndustry.PadHeight +
-            Bearing(u) * new RidgeSpecialistFit(u.Kind,u.WorldScale,u.Scale).Point(Seam(u.Kind));
+        internal static Vector3 Vent(DuelView view,Contact u) => Vector3.up * RidgeIndustry.PadHeight +
+            Bearing(view,u) * new RidgeSpecialistFit(u.Kind,u.WorldScale,u.Scale).Point(Seam(u.Kind));
 
         private readonly Transform root;
         private readonly RidgeIndustry industry;
@@ -198,7 +198,7 @@ namespace Crossing
         {
             var p = RidgeField.World(u.X,u.Y,view.Layout.Station);
             p.y = valley.SurfaceY(p.x,p.z);
-            return RidgeIndustry.Bearing(view.Layout,u,p,out _);
+            return RidgeIndustry.Bearing(view,u,p,out _);
         }
 
         internal void Present(DuelView? view,RidgeMotion motion)
@@ -264,10 +264,10 @@ namespace Crossing
         internal Vector3? AssemblyPoint(Contact unit,int stroke) =>
             !BayBounds(unit).IsEmpty ? live[unit.Id].Joint(stroke) : null;
 
-        private static float InitialHeading(int seat) => seat == 0 ? 90 : -90;
-        internal static float Heading(Contact u) => u.WorldScale ? u.Heading * .1f :
+        private static float InitialHeading(int bank) => bank == 0 ? 90 : -90;
+        internal static float Heading(DuelView view,Contact u) => u.WorldScale ? u.Heading * .1f :
             RidgeDesigns.Building(u.Kind) ? 0 :
-            u.FaceX == 0 && u.FaceY == 0 ? InitialHeading(u.Seat) : Mathf.Atan2(u.FaceX,-u.FaceY) * Mathf.Rad2Deg;
+            u.FaceX == 0 && u.FaceY == 0 ? InitialHeading(view.BankOf(u.Seat)) : Mathf.Atan2(u.FaceX,-u.FaceY) * Mathf.Rad2Deg;
 
         private static Hull Product(Contact u) =>
             u.Health > 0 && u.BuildTicks == 0 && u.Bay <= RidgeSite.ExitCount && RidgeFabrication.Started(u) &&
@@ -279,7 +279,7 @@ namespace Crossing
             c.Bay != 0 && live.TryGetValue(c.Id,out var actor) && c.SameSighting(actor.Observed)
                 ? actor.BayBounds(station,c) : default;
 
-        private static Quaternion Bearing(Contact u) => Quaternion.Euler(0,Heading(u),0);
+        private static Quaternion Bearing(DuelView view,Contact u) => Quaternion.Euler(0,Heading(view,u),0);
 
         internal static bool PicksShell(Contact u) =>
             u.WorldScale && u.Kind is Hull.Eccentric or Hull.Parasol or Hull.Thimble;
@@ -305,7 +305,7 @@ namespace Crossing
                 return seen && actor!.HitShell(this,view,ray,out depth);
             }
             var point = seen ? actor!.Root.position : Ground(view,u);
-            var inverse = Quaternion.Inverse(seen ? actor!.Root.rotation : Bearing(u));
+            var inverse = Quaternion.Inverse(seen ? actor!.Root.rotation : Bearing(view,u));
             var local = new Ray(inverse * (ray.origin - point),inverse * ray.direction);
             var fit = new RidgeSpecialistFit(u.Kind,u.WorldScale,u.Scale);
             float height = (u.Kind == Hull.Mover ? (u.WorldScale ? fit.Height : EmptyMoverHeight) : Top(u)) + Apron(u.Kind);
@@ -348,10 +348,10 @@ namespace Crossing
             return hit;
         }
 
-        internal Vector3 Surface(Contact u,Vector3 ground,Vector3 from)
+        internal Vector3 Surface(DuelView view,Contact u,Vector3 ground,Vector3 from)
         {
             var rotation = live.TryGetValue(u.Id,out var a) && u.SameSighting(a.Observed)
-                ? a.Root.rotation : Bearing(u);
+                ? a.Root.rotation : Bearing(view,u);
             var local = Quaternion.Inverse(rotation) * from;
             local.y = 0;
             bool loaded = u.Kind == Hull.Mover && Packed(u.Detail.Payload);
@@ -716,7 +716,7 @@ namespace Crossing
                     start = seat.position;
                     from = seat.rotation;
                     end = owner.Ground(view,landing) + Vector3.up * RidgeIndustry.PadHeight;
-                    to = Bearing(landing);
+                    to = Bearing(view,landing);
                 }
                 else
                 {
@@ -792,14 +792,15 @@ namespace Crossing
                 return RidgeField.World(p.X,p.Y,station);
             }
 
-            private static float BayHeading(Contact u) =>
-                u.WorldScale ? u.PlannedHeading * .1f : InitialHeading(u.Seat);
+            private int bank;
+            private static float BayHeading(Contact u,int bank) =>
+                u.WorldScale ? u.PlannedHeading * .1f : InitialHeading(bank);
 
             // Do not infer work from the producer's queue. A scout may see
             // the producer without seeing the job, or lose it before LateUpdate.
             internal ReadOnlySpan<Bounds> BayBounds(int station,Contact u) =>
                 assembly != null && Product(u) == assembly.Kind && assembly.Seat == u.Seat
-                    ? assembly.partsInBay!.BoundsAt(BayPoint(station,u),BayHeading(u),u.Fabricated) : default;
+                    ? assembly.partsInBay!.BoundsAt(BayPoint(station,u),BayHeading(u,bank),u.Fabricated) : default;
 
             internal bool HitBay(int station,Contact u,Ray ray,out float depth)
             {
@@ -831,13 +832,13 @@ namespace Crossing
                 }
                 if (product == default) return;
                 assembly ??= owner.Acquire(product);
-                assembly.Install(owner,BayPoint(view.Layout.Station,u),u);
+                assembly.Install(owner,BayPoint(view.Layout.Station,u),u,bank);
             }
 
-            private void Install(RidgeSpecialistView owner,Vector3 point,Contact producer)
+            private void Install(RidgeSpecialistView owner,Vector3 point,Contact producer,int producerBank)
             {
                 Fit(producer.WorldScale,producer.Scale);
-                float angle = BayHeading(producer);
+                float angle = BayHeading(producer,producerBank);
                 if (partsInBay == null || !partsInBay.At(point,angle) || producer.Seat != Seat)
                 {
                     Seat = producer.Seat;
@@ -960,14 +961,15 @@ namespace Crossing
             {
                 Fit(u.WorldScale,u.Scale);
                 Seat = u.Seat;
+                bank = view.BankOf(u.Seat);
                 if (!preview && (u.Bay != 0 || assembly != null)) Fabricate(owner,view,u);
-                float angle = Heading(u);
+                float angle = Heading(view,u);
                 if (buildTime == 0 || previous != ground || heading != angle)
                 {
                     previous = ground;
                     heading = angle;
                     Root.SetPositionAndRotation(ground,Quaternion.Euler(0,heading,0));
-                    RidgeIndustry.Bearing(view.Layout,u,ground,out float depth);
+                    RidgeIndustry.Bearing(view,u,ground,out float depth);
                     var scale = skirt!.localScale;
                     scale.y = depth / (RidgeIndustry.PlateDepth * fit.Scale.y);
                     skirt.localScale = scale;
@@ -1008,7 +1010,8 @@ namespace Crossing
         internal bool HitSpecialist(DuelView view,Transform model,ref PickKit? shell,int frame,Ray ray,out float depth)
         {
             depth = float.PositiveInfinity;
-            if (view.Seat != seat || view.Tick < tick || view.Config.Fog != fog || view.Layout.Survey != survey)
+            if (perspective==null || !RidgeSelection.SamePerspective(perspective,view) ||
+                view.Tick < tick || view.Config.Fog != fog || view.Layout.Survey != survey)
                 return false;
             shell ??= new PickKit(model,pickMeshes);
             return shell.Hit(ground.Lens,frame,ray,out depth);

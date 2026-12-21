@@ -61,6 +61,9 @@ def select(index, keys, find):
 
 def identity(receipt):
     cursor, source = receipt['cursor'], receipt['original']
+    count = stops.declared_roster(source)
+    require(stops.integers(cursor, ('pov',)) and -1 <= cursor['pov'] < count,
+            'Invalid replay perspective')
     require(type(source['CanWatch']) is bool and (cursor['pov'] != -1 or source['CanWatch']),
             'Full perspective is unavailable')
     require(type(source['Staged']) is bool and stops.integers(source, ('StartTick', 'EndTick', 'InputCount'))
@@ -70,6 +73,8 @@ def identity(receipt):
             and receipt['observations']['Tick'] == cursor['tick']
             and type(receipt['observations']['Paused']) is bool,
             'Incomplete or inconsistent scenario receipt')
+    require(all(stops.integers(actor, ('id', 'seat')) and actor['id'] > 0 and 0 <= actor['seat'] < count
+                for actor in cursor['actors'].values()), 'Invalid subject owner in replay')
     return dict(cursor=cursor, authority=receipt['fingerprint'], restoredTick=receipt['RestoredTick'],
                 paused=receipt['observations']['Paused'], original=source)
 
@@ -191,7 +196,8 @@ def workload(row, start):
 
 def window(row, lead):
     cursor = row['cursor']
-    require(cursor['pov'] in (0, 1), 'Select a player seat for workload extraction')
+    require(stops.integers(cursor, ('pov',)) and 0 <= cursor['pov'] < stops.declared_roster(row['original']),
+            'Select a player seat for workload extraction')
     require(0 <= lead <= cursor['tick'] - row['original']['StartTick'], 'Interval outside recording')
     start = cursor['tick'] - lead
     return start, dict(key='window.' + row['key'], args=['fork', row['replay'], '--at', str(start),
@@ -210,6 +216,7 @@ def equivalent(row, clip, before, after, start):
             and clip['original']['Staged'] is row['staged']
             and clip['original']['Seed'] == row['original']['Seed']
             and clip['original']['BoardCode'] == row['original']['BoardCode']
+            and all(clip['original'][k] == row['original'][k] for k in ('SeatCount','paired','participants'))
             and all(clip['cursor'][k] == row['cursor'][k] for k in ('tick','inputs','pov','rules','actors'))
             and clip['paused'] == row['paused'] and clip['authority'] == row['authority'],
             'Changed workload boundary, viewer or authority')
@@ -325,9 +332,10 @@ def issue_flight(note, start=0):
 
 def issue_opening(note, steps):
     seat, tick, applied = note['viewer'], note['tick'], note['applied']
+    _, maximum = stops.participant_limits()
     require(stops.integers(note, ('version','viewer','tick','applied','inputs','inspected','checkpoint'))
             and stops.integers(note, ('stock','rare','revision','eventSerial','seed'))
-            and note['version'] == 1 and seat in (0, 1) and 0 <= note['inputs'] <= applied
+            and note['version'] == 1 and 0 <= seat < maximum and 0 <= note['inputs'] <= applied
             and type(note['paused']) is bool and type(note['hasSeed']) is bool
             and 0 <= note['checkpoint'] <= tick and type(note['replay']) is bool
             and (note['replay'] or seat == 0 and tick > 0 and note['paused'] is True)
@@ -360,7 +368,7 @@ def issue_opening(note, steps):
     selectors, aliases = {}, {}
     chosen = set(selected)
     for i, c in contacts.items():
-        require(stops.integers(c, ('id','seat','x','y','health')) and i > 0 and c['seat'] in (0, 1)
+        require(stops.integers(c, ('id','seat','x','y','health')) and i > 0 and 0 <= c['seat'] < maximum
                 and text(c['kind']), 'Invalid issue contact')
         name = 'subject' if actor == i else f'u{i}'
         selectors[name] = dict(id=i, seat=c['seat'], kind=c['kind'])
@@ -376,6 +384,7 @@ def issue_opening(note, steps):
 
 def check_issue(note, state):
     saved, cursor = state['original'], state['cursor']
+    count = stops.declared_roster(saved)
     subject = note['inspected']
     ids = set(note['selected'])
     if subject:
@@ -384,7 +393,9 @@ def check_issue(note, state):
     require(saved['Staged'] is False and saved['arena'] == 'Ridge' and (note['replay'] or saved['Solo'])
             and saved['EndTick'] == note['tick'] == cursor['tick']
             and saved['InputCount'] == note['applied'] == cursor['applied']
-            and cursor['inputs'] == note['inputs'] and cursor['pov'] == note['viewer'] in (0, 1)
+            and cursor['inputs'] == note['inputs'] and stops.integers(note, ('viewer',))
+            and cursor['pov'] == note['viewer'] and 0 <= note['viewer'] < count
+            and all(stops.integers(c, ('seat',)) and 0 <= c['seat'] < count for c in note['contacts'])
             and actors == {k:v['id'] for k,v in cursor['actors'].items()}
             and note['checkpoint'] == state['restoredTick'] and note['board'] == saved['BoardCode']
             and note['rules'] == cursor['rules'] and note['paused'] is state['paused']

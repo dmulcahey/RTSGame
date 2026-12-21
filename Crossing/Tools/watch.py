@@ -1,5 +1,6 @@
 """Run offscreen Watch cycles, a stop or a pinned sequence. Use --batch PLAN for independent sequences."""
 import argparse
+import csv
 from dataclasses import dataclass
 import hashlib
 import json
@@ -20,6 +21,7 @@ import watch_stops as stops
 from watch_stops import require
 
 PLAYER = ROOT / "Crossing/Builds/Diagnostics/The Crossing.app/Contents/MacOS/The Crossing"
+MIN_TIMING_TICKS = 60
 
 
 def hitches(samples):
@@ -97,16 +99,30 @@ def live_windows(group, rate, speed):
     return windows
 
 
-def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed):
+def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, functional=False):
     memory = values(folder / "memory.csv")
     frames = values(folder / "frames.csv")
     if [(int(r["cycle"]), r["stage"]) for r in memory] != [
             (c, stage) for c in range(cycles + 1) for stage in ("open", "active", "idle")]:
         raise ValueError("Incomplete match lifecycle")
-    if any(int(r["tick"]) != (ticks if int(r["cycle"]) else warmup_ticks or ticks)
-           for r in memory if r["stage"] == "active"):
+    if any(int(r["tick"]) != dict(open=1, active=ticks if int(r["cycle"]) else warmup_ticks or ticks,
+                                  idle=0)[r["stage"]] for r in memory):
         raise ValueError("Match stopped at a different tick")
     require(rate > 0 and speed > 0, "Invalid live Watch rate")
+    if functional:
+        require([int(row["cycle"]) for row in frames] == sorted(int(row["cycle"]) for row in frames)
+                and all(0 <= int(row["cycle"]) <= cycles for row in frames), "Unexpected functional cycle")
+        prior = 0
+        for cycle in range(cycles + 1):
+            group = [row for row in frames if int(row["cycle"]) == cycle]
+            positions = [int(row["tick"]) for row in group]
+            require(positions and positions[0] == 1 and positions[-1] == ticks and positions == sorted(positions)
+                    and all(int(row["pollFrame"]) == int(group[0]["pollFrame"]) + i
+                            for i, row in enumerate(group)), f"Missing functional frame in cycle {cycle}")
+            for row in group:
+                require(int(row["rendered"]) > prior, f"Missing functional camera in cycle {cycle}")
+                prior = int(row["rendered"])
+        return dict(functional=True, notes=["Short staged control. No timing or performance claim."])
     idle = memory[5::3]  # exclude cycle zero
     counters = {}
     for name in ("allocated", "reserved", "monoUsed"):
@@ -188,24 +204,96 @@ def private_file(path):
                 "Expected owner-only private storage")
 
 
+def workload_reference(source):
+    """Bind the checks worker's projection. RidgeWatchWorkload owns actual archive admission in both runtimes."""
+    from workspace import unique
+    data = stops.read(Path(str(source) + ".json"))
+    ref = json.loads(data, object_pairs_hook=unique)
+    numbers = {"version", "active", "seats", "startTick", "endTick", "firstApplied", "applied",
+               "seed", "survey", "winner", "draw", "moved", "events", "mobile", "decisions", "controllers", "rate"}
+    hashes = {"openingFingerprint", "finalFingerprint", "canonicalHash", "fullHash"}
+    require(isinstance(ref, dict) and ref.keys() == numbers | hashes | {
+        "controller", "paired", "staged", "sourceSha256", "board", "rules", "seatsHash"}
+        and stops.integers(ref, numbers) and ref["version"] == 1, "Invalid active-roster reference schema")
+    count, draw = stops.case_roster(ref)
+    stops.outcome(ref["winner"], count, draw)
+    stops.check_packets(ref["seatsHash"], count)
+    require(count in stops.participant_limits() and not ref["paired"] and ref["staged"] is True
+            and ref["controller"] == "Computer" and ref["active"] >= count and ref["rate"] > 0
+            and ref["startTick"] == 1 and ref["firstApplied"] == 0 and ref["endTick"] > ref["startTick"]
+            and ref["decisions"] >= count and ref["controllers"] >= 0
+            and ref["applied"] == ref["controllers"] + ref["decisions"]
+            and 0 < ref["moved"] <= min(ref["active"], ref["mobile"]) and ref["events"] > 0,
+            "Expected a live staged computer roster with movement, decisions and combat")
+    require(all(stops.valid_hash(value) and value.upper() == value
+                for value in [*(ref[key] for key in hashes), *ref["seatsHash"]])
+            and all(isinstance(ref[key], str) and re.fullmatch("[0-9A-F]{8}", ref[key]) for key in ("board", "rules"))
+            and ref["sourceSha256"] == digest(source), "Unbound or malformed active-roster reference")
+    return data, ref
+
+
+def bind_workload(args, folder, *, prepare=False):
+    source = Path(args.workload)
+    require(source.is_file() and not source.is_symlink(), "Missing staged workload")
+    data, reference = workload_reference(source)
+    require(stops.sha(data) == args.reference_sha256 and reference["sourceSha256"] == args.source_sha256,
+            "Staged source or reference changed")
+    sealed = folder / "workload.json"
+    if prepare:
+        sealed.write_bytes(data)
+    require(stops.read(sealed) == data, "Changed staged reference copy")
+    return reference
+
+
+def check_workload(folder, args, reference, seats, recordings):
+    names = ("cycle", "startTick", "endTick", "applied", "winner", "pov", "speedTenths", "staged", "controller",
+             "decisions", "controllers", "moved", "events", "mobile", "finalFingerprint", "fullHash", "canonicalHash",
+             "recordingSha256")
+    with (folder / "workload.csv").open(newline="") as stream:
+        rows = csv.DictReader(stream, strict=True)
+        require(rows.fieldnames == list(names), "Unexpected staged workload columns")
+        receipts = list(rows)
+    require(len(receipts) == args.cycles + 1, "Incomplete staged workload")
+    for cycle, receipt in enumerate(receipts):
+        expected = dict(reference, cycle=cycle, pov=stops.viewpoint(args.view, True),
+                        speedTenths=args.speed, recordingSha256=recordings[cycle])
+        require(receipt == {key: str(expected[key]) for key in names},
+                f"Cycle {cycle} disagrees with the staged reference or live request")
+    for row in seats:
+        require(row["hash"] == reference["seatsHash"][int(row["seat"])] and row["winner"] == str(reference["winner"]),
+                f"Staged packet mismatch in cycle {row['cycle']}, seat {row['seat']}")
+    return receipts
+
+
 def live_result(folder, args, player):
     lines = (folder / "player.txt").read_text().splitlines()
-    fields = dict(re.findall(r"\b(\w+)=(\S+)", "\n".join(lines)))
-    expected = dict(pov={"all": -1, "west": 0, "east": 1}[args.view], west=args.west,
-                    starts=args.starts, lobby=args.lobby, speedTenths=args.speed, warmupTicks=args.warmup_ticks,
-                    seed=args.seed, compact=int(args.compact))
+    pairs = re.findall(r"\b(\w+)=(\S+)", "\n".join(lines))
+    fields = dict(pairs)
+    expected = dict(pov=stops.viewpoint(args.view, bool(args.workload)), lobby=args.lobby,
+                    speedTenths=args.speed, warmupTicks=args.warmup_ticks)
+    ticks, warmup = args.ticks, args.warmup_ticks
+    if args.workload:
+        reference = bind_workload(args, folder)
+        expected.update({key: reference[key] for key in (
+            "seed", "board", "survey", "rules", "rate", "seats", "paired", "draw", "active", "startTick",
+            "firstApplied", "openingFingerprint", "sourceSha256")})
+        require(sum(k in expected for k, _ in pairs) == len(expected), "Duplicated staged player input")
+        ticks = warmup = reference["endTick"]
+    else:
+        expected.update(west=args.west, starts=args.starts, seed=args.seed, compact=int(args.compact))
     require(all(fields.get(k) == str(v) for k, v in expected.items()), "Live player disagrees with the request")
-    result = analyze(folder, args.cycles, args.ticks, args.warmup_ticks, rate=int(fields["rate"]), speed=args.speed)
-    seats = values(folder / "seats.csv")
-    require([(int(r["cycle"]), int(r["tick"])) for r in seats] ==
-            [(c, args.ticks if c else args.warmup_ticks) for c in range(args.cycles + 1)]
-            and all(re.fullmatch("[a-fA-F0-9]{64}", row[bank]) for row in seats for bank in ("west", "east")),
-            "Missing final live seat packets")
+    result = analyze(folder, args.cycles, ticks, warmup, rate=int(fields["rate"]), speed=args.speed,
+                     functional=bool(args.workload) and args.ticks < MIN_TIMING_TICKS)
+    seats = stops.seat_rows(folder / "seats.csv", stops.live_roster(fields), args.cycles, ticks, warmup)
     raw = ["case.json", "player.txt", "seats.csv", "memory.csv", "frames.csv", "unity.log"]
     result.update(player=lines, seats=seats, playerSha256=player, harness=harness())
     if args.record:
         recordings = [f"cycle-{i}.rcm" for i in range(args.cycles + 1)]
         result["recordings"] = [digest(folder / path) for path in recordings]
+    if args.workload:
+        result["workload"] = check_workload(folder, args, reference, seats, result["recordings"])
+        raw.extend(["workload.json", "workload.csv"])
+        result["notes"].append("Staged live AI. Duration starts at tick 1 before any recorded decisions.")
     if args.verify_live_issues:
         receipts = re.findall(r"^Live issue panel verified tick=(\d+) applied=(\d+) viewer=(-?\d+) "
                               r"test=(True|False) frames=(\d+) id=([a-f0-9]{32})$",
@@ -238,9 +326,12 @@ def live_result(folder, args, player):
 
 
 def check_stop(folder, args):
-    stop = json.loads((folder / "stop.json").read_text())
+    from workspace import unique
+    stop = json.loads((folder / "stop.json").read_text(), object_pairs_hook=unique)
+    seats = stops.roster_size(stop.get("seats"), stop.get("paired"))
     if (stop["name"] != args.stop or stop["tick"] != args.tick or
-            stop["pov"] != {"all": -1, "west": 0, "east": 1}[args.view] or
+            type(stop["pov"]) is not int or stop["pov"] != stops.viewpoint(args.view, True) or
+            stop["pov"] >= seats or (args.view in ("west", "east") and not stop["paired"]) or
             stop["camera"] != args.camera or stop["sourceSha256"] != digest(Path(args.replay))):
         raise ValueError("Wrong Watch recording, stop, camera or perspective")
     first, applied, last = (stop[key] for key in ("first", "applied", "last"))
@@ -288,16 +379,19 @@ def parse_case(argv=None):
         return args
     parser = argparse.ArgumentParser(description=__doc__, epilog="For batch options use --batch PLAN --help.")
     parser.add_argument("--cycles", type=int, default=3)
-    parser.add_argument("--ticks", type=int, default=150)
+    parser.add_argument("--ticks", type=int, help="Live duration. A staged workload defaults to its exact duration.")
     parser.add_argument("--warmup-ticks", type=int, help="Tick window for the unmeasured first match only")
-    parser.add_argument("--lobby", action="store_true", help="Roll the ordinary coastal lobby survey from the seed")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--lobby", action="store_true", help="Roll the ordinary coastal lobby survey from the seed")
+    source.add_argument("--workload", metavar="FILE.rcm", help="Run staged live AI from --active-roster with its FILE.rcm.json reference")
+    source.add_argument("--replay", metavar="FILE.rcm", help="local recording for offscreen capture")
     parser.add_argument("--verify-live-issues", action="store_true", help="Check live issue controls before recorded cycles")
     parser.add_argument("--speed", metavar="X", help="Live Watch speed in tenths, e.g. 1.1 or 8")
-    parser.add_argument("--seed", type=int, default=68231)
-    parser.add_argument("--starts", type=int, default=0, choices=range(9))
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--starts", type=int, choices=range(9))
     parser.add_argument("--compact", action="store_true")
-    parser.add_argument("--west", choices=["FarShore", "Custodians"], default="FarShore")
-    parser.add_argument("--view", choices=["all", "west", "east"])
+    parser.add_argument("--west", choices=["FarShore", "Custodians"])
+    parser.add_argument("--view", metavar="VIEW", help="all, a numeric seat ID, or west/east for a paired match")
     parser.add_argument("--output")
     parser.add_argument("--timeout", type=int, default=600)
     mode = parser.add_mutually_exclusive_group()
@@ -305,17 +399,40 @@ def parse_case(argv=None):
     mode.add_argument("--timing", action="store_true", help="Reserve exclusive timing for a replay. Live cycles always run exclusively.")
     parser.add_argument("--no-record", dest="record", action="store_false",
                         help="disable live cycle recording for historical timing comparisons")
-    parser.add_argument("--replay", metavar="FILE.rcm", help="local recording for offscreen capture")
     parser.add_argument("--stop", nargs=2, metavar=("NAME", "TICK"))
     parser.add_argument("--sequence", metavar="PLAN", help="private JSON plan with precise scenario replay cursors")
     parser.add_argument("--verify-sequence", metavar="FOLDER", help="recheck a retained sequence without Unity")
     parser.add_argument("--compare", metavar="FOLDER", help="also compare to an earlier verified sequence")
-    parser.add_argument("--dry-run", action="store_true", help="check sequence inputs without launching a player")
+    parser.add_argument("--dry-run", action="store_true", help="check sequence or workload inputs without launching a player")
     parser.add_argument("--inputs", type=int, help="inputs to include at that tick (default all)")
     camera = parser.add_mutually_exclusive_group()
     camera.add_argument("--camera", choices=["overview", "home"])
     camera.add_argument("--pose", type=float, nargs=6, metavar=("X", "Y", "Z", "RANGE", "PITCH", "YAW"))
     args = parser.parse_args(argv)
+    if args.workload is not None:
+        if (args.verify_live_issues or not args.record or args.compact or
+                any(v is not None for v in (args.seed, args.starts, args.west))):
+            parser.error("A staged workload requires recording and uses its own deployment without issue controls")
+        try:
+            path = Path(args.workload)
+            require(path.suffix == ".rcm" and path.is_file() and not path.is_symlink(),
+                    "Choose an existing --active-roster .rcm")
+            args.workload = str(path.resolve(strict=True))
+            data, reference = workload_reference(Path(args.workload))
+            duration = reference["endTick"] - reference["startTick"]
+            require(args.ticks in (None, duration) and args.warmup_ticks in (None, duration),
+                    "Each cycle including warmup must use the exact staged duration")
+            args.ticks = duration
+            args.active, args.seats = reference["active"], reference["seats"]
+            args.source_sha256, args.reference_sha256 = reference["sourceSha256"], stops.sha(data)
+            args.canonical_hash = reference["canonicalHash"]
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+    else:
+        args.seed = 68231 if args.seed is None else args.seed
+        args.starts = 0 if args.starts is None else args.starts
+        args.west = args.west or "FarShore"
+        args.ticks = 150 if args.ticks is None else args.ticks
     if args.replay and (args.speed is not None or args.lobby or args.warmup_ticks is not None or args.verify_live_issues):
         parser.error("Lobby, speed, warmup and issue options require a live Watch cycle")
     if args.verify_live_issues and not args.record:
@@ -329,17 +446,27 @@ def parse_case(argv=None):
         parser.error("GPU sharing needs a functional replay. Live timing cycles remain exclusive.")
     if bool(args.output) == bool(args.verify_sequence):
         parser.error("Choose a fresh --output directory or --verify-sequence FOLDER")
-    if not (1 <= args.cycles <= 100 and 60 <= args.ticks <= 108000 and 60 <= args.warmup_ticks <= args.ticks and
-            0 < args.timeout <= 86400 and 0 <= args.seed <= 2147483647):
+    minimum = 1 if args.workload else MIN_TIMING_TICKS
+    if not (1 <= args.cycles <= 100 and minimum <= args.warmup_ticks <= args.ticks <= 108000 and
+            0 < args.timeout <= 86400 and (args.workload or 0 <= args.seed <= 2147483647)):
         parser.error("Invalid cycle count, tick window, timeout or seed")
-    if not args.sequence and (args.dry_run or args.compare and not args.verify_sequence):
-        parser.error("--compare and --dry-run require --sequence")
+    if not args.sequence and (args.dry_run and not args.workload or args.compare and not args.verify_sequence):
+        parser.error("--compare needs a sequence, --dry-run needs a sequence or workload")
     if args.verify_sequence and args.sequence:
         parser.error("--verify-sequence uses the retained plan")
     if (args.sequence or args.verify_sequence) and (not args.replay or any(v is not None for v in
             (args.stop, args.inputs, args.camera, args.pose, args.view))):
         parser.error("Use --sequence with --replay only. Set the cursor and camera in each shot.")
-    args.view = args.view or "all"
+    if args.view is None:
+        args.view = "all"
+    try:
+        if args.workload:
+            require(args.view not in ("west", "east") and stops.viewpoint(args.view, True) < args.seats,
+                    "Choose all or a numeric seat ID on the staged roster")
+        else:
+            stops.viewpoint(args.view, bool(args.replay))
+    except ValueError as exc:
+        parser.error(f"Choose all or a staged seat ID from 0 to {args.seats-1}" if args.workload else str(exc))
     if args.replay is None:
         if any(v is not None for v in (args.stop, args.inputs, args.camera, args.pose)):
             parser.error("Stop and camera options require --replay")
@@ -394,6 +521,8 @@ def resource_for(args):
 
 def prepare_case(args, folder, recording, player_hash):
     folder.mkdir(mode=0o700, parents=True)
+    if args.workload:
+        bind_workload(args, folder, prepare=True)
     config = dict(vars(args))
     del config["gpu"], config["timing"]
     (folder / "case.json").write_text(json.dumps(config, indent=2))
@@ -817,11 +946,15 @@ def main():
             result["comparison"] = stops.compare(Path(args.compare), folder)
         print(json.dumps(result, indent=2))
         return
-    check_player(args.dry_run)
     folder = Path(args.output).resolve()
     if ROOT in folder.parents:
         raise SystemExit("Choose a private output directory outside the checkout")
     args.output = str(folder)
+    if args.workload and args.dry_run:
+        prepare_case(args, folder, None, None)
+        print(folder / "workload.json")
+        return
+    check_player(args.dry_run)
     recording = digest(Path(args.replay)) if args.replay else None
     stamp = player_stamp() if args.sequence or not args.replay else None
     contents = player_stamp(contents=True) if stamp else None
@@ -833,7 +966,12 @@ def main():
     binding = digest(folder / "identity.json") if args.sequence else None
     case = digest(folder / "case.json")
     def available():
-        toolchain.scratch(folder, Path(args.replay).stat().st_size if args.replay else 1)
+        if args.workload:
+            bind_workload(args, folder)
+        required = Path(args.replay).stat().st_size if args.replay else 1
+        if args.workload and not (folder / "workload.csv").exists():
+            required = (args.cycles + 1) * Path(args.workload).stat().st_size
+        toolchain.scratch(folder, required)
         if (not os.access(PLAYER, os.X_OK) or digest(PLAYER) != player or
                 args.replay and digest(Path(args.replay)) != recording):
             raise ValueError("Recording or player changed during preparation. Start a new case.")

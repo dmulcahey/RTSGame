@@ -33,9 +33,11 @@ namespace Crossing
         private readonly ScreenSpaceAmbientOcclusionVolumeOverride? occlusion;
 
         private readonly ValleyScene valley;
-        // The selection buffer and RidgeAperture.hlsl share one render limit.
-        // Generation checks that it covers every controllable mobile.
+        // Grants may cover the entire mobile roster. Sites occlude the view
+        // but never open a hole. The GPU reads the same unit-depth circles.
         private readonly Vector4[] apertures = new Vector4[RidgeCapacity.Render.Apertures];
+        private readonly ApertureIndex apertureIndex = new();
+        private int apertureDepth;
         private static readonly int ApertureCount = Shader.PropertyToID("_RidgeApertureCount");
         private static readonly int ApertureData = Shader.PropertyToID("_RidgeApertures");
         internal int Apertures { get; set; }
@@ -53,16 +55,141 @@ namespace Crossing
             return false;
         }
 
+        // As with RidgeFootingCuts, use full-precision point loads without a
+        // constant-buffer size limit or a buffer binding on inactive lenses.
+        // A pre-order tree lets fragments skip whole groups of circles.
+        internal sealed class ApertureIndex : System.IDisposable
+        {
+            internal const int Leaf = 8;
+            private Texture2D? map;
+            private int count, written;
+
+            internal static int Storage(int length)
+            {
+                if (length < 1 || length > RidgeCapacity.Render.Apertures)
+                    throw new System.ArgumentOutOfRangeException(nameof(length));
+                // Each split leaves at least half a leaf on each side.
+                // L leaves have L-1 branches. Every node takes two texels.
+                int leaves = length <= Leaf ? 1 : length / (Leaf / 2);
+                int texels = checked(length + 2 * (2 * leaves - 1));
+                if (texels > 1 << 24)
+                    throw new System.InvalidOperationException("Inexact aperture texture offsets.");
+                return texels;
+            }
+
+            internal static int Pack(System.Span<Vector4> circles,System.Span<Vector4> data)
+            {
+                if (data.Length < Storage(circles.Length))
+                    throw new System.ArgumentException("Insufficient aperture texture storage.",nameof(data));
+                return Write(circles,data,0);
+            }
+
+            private static int Write(System.Span<Vector4> circles,System.Span<Vector4> data,int node)
+            {
+                Vector4 lo = circles[0], hi = lo;
+                for (int i=1;i<circles.Length;i++)
+                {
+                    lo = Vector4.Min(lo,circles[i]);
+                    hi = Vector4.Max(hi,circles[i]);
+                }
+                data[node] = new Vector4(lo.x,lo.y,hi.x,hi.y);
+                int next = node + 2;
+                bool leaf = circles.Length <= Leaf;
+                if (leaf)
+                {
+                    circles.CopyTo(data.Slice(next));
+                    next += circles.Length;
+                }
+                else
+                {
+                    // Split the longer centre axis. A highly skewed group
+                    // falls back to a balanced split, bounding recursion even
+                    // when every actor projects to exactly the same pixel.
+                    int axis = hi.x-lo.x >= hi.y-lo.y ? 0 : 1;
+                    float middle = (lo[axis]+hi[axis])*.5f;
+                    int split = 0;
+                    for (int i=0;i<circles.Length;i++)
+                    {
+                        if (circles[i][axis] >= middle) continue;
+                        Vector4 item = circles[i];
+                        circles[i] = circles[split];
+                        circles[split++] = item;
+                    }
+                    int minimum = Mathf.Max(Leaf/2,circles.Length/4);
+                    if (split < minimum || circles.Length-split < minimum) split = circles.Length/2;
+                    next = Write(circles.Slice(0,split),data,next);
+                    next = Write(circles.Slice(split),data,next);
+                }
+                // Maximum near depth and squared radius, first texel after
+                // the subtree, and number of inline circles (zero on branches).
+                data[node+1] = new Vector4(hi.z,hi.w,next,leaf ? circles.Length : 0);
+                return next;
+            }
+
+            internal void Upload(Vector4[] circles,int length)
+            {
+                int required = Storage(length);
+                if (map == null || map.width*map.height < required)
+                {
+                    Dispose();
+                    int width = Mathf.NextPowerOfTwo(Mathf.CeilToInt(Mathf.Sqrt(required)));
+                    int height = Mathf.NextPowerOfTwo((required+width-1)/width);
+                    map = new Texture2D(width,height,TextureFormat.RGBAFloat,false,true)
+                    {
+                        name = "Command apertures", filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp
+                    };
+                }
+                var pixels = map.GetRawTextureData<Vector4>().AsSpan();
+                int used = Pack(new System.Span<Vector4>(circles,0,length),pixels);
+                if (used < written) pixels.Slice(used,written-used).Clear();
+                written = used;
+                map.Apply(false,false);
+                count = length;
+            }
+
+            internal void Bind()
+            {
+                Shader.SetGlobalTexture(ApertureData,map);
+                Shader.SetGlobalInteger(ApertureCount,count);
+            }
+
+            internal void Unbind()
+            {
+                if (map == null || Shader.GetGlobalTexture(ApertureData) != map) return;
+                Shader.SetGlobalInteger(ApertureCount,0);
+                Shader.SetGlobalTexture(ApertureData,null);
+            }
+
+            public void Dispose()
+            {
+                if (map == null) return;
+                Unbind();
+                if (Application.isPlaying) Object.Destroy(map);
+                else Object.DestroyImmediate(map);
+                map = null;
+                count = written = 0;
+            }
+        }
+
         private void BeginApertures(ScriptableRenderContext context,Camera camera)
         {
+            // A nested mirror or probe temporarily hides its caller's table.
+            if (apertureDepth != 0)
+            {
+                if (apertureDepth++ == 1) apertureIndex.Unbind();
+                return;
+            }
             if(camera!=Tactical || Apertures==0) return;
-            Shader.SetGlobalVectorArray(ApertureData,apertures);
-            Shader.SetGlobalInteger(ApertureCount,Apertures);
+            apertureIndex.Upload(apertures,Apertures);
+            apertureIndex.Bind();
+            apertureDepth = 1;
         }
 
         private void EndApertures(ScriptableRenderContext context,Camera camera)
         {
-            if(camera==Tactical && Apertures>0) Shader.SetGlobalInteger(ApertureCount,0);
+            if (apertureDepth == 0) return;
+            if (--apertureDepth == 0) apertureIndex.Unbind();
+            else if (apertureDepth == 1) apertureIndex.Bind();
         }
 
         public ViewRig(Transform root, ValleyScene landscape, int renderer = -1)
@@ -110,13 +237,12 @@ namespace Crossing
             if (landscape.WideRiver && GraphicsSettings.TryGetRenderPipelineSettings<UniversalRendererResources>(
                 out var resources) && resources.copyDepthPS)
             {
-                waterDepth = new WaterDepth(resources.copyDepthPS);
+                waterDepth = new WaterDepth(Tactical, resources.copyDepthPS);
                 RenderPipelineManager.beginCameraRendering += RefreshWaterDepth;
             }
             Close.farClipPlane = 260;
             Inset = new RenderTexture(640, 360, 24, RenderTextureFormat.ARGB32)
             { name = "Independent field feed", antiAliasing = 1 };
-            Inset.Create();
             SetQuality(true);
             Track(false);
             Home();
@@ -173,11 +299,15 @@ namespace Crossing
         private sealed class WaterDepth : CopyDepthPass
         {
             private const string Label = "Ridge water focus";
-            internal WaterDepth(Shader copy) : base(RenderPassEvent.BeforeRenderingPostProcessing,
-                copy, customPassName: Label) { }
+            private readonly Camera owner;
+            internal WaterDepth(Camera camera, Shader copy) : base(RenderPassEvent.BeforeRenderingPostProcessing,
+                copy, customPassName: Label) => owner = camera;
 
             public override void RecordRenderGraph(RenderGraph graph, ContextContainer frame)
             {
+                // Renderers are shared with reflections. Borrow only this lens's
+                // current handles. URP declares the read, write and global bind.
+                if (frame.Get<UniversalCameraData>().camera != owner) return;
                 var targets = frame.Get<UniversalResourceData>();
                 var from = targets.activeDepthTexture;
                 var to = targets.cameraDepthTexture;
@@ -198,11 +328,12 @@ namespace Crossing
         {
             RenderPipelineManager.beginCameraRendering -= BeginApertures;
             RenderPipelineManager.endCameraRendering -= EndApertures;
-            if(Apertures>0) Shader.SetGlobalInteger(ApertureCount,0);
+            apertureIndex.Dispose();
             RenderPipelineManager.beginCameraRendering -= RefreshWaterDepth;
             waterDepth?.Dispose();
             commandMirror.Dispose();
             closeMirror.Dispose();
+            Tactical.enabled = Close.enabled = false;
             Tactical.targetTexture = Close.targetTexture = null;
             Inset.Release();
             Object.Destroy(Inset);
@@ -228,13 +359,27 @@ namespace Crossing
             if (occlusion != null) occlusion.intensity = high ? 1.55f : 0;
         }
 
+        // Assigning a camera target can allocate it even while the camera is disabled.
+        // Rescue primes the feed at startup. Ridge uses only the command lens.
+        internal static void PrepareInset(Camera tactical, Camera close, RenderTexture inset,
+            bool wideRiver, bool follow, bool swapped)
+        {
+            var target = wideRiver && !follow ? null : inset;
+            if (target != null && !target.IsCreated() && !target.Create())
+                throw new System.InvalidOperationException("Cannot create " + target.name);
+            // An unbound camera renders to the display. Disable the inactive
+            // lens before detaching its feed, including before the first Present.
+            if (target == null) close.enabled = false;
+            tactical.targetTexture = swapped ? target : null;
+            close.targetTexture = swapped ? null : target;
+        }
+
         public void Track(bool follow, bool swap = false, bool newSubject = false)
         {
             cut = cut || !Follow || newSubject;
             Follow = follow;
             Swapped = follow && swap;
-            Tactical.targetTexture = Swapped ? Inset : null;
-            Close.targetTexture = Swapped ? null : Inset;
+            PrepareInset(Tactical, Close, Inset, valley.WideRiver, Follow, Swapped);
             Tactical.depth = Swapped ? -1 : 0;
             Close.depth = Swapped ? 0 : -1;
             nextInset = 0;

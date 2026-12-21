@@ -101,6 +101,9 @@ Shader "Crossing/ValleySurface"
                 float3 local : TEXCOORD2;
                 half3 localNormal : TEXCOORD3;
                 float4 edges : TEXCOORD4;
+                #if defined(UNITY_DOTS_INSTANCING_ENABLED) && !defined(CROSSING_PLANT_INDIRECT)
+                    UNITY_VERTEX_INPUT_INSTANCE_ID
+                #endif
             };
 
             CBUFFER_START(UnityPerMaterial)
@@ -156,6 +159,9 @@ Shader "Crossing/ValleySurface"
                 #endif
                 o.color = v.color;
                 o.edges = v.edges;
+                #if defined(UNITY_DOTS_INSTANCING_ENABLED) && !defined(CROSSING_PLANT_INDIRECT)
+                    UNITY_TRANSFER_INSTANCE_ID(v,o);
+                #endif
                 return o;
             }
 
@@ -1110,6 +1116,7 @@ Shader "Crossing/ValleySurface"
             HLSLPROGRAM
             #pragma target 3.5
             #pragma multi_compile_instancing
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DOTS.hlsl"
             #pragma multi_compile_local_vertex _ CROSSING_PLANT_INDIRECT
             #pragma target 4.5 CROSSING_PLANT_INDIRECT
             #pragma vertex Vertex
@@ -1329,6 +1336,9 @@ Shader "Crossing/ValleySurface"
 
             half4 Fragment(Varying i) : SV_Target
             {
+                #if defined(UNITY_DOTS_INSTANCING_ENABLED) && !defined(CROSSING_PLANT_INDIRECT)
+                    UNITY_SETUP_INSTANCE_ID(i);
+                #endif
                 float3 contact = RidgeCutGround(i.world);
                 RidgeAperture(i.world);
                 float3 n = normalize(i.normal);
@@ -2125,6 +2135,7 @@ Shader "Crossing/ValleySurface"
             HLSLPROGRAM
             #pragma target 3.5
             #pragma multi_compile_instancing
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DOTS.hlsl"
             #pragma multi_compile_local_vertex _ CROSSING_PLANT_INDIRECT
             #pragma target 4.5 CROSSING_PLANT_INDIRECT
             #pragma vertex ShadowVertex
@@ -2169,6 +2180,7 @@ Shader "Crossing/ValleySurface"
             HLSLPROGRAM
             #pragma target 3.5
             #pragma multi_compile_instancing
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DOTS.hlsl"
             #pragma multi_compile_local_vertex _ CROSSING_PLANT_INDIRECT
             #pragma target 4.5 CROSSING_PLANT_INDIRECT
             #pragma vertex DepthVertex
@@ -2191,6 +2203,7 @@ Shader "Crossing/ValleySurface"
             HLSLPROGRAM
             #pragma target 3.5
             #pragma multi_compile_instancing
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DOTS.hlsl"
             #pragma multi_compile_local_vertex _ CROSSING_PLANT_INDIRECT
             #pragma target 4.5 CROSSING_PLANT_INDIRECT
             #pragma vertex DepthVertex

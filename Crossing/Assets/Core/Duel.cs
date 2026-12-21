@@ -10,9 +10,17 @@ namespace Crossing
         private readonly Arena map;
         public Arena Map => map;
         private readonly Side[] sides;
-        private readonly int[] plans = new int[2], stock = new int[2], nextId = { 1, 2 };
-        private readonly ActorRoster units = new();
-        public bool BothReady => plans[0] != 0 && plans[1] != 0;
+        private readonly int[] plans, stock, nextId;
+        private readonly ActorRoster units;
+        public bool BothReady
+        {
+            get
+            {
+                for(int seat=0;seat<SeatCount;seat++)
+                    if(InPlay(seat) && plans[seat]==0) return false;
+                return true;
+            }
+        }
         public int Tick { get; private set; }
         public int Winner { get; private set; } = -1;
 
@@ -99,27 +107,113 @@ namespace Crossing
         private readonly RidgeMap layout;
         public RidgeScaleSnapshot Scale => layout.Scale;
         private bool deploymentConflict;
-        private readonly int[] homePads = new int[2], discovered = { -1, -1 };
+        private readonly int[] homePads, discovered;
+        public RidgeDeployment? Deployment { get; }
+
+        public Duel(RidgeDeployment deployment) : this(Arena.Ridge,default,default,
+            deployment?.Config,false,null,0,true,true,deployment ?? throw new ArgumentNullException(nameof(deployment))) { }
+
         public Duel(Arena map, Side first, Side second, RidgeConfig? config = null, bool solo = false,
             RidgeMap? survey = null, int deployments = 0, bool freePlacement = true, bool worldScale = true)
+            : this(map,first,second,config,solo,survey,deployments,freePlacement,worldScale,null) { }
+
+        private Duel(Arena map,Side first,Side second,RidgeConfig? config,bool solo,
+            RidgeMap? survey,int deployments,bool freePlacement,bool worldScale,RidgeDeployment? deployment)
         {
             if (map != Arena.Ridge) throw new ArgumentOutOfRangeException(nameof(map));
-            if ((byte)first > 1) throw new ArgumentOutOfRangeException(nameof(first));
-            if ((byte)second > 1) throw new ArgumentOutOfRangeException(nameof(second));
-            this.map = map;
-            layout = survey ?? (config!=null && config.CoverCount!=RidgeMap.Breaks ?
-                RidgeMap.Generate(0,false,config.CoverCount) : RidgeMap.Reference);
-            if (freePlacement) layout=layout.Survey.ForDeployment(worldScale);
-            if ((uint)deployments >= RidgeMap.StartsPerBank*RidgeMap.StartsPerBank) throw new ArgumentOutOfRangeException(nameof(deployments));
-            homePads[0] = RidgeLayout.Candidate(0, deployments % RidgeMap.StartsPerBank);
-            homePads[1] = RidgeLayout.Candidate(1, deployments / RidgeMap.StartsPerBank);
-            second = RidgeSeats.OtherFaction(first);
+            this.map=map;
+            Deployment=deployment;
+            if(deployment==null)
+            {
+                if((byte)second>1) throw new ArgumentOutOfRangeException(nameof(second));
+                // Only the paired game assigns the complementary faction.
+                Participants=RidgeRoster.Pair(first,RidgeSeats.OtherFaction(first),solo);
+                layout=survey ?? (config!=null && config.CoverCount!=RidgeMap.Breaks ?
+                    RidgeMap.Generate(0,false,config.CoverCount) : RidgeMap.Reference);
+                if(freePlacement) layout=layout.Survey.ForDeployment(worldScale);
+                if((uint)deployments>=RidgeMap.StartsPerBank*RidgeMap.StartsPerBank)
+                    throw new ArgumentOutOfRangeException(nameof(deployments));
+            }
+            else
+            {
+                Participants=deployment.Roster;
+                layout=deployment.Map;
+            }
+            ActiveMask=Participants.All;
+            units=new ActorRoster(SeatCount);
+            sides=new Side[SeatCount];
+            homePads=new int[SeatCount];
+            discovered=new int[SeatCount];
+            Array.Fill(discovered,-1);
+            nextId=Participants.Paired ? new[] { 1, 2 } : new[] { 1 };
+            plans=new int[SeatCount];
+            stock=new int[SeatCount];
+            witnessed=new int[SeatCount,RidgeFeature.Limit];
+            rare=new int[SeatCount];
+            alloyFraction=new int[SeatCount];
+            rareFraction=new int[SeatCount];
+            grid=new GridBudget[SeatCount];
+            gridPriority=new int[SeatCount];
+            salvaged=new int[SeatCount];
+            study=new Study[SeatCount];
+            lastJobId=new int[SeatCount];
+            cancelledJobs=new Job[SeatCount];
+            honourRoll=new Queue<CrewInfo>[SeatCount];
+            opponents=new RidgeOpponent?[SeatCount];
+            works=new CampusReport[SeatCount];
+            worksVolley=new int[SeatCount];
+            driveCarry=new int[SeatCount];
+            worksSponsor=new int[SeatCount];
+            reserveSpent=new int[SeatCount];
+            basisHP=new int[SeatCount];
+            basisMax=new int[SeatCount];
+            lastHP=new int[SeatCount];
+            previousWorks=new SitePhase[SeatCount];
+            clinicFeeds=new List<ClinicFeed>[SeatCount];
+            reports=new RidgeMap?[SeatCount];
+            sawBreak=new int[SeatCount];
+            evacuated=new int[SeatCount];
+            lostCrew=new int[SeatCount];
+            keepAlloy=new int[SeatCount];
+            keepRare=new int[SeatCount];
+            freeCooling=new int[SeatCount];
+            reserveSurveyorSpent=new bool[SeatCount];
+            shopTrips=new ShopTrip?[SeatCount];
+            recentShots=new Queue<BattleEvent>[SeatCount];
+            shotSerial=new int[SeatCount];
+            retiredEffects=new int[SeatCount];
+            for(int seat=0;seat<SeatCount;seat++)
+            {
+                sides[seat]=Participants[seat].Faction;
+                int basin=deployment==null ? deployments%RidgeMap.StartsPerBank : deployment[seat].Basin;
+                deployments/=RidgeMap.StartsPerBank;
+                homePads[seat]=RidgeLayout.Candidate(BankOf(seat),basin);
+                study[seat]=new Study();
+                grid[seat]=new GridBudget();
+                clinicFeeds[seat]=new List<ClinicFeed>();
+                honourRoll[seat]=new Queue<CrewInfo>(CrewInfo.RollLimit);
+                recentShots[seat]=new Queue<BattleEvent>(BattleEvent.Limit);
+            }
             remaining=new int[layout.SiteTotal];
             mined=new int[layout.SiteTotal];
-            sides = new[] { first, second };
-            RidgeConfigure(config, solo);
+            RidgeConfigure(config,solo);
             RidgeSetup();
         }
+
+        // Paired recordings specify two interleaved creation streams. The
+        // stream never answers an ownership query or changes on transfer.
+        // All simultaneous deployments have one monotone sequence.
+        private int AllocateId(int creator)
+        {
+            int stream=Participants.Paired ? creator : 0;
+            int id=nextId[stream];
+            if(id<=0 || id>int.MaxValue-nextId.Length)
+                throw new InvalidOperationException("Actor identity exhausted.");
+            nextId[stream]=id+nextId.Length;
+            return id;
+        }
+
+        internal int FoundingId(int seat) => RidgeHomestead.InitialHQ(seat,Participants.Paired);
 
         private static int Round(double n) => (int)Math.Round(n);
 
@@ -166,10 +260,22 @@ namespace Crossing
 
         private bool Execute(int seat, Directive order, ref OrderDecision decision)
         {
-            if (Winner >= 0 || !RidgeSeats.Player(seat)) return decision.Refuse(RidgeReason.Unavailable);
+            if (Winner >= 0 || !InPlay(seat)) return decision.Refuse(RidgeReason.Unavailable);
             if (order.Action is Maneuver.Tune or Maneuver.TuneActor or Maneuver.TuneFuture or Maneuver.Pause or Maneuver.Step)
                 return RidgeAdmin(seat, order);
-            bool accepted=RidgeIntent(seat,order,ref decision);
+            // Delegation is limited to the disclosed actor and tactical
+            // commands. Never allow the delegate to spend another stockpile.
+            int acting=seat;
+            if(order.Action is Maneuver.March or Maneuver.Attack && order.Unit>0 &&
+                Find(order.Unit) is Unit source && source.Seat!=seat)
+            {
+                if(!BothReady || !Controls(seat,source.Seat) || !RidgeVisible(seat,source) ||
+                    order.Action==Maneuver.Attack && (Find(order.X) is not Unit target ||
+                        !Hostile(seat,target.Seat) || !RidgeVisible(seat,target)))
+                    return decision.Refuse(RidgeReason.Unavailable);
+                acting=source.Seat;
+            }
+            bool accepted=RidgeIntent(acting,order,ref decision);
             if(accepted && !decision.Queued && (RidgeSiting.IsPlacement(order.Action) || order.Action is Maneuver.Gather or Maneuver.Build or Maneuver.ResumeSite or Maneuver.SiteWorks or Maneuver.Repair or Maneuver.March or Maneuver.Land or Maneuver.Shelter or Maneuver.Recover or Maneuver.Engineer or Maneuver.SiteBridge or Maneuver.Breach or Maneuver.Escort or Maneuver.Resupply or Maneuver.ClearSite))
             {
                 var u=Find(order.Unit);
@@ -218,13 +324,15 @@ namespace Crossing
             }
         }
 
-        private DuelView PublishedRidgeView(int seat,bool all=false,ReadOnlySpan<Contact> owners=default)
+        private DuelView PublishedRidgeView(int seat,bool all=false,bool watch=false) =>
+            PublishView(RidgeView(seat,all,watch));
+
+        private DuelView PublishView(DuelView report)
         {
-            var report=RidgeView(seat,all,owners);
-            report.Layout=report.Layout.DetachedSites();
-            if (!all)
+            int seat=report.Seat;
+            if (!report.PublicAudience)
             {
-                sightings ??= new Sightings?[RidgeMap.Players];
+                sightings ??= new Sightings?[SeatCount];
                 (sightings[seat] ??= new Sightings(seat)).Publish(this,report);
             }
             return report;
@@ -232,14 +340,14 @@ namespace Crossing
 
         public DuelView View(int seat)
         {
-            if (!RidgeSeats.Player(seat)) throw new ArgumentOutOfRangeException(nameof(seat));
+            if (!Player(seat)) throw new ArgumentOutOfRangeException(nameof(seat));
             return PublishedRidgeView(seat);
         }
 
         // Only public geography and the same snapshot the human client can obtain.
         public void Think(int seat)
         {
-            if (Winner >= 0 || (Paused && !RidgeWillStep)) return;
+            if (!InPlay(seat) || Winner >= 0 || (Paused && !RidgeWillStep)) return;
             // The host admits only readiness or surrender at tick zero.
             // The AI's first economic orders use the same live tick.
             if (Tick == 0) BotOrder(seat, new Directive(Maneuver.Commit, 1));

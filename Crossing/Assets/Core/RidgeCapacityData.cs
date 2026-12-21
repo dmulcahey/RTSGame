@@ -21,7 +21,7 @@ namespace Crossing
         internal const int RenderMobile = 500;
         internal const int RenderSites = 64;
         internal const int RenderRemembered = 255;
-        internal const int RenderApertures = 500;
+        internal const int RenderApertures = 1000;
         internal const int RenderDrawBatch = 128;
     }
 }

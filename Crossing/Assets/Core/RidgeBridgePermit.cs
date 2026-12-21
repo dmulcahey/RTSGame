@@ -39,14 +39,14 @@ namespace Crossing
             int used=view.Layout.BuiltMask|planned;
             for(int i=2;i<view.Passages.Length;i++)
                 if(view.Passages[i].Builder!=0) used|=1<<i;
-            return NextSpan(view.Layout,view.Seat,Limit(view.Layout,view.Config),used);
+            return NextSpan(view.Layout,view.BankOf(view.Seat),Limit(view.Layout,view.Config),used);
         }
 
-        internal static int NextSpan(RidgeMap map,int seat,int limit,int used)
+        internal static int NextSpan(RidgeMap map,int bank,int limit,int used)
         {
             for(int k=2;k<map.SpanCount;k++)
             {
-                int i=map.FreeSpans && seat==1 ? map.SpanCount+1-k : k;
+                int i=map.FreeSpans && bank==1 ? map.SpanCount+1-k : k;
                 if((used&(1<<i))==0 && !Full(map,i,limit,used))
                     return i;
             }

@@ -13,10 +13,10 @@ namespace Crossing
     {
         private const string Usage = @"Tools/scenario.sh verify MATCH
                   replay MATCH [--at T] [--applied N | --inputs N] [--case CASE]
-                  replay MATCH --work-from T --seat 0|1 [--at T] [--applied N | --inputs N] [--sample-forks N]
-                  replay MATCH --why ACTOR --seat 0|1 --field NAME [--change first|last]
+                  replay MATCH --work-from T --seat ID [--at T] [--applied N | --inputs N] [--sample-forks N]
+                  replay MATCH --why ACTOR --seat ID --field NAME [--change first|last]
                          [--at T] [--applied N | --inputs N] [--from T] [--from-applied N]
-                  fork MATCH --at T --output FILE [--applied N | --inputs N] [--ticks N] [--ai recorded|none|west|east|both] [--end-applied N]
+                  fork MATCH --at T --output FILE [--applied N | --inputs N] [--ticks N] [--ai recorded|none|all|ID[,ID...]|west|east|both] [--end-applied N]
                   run CASE MATCH [--output ROOT]
                   migrate CASE MATCH [--baseline PRIOR] [--output ROOT]
                   upgrade RECORDING_OR_COPIED_SAVE --output PRIVATE_ROOT
@@ -26,12 +26,17 @@ namespace Crossing
                   rules [--key KEY] [--rules FILE] [--output NEW_FILE]
                   local-settings [--file PATH] [--batch 1]
                   record --output FILE [--seed N] [--ticks N] [--starts N] [--rules FILE | --stage-unit KEY[,NEIGHBOUR]]
+                  record --output FILE --active-roster TOTAL --participants N --ticks N
+--active-roster is a private staged workload. It requires an admitted population, two or eight AI seats and positive ticks.
+It also writes FILE.json with the verified opening, final state, AI inputs, Full observation and all private packet hashes.
 rules lists the selected preset's fields as JSON. --key filters by exact name. --output writes the full editable preset.
 --rules reads a copy of Admin rules.txt. The default is Standard. AI vs AI recording requires fog enabled.
 --stage-unit records a labelled physical inspection fixture for one or two same-faction ground units.
 --applied counts inputs since the archive began. Watch --inputs counts inputs within this tick.
 Omit both for the end of the tick. --case resolves the script's opening seat and actors without running steps.
 --end-applied is an absolute recorded fork endpoint. --work-from starts before that tick's inputs.
+Seat IDs are zero-based in this recording. Fresh --ai uses all active seats or the named IDs in list order.
+The west, east and both policies require a paired recording. The default recorded policy replays the original inputs.
 Work digests and optional per-thread allocation samples are private checks, never player reports.
 --why checks the current sighting only. Start at the observer cut with --from and --from-applied.
 The default is the first change in the last second. Null means no reportable change.
@@ -130,6 +135,23 @@ All artifacts are private. Exports require new files. Successful migrations and 
                     case "record":
                     {
                         string destination = Output(a);
+                        int active = a.Number("active-roster", -1);
+                        if (active>=0)
+                        {
+                            int participants = a.Number("participants", -1), steps = a.Number("ticks", -1, 1_000_000);
+                            a.End();
+                            string reference=destination+".json";
+                            if(File.Exists(reference) || Directory.Exists(reference))
+                                throw new IOException("Supply a new workload reference path.");
+                            var match=DuelChecks.ActiveRoster(active,participants,steps);
+                            var bytes=match.Encode();
+                            var workload=new RidgeWatchWorkload(bytes,active,participants,steps,out var end);
+                            var evidence=DuelChecks.WorkloadReference(workload,end);
+                            Save(destination,bytes);
+                            Save(reference,Encoding.UTF8.GetBytes(Json(evidence)));
+                            Console.Write(Json(Summary(match)));
+                            break;
+                        }
                         int seed = a.Number("seed", 68231);
                         int starts = a.Number("starts", 0, RidgeMap.StartsPerBank * RidgeMap.StartsPerBank - 1);
                         int ticks = a.Number("ticks", 300, 1_000_000);
@@ -195,14 +217,14 @@ All artifacts are private. Exports require new files. Successful migrations and 
                         int actor = command == "replay" ? a.Number("why", -1) : -1;
                         if (actor != -1)
                         {
-                            int seat = a.Number("seat", -1, 1), at = a.Number("at", source.EndTick);
+                            int seat = a.Number("seat", -1), at = a.Number("at", source.EndTick);
                             string field = a.Flag("field") ?? throw new ArgumentException("Select --field NAME.");
                             string change = a.Flag("change") ?? "first";
                             int stop = a.Number("applied", -1), within = a.Number("inputs", -1);
                             int from = a.Number("from", Math.Max(source.StartTick, at - Duel.Rate));
                             int start = a.Number("from-applied", -1);
                             a.End();
-                            // Do not append the ordinary replay's both-seat history or counts.
+                            // Do not append the ordinary replay's private history or counts.
                             var result = RestoreArchive(bytes, source, () =>
                                 ReplayCause.Query(source, seat, actor, field, change, from, start, at, stop, within));
                             Console.Write(Json(new { seat, actor, field, change, at, result }));
@@ -220,7 +242,7 @@ All artifacts are private. Exports require new files. Successful migrations and 
                             int from = a.Number("work-from", -1);
                             if (from != -1 && script == null)
                             {
-                                int seat = a.Number("seat", -1, 1), samples = a.Number("sample-forks", 0, 32);
+                                int seat = a.Number("seat", -1), samples = a.Number("sample-forks", 0, 32);
                                 a.End();
                                 Console.Write(Json(RestoreArchive(bytes, source, () =>
                                     ReplayWork.Query(source, seat, from, tick, applied, samples))));
@@ -429,8 +451,8 @@ All artifacts are private. Exports require new files. Successful migrations and 
         {
             if (policy == "recorded")
                 return source.Window(tick, checked(tick + ticks), applied, ticks == 0 && end == -1 ? applied : end);
-            if (policy is not ("none" or "west" or "east" or "both")) throw new ArgumentException("Unknown --ai policy.");
             var game = source.Fork(tick, applied);
+            int[] seats = Controllers(game, policy);
             using var recording = game.Record(source.SnapshotEvery, source.FingerprintEvery);
             for (int i = 0; i < ticks; i++)
             {
@@ -438,13 +460,35 @@ All artifacts are private. Exports require new files. Successful migrations and 
                 if (policy == "both") game.WatchTick();
                 else
                 {
-                    if (policy is "west" or "both") game.Think(0);
-                    if (policy is "east" or "both") game.Think(1);
+                    foreach (int seat in seats)
+                        if (game.InPlay(seat)) game.Think(seat);
                     game.Step();
                 }
                 if (game.Tick == before) throw new InvalidOperationException($"Clock held at {before}. Check pause, readiness or the result.");
             }
             return recording.Capture();
+        }
+
+        private static int[] Controllers(Duel game, string policy)
+        {
+            if (policy == "none") return Array.Empty<int>();
+            if (policy == "all") return Enumerable.Range(0, game.SeatCount).ToArray();
+            if (policy is "west" or "east" or "both")
+            {
+                if (!game.Participants.Paired)
+                    throw new ArgumentException("Use --ai all or seat IDs for a roster recording.");
+                // Both uses the paired Watch step, including its deployment order.
+                return policy == "both" ? Array.Empty<int>() : new[] { policy == "west" ? 0 : 1 };
+            }
+            var ids = new List<int>();
+            foreach (string name in policy.Split(','))
+            {
+                if (!int.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out int seat) ||
+                    !game.Player(seat) || ids.Contains(seat))
+                    throw new ArgumentException("Use --ai recorded, none, all or distinct seat IDs from this recording.");
+                ids.Add(seat);
+            }
+            return ids.ToArray();
         }
     }
 }

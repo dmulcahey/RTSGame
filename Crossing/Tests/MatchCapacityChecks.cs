@@ -38,7 +38,7 @@ namespace Crossing
             int before = game.ActorBytes().Length;
             game.CapacityFixture(0, Hull.Worker, 1);
             int worker = game.ActorBytes().Length - before;
-            for (int seat = 0; seat < RidgeMap.Players; ++seat)
+            for (int seat = 0; seat < RidgeCapacity.PairedSeats; ++seat)
             {
                 var field = game.View(seat);
                 game.CapacityFixture(seat, Hull.Tower, RidgeCapacity.Sites - RidgeCapacity.SiteCount(field));
@@ -135,7 +135,7 @@ namespace Crossing
             int opening = recording.CapturedBytes;
             void Play(Duel d)
             {
-                for (int seat = 0; seat < RidgeMap.Players; ++seat) d.Think(seat);
+                for (int seat = 0; seat < RidgeCapacity.PairedSeats; ++seat) d.Think(seat);
                 d.Step();
             }
             const int minute = 60 * Duel.Rate;
@@ -145,8 +145,8 @@ namespace Crossing
             var match = RecordedMatch.Decode(file);
             var inputs = match.Inputs.ToArray();
             var totals = new (int Count, int Changed, int Bytes, int Delta)[2];
-            var previous = new byte[RidgeMap.Players][];
-            var issued = new bool[RidgeMap.Players];
+            var previous = new byte[RidgeCapacity.PairedSeats][];
+            var issued = new bool[RidgeCapacity.PairedSeats];
             // Decode each segment from its own checkpoint. Preserve orders
             // and marks verbatim so the normal reader can prove byte parity.
             foreach (var mark in match.Marks.Where(m => m.State != null))

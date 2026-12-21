@@ -65,8 +65,7 @@ class RosterStorage(unittest.TestCase):
 
     def test_roster_size_never_sets_thread_stack_size(self):
         # Packed query words have one bit per actor. Other variable sizes
-        # here are bounded bridge arrays or two optics states per seat and
-        # byte-sized hull kind. Review new shapes before raising
+        # here are bounded bridge arrays. Review new shapes before raising
         # the profile, including indirect counts and tuple element types.
         def unsafe(source):
             for match in re.finditer(r'\bstackalloc\s+([^;{]+?)\[([^;{]*?)\]', source):
@@ -74,17 +73,17 @@ class RosterStorage(unittest.TestCase):
                 if count.isdecimal() or (kind, count) == ('byte', 'ChangeHeader'):
                     continue
                 if kind == 'int' and count in {
-                        'SpanCount', 'survey.SpanCount', 'layout.SpanCount', 'MaxPassages',
-                        'RidgeMap.Players*((int)RidgeDesigns.Last+1)*2',
+                        'SpanCount', 'survey.SpanCount', 'layout.SpanCount', 'MaxPassages', 'RidgeCapacity.Participants',
                         'FreeSpans?SpanCount:0', 'layout.FreeSpans?layout.SpanCount:0', 'v.Passages.Length'}:
                     continue
                 if kind == 'uint' and count in {'sensors?.Words??0', 'grid?.Words??0'}:
                     continue
                 yield match.group()
 
-        for sample in ('(double,double)[count]', 'Group[contacts.Length]', 'int[assigned.Count]',
-                       'int[RidgeMap.Players*units.Count*2]', 'GridLoad[Math.Min(units.Count,RidgeCapacity.Sites)]'):
+        for sample in ('(double,double)[count]', 'Group[contacts.Length]', 'int[assigned.Count]', 'bool[graph.Length]',
+                       'int[v.SeatCount]', 'int[game.SeatCount*hulls*2]', 'int[game.SeatCount*units.Count*2]', 'GridLoad[Math.Min(units.Count,RidgeCapacity.Sites)]'):
             self.assertTrue(list(unsafe('stackalloc ' + sample)))
+        self.assertEqual([],list(unsafe('stackalloc int[RidgeCapacity.Participants]')))
         for directory in ('Core', 'Client', 'Link'):
             for path in (scale.ROOT / 'Crossing/Assets' / directory).rglob('*.cs'):
                 self.assertEqual([], list(unsafe(path.read_text())), str(path))
@@ -400,7 +399,7 @@ class ScaleEdits(unittest.TestCase):
                                   ("wire", "sites", 63), ("wire", "remembered", 254),
                                   ("wire", "remembered", 256), ("render", "mobile", roster-1),
                                   ("render", "sites", 63), ("render", "remembered", 254),
-                                  ("render", "apertures", roster-1), ("render", "apertures", 513),
+                                  ("render", "apertures", roster-1), ("render", "apertures", self.doc["capacity"]["render"]["apertures"]-1),
                                   ("render", "apertures", 65536), ("render", "drawBatch", 0),
                                   ("render", "drawBatch", True)):
             with self.subTest(group=group, key=key, value=value):
@@ -415,7 +414,7 @@ class ScaleEdits(unittest.TestCase):
         cap["command"].update(orders=160)
         cap["save"].update(mobile=110, sites=50, orders=180)
         cap["wire"].update(mobile=120, sites=60, orders=200)
-        cap["render"].update(mobile=90, sites=48, apertures=81, drawBatch=32)
+        cap["render"].update(mobile=90, sites=48, apertures=161, drawBatch=32)
         self.path.write_bytes(scale.encode(self.doc))
         self.invoke("generate", "--apply")
         self.invoke("check")
@@ -424,9 +423,9 @@ class ScaleEdits(unittest.TestCase):
                              ("SaveMobile", 110), ("SaveSites", 50), ("SaveOrders", 180),
                              ("WireMobile", 120), ("WireSites", 60), ("WireOrders", 200),
                              ("RenderMobile", 90), ("RenderSites", 48),
-                             ("RenderApertures", 81), ("RenderDrawBatch", 32)):
+                             ("RenderApertures", 161), ("RenderDrawBatch", 32)):
             self.assertIn(f"int {field} = {value};", stored)
-        self.assertIn("RIDGE_APERTURES 81\n", (self.root / scale.APERTURES).read_text())
+        self.assertIn("RIDGE_APERTURES 161\n", (self.root / scale.APERTURES).read_text())
 
     def test_local_station_is_sparse_and_cosmetic(self):
         original = json.loads(self.invoke("atlas"))

@@ -195,7 +195,7 @@ namespace Crossing
 
             public Session(Duel game,int seat,int epoch,long through=0,int retryWindow=RidgeCapacity.Wire.Orders)
             {
-                if (!RidgeSeats.Player(seat) || epoch<=0 || through<0 || retryWindow<MaximumMembers)
+                if (!game.Player(seat) || epoch<=0 || through<0 || retryWindow<MaximumMembers)
                     throw new ArgumentOutOfRangeException();
                 this.game=game; this.seat=seat; this.retryWindow=retryWindow;
                 Epoch=epoch; Through=through;

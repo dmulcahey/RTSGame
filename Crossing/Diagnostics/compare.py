@@ -1,10 +1,10 @@
 """Compare a recorded worker case with another case or an offscreen live run."""
 import argparse
-import csv
 import json
 from pathlib import Path
 import runner
 import verify
+import watch_stops as stops
 
 
 def rendered(core, player):
@@ -18,31 +18,38 @@ def rendered(core, player):
         if expected[key] != actual[key]:
             raise ValueError("Input differs at " + key)
     metadata = (player / "player.txt").read_text().splitlines()
-    fingerprints = next(line for line in metadata if line.startswith("board="))
+    fingerprints, = [line for line in metadata if line.startswith("board=")]
     fields = dict(item.split("=", 1) for item in fingerprints.split())
-    view = {"all": "-1", "west": "0", "east": "1"}[actual["view"]]
+    roster = stops.live_roster(fields)
+    seats, draw = stops.case_roster(roster)
+    if (seats, draw) != stops.case_roster(expected) or roster["paired"] != expected["paired"]:
+        raise ValueError("Different worker and player rosters")
+    view = stops.viewpoint(actual["view"], True)
     if not expected.get("rulesDigest") or fields.get("rules") != expected["rulesDigest"]:
         raise ValueError("Missing or different rendered rules digest")
-    if (fields["board"] != expected["code"] or fields["pov"] != view or
+    if (fields["board"] != expected["code"] or fields["pov"] != str(view) or view >= seats or
+            not roster["paired"] and actual["view"] in ("west", "east") or
             fields.get("west") != expected["west"] or fields.get("starts") != str(expected["starts"])):
         raise ValueError("Rendered board, starts, faction or viewpoint differ")
     verify.compare(core, core)
     with (core / "checkpoints.jsonl").open() as trace:
         checkpoints = {r["tick"]: r for r in map(json.loads, trace)}
-    with (player / "seats.csv").open() as table:
-        rows = list(csv.DictReader(table))
-    if [int(row["cycle"]) for row in rows] != list(range(actual["cycles"] + 1)):
-        raise ValueError("Incomplete lifecycle")
-    if len(runner.read(player / "summary.json")["cycles"]) != actual["cycles"]:
+    rows = stops.seat_rows(player / "seats.csv", roster, actual["cycles"], actual["ticks"], actual["warmup_ticks"])
+    summary = runner.read(player / "summary.json")
+    if len(summary["cycles"]) != actual["cycles"]:
         raise ValueError("Missing graphics measurements")
-    for row in rows[1:]:
-        tick = int(row["tick"])
-        if tick != expected["ticks"] or tick not in checkpoints:
+    for row in rows:
+        tick, seat = int(row["tick"]), int(row["seat"])
+        if row["cycle"] == "0" and tick not in checkpoints:
+            continue  # A shortened shader warm-up can end between worker checkpoints.
+        if tick not in checkpoints:
             raise ValueError(f"No matching terminal checkpoint for player tick {tick}")
         record = checkpoints[tick]
-        if record["winner"] != int(row["winner"]) or record["seats"] != [row["west"], row["east"]]:
-            raise ValueError(f"Private reports differ at tick {tick}, cycle {row['cycle']}")
-    return len(rows) - 1
+        if record["winner"] != int(row["winner"]) or record["seats"][seat] != row["hash"]:
+            raise ValueError(f"Private reports differ at tick {tick}, cycle {row['cycle']}, seat {seat}")
+    if summary.get("seats") != rows or summary.get("files", {}).get("seats.csv") != stops.sha(stops.read(player / "seats.csv")):
+        raise ValueError("Player summary does not match its seat packets")
+    return actual["cycles"]
 
 
 if __name__ == "__main__":

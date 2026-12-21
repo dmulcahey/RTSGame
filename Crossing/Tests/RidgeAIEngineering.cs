@@ -18,7 +18,7 @@ namespace Crossing
     {
         private static void AIEngineeringChecks()
         {
-            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 int sign=seat==0 ? -1 : 1;
                 int fee=seat==0 ? 60 : 80;

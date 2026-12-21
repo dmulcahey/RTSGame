@@ -228,8 +228,8 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        private readonly int[] freeCooling=new int[RidgeMap.Players];
-        private readonly bool[] reserveSurveyorSpent=new bool[RidgeMap.Players];
+        private readonly int[] freeCooling;
+        private readonly bool[] reserveSurveyorSpent;
 
         private bool ShopSight(int seat,int x,int y,bool fullDay=false)
         {
@@ -384,11 +384,11 @@ namespace Crossing
             var grid=candidates?.Ready(this,RidgePhase.Combat)==true ? candidates : null;
             Span<uint> rows=grid==null ? default : grid.Selection();
             grid?.Targets(rows,u.MapX,u.MapY,reach+RidgeBody.Bound(u.Kind,Scale));
-            var scan=new CandidateRows(rows,units.Count,grid==null ? default : grid.Friendly(u.Seat));
+            var scan=new CandidateRows(rows,units.Count,grid==null ? default : grid.ExcludeNonHostile(u.Seat));
             for(int i=scan.Next();i>=0;i=scan.Next())
             {
                 var other=units[i];
-                if(other.Seat==u.Seat || other.Health<=0 || other.Id==d.Partner) continue;
+                if(!Hostile(u.Seat,other.Seat) || other.Health<=0 || other.Id==d.Partner) continue;
                 bool focus=other.Id==d.Target;
                 if(!focus && (u.Fire==FirePolicy.Hold ||
                     u.Fire==FirePolicy.ArmedOnly && (other.Damage==0 || other.BuildTicks!=0))) continue;

@@ -12,8 +12,23 @@ namespace Crossing
     {
         private RidgeField? ridge;
         private static readonly Color Copper=new Color(1,.59f,.34f);
-        private bool RidgeShift=>RidgeBindings.Shift || stickyQueue;
+        private RidgeInputAcquisition.Edge? dispatchEdge;
+        private bool HeldAtEdge(RidgeInputAcquisition.Chord key)=>(dispatchEdge!.Value.Keys&key)!=0;
+        private bool RidgeShift=>stickyQueue || (dispatchEdge.HasValue ?
+            HeldAtEdge(RidgeInputAcquisition.Chord.Shift) : RidgeBindings.Shift);
+
+        // Site and specialist dialogs own their modal input. Ordinary field orders,
+        // selections and their HUD hit tests share an ordered pointer stream.
+        private bool FieldPointer=>CanCommand && !TextEntry && !controlsOpen && !historyOpen &&
+            !libraryOpen && issueDraft==null && !choosingHome && !positioningOperation &&
+            !PlacingCampus && !PlacingBridge && !ChoosingOperationTarget;
         private static string Machine(Side s)=>s==Side.FarShore ? "Lintel" : "April";
+
+        private static string Relation(DuelView v,int seat) =>
+            seat==v.Seat ? "Own" : v.Hostile(seat) ? "Rival" : v.Friendly(seat) ? "Ally" : "Neutral";
+
+        private static Color ReportTint(DuelView v,int seat) =>
+            seat==v.Seat ? Mint : v.Hostile(seat) ? Copper : v.Friendly(seat) ? White : Quiet;
 
         private bool clean,adminOpen,ridgeStarted;
         private Hull? placement;
@@ -136,7 +151,7 @@ namespace Crossing
                 if (u.Seat==v.Seat && u.Kind==Hull.Worker && u.Health>0) selected.Add(u.Id);
         }
 
-        private bool CanCommand => watch==null && view!=null && view.Tick>0 && view.Winner<0 && !confirming && !adminOpen &&
+        private bool CanCommand => watch==null && view!=null && !view.PublicAudience && view.InPlay(view.Seat) && view.Tick>0 && view.Winner<0 && !confirming && !adminOpen &&
             (!planning || (view.Paused && adminPending==null));
 
         private void ShowAdmin()
@@ -185,7 +200,7 @@ namespace Crossing
             selected.Clear();
             var v=view!;
             foreach (var u in v.Units)
-                if (u.Seat==v.Seat && u.Health>0 && RidgeStats.Mobile(u.Kind) &&
+                if (RidgeSelection.CanSelect(v,u) && RidgeStats.Mobile(u.Kind) &&
                     (!workers || u.Kind==Hull.Worker) && (!scouts || u.Kind==Hull.Scout) &&
                     (!fighters || RidgeStanding.Armed(u.Kind)))
                     selected.Add(u.Id);
@@ -200,7 +215,7 @@ namespace Crossing
         private void SelectContact(int id)
         {
             var v=view;
-            if (v==null || !CanCommand || RidgeSelection.Find(v,id)?.Seat!=v.Seat) return;
+            if (v==null || !CanCommand || !RidgeSelection.CanSelect(v,RidgeSelection.Find(v,id))) return;
             CancelBuild();
             RidgeSelection.Toggle(selected,id,false);
         }
@@ -543,7 +558,7 @@ namespace Crossing
             // revalidate their actor, target and price against the current view.
             if (!SheetReady)
             { dragging=false; return; }
-            if (Input.GetMouseButtonDown(0) && ui.Hit(pointer,false))
+            if (!FieldPointer && Input.GetMouseButtonDown(0) && ui.Hit(pointer,false))
             {
                 dragging=false;
                 siteOverHud=true;
@@ -601,7 +616,7 @@ namespace Crossing
             {
                 if (!chord && ConfirmPoint)
                 { DispatchRidge(v,pixel); return; }
-                if (RidgeDesigns.Added(kind) && !Input.GetMouseButtonDown(0) && !Input.GetMouseButtonDown(1))
+                if (RidgeDesigns.Added(kind) && !input.Events.Pressed)
                     PreviewOperationSite(v,kind,pixel);
             }
             if (!chord && !blocked && keyboardAim && !placement.HasValue && ConfirmPoint)
@@ -614,28 +629,53 @@ namespace Crossing
                 RidgeSelection.Apply(fieldView,v,pixel,pixel,RidgeShift,selected,target);
                 return;
             }
-            if (Input.GetMouseButtonDown(1))
+            while (FieldPointer && SheetReady && view==v && input.Events.TryTake(out var edge))
+            {
+                dispatchEdge=edge;
+                try
+                {
+                    if (!ApplyPointer(v,fieldView,edge)) return;
+                }
+                finally { dispatchEdge=null; }
+            }
+        }
+
+        private bool ApplyPointer(DuelView v,RidgeField fieldView,RidgeInputAcquisition.Edge edge)
+        {
+            var pixel=edge.Pixel;
+            var pointer=new Vector2(pixel.x,Screen.height-pixel.y);
+            bool over=ui.Hit(pointer,false);
+            bool blocked=over || !fieldView.Lens.pixelRect.Contains(pixel);
+            siteOverHud=blocked;
+            if ((edge.Down&RidgeInputAcquisition.Button.Left)!=0 && over)
             {
                 dragging=false;
-                if (placement.HasValue) CancelBuild();
-                else if (!blocked) DispatchRidge(v,pixel);
-                return;
+                ui.Hit(pointer,true);
+                return false;
             }
-            if (Input.GetMouseButtonDown(0) && !blocked)
+            if ((edge.Down&RidgeInputAcquisition.Button.Right)!=0)
             {
-                if (placement.HasValue) { DispatchRidge(v,pixel); return; }
+                dragging=false;
+                if (placement.HasValue) { CancelBuild(); return false; }
+                if (!blocked) DispatchRidge(v,pixel);
+                return true;
+            }
+            if ((edge.Down&RidgeInputAcquisition.Button.Left)!=0 && !blocked)
+            {
+                if (placement.HasValue) { DispatchRidge(v,pixel); return false; }
                 start=pixel;
                 dragging=true;
             }
-            if (dragging && !Input.GetMouseButton(0))
+            if (dragging && (edge.Up&RidgeInputAcquisition.Button.Left)!=0)
             {
                 dragging=false;
-                if (!Input.GetMouseButtonUp(0) || blocked) return;
+                if (blocked) return true;
                 message="";
                 Target? marker=RidgeSelection.Click(fieldView.Lens,start,pixel) ? RidgeTarget(v,pixel) : null;
-                if(marker.HasValue && marker.Value.What is Subject.None or Subject.Ground && !RidgeShift && PickSupport(v,pixel))return;
+                if(marker.HasValue && marker.Value.What is Subject.None or Subject.Ground && !RidgeShift && PickSupport(v,pixel))return true;
                 RidgeSelection.Apply(fieldView,v,start,pixel,RidgeShift,selected,marker);
             }
+            return true;
         }
 
         private void DrawRidge()
@@ -672,13 +712,13 @@ namespace Crossing
             ui.Block(new Rect(0,0,ui.W,ui.H));
             ui.Card(new Rect(x,y,640,174));
             bool done=v.Winner>=0;
-            string heading=done ? (v.Winner==2 ? "Draw" : v.Winner==v.Seat ? "Victory" : "Defeat") :
+            string heading=done ? (v.Outcome.Finish==RidgeFinish.Draw ? "Draw" : v.Outcome.Team==v.Participants[v.Seat].Team ? "Victory" : "Defeat") :
                 confirming ? "Surrender this match?" : v.Plan==0 ? "Ready to deploy?" : "Waiting for your opponent";
             ui.Text(new Rect(x+15,y+12,610,43),heading,26,White,true,TextAnchor.MiddleCenter);
             if (done || confirming)
             {
                 string line=v.DeadPosition ? "Neither side can field a unit or attack a building." :
-                    v.Winner==2 ? "Neither side has a completed HQ, depot or tower left." :
+                    v.Outcome.Finish==RidgeFinish.Draw ? "No completed HQ, depot or tower remains." :
                     done ? "Match complete" : "Your opponent wins if you surrender.";
                 ui.Text(new Rect(x+12,y+53,616,34),line,17,Quiet,false,TextAnchor.MiddleCenter);
             }

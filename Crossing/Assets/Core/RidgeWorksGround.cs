@@ -11,7 +11,8 @@ namespace Crossing
         private const int FoldedHalf=RidgeMap.FoldedDiameter/2, RingHalf=RidgeMap.RingDiameter/2;
         // The rigid apron on both industrial kits has a 180 mm kerb.
         public const int MaxRelief=180;
-        private static int WorksId(int seat)=>-1-seat;
+        // Campus geometry occupies negative IDs, separate from all actors.
+        private static int WorksId(int seat)=>-(seat+1);
 
         private static RidgeSite Part(int id,int seat,int x,int y,RidgeScaleSnapshot scale,RidgeSize size,int heading=0)=>
             new RidgeSite(id,seat,Hull.Depot,x,y,size.HalfX,size.HalfY,heading,true,scale);

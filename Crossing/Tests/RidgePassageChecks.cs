@@ -167,7 +167,7 @@ namespace Crossing
                     Require(x==OriginX+14000 && z==map.MainY,"Route stopped short of its bank");
                 }
             }
-            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 var d=Match();
                 int id=Own(d,seat,Hull.Patrol).Id;

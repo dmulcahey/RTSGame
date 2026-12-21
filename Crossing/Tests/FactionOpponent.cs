@@ -181,7 +181,7 @@ namespace Crossing
             var live=archive.Inputs.Skip(first).ToArray();
             var attacks=live.Where(i=>i.Order.Action==Maneuver.Breach).ToArray();
             var due=Enumerable.Range(before.Tick,ticks).Where(cfg.AIDue).ToArray();
-            for(int side=0;side<RidgeMap.Players;side++)
+            for(int side=0;side<RidgeCapacity.PairedSeats;side++)
                 Require(live.Where(i=>i.Origin==InputOrigin.Decision && i.Seat==side).Select(i=>i.Tick).SequenceEqual(due),
                     $"Denial {label} controller {side} missed its decision clock");
             Require(archive.Staged && live.All(i=>i.Origin is InputOrigin.Controller or InputOrigin.Decision) &&

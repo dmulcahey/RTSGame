@@ -72,6 +72,20 @@ class Catalogue(unittest.TestCase):
                         '#elif OUR_DEVELOPMENT_BUILD\n#endif\n')
         preflight.check_variants([path])
 
+    def test_only_dedicated_plant_output_assembly_uses_unsafe(self):
+        original = preflight.plant_commands(preflight.PROJECT/'Assets')
+        assets = self.project/'Assets'
+        target = assets/preflight.PLANTS
+        target.parent.mkdir(parents=True, exist_ok=True)
+        spec = json.loads(original.read_bytes())
+        for bad in (dict(allowUnsafeCode=False), dict(autoReferenced=False),
+                    dict(name='Assembly-CSharp'), dict(references=['Crossing.Core'])):
+            target.write_text(json.dumps(spec | bad))
+            with self.subTest(change=bad), self.assertRaisesRegex(ValueError, 'BRG output assembly'):
+                preflight.plant_commands(assets)
+        target.write_bytes(original.read_bytes())
+        self.assertEqual(preflight.plant_commands(assets), target)
+
     def test_watch_partial_sources_checked_once_in_their_real_assembly(self):
         staged = self.project/'Assets/Client/WatchSequence.cs'
         units = {'Client':[staged], 'Core':[]}
@@ -134,13 +148,32 @@ class Catalogue(unittest.TestCase):
         # unchanged. A reader with the previous timestamp must still fail.
         for name, symbol in (
                 ("Core/ActorState.cs", "RidgeCapacity.Save.Queue"),
+                ("Core/RidgeParticipants.cs", "RidgeCapacity.Participants"),
+                ("Core/RidgeWatchWorkload.cs", "participants==RidgeCapacity.Participants"),
+                ("Core/RidgeCandidates.cs", "3*game.SeatCount"),
+                ("Core/RidgeCandidates.cs", "opticsProfiles=new int[count]"),
+                ("Core/RidgeCapacity.cs", "Participants * Sites"),
+                ("Link/ReportChanges.cs", "RidgeCapacity.Participants"),
                 ("Core/MatchPlan.cs", "RidgeCapacity.Command.Orders"),
                 ("Core/RidgeConfig.cs", "profile.Mobile"),
                 ("Core/RidgeCombat.cs", "BattleEvent.SeatWindow"),
+                ("Core/DuelTypes.cs", "roster.Count * (mobile + RidgeCapacity.Sites)"),
                 ("Core/RidgeWatch.cs", "BattleEvent.ObserverWindow"),
                 ("Core/RidgeWatch.cs", "RidgeConfig.Standard"),
                 ("Client/WatchDiagnostics.cs", "RidgeWatch.LiveControl"),
                 ("Client/WatchDiagnostics.cs", "watch.RulesDigest"),
+                ("Client/WatchDiagnostics.cs", "watch.PrivateReport"),
+                ("Client/WatchReplayDiagnostics.cs", "player.CanObserve"),
+                ("../Tools/Atlas/inspection/WatchSequence.cs", "player.CanObserve"),
+                ("../Tools/watch_stops.py", 'limits["participants"]'),
+                ("../Tools/watch.py", "stops.seat_rows"),
+                ("../Tools/watch_experiment.py", "participant_limits()"),
+                ("../Tools/positions.py", "stops.declared_roster"),
+                ("../Diagnostics/compare.py", "stops.seat_rows"),
+                ("../Diagnostics/verify.py", "stops.check_packets"),
+                ("../Diagnostics/pairs.py", "stops.case_roster"),
+                ("../Diagnostics/discovery.py", "stops.case_roster"),
+                ("../Tests/ScenarioScript.cs", "RidgeCapacity.Participants"),
                 ("../Diagnostics/Probe.cs", "RidgeWatch.LiveControl"),
                 ("../Diagnostics/Probe.cs", "rulesDigest=game.Config.Digest"),
                 ("Link/DuelOrders.cs", "RidgeCapacity.Wire.Orders"),
@@ -150,12 +183,19 @@ class Catalogue(unittest.TestCase):
                 ("Link/DuelTransport.cs", "w.Write(Physical)"),
                 ("Link/DuelTransport.cs", "physical &= r.ReadByte() == expected"),
                 ("Link/DuelLink.cs", "RidgeCapacity.Wire.Contacts"),
-                ("Core/MatchTerrain.cs", "RidgeCapacity.Save.Remembered"),
+                ("Link/DuelLink.cs", "stackalloc int[RidgeCapacity.Participants]"),
+                ("Core/MatchTerrain.cs", "RidgeCapacity.Save.SiteLayerCapacity"),
+                ("Core/MatchState.cs", "++stale"),
+                ("Core/RidgeSiting.cs", "WithMemory(siteBuffer.Count)"),
+                ("Link/DuelLink.cs", "limits.Fits(sites.Count,count)"),
+                ("Client/RidgeShroud.cs", "RidgeCapacity.Render.SiteLayerCapacity"),
                 ("Core/RidgeArmyGesture.cs", "RidgeCapacity.Wire.Orders"),
-                ("Client/RidgeEffects.cs", "RidgeCapacity.Render.Sites"),
+                ("Client/RidgeEffects.cs", "RidgeCapacity.Render.SiteCapacity"),
                 ("Client/RidgePlans.cs", "RidgeCapacity.Command.Orders"),
                 ("Client/RidgeMotion.cs", "RidgeCapacity.Render.Contacts"),
                 ("Client/RidgeCompany.cs", "RidgeCapacity.Render.DrawBatch"),
+                ("Client/RidgeMetalWalkers.cs", "new RidgeMetalPose[Capacity]"),
+                ("Client/RidgeMetalWalkers.cs", "RidgeWalkerCompute.ScratchCount(count)"),
                 ("Client/ViewRig.cs", "RidgeCapacity.Render.Apertures"),
                 ("Valley/Resources/Valley/RidgeAperture.hlsl", "RIDGE_APERTURES"),
                 ("Client/RidgeImpulses.cs", "TracePool.BatchLimit"),
@@ -283,7 +323,7 @@ class Catalogue(unittest.TestCase):
         (release/'client').unlink()
         result = release/'editor/result.json'
         client = dict(target='client', profile='Release', versions={'sdk':'test'},
-                      assemblies=dict.fromkeys(('Core', 'Link', 'Client')))
+                      assemblies=dict.fromkeys(('Core', 'Link', 'Client', 'PlantCommands')))
         editor = dict(client, target='editor', assemblies=dict(client['assemblies'], Editor={}))
         for fault, rows in {
             'Missing compilation targets': [(0, editor)],
@@ -291,6 +331,7 @@ class Catalogue(unittest.TestCase):
             'Wrong compilation result': [(1, editor), (0, client)],
             'Wrong compilation result for editor': [(0,dict(editor, profile='Debug')), (1,client)],
             'Incomplete': [(0,dict(editor, assemblies=client['assemblies'])), (1,client)],
+            'Incomplete client': [(0,editor), (1,dict(client, assemblies=dict.fromkeys(('Core', 'Link', 'Client'))))],
             'Unexpected': [(False,editor), (1,client)],
         }.items():
             result.write_text('{"result":"pass"}')

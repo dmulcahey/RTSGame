@@ -115,7 +115,7 @@ namespace Crossing
             // Stagger the two waterside trades. The inland nursery has its
             // own draw, so adding the upper reach leaves both wharves intact.
             int first=(map.Dress(0)^map.Dress(1))&1;
-            for(int bank=0;bank<RidgeMap.Players;bank++)
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
             for(int i=0;i<map.WorkyardCount;i++)
             {
                 var lot=map.Workyard(bank,i);

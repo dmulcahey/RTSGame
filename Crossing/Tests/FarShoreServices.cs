@@ -90,7 +90,7 @@ namespace Crossing
 
                 // With the focus spent the entire selection is exhausted.
                 Compare(FirePolicy.Free,scout.Id,first);
-                var scan=new CandidateRows(grid.Selection(),units.Count,grid.Friendly(gun.Seat));
+                var scan=new CandidateRows(grid.Selection(),units.Count,grid.ExcludeNonHostile(gun.Seat));
                 int visits=0;
                 while(scan.Next()>=0) ++visits;
                 if(visits==0 || visits>=units.Count) throw new InvalidOperationException("Sweep did not prune the roster");

@@ -23,7 +23,7 @@ namespace Crossing
         {
             ground.y=Water;
             aim.y=0;
-            var faction=c.Seat==v.Seat ? v.Own : v.Rival;
+            var faction=v.FactionOf(c.Seat);
             if(live.TryGetValue(c.Id,out var item) && c.SameSighting(item.Observed) && item.Kind==Hull.Cutter && item.Side==faction)
                 return item.Fire(ground,aim,time,v.Tick);
             string key=Kit(Hull.Cutter,faction==Side.FarShore);
@@ -87,7 +87,7 @@ namespace Crossing
         }
 
 
-        private readonly (int Host,int Id)[] leads=new (int,int)[RidgeMap.Players];
+        private (int Host,int Id)[] leads=Array.Empty<(int,int)>();
 
         private static bool AboardLead(RidgeMotion motion,int seat,int host,int id,out RidgeMotion.Pose pose)
         {
@@ -101,11 +101,11 @@ namespace Crossing
         // The lead uses its existing articulated rig before the hull pass.
         // The cached IDs are only lookup hints. Motion requires this report's
         // authorized rider and host on every frame, including an observer cut.
-        internal bool LeadPose(DuelView v,RidgeMotion motion,int seat,float dt,float lintelStride,
-            out RidgeMotion.Pose pose)
+        internal bool LeadPose(DuelView v,RidgeMotion motion,int seat,out int id,out RidgeMotion.Pose pose)
         {
+            if(leads.Length!=v.SeatCount) leads=new (int,int)[v.SeatCount];
             ref var cached=ref leads[seat];
-            int walking=motion.Lead(seat);
+            int walking=id=motion.Lead(seat);
             if(walking!=0)
             {
                 cached=default;
@@ -114,11 +114,12 @@ namespace Crossing
             }
             if(v.Layout.WorldScale)
             {
-                if(cached.Id>0 && AboardLead(motion,seat,cached.Host,cached.Id,out pose)) return true;
+                if(cached.Id>0 && AboardLead(motion,seat,cached.Host,cached.Id,out pose)) { id=cached.Id; return true; }
                 foreach(var rider in v.Residents)
                     if(rider.Kind==Hull.Lead && AboardLead(motion,seat,rider.Host,rider.Id,out pose))
                     {
                         cached=(rider.Host,rider.Id);
+                        id=rider.Id;
                         return true;
                     }
             }
@@ -145,7 +146,7 @@ namespace Crossing
             private readonly Vector3 loadFoot;
             private readonly Transform? hinge, cargo, wetLoad, mouth, discharge, bearing, gun, left, right;
             private readonly Transform[] seats=Array.Empty<Transform>();
-            private readonly int[] aboard=Array.Empty<int>();
+            private readonly RidgeActorKey[] aboard=Array.Empty<RidgeActorKey>();
             private readonly Wake? wake;
             private readonly Bounds rampBounds;
             private readonly RidgeRampSupport.Deck? receiver;
@@ -213,7 +214,7 @@ namespace Crossing
                     if(worldScale) receiver=new RidgeRampSupport.Deck(shell,hinge,fleet.receivers);
                     const int authored=4;
                     seats=new Transform[worldScale ? RidgeGangway.Stations : authored];
-                    aboard=new int[seats.Length];
+                    aboard=new RidgeActorKey[seats.Length];
                     crossing=new CrossingStep[aboard.Length];
                     exits=new Exit[seats.Length];
                     for(int i=0;i<seats.Length;i++)
@@ -266,7 +267,7 @@ namespace Crossing
                 }
                 alternate=Deployed=ShowCrew=false;
                 Array.Clear(crossing,0,crossing.Length);
-                foreach(var exit in exits) exit.Id=0;
+                foreach(var exit in exits) exit.Key=default;
                 previousLoad=0;
                 Array.Clear(aboard,0,aboard.Length);
             }
@@ -442,8 +443,8 @@ namespace Crossing
 
             private sealed class Exit
             {
-                internal int Id, Tick, Health, TargetX, TargetY;
-                internal Hull Kind;
+                internal int Tick, Health, TargetX, TargetY;
+                internal RidgeActorKey Key;
                 internal CrossingStep Step;
                 internal readonly RidgeMotion.Passenger Passenger=new();
             }
@@ -477,7 +478,7 @@ namespace Crossing
                     int slot=rider.DeckSlot-1;
                     if(rider.Host!=ship.Id || rider.Kind==Hull.Lead || (uint)slot>=aboard.Length ||
                         !motion.Rider(ship.Id,rider.Id,out var pose)) continue;
-                    aboard[slot]=rider.Id;
+                    aboard[slot]=RidgeActorKey.Passenger(v,rider);
                     crossing[slot]=new CrossingStep {
                         Ready=true,Position=pose.Position,Yaw=pose.Heading,Distance=pose.Travel,
                         Weight=pose.Weight,Contact=pose.ContactPlane,Flight=pose.Flight
@@ -502,7 +503,7 @@ namespace Crossing
                 // The resident is gone. Only the *same* healthy, authorized
                 // actor at this landing can inherit its last displayed pose.
                 if(prior==null || !RidgeOrders.AtRamp(v,ship,out var shore)) return;
-                int id=aboard[slot];
+                int id=aboard[slot].Id;
                 foreach(var r in prior.Residents)
                 {
                     if(r.Id!=id || r.Host!=ship.Id) continue;
@@ -514,9 +515,8 @@ namespace Crossing
                     int clearance=Duel.Gap(Hull.Lead,r.Kind)+2;
                     if(dx*shore.DX+dy*shore.DY>0 || (long)dx*dx+(long)dy*dy>(long)clearance*clearance) return;
                     var exit=exits[slot];
-                    exit.Id=id;
+                    exit.Key=new RidgeActorKey(v,unit);
                     exit.Tick=v.Tick;
-                    exit.Kind=r.Kind;
                     exit.Health=r.Health;
                     exit.TargetX=unit.TargetX;
                     exit.TargetY=unit.TargetY;
@@ -531,13 +531,15 @@ namespace Crossing
                 for(int slot=0;slot<exits.Length;slot++)
                 {
                     var exit=exits[slot];
-                    int id=exit.Id;
+                    var key=exit.Key;
+                    int id=key.Id;
                     if(id==0) continue;
                     // Any cut, interruption, new target, death or host
                     // departure hands control straight back to field motion.
-                    exit.Id=0;
+                    exit.Key=default;
                     if(!RidgeOrders.AtRamp(v,ship) || !motion.Visible(id)) continue;
-                    if(v.ReportedContact(id) is not { } unit || unit.Health!=exit.Health || unit.Health<=0 || unit.Kind!=exit.Kind || unit.Seat!=ship.Seat ||
+                    if(v.ReportedContact(id) is not { } unit || unit.Health!=exit.Health || unit.Health<=0 ||
+                       !key.Equals(new RidgeActorKey(v,unit)) || unit.Seat!=ship.Seat ||
                        unit.State is not (Work.Move or Work.Idle) || unit.FiringAt>0 || unit.AttackId>0 ||
                        unit.TargetX!=exit.TargetX || unit.TargetY!=exit.TargetY) continue;
                     ref var step=ref exit.Step;
@@ -557,8 +559,8 @@ namespace Crossing
                     if(step.Position.z<Landing)
                         foreach(var lead in exits)
                         {
-                            if(lead.Id==0 || lead.Tick>=exit.Tick) continue;
-                            float limit=lead.Step.Position.z-(Duel.Gap(lead.Kind,unit.Kind)+2)*.001f;
+                            if(lead.Key.Id==0 || lead.Tick>=exit.Tick) continue;
+                            float limit=lead.Step.Position.z-(Duel.Gap(lead.Key.Kind,unit.Kind)+2)*.001f;
                             if(next.z>limit) next=limit<=step.Position.z ? step.Position : OnRamp(slot,limit);
                         }
                     if(Deployed && (next-ground).sqrMagnitude<.000001f) continue;
@@ -569,7 +571,7 @@ namespace Crossing
                     pose.Weight=step.Weight;
                     pose.ContactPlane=step.Contact;
                     pose.Flight=step.Flight;
-                    exit.Id=id;
+                    exit.Key=key;
                     motion.Disembark(id,exit.Passenger);
                 }
             }
@@ -579,14 +581,15 @@ namespace Crossing
                 int host=ship.Id;
                 for(int i=0;i<aboard.Length;i++)
                 {
-                    if(aboard[i]==0) continue;
+                    if(aboard[i].Id==0) continue;
                     bool keep=false;
                     foreach(var r in v.Residents)
-                        if(r.Host==host && r.Id==aboard[i] && r.Health>0) { keep=true; break; }
+                        if(r.Host==host && r.Id==aboard[i].Id && r.Health>0 &&
+                           aboard[i].Equals(RidgeActorKey.Passenger(v,r))) { keep=true; break; }
                     if(!keep)
                     {
                         Release(v,ship,i,prior);
-                        aboard[i]=0;
+                        aboard[i]=default;
                         crossing[i]=default;
                     }
                 }
@@ -599,15 +602,17 @@ namespace Crossing
                 {
                     if(r.Host!=host || r.Health<=0 ||
                        r.Kind is not (Hull.Worker or Hull.Patrol or Hull.Heavy or Hull.Scout)) continue;
-                    int slot=Array.IndexOf(aboard,r.Id);
+                    var key=RidgeActorKey.Passenger(v,r);
+                    int slot=Array.IndexOf(aboard,key);
                     if(slot<0)
                     {
-                        slot=Array.IndexOf(aboard,0);
+                        slot=Array.IndexOf(aboard,default(RidgeActorKey));
                         if(slot<0) continue;
-                        aboard[slot]=r.Id;
-                        if(!Deployed || prior==null || prior.Seat!=v.Seat || prior.PublicAudience!=v.PublicAudience || clock<0 ||
-                           slot<2 && aboard[slot+2]!=0) continue;
-                        if(prior.ReportedContact(r.Id) is not { } c || c.Seat!=ship.Seat || c.BoardingId!=host || c.State!=Work.Board) continue;
+                        aboard[slot]=key;
+                        if(!Deployed || prior==null || !RidgeSelection.SamePerspective(prior,v) || clock<0 ||
+                           slot<2 && aboard[slot+2].Id!=0) continue;
+                        if(prior.ReportedContact(r.Id) is not { } c || c.Seat!=ship.Seat || c.Kind!=r.Kind ||
+                           c.BoardingId!=host || c.State!=Work.Board) continue;
                         // A single narrow entry feeds both files. Coalesced
                         // admissions cannot start in the same doorway.
                         for(int i=0;i<crossing.Length;i++)
@@ -626,7 +631,7 @@ namespace Crossing
                         var target=seats[slot].localPosition;
                         if(!step.Ready) { step.Position=target; step.Ready=true; }
                         if(approach || r.Leaving)
-                            target.z=hinge!.parent.localPosition.z-1-(slot<2 && aboard[slot+2]!=0 ? 3 : 0);
+                            target.z=hinge!.parent.localPosition.z-1-(slot<2 && aboard[slot+2].Id!=0 ? 3 : 0);
                         float speed=v.Config.Speed(r.Kind,Side)*.001f;
                         Walk(ref step,Vector3.MoveTowards(step.Position,target,dt*speed),dt,r.Kind,r.Id);
                         continue;
@@ -667,7 +672,8 @@ namespace Crossing
                 foreach(var r in v.Residents)
                 {
                     if(r.Host!=host || r.Health<=0) continue;
-                    int slot=Array.IndexOf(aboard,r.Id);
+                    var key=RidgeActorKey.Passenger(v,r);
+                    int slot=Array.IndexOf(aboard,key);
                     if(slot<0) continue;
                     ref readonly var step=ref crossing[slot];
                     bool walking=step.Speed>0 || step.Ready;
@@ -675,10 +681,10 @@ namespace Crossing
                         walking ? shell.TransformPoint(step.Position) : seats[slot].position;
                     Quaternion heading=walking ? shell.rotation*Quaternion.Euler(0,step.Yaw,0) : seats[slot].rotation;
                     float weight=step.Weight;
-                    var deck = roles.Aboard(r,Side,position,heading,step.Distance,weight,worldScale:v.Layout.WorldScale);
-                    company.Add(r.Id,0,Side,position,heading,step.Distance,weight,deck,
+                    var deck = roles.Aboard(key,position,heading,step.Distance,weight,worldScale:v.Layout.WorldScale);
+                    company.Add(key,position,heading,step.Distance,weight,deck,
                         RidgeCompany.Armoured(r.Kind,Side),step.Contact,step.Flight,
-                        loss:RidgeCondition.Loss(r.Health,r.Maximum),kind:r.Kind,worldScale:v.Layout.WorldScale,snapshot:scale);
+                        loss:RidgeCondition.Loss(r.Health,r.Maximum),worldScale:v.Layout.WorldScale,snapshot:scale);
                 }
                 if(receiver!=null && (Deployed || v.Residents.Length>0))
                     company.Ground(receiver,shell.worldToLocalMatrix,Deployed);

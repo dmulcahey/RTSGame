@@ -25,6 +25,8 @@ namespace Crossing
         public int EndTick { get; }
         public int Winner { get; } = -1;
         public bool Solo { get; }
+        public int SeatCount { get; }
+        public bool Paired { get; }
         // Every eligible recording supports the seat reports. Only a
         // recorder with audience history can supply the combined view.
         public bool CanWatch => Error.Length == 0;
@@ -41,10 +43,13 @@ namespace Crossing
         }
 
         internal MatchEntry(string id, string title, DateTime created, string board, Side west,
-            int start, int end, int winner, bool solo, bool audience, IReadOnlyList<PlanRow>? draft)
+            int start, int end, int winner, bool solo, bool audience, IReadOnlyList<PlanRow>? draft, int seats, bool paired)
         {
             MatchStream.Check(west is Side.Custodians or Side.FarShore && start >= 0 && end >= start &&
-                winner >= -1 && winner <= 2 && (solo || winner >= 0), "Invalid match summary.");
+                seats >= RidgeCapacity.PairedSeats && seats <= RidgeCapacity.Participants &&
+                (!paired || seats == RidgeCapacity.PairedSeats) && (!solo || paired) &&
+                (winner == RidgeOutcome.Draw || (uint)winner < seats || solo && winner == RidgeOutcome.Playing),
+                "Invalid match summary.");
             Id = id;
             Title = title;
             CreatedUtc = created;
@@ -54,6 +59,8 @@ namespace Crossing
             EndTick = end;
             Winner = winner;
             Solo = solo;
+            SeatCount = seats;
+            Paired = paired;
             CanWatchAll = audience;
             if (draft != null && draft.Count>0)
             {
@@ -123,7 +130,7 @@ namespace Crossing
             // Fork uses the last available checkpoint and verifies its suffix,
             // including all commands at the final tick, even during pause.
             var end = match.Fork(match.EndTick);
-            MatchStream.Check(end.Map == Arena.Ridge && end.BothReady, "Both sides must have deployed on Ridge.");
+            MatchStream.Check(end.Map == Arena.Ridge && end.BothReady, "All participants must have deployed on Ridge.");
             MatchStream.Check(end.Solo || end.Winner >= 0, "A multiplayer match must finish before it can be saved.");
             if (draft != null && draft.Count>0)
                 MatchStream.Check(end.Paused && (match.WorldScale || draft.Sum(row=>row.Orders.Count)<=PlanRow.LegacyBudget) &&
@@ -132,7 +139,7 @@ namespace Crossing
                     row.Orders.All(d => DirectiveCodec.ValidExtension(d,match.WorldScale))),
                     "Save the plan on its original paused rules.");
             return new MatchEntry(id, title, created, end.BoardCode, end.West, match.StartTick, match.EndTick,
-                end.Winner, end.Solo, end.CanWatch, draft);
+                end.Winner, end.Solo, end.CanWatch, draft, end.SeatCount, end.Participants.Paired);
         }
 
         private static byte[] Header(MatchEntry entry, byte[] body, RecordedMatch match)
@@ -148,7 +155,9 @@ namespace Crossing
             writer.Write(RidgeConfig.Version);
             writer.Write(RidgeMap.Version);
             writer.Write(Duel.Rate);
-            if (match.StateVersion == Duel.ProfileStateFormat) new MatchStream(writer).Physical(match.Scale);
+            var io = new MatchStream(writer);
+            if (Duel.HasPhysical(match.StateVersion)) io.Physical(match.Scale);
+            if (!entry.Paired) writer.Write(entry.SeatCount);
             writer.Write(new Guid(entry.Id).ToByteArray());
             writer.Write(entry.CreatedUtc.Ticks);
             writer.Write(body.Length);
@@ -158,7 +167,7 @@ namespace Crossing
             writer.Write(entry.CanWatchAll);
             writer.Write(entry.StartTick);
             writer.Write(entry.EndTick);
-            writer.Write(entry.Winner);
+            Duel.SavedWinner(io, entry.Winner, entry.Paired, entry.SeatCount);
             writer.Write(uint.Parse(entry.Board, NumberStyles.HexNumber, CultureInfo.InvariantCulture));
             writer.Write(PlanRow.Encode(entry.Draft));
             writer.Write(Utf8.GetBytes(entry.Title));
@@ -331,9 +340,10 @@ namespace Crossing
             if (!ValidTitle(title)) throw new ArgumentException("Choose a short, single-line match title.", nameof(title));
             // Describe seeks from the last checkpoint. Check the same headers
             // the file reader will require before writing an in-memory match.
+            RidgeDeployment? opening = null;
             foreach (var mark in match.Marks)
                 if (mark.State != null)
-                    MatchStream.Check(Duel.CheckpointFormat(mark.State, scale) == match.StateVersion,
+                    MatchStream.Check(Duel.InspectCheckpoint(mark.State, scale, null, opening, out opening) == match.StateVersion,
                         "Incompatible checkpoint in match.");
             var entry = Describe(Guid.NewGuid().ToString("N"), title, DateTime.UtcNow, match, draft);
             byte[] body = match.Encode(), header = Header(entry, body, match);
@@ -376,7 +386,10 @@ namespace Crossing
                 data.ReadInt32() == Duel.SimulationVersion && data.ReadInt32() == state &&
                 data.ReadInt32() == RidgeConfig.Version && data.ReadInt32() == RidgeMap.Version &&
                 data.ReadInt32() == Duel.Rate, "Incompatible match. Open with its original game version.");
-            if (state == Duel.ProfileStateFormat) new MatchStream(data).Physical(scale);
+            var io = new MatchStream(data);
+            if (Duel.HasPhysical(state)) io.Physical(scale);
+            bool paired = state != Duel.RosterStateFormat;
+            int seats = paired ? RidgeCapacity.PairedSeats : io.Count(0, RidgeCapacity.Participants);
             MatchStream.Check(data.ReadBytes(16).SequenceEqual(new Guid(id).ToByteArray()), "Incorrect match identifier.");
             long ticks = data.ReadInt64();
             MatchStream.Check(ticks > 0 && ticks <= DateTime.MaxValue.Ticks, "Invalid match date.");
@@ -384,17 +397,17 @@ namespace Crossing
             MatchStream.Check(length > 0 && length <= RecordedMatch.FileLimit &&
                 file.BaseStream.Length - file.BaseStream.Position == length, "Invalid saved match length.");
             digest = data.ReadBytes(DigestSize);
-            var io = new MatchStream(data);
             var west = (Side)io.Byte();
             bool solo = io.Flag(), audience = io.Flag();
-            int start = io.Number(), end = io.Number(), winner = io.Number();
+            int start = io.Number(), end = io.Number(), winner = Duel.SavedWinner(io, default, paired, seats);
             string board = data.ReadUInt32().ToString("X8", CultureInfo.InvariantCulture);
             var draft = PlanRow.Read(data, state != Duel.UnscaledStateFormat);
             string title;
             try { title = Utf8.GetString(data.ReadBytes((int)(data.BaseStream.Length - data.BaseStream.Position))); }
             catch (DecoderFallbackException e) { throw new InvalidDataException("Invalid match title encoding.", e); }
             MatchStream.Check(ValidTitle(title), "Invalid match title.");
-            return new MatchEntry(id, title, new DateTime(ticks, DateTimeKind.Utc), board, west, start, end, winner, solo, audience, draft);
+            return new MatchEntry(id, title, new DateTime(ticks, DateTimeKind.Utc), board, west, start, end, winner,
+                solo, audience, draft, seats, paired);
         }
 
         private static BinaryReader Open(string path)
@@ -442,6 +455,7 @@ namespace Crossing
             var actual = Describe(id, entry.Title, entry.CreatedUtc, match, entry.Draft);
             MatchStream.Check(entry.StartTick == actual.StartTick && entry.EndTick == actual.EndTick &&
                 entry.Winner == actual.Winner && entry.Solo == actual.Solo && entry.CanWatchAll == actual.CanWatchAll &&
+                entry.SeatCount == actual.SeatCount && entry.Paired == actual.Paired &&
                 entry.Board == actual.Board && entry.West == actual.West, "Match summary disagrees with its recording.");
             return match;
         }

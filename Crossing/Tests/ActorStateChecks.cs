@@ -150,7 +150,7 @@ namespace Crossing
             // The roster begins with its size, then a positive identity, a
             // seat and a hull. A reference has no legal target at this point.
             foreach (var (word, invalid) in new[] { (0, int.MaxValue), (1, 0), (1, -1), (1, int.MinValue),
-                (2, RidgeMap.Players), (3, 256) })
+                (2, RidgeCapacity.PairedSeats), (3, 256) })
             {
                 var bad = Match();
                 byte[] bytes = bad.ActorBytes();

@@ -23,7 +23,7 @@ struct WalkerVarying
 
 WalkerVarying WalkerForward(WalkerVertex input)
 {
-    UNITY_SETUP_INSTANCE_ID(input);
+    SetupWalker(input);
     WalkerVarying output;
     float lod = input.joint.w < 0 ? -input.joint.w - 1 : input.joint.w;
     output.local = float4(input.positionOS, lod);
@@ -40,9 +40,9 @@ WalkerVarying WalkerForward(WalkerVertex input)
     }
     PoseWalker(input.positionOS, input.normalOS, input.joint);
     output.rest.w = input.positionOS.y;
-    output.world = TransformObjectToWorld(input.positionOS);
+    output.world = WalkerWorld(input.positionOS);
     output.positionCS = TransformWorldToHClip(output.world);
-    output.normalWS = TransformObjectToWorldNormal(input.normalOS);
+    output.normalWS = WalkerNormal(input.normalOS);
     output.surface = input.surface;
     output.color = input.albedo;
     output.color.rgb = lerp(input.albedo.rgb, _StripeTint.rgb, input.surface.z);
@@ -70,8 +70,8 @@ WalkerVarying WalkerForward(WalkerVertex input)
             output.color.rgb *= lerp(float3(1, .955, .891), float3(1.34, 1.19, 1.08), shore);
         }
     }
-    float serial = input.joint.w > 1.5 ? 0 : UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _UnitSerial);
-    float loss = input.joint.x == 0 ? UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _RidgeLoss) : 0;
+    float serial = input.joint.w > 1.5 ? 0 : WalkerSerial();
+    float loss = input.joint.x == 0 ? WalkerLoss() : 0;
     output.identity = float3(serial, frac(serial * .618034), loss);
     return output;
 }

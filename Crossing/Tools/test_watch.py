@@ -27,6 +27,7 @@ class ReplayTests(unittest.TestCase):
         self.frame.write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", 1440, 900) +
                                b"synthetic frame\0\0\0\0IEND\xaeB\x60\x82")
         self.stop = dict(name="bridge", tick=23, pov=1, camera="pose", sourceSha256=watch.digest(self.source),
+                         seats=watch.stops.participant_limits()[0], paired=True,
                          first=6, applied=6, last=13, rate=30, rendered=3, seconds=23/30, distance=40,
                          centre=dict(x=1, y=2, z=3), pitch=45, yaw=336, frameSha256=watch.digest(self.frame))
 
@@ -146,6 +147,35 @@ class ReplayTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "input position"):
             self.check(camera="overview", pov=-1)
 
+    def test_numeric_seats_keep_their_id_and_require_the_recorded_roster(self):
+        paired, maximum = watch.stops.participant_limits()
+        command = self.command.copy()
+        index = command.index("east")
+        for seat in (0, paired, maximum-1):
+            command[index] = str(seat)
+            self.args = watch.parse_case(command)
+            self.assertEqual(self.args.view, str(seat))
+            self.assertEqual(self.check(seats=maximum, paired=False, pov=seat)["pov"], seat)
+            with self.assertRaisesRegex(ValueError, "perspective"):
+                self.check(seats=maximum, paired=False, pov=(seat+1) % maximum)
+        with self.assertRaisesRegex(ValueError, "perspective"):
+            self.check(seats=maximum-1, paired=False, pov=maximum-1)
+        for bad in (str(maximum), "-1", "+1", "01", "2.0", " 0", "", "９", "9"*40):
+            command[index] = bad
+            with self.subTest(view=bad), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                watch.parse_case(command)
+        self.args = watch.parse_case(self.command)
+        with self.assertRaisesRegex(ValueError, "perspective"):
+            self.check(seats=paired, paired=False)
+        with self.assertRaisesRegex(ValueError, "perspective"):
+            self.check(pov=True)
+        for invalid in (dict(seats=maximum), dict(seats=True), dict(seats=maximum+1, paired=False)):
+            with self.assertRaisesRegex(ValueError, "roster"):
+                self.check(**invalid)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            watch.parse_case(self.base[:2] + ["--lobby", "--view", str(paired)])
+        self.assertEqual(watch.parse_case(self.base[:2] + ["--view", "0"]).view, "0")
+
     def test_mismatched_stop_and_frame(self):
         for key, value in dict(tick=24, name="other", pov=-1, applied=7, first=7, rendered=0,
                                sourceSha256="old", frameSha256="other", seconds=0, distance=41,
@@ -196,6 +226,174 @@ class ReplayTests(unittest.TestCase):
                 watch.parse_case(self.base + extra)
 
 
+class WorkloadTests(unittest.TestCase):
+    """Fabricated receipts for the launcher. The shared C# loader tests use real staged archives."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.source = root / "work.rcm"
+        self.source.write_bytes(b"synthetic live source")
+        self.manifest = root / "work.rcm.json"
+        self.folder = root / "output"
+        self.command = ["--workload", str(self.source), "--cycles", "1", "--output", str(self.folder)]
+        self.paired, self.maximum = watch.stops.participant_limits()
+        self.reference(self.maximum)
+
+    def reference(self, seats, ticks=2):
+        self.ref = dict(version=1, active=100, seats=seats, paired=False, staged=True, controller="Computer",
+                        startTick=1, endTick=ticks+1, firstApplied=0, applied=seats+1, decisions=seats, controllers=1,
+                        seed=68231, survey=1, rate=30, board="1111BBBB", rules="2222CCCC",
+                        winner=-1, draw=self.maximum+1, moved=80, events=seats, mobile=99,
+                        sourceSha256=watch.digest(self.source), canonicalHash="A"*64, fullHash="B"*64,
+                        openingFingerprint="C"*64, finalFingerprint="D"*64,
+                        seatsHash=[f"{i:064X}" for i in range(seats)])
+        self.manifest.write_text(json.dumps(self.ref))
+
+    def reject(self, *extra):
+        with redirect_stderr(io.StringIO()) as message, self.assertRaises(SystemExit):
+            watch.parse_case([*self.command, *extra])
+        return message.getvalue().splitlines()[-1]
+
+    def test_workload_uses_exact_cuts_and_no_aliases_even_at_two_seats(self):
+        for seats in (self.paired, self.maximum):
+            self.reference(seats)
+            args = watch.parse_case([*self.command, "--view", str(seats-1), "--speed", "8"])
+            self.assertEqual((args.ticks, args.warmup_ticks, args.active, args.seats, args.record, args.speed),
+                             (2, 2, self.ref["active"], seats, True, 80))
+            self.assertEqual(watch.resource_for(args), "measure")
+            for bad in ("east", "west", str(seats), "-1", "01"):
+                with self.subTest(seats=seats, bad=bad):
+                    self.assertIn(f"Choose all or a staged seat ID from 0 to {seats-1}", self.reject("--view", bad))
+        for flags in (["--replay", str(self.source)], ["--no-record"], ["--lobby"], ["--compact"],
+                      ["--west", "FarShore"], ["--seed", "68231"], ["--starts", "0"], ["--gpu"],
+                      ["--verify-live-issues"], ["--stop", "held", "1"], ["--ticks", "3"], ["--warmup-ticks", "1"]):
+            with self.subTest(flags=flags):
+                self.reject(*flags)
+
+    def test_workload_refuses_malformed_or_unbound_projection(self):
+        for key, value in (("version", True), ("paired", True), ("staged", 1), ("startTick", 0),
+                           ("firstApplied", 1), ("endTick", 1), ("applied", 0), ("controller", "Human"),
+                           ("decisions", 0), ("controllers", -1), ("sourceSha256", "0"*64), ("events", 0),
+                           ("moved", 0), ("mobile", 1), ("fullHash", "b"*64), ("seats", self.maximum+1),
+                           ("seatsHash", self.ref["seatsHash"][:-1]), ("seatsHash", ["A"*64]*self.maximum),
+                           ("rate", False), ("draw", self.maximum-1), ("winner", self.maximum)):
+            with self.subTest(key=key):
+                self.manifest.write_text(json.dumps(dict(self.ref, **{key: value})))
+                self.reject()
+        self.reference(self.paired+1)
+        self.reject()
+        self.reference(self.maximum)
+        self.manifest.write_text('{"staged":true,' + json.dumps(self.ref)[1:])
+        self.reject()
+        self.manifest.unlink()
+        self.reject()
+
+    def test_workload_dry_run_pins_source_and_reference_without_a_player(self):
+        with patch("sys.argv", ["watch.py", *self.command, "--dry-run"]), patch.object(watch, "capture") as run, \
+                patch.object(watch, "check_player") as player, redirect_stdout(io.StringIO()):
+            watch.main()
+        run.assert_not_called()
+        player.assert_not_called()
+        args = watch.parse_case(self.command)
+        config = json.loads((self.folder / "case.json").read_text())
+        env = watch.player_environment(self.folder, config)
+        self.assertEqual(env["CROSSING_WATCH_WORKLOAD"], str(self.source.resolve()))
+        self.assertEqual(env["CROSSING_WATCH_SOURCE_SHA256"], watch.digest(self.source))
+        self.assertEqual(env["CROSSING_WATCH_CANONICAL_HASH"], self.ref["canonicalHash"])
+        self.assertNotIn("CROSSING_WATCH_SEED", env)
+        self.assertEqual(watch.bind_workload(args, self.folder), self.ref)
+        for item in (self.source, self.manifest, self.folder / "workload.json"):
+            original = item.read_bytes()
+            item.write_bytes(original + b" ")
+            with self.assertRaises(ValueError):
+                watch.bind_workload(args, self.folder)
+            item.write_bytes(original)
+
+    def stage(self, view):
+        args = watch.parse_case([*self.command, "--view", view])
+        folder = self.folder
+        watch.prepare_case(args, folder, None, "player")
+        ref = self.ref
+        pov = -1 if view == "all" else int(view)
+        fields = {key: ref[key] for key in ("seed", "board", "survey", "rules", "rate", "seats", "paired", "draw",
+                                           "active", "startTick", "firstApplied", "openingFingerprint", "sourceSha256")}
+        fields.update(pov=pov, lobby=False, speedTenths=10, warmupTicks=args.ticks)
+        (folder / "player.txt").write_text(" ".join(f"{k}={v}" for k, v in fields.items()))
+        (folder / "unity.log").touch()
+        states = ["cycle,tick,winner,seat,hash"]
+        receipts = ["cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,"
+                    "moved,events,mobile,finalFingerprint,fullHash,canonicalHash,recordingSha256"]
+        memory = ["cycle,stage,tick,allocated,reserved,monoUsed,collections"]
+        frames = ["cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,"
+                  "stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs"]
+        end = ref["endTick"]
+        for cycle in range(args.cycles + 1):
+            path = folder / f"cycle-{cycle}.rcm"
+            path.write_bytes(b"synthetic archive compressed by another runtime")
+            states.extend(f"{cycle},{end},-1,{seat},{packet}" for seat, packet in enumerate(ref["seatsHash"]))
+            receipts.append(f"{cycle},1,{end},{ref['applied']},-1,{pov},10,True,Computer,{args.seats},1,80,{args.seats},99,"
+                            f"{ref['finalFingerprint']},{ref['fullHash']},{ref['canonicalHash']},{watch.digest(path)}")
+            memory.extend(f"{cycle},{stage},{tick},100,200,20,0"
+                          for stage, tick in (("open", 1), ("active", end), ("idle", 0)))
+            for tick in range(1, end+1):
+                frame = cycle * end + tick
+                frames.append(f"{cycle},{frame},{tick},{frame/30},{frame},{frame},10,6,3,2,0,1,2,4,2,3,90,2,.4,.6,3")
+        for name, data in (("seats", states), ("workload", receipts), ("memory", memory), ("frames", frames)):
+            (folder / (name + ".csv")).write_text("\n".join(data) + "\n")
+        return args
+
+    def test_short_workload_requires_exact_packets_and_controls_including_warmup(self):
+        args = self.stage(str(self.maximum-1))
+        check = lambda: watch.live_result(self.folder, args, "player")
+        valid = check()
+        self.assertTrue(valid["functional"])
+        self.assertNotIn("cycles", valid)
+        self.assertEqual(valid["workload"][-1]["endTick"], str(1+args.ticks))
+        self.assertEqual(len(valid["seats"]), (args.cycles+1)*self.maximum)
+        self.assertEqual(valid["files"]["workload.json"], watch.digest(self.manifest))
+        path = self.folder / "workload.csv"
+        head, first, second = path.read_text().splitlines()
+        for i, key in enumerate(head.split(",")):
+            with self.subTest(wrong=key):
+                fields = first.split(",")
+                fields[i] = "X"
+                path.write_text("\n".join([head, ",".join(fields), second]))
+                with self.assertRaises(ValueError):
+                    check()
+        path.write_text("\n".join([head, first, second]))
+        for item, before, after in (
+            ("player.txt", "firstApplied=0", "firstApplied=1"),
+            ("player.txt", "paired=False", "paired=True"),
+            ("player.txt", f"pov={self.maximum-1}", "pov=-1"),
+            ("seats.csv", self.ref["seatsHash"][-1], "E"*64),
+            ("memory.csv", "0,active,3", "0,active,2"),
+            ("frames.csv", "0,1,1,0.03333333333333333,1,", "0,1,1,0.03333333333333333,0,"),
+            ("cycle-1.rcm", "archive", "replacement")):
+            with self.subTest(file=item, before=before):
+                path = self.folder / item
+                original = path.read_text()
+                self.assertIn(before, original)
+                path.write_text(original.replace(before, after, 1))
+                with self.assertRaises(ValueError):
+                    check()
+                path.write_text(original)
+
+    def test_measured_workload_keeps_full_observation_window_at_absolute_end(self):
+        self.reference(self.paired, watch.MIN_TIMING_TICKS)
+        args = self.stage("all")
+        result = watch.live_result(self.folder, args, "player")
+        self.assertEqual(result["workload"][-1]["pov"], "-1")
+        self.assertEqual(result["seats"][-1]["tick"], str(self.ref["endTick"]))
+        self.assertEqual(len(result["cycles"]), args.cycles)
+        self.assertNotIn("functional", result)
+        frames = self.folder / "frames.csv"
+        frames.write_text("\n".join(frames.read_text().splitlines()[:-1]))
+        with self.assertRaisesRegex(ValueError, "full observation window"):
+            watch.live_result(self.folder, args, "player")
+
+
 class RetryTests(unittest.TestCase):
     """Exercise packing, replay admission and completion with a fabricated diagnostics player."""
     def setUp(self):
@@ -209,8 +407,8 @@ class RetryTests(unittest.TestCase):
         self.player.chmod(0o700)
         managed = self.player.parents[1] / "Resources/Data/Managed"
         managed.mkdir(parents=True)
-        for name in ("Assembly-CSharp.dll", "Crossing.Core.dll", "Crossing.Link.dll"):
-            (managed / name).write_bytes(b"ReplaySequence StopFingerprint")
+        for name in ("Assembly-CSharp.dll", "Crossing.Core.dll", "Crossing.Link.dll", "Crossing.PlantCommands.dll"):
+            (managed / name).write_bytes(b"ReplaySequence CheckStopAudiences StopFingerprint PlantCommands")
         overlays = {}
         for name in ("Client/WatchSequence", "Client/AtlasInspection", "Client/AtlasDrawWitness",
                      "Core/WatchSequenceCore", "Client/WatchDiagnostics", "Client/WatchReplayDiagnostics",
@@ -375,6 +573,29 @@ class WatchTests(unittest.TestCase):
             "stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs\n" +
             "".join(f"{c},{n},{n+1},{n/30},{n},{100*c+n},11,5,4,{7 if n == 12 else 0},0,1,2,4,2,3,90,2,.4,.6,3\n"
                     for c in range(4) for n in range(59)))
+
+    def test_live_summary_retains_every_seat_and_validates_warmup(self):
+        args = watch.parse_case(["--output", str(self.folder), "--no-record"])
+        args.warmup_ticks = args.ticks = 59  # The synthetic observation window above.
+        _, count = watch.stops.participant_limits()
+        (self.folder / "player.txt").write_text(
+            f"board=survey pov=-1 west=FarShore starts=0 rules=fixture seats={count} paired=False draw={count+1}\n"
+            "lobby=False speedTenths=10 rate=30 warmupTicks=59 seed=68231 compact=0\n")
+        for name in ("case.json", "unity.log"):
+            (self.folder / name).touch()
+        table = self.folder / "seats.csv"
+        rows = [f"{cycle},59,-1,{seat},{seat:064X}\n" for cycle in range(args.cycles+1) for seat in range(count)]
+        header = "cycle,tick,winner,seat,hash\n"
+        table.write_text(header + "".join(rows))
+        result = watch.live_result(self.folder, args, "player")
+        self.assertEqual(len(result["seats"]), (args.cycles+1)*count)
+        self.assertEqual(result["seats"][-1]["seat"], str(count-1))
+        self.assertEqual(result["files"]["seats.csv"], watch.digest(table))
+        for change in (rows[1:], rows[1::-1]+rows[2:], rows[:1]+rows, rows[:-1],
+                       rows[:-1]+[rows[-1].replace(f",{count-1},", f",{count},")]):
+            table.write_text(header + "".join(change))
+            with self.assertRaises(ValueError):
+                watch.live_result(self.folder, args, "player")
 
     def test_incomplete_gpu_coverage_and_transient_memory(self):
         result = watch.analyze(self.folder, 3, 59, rate=30, speed=10)

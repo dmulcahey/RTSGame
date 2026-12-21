@@ -31,17 +31,17 @@ namespace Crossing
         // The survey is immutable. Replace a map only when connectivity
         // changes. Neither issuing orders nor reading a view can reveal a cut.
         private RidgeMap? physicalSpans;
-        private readonly RidgeMap?[] reports = new RidgeMap?[RidgeMap.Players];
+        private readonly RidgeMap?[] reports;
         // The old state codec stores exactly five entries even on the three-
         // passage survey. Choose the backing length after layout is assigned.
         private int PassageCapacity => Math.Max(RidgeMap.LegacyMaxPassages,layout.SpanCount);
         private RidgePassage?[,]? history;
         private int[]? bridgeDamage,bridgeVolley,bridgeFalls;
-        private RidgePassage?[,] lastSpan => history ??= new RidgePassage?[RidgeMap.Players,PassageCapacity];
+        private RidgePassage?[,] lastSpan => history ??= new RidgePassage?[SeatCount,PassageCapacity];
         private int[] damageToSpan => bridgeDamage ??= new int[PassageCapacity];
         private int[] spanVolley => bridgeVolley ??= new int[PassageCapacity];
         private int[] fallAt => bridgeFalls ??= new int[PassageCapacity];
-        private readonly int[] sawBreak = new int[RidgeMap.Players];
+        private readonly int[] sawBreak;
         private RidgeMap CurrentPassages => physicalSpans ?? layout;
         private RidgeMap TravelFor(int seat) => reports[seat] ?? layout;
         private bool PassageHazard(int seat, int span) => lastSpan[seat, span]?.Warning > 0;
@@ -82,8 +82,9 @@ namespace Crossing
             var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
             Span<int> sites=stackalloc int[layout.SpanCount];
             Span<int> farSites=stackalloc int[layout.FreeSpans ? layout.SpanCount : 0];
-            for (int seat = 0; seat < RidgeMap.Players; seat++)
+            for (int seat = 0; seat < SeatCount; seat++)
             {
+                if(!InPlay(seat)) continue;
                 var known=TravelFor(seat);
                 int mask=known.OpenMask, built=known.BuiltMask, cables=known.CableMask;
                 ulong cleared=known.ClearedMask;
@@ -199,7 +200,7 @@ namespace Crossing
         // change. Empty magazines skip the combat loop, but never this
         // check in EngineeringStep. Losing the spotter cancels either way.
         private bool BreachPresent(int seat,int span,int y) =>
-            RidgeVisible(seat,OriginX,y) && CurrentPassages.SpanY(span)==y &&
+            InPlay(seat) && RidgeVisible(seat,OriginX,y) && CurrentPassages.SpanY(span)==y &&
             CurrentPassages.Open(span) && fallAt[span]==0;
 
         private bool BridgeSurveyed(int seat,int span,int bank,int west,int east) =>
@@ -209,7 +210,7 @@ namespace Crossing
         private bool EngineeringOrder(Unit u, Directive o)
         {
             int i = o.X;
-            if ((uint)i>=layout.SpanCount || !RidgeStanding.Valid(o.Action,o.Unit,i,o.Y) ||
+            if (!InPlay(u.Seat) || (uint)i>=layout.SpanCount || !RidgeStanding.Valid(o.Action,o.Unit,i,o.Y) ||
                 !RidgeBridgePermit.Shape(layout,o)) return false;
             int bank = RidgeBridgePermit.BankOf(u.X);
             int site,farY;
@@ -322,13 +323,13 @@ namespace Crossing
                             RidgeMap.BridgeHalfWidth+Scale.Sweep(rival.Kind)) continue;
                     var size=Scale.For(sides[rival.Seat],rival.Kind);
                     var body=new RidgeSite(rival.Id,rival.Seat,rival.Kind,rival.MapX,rival.MapY,
-                        size.HalfX,size.HalfY,rival.Heading,true,Scale);
+                        size.HalfX,size.HalfY,rival.Heading,true,Scale,BankOf(rival.Seat));
                     if(RidgeMap.MeetsLanding(u.SpanSite,u.SpanFarY,body)) return true;
                     continue;
                 }
                 if (rival.Seat==u.Seat) continue;
                 int radius=Scale.Radius(rival.Kind);
-                var footprint=new RidgeSite(rival.Id,rival.Seat,rival.Kind,rival.MapX,rival.MapY,radius,radius);
+                var footprint=new RidgeSite(rival.Id,rival.Seat,rival.Kind,rival.MapX,rival.MapY,radius,radius,bank:BankOf(rival.Seat));
                 if (RidgeMap.MeetsLanding(u.SpanSite,footprint)) return true;
             }
             return false;
@@ -424,7 +425,7 @@ namespace Crossing
             foreach (var u in units)
             {
                 if (u.Span < 0) continue;
-                if (u.Health <= 0 || u.State == Work.Breach && !BreachPresent(u.Seat,u.Span,u.SpanSite))
+                if (!InPlay(u.Seat) || u.Health <= 0 || u.State == Work.Breach && !BreachPresent(u.Seat,u.Span,u.SpanSite))
                     AbortEngineering(u);
                 else if (u.State == Work.Engineer) EngineerAtBank(u);
             }

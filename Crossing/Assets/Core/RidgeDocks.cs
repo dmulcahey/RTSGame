@@ -7,22 +7,22 @@ namespace Crossing
     {
         // Orders and contacts use the waterline. Navigation and collision
         // use the centre of the complete structure, including its dry apron.
-        public static RidgeSite Site(RidgeMap map,int id,int seat,Hull kind,int x,int y,int heading=0)
+        public static RidgeSite Site(RidgeMap map,int id,int seat,Hull kind,int x,int y,int heading=0,int? bank=null)
         {
             if(map.WorldScale)
             {
-                if(kind!=Hull.Dock) return new RidgeSite(true,id,seat,kind,x,y,heading,map.Scale);
+                if(kind!=Hull.Dock) return new RidgeSite(true,id,seat,kind,x,y,heading,map.Scale,bank);
                 if((uint)heading>=3600 || map.Coast==null || !map.Coast.TryDock(x,y,out var pier,heading:heading))
-                    return new RidgeSite(id,seat,kind,x,y,0,0,worldScale:true,scale:map.Scale);
+                    return new RidgeSite(id,seat,kind,x,y,0,0,worldScale:true,scale:map.Scale,bank:bank);
                 var center=pier.At(pier.Pier.Offset);
-                return new RidgeSite(true,id,seat,kind,center.X,center.Y,heading,map.Scale);
+                return new RidgeSite(true,id,seat,kind,center.X,center.Y,heading,map.Scale,bank);
             }
-            if(kind!=Hull.Dock) return new RidgeSite(id,seat,kind,x,y);
+            if(kind!=Hull.Dock) return new RidgeSite(id,seat,kind,x,y,bank);
             if(map.Coast==null || !map.Coast.TryDock(x,y,out var shore))
-                return new RidgeSite(id,seat,kind,x,y,0,0);
+                return new RidgeSite(id,seat,kind,x,y,0,0,bank:bank);
             var box=shore.DockBounds;
             var centre=shore.At(shore.Pier.Offset);
-            return new RidgeSite(id,seat,kind,centre.X,centre.Y,(box.R-box.L)/2,(box.B-box.T)/2);
+            return new RidgeSite(id,seat,kind,centre.X,centre.Y,(box.R-box.L)/2,(box.B-box.T)/2,bank:bank);
         }
 
         // Packet readers know only the remembered centre. Validate the
@@ -45,7 +45,7 @@ namespace Crossing
 
         public static bool FitsDock(RidgeMap map,RidgeSite site)
         {
-            if(!map.FreePlacement || (uint)site.Seat>=RidgeMap.Players ||
+            if(!map.FreePlacement || (uint)site.Seat>=RidgeCapacity.Participants ||
                 !TryShore(map,site,out var shore)) return false;
             if(map.WorldScale)
             {

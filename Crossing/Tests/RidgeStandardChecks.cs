@@ -45,7 +45,7 @@ namespace Crossing
             x=DuelWire.ReadView(r,scale:v.Layout.Scale);
             var map=x.Layout;
             Require(map.Scale.PhysicalRevision==v.Layout.Scale.PhysicalRevision &&
-                x.HomePad==v.HomePad && x.RivalHomePad==v.RivalHomePad && x.Research==v.Research &&
+                x.HomePad==v.HomePad && x.HomePads.SequenceEqual(v.HomePads) && x.Research==v.Research &&
                 x.AlloyFraction==v.AlloyFraction && x.RareFraction==v.RareFraction && x.Delivered==v.Delivered && x.DeliveredRare==v.DeliveredRare && x.Siege==v.Siege &&
                 x.Doctrine==v.Doctrine && x.ResearchSite==v.ResearchSite && x.ResearchTicks==v.ResearchTicks &&
                 Enumerable.Range(0,RidgeMap.Fields).All(i=>map[i]==v.Layout[i]) && bytes.Position==bytes.Length,
@@ -149,7 +149,7 @@ namespace Crossing
                         int slots=seat==0 ? own+3*foe : foe+3*own;
                         var d=Scenario.Open(Arena.Ridge,seed%2==0?Side.Custodians:Side.FarShore,Side.FarShore,null,false,m,slots, freePlacement:false);
                         var v=d.View(seat);
-                        Require(v.RivalHomePad<0 && v.HomePad==Candidate(seat,own) &&
+                        Require(v.HomeFor(1-v.Seat)<0 && v.HomePad==Candidate(seat,own) &&
                             v.Units.All(c=>c.Seat==seat) && Enumerable.Range(0,SiteCount)
                                 .All(i=>m.Site(i).Seat==seat || v.Remaining[i]==-1),"private geography leak");
                         var first=SeatPacket(v);
@@ -205,7 +205,7 @@ namespace Crossing
                     var actor=v.Units.Single(c=>c.Id==scout);
                     if(first==0 && v.Units.Any(c=>c.Seat!=seat)) first=d.Tick-start;
                     if(bridge==0 && sign*(actor.X-OriginX)>=0) bridge=d.Tick-start;
-                    if(found==0 && v.RivalHomePad>=0)
+                    if(found==0 && v.HomeFor(1-v.Seat)>=0)
                     {
                         Require(v.Units.Any(c=>c.Seat!=seat && c.Kind==Hull.Base),"premature home reveal");
                         found=d.Tick-start;
@@ -221,7 +221,7 @@ namespace Crossing
         }
         private static void CheckAllDoctrines()
         {
-            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 Progression(seat,1,true); Progression(seat,1,false); Progression(seat,2,false);
             }

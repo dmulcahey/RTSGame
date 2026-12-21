@@ -66,7 +66,7 @@ namespace Crossing
         // Both ends must work from each district without using the other gate.
         private bool NorthernRoutes()
         {
-            for(int seat=0;seat<Players;seat++)
+            for(int seat=0;seat<Banks;seat++)
             {
                 var yard=ExitAt(Yard(seat),0);
                 for(int i=0;i<2;i++)
@@ -84,7 +84,7 @@ namespace Crossing
         {
             // Closed rectangles, with a corner outside each endpoint for the
             // existing visibility graph. Never let the tips bypass the river.
-            for(int seat=0;seat<Players;seat++)
+            for(int seat=0;seat<Banks;seat++)
             {
                 void Wall(int a,int b,int low,int high)
                 {

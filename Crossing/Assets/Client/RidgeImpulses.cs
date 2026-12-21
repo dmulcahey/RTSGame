@@ -24,7 +24,7 @@ namespace Crossing
         private static FinishKind Finish(DuelView view, Contact? body)
         {
             if (body == null) return FinishKind.Bare;
-            return (body.Seat == view.Seat ? view.Own : view.Rival) == Side.Custodians
+            return (view.FactionOf(body.Seat)) == Side.Custodians
                 ? FinishKind.Ceramic : FinishKind.Basalt;
         }
 
@@ -467,7 +467,7 @@ namespace Crossing
                 Vector3 from = field.Member(worker) - center;
                 var facing = Quaternion.identity;
                 Vector3 post = receiver.WorldScale ? RidgeIndustry.ServicePoint(receiver,
-                    receiver.Seat == view.Seat ? view.Own : view.Rival,center,from,out facing) :
+                    view.FactionOf(receiver.Seat),center,from,out facing,bank:view.BankOf(receiver.Seat)) :
                     ServicePost(receiver.Kind,center,from);
                 socket = new UnityEngine.Pose(post,facing);
             }
@@ -477,7 +477,7 @@ namespace Crossing
                 if (!current.HasValue) return;
                 socket = current.Value;
             }
-            var side=worker.Seat==view.Seat ? view.Own : view.Rival;
+            var side=view.FactionOf(worker.Seat);
             int count = Quantity(pickup ? 7 : 12);
             if (count == 0) return;
             Element(weld, socket.position, socket.up * .12f, Brass,

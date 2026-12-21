@@ -24,14 +24,14 @@ namespace Crossing
             Tick = tick; Seat = seat; Order = order; Origin = origin; Accepted = accepted; Data = data;
         }
 
-        internal void Validate(int index)
+        internal void Validate(int index, int seats)
         {
             bool blank = Order.Action == default && Order.Unit == 0 && Order.X == 0 && Order.Y == 0 &&
                 !DirectiveCodec.Extended(Order);
             bool ok = Origin switch
             {
-                InputOrigin.Player or InputOrigin.Controller or InputOrigin.Host => Data == null,
-                InputOrigin.Decision => Accepted && blank && (uint)Seat < RidgeMap.Players && Data != null,
+                InputOrigin.Player or InputOrigin.Controller or InputOrigin.Host => Data == null && (!Accepted || (uint)Seat < seats),
+                InputOrigin.Decision => Accepted && blank && (uint)Seat < seats && Data != null,
                 InputOrigin.IdleStep => !Accepted && blank && Seat == -1 && Data == null,
                 InputOrigin.Fixture => Accepted && blank && Seat == -1 && Data != null,
                 _ => false
@@ -76,8 +76,9 @@ namespace Crossing
         {
             get
             {
+                MatchStream.Check(Participants.Paired, "A roster deployment has no paired starting draw.");
                 int choice = 0;
-                for (int seat = 1; seat >= 0; seat--)
+                for (int seat = SeatCount - 1; seat >= 0; seat--)
                 {
                     int i = 0;
                     while (i < RidgeMap.StartsPerBank && RidgeLayout.Candidate(seat, i) != homePads[seat]) i++;
@@ -249,9 +250,9 @@ namespace Crossing
 
         private byte[] Retain(int seat, byte[] next, bool prior)
         {
-            MatchStream.Check((uint)seat < RidgeMap.Players && next.Length != 0 && next[0] <= 1,
+            MatchStream.Check(game.Player(seat) && next.Length != 0 && next[0] <= 1,
                 "Invalid decision state.");
-            controllers ??= new (int, int)[RidgeMap.Players];
+            controllers ??= new (int, int)[game.SeatCount];
             ref var row = ref controllers[seat];
             int last = row.Last - 1;
             row.Last = inputs.Count + 1;

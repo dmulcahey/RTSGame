@@ -45,7 +45,7 @@ namespace Crossing
         // sheet. Neither the markers nor the overlay carry selectable actors.
         internal struct Footprint
         {
-            internal int X,Y,Tick;
+            internal int X,Y,Tick,Owner;
             internal Hull Kind;
             internal bool Known,Live;
         }
@@ -62,16 +62,18 @@ namespace Crossing
             internal int HighSight;
             private bool free;
             private readonly List<RidgeSite> walls=new();
-            private Dictionary<int,Footprint> prior=new(RidgeCapacity.Render.Remembered),
-                next=new(RidgeCapacity.Render.Remembered);
-            internal readonly List<Footprint> Buildings=new(RidgeCapacity.Render.Remembered);
+            private Dictionary<int,Footprint> prior=new(RidgeCapacity.Render.SiteLayerCapacity),
+                next=new(RidgeCapacity.Render.SiteLayerCapacity);
+            internal readonly List<Footprint> Buildings=new(RidgeCapacity.Render.SiteLayerCapacity);
             internal int Last=-1, Sample=-1, Revision, Phase, Spans, Fit;
             internal ulong Cleared;
             internal bool Linked;
+            internal DuelView? Perspective;
 
             internal void Reset(int size,bool keepSources=false)
             {
                 Last=Sample=-1;
+                Perspective=null;
                 windows.Clear();
                 walls.Clear();
                 if(!keepSources) Sources.Clear();
@@ -180,7 +182,7 @@ namespace Crossing
                         var p=RidgeFleetView.FootprintCentre(v.Layout,c);
                         next[c.Id]=new Footprint
                         {
-                            Known=true,Live=true,Tick=v.Tick,X=p.X,Y=p.Y,Kind=c.Kind
+                            Known=true,Live=true,Tick=v.Tick,X=p.X,Y=p.Y,Kind=c.Kind,Owner=c.Seat
                         };
                     }
                 if(v.Layout.FreePlacement)
@@ -190,11 +192,11 @@ namespace Crossing
                     // Never invent a time, or inherit it across a rebuild.
                     foreach(var site in v.Layout.Structures)
                     {
-                        if(site.Seat==v.Seat || next.ContainsKey(site.Id)) continue;
-                        int tick=prior.TryGetValue(site.Id,out var old) ? old.Tick : -1;
+                        if(!v.Player(site.Seat) || site.Seat==v.Seat || next.ContainsKey(site.Id)) continue;
+                        int tick=prior.TryGetValue(site.Id,out var old) && old.Owner==site.Seat && old.Kind==site.Kind ? old.Tick : -1;
                         next[site.Id]=new Footprint
                         {
-                            Known=true,Tick=tick,X=site.X,Y=site.Y,Kind=site.Kind
+                            Known=true,Tick=tick,X=site.X,Y=site.Y,Kind=site.Kind,Owner=site.Seat
                         };
                     }
                 }
@@ -212,7 +214,7 @@ namespace Crossing
             }
         }
 
-        private readonly Survey[] surveys={new Survey(),new Survey()};
+        private Survey[] surveys=Array.Empty<Survey>();
         private readonly RidgeMap.SurveyRays rays=new();
         private Texture2D? mask, ground, ink;
         private readonly Material? overlay;
@@ -366,7 +368,7 @@ namespace Crossing
         {
             // Use the actual oriented hull plus a grid-cell cushion. Its
             // navigation circle includes water on either side of the beam.
-            bool fs=(c.Seat==v.Seat ? v.Own : v.Rival)==Side.FarShore;
+            bool fs=(v.FactionOf(c.Seat))==Side.FarShore;
             float heading=motion!=null && motion.Visible(c.Id) ? motion[c.Id].Heading :
                 RidgeFleetView.Heading(v.Layout,c,0);
             ExposeOriented(c,RidgeFleetView.Beam(c.Kind,fs,c.WorldScale,c.Scale)*500,
@@ -417,12 +419,18 @@ namespace Crossing
             bound=false;
         }
 
-        // Called for the two ordinary seat reports, never for AudienceView.
+        // Only filtered seat reports may update the remembered terrain.
         internal void Observe(DuelView v)
         {
             // Full shares the west seat number. It must never enter a sheet,
             // even if a replay cut arrives out of order.
-            if(v.PublicAudience || !v.Config.Fog || (uint)v.Seat>=surveys.Length) return;
+            if(v.PublicAudience || !v.Config.Fog || !v.Player(v.Seat)) return;
+            if(surveys.Length!=v.SeatCount)
+            {
+                surveys=new Survey[v.SeatCount];
+                for(int i=0;i<surveys.Length;i++) surveys[i]=new Survey();
+                bound=false;
+            }
             var map=v.Layout;
             var sheet=surveys[v.Seat];
             if(!bound || !map.SameSurvey(survey) || v.Tick<sheet.Last)
@@ -432,6 +440,12 @@ namespace Crossing
                 bound=true; survey=map.Survey;
                 CutDisplay();
             }
+            if(sheet.Perspective!=null && !RidgeSelection.SamePerspective(sheet.Perspective,v))
+            {
+                sheet.Reset(image.Length);
+                if(displayed?.Seat==v.Seat) CutDisplay();
+            }
+            sheet.Perspective=v;
             // A small move within a cell keeps the established game-tick
             // cadence. Changed observers or obstacles take effect immediately,
             // including same-tick edits on the deployment desk.
@@ -481,7 +495,7 @@ namespace Crossing
                 x<left || x>OriginX+v.Layout.Margin || y>bottom || y<v.Layout.Top) return 0;
             int i=Math.Min(width-1,(x-left)/Cell),j=Math.Min(height-1,(bottom-y)/Cell);
             var sheet=surveys[v.Seat];
-            if(sheet.Last!=v.Tick) return 0;
+            if(sheet.Last!=v.Tick || sheet.Perspective==null || !RidgeSelection.SamePerspective(sheet.Perspective,v)) return 0;
             int k=j*width+i;
             return (displayed==v ? image[k] : sheet.Sight[k])!=0 ? 2 : sheet.Seen[k]!=0 ? 1 : 0;
         }
@@ -512,7 +526,7 @@ namespace Crossing
             RidgeSpecialistView? specialists=null)
         {
             if(state==null) { Forget(); return; }
-            if(fullMap || state.PublicAudience || !state.Config.Fog || (uint)state.Seat>=surveys.Length)
+            if(fullMap || state.PublicAudience || !state.Config.Fog || !state.Player(state.Seat))
             {
                 CutDisplay();
                 return;
@@ -556,7 +570,7 @@ namespace Crossing
                     }
                     if(!RidgeStats.Mobile(c.Kind))
                     {
-                        var site=new RidgeSite(c);
+                        var site=new RidgeSite(c,bank:v.BankOf(c.Seat));
                         if(site.WorldScale) ExposeOriented(site.X,site.Y,site.LocalHalfX,site.LocalHalfY,site.Heading*.1f);
                         else Expose(site.X,site.Y,site.HalfX,site.HalfY,false);
                         // The bay may straddle the edge of sight. Clear only
@@ -575,7 +589,7 @@ namespace Crossing
                     {
                         var d=c.Scale.Site(c.Kind);
                         float angle=motion!=null && motion.Visible(c.Id) ? motion[c.Id].Heading :
-                            RidgeSpecialistView.Heading(c);
+                            RidgeSpecialistView.Heading(v,c);
                         if(c.Kind==Hull.Parasol && c.Detail.Deployed)
                         {
                             float half=RidgeSpecialistView.Radius(c)*1000;
@@ -613,7 +627,7 @@ namespace Crossing
                 // when its edge is visible and can be attacked. Unmask only
                 // the reported patch. Do not write to sight or explored land.
                 if(v.Layout.Wilds)
-                    for(int bank=0;bank<RidgeMap.Players;bank++)
+                    for(int bank=0;bank<RidgeMap.Banks;bank++)
                     for(int j=0;j<v.Layout.GroveCount;j++)
                     {
                         int feature=RidgeFeature.Grove(bank,j);
@@ -621,8 +635,8 @@ namespace Crossing
                         var wood=v.Layout.Grove(bank,j);
                         Expose(wood.X,wood.Y,Math.Max(0,wood.Width-Cell),Math.Max(0,wood.Depth-Cell),false);
                     }
-                Campus(v,v.HomeWorks,v.Seat,v.Own);
-                Campus(v,v.AwayWorks,1-v.Seat,v.Rival);
+                for(int seat=0;seat<v.SeatCount;seat++)
+                    Campus(v,v.WorksFor(seat),v.BankOf(seat),v.FactionOf(seat));
                 // Write straight into level zero. Do not keep a native alias
                 // past Apply, which rebuilds the complete mist mip chain.
                 var coverage=mask!.GetPixelData<byte>(0).AsSpan();

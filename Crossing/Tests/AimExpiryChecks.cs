@@ -59,7 +59,7 @@ namespace Crossing
             using (var edit=new Scenario.Edit(this))
             {
                 int pitch=Scale.Gap(Hull.Patrol,Hull.Patrol)*2;
-                for (int seat=0;seat<RidgeMap.Players;seat++)
+                for (int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
                 {
                     int left=perSeat, dir=seat==0?1:-1;
                     for(int y=layout.Bottom-pitch;y>layout.Top+pitch && left>0;y-=pitch)
@@ -188,7 +188,7 @@ namespace Crossing
             // even when a previous pass had enough empty queries for reuse.
             var churn=new CandidateGrid();
             churn.AimStats=new AimWork();
-            for (int i=0;i<RidgeMap.Players;i++)
+            for (int i=0;i<RidgeCapacity.PairedSeats;i++)
             {
                 ++Tick;
                 churn.Build(this,RidgePhase.Combat);
@@ -221,7 +221,7 @@ namespace Crossing
             var game=MarchingField(CapacityRules(("fog",0)),false);
             CapacityStart(game);
             game.StageScaleDuel();
-            Require(game.StageSeparatedAims(RidgeCapacity.InitialMobile)==RidgeMap.Players*RidgeCapacity.InitialMobile,
+            Require(game.StageSeparatedAims(RidgeCapacity.InitialMobile)==RidgeCapacity.PairedSeats*RidgeCapacity.InitialMobile,
                 "Incomplete divided field");
             var pair=game.StageAimApproach();
             var work=game.MeasureAims(false);
@@ -249,7 +249,7 @@ namespace Crossing
             {
                 bool dense=field=="dense";
                 int perSeat=field=="maximum"?RidgeCapacity.Mobile:RidgeCapacity.InitialMobile;
-                int requested=perSeat*RidgeMap.Players;
+                int requested=perSeat*RidgeCapacity.PairedSeats;
                 var game=MarchingField(CapacityRules(("fog",1)),dense);
                 CapacityStart(game);
                 game.StageScaleDuel();
@@ -263,7 +263,7 @@ namespace Crossing
                 {
                     game.Step(); reference.Step();
                     Require(game.SaveState().SequenceEqual(reference.SaveState()),$"Aim expiry {field} diverged tick {game.Tick}");
-                    for(int seat=0;seat<RidgeMap.Players;seat++)
+                    for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
                         Require(SeatPacket(game.View(seat)).SequenceEqual(SeatPacket(reference.View(seat))),
                             $"Aim expiry {field} report {seat} changed tick {game.Tick}");
                 }

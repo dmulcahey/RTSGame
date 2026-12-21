@@ -66,8 +66,14 @@ namespace Crossing
         [Serializable] private sealed class StopPlan
         {
             public string sourceSha256 = "";
-            public bool staged = false;
+            public bool staged = false, paired = false;
+            public int seats = 0;
             public StopShot[] shots = Array.Empty<StopShot>();
+            public StopGroup[] privacy = Array.Empty<StopGroup>();
+        }
+        [Serializable] private sealed class StopGroup
+        {
+            public string[] names = Array.Empty<string>();
         }
         [Serializable] private sealed class StopProgress
         {
@@ -78,6 +84,7 @@ namespace Crossing
         {
             public string name = "", action = "", camera = "", isolate = "";
             public int tick = 0, applied = 0, pov = 0, actor = 0;
+            public int owner = -1;
             public float[] pose = Array.Empty<float>();
             public bool inspect = false;
             public int generation = 0, socketY = 0;
@@ -100,11 +107,13 @@ namespace Crossing
                 authority = "", packet = "", camera = "", sky = "", kind = "";
             public int tick, applied, first, last, pov, actor, seat, x, y, heading, serial, through,
                 frame, readback, rendered, settled, focus, rate = Duel.Rate;
-            public bool audience, paused, held;
+            public bool audience, paused, held, paired;
+            public int seats;
             public float distance, fov, near, far, seconds, sun, channel, environment;
             public Vector3 eye, centre, subject;
             public Quaternion rotation, key;
-            public int[] contacts = Array.Empty<int>(), sight = Array.Empty<int>(), events = Array.Empty<int>(),
+            public int[] contacts = Array.Empty<int>(), owners = Array.Empty<int>(),
+                sight = Array.Empty<int>(), events = Array.Empty<int>(),
                 cue = Array.Empty<int>(), plumes = Array.Empty<int>();
             public float[] projection = Array.Empty<float>(), worldToCamera = Array.Empty<float>();
             public ScaleStop? fit;
@@ -252,7 +261,7 @@ namespace Crossing
         {
             var home = Path.Combine(folder, "home");
             if (!Application.isBatchMode || plan.staged || plan.shots.Any(s => s.generation != 0) ||
-                plan.shots[plan.shots.Length-1].pov is not (0 or 1) || Scale <= 0 ||
+                plan.shots[plan.shots.Length-1].pov < 0 || Scale <= 0 ||
                 library == null || library.Folder != Path.Combine(home, "RidgeMatches") ||
                 session != null || watch != null || playingEntry != null || issueDraft != null ||
                 Directory.Exists(library.Folder) || Directory.Exists(Path.Combine(home, MatchLibrary.IssueFolder)))
@@ -354,6 +363,41 @@ namespace Crossing
             }
         }
 
+        // Resolve the entire request before the first switch. A late invalid
+        // seat must not leave a partial set of private captures on disk.
+        private static void CheckStopAudiences(RidgeWatch player, StopPlan plan)
+        {
+            if (plan.seats != 0 && (plan.seats != player.SeatCount || plan.paired != player.Paired))
+                throw new InvalidDataException("Replay roster differs from the sequence.");
+            var byName = new Dictionary<string, StopShot>(StringComparer.OrdinalIgnoreCase);
+            var positions = new Dictionary<(int, int), HashSet<int>>();
+            foreach (var shot in plan.shots)
+            {
+                if (!player.CanObserve(shot.pov) ||
+                    shot.actor != 0 && (uint)shot.owner >= (uint)player.SeatCount)
+                    throw new InvalidDataException("Unavailable viewpoint or subject owner.");
+                byName.Add(shot.name, shot);
+                var key = (shot.tick, shot.applied);
+                if (!positions.TryGetValue(key, out var viewers)) positions.Add(key, viewers = new HashSet<int>());
+                viewers.Add(shot.pov);
+            }
+            var approved = new HashSet<(int, int)>();
+            foreach (var group in plan.privacy ?? Array.Empty<StopGroup>())
+            {
+                var shots = group.names.Select(name => byName[name]).ToArray();
+                if (shots.Length < 2) throw new InvalidDataException("Incomplete privacy group.");
+                var key = (shots[0].tick, shots[0].applied);
+                if (shots.Any(s => (s.tick, s.applied) != key) || shots.Length != positions[key].Count ||
+                    !positions[key].SetEquals(shots.Select(s => s.pov)) ||
+                    shots.Count(s => s.pov != RidgeWatch.All) < 2)
+                    throw new InvalidDataException("Privacy group does not cover the requested perspectives.");
+                approved.Add(key);
+            }
+            foreach (var pair in positions)
+                if (pair.Value.Count(pov => pov != RidgeWatch.All) >= 2 && !approved.Contains(pair.Key))
+                    throw new InvalidDataException("Missing privacy group at a shared replay position.");
+        }
+
         private IEnumerable ReplaySequence(string source, RenderTexture target, Action submit, Func<int> rendered)
         {
             if (Array.IndexOf(Environment.GetCommandLineArgs(),"-ridge-verify-device")>=0) VerifyDevicePanel();
@@ -377,6 +421,7 @@ namespace Crossing
             var player = issues ? new RidgeWatch(archive = OpenIssueReplay(folder, data, plan))
                 : plan.staged ? RidgeWatch.OpenInspection(data, out archive)
                 : new RidgeWatch(archive = RecordedMatch.Decode(data));
+            CheckStopAudiences(player, plan);
             var field = ridge!;
             var camera = field.CameraPath;
             var lens = field.Lens;
@@ -406,8 +451,6 @@ namespace Crossing
             int generation = 0;
             foreach (var shot in plan.shots)
             {
-                if (shot.pov < -1 || shot.pov > 1 || (shot.pov == RidgeWatch.All && !player.CanWatchAll))
-                    throw new InvalidDataException("Unavailable viewpoint.");
                 pending = shot.action + "-" + shot.name;
                 Progress();
                 // Steps emit from the settled lens. A hold must keep that lens
@@ -435,6 +478,10 @@ namespace Crossing
                     view.PublicAudience != (shot.pov == RidgeWatch.All) || shot.pov >= 0 && view.Seat != shot.pov)
                     throw new InvalidDataException("Unexpected replay position or perspective " + pending);
                 var report = view;
+                var actor = shot.actor == 0 ? null : report.Units.SingleOrDefault(u =>
+                    u.Id == shot.actor && u.Seat == shot.owner && u.Health > 0);
+                if (shot.actor != 0 && actor == null)
+                    throw new InvalidDataException("Subject unavailable in the selected report.");
                 acknowledgement = pending;
                 pending = "settle-" + shot.name;
                 Progress();
@@ -449,7 +496,6 @@ namespace Crossing
                     yield return null;
                 }
                 camera.DiagnosticPose = null;
-                var actor = shot.actor == 0 ? null : report.Units.Single(u => u.Id == shot.actor && u.Health > 0);
                 session?.Begin(shot, player, field, report, industry, actor);
                 if (!direct) camera.Start(report, shot.camera == "overview");
                 if (shot.camera == "pose" || shot.camera == "subject")
@@ -510,10 +556,12 @@ namespace Crossing
                         board = report.Layout.Code, rules = report.Config.Digest, tick = player.Tick,
                         first = player.FirstAtTick, applied = player.Applied, last = player.LastAtTick,
                         pov = watchPov, audience = report.PublicAudience, held = player.PlaybackPaused, paused = report.Paused,
+                        seats = player.SeatCount, paired = player.Paired,
                         through = report.EffectsThrough, serial = report.EventSerial, cue = effects.StopCues(),
                         plumes = shot.action is "seek" or "switch" ? effects.StopPlumes(report) : Array.Empty<int>(),
                         events = report.Events.Select(e => e.Serial).ToArray(),
                         contacts = report.Units.Select(u => u.Id).ToArray(),
+                        owners = report.Units.Select(u => u.Seat).ToArray(),
                         sight = report.Units.Select(u => report.PublicAudience ? -1 : field.SurveyState(report, u.X, u.Y)).ToArray(),
                         frame = draw, readback = Time.frameCount, rendered = submitted, settled = stable,
                         seconds = field.UnitTime, camera = shot.camera, focus = camera.FocusId,

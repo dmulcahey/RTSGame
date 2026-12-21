@@ -74,6 +74,26 @@ namespace Crossing
             return WatchDigest(bytes.ToArray()).ToUpperInvariant();
         }
 
+        private void PreserveWorkload(RidgeWatchWorkload workload, int cycle, int pov, StreamWriter receipts)
+        {
+            var live = watch ?? throw new InvalidOperationException("Missing staged Watch.");
+            var journal = audienceCapture ?? throw new InvalidOperationException("Missing staged journal.");
+            if (live.Playback || watchPov != pov || view == null || view.Tick != live.Tick ||
+                (view.PublicAudience ? RidgeWatch.All : view.Seat) != pov)
+                throw new InvalidDataException("The displayed staged perspective changed.");
+            // The same validator compares the live journal's canonical body, including
+            // all decisions and their acceptance, with the .NET cut. DEFLATE may differ.
+            var history = workload.Validate(live, journal);
+            var full = live.Observe(RidgeWatch.All);
+            var bytes = history.Encode();
+            File.WriteAllBytes(Path.Combine(Setting("OUTPUT"), $"cycle-{cycle}.rcm"), bytes);
+            receipts.WriteLine(FormattableString.Invariant(
+                $"{cycle},{history.StartTick},{history.EndTick},{live.Applied},{live.Winner},{watchPov},{live.SpeedTenths},{history.Staged},{workload.Controller},{workload.Decisions},{workload.Controllers},{workload.Moved(full)},{workload.EventDelta(full)},{workload.Mobile(full)},{history.FinalFingerprint},{workload.FullDigest(full)},{workload.CanonicalHash},{WatchDigest(bytes)}"));
+            receipts.Flush();
+            audienceCapture = null;
+            journal.Dispose();
+        }
+
         // The optional Atlas overlay is installed only in a disposable diagnostic project.
         partial void PrepareSequence(string source, RenderTexture target, Action submit,
                                      Func<int> rendered, ref IEnumerable? sequence);
@@ -83,16 +103,31 @@ namespace Crossing
             string folder = Setting("OUTPUT");
             int cycles = int.Parse(Setting("CYCLES")), ticks = int.Parse(Setting("TICKS"));
             var replay = Environment.GetEnvironmentVariable("CROSSING_WATCH_REPLAY");
+            var source = Environment.GetEnvironmentVariable("CROSSING_WATCH_WORKLOAD");
             bool lobby = replay == null && Setting("LOBBY") == "1";
             var board = RidgeMap.Reference;
-            if (replay == null)
+            int starts = 0;
+            RidgeWatchWorkload? workload = null;
+            if (source != null)
             {
-                int seed = int.Parse(Setting("SEED"));
-                bool compact = Setting("COMPACT") == "1";
-                board = RidgeWatch.LiveBoard(seed, compact, lobby);
+                if (replay != null || lobby || Setting("VERIFY_LIVE_ISSUES") != "0" || Setting("RECORD") != "1" ||
+                    Setting("VIEW") is "west" or "east" || int.Parse(Setting("WARMUP_TICKS")) != ticks)
+                    throw new InvalidDataException("A staged workload needs dedicated live cycles.");
+                workload = RidgeWatchWorkload.Read(source, int.Parse(Setting("ACTIVE")), int.Parse(Setting("SEATS")), ticks);
+                if (workload.SourceSha256 != Setting("SOURCE_SHA256") || workload.CanonicalHash != Setting("CANONICAL_HASH"))
+                    throw new InvalidDataException("The staged input changed.");
             }
-            int starts = int.Parse(Setting("STARTS"));
-            side = Setting("WEST") == "FarShore" ? Side.FarShore : Side.Custodians;
+            else
+            {
+                if (replay == null)
+                {
+                    int seed = int.Parse(Setting("SEED"));
+                    bool compact = Setting("COMPACT") == "1";
+                    board = RidgeWatch.LiveBoard(seed, compact, lobby);
+                }
+                starts = int.Parse(Setting("STARTS"));
+                side = Setting("WEST") == "FarShore" ? Side.FarShore : Side.Custodians;
+            }
             var lens = ridge!.Lens;
             // URP inherits an offscreen target's format for the intermediate scene.
             // Match the ordinary PC camera so emission survives until grading.
@@ -129,7 +164,12 @@ namespace Crossing
                 if (camera == lens && camera.targetTexture == texture) rendered++;
             }
             RenderPipelineManager.endCameraRendering += Rendered;
-            int pov = Setting("VIEW") switch { "west" => 0, "east" => 1, _ => RidgeWatch.All };
+            int pov = Setting("VIEW") switch
+            {
+                "west" => 0, "east" => 1, "all" => RidgeWatch.All,
+                string token when int.TryParse(token,out int seat) && seat>=0 => seat,
+                _ => throw new InvalidDataException("Unknown Watch perspective.")
+            };
             if (Environment.GetEnvironmentVariable("CROSSING_WATCH_SEQUENCE") != null)
             {
                 IEnumerable? sequence = null;
@@ -160,38 +200,58 @@ namespace Crossing
                 var samples = new FrameSample[Math.Max(32768, capacity)];
                 using var draws = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Draw Calls Count");
                 using var triangles = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Triangles Count");
+                using var receipts = workload == null ? null : new StreamWriter(Path.Combine(folder, "workload.csv"));
+                receipts?.WriteLine("cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,moved,events,mobile,finalFingerprint,fullHash,canonicalHash,recordingSha256");
                 using (var states = new StreamWriter(Path.Combine(folder, "seats.csv")))
                 using (var memory = new StreamWriter(Path.Combine(folder, "memory.csv")))
                 using (var frames = new StreamWriter(Path.Combine(folder, "frames.csv")))
                 {
-                    states.WriteLine("cycle,tick,winner,west,east");
+                    states.WriteLine("cycle,tick,winner,seat,hash");
                     memory.WriteLine("cycle,stage,tick,allocated,reserved,monoUsed,collections");
                     frames.WriteLine("cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,draws,triangles,stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs");
                     // Cycle zero warms shaders and caches. No forced collections.
                     for (int cycle = 0; cycle <= cycles; cycle++)
                     {
                         int used = 0;
-                        int target = cycle == 0 ? warmup : ticks;
+                        int target = workload?.EndTick ?? (cycle == 0 ? warmup : ticks);
                         int nextProgress = Duel.Rate * 60;
                         lastFrame = 0;
-                        watch = RidgeWatch.LiveControl(side, board, starts);
+                        if (workload == null)
+                            watch = RidgeWatch.LiveControl(side, board, starts);
+                        else
+                        {
+                            // Open the same pre-decision checkpoint for every cycle. The
+                            // normal worker runs the computers, never a prerecorded cursor.
+                            watch = workload.Open(out audienceCapture);
+                            board = watch.Observe(RidgeWatch.All).Layout;
+                            if (watch.Playback || watch.Tick != workload.StartTick || watch.Applied != 0 ||
+                                watch.DisplayFingerprint != workload.OpeningFingerprint)
+                                throw new InvalidDataException("Incorrect staged opening.");
+                        }
+                        if(!watch.CanObserve(pov)) throw new InvalidDataException("Viewer is outside the live roster.");
                         watch.LiveStop = target;
                         if (cycle == 0)
                         {
+                            string origin = workload == null
+                                ? $"west={side} starts={starts} seed={Setting("SEED")} compact={Setting("COMPACT")}"
+                                : $"seed={workload.Seed} active={workload.Active} startTick={watch.Tick} firstApplied={watch.Applied} openingFingerprint={workload.OpeningFingerprint} sourceSha256={workload.SourceSha256}";
                             File.WriteAllLines(Path.Combine(folder, "player.txt"), new[] {
                                 Application.unityVersion, Application.buildGUID, SystemInfo.deviceModel,
                                 SystemInfo.graphicsDeviceName, SystemInfo.graphicsDeviceVersion,
                                 QualitySettings.names[QualitySettings.GetQualityLevel()],
                                 $"vSync={QualitySettings.vSyncCount} target={Application.targetFrameRate} size={texture.width}x{texture.height}",
-                                $"board={board.Code} pov={pov} west={side} starts={starts} rules={watch.RulesDigest}",
-                                $"lobby={lobby} speedTenths={speed} rate={Duel.Rate} warmupTicks={warmup} survey={board.BoardVersion} seed={Setting("SEED")} compact={Setting("COMPACT")}",
+                                $"board={board.Code} pov={pov} rules={watch.RulesDigest} seats={watch.SeatCount} paired={watch.Paired} draw={RidgeOutcome.Draw}",
+                                $"lobby={lobby} speedTenths={speed} rate={Duel.Rate} warmupTicks={warmup} survey={board.BoardVersion} {origin}",
                                 $"graphics={SystemInfo.renderingThreadingMode} workers={Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerCount}",
                                 $"cpuTimerFrequency={FrameTimingManager.GetCpuTimerFrequency()}"
                             });
                         }
-                        if (Environment.GetEnvironmentVariable("CROSSING_WATCH_RECORD") == "1")
-                            audienceCapture = watch.StartRecording();
-                        watch.Advance((1000000L + Duel.Rate - 1) / Duel.Rate);
+                        if (workload == null)
+                        {
+                            if (Environment.GetEnvironmentVariable("CROSSING_WATCH_RECORD") == "1")
+                                audienceCapture = watch.StartRecording();
+                            watch.Advance((1000000L + Duel.Rate - 1) / Duel.Rate);
+                        }
                         SwitchReport(pov);
                         SetWatchSpeed(speed);
                         if (pov >= 0) WatchBase(pov);
@@ -227,9 +287,18 @@ namespace Crossing
                             yield return null;
                         }
                         MemoryPoint(memory, cycle, "active", watch.Tick);
-                        states.WriteLine($"{cycle},{watch.Tick},{watch.Winner},{PacketHash(watch.PrivateReport(0))},{PacketHash(watch.PrivateReport(1))}");
+                        for (int seat = 0; seat < watch.SeatCount; ++seat)
+                        {
+                            var report = watch.PrivateReport(seat);
+                            if (report.PublicAudience || report.Seat != seat || report.Tick != watch.Tick ||
+                                report.Winner != watch.Winner || report.SeatCount != watch.SeatCount)
+                                throw new InvalidDataException("Mismatched final Watch report.");
+                            states.WriteLine(FormattableString.Invariant(
+                                $"{cycle},{report.Tick},{report.Winner},{seat},{PacketHash(report)}"));
+                        }
                         states.Flush();
-                        PreserveWatch($"cycle-{cycle}.rcm");
+                        if (workload == null) PreserveWatch($"cycle-{cycle}.rcm");
+                        else PreserveWorkload(workload, cycle, pov, receipts!);
                         Leave();
                         for (int idle = 0; idle < 30; idle++) { Render(); yield return null; }
                         MemoryPoint(memory, cycle, "idle", 0);

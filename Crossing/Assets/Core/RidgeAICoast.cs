@@ -11,7 +11,7 @@ namespace Crossing
         private sealed partial class RidgeOpponent
         {
             // Sample the continuous shoreline nearest the working party. The
-            // same exact shoreline and placement probes apply to either seat.
+            // same exact shoreline and placement probes apply to every seat.
             private static List<ShoreSite> Beaches(RidgeCoast sea,int bank,int x,int y,bool dock)
             {
                 var options=new List<ShoreSite>();
@@ -51,11 +51,12 @@ namespace Crossing
                 bool funded,Func<int,Directive,bool> apply,out bool paid)
             {
                 var v=plan.View;
+                int homeBank=v.BankOf(v.Seat);
                 paid=false;
                 if(workers.Length<2 || plan.Team.Any(u=>u.State==Work.Fell)) return null;
                 bool Eligible(Contact c)=>!c.Placement && c.WorkTicks==0 && c.Duty==Duty.Off && !c.RouteHeld &&
                     (c.State is Work.Idle or Work.Gather or Work.Move) && RidgeFelling.Ready(c) &&
-                    (c.X<OriginX)==(v.Seat==0);
+                    (c.X<OriginX)==(homeBank==0);
                 var crew=workers.Where(Eligible).OrderBy(c=>c.Y).ThenBy(c=>c.Id).FirstOrDefault();
                 if(crew==null) return null;
 
@@ -65,7 +66,7 @@ namespace Crossing
                 {
                     for(int id=RidgeFeature.Fixed;id<v.Features.Length;id++)
                     {
-                        if(!RidgeFelling.Visible(v,id) || RidgeFeature.Bank(id)!=v.Seat) continue;
+                        if(!RidgeFelling.Visible(v,id) || RidgeFeature.Bank(id)!=homeBank) continue;
                         var wood=RidgeFeature.Woodlot(v.Layout,id);
                         if(wood.Y>sea.ShelfTop || Distance(crew,wood.X,wood.Y)>Squared(sea.Pier.ExitDistance))
                             continue;
@@ -75,7 +76,7 @@ namespace Crossing
                             return wood.X+wood.Width>=box.L && wood.X-wood.Width<=box.R &&
                                 wood.Y+wood.Depth>=box.T && wood.Y-wood.Depth<=box.B;
                         }
-                        if(!Beaches(sea,v.Seat,wood.X,wood.Y,false).Any(OpensBeach)) continue;
+                        if(!Beaches(sea,homeBank,wood.X,wood.Y,false).Any(OpensBeach)) continue;
                         var cut=RidgeFelling.Preview(v,crew.Id,id);
                         if(cut.Allowed && !plan.UnderFire(cut.X,cut.Y) &&
                             apply(v.Seat,new Directive(Maneuver.ClearSite,crew.Id,id))) return crew;
@@ -101,7 +102,7 @@ namespace Crossing
                     }
                     return Math.Sqrt(Distance(crew,p.Service.X,p.Service.Y))+2*leg;
                 }
-                foreach(var p in Beaches(sea,v.Seat,crew.X,crew.Y,true).OrderBy(Cost))
+                foreach(var p in Beaches(sea,homeBank,crew.X,crew.Y,true).OrderBy(Cost))
                 {
                     int heading=v.Layout.WorldScale ? p.Heading : 0;
                     if(Blockaded(plan,p) || plan.UnderFire(p.Service.X,p.Service.Y) || plan.UnderFire(p.Berth.X,p.Berth.Y) ||
@@ -250,7 +251,7 @@ namespace Crossing
                     // justify Gather. Cutter sweeps continue after depletion.
                     var nodes=Enumerable.Range(v.Layout.DrySites,v.Layout.SiteTotal-v.Layout.DrySites)
                         .Where(i=>patrol ? v.Layout.WetNode(i) : Shoal(v,i))
-                        .OrderBy(i=>patrol ? v.Layout.Site(i).Seat==v.Seat : !v.Observed(i))
+                        .OrderBy(i=>patrol ? v.Layout.Site(i).Seat==v.BankOf(v.Seat) : !v.Observed(i))
                         .ThenBy(i=>Distance(boat,v.Layout.Site(i).X,v.Layout.Site(i).Y));
                     foreach(int id in nodes)
                     {
@@ -309,14 +310,15 @@ namespace Crossing
                 bool loaded=plan.Occupants.Contains(ferry.Id);
                 if(!loaded && YieldBerth(v,ferry,apply)) return null;
                 bool moored=RidgeFleet.TryRamp(v.Layout,ferry.X,ferry.Y,out var here);
-                int bank=loaded ? RidgeSeats.Rival(v.Seat) : v.Seat;
+                int homeBank=v.BankOf(v.Seat);
+                int bank=loaded ? 1-homeBank : homeBank;
                 if(loaded && moored && here.Region==bank && !ferry.BlockedExit) return null;
-                var guard=army.Where(c=>c.Kind==Hull.Patrol && (c.X<OriginX)==(v.Seat==0) &&
+                var guard=army.Where(c=>c.Kind==Hull.Patrol && (c.X<OriginX)==(homeBank==0) &&
                     c.EscortId==0 && c.State is Work.Idle or Work.Move)
                     .OrderBy(c=>Distance(c,ferry.X,ferry.Y)).FirstOrDefault();
                 if(!loaded)
                 {
-                    if(guard==null || army.Count(c=>c.Kind==Hull.Patrol && (c.X<OriginX)==(v.Seat==0))<2)
+                    if(guard==null || army.Count(c=>c.Kind==Hull.Patrol && (c.X<OriginX)==(homeBank==0))<2)
                         return null;
                     if(moored && here.Region==bank && !plan.UnderFire(here.Landing.X,here.Landing.Y) &&
                         apply(v.Seat,new Directive(Maneuver.Shelter,guard.Id,ferry.Id))) return guard;

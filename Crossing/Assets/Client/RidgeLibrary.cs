@@ -139,7 +139,7 @@ namespace Crossing
             if(session!=null || library==null || LibraryBusy || !entry.CanWatch) return;
             if(practice)
             {
-                if(watch==null || !watch.Playback || entry!=playingEntry || tick!=watch.Tick ||
+                if(watch==null || !watch.Playback || !watch.CanPractice || entry!=playingEntry || tick!=watch.Tick ||
                     applied!=watch.Applied || tick==0 || watch.Winner>=0) return;
             }
             else if(!libraryOpen || entry!=Highlighted || !entry.CanResume) return;
@@ -312,6 +312,10 @@ namespace Crossing
                 "Local copies stay on this Mac. Saving again always creates a separate entry.",16,libraryNote.Length>0 ? Amber : Quiet);
         }
 
+        private static string MatchResult(int winner,bool paired) =>
+            winner==RidgeOutcome.Playing ? "In progress" : winner==RidgeOutcome.Draw ? "Draw" :
+            !paired ? $"Player {winner+1} won" : winner==0 ? "West won" : "East won";
+
         private void DrawMatchSummary(MatchEntry entry,float x,float y)
         {
             ui.Label(x,y+8,MatchKind(entry).ToUpperInvariant(),entry.CanWatch ? Mint : Amber,434);
@@ -329,13 +333,14 @@ namespace Crossing
                 ui.Fit(new Rect(x+129,y+offset,305,35),value,17,White,true,TextAnchor.MiddleRight);
             }
             Row(129,"Map","Ridge "+entry.Board);
-            Row(166,"West",NameOf(entry.West));
+            if(entry.Paired) Row(166,"West",NameOf(entry.West));
+            else Row(166,"Players",entry.SeatCount.ToString());
             Row(203,"Play time",ElapsedPlay(entry.EndTick)+"  ·  Tick "+entry.EndTick.ToString("N0"));
             Row(240,"Result",entry.Draft.Count>0 ? $"Paused · {entry.Draft.Count} pending" :
-                entry.CanResume ? "In progress" : entry.Winner==2 ? "Draw" : entry.Winner==0 ? "West won" : "East won");
+                MatchResult(entry.Winner,entry.Paired));
             ui.Text(new Rect(x,y+292,434,54),entry.CanResume ?
                 "Resume solo play or review earlier orders.\nTry a different decision from any playable tick." :
-                "Watch the match, then choose Practice to\ncommand the west side against the AI.",16,Quiet);
+                entry.Paired ? "Watch the match, then choose Practice to\ncommand the west side against the AI." : "Watch the recorded match.",16,Quiet);
             if(entry.CanResume)
                 ui.Button(new Rect(x,y+362,204,53),"Resume solo",()=>EnterPosition(entry),true,!LibraryBusy);
             ui.Button(new Rect(x+(entry.CanResume ? 216 : 0),y+362,entry.CanResume ? 218 : 434,53),

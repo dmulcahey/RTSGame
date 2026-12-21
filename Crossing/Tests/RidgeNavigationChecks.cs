@@ -214,35 +214,34 @@ namespace Crossing
             walls[1]=above;
             Check(map,walls,0,-28);
 
-            // A detached report can replace a public site in place without
-            // changing its broad box. The exact size and body still apply.
+            // Replace only the site generation. The broad test box is unchanged.
             RidgeSite Site(int y)=>new RidgeSite(1,0,Hull.Base,x,y,1,2,worldScale:true);
             var known=map.WithSites(new[] { Site(-31) });
-            var report=known.DetachedSites();
+            var report=known;
             var lots=Enumerable.Repeat(centre,report.Terrain().Length+1).ToArray();
             lots[^1]=(x-3,-35,x+3,-24);
             Check(report,lots,0,-28);
             Check(report,lots,0,-28);
             Check(report,lots,1,28);
             Check(report,lots,1,28);
-            report.Structures[0]=Site(-30);
+            report=report.WithSites(new[]{Site(-30)});
             Check(report,lots,0,28);
             Check(known,lots,0,-28);
-            report.Structures[0]=Site(-31);
+            report=report.WithSites(new[]{Site(-31)});
             Check(report,lots,0,-28);
 
             // The all-zero value has no rotation axes. Even a point with
             // the same public dimensions has a real orientation. Keep the
             // same broad box so a stale exact edge would remain visible.
             var point=new RidgeSite(0,0,Hull.Base,0,0,0,0);
-            var edited=map.WithSites(new[] { point }).DetachedSites();
+            var edited=map.WithSites(new[] { point });
             var boxes=Enumerable.Repeat((-20,-20,20,20),edited.Terrain().Length+1).ToArray();
             boxes[^1]=(-1,-31,1,-28);
             Check(edited,boxes,0,-28,axis:0);
             Check(edited,boxes,0,-28,axis:0);
-            edited.Structures[0]=default;
+            edited=edited.WithSites(new[]{default(RidgeSite)});
             Check(edited,boxes,0,28,axis:0);
-            edited.Structures[0]=point;
+            edited=edited.WithSites(new[]{point});
             Check(edited,boxes,0,-28,axis:0);
 
             // Equal wall arrays can belong to different bridge snapshots.
@@ -257,7 +256,7 @@ namespace Crossing
             Require(first!=null && Across(open)?.SequenceEqual(first)==true &&
                 Across(open.WithPassages(0))==null && Across(open)?.SequenceEqual(first)==true,
                 "A blocked crossing reused another map's route");
-            Console.WriteLine("PASS exact corner ties, traffic, clearance and detached site edits");
+            Console.WriteLine("PASS exact corner ties, traffic, clearance and immutable site replacements");
         }
 
         private static void RouteClearance()

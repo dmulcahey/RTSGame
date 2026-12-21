@@ -8,13 +8,54 @@ namespace Crossing
     // rule. A paid ticket occupies its crew slot until exit or cancellation.
     public static class RidgeCapacity
     {
+        // The public lobby and physical storage profile are paired. The
+        // separate participant bound is checked against each aggregate reader.
+        public const int PairedSeats = 2, Participants = 8;
         public const int InitialMobile = RidgeCapacityData.InitialMobile;
         public const int ObserverFloor = RidgeCapacityData.ObserverFloor;
         public const int Mobile = RidgeCapacityData.Mobile, Queue = Mobile, Sites = RidgeCapacityData.Sites;
-        public const int Contacts = RidgeMap.Players * (Mobile + Sites);
-        public const int Walkers = RidgeMap.Players * Mobile;
+        public const int Contacts = RidgeCapacity.PairedSeats * (Mobile + Sites);
+        public const int Walkers = RidgeCapacity.PairedSeats * Mobile;
+        // One byte counts additional stale reports on the wire. Live sites
+        // already travel as contacts and use a separate per-owner allowance.
         public const int Remembered = byte.MaxValue;
         public const int Outer = RidgeMap.MaxPassages - RidgeMap.PassageCount;
+
+        public readonly struct SiteLimits
+        {
+            public readonly int Live, Layer;
+            public SiteLimits(RidgeMap map,int seats,bool paired)
+            {
+                if(seats<PairedSeats || seats>Participants || paired && seats!=PairedSeats)
+                    throw new ArgumentOutOfRangeException(nameof(seats));
+                Live=seats*(map.WorldScale ? map.Scale.Profile.Sites : RidgeConfig.MaxBuildingsPerSide);
+                // Paired recordings retain their original combined memory
+                // budget and eviction order, including historical surveys.
+                Layer=!map.WorldScale ? 4*RidgeConfig.MaxBuildingsPerSide : paired ? Remembered : Live+Remembered;
+            }
+
+            public int WithMemory(int live) => Math.Min(Layer,live+Remembered);
+            public bool Fits(int live,int stale) =>
+                (uint)live<=Live && (uint)stale<=Remembered && live+stale<=Layer;
+        }
+
+        // Every participant can fill its own site allowance. Reserve enough
+        // aggregate space for the entire configured population at admission.
+        // A shared-control selection can span the admitted mobile roster.
+        public static int MobilePerSeat(int count,RidgeCapacityProfile profile)
+        {
+            if(count<PairedSeats || count>Participants) throw new ArgumentOutOfRangeException(nameof(count));
+            int total=Math.Min(Math.Min(profile.Contacts,Contacts),
+                Math.Min(Save.Contacts,Math.Min(Wire.Contacts,Render.Contacts)));
+            int mobile=Math.Min(profile.Walkers,Math.Min(Walkers,Render.Walkers));
+            return Math.Min(mobile/count,total/count-profile.Sites);
+        }
+
+        internal static bool Admits(int count,RidgeConfig config,RidgeCapacityProfile profile) =>
+            config.Capacity>=1+config.StartingWorkers+config.StartingGuards &&
+            config.Capacity<=MobilePerSeat(count,profile) && count*profile.Sites<=Render.SiteCapacity &&
+            count*profile.Sites+Remembered<=Math.Min(Save.SiteLayerCapacity,
+                Math.Min(Wire.SiteLayerCapacity,Render.SiteLayerCapacity));
 
         // Roster limits can be much larger than a worker thread's stack.
         // Fill the requested slice before reading. Keep the sole lease local
@@ -43,22 +84,27 @@ namespace Crossing
         public static class Save
         {
             public const int Mobile = RidgeCapacityData.SaveMobile, Sites = RidgeCapacityData.SaveSites;
-            public const int Contacts = RidgeMap.Players * (Mobile + Sites), Queue = Mobile;
+            public const int Contacts = RidgeCapacity.PairedSeats * (Mobile + Sites), Queue = Mobile;
             public const int Orders = RidgeCapacityData.SaveOrders, Remembered = RidgeCapacityData.SaveRemembered;
+            public const int SiteLayerCapacity = Participants * Sites + Remembered;
         }
 
         public static class Wire
         {
             public const int Mobile = RidgeCapacityData.WireMobile, Sites = RidgeCapacityData.WireSites;
-            public const int Contacts = RidgeMap.Players * (Mobile + Sites);
+            public const int Contacts = RidgeCapacity.PairedSeats * (Mobile + Sites);
             public const int Orders = RidgeCapacityData.WireOrders, Remembered = RidgeCapacityData.WireRemembered;
+            public const int SiteLayerCapacity = Participants * Sites + Remembered;
         }
 
         public static class Render
         {
             public const int Sites = RidgeCapacityData.RenderSites, Remembered = RidgeCapacityData.RenderRemembered;
-            public const int Walkers = RidgeMap.Players * RidgeCapacityData.RenderMobile;
-            public const int Contacts = Walkers + RidgeMap.Players * Sites;
+            public const int Walkers = RidgeCapacity.PairedSeats * RidgeCapacityData.RenderMobile;
+            public const int Contacts = Walkers + RidgeCapacity.PairedSeats * Sites;
+            public const int SiteCapacity = Participants * Sites;
+            public const int SiteLayerCapacity = SiteCapacity + Remembered;
+            // Selection may include allies with explicit control grants.
             public const int Apertures = RidgeCapacityData.RenderApertures;
             public const int DrawBatch = RidgeCapacityData.RenderDrawBatch;
         }
@@ -94,8 +140,8 @@ namespace Crossing
         public int Mobile { get; }
         public int Sites { get; }
         public int Queue => Mobile;
-        public int Contacts => RidgeMap.Players * (Mobile + Sites);
-        public int Walkers => RidgeMap.Players * Mobile;
+        public int Contacts => RidgeCapacity.PairedSeats * (Mobile + Sites);
+        public int Walkers => RidgeCapacity.PairedSeats * Mobile;
         public int PlanBudget => PlanRow.OrdersPerActor * Mobile;
         public string Identity { get; }
 
@@ -112,7 +158,7 @@ namespace Crossing
             Identity = FormattableString.Invariant(
                 $"capacity/{Version}/{RidgeCapacity.InitialMobile}/{RidgeCapacity.Sites}/{opening}/{Sites}");
             if (Mobile >= RidgeCapacity.InitialMobile &&
-                (Mobile < RidgeCapacity.Mobile || Mobile > RidgeCapacity.Render.Apertures))
+                (Mobile < RidgeCapacity.Mobile || Walkers > RidgeCapacity.Render.Walkers))
                 Identity += FormattableString.Invariant($"/limit/{Mobile}");
         }
 

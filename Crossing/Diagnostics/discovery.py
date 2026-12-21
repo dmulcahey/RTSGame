@@ -6,6 +6,7 @@ import coverage_registry
 import pairs
 import trends
 import runner
+import watch_stops as stops
 
 
 def suites(assembly):
@@ -117,7 +118,11 @@ def analyze(root, cases, reference=None):
                 for row in alerts:
                     observations.append(dict(row, measured=True))
             if report["kind"] == "terminal":
-                winners[str(report["winner"])] += 1
+                case = runner.read(path / "case.json")
+                winner = stops.outcome(report["winner"], *stops.case_roster(case))
+                if winner == -1:
+                    raise ValueError("Missing terminal outcome")
+                winners[str(winner)] += 1
         if "auditHash" in report:
             omitted += runner.read(path / "audit.json")["omitted"]
         for row in observations:
@@ -159,8 +164,9 @@ def finish(root, groups, repeats, reference=None):
     summary = runner.read(root / "collection.json")
     outcomes = ", ".join(f"{n} {kind}" for kind, n in summary["outcomes"].items())
     winners = summary["winners"]
+    wins = [f"Seat {seat} wins {winners[seat]}" for seat in sorted(winners) if seat != "draw"]
     lines = ["# Watch discovery", "", f"{summary['count']} original runs · {outcomes}",
-             f"West wins {winners.get('0', 0)} · East wins {winners.get('1', 0)} · Draws {winners.get('2', 0)}",
+             " · ".join([*wins, f"Draws {winners.get('draw', 0)}"]),
              f"Omitted lead details {summary['omitted']}. Counts cover retained evidence only.",
              "", "## Investigation queue", "", "P1 incidents precede P2 leads. Replay verifies recurrence, not cause.", ""]
     if not groups and not summary["cohortCount"]:

@@ -341,7 +341,7 @@ namespace Crossing
 
         internal static Exception Timeout(Duel game, string expected)
         {
-            var states = new[] {0,1}.Select(seat =>
+            var states = Enumerable.Range(0, game.SeatCount).Select(seat =>
             {
                 var view = game.View(seat);
                 var lines = view.Units.Where(u => u.Seat == seat && (u.Queued > 0 || u.State == Work.Blocked))

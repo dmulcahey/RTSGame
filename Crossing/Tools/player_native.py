@@ -10,6 +10,25 @@ BUNDLE = Path("Assets/Plugins/CrossingWindow.bundle")
 RECEIPT = Path("Builds/Tools/CrossingWindow.sha")
 
 
+def verify_player(contents):
+    """Check the actual Apple silicon IL2CPP package before accepting or measuring it."""
+    data = contents / "Resources/Data"
+    native = contents / "Frameworks/GameAssembly.dylib"
+    metadata = data / "il2cpp_data/Metadata/global-metadata.dat"
+    for path in (contents / "MacOS/The Crossing", contents / "Frameworks/UnityPlayer.dylib", native):
+        if path.is_symlink() or not path.is_file() or subprocess.check_output(
+                ["/usr/bin/lipo", "-archs", str(path)], text=True).strip() != "arm64":
+            raise ValueError(f"Expected a thin arm64 player binary at {path}")
+    if any((data / "Managed" / name).exists() for name in ("Assembly-CSharp.dll", "Crossing.Core.dll", "Crossing.Link.dll")):
+        raise ValueError("Ambiguous Mac player has both native and Mono game assemblies")
+    if metadata.is_symlink() or not metadata.is_file():
+        raise ValueError("Missing IL2CPP metadata")
+    with metadata.open("rb") as stream:
+        if stream.read(4) != b"\xaf\x1b\xb1\xfa" or len(stream.read(4)) != 4:
+            raise ValueError("Invalid IL2CPP metadata")
+    return native, metadata
+
+
 def check(root=ROOT, record=False):
     paths = [root / "Tools/pointer.sh", root / "Tools/player_native.py",
              *sorted((root / "Native").glob("*.[cm]")), root / BUNDLE]
@@ -37,6 +56,12 @@ def check(root=ROOT, record=False):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--player" and sys.argv[2] in ("Stage", "Diagnostics"):
+        try:
+            verify_player(ROOT / "Builds" / sys.argv[2] / "The Crossing.app/Contents")
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            sys.exit(f"Rebuild the Apple silicon IL2CPP player. {error}")
+        sys.exit(0)
     if sys.argv[1:] not in ([], ["--record"]):
         sys.exit("Use Tools/pointer.sh [--check]")
     try:

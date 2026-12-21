@@ -131,7 +131,7 @@ namespace Crossing
             }
             // SetPixels32 coordinates begin at bottom left. Map Y grows south.
             var area = new Rect(0,0,w,h);
-            for (int side=0;side<RidgeMap.Players;side++)
+            for (int side=0;side<RidgeMap.Banks;side++)
             foreach (var (x,y,tx,ty) in (source.FreePlacement ? source : map).Roads(side))
             {
                 var a = InsetPoint(map,area,x,y);
@@ -180,9 +180,9 @@ namespace Crossing
             return new Rect(ui.W-w-FieldMargin,top,w,height+42);
         }
 
-        private void InsetTeam(Vector2 point,bool own,float size)
+        private void InsetTeam(Vector2 point,bool own,float size,Color? tint=null)
         {
-            if (own) ui.Fill(Center(point,size),Mint);
+            if (own) ui.Fill(Center(point,size),tint??Mint);
             else
             {
                 ui.Fill(new Rect(point.x-size*.5f,point.y-1,size,2),Coral);
@@ -190,12 +190,13 @@ namespace Crossing
             }
         }
 
-        private void InsetBearing(RidgeMap map,Rect box,Contact actor,Vector2 at,bool own,bool chosen)
+        private void InsetBearing(DuelView report,Rect box,Contact actor,Vector2 at,bool own,bool chosen)
         {
+            var map=report.Layout;
             bool mobile=RidgeStats.Mobile(actor.Kind);
             if(mobile && !chosen) return;
             var tint=chosen ? White : own ? Mint : Coral;
-            float angle=ridge!.CameraPath.Bearing(actor)*Mathf.Deg2Rad;
+            float angle=ridge!.CameraPath.Bearing(report,actor)*Mathf.Deg2Rad;
             Vector2 forward=new Vector2(Mathf.Sin(angle),-Mathf.Cos(angle));
             Vector2 right=new Vector2(-forward.y,forward.x);
             if(!mobile)
@@ -283,7 +284,7 @@ namespace Crossing
                 {
                     string age=record.Tick<0 ? "last report" : $"seen {Mathf.Max(0,v.Tick-record.Tick)/Duel.Rate}s ago";
                     ui.Fill(tip,Panel);
-                    ui.Text(tip,$"{RidgeTitle(record.Kind,v.Rival)} · {age}",14,Quiet,false,TextAnchor.MiddleCenter);
+                    ui.Text(tip,$"{RidgeTitle(record.Kind,v.FactionOf(record.Owner))} · {age}",14,Quiet,false,TextAnchor.MiddleCenter);
                 }
             }
         }
@@ -305,7 +306,7 @@ namespace Crossing
             InsetTeam(new Vector2(left+6,row),true,7);
             ui.Text(new Rect(left+16,row-12,41,24),watch==null ? "You" : SeatName(v.Seat),14,White);
             InsetTeam(new Vector2(left+61,row),false,9);
-            ui.Text(new Rect(left+71,row-12,42,24),watch==null ? "Rival" : SeatName(1-v.Seat),14,White);
+            ui.Text(new Rect(left+71,row-12,42,24),v.SeatCount!=RidgeCapacity.PairedSeats ? "Others" : watch==null ? "Rival" : SeatName(v.Hostile(0) ? 0 : 1),14,White);
             // A separate compass column keeps the arrow off both names and
             // clear of the terrain, even with the narrowest survey open.
             float north=frame.xMax-110;
@@ -375,7 +376,7 @@ namespace Crossing
             }
             // Only legacy fixed lanes have public end markings. A movable
             // works icon comes exclusively from this seat's current report.
-            for (int side=0;side<RidgeMap.Players;side++)
+            for (int side=0;side<RidgeMap.Banks;side++)
             {
                 if(map.Extended && !map.FreePlacement)
                 {
@@ -387,12 +388,15 @@ namespace Crossing
                     ui.Edge(Center(a,large ? 12 : 8),Quiet);
                     ui.Edge(Center(b,large ? 12 : 8),Quiet);
                 }
-                var report=side==v.Seat?v.HomeWorks:v.AwayWorks;
+            }
+            for(int side=0;side<v.SeatCount;side++)
+            {
+                var report=v.WorksFor(side);
                 if(report.Phase!=SitePhase.None)
                 {
-                    var work=report.Point(map,side);
+                    var work=report.Point(map,v.BankOf(side));
                     var pos=InsetPoint(map,box,work.X,work.Y);
-                    InsetTeam(pos,side==v.Seat,large?9:6);
+                    InsetTeam(pos,!v.Hostile(side),large?9:6,ReportTint(v,side));
                     if(report.Health==0) ui.Fill(Center(pos,4),Ink);
                 }
             }
@@ -417,10 +421,10 @@ namespace Crossing
                 var at = InsetPoint(map,box,position.X,position.Y);
                 float size = RidgeStats.Mobile(actor.Kind) ? (large ? 4 : 3) : (large ? 8 : 6);
                 if (!own) size+=3;
-                if(map.WorldScale) InsetBearing(map,box,actor,at,own,own && selected.Contains(actor.Id));
+                if(map.WorldScale) InsetBearing(v,box,actor,at,!v.Hostile(actor.Seat),RidgeSelection.CanSelect(v,actor) && selected.Contains(actor.Id));
                 if (own && selected.Contains(actor.Id)) ui.Edge(Center(at,size+4),White);
                 ui.Fill(Center(at,size+1),Ink);
-                InsetTeam(at,own,size);
+                InsetTeam(at,!v.Hostile(actor.Seat),size,ReportTint(v,actor.Seat));
             }
             // White corner marks locate the camera's aim even on steep grades.
             var centre = ridge!.CameraPath.SurveyCentre;

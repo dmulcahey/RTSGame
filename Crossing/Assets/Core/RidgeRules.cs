@@ -41,15 +41,15 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        private readonly int[] rare = new int[2];
-        private readonly int[] alloyFraction=new int[2], rareFraction=new int[2];
+        private readonly int[] rare;
+        private readonly int[] alloyFraction, rareFraction;
         private readonly int[] remaining;
 
         private Unit RidgeAdd(int seat, Hull kind, (int X, int Y) point, RidgeConfig? stats=null,int heading=0)
         {
-            var u = new Unit(nextId[seat], seat, kind, point.X, point.Y, sides[seat]) { Stats=stats, Heading=heading };
+            var u = new Unit(AllocateId(seat), seat, kind, point.X, point.Y, sides[seat]) { Stats=stats, Heading=heading };
             RidgeApplyStats(u);
-            u.FaceX=seat==0?1000:-1000;
+            u.FaceX=BankOf(seat)==0?1000:-1000;
             if(kind==Hull.Dock)
             {
                 if(layout.Coast==null || !layout.Coast.TryDock(point.X,point.Y,out var shore,heading:layout.WorldScale ? heading : null))
@@ -59,18 +59,24 @@ namespace Crossing
             if(kind==Hull.Heavy) u.Rounds=Config.Magazine;
             if(RidgeStats.Mobile(kind)) u.SalvageBasis=Config.Price(kind);
             units.Add(u);
-            nextId[seat] += 2;
             return u;
         }
 
         // Extraction, public availability and visibility are independent.
         private readonly int[] mined;
+        private bool AssignedSeam(int node)
+        {
+            foreach(int pad in homePads)
+                if(node==RidgeLayout.HomeNode(pad)) return true;
+            return false;
+        }
+
         private void RefreshSeams()
         {
             for(int i=0;i<remaining.Length;i++)
             {
                 var site=layout.Site(i);
-                remaining[i] = !layout.Active(Config,i) || site.Type==0 && i!=RidgeLayout.HomeNode(homePads[site.Seat])
+                remaining[i] = !layout.Active(Config,i) || site.Type==0 && !AssignedSeam(i)
                     ? 0 : Math.Max(0,layout.Deposit(Config,i)-mined[i]);
             }
         }
@@ -79,7 +85,7 @@ namespace Crossing
         {
             RefreshSeams();
             StartWorks();
-            for (int seat = 0; seat < 2; seat++)
+            for (int seat = 0; seat < SeatCount; seat++)
             {
                 if(layout.FreePlacement) { SetupHomestead(seat); continue; }
                 RidgeAdd(seat, Hull.Lead, layout.StartAt(seat, homePads[seat], 0));
@@ -90,7 +96,7 @@ namespace Crossing
                 {
                     bool worker = i <= RidgeLayout.SlotCount;
                     if (worker ? i > Config.StartingWorkers : i - RidgeLayout.SlotCount > Config.StartingGuards)
-                        nextId[seat] += 2;
+                        AllocateId(seat);
                     else
                         RidgeAdd(seat, worker ? Hull.Worker : Hull.Patrol, layout.StartAt(seat, homePads[seat], i));
                 }
@@ -103,7 +109,7 @@ namespace Crossing
             if (order.Action == Maneuver.Concede)
             {
                 if (order.Unit != 0 || order.X != 0 || order.Y != 0) return false;
-                Winner = 1 - seat;
+                Withdraw(seat);
                 return true;
             }
             if (order.Action == Maneuver.Commit)
@@ -117,7 +123,7 @@ namespace Crossing
                     deploymentConflict=layout.WorldScale && DeploymentConflict();
                     if(deploymentConflict)
                     {
-                        plans[0]=plans[1]=0;
+                        Array.Clear(plans,0,plans.Length);
                         return true;
                     }
                     ObserveBuildings();
@@ -277,6 +283,11 @@ namespace Crossing
         {
             EnterPhase(RidgePhase.Clock);
             Tick++;
+            // A snapshot can have zero, one or many readers. Advance every
+            // history once, before any new events or reports for this tick.
+            foreach (var events in recentShots) BattleEvent.Expire(events, Tick);
+            if (audience != null)
+                foreach (var events in audience) BattleEvent.Expire(events, Tick);
             if(RidgeTactics.Light(Config,Tick)<RidgeTactics.Light(Config,Tick-1)) RetireEvents();
             EnterPhase(RidgePhase.Grid);
             GridStep();
@@ -314,9 +325,9 @@ namespace Crossing
             ShelterStep();
             EnterPhase(RidgePhase.Escort);
             EscortStep();
-            if(survivors==3) { EnterPhase(RidgePhase.Works); WorksStep(); }
+            if(Contested(survivors & ActiveMask)) { EnterPhase(RidgePhase.Works); WorksStep(); }
             EnterPhase(RidgePhase.Observation);
-            if(layout.FreePlacement && layout.Extended && Config.WorksEnabled) RefreshBuildings();
+            if(layout.FreePlacement && CampusReport.Enabled(Participants.Paired,layout,Config)) RefreshBuildings();
             else ObserveBuildings();
             EnterPhase(RidgePhase.Allocation);
             GridAllocate();
@@ -325,15 +336,13 @@ namespace Crossing
                 if(unit.Seat==0 && unit.Kind==Hull.Base) grid[0].Held[unit.Id]=1;
 #endif
             EnterPhase(RidgePhase.Victory);
-            if (survivors != 3)
-            {
-                Winner = survivors == 0 ? 2 : survivors - 1;
-                return;
-            }
+            Settle(survivors);
+            if(Winner>=0) return;
 
             EnterPhase(RidgePhase.Economy);
-            for (int seat=0;seat<RidgeMap.Players;seat++)
+            for (int seat=0;seat<SeatCount;seat++)
             {
+                if(!InPlay(seat)) continue;
                 CivicStep(seat);
                 FarStep(seat);
                 HarvestStep(seat);
@@ -352,15 +361,20 @@ namespace Crossing
                 else if (u.Training.Count != 0 && GridRuns(u)) RidgeProduce(u);
             }
             EnterPhase(RidgePhase.Research);
-            for (int seat=0;seat<2;seat++)
+            for (int seat=0;seat<SeatCount;seat++)
             {
+                if(!InPlay(seat)) continue;
                 AdvanceStudy(seat);
                 // A permanent district becomes known only after a friendly observer
                 // has actually seen the occupied site. Do this in simulation time.
                 if(layout.FreePlacement) continue;
-                var p = layout.Pad(homePads[1 - seat]);
-                if (discovered[seat] < 0 && Config.Fog && RidgeVisible(seat,p.X,p.Y))
-                    discovered[seat] = homePads[1 - seat];
+                if(discovered[seat]>=0 || !Config.Fog) continue;
+                for(int owner=0;owner<SeatCount;++owner)
+                {
+                    if(!Hostile(seat,owner)) continue;
+                    var p=layout.Pad(homePads[owner]);
+                    if(RidgeVisible(seat,p.X,p.Y)) discovered[seat]=homePads[owner];
+                }
             }
             EnterPhase(RidgePhase.FinalObservation);
             ObserveBuildings();
@@ -371,7 +385,7 @@ namespace Crossing
             if (RidgeDeadPosition())
             {
                 deadPosition = true;
-                Winner = 2;
+                Winner = RidgeOutcome.Draw;
             }
         }
 
@@ -488,7 +502,7 @@ namespace Crossing
                     {
                         0 => (a, b), 1 => (-b, a), 2 => (-a, -b), _ => (b, -a)
                     };
-                    int x = producer.RallyX + (child.Seat == 0 ? dx : -dx) * 1800;
+                    int x = producer.RallyX + (BankOf(child.Seat) == 0 ? dx : -dx) * 1800;
                     int y = producer.RallyY + dy * 1800;
                     if (layout.FreePlacement && !RidgeConvoy.Fits(TravelFor(child.Seat),child.Kind,x,y) ||
                         Assigned(child, x, y) || !TravelFor(producer.Seat).Clear(producer.RallyX, producer.RallyY, x, y) ||
@@ -612,7 +626,7 @@ namespace Crossing
             if(worker.AmmoPack>0) return false;
             if ((uint)node >= remaining.Length || !layout.Active(Config,node) || layout.WetNode(node)) return false;
             var site = layout.Site(node);
-            if ((site.Seat != worker.Seat || layout.CoastNode(node)) && !RidgeVisible(worker.Seat,site.X,site.Y)) return false;
+            if ((site.Seat != BankOf(worker.Seat) || layout.CoastNode(node)) && !RidgeVisible(worker.Seat,site.X,site.Y)) return false;
             if (site.Type == 0 && site.Seat == worker.Seat && node != RidgeLayout.HomeNode(homePads[worker.Seat])) return false;
             // Hidden depletion must not be revealed by order acceptance.
             if (remaining[node] == 0 && worker.Cargo == 0 &&
@@ -748,7 +762,7 @@ namespace Crossing
                 worker.Standby=Standby.Ready;
                 return;
             }
-            if(worker.Receiver>=0 && worker.Duty==Duty.Off && !Committed(worker) && FrontierCampus.Applies(layout,worker.Seat,worker.X,worker.Y,target.X,target.Y))
+            if(worker.Receiver>=0 && worker.Duty==Duty.Off && !Committed(worker) && FrontierCampus.Applies(layout,BankOf(worker.Seat),worker.X,worker.Y,target.X,target.Y))
             {
                 WaitNorth(worker,target.X,target.Y);
                 return;
@@ -883,31 +897,54 @@ namespace Crossing
         {
             var site=layout.Site(node);
             observed=false;
-            if(all && site.Type==0 && node!=RidgeLayout.HomeNode(homePads[site.Seat]) ||
-                opening && site.Seat!=seat) return -1;
+            if(all && site.Type==0 && !AssignedSeam(node) ||
+                opening && site.Seat!=BankOf(seat)) return -1;
             observed=all || SeesPoint(seat,site.X,site.Y,sight);
             if(observed) return remaining[node];
-            if(site.Seat!=seat || layout.CoastNode(node)) return -1;
+            if(site.Seat!=BankOf(seat) || layout.CoastNode(node)) return -1;
             return layout.Active(Config,node) && (site.Type!=0 ||
                 node==RidgeLayout.HomeNode(homePads[seat])) ? layout.Deposit(Config,node) : 0;
         }
 
-        // Contact fields before applying viewer-specific target, grid and
-        // passage rules. An opponent only gets the observed projection.
-        private Contact DescribeActor(Unit u,int seat)
+        // Only these value columns are common to every observer who can
+        // actually see the row. Firing targets still need membership checks.
+        private readonly struct Identity
         {
-            bool owner=u.Seat==seat;
-            int x = u.MapX, y = u.MapY;
-            var c = new Contact
+            internal readonly int Id, Seat;
+            internal readonly Hull Kind;
+            internal Identity(Unit actor) { Id=actor.Id; Seat=actor.Seat; Kind=actor.Kind; }
+        }
+
+        private readonly struct Pose
+        {
+            internal readonly int X,Y,FaceX,FaceY,Heading;
+            internal Pose(Unit actor)
             {
-                Id = u.Id, Seat = u.Seat, Kind = u.Kind, X = x, Y = y,
-                WorldScale=layout.WorldScale, Scale=Scale, Faction=sides[u.Seat], Heading=u.Heading,
-                Detail = owner ? u.Detail : u.Detail.Observed(u.Kind),
-                FaceX=u.FaceX, FaceY=u.FaceY,
-                Health = u.Health, Maximum = u.Maximum, TargetX = x, TargetY = y,
-                FiringAt = u.FiringAt, BuildTicks = u.BuildTicks,
-                FieldStage=FieldStatus(u),
-                Pad = RidgeStats.Mobile(u.Kind) ? -1 : u.Pad
+                X=actor.MapX; Y=actor.MapY; FaceX=actor.FaceX; FaceY=actor.FaceY; Heading=actor.Heading;
+            }
+        }
+
+        private readonly struct Condition
+        {
+            internal readonly int Health,Maximum,FiringAt,BuildTicks,FieldStage,Pad;
+            internal Condition(Duel game,Unit actor)
+            {
+                Health=actor.Health; Maximum=actor.Maximum; FiringAt=actor.FiringAt;
+                BuildTicks=actor.BuildTicks; FieldStage=game.FieldStatus(actor); Pad=actor.Pad;
+            }
+        }
+
+        private Contact DescribeActor(Unit u,int seat,in Identity identity,in Pose pose,in Condition state)
+        {
+            bool owner=identity.Seat==seat;
+            var c = new Contact(Scale)
+            {
+                Id=identity.Id, Seat=identity.Seat, Kind=identity.Kind, X=pose.X, Y=pose.Y,
+                WorldScale=layout.WorldScale, Faction=sides[identity.Seat], Heading=pose.Heading,
+                Detail=owner ? u.Detail : u.Detail.Observed(identity.Kind),
+                FaceX=pose.FaceX, FaceY=pose.FaceY, Health=state.Health, Maximum=state.Maximum,
+                TargetX=pose.X, TargetY=pose.Y, FiringAt=state.FiringAt, BuildTicks=state.BuildTicks,
+                FieldStage=state.FieldStage, Pad=owner || !RidgeStats.Mobile(identity.Kind) ? state.Pad : -1
             };
             if(RidgeFabrication.Product(u.Kind)!=default) ObserveAssembly(u,c,seat);
             if (owner)
@@ -952,7 +989,6 @@ namespace Crossing
                     c.PlannedY=u.PlannedY;
                     c.FoundationId=Math.Max(0,u.Foundation);
                 }
-                c.Pad = u.Pad;
                 c.RouteHeld=u.RouteHeld;
                 c.EscortId=u.EscortId;
                 c.Scrap=u.Scrap;
@@ -967,25 +1003,90 @@ namespace Crossing
             return c;
         }
 
-        private Contact[] DescribeOwners()
+        private Contact DescribeActor(Unit actor,int seat) =>
+            DescribeActor(actor,seat,new Identity(actor),new Pose(actor),new Condition(this,actor));
+
+        // The writer freezes the match through the join. No report retains
+        // these columns, their unfiltered indices, or a mutable Unit. Only
+        // authorized rows escape. The last reader owns their lifetime.
+        private sealed class Publication
         {
-            var rows=new Contact[units.Count];
-            for(int i=0;i<rows.Length;i++)
+            private readonly Identity[] identities;
+            private readonly Pose[] poses;
+            private readonly Condition[] states;
+            private readonly int[]? scouts;
+            private readonly Contact[] owners;
+
+            internal Publication(Duel game,MapSight sight,bool opening)
             {
-                var u=units[i];
-                rows[i]=DescribeActor(u,u.Seat);
+                int count=game.units.Count;
+                identities=new Identity[count];
+                poses=new Pose[count];
+                states=new Condition[count];
+                owners=new Contact[count];
+                // Materialize ordered groups before any ObserverScan. The
+                // only producer of emitter scratch is the writer below.
+                _=game.units.Sites;
+                for(int i=0;i<count;++i)
+                {
+                    var actor=game.units[i];
+                    identities[i]=new Identity(actor);
+                    poses[i]=new Pose(actor);
+                    states[i]=new Condition(game,actor);
+                    owners[i]=game.DescribeActor(actor,actor.Seat,identities[i],poses[i],states[i]);
+                    // A concealed scout can borrow a signal grid and mutate
+                    // its jammer selection. Resolve scouts on the writer.
+                    if(actor.Kind!=Hull.Scout || opening) continue;
+                    scouts??=new int[count];
+                    for(int seat=0;seat<game.SeatCount;++seat)
+                        if(game.Disclosed(seat,actor,sight)) scouts[i]|=1<<seat;
+                }
             }
-            return rows;
+
+            internal bool Visible(Duel game,int seat,int i,bool opening,MapSight sight)
+            {
+                ref readonly var actor=ref identities[i];
+                if(opening && actor.Seat!=seat || states[i].Health<=0) return false;
+                if(game.CanSeeThrough(seat,actor.Seat)) return true;
+                if(actor.Kind==Hull.Scout && !opening) return (scouts![i] & (1<<seat))!=0;
+                // Each viewer has exclusive selection scratch. Bypass both
+                // the shared hint lookup and the corresponding hint write.
+                ref readonly var pose=ref poses[i];
+                return game.Detect(seat,game.units[i],
+                    sight.Near(game.SensorBounds(pose.X,pose.Y,actor.Kind)),remember:false);
+            }
+
+            internal Contact Project(Duel game,int seat,int i) =>
+                identities[i].Seat==seat ? owners[i] :
+                    game.DescribeActor(game.units[i],seat,identities[i],poses[i],states[i]);
+
+            // Transfer once, after all private selections joined. Full can
+            // replace slots while the original owner rows stay read-only.
+            internal Contact[] Full => owners;
         }
 
-        private DuelView RidgeView(int seat,bool all=false,ReadOnlySpan<Contact> owners=default)
+        private DuelView RidgeView(int seat,bool all=false,bool watch=false)
         {
             bool opening=layout.FreePlacement && !BothReady && !all;
-            bool shared=!owners.IsEmpty;
             var sensors=all || opening ? null : PrepareSensors(seat);
             var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
+            var result=PrepareView(seat,all,opening,watch,sight,null);
+            FinishView(result,false,sight);
+            return result;
+        }
+
+        private DuelView PrepareView(int seat,bool all,bool opening,bool watch,MapSight sight,Publication? cut)
+        {
             Contact[] contacts;
-            if(all) contacts=shared ? owners.ToArray() : DescribeOwners();
+            if(all)
+            {
+                if(cut!=null) contacts=cut.Full;
+                else
+                {
+                    contacts=new Contact[units.Count];
+                    for(int i=0;i<contacts.Length;++i) contacts[i]=DescribeActor(units[i],units[i].Seat);
+                }
+            }
             else
             {
                 // Compact only the visible indices. The same low-bit walk
@@ -998,8 +1099,8 @@ namespace Crossing
                 for(int i=0;i<units.Count;i++)
                 {
                     var u=units[i];
-                    if(opening && u.Seat!=seat) continue;
-                    if(!Disclosed(seat,u,sight,i)) continue;
+                    if(cut!=null ? !cut.Visible(this,seat,i,opening,sight) :
+                        opening && u.Seat!=seat || !Disclosed(seat,u,sight,i)) continue;
                     active[i>>5]|=1u<<(i&31);
                     count++;
                 }
@@ -1011,8 +1112,7 @@ namespace Crossing
                     while(bits!=0)
                     {
                         int i=(k<<5)+RidgeBits.TakeBit(ref bits);
-                        var u=units[i];
-                        contacts[dst++]=shared && u.Seat==seat ? owners[i] : DescribeActor(u,seat);
+                        contacts[dst++]=cut!=null ? cut.Project(this,seat,i) : DescribeActor(units[i],seat);
                     }
                 }
             }
@@ -1028,7 +1128,7 @@ namespace Crossing
                 PublicAudience=all, Map = map, Tick = Tick, Seat = seat, Winner = Winner, Plan = plans[seat],
                 DeploymentConflict=deploymentConflict,
                 KeepAlloy=keepAlloy[seat], KeepRare=keepRare[seat],
-                Layout = layout, HomePad = homePads[seat], RivalHomePad = opening ? -1 : !all && Config.Fog ? discovered[seat] : homePads[1-seat],
+                Layout = layout, HomePad = homePads[seat],
                 Doctrine = study[seat].Branch, Siege = study[seat].Siege, Fit=study[seat].Fit,
                 NetworkReady=LinkedSites(seat),NetworkBuilt=study[seat].Linked,NetworkActive=NetworkOn(seat),
                 StudyPaidAlloy=study[seat].Paid,StudyPaidRare=study[seat].PaidRare,
@@ -1036,19 +1136,26 @@ namespace Crossing
                 Delivered = study[seat].Delivered, DeliveredRare = study[seat].Rare,
                 Research = study[seat].Id, ResearchSite = study[seat].Site,
                 ResearchTicks = study[seat].Left, ResearchTotal = study[seat].Total,
-                Own = sides[seat], Rival = sides[1 - seat], Stock = stock[seat], Rare = rare[seat],
-                Units = contacts, Remaining = amounts, ObservedSeams=observed, Events = all ? Array.Empty<BattleEvent>() : RidgeEvents(seat),
-                HomeWorks=ReportWorks(seat,seat),AwayWorks=opening ? default : all ? works[1-seat] : ReportWorks(seat,1-seat,sight),
+                Own = sides[seat], Stock = stock[seat], Rare = rare[seat],
+                Units = contacts, Remaining = amounts, ObservedSeams=observed, Events = all || watch ? Array.Empty<BattleEvent>() : RidgeEvents(seat),
+                HomeWorks=ReportWorks(seat,seat),
                 Features=SurveyFeatures(seat,all,sight), EventSerial = shotSerial[seat], EffectsThrough = retiredEffects[seat],
                 Config = Config, FutureStats=futureStats??Config, Solo = Solo, Paused = Paused, DeadPosition = deadPosition, ConfigRevision = ConfigRevision
             };
-            result.RedactTargets(shared);
+            result.RedactTargets(cut!=null);
+            DescribeParticipants(result,opening,all,sight);
             result.Cancelled=cancelledJobs[seat];
             CrewHistory(result);
             ShelterView(result);
-            GridView(result,all,shared,sight);
-            EngineeringView(result,all,sight);
             return result;
+        }
+
+        // These two consumers borrow the writer's grid budget and passage
+        // history. Retire their scratch before processing the next viewer.
+        private void FinishView(DuelView result,bool shared,MapSight sight)
+        {
+            GridView(result,result.PublicAudience,shared,sight);
+            EngineeringView(result,result.PublicAudience,sight);
         }
     }
 }

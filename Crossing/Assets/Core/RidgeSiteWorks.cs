@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using static Crossing.RidgeLayout;
 
 namespace Crossing
@@ -17,7 +18,7 @@ namespace Crossing
                 StartX=x;StartY=y;X=x;Y=y;Turns=turns;
             }
         }
-        private readonly ShopTrip?[] shopTrips=new ShopTrip?[RidgeMap.Players];
+        private readonly ShopTrip?[] shopTrips;
 
         // No private obstacles enter order acceptance. A hidden unit is an
         // obstruction only on physical contact, never a remote placement probe.
@@ -42,7 +43,7 @@ namespace Crossing
         }
 
         internal static bool IndustryOverlap(RidgeSite lot,DuelView view,Contact unit)=>
-            IndustryOverlap(lot,unit.Seat==view.Seat?view.Own:view.Rival,unit.Kind,unit.X,unit.Y,unit.Heading);
+            IndustryOverlap(lot,view.FactionOf(unit.Seat),unit.Kind,unit.X,unit.Y,unit.Heading);
 
         private bool WorksRoute(Unit crew,int x,int y)
         {
@@ -98,7 +99,7 @@ namespace Crossing
                 return true;
             }
             if((Tick+crew.Id)%(Rate/2)==0 && (!(crew.Path?.Count>0) || crew.Stalled>=Rate))
-                AssignWorksFace(crew,lot,k.Door(layout,crew.Seat));
+                AssignWorksFace(crew,lot,k.Door(layout,BankOf(crew.Seat)));
             return false;
         }
 
@@ -127,7 +128,7 @@ namespace Crossing
 
         private bool SiteWorks(int seat,Directive order)
         {
-            if(!layout.FreePlacement || order.Action!=Maneuver.SiteWorks) return false;
+            if(!InPlay(seat) || !layout.FreePlacement || order.Action!=Maneuver.SiteWorks) return false;
             ref var k=ref works[seat];
             if(k.Health<=0 || k.Builder!=0 || k.Committed) return false;
             bool shop=sides[seat]==Side.FarShore;
@@ -190,7 +191,7 @@ namespace Crossing
         // A wide body cannot take a walker-sized bridge or cut across a gate.
         private static Stack<(int X,int Y)>? ShopRoute(RidgeMap known,RidgeSite target,int x,int y)
         {
-            var other=Array.FindAll(known.Supports,p=>p.Id!=target.Id);
+            var other=known.Supports.Where(p=>p.Id!=target.Id).ToArray();
             var map=known.WithSites(known.Structures,other);
             // A rotated rig can fit beside an obstacle even when its broad
             // box cannot. Try the exact straight sweep before routing around.

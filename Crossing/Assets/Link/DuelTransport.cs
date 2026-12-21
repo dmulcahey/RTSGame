@@ -9,12 +9,14 @@ namespace Crossing
     // codec describes the filtered position, including owner-only data.
     internal static class DuelTransport
     {
-        internal const byte Report = 5, OrderFailure = 6, Gzip = 7, Changes = 8;
+        // The negotiated change tag also identifies the delta layout. Refuse
+        // offers for the former fixed-size header before assigning a seat.
+        internal const byte Report = 5, OrderFailure = 6, Gzip = 7, Changes = 9;
         internal const int CommandBytes = sizeof(int) + sizeof(long) + DuelWire.OrderBytes;
         // This fixed-width identity is public. It excludes presentation fits
         // and is sent once at admission, never with individual frames.
         private static readonly byte[] Physical = System.Text.Encoding.ASCII.GetBytes(RidgeScale.Default.PhysicalRevision);
-        internal static readonly int CapabilityBytes = 4 * sizeof(int) + 3 * sizeof(byte) + Physical.Length;
+        internal static readonly int CapabilityBytes = 5 * sizeof(int) + 3 * sizeof(byte) + Physical.Length;
         // The declared output and source are both bounded before allocation.
         // Reserve an envelope for rules, geography, roster and ordered events
         // in addition to every contact carrying a full legal directive queue.
@@ -27,6 +29,7 @@ namespace Crossing
             w.Write(RidgeCapacity.Mobile);
             w.Write(RidgeCapacity.Sites);
             w.Write(RidgeCapacity.Wire.Orders);
+            w.Write(RidgeCapacity.Participants);
             w.Write(gzip ? Changes : Report);
             policy ??= ReportPolicy.Standard;
             w.Write(checked((byte)policy.Depth));
@@ -37,6 +40,7 @@ namespace Crossing
         internal static bool Compatible(BinaryReader r, out bool gzip, out ReportPolicy policy)
         {
             int version = r.ReadInt32(), mobile = r.ReadInt32(), sites = r.ReadInt32(), maximum = r.ReadInt32();
+            int participants = r.ReadInt32();
             byte mode = r.ReadByte();
             gzip = mode == Changes;
             int depth = r.ReadByte(), percent = r.ReadByte();
@@ -44,6 +48,7 @@ namespace Crossing
             policy = valid ? new ReportPolicy(depth, percent) : ReportPolicy.Standard;
             bool physical = true;
             foreach (byte expected in Physical) physical &= r.ReadByte() == expected;
+            if (participants != RidgeCapacity.Participants) return false;
             return valid && physical && (gzip || mode == Report) && version == RidgeCapacity.Default.Version && mobile == RidgeCapacity.Mobile &&
                 sites == RidgeCapacity.Sites && maximum == RidgeCapacity.Wire.Orders;
         }
@@ -93,6 +98,7 @@ namespace Crossing
         internal static void WriteReport(BinaryWriter w, int epoch, long revision, DuelView view,
             BattleEvent[] events, long through, (long Sequence, RidgeOrderResult Result)[] outcomes)
         {
+            if (outcomes.Length > DuelOrders.OutcomeLimit) throw new InvalidDataException();
             if (view.Layout.WorldScale && view.Layout.Scale.PhysicalRevision != RidgeScale.Default.PhysicalRevision)
                 throw new InvalidDataException("This match does not use the negotiated physical catalogue.");
             w.Write(Report);
@@ -163,12 +169,16 @@ namespace Crossing
                 history = new ReportHistory(policy);
                 updates = (policy ?? ReportPolicy.Standard).Percent != 0;
             }
-            private int viewer = -1;
+            // A retained byte reference may predate an elimination. Validation
+            // still belongs to the latest publication, including after a miss.
+            private int viewer = -1, active;
+            private bool CurrentAudience(DuelView? previous) =>
+                previous != null && previous.Seat == viewer && previous.ActiveMask == active;
             internal long Acknowledge => history.Find(Revision) == null ? 0 : Revision;
 
             internal DuelView? Update(BinaryReader r, DuelView? previous)
             {
-                if (!updates || previous == null || previous.Seat != viewer) throw new InvalidDataException();
+                if (!updates || !CurrentAudience(previous)) throw new InvalidDataException();
                 var raw = ReportChanges.Apply(r,Epoch,viewer,Revision,history,out long next);
                 if (raw == null) { history.Clear(); return null; }
                 using var body = new BinaryReader(new MemoryStream(raw,false));
@@ -212,7 +222,8 @@ namespace Crossing
                 int epoch = r.ReadInt32();
                 long revision = r.ReadInt64(), through = r.ReadInt64();
                 int count = r.ReadInt32();
-                if (epoch <= 0 || Epoch != 0 && epoch != Epoch || revision <= Revision ||
+                if (epoch <= 0 || Epoch != 0 && (epoch != Epoch || !CurrentAudience(previous)) ||
+                    revision <= Revision ||
                     (uint)count > DuelOrders.OutcomeLimit || through < count || through - count != received)
                     throw new InvalidDataException();
                 if (r.ReadByte() != DuelWire.Playing) throw new InvalidDataException();
@@ -248,6 +259,7 @@ namespace Crossing
                 if (viewer != -1 && viewer != view.Seat) throw new InvalidDataException();
                 if (!bounded) history.Clear();
                 viewer = view.Seat;
+                active = view.ActiveMask;
                 Epoch = epoch;
                 Revision = revision;
                 received = through;

@@ -79,7 +79,7 @@ namespace Crossing
     {
         private readonly Dictionary<string,RidgeSize> names = new(StringComparer.Ordinal);
         private readonly Dictionary<string,RidgeScaleFit> components = new(StringComparer.Ordinal);
-        private readonly RidgeSize[,] roles = new RidgeSize[RidgeMap.Players,(int)Hull.Mover+1];
+        private readonly RidgeSize[,] roles = new RidgeSize[(int)Side.FarShore+1,(int)Hull.Mover+1];
         private readonly int[] sweeps = new int[(int)Hull.Mover+1];
         private readonly Lazy<int[][]> gaps;
         private readonly int[] turning = new int[(int)Hull.Mover+1];

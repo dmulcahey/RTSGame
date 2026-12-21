@@ -16,7 +16,7 @@ namespace Crossing
         internal static (int tick, bool incident, string detail, object evidence)
             Run(int seat, bool blocked, Action<int> beat, string reproduce)
         {
-            if ((uint)seat >= RidgeMap.Players) throw new ArgumentOutOfRangeException(nameof(seat));
+            if ((uint)seat >= RidgeCapacity.PairedSeats) throw new ArgumentOutOfRangeException(nameof(seat));
             (int tick, bool incident, string detail, object evidence) result = default;
             string name = "route/" + (blocked ? "blocked" : "detour") + "/" + seat;
             try

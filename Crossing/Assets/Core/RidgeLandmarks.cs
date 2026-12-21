@@ -44,9 +44,9 @@ namespace Crossing
             int dy = crane.LocalHalfY + shape.Depth / 2 + 2 * RidgeSite.Access;
             foreach (var side in LandingSides)
             {
-                var (x,y) = crane.ToWorld(side.X * dx * (crane.Seat == 0 ? 1 : -1),side.Y * dy);
+                var (x,y) = crane.ToWorld(side.X * dx * crane.Forward,side.Y * dy);
                 if (LiftReach(crane.X, crane.Y, x, y))
-                    yield return new RidgeSite(crane.WorldScale,id,crane.Seat,payload,x,y,crane.Heading,crane.Scale);
+                    yield return new RidgeSite(crane.WorldScale,id,crane.Seat,payload,x,y,crane.Heading,crane.Scale,crane.Bank);
             }
         }
 
@@ -60,7 +60,7 @@ namespace Crossing
             if((uint)order.Heading>=3600 || !view.Layout.Contains(order.X2,order.Y2) ||
                 !LiftReach(crane.X,crane.Y,order.X2,order.Y2))
                 return "Choose a position within the crane's reach.";
-            var lot=new RidgeSite(true,d.Load,mover.Seat,d.Payload,order.X2,order.Y2,order.Heading,view.Layout.Scale);
+            var lot=new RidgeSite(true,d.Load,mover.Seat,d.Payload,order.X2,order.Y2,order.Heading,view.Layout.Scale,view.BankOf(mover.Seat));
             return RidgeSiting.ForPlacement(view,lot).Fits(lot) ? "" : "The building needs supported, unobstructed ground.";
         }
 
@@ -86,10 +86,10 @@ namespace Crossing
             var c = Array.Find(v.Units, item => item.Id == id && ReadySite(v, item, Hull.Crane));
             if (c == null) return false;
             if (v.Layout.WorldScale && !cautious) return true;
-            var site = new RidgeSite(c);
+            var site = new RidgeSite(c,v.BankOf(c.Seat));
             foreach (var enemy in v.Units)
             {
-                if (enemy.Seat == v.Seat || enemy.Health <= 0 || enemy.BuildTicks > 0) continue;
+                if (!v.Hostile(enemy.Seat) || enemy.Health <= 0 || enemy.BuildTicks > 0) continue;
                 if (OnApron(site, enemy.Kind, enemy.X, enemy.Y)) return false;
                 if (v.Config.Damage(enemy.Kind) == 0) continue;
                 if (v.Layout.WorldScale)
@@ -386,7 +386,7 @@ namespace Crossing
         {
             var site = SiteOf(crane);
             foreach (var enemy in units)
-                if (enemy.Seat != crane.Seat && enemy.Health > 0 && enemy.BuildTicks == 0 &&
+                if (Hostile(crane.Seat,enemy.Seat) && enemy.Health > 0 && enemy.BuildTicks == 0 &&
                     (RidgeActions.OnApron(site, enemy.Kind, enemy.X, enemy.Y) ||
                         enemy.Damage > 0 && InFireRange(enemy, crane)) &&
                     RidgeVisible(crane.Seat, enemy)) return true;
@@ -402,7 +402,7 @@ namespace Crossing
             var d = mover.Detail;
             var site = SiteOf(crane);
             var map = PassagePlan(mover, mover.X, mover.Y);
-            var pad = returning ? new RidgeSite(d.Load, mover.Seat, d.Payload, d.OriginX, d.OriginY) : default;
+            var pad = returning ? new RidgeSite(d.Load, mover.Seat, d.Payload, d.OriginX, d.OriginY,BankOf(mover.Seat)) : default;
             List<RidgeSite>? aprons = null;
             if (drop==null && !returning && d.Load > 0)
             {
@@ -506,7 +506,7 @@ namespace Crossing
                 {
                     d.Returning=false;
                     return BeginUnload(u,receiver,new RidgeSite(true,d.Load,u.Seat,d.Payload,
-                        order.X2,order.Y2,order.Heading,Scale));
+                        order.X2,order.Y2,order.Heading,Scale,BankOf(u.Seat)));
                 }
                 return BeginUnload(u, receiver);
             }
@@ -517,10 +517,10 @@ namespace Crossing
             {
                 var lift=houseLifts.Find(l=>l.Mover==u);
                 if(lift==null) return false;
-                drop=new RidgeSite(true,d.Load,u.Seat,d.Payload,d.OriginX,d.OriginY,lift.Lot.Heading,Scale);
+                drop=new RidgeSite(true,d.Load,u.Seat,d.Payload,d.OriginX,d.OriginY,lift.Lot.Heading,Scale,BankOf(u.Seat));
             }
             else if(layout.WorldScale && (order.Flags&OrderFlags.Exact)!=0)
-                drop=new RidgeSite(true,d.Load,u.Seat,d.Payload,order.X2,order.Y2,order.Heading,Scale);
+                drop=new RidgeSite(true,d.Load,u.Seat,d.Payload,order.X2,order.Y2,order.Heading,Scale,BankOf(u.Seat));
             if(drop is RidgeSite same && d.Mode==FieldOp.Unload && crane==d.Destination &&
                 same.X==d.SurveyX && same.Y==d.SurveyY && same.Heading==u.PlannedHeading)
                 return true;
@@ -615,9 +615,9 @@ namespace Crossing
         {
             ref var d = ref u.Detail;
             if(layout.WorldScale && exact==null && (d.Returning || (u.Flags&OrderFlags.Exact)!=0))
-                exact=new RidgeSite(true,d.Load,u.Seat,d.Payload,d.SurveyX,d.SurveyY,u.PlannedHeading,Scale);
+                exact=new RidgeSite(true,d.Load,u.Seat,d.Payload,d.SurveyX,d.SurveyY,u.PlannedHeading,Scale,BankOf(u.Seat));
             var pads = exact.HasValue ? new[] { exact.Value } :
-                d.Returning ? new[] { new RidgeSite(d.Load, u.Seat, d.Payload, d.OriginX, d.OriginY) } :
+                d.Returning ? new[] { new RidgeSite(d.Load, u.Seat, d.Payload, d.OriginX, d.OriginY,BankOf(u.Seat)) } :
                 RidgeActions.DropSites(SiteOf(receiver), d.Payload, d.Load);
             foreach (var lot in pads)
             {
@@ -754,7 +754,7 @@ namespace Crossing
             }
             if (!layout.WorldScale && --d.Left > 0) return false;
             var pad = new RidgeSite(layout.WorldScale,d.Load,u.Seat,d.Payload,d.SurveyX,d.SurveyY,
-                layout.WorldScale ? u.PlannedHeading : 0,Scale);
+                layout.WorldScale ? u.PlannedHeading : 0,Scale,BankOf(u.Seat));
             if (!FreeApron(u, pad) || layout.WorldScale &&
                 !RidgeActions.LiftReach(receiver.MapX,receiver.MapY,pad.X,pad.Y))
             {

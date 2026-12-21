@@ -206,16 +206,16 @@ namespace Crossing
                     var site = new RidgeSite(u);
                     Reserve(site.X,site.Y,site.HalfX,site.HalfY);
                 }
-                for (int seat=0; map.FreePlacement && seat<RidgeMap.Players; seat++)
+                for (int seat=0; map.FreePlacement && seat<state.SeatCount; seat++)
                 {
-                    bool own = seat == state.Seat;
-                    var report = own ? state.HomeWorks : state.AwayWorks;
+                    var report = state.WorksFor(seat);
                     if (report.Phase == SitePhase.None) continue;
-                    var side = own ? state.Own : state.Rival;
-                    var p = report.Point(map,seat);
+                    var side = state.FactionOf(seat);
+                    int bank = state.BankOf(seat);
+                    var p = report.Point(map,bank);
                     Reserve(p.X,p.Y,report.Width(side)/2,report.Depth(side)/2);
                     if (side != Side.Custodians || report.Independent) continue;
-                    var wing = CampusReport.Service(seat,map);
+                    var wing = CampusReport.Service(bank,map);
                     Reserve(wing.X,wing.Y,wing.HalfX,wing.HalfY);
                 }
             }
@@ -339,11 +339,11 @@ namespace Crossing
             return direct;
         }
 
-        private void DrawPrepared(bool staticProbes)
+        private void DrawPrepared(bool staticProbes,bool pressure=false)
         {
             var poses=DirectPoses();
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-            var stream=RidgePlantSubmission.Active;
+            var stream=pressure ? null : RidgePlantSubmission.Active;
             if (stream!=null && stream.Begin(Time.frameCount,used,batches.Count))
             {
                 foreach (var (level,bounds,start,count) in batches)
@@ -831,6 +831,8 @@ namespace Crossing
                 this.settings=settings;
                 threshold = ratio * ratio;
             }
+
+            internal Bounds Box(int local)=>boxes[local];
 
             internal Bounds CacheBounds(Matrix4x4 matrix)
             {

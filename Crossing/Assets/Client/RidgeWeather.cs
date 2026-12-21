@@ -16,7 +16,7 @@ namespace Crossing
         private static readonly int Roof = Shader.PropertyToID("_RainRoof");
         private static readonly int Ceiling = Shader.PropertyToID("_RainCeiling");
         private readonly Material drops = new Material(Resources.Load<Shader>("Valley/RidgeRain"));
-        private readonly Vector4[] roof = new Vector4[RidgeMap.Players];
+        private readonly Vector4[] roof = new Vector4[RidgeMap.Banks];
         private Transform? courts;
 
         // The two public arcades face opposite ways but both are on the street

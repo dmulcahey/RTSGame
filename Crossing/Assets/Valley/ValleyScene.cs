@@ -33,8 +33,8 @@ namespace Crossing
         private readonly Transform? upperCurrent;
         private float riverEnd=float.PositiveInfinity;
         internal Bounds? SeaBounds => shelfMap?.Coast is { } coast ? ValleySea.MirrorBounds(shelfMap,coast) : null;
-        private readonly GameObject?[] homes = new GameObject?[2];
-        private readonly (int X,int Y)[] wardSites = new (int,int)[RidgeMap.Players];
+        private GameObject?[] homes = Array.Empty<GameObject?>();
+        private (int X,int Y)[] wardSites = Array.Empty<(int,int)>();
         private Vector4 westDrive, eastDrive, driveEnds, driveBends;
         private bool drivesReady;
         private readonly List<Transform> forks = new();
@@ -47,7 +47,8 @@ namespace Crossing
         private readonly Color warmKey;
         private RidgeMap? chart;
         private int chartSeat = -1;
-        private Side chartSide;
+        private bool chartPaired;
+        private RidgeIdentity[] chartParticipants = Array.Empty<RidgeIdentity>();
         public Material CampusMaterial => fieldWorks;
         internal Material CampusFoliage => fieldTrees;
         private readonly RidgeWaterfront? waterfront;
@@ -310,7 +311,7 @@ namespace Crossing
             stubs = Draw("Broken connections", ValleyCollapse.Stubs(), alloy);
             spray = Draw("Breakup", ValleyCollapse.Spray(), Paint("ValleySpray"), false);
             debris = new ValleyDebris(basin, alloy, owned);
-            waves = new ValleyWaves(ValleyCollapse.Motion, flow);
+            waves = new ValleyWaves(flow, prepare: !flushDeck);
 
             var station = new Vector3(32, 0, -7);
             var windows = flushDeck ? new ValleyMesh() : null;
@@ -379,7 +380,7 @@ namespace Crossing
             foreach(var c in v.Units)
             {
                 if(c.Kind!=Hull.Dock || c.Health<=0 ||
-                   (c.Seat==v.Seat?v.Own:v.Rival)!=Side.Custodians ||
+                   !v.Player(c.Seat) || v.FactionOf(c.Seat)!=Side.Custodians ||
                    !RidgeFleetView.Assembled(v,c) || !coast.TryDock(c.X,c.Y,out var site))continue;
                 // Cut only beneath the assembled bearing. The extra depth
                 // at each end hides the seam beneath the taper and water.
@@ -530,10 +531,10 @@ namespace Crossing
                 int bank = 0;
                 Side faction = default;
                 float progress = 0;
-                if (!open && v != null && site.Builder > 0 && (uint)site.Side < RidgeMap.Players)
+                if (!open && v != null && site.Builder > 0 && v.InPlay(site.Side))
                 {
                     // En route, the order is only a refundable reservation.
-                    // Rival work is visible at contact without its job clock.
+                    // Another crew's work is visible at contact without its job clock.
                     bool own = site.Side == v.Seat;
                     bool working = RidgeEffects.SiteVisible(site, v) && (!own || site.Left > 0 && site.Left < site.Total);
                     if (working)
@@ -542,7 +543,7 @@ namespace Crossing
                         {
                             if (actor.Id != site.Builder || actor.Seat != site.Side || !RidgeBridgePermit.Builder(actor.Kind)) continue;
                             bank = actor.X < RidgeLayout.OriginX ? -1 : 1;
-                            faction = own ? v.Own : v.Rival;
+                            faction = v.FactionOf(site.Side);
                             if (own) progress = 1 - (float)site.Left / site.Total;
                             break;
                         }
@@ -808,9 +809,9 @@ namespace Crossing
             }
             northTiles.Add(Draw("Upper river divide",ValleyTerrain.Headwaters(next.Wilds),fieldStone,false));
             if (next.Wilds) return;
-            for (int seat = 0; seat < RidgeMap.Players; seat++)
+            for (int bank = 0; bank < RidgeMap.Banks; bank++)
             {
-                var cut = ValleyTerrain.UpperCuts(next,seat);
+                var cut = ValleyTerrain.UpperCuts(next,bank);
                 if (cut.Stone.HasFaces) northTiles.Add(Draw(cut.Name,cut.Stone,fieldStone));
                 northTrees!.Add(cut.Canopy,basin);
             }
@@ -998,8 +999,8 @@ namespace Crossing
             int height=parcelHeight+(layout.Coastal ? RidgeCoast.Apron/500 : 0);
             var pixels=new byte[width*height];
             Array.Fill(pixels,(byte)255);
-            for(int seat=0;seat<2;seat++)
-                foreach(var r in layout.Roads(seat))
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+                foreach(var r in layout.Roads(bank))
                 {
                     Vector2 Map(int x,int y)=>new Vector2((x-RidgeLayout.OriginX)*.002f+(width-1)*.5f,
                         (layout.MainY-y)*.002f+(south-.5f));
@@ -1099,7 +1100,7 @@ namespace Crossing
             RoadMask(layout);
             // All potential loading aprons are physical neutral surfaces.
             // Their appearance and their picking mask must not reveal occupancy.
-            for (int seat=0;seat<2;seat++)
+            for (int bank=0;bank<RidgeMap.Banks;bank++)
             {
                 Vector4 Pair(int a,int b)
                 {
@@ -1109,10 +1110,10 @@ namespace Crossing
                     return new Vector4(Mathf.Abs(p.X-RidgeLayout.OriginX),layout.MainY-p.Y,
                         Mathf.Abs(q.X-RidgeLayout.OriginX),layout.MainY-q.Y)*.001f;
                 }
-                fieldStone.SetVector(seat==0 ? "_InlandWorks" : "_InlandEast",
-                    Pair(RidgeLayout.Yard(seat),RidgeLayout.Candidate(seat,0)));
-                fieldStone.SetVector(seat==0 ? "_OuterWorks" : "_OuterEast",
-                    Pair(RidgeLayout.Candidate(seat,1),RidgeLayout.Candidate(seat,2)));
+                fieldStone.SetVector(bank==0 ? "_InlandWorks" : "_InlandEast",
+                    Pair(RidgeLayout.Yard(bank),RidgeLayout.Candidate(bank,0)));
+                fieldStone.SetVector(bank==0 ? "_OuterWorks" : "_OuterEast",
+                    Pair(RidgeLayout.Candidate(bank,1),RidgeLayout.Candidate(bank,2)));
             }
             ComposeParcels(layout);
         }
@@ -1170,6 +1171,26 @@ namespace Crossing
             }
         }
 
+        // A replay can reuse the same survey and viewer with different
+        // districts. Only bank and faction affect these baked assemblies.
+        private bool SameDistricts(DuelView state)
+        {
+            if (chartPaired!=state.Paired || chartParticipants.Length!=state.SeatCount) return false;
+            for (int seat=0;seat<state.SeatCount;seat++)
+                if (chartParticipants[seat].Bank!=state.BankOf(seat) ||
+                    chartParticipants[seat].Faction!=state.FactionOf(seat)) return false;
+            return true;
+        }
+
+        // Civil stations are public bank landmarks. Use the first local
+        // district's style even after elimination, independently of the viewer.
+        internal static Side SignalStyle(DuelView state,int bank)
+        {
+            for (int seat=0;seat<state.SeatCount;seat++)
+                if (state.BankOf(seat)==bank) return state.FactionOf(seat);
+            return Side.Custodians;
+        }
+
         internal void BindSurvey(DuelView? state)
         {
             if(state==null) SetWardDrives(default,default);
@@ -1181,7 +1202,7 @@ namespace Crossing
             // lane change must not rebuild all rock, tree and home batches.
             if (state != null && chart != state.Layout && SameSurvey(chart,state.Layout))
                 chart = state.Layout;
-            if (state==null || chart!=state.Layout || chartSeat!=state.Seat || chartSide!=state.Own)
+            if (state==null || chart!=state.Layout || chartSeat!=state.Seat || !SameDistricts(state))
             {
                 if (chart==null && state==null) return;
                 foreach (var item in forks)
@@ -1207,7 +1228,7 @@ namespace Crossing
                 ClearWards();
                 chart=state?.Layout;
                 // The placement mode is match data. Preserve it on the public
-                // terrain copy without importing either seat's footing or crew.
+                // terrain copy without importing any seat's footing or crew.
                 var publicMap=chart?.Survey;
                 if (chart?.FreePlacement==true)
                     publicMap=chart.Survey.WithSites(Array.Empty<RidgeSite>());
@@ -1216,10 +1237,16 @@ namespace Crossing
                 BindShelf(publicMap);
                 if (chart==null || state==null || publicMap==null) { BindStreets(RidgeMap.Reference);return; }
                 chartSeat=state.Seat;
-                chartSide=state.Own;
+                chartPaired=state.Paired;
+                chartParticipants=(RidgeIdentity[])state.Participants.Clone();
+                if (homes.Length!=state.SeatCount)
+                {
+                    homes=new GameObject?[state.SeatCount];
+                    wardSites=new (int,int)[state.SeatCount];
+                }
                 BindStreets(publicMap);
 
-                for (int side=0;side<2;side++)
+                for (int side=0;side<RidgeMap.Banks;side++)
                 {
                     // The forest is the removable obstacle, including trunks,
                     // small trees and ground growth. No static rock is left
@@ -1253,7 +1280,7 @@ namespace Crossing
                     post.localPosition=new Vector3(x,SurfaceY(x,z),z);
                     post.localRotation=Quaternion.Euler(0,90*orientation,0);
                     post.gameObject.layer=8;
-                    var faction=side==state.Seat?state.Own:state.Rival;
+                    var faction=SignalStyle(state,side);
                     if (chart.WorldScale)
                         RidgeBuildingFit.Signal(post,faction,fieldWorks,chart.Scale);
                     else
@@ -1285,7 +1312,7 @@ namespace Crossing
 
         private void BindHomes(DuelView state)
         {
-            for(int seat=0;seat<2;seat++)
+            for(int seat=0;seat<state.SeatCount;seat++)
             {
                 var ward=homes[seat];
                 (int X,int Y) site;
@@ -1301,7 +1328,7 @@ namespace Crossing
                 }
                 else
                 {
-                    int pad=seat==state.Seat ? state.HomePad : state.RivalHomePad;
+                    int pad=state.HomeFor(seat);
                     if(pad<0)
                     {
                         if (ward!=null && ward.activeSelf) ward.SetActive(false);
@@ -1321,10 +1348,11 @@ namespace Crossing
                 if(ward==null)
                 {
                     wardSites[seat]=site;
-                    Vector3 entry=new Vector3((seat==0?-1:1)*ValleyTerrain.WardBank(state.Layout),RidgeLayout.Level(state.Layout.LandMargin*.001f),
+                    int bank=state.BankOf(seat);
+                    Vector3 entry=new Vector3((bank==0?-1:1)*ValleyTerrain.WardBank(state.Layout),RidgeLayout.Level(state.Layout.LandMargin*.001f),
                         (state.Layout.MainY-site.Y)*.001f);
                     homes[seat]=RidgeSettlements.HomeWard(basin,fieldWorks,fieldTrees,
-                        seat==state.Seat ? state.Own : state.Rival,seat,entry,state.Layout.Survey);
+                        state.FactionOf(seat),bank,entry,state.Layout.Survey);
                 }
                 else if(!ward.activeSelf) ward.SetActive(true);
             }
@@ -1335,9 +1363,9 @@ namespace Crossing
         internal void PresentWardDrives(bool visible=true)
         {
             drivesReady=visible;
-            // Only cultivated maps use the worn entrances. Keep plant
-            // clearance on exactly the same maps as the ground shader.
-            if(visible && chart?.Wilds==true && !chart.Flanks)
+            // The shader has one approach per bank. Only paired matches
+            // assign one ward to each. Clear both masks on every other cut.
+            if(visible && chartPaired && chart?.Wilds==true && !chart.Flanks)
             {
                 var west=RidgeSettlements.Drives(homes[0],out var left,out var westTurn);
                 var east=RidgeSettlements.Drives(homes[1],out var right,out var eastTurn);
@@ -1361,8 +1389,7 @@ namespace Crossing
 
         internal void FrameShops(RidgePlanting.Submissions plants,float seconds,float foliage)
         {
-            RidgeSettlements.DrawHome(homes[0],plants,seconds);
-            RidgeSettlements.DrawHome(homes[1],plants,seconds);
+            foreach (var home in homes) RidgeSettlements.DrawHome(home,plants,seconds);
             for(int i=0;i<forkTrees.Length;i++) if(standing[i]) plants.Add(forkTrees[i]);
             plants.Add(planting);
             waterfront?.DrawBanks(plants);
@@ -1434,6 +1461,7 @@ namespace Crossing
         {
             SetWardDrives(default,default);
             waves.Dispose();
+            ValleyComposite.Release(fieldStone,parcelTint,parcelRelief);
             if (RenderSettings.sun == sun) RenderSettings.sun = priorSun;
             if (RenderSettings.skybox == sky)
             {

@@ -14,7 +14,7 @@ namespace Crossing.Editor
             new Contact { Id=id,Seat=seat,Health=30,Kind=Hull.Worker,Sighting=sighting,
                 X=x,Y=20,TargetX=x,TargetY=20 };
         private static DuelView View(params Contact[] units) =>
-            new DuelView { Seat=0,Tick=10,Map=Arena.Ridge,Plan=1,Units=units };
+            new DuelView { Seat=0,Tick=10,Map=Arena.Ridge,Plan=1,Units=units }.PairedView();
         private static Directive March(int id=1,int x=40)=>new Directive(Maneuver.March,id,x,20);
         private static RidgeOrderResult Decision(RidgeOrderStage stage,int id=1,int tick=11,int seat=0) =>
             new RidgeOrderResult(tick,seat,id,stage);
@@ -23,7 +23,7 @@ namespace Crossing.Editor
         [Test]
         public void EveryMobileCanKeepAPreviewWhenAnotherActorChangesItsOrder()
         {
-            var units=new Contact[RidgeCapacity.Mobile];
+            var units=new Contact[RidgeIntent.Limit];
             for(int i=0;i<units.Length;i++) units[i]=Actor(i+1);
             var view=View(units);
             var intents=new RidgeIntent();
@@ -36,6 +36,27 @@ namespace Crossing.Editor
             intents.Submit(view,units.Length+2,March(2),103,default);
             Assert.AreEqual(units.Length,intents.Count);
             Assert.AreEqual(units.Length-1,intents.Pending);
+        }
+
+        [Test]
+        public void DelegatedPreviewBelongsToIssuerAndEndsWithGrant()
+        {
+            var roster=new RidgeRoster(
+                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,0,sight:1<<1,control:1<<1),
+                new RidgeParticipant(1,0,Side.FarShore,RidgeController.Human,0),
+                new RidgeParticipant(2,1,Side.FarShore,RidgeController.Computer,1));
+            var v=View(Actor(seat:1),Actor(2,seat:2)).WithRoster(roster);
+            var p=new RidgeIntent();
+            p.Submit(v,1,March(),100,default);
+            p.Submit(v,2,March(2),100,default);
+            Assert.AreEqual(1,p.Count);
+            p.Decide(1,March(),Decision(RidgeOrderStage.Accepted,seat:1),101);
+            Assert.AreEqual(1,p.Pending);
+            p.Decide(1,March(),Decision(RidgeOrderStage.Accepted),102);
+            Assert.AreEqual(0,p.Pending);
+            v.ControlMask&=~(1<<1);
+            p.Refresh(v,103);
+            Assert.AreEqual(0,p.Count);
         }
 
         [Test]
@@ -290,8 +311,8 @@ namespace Crossing.Editor
             for(int id=2;id<=4;id++) p.Submit(v,id,March(id),100,default);
             Assert.AreEqual(0,p.Count);
             foreach(var changed in new[] { View(),View(Actor(seat:1)),View(Actor(sighting:2)),
-                new DuelView { Seat=1,Tick=10,Units=v.Units },
-                new DuelView { Tick=9,Units=v.Units },new DuelView { Tick=11,Winner=1,Units=v.Units } })
+                new DuelView { Seat=1,Tick=10,Units=v.Units }.PairedView(),
+                new DuelView { Tick=9,Units=v.Units }.PairedView(),new DuelView { Tick=11,Winner=1,Units=v.Units }.PairedView() })
             {
                 p.Submit(v,5,March(),110,default);
                 Assert.AreEqual(1,p.Count);
@@ -304,7 +325,7 @@ namespace Crossing.Editor
         [Test]
         public void LargeBatchesSupersessionTimeoutAndLinkResetAreBounded()
         {
-            const int total=10000;
+            const int total=RidgeIntent.Limit+1;
             var units=new Contact[total];
             for(int i=0;i<total;i++) units[i]=Actor(i+1);
             var v=View(units);

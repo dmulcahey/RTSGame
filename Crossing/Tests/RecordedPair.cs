@@ -110,7 +110,7 @@ internal static partial class NetworkChecks
             var opening = Views();
             RidgePair(opening[0], opening[1]);
             Require(opening[0].Own == west && opening.All(v => v.Plan == 0 && v.Stock == rules.StartAlloy &&
-                v.RivalHomePad < 0 && v.Units.All(u => u.Seat == v.Seat) && Headquarters(v).Queued == 0 &&
+                v.HomeFor(1-v.Seat) < 0 && v.Units.All(u => u.Seat == v.Seat) && Headquarters(v).Queued == 0 &&
                 v.Config.Equals(rules)), "recorded opening inherited private state or prior orders");
             Require(links.All(l => l.Send(new Directive(Maneuver.Commit, 1))), "recorded commits");
             Until(v => v.Tick > 0, "recorded start");

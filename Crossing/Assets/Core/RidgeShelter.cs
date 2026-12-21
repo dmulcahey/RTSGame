@@ -46,7 +46,7 @@ namespace Crossing
         }
 
         private readonly List<Quarters> quarters = new List<Quarters>();
-        private readonly int[] evacuated = new int[RidgeMap.Players], lostCrew = new int[RidgeMap.Players];
+        private readonly int[] evacuated, lostCrew;
 
         private int HousedCount(int seat, Hull? kind = null)
         {
@@ -403,7 +403,10 @@ namespace Crossing
         {
             v.Evacuated = evacuated[v.Seat];
             v.LostCrew = lostCrew[v.Seat];
-            int count = HousedCount(v.Seat) + (v.PublicAudience ? HousedCount(1-v.Seat) : 0);
+            int count = HousedCount(v.Seat);
+            if(v.PublicAudience)
+                for(int owner=0;owner<SeatCount;owner++)
+                    if(owner!=v.Seat) count+=HousedCount(owner);
             if(count==0) return;
             v.Residents = new Resident[count];
             int index = 0;

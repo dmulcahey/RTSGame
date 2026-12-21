@@ -50,9 +50,9 @@ namespace Crossing
             {
                 for(int corner=0;corner<8;corner++)
                 {
-                    double across=x+((corner&1)==0 ? -halfX : halfX);
-                    double up=(corner&2)==0 ? floor : floor+height;
-                    double away=z+((corner&4)==0 ? -halfZ : halfZ);
+                    double across=(double)x+((corner&1)==0 ? -halfX : halfX);
+                    double up=(corner&2)==0 ? floor : (double)floor+height;
+                    double away=(double)z+((corner&4)==0 ? -halfZ : halfZ);
                     double rise=up*cos+away*sin, depth=away*cos-up*sin;
                     left=Math.Min(left,across+h*depth);
                     right=Math.Max(right,across-h*depth);

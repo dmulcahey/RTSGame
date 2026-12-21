@@ -83,7 +83,7 @@ namespace Crossing
                 (GridField("network.requiredAlloy"),30),(GridField("network.requiredRare"),15),
                 (GridField("repairTicks"),30),(GridField("toolsPercent"),25),
                 (GridField("opticsPercent"),25),(GridField("networkPercent"),25));
-            for (int seat=0;seat<RidgeMap.Players;seat++)
+            for (int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 var d=Match(cfg);
                 int branch=seat+1, sign=seat==0 ? -1 : 1;

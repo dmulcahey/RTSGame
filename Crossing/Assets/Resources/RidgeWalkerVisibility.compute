@@ -1,0 +1,135 @@
+#pragma kernel Classify
+#pragma kernel Prefix
+#pragma kernel Scatter
+#pragma only_renderers metal
+#include "UnityIndirect.cginc"
+
+// A mask word represents 32 consecutive authorized slots. Each word has
+// an independent prefix per color or shadow bin. Neither GPU workgroup order
+// nor an atomic counter determines an actor's position in a draw.
+#define WORD_BITS 32
+struct WalkerSweep
+{
+    float4 centerBreadth;
+    float4 extentSide;
+    uint4 identity;
+    uint4 history;
+};
+StructuredBuffer<WalkerSweep> _Sweeps;
+RWStructuredBuffer<uint> _Visible;
+RWStructuredBuffer<IndirectDrawIndexedArgs> _Commands;
+uint _Capacity, _Groups, _Scratch, _First, _Side, _Mirror, _Levels, _Shadow, _Reflection;
+int _Articulated;
+float4 _Planes[6], _Cuts[WORD_BITS/2], _EyeOrtho, _DirectionFocal, _PaddingMinimum, _Assist;
+int4 _MeshInfo[WORD_BITS/2];
+
+void ClassifyWalker(WalkerSweep row,out uint bins)
+{
+    bins = 0u;
+    if ((uint)row.extentSide.w != _Side) return;
+    uint history = _Mirror != 0 ? row.history.y : row.history.x;
+    uint reference = _Mirror != 0 ? row.history.w : row.history.z;
+    // A geometry tie was already resolved by Unity on the exact frustum.
+    if ((history & 256u) != 0) { bins = reference; return; }
+    int prior = int(history & 255u) - 1;
+    float3 center = row.centerBreadth.xyz, extent = row.extentSide.xyz;
+    bool caster = false, hidden = false;
+    [unroll] for (uint p = 0; p < 6; ++p)
+    {
+        float4 plane = _Planes[p];
+        float distance = dot(plane.xyz,center) + plane.w;
+        float3 normal = abs(plane.xyz);
+        caster = caster || distance + dot(normal,extent) < 0;
+        hidden = hidden || distance + dot(normal,extent + _PaddingMinimum.xyz) < 0;
+    }
+    if (hidden) return;
+
+    float3 delta = center - _EyeOrtho.xyz;
+    float depth = _EyeOrtho.w != 0 ? 1 : max(_PaddingMinimum.w,dot(_DirectionFocal.xyz,delta));
+    float size = (2 * extent.y) * (_DirectionFocal.w / depth);
+    // Dot, divide and multiply can contract differently on Metal. Only
+    // let exact CPU decisions settle overlapping rounding intervals.
+    float scale = _EyeOrtho.w != 0 ? 1 : max(1, dot(abs(_DirectionFocal.xyz),abs(delta)) / depth);
+    float error = _Assist.z * size * scale;
+    uint level = max(caster ? _Shadow : 0u, _Mirror != 0 ? _Reflection : 0u);
+    bool tie = false;
+    for (; level < _Levels; ++level)
+    {
+        float3 cuts = _Cuts[level].xyz;
+        float cut = prior < 0 ? cuts.x : prior > int(level) ? cuts.y : cuts.z;
+        tie = abs(size - cut) <= error;
+        if (tie || size >= cut) break;
+    }
+    if (tie) { bins = reference; return; }
+    if (level == _Levels) return;
+    if (caster) { bins = 1u << (_Levels + level); return; }
+    if (_Mirror == 0)
+    {
+        if (_Articulated >= 0 && int(level) > _Articulated)
+        {
+            float cutoff = _Assist.x * (prior >= 0 && prior <= _Articulated ? _Assist.y : 1);
+            if (abs(size - cutoff) <= error) { bins = reference; return; }
+            if (size >= cutoff) level = uint(_Articulated);
+        }
+        // The reticle budget is one ordered reduction across all chassis.
+        if ((history & 512u) != 0 && level == 1) level = 0;
+    }
+    uint color = 1u << level;
+    bins = level < _Shadow ? color | (1u << (_Levels + _Shadow)) : color;
+}
+
+groupshared uint masks[WORD_BITS];
+[numthreads(WORD_BITS,1,1)]
+void Classify(uint3 group : SV_GroupID,uint lane : SV_GroupIndex,uint3 id : SV_DispatchThreadID)
+{
+    masks[lane] = 0;
+    GroupMemoryBarrierWithGroupSync();
+    if (id.x < _Capacity)
+    {
+        uint bins;
+        ClassifyWalker(_Sweeps[id.x],bins);
+        while (bins != 0)
+        {
+            uint bin = firstbitlow(bins);
+            InterlockedOr(masks[bin],1u << lane);
+            bins &= bins - 1;
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (lane < 2 * _Levels)
+        _Visible[_Scratch + (lane * _Groups + group.x) * 2] = masks[lane];
+}
+
+// One writer computes every field of each indexed draw, including empty
+// commands on reuse. The CPU supplies immutable submesh metadata only.
+[numthreads(WORD_BITS,1,1)]
+void Prefix(uint bin : SV_GroupIndex)
+{
+    if (bin >= 2 * _Levels) return;
+    uint total = 0;
+    for (uint i = 0; i < _Groups; ++i)
+    {
+        uint pos = _Scratch + (bin * _Groups + i) * 2;
+        uint mask = _Visible[pos];
+        _Visible[pos+1] = total;
+        total += countbits(mask);
+    }
+    int4 mesh = _MeshInfo[bin % _Levels];
+    IndirectDrawIndexedArgs args;
+    args.indexCountPerInstance = asuint(mesh.x);
+    args.instanceCount = total;
+    args.startIndex = asuint(mesh.y);
+    args.baseVertexIndex = asuint(mesh.z);
+    args.startInstance = 0;
+    _Commands[_First+bin] = args;
+}
+
+[numthreads(WORD_BITS,1,1)]
+void Scatter(uint3 group : SV_GroupID,uint lane : SV_GroupIndex,uint3 id : SV_DispatchThreadID)
+{
+    uint pos = _Scratch + (group.y * _Groups + group.x) * 2;
+    uint mask = _Visible[pos], bit = 1u << lane;
+    if ((mask & bit) == 0) return;
+    uint within = countbits(mask & (bit - 1u));
+    _Visible[(_First + group.y) * _Capacity + _Visible[pos+1] + within] = id.x;
+}

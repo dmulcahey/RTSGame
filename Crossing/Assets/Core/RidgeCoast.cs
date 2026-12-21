@@ -201,6 +201,9 @@ namespace Crossing
         public int BaseY => ShelfTop-Apron;
 
         private readonly (int L,int T,int R,int B)[] land,wet,rocks,islands,sailing;
+        // Survey and resolved turning clearance own this immutable prefix.
+        // Moving exclusions and seat-specific docks stay outside the index.
+        private readonly Battlefield.WallIndex? sailingIndex;
         private readonly (int X,int Y)[] seams=new (int,int)[SeamCount],shoals=new (int,int)[ShoalCount];
         private readonly ShoreEdge[] shores;
         // Static shoreline. Each cell owns a slice of original land rows.
@@ -400,7 +403,7 @@ namespace Crossing
             int cape=Roll(3,38000,47000), spit=Roll(4,22000,31000);
             int beach=Roll(5,-4000,3000), cove=Roll(6,6500,12000);
             int wind=Roll(7,0,100)/100;
-            for(int bank=0;bank<RidgeMap.Players;bank++)
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
             {
                 int sign=bank==0?-1:1;
                 int X(int r)=>OriginX+sign*r;
@@ -445,7 +448,7 @@ namespace Crossing
             int middle=(top+bottom)/2;
             stone.Add((OriginX-6500,middle-4200,OriginX+6500,middle+4200));
             int radial=Roll(34,126000,144000), arm=Roll(35,18800,24600);
-            for(int bank=0;bank<RidgeMap.Players;bank++)
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
             {
                 int sign=bank==0?-1:1;
                 int center=OriginX+sign*radial;
@@ -469,7 +472,7 @@ namespace Crossing
                 int fleetBay=5+Roll(490,0,300)/100;
                 int offshore=Roll(491,50000,SideStart-3000);
                 int shelfVein=Roll(492,ShelfTop+34000,SouthY-RidgeMap.Street-16000);
-                for(int bank=0;bank<RidgeMap.Players;bank++)
+                for(int bank=0;bank<RidgeMap.Banks;bank++)
                 {
                     int sign=bank==0?-1:1, key=40+bank*20;
                     int sample=500+bank*8;
@@ -539,6 +542,7 @@ namespace Crossing
             wet=WaterRects(map.Bights);
             sailing=new (int,int,int,int)[land.Length];
             for(int i=0;i<land.Length;i++) sailing[i]=Inflate(land[i],Marine.StandOff);
+            sailingIndex=Battlefield.WallIndex.Build(sailing);
         }
 
         private static (int L,int T,int R,int B) Inflate((int L,int T,int R,int B) b,int d)=>
@@ -651,15 +655,28 @@ namespace Crossing
             foreach(var w in wet) if(Meets(w,box)) return false;
             return true;
         }
+        // The bottom profile stops falling 12 m from shore. At 0.90 m
+        // offshore it is 1.35 m below the surface.
+        internal const int SoundingRange=12000;
+        internal static int Sounding(int d)=>d<900 ? d*3/2 : 1350+(d-900)/2;
+
         public int Depth(int x,int y)
         {
-            if(!Wet(x,y)) return 0;
-            int d=12000;
-            foreach(var p in land)
+            if(!InBounds(x,y)) return 0;
+            // Only land touching the closed square of radius d-1 mm
+            // can lower a capped integer Chebyshev distance. Clip the
+            // candidate cells to the chart, never the original edges.
+            int d=SoundingRange;
+            int l=Math.Max(0,x-Left-d+1)>>ShoreShift, r=Math.Min(Right-Left,x-Left+d-1)>>ShoreShift;
+            int t=Math.Max(0,y-Top-d+1)>>ShoreShift, b=Math.Min(Bottom-Top,y-Top+d-1)>>ShoreShift;
+            for(int j=t;j<=b;j++)
+            for(int i=offsets[j*stride+l];i<offsets[j*stride+r+1];i++)
+            {
+                var p=land[shoreRows[i]];
                 d=Math.Min(d,Math.Max(Math.Max(p.L-x,x-p.R),Math.Max(p.T-y,y-p.B)));
-            // 1.35 m beneath the surface at 0.90 m offshore. At least 0.9 m
-            // under every corner of a rotating hull at the navigation limit.
-            return d<900 ? d*3/2 : 1350+(d-900)/2;
+                if(d<=0) return 0;
+            }
+            return Sounding(d);
         }
         public int Grade(int x,int y)
         {
@@ -676,15 +693,22 @@ namespace Crossing
 
         private bool Bound(double x,double y)=>x>=Left+Marine.StandOff && x<=Right-Marine.StandOff &&
             y>=Top+Marine.StandOff && y<=Bottom-Marine.StandOff;
-        public bool Navigable(int x,int y)=>Bound(x,y) && Battlefield.Clear(sailing,x,y,x,y);
+        // On the integer lattice a point against a half-mm expanded clip
+        // is equivalent to its closed turning square against original land.
+        // Fractional positions and sweeps still pass through exact clipping.
+        public bool Navigable(int x,int y)
+        {
+            int r=Marine.StandOff;
+            return Bound(x,y) && OpenWater(x-r,y-r,x+r,y+r);
+        }
         public bool Clear(double x,double y,double tx,double ty)=>
-            Bound(x,y) && Bound(tx,ty) && Battlefield.Clear(sailing,x,y,tx,ty);
+            Bound(x,y) && Bound(tx,ty) && Battlefield.Clear(sailing,x,y,tx,ty,index:sailingIndex);
         // As for land routing, extra boxes are expanded centre exclusions
         // owned by the caller. Pass the seat's known traffic or physical
         // obstacles according to the stage of validation.
         public Stack<(int X,int Y)>? Route(double x,double y,int tx,int ty,
             List<(int L,int T,int R,int B)>? parked=null,RidgeSite[]? piers=null)=>
-            Clear(x,y,x,y) ? Battlefield.Route(x,y,tx,ty,parked,null,sailing,this,piers:piers) : null;
+            Clear(x,y,x,y) ? Battlefield.Route(x,y,tx,ty,parked,null,sailing,this,piers:piers,index:sailingIndex) : null;
 
         // A survey fixes the shoreline, bearings and local dimensions. Remember
         // exact anchors only. Occupants and seat knowledge remain caller checks.

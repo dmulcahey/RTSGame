@@ -68,11 +68,11 @@ namespace Crossing
             foreach (int seat in new[] { 0, 1 })
             {
                 var v = ShelterPacket(match, seat);
-                Require(v.Winner == 2 && v.DeadPosition && v.Tick == due, $"No shared dead position after {name}");
+                Require(v.Winner == RidgeOutcome.Draw && v.DeadPosition && v.Tick == due, $"No shared dead position after {name}");
                 Require(!match.Apply(seat, new Directive(Maneuver.Concede)), $"Late command changed {name}");
             }
             match.Step();
-            Require(match.Winner == 2 && match.Tick == due, $"Terminal tick moved after {name}");
+            Require(match.Winner == RidgeOutcome.Draw && match.Tick == due, $"Terminal tick moved after {name}");
         }
 
         private static void LastPassengers(int seat, ShoreSite shore, RidgeConfig cfg)
@@ -121,7 +121,7 @@ namespace Crossing
             }
             Until(d, 90 * Duel.Rate, () => d.Winner >= 0, "Bad last-berth settlement");
             var paid = ShelterPacket(d, seat);
-            Require(paid.Winner == 2 && paid.DeadPosition && paid.Stock == 1 && paid.Delivered == 1 &&
+            Require(paid.Winner == RidgeOutcome.Draw && paid.DeadPosition && paid.Stock == 1 && paid.Delivered == 1 &&
                 Actor(d, seat, boat).Cargo == 0 && At(Actor(d, seat, boat), shore.Berth) &&
                 ShelterPacket(d, 1 - seat).DeadPosition, "Ending must follow one physical ore credit");
         }
@@ -346,7 +346,7 @@ namespace Crossing
                 Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Watch admission");
                 d.LastBanks(seat);
                 int boat = d.FleetActor(seat, Hull.Ferry, shore.Exit);
-                Require(watch.Advance(100000) == 1 && watch.Advance(100000) == 0 && watch.Winner == 2,
+                Require(watch.Advance(100000) == 1 && watch.Advance(100000) == 0 && watch.Winner == RidgeOutcome.Draw,
                     "Watch missed or crossed the terminal tick");
                 var visible = watch.Display(seat);
                 var hidden = watch.Display(1 - seat);

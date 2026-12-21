@@ -158,7 +158,7 @@ namespace Crossing
                     {
                         var start=game.View(seat);
                         Require(start.Units.Count(u=>u.Kind==Hull.Base && u.Seat==seat)==1 &&
-                            start.Units.All(u=>u.Seat==seat) && start.RivalHomePad<0,"vacant starts or hidden deployment");
+                            start.Units.All(u=>u.Seat==seat) && start.HomeFor(1-start.Seat)<0,"vacant starts or hidden deployment");
                     }
                 }
                 Console.WriteLine("PASS two participants on 2–6 start maps, distinct reservations, unused starts, private draws, agreement, v4 migration");

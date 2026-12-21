@@ -133,6 +133,21 @@ class Sessions(unittest.TestCase):
                     program.write_text('changed')
                     self.assertNotEqual(before, session.publication_inputs())
 
+    def test_scale_session_requires_the_backend_specific_entry_point(self):
+        with tempfile.TemporaryDirectory() as folder:
+            contents = Path(folder) / "Fixture.app/Contents"
+            with patch.object(session.watch, 'PLAYER', contents / 'MacOS/The Crossing'):
+                for filename in ('Assembly-CSharp.dll', 'global-metadata.dat'):
+                    item = contents / filename
+                    item.parent.mkdir(parents=True, exist_ok=True)
+                    item.write_bytes(b"ScaleSession")
+                    with patch.object(stops, 'backend_inputs', return_value=[item]) as select:
+                        self.assertIn("Contents/" + filename, session.binaries())
+                        select.assert_called_once_with(contents)
+                        item.write_bytes(b"stale")
+                        with self.assertRaisesRegex(ValueError, 'Watch diagnostic'):
+                            session.binaries()
+
     def test_source_build_and_player_guard(self):
         with tempfile.TemporaryDirectory() as folder:
             seal = Path(folder) / 'stamp.json'

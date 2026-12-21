@@ -12,8 +12,10 @@ namespace Crossing
         private enum FieldGesture { Context, Move, AttackMove }
         private FieldGesture fieldGesture;
         private bool cautiousTravel,autoRally,exactGroup;
-        private static bool RidgeAlt => RidgeBindings.Alt;
-        private FieldGesture Gesture => !keys.TapAttack && keys.Held(RidgeKey.AttackMove) ? FieldGesture.AttackMove :
+        private bool RidgeAlt => dispatchEdge.HasValue ? HeldAtEdge(RidgeInputAcquisition.Chord.Alt) : RidgeBindings.Alt;
+        private bool AttackHeld => dispatchEdge.HasValue ? keys.Available(RidgeKey.AttackMove) &&
+            HeldAtEdge(RidgeInputAcquisition.Chord.Attack) : keys.Held(RidgeKey.AttackMove);
+        private FieldGesture Gesture => !keys.TapAttack && AttackHeld ? FieldGesture.AttackMove :
             RidgeAlt ? FieldGesture.Move : fieldGesture;
         private OrderFlags Travel => cautiousTravel ? OrderFlags.Cautious : OrderFlags.Direct;
 

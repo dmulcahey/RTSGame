@@ -17,6 +17,37 @@ namespace Crossing
             { What=what; Id=id; X=x; Y=y; }
         }
 
+        // Equal seat numbers can denote different viewers after a replay
+        // cut. Compare the complete public directory and this viewer's grants.
+        internal static bool SamePerspective(DuelView a,DuelView b)
+        {
+            if(ReferenceEquals(a,b)) return true;
+            if(a.Seat!=b.Seat || a.PublicAudience!=b.PublicAudience || a.Paired!=b.Paired || a.SeatCount!=b.SeatCount ||
+                a.ActiveMask!=b.ActiveMask || a.FriendlyMask!=b.FriendlyMask ||
+                a.HostileMask!=b.HostileMask || a.SightMask!=b.SightMask || a.ControlMask!=b.ControlMask)
+                return false;
+            for(int i=0;i<a.SeatCount;i++)
+            {
+                var x=a.Participants[i];
+                var y=b.Participants[i];
+                if(x.Team!=y.Team || x.Bank!=y.Bank || x.Faction!=y.Faction || x.Controller!=y.Controller)
+                    return false;
+            }
+            return true;
+        }
+
+        // A report may arrive before presentation. Reuse the displayed pose
+        // only within this viewer's forward history on the same survey.
+        internal static bool SameSession(DuelView prior,DuelView current) => ReferenceEquals(prior,current) ||
+            prior.Tick<=current.Tick && prior.Map==current.Map && prior.Layout.SameSurvey(current.Layout) &&
+            SamePerspective(prior,current);
+
+        // Separate same-tick publications have no ordering by tick. A report
+        // with only an updated event window still shares the original rows.
+        internal static bool CanReadPose(DuelView sampled,DuelView view,Contact actor) =>
+            ReferenceEquals(sampled,view) || SameSession(sampled,view) &&
+            (view.Tick>sampled.Tick || ReferenceEquals(sampled.ReportedContact(actor.Id),actor));
+
         internal static Contact? Find(DuelView view,int id) =>
             view.ReportedContact(id) is { Health: >0 } contact ? contact : null;
 
@@ -25,20 +56,22 @@ namespace Crossing
         internal static Contact? ImpactTarget(DuelView view,DuelView? prior,in BattleEvent hit)
         {
             var victim=Find(view,hit.Target);
-            if (victim==null && hit.Lethal && prior!=null && prior.Seat==view.Seat &&
-                prior.PublicAudience==view.PublicAudience && prior.Own==view.Own && prior.Rival==view.Rival &&
+            if (victim==null && hit.Lethal && prior!=null && SamePerspective(prior,view) &&
                 prior.Tick<=hit.Tick && hit.Tick<=view.Tick)
                 victim=Find(prior,hit.Target);
             return victim!=null && victim.InSighting(hit) ? victim : null;
         }
 
+        internal static bool CanSelect(DuelView view,Contact? unit) =>
+            !view.PublicAudience && unit!=null && unit.Health>0 && view.Controls(unit.Seat);
+
         internal static void Prune(DuelView view,HashSet<int> selected) =>
-            selected.RemoveWhere(id=>Find(view,id)?.Seat!=view.Seat);
+            selected.RemoveWhere(id=>!CanSelect(view,Find(view,id)));
 
         internal static Vector3 Pixel(RidgeField field,DuelView view,int index)
         {
             var u=view.Units[index];
-            return field.Lens.WorldToScreenPoint(field.Member(u)+Vector3.up*RidgeField.Height(view,u));
+            return field.Lens.WorldToScreenPoint(field.Member(view,u)+Vector3.up*RidgeField.Height(view,u));
         }
 
         internal static float Radius(DuelView view,int index,float pixelsPerMetre) =>
@@ -92,8 +125,21 @@ namespace Crossing
             // starting bay. Exclude spare bays only for a disclosed home.
             var site=v.Layout.Site(id);
             if (site.Type!=0) return true;
-            int home=site.Seat==v.Seat ? v.HomePad : v.RivalHomePad;
-            return home<0 || RidgeLayout.HomeNode(home)==id;
+            return KnownHome(v,site.Seat,id,out _);
+        }
+
+        internal static bool KnownHome(DuelView v,int bank,int id,out bool disclosed)
+        {
+            disclosed=false;
+            bool unknown=false;
+            for(int seat=0;seat<v.SeatCount;seat++)
+            {
+                if(v.BankOf(seat)!=bank) continue;
+                int home=v.HomeFor(seat);
+                if(home<0) unknown=true;
+                else if(RidgeLayout.HomeNode(home)==id) return disclosed=true;
+            }
+            return unknown;
         }
 
         internal static Target SiteAt(RidgeField field,Vector2 pixel) =>
@@ -136,7 +182,7 @@ namespace Crossing
             void Mounted(Contact unit,Vector3 basePoint,Vector3 center)
             {
                 var p=lens.WorldToScreenPoint(center);
-                var size=v.Layout.Scale.For(unit.Seat==v.Seat ? v.Own : v.Rival,unit.Kind);
+                var size=v.Layout.Scale.For(v.FactionOf(unit.Seat),unit.Kind);
                 bool building=RidgeDesigns.Qualifies(unit.Kind);
                 float depth;
                 bool hit=building ? field.CameraPath.StructureHit(v,unit,basePoint,ray,out depth) :
@@ -181,7 +227,7 @@ namespace Crossing
             {
                 if (u.Health<=0) continue;
                 float h=RidgeField.Height(v,u);
-                var ground=field.Member(u);
+                var ground=field.Member(v,u);
                 var center=ground+Vector3.up*h;
                 if (RidgeDesigns.Added(u.Kind))
                 {
@@ -217,7 +263,7 @@ namespace Crossing
                 else
                 {
                     if ((uint)u.Pad<RidgeLayout.PadCount) occupied|=1<<u.Pad;
-                    var site=new RidgeSite(u);
+                    var site=new RidgeSite(u,bank:v.BankOf(u.Seat));
                     Consider(Subject.Unit,u.Id,center,0,new Vector3(
                         .002f*site.HalfX,Mathf.Max(.12f,2*h),.002f*site.HalfY));
                 }
@@ -236,7 +282,7 @@ namespace Crossing
             // and its empty pad must produce exactly the same local answer.
             for (int id=0;!v.Layout.FreePlacement && id<RidgeLayout.PadCount;id++)
             {
-                if (!RidgeLayout.Allowed(v.Seat,v.HomePad,id)) continue;
+                if (!RidgeLayout.Allowed(v.BankOf(v.Seat),v.HomePad,id)) continue;
                 if ((occupied&(1<<id))!=0) continue;
                 var p=v.Layout.Pad(id);
                 float h=RidgeIndustry.PadHeight*.5f;
@@ -272,7 +318,7 @@ namespace Crossing
         private static bool WalkerHit(RidgeField field,DuelView view,Contact actor,RidgeSize size,
             Vector3 ground,Ray ray,out float depth)
         {
-            var inverse=Quaternion.Euler(0,-field.CameraPath.Bearing(actor),0);
+            var inverse=Quaternion.Euler(0,-field.CameraPath.Bearing(view,actor),0);
             var local=new Ray(inverse*(ray.origin-ground),inverse*ray.direction);
             // Reserve the same reel height even when cargo information is
             // private. The Scout instrument has its own live sockets below.
@@ -330,7 +376,7 @@ namespace Crossing
             {
                 var target=marker ?? TargetAt(field,v,to);
                 int id=target.What==Subject.Unit ? target.Id : -1;
-                if (Find(v,id)?.Seat==v.Seat) Toggle(selected,id,shift);
+                if (CanSelect(v,Find(v,id))) Toggle(selected,id,shift);
                 else if (!shift) selected.Clear();
                 return;
             }
@@ -343,7 +389,7 @@ namespace Crossing
             for (int i=0;i<v.Units.Length;i++)
             {
                 var u=v.Units[i];
-                if (u.Seat!=v.Seat || u.Health<=0 || !RidgeStats.Mobile(u.Kind)) continue;
+                if (!CanSelect(v,u) || !RidgeStats.Mobile(u.Kind)) continue;
                 Vector3 p=Pixel(field,v,i);
                 if (p.z>=lens.nearClipPlane && p.z<=lens.farClipPlane && box.Contains(p))
                     selected.Add(u.Id);

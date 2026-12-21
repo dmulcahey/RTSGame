@@ -8,6 +8,21 @@ import scorecard
 
 
 class ProofTests(unittest.TestCase):
+    def test_third_participant_and_draw_are_distinct_terminal_outcomes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            case = discovery.pairs.fixture_roster()
+            third, maximum = discovery.stops.participant_limits()
+            case.update(seats=maximum, paired=False)
+            paths = [root / "victory", root / "draw"]
+            for path, winner in zip(paths, (third, case["draw"])):
+                path.mkdir()
+                runner.save(path / "case.json", case)
+                runner.save(path / "report.json", dict(status="passed", kind="terminal", tick=20, winner=winner))
+            discovery.finish(root, discovery.analyze(root, paths), {})
+            self.assertEqual(runner.read(root / "summary.json")["winners"], {str(third):1, "draw":1})
+            self.assertIn(f"Seat {third} wins 1 · Draws 1", (root/"summary.md").read_text())
+
     def test_blind_signal(self):
         alert = dict(status="incident", kind="invariant",
                      signal=dict(kind="health-range", actor=5, health=11, maximum=10), tick=18)

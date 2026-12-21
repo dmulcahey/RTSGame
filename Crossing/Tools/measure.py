@@ -2,6 +2,7 @@
 import argparse
 import csv
 import hashlib
+import player_native
 import json
 import os
 import shutil
@@ -466,8 +467,11 @@ def launch(folder, args, count, groups, targets, mode):
     evidence["player"] = str(cmd[0])
     try:
         isolation.check("crossing-begin")
-        binary = APP / "Contents/Resources/Data/Managed/Assembly-CSharp.dll"
-        evidence["sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
+        binary, metadata = player_native.verify_player(APP / "Contents")
+        for path, key in ((binary, "sha256"), (metadata, "metadataSha256")):
+            with path.open("rb") as stream:
+                evidence[key] = hashlib.file_digest(stream, "sha256").hexdigest()
+        evidence["backend"] = "IL2CPP"
         try:
             run_player(folder, cmd, evidence)
         finally:

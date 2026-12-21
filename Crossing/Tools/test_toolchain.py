@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from editor_pipeline import Editor, completed, identity, ready, wait_for_exit
+import player_native
 import toolchain
 
 
@@ -105,15 +106,83 @@ class Discovery(unittest.TestCase):
     def test_stale_revision_and_backend(self):
         settings = self.project / "ProjectSettings"
         settings.mkdir()
-        (settings / "ProjectSettings.asset").write_text("  scriptingBackend:\n    Standalone: 1\n")
+        (settings / "ProjectSettings.asset").write_text("  scriptingBackend:\n    Standalone: 0\n")
         source = (toolchain.PROJECT / "ProjectSettings/ProjectVersion.txt").read_text()
         config = settings / "ProjectVersion.txt"
         config.write_text(source.replace(source.split("(")[1][:12], "000000000000"))
         with self.assertRaisesRegex(ValueError, "UNITY_EDITOR"):
             toolchain.resolve("editor", self.project)
         config.write_text(source)
-        with self.assertRaisesRegex(ValueError, "Mono"):
+        with self.assertRaisesRegex(ValueError, "IL2CPP"):
             toolchain.resolve("editor", self.project)
+
+    def test_player_contract_before_import(self):
+        folder = self.project / "ProjectSettings"
+        folder.mkdir()
+        for name in ("ProjectSettings.asset", "GraphicsSettings.asset"):
+            shutil.copyfile(toolchain.PROJECT / "ProjectSettings" / name, folder / name)
+        toolchain.player_settings(self.project)
+        settings = folder / "ProjectSettings.asset"
+        original = settings.read_text()
+        for key, wrong in (("scriptingBackend", "0"), ("platformArchitecture", "2"),
+                           ("il2cppCompilerConfiguration", "0"), ("il2cppCodeGeneration", "1")):
+            start = original.index("    Standalone:", original.index("  " + key + ":"))
+            settings.write_text(original[:start] + f"    Standalone: {wrong}" + original[original.index("\n", start):])
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                toolchain.player_settings(self.project)
+        settings.write_text(original.replace("-ffp-contract=off", "-ffp-contract=fast"))
+        with self.assertRaisesRegex(ValueError, "contraction"):
+            toolchain.player_settings(self.project)
+        settings.write_text(original)
+        graphics = folder / "GraphicsSettings.asset"
+        source = graphics.read_text()
+        for strip in (0, 1):
+            graphics.write_text(source.replace("m_BrgStripping: 2", f"m_BrgStripping: {strip}"))
+            with self.assertRaisesRegex(ValueError, "BatchRendererGroup"):
+                toolchain.player_settings(self.project)
+
+    def test_player_requires_mac_il2cpp_module(self):
+        contents = self.root / "Unity.app/Contents"
+        with self.assertRaisesRegex(ValueError, "Mac Build Support"):
+            toolchain.mac_player_module(contents, "fixture", {})
+        support = self.root / "PlaybackEngines/MacStandaloneSupport"
+        module = support / "Variations/macos_arm64_player_nondevelopment_il2cpp/UnityPlayer.app/Contents"
+        for item in (module / "MacOS/UnityPlayer", module / "Frameworks/UnityPlayer.dylib",
+                     contents / "Resources/Scripting/il2cpp/build/deploy/il2cpp",
+                     support / "il2cpp/unityaot/arm64/lib/System.Private.CoreLib.dll"):
+            item.parent.mkdir(parents=True)
+            item.write_bytes(b"fixture")
+            item.chmod(0o700)
+        with patch.object(toolchain, "run", return_value="Mach-O arm64") as run:
+            toolchain.mac_player_module(contents, "fixture", {})
+            self.assertEqual(run.call_count, 3)
+            run.return_value = "Mach-O x86_64"
+            with self.assertRaisesRegex(ValueError, "arm64"):
+                toolchain.mac_player_module(contents, "fixture", {})
+
+    def test_mac_backend_artifacts(self):
+        contents = self.root / "Contents"
+        data = contents / "Resources/Data"
+        metadata = data / "il2cpp_data/Metadata/global-metadata.dat"
+        native = contents / "Frameworks/GameAssembly.dylib"
+        binaries = (contents / "MacOS/The Crossing", contents / "Frameworks/UnityPlayer.dylib", native)
+        for item in (*binaries, metadata):
+            item.parent.mkdir(parents=True, exist_ok=True)
+            item.write_bytes(b"fixture")
+        with patch.object(player_native.subprocess, "check_output", return_value="arm64\n") as lipo:
+            with self.assertRaisesRegex(ValueError, "metadata"):
+                player_native.verify_player(contents)
+            metadata.write_bytes(b"\xaf\x1b\xb1\xfa" + b"fixture")
+            self.assertEqual(player_native.verify_player(contents), (native, metadata))
+            for index in range(len(binaries)):
+                lipo.side_effect = ["arm64"] * index + ["arm64 x86_64"]
+                with self.assertRaisesRegex(ValueError, "thin arm64"):
+                    player_native.verify_player(contents)
+            lipo.side_effect = None
+            (data / "Managed").mkdir()
+            (data / "Managed/Crossing.Core.dll").write_bytes(b"stale")
+            with self.assertRaisesRegex(ValueError, "Ambiguous"):
+                player_native.verify_player(contents)
 
     def test_project_venv_isolation(self):
         command = Path(__file__).with_name("python.sh")

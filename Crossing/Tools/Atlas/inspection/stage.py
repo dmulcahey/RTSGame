@@ -108,7 +108,10 @@ def watch_lod(files, assets):
     overlay = client/'WatchLod.cs'
     if overlay.exists() or overlay.is_symlink():
         raise FileExistsError(overlay)
-    files[overlay] = Path(__file__).with_name(overlay.name).read_text()
+    files[overlay] = patch(Path(__file__).with_name(overlay.name).read_text(),
+        '        private static int actor;',
+        '''        private static int actor;
+        internal static bool Observes(int id) => main != null && actor == id;''')
     sequence = client/'WatchSequence.cs'
     files[sequence] = patch(files[sequence], 'private sealed class StopRow',
                             'private sealed partial class StopRow')
@@ -125,8 +128,25 @@ def watch_lod(files, assets):
     hook(client/'RidgeRoles.cs', '        private readonly Transform root;',
          '        internal Transform? LodEquipment(int id) => live.TryGetValue(id, out var part) ? part.Deck : null;')
     company = client/'RidgeCompany.cs'
-    hook(company, 'int lod = profile.Select(projected,prior,!visible,mirror);',
-         '                WatchLod.Measure(lens, walker.Serial, bounds, breadth, projected, detailedHeight, articulatedHeight, prior, lod, body.Levels);')
+    # The inspection replaces or removes one specific body's command.
+    # Other actors retain the production GPU path and inspection budget.
+    hook(company, 'if (actor.Kind != Hull.Worker || actor.Host != 0 || actor.Slot != 0) return false;',
+         '            if (WatchLod.Observes(actor.Id)) return false;')
+    hook(company, '''internal int Submit(Side faction,int index,in RidgeProjectionJobs.Decision result)
+            {''',
+         '''                if (!mirror && result.Level >= 0 && WatchLod.Observes(instances[index].Serial + 1))
+                {
+                    ref readonly var walker = ref instances[index];
+                    var projection = company.projection;
+                    var view = projection.Primary;
+                    var bounds = projection.WorldBounds(index);
+                    var input = projection.PrimaryInput(index);
+                    var profile = walker.Body.Policy;
+                    float pixels = view.Height(bounds.size.y,profile.Pixels,view.Depth(bounds.center));
+                    int selected = profile.Select(pixels,input.Prior,result.Pass == RidgeProjectionJobs.Pass.Shadow,false);
+                    WatchLod.Measure(lens,walker.Serial,bounds,input.Breadth,pixels,
+                        view.detailedHeight,view.articulatedHeight,input.Prior,selected,walker.Body.Levels);
+                }''')
     hook(company, 'serial[n] = walker.Serial;',
          '                    if (WatchLod.Suppress(draw, walker.Serial, hull, motionClass)) continue;')
     hook(company, 'Graphics.RenderMeshInstanced(draw, hull, 0, poses, n);',

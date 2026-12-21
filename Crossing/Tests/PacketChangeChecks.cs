@@ -1,0 +1,320 @@
+#nullable enable
+using System;
+using System.IO;
+using System.Linq;
+
+namespace Crossing
+{
+    internal static class PacketChangeChecks
+    {
+        private const int Epoch=47;
+        private static void Require(bool ok,string message)
+        {
+            if(!ok) throw new InvalidOperationException(message);
+        }
+
+        // Deliver one private stream over both the raw and negotiated paths.
+        // Every accepted revision must serialize identically, sighting IDs and
+        // ordered effects included. Lost frames advance neither receiver.
+        private sealed class Feed : IDisposable
+        {
+            private readonly ReportChanges sender=new();
+            private readonly DuelTransport.Receiver receiver=new(), raw=new();
+            private DuelView? previous, uncompressed;
+            private long revision;
+            internal int LastSize { get; private set; }
+            internal long Ack=>receiver.Acknowledge;
+            internal int Deltas, Resized, Anchors;
+
+            private static void Write(MemoryStream stream,long number,DuelView view,BattleEvent[] events)
+            {
+                using var writer=new BinaryWriter(stream,System.Text.Encoding.UTF8,true);
+                DuelTransport.WriteReport(writer,Epoch,number,view,events,0,Array.Empty<(long,RidgeOrderResult)>());
+            }
+
+            internal (byte[] Raw,byte[] Wire) Encode(DuelView view,long? ack=null)
+            {
+                using var data=new MemoryStream();
+                using var packed=new MemoryStream();
+                var events=previous==null ? view.Events : view.Events.Where(e=>e.Serial>previous.EventSerial).ToArray();
+                Write(data,++revision,view,events);
+                bool replaceable=events.Length==0 && view.Winner==RidgeOutcome.Playing;
+                var frame=sender.Select(data,packed,Epoch,view.Seat,revision,ack??Ack,replaceable);
+                if(frame.GetBuffer()[0]==DuelTransport.Changes)
+                {
+                    Require(replaceable,"reliable report depended on a delta");
+                    bool resized=BitConverter.ToInt32(frame.GetBuffer(),Source)!=data.Length;
+                    if(resized)
+                        Require(frame.Length<ReportPolicy.Standard.PatchBudget((int)Math.Min(data.Length,packed.Length)),
+                            "resize exceeded the independent report budget");
+                    else Require(packed.Length==0,"stable sparse path recompressed the report");
+                }
+                return (data.ToArray(),frame.ToArray());
+            }
+
+            internal DuelView? Read(byte[] bytes)
+            {
+                using var r=new BinaryReader(new MemoryStream(bytes,false));
+                var result=r.ReadByte() switch
+                {
+                    DuelTransport.Report=>receiver.Read(r,previous,out _),
+                    DuelTransport.Gzip=>receiver.Unpack(r,previous,out _),
+                    DuelTransport.Changes=>receiver.Update(r,previous),
+                    _=>throw new InvalidDataException()
+                };
+                Require(r.BaseStream.Position==bytes.Length,"trailing frame data");
+                return result;
+            }
+
+            internal void Reject(byte[] bytes,string why)
+            {
+                long ack=Ack, published=receiver.Revision;
+                try { Read(bytes); }
+                catch(Exception e) when(e is InvalidDataException or EndOfStreamException)
+                {
+                    Require(Ack==ack && published==receiver.Revision,"invalid delta changed published history");
+                    return;
+                }
+                throw new InvalidOperationException("Accepted "+why);
+            }
+
+            internal DuelView Deliver((byte[] Raw,byte[] Wire) frame)
+            {
+                using var r=new BinaryReader(new MemoryStream(frame.Raw,false));
+                Require(r.ReadByte()==DuelTransport.Report,"raw frame marker");
+                uncompressed=raw.Read(r,uncompressed,out _);
+                previous=Read(frame.Wire) ?? throw new InvalidDataException("Lost an acknowledged base.");
+                using var direct=new MemoryStream();
+                using var copy=new MemoryStream();
+                Write(direct,raw.Revision,uncompressed,uncompressed.Events);
+                Write(copy,receiver.Revision,previous,previous.Events);
+                Require(direct.ToArray().SequenceEqual(frame.Raw) && copy.ToArray().SequenceEqual(frame.Raw),
+                    $"wire drift for seat {previous.Seat}, revision {receiver.Revision}");
+                if(frame.Wire[0]==DuelTransport.Changes)
+                {
+                    Deltas++;
+                    if(BitConverter.ToInt32(frame.Wire,Source)!=frame.Raw.Length) Resized++;
+                }
+                else Anchors++;
+                LastSize=frame.Raw.Length;
+                return previous;
+            }
+
+            internal DuelView Send(DuelView view)=>Deliver(Encode(view));
+            public void Dispose()=>sender.Dispose();
+        }
+
+        // Tag, epoch, seat, reference, distance, source length, target length,
+        // encoded byte count. A resize then carries a split and inserted bytes.
+        private const int Seat=sizeof(byte)+sizeof(int), Source=Seat+2*sizeof(int)+sizeof(long),
+            Target=Source+sizeof(int), Size=Target+sizeof(int), Split=Size+sizeof(int);
+        private static byte[] Set(byte[] packet,int offset,int value)
+        {
+            var copy=(byte[])packet.Clone();
+            BitConverter.GetBytes(value).CopyTo(copy,offset);
+            return copy;
+        }
+
+        // A structurally valid append updates the absolute revision and
+        // reconstructs a complete unchanged report followed by one stray byte.
+        // Only the canonical decoded-length check should reject it.
+        private static void RejectTrailingByte(Feed feed,int viewer)
+        {
+            using var bytes=new MemoryStream();
+            using var writer=new BinaryWriter(bytes);
+            writer.Write(DuelTransport.Changes);
+            writer.Write(Epoch);
+            writer.Write(viewer);
+            writer.Write(feed.Ack);
+            writer.Write(1);
+            writer.Write(feed.LastSize);
+            writer.Write(feed.LastSize+1);
+            writer.Write(sizeof(int)+sizeof(byte)+sizeof(int)+sizeof(ushort)+sizeof(long));
+            writer.Write(feed.LastSize);
+            writer.Write((byte)0);
+            writer.Write(sizeof(byte)+sizeof(int));
+            writer.Write((ushort)sizeof(long));
+            writer.Write(feed.Ack+1);
+            feed.Reject(bytes.ToArray(),"trailing reconstructed byte");
+        }
+
+        private static void CheckResize(Feed feed,(byte[] Raw,byte[] Wire) frame,bool growth)
+        {
+            var wire=frame.Wire;
+            int source=feed.LastSize, target=frame.Raw.Length;
+            Require(wire[0]==DuelTransport.Changes && BitConverter.ToInt32(wire,Source)==source &&
+                BitConverter.ToInt32(wire,Target)==target && (growth ? source<target : source>target),
+                $"expected {(growth ? "growth" : "shrink")} delta, {source} to {target}, tag {wire[0]}");
+            feed.Reject(wire[..^1],"truncated resize");
+            feed.Reject(Set(wire,Source,source+1),"wrong reference length");
+            feed.Reject(Set(wire,Target,0),"zero target");
+            feed.Reject(Set(wire,Target,target+1),"uncounted target byte");
+            feed.Reject(Set(wire,Size,int.MaxValue),"oversized resize");
+            feed.Reject(Set(wire,Split,-1),"negative split");
+            feed.Reject(Set(wire,Split,Math.Min(source,target)+1),"overlong split");
+            if(growth)
+            {
+                int inserted=target-source;
+                feed.Reject(Set(wire,Size,sizeof(int)+inserted-1),"missing inserted bytes");
+                feed.Reject(Set(wire,Split+sizeof(int)+inserted,BitConverter.ToInt32(wire,Split)),
+                    "sparse run overlapping the insertion");
+            }
+            feed.Deliver(frame);
+            feed.Reject(wire,"duplicate resize");
+        }
+
+        private static void Ready(Duel game)
+        {
+            for(int seat=0;seat<game.SeatCount;seat++) Scenario.Order(game,seat,new Directive(Maneuver.Commit,1));
+            game.Step();
+            Require(game.Tick==1 && game.BothReady,"deployment failed");
+        }
+
+        private static void Replay(Duel game)
+        {
+            var recording=RecordedMatch.Read(game.Recording!.Capture().Encode());
+            recording.Verify();
+            Require(!recording.Staged && recording.FinalFingerprint==RecordedMatch.Hex(MatchRecording.Fingerprint(game.SaveState())) &&
+                game.SaveState().SequenceEqual(recording.Fork(game.Tick).SaveState()),"raw replay fingerprint drift");
+        }
+
+        private static void Production()
+        {
+            int duration=RidgeConfig.IndexOf("Worker.ticks");
+            Require(RidgeConfig.Standard.TrySet(duration,RidgeConfig.WorldSetting(duration).Min,out var rules),"worker quote");
+            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,rules,solo:true,worldScale:true);
+            Ready(game);
+            using var feed=new Feed();
+            var opening=feed.Send(game.View(0));
+            RejectTrailingByte(feed,opening.Seat);
+            int hq=opening.Units.Single(c=>c.Kind==Hull.Base && c.Seat==0).Id;
+            var train=new Directive(Maneuver.Train,hq,(int)Hull.Worker);
+            Scenario.Order(game,0,train);
+            var order=game.View(0);
+            var grown=feed.Encode(order);
+            CheckResize(feed,grown,true);
+            var job=order.Units.Single(c=>c.Id==hq).Jobs.Single();
+            Scenario.Order(game,0,new Directive(Maneuver.CancelJob,hq,job.Id));
+            var cancelled=game.View(0);
+            CheckResize(feed,feed.Encode(cancelled),false);
+            // The first, shorter reference must remain usable despite both
+            // resizes. The new publication still advances from the latest view.
+            var delayed=feed.Encode(cancelled,1);
+            Require(delayed.Wire[0]==DuelTransport.Changes && BitConverter.ToInt64(delayed.Wire,Seat+sizeof(int))==1,
+                "late acknowledgement lost a retained length");
+            feed.Deliver(delayed);
+            feed.Reject(grown.Wire,"stale growth");
+            long lost=feed.Ack+1;
+            _=feed.Encode(cancelled,0);
+            Scenario.Order(game,0,train);
+            var gap=feed.Encode(game.View(0),lost);
+            Require(gap.Wire[0]==DuelTransport.Changes,"missing-base size control");
+            feed.Reject(Set(gap.Wire,Split,-1),"malformed resize with absent base");
+            Require(feed.Read(gap.Wire)==null && feed.Ack==0,"missing resize base was published");
+            var recovery=feed.Encode(game.View(0));
+            Require(recovery.Wire[0]==DuelTransport.Gzip,"missing base did not request independent recovery");
+            feed.Deliver(recovery);
+            int workers=opening.Units.Count(c=>c.Kind==Hull.Worker);
+            for(int i=0;i<rules.Duration(Hull.Worker)+Duel.Rate;i++)
+            {
+                game.Step();
+                var report=feed.Send(game.View(0));
+                if(report.Units.Count(c=>c.Kind==Hull.Worker)>workers) break;
+            }
+            Require(game.View(0).Units.Count(c=>c.Kind==Hull.Worker)>workers,"worker never deployed");
+            int fog=RidgeConfig.IndexOf("fog");
+            foreach(int value in new[]{0,1,0})
+            {
+                Scenario.Order(game,0,new Directive(Maneuver.Tune,fog,value,game.ConfigRevision));
+                var survey=feed.Encode(game.View(0));
+                if(value==0) Require(survey.Wire[0]==DuelTransport.Gzip && survey.Raw.Length>feed.LastSize,
+                    "large disclosure did not fall back to an independent report");
+                var view=feed.Deliver(survey);
+                Require(view.Units.Any(c=>c.Seat!=0)==(value==0),"lost fog transition");
+            }
+            game.Step();
+            feed.Send(game.View(0));
+            Replay(game);
+            Console.WriteLine($"PASS training, cancellation, birth and visibility changes, {feed.Deltas} deltas ({feed.Resized} resized), {feed.Anchors} full");
+        }
+
+        private static void Combat()
+        {
+            // Use the lowest legal patrol health to reach a real casualty
+            // within a few firing cycles, without staging positions or damage.
+            const int count=RidgeCapacity.Participants;
+            int hp=RidgeConfig.IndexOf("Patrol.hp");
+            Require(MatchFixtures.Rules(count).TrySet(hp,RidgeConfig.WorldSetting(hp).Min,out var rules),"patrol health");
+            var roster=new RidgeRoster(MatchFixtures.People(count));
+            var game=new Duel(new RidgeDeployment(roster,RidgeMap.Reference,rules));
+            using var history=Scenario.Record(game);
+            Ready(game);
+            var viewer=game.SeatCount-1;
+            var first=game.View(viewer);
+            var impact=first.Events.First(e=>e.Source>0 && first.Units.Any(c=>c.Id==e.Source && c.Seat==viewer) &&
+                first.Units.Any(c=>c.Id==e.Target && first.Hostile(c.Seat)));
+            using var feed=new Feed();
+            using var other=new Feed();
+            feed.Send(first);
+            other.Send(game.View(0));
+            Scenario.Order(game,viewer,new Directive(Maneuver.Attack,impact.Source,impact.Target));
+            bool fired=false,death=false;
+            for(int i=0;i<Duel.Rate*4 && !(fired && death);i++)
+            {
+                game.Step();
+                var view=game.View(viewer);
+                var frame=feed.Encode(view);
+                if(frame.Wire[0]==DuelTransport.Changes)
+                    other.Reject(frame.Wire,"another participant's change");
+                var delivered=feed.Deliver(frame);
+                game.CheckViewerRows(delivered);
+                game.CheckViewerRows(other.Send(game.View(0)));
+                fired|=delivered.Events.Any(e=>e.Source==impact.Source && e.Target==impact.Target);
+                death|=delivered.Events.Any(e=>e.Lethal && delivered.Units.All(c=>c.Id!=e.Target));
+            }
+            Require(fired && death && feed.Deltas>0 && feed.Anchors>1,
+                $"combat at tick {game.Tick}, hit={fired}, lethal={death}, deltas={feed.Deltas}, anchors={feed.Anchors}");
+            game.Step();
+            game.CheckViewerRows(feed.Send(game.View(viewer)));
+            Replay(game);
+            Console.WriteLine($"PASS ordered combat and death for seat {viewer}, {feed.Deltas} deltas ({feed.Resized} resized), {feed.Anchors} full");
+        }
+
+        // Exercise the byte codec directly. A much larger independent
+        // publication must not subsidize a delta from a small retained base.
+        // A dense run can even exceed the length accepted by the decoder.
+        private static void DelayedBudget()
+        {
+            const int width=256;
+            var large=new byte[width*16];
+            new Random(Epoch).NextBytes(large.AsSpan(0,large.Length/2));
+            foreach(int changed in new[]{width,width/4})
+            {
+                using var sender=new ReportChanges();
+                using var body=new MemoryStream();
+                using var packed=new MemoryStream();
+                byte Send(long number,long ack,byte[] bytes)
+                {
+                    body.SetLength(0);
+                    body.Write(bytes);
+                    return sender.Select(body,packed,Epoch,0,number,ack,true).GetBuffer()[0];
+                }
+                var small=new byte[width];
+                Require(Send(1,0,small)==DuelTransport.Gzip && Send(2,0,large)==DuelTransport.Gzip &&
+                    ReportPolicy.Standard.PatchBudget((int)packed.Length)>width+Split,
+                    "missing independent budget contrast");
+                Array.Fill(small,byte.MaxValue,0,changed);
+                Require(Send(3,1,small)==DuelTransport.Gzip,
+                    $"delayed {changed}-byte run inherited another report's budget");
+            }
+        }
+
+        internal static void Run()
+        {
+            NetworkChecks.ReportCodecChecks();
+            DelayedBudget();
+            Production();
+            Combat();
+        }
+    }
+}

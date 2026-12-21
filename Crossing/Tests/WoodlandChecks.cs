@@ -10,7 +10,7 @@ namespace Crossing
         {
             var depth=RidgeConfig.Setting(RidgeConfig.IndexOf("edgeDepth"));
             int n=map.CoverCount+(map.Wilds?map.GroveCount:0);
-            for(int bank=0;bank<RidgeMap.Players;++bank)
+            for(int bank=0;bank<RidgeCapacity.PairedSeats;++bank)
             for(int i=0;i<n;++i)
             {
                 int g=i-map.CoverCount;

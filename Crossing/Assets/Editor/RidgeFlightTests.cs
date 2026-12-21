@@ -13,7 +13,7 @@ namespace Crossing.Editor
             var recorder=new DuelDesk.IssueFlight();
             object owner=new object();
             var v=new DuelView { Map=Arena.Ridge, Solo=true, Tick=10, Paused=true,
-                Units=new[]{new Contact { Id=7 }}, EventSerial=13, EffectsThrough=12 };
+                Units=new[]{new Contact { Id=7 }}, EventSerial=13, EffectsThrough=12 }.PairedView();
             int frame=0;
             double wall=0;
             void Sample(bool paused=false,double gap=.015,int applied=-1,int viewer=0)
@@ -67,7 +67,7 @@ namespace Crossing.Editor
             var rewind=Capture(4);
             if (rewind.flight.Length!=1 || rewind.hitchFrame!=-1 || rewind.flight[0].applied!=4)
                 throw new InvalidOperationException("Same-tick rewind retained a later incident.");
-            v.Seat=1;
+            v.SwitchPairedViewer(1);
             if (Capture(4,1).flight.Length!=0) throw new InvalidOperationException("Foreign viewer inherited a window.");
             Sample(applied:4,viewer:1);
             if (Capture(4,1).flight.Length!=1) throw new InvalidOperationException("New seat lost its own sample.");
@@ -79,7 +79,7 @@ namespace Crossing.Editor
                 before.flight[history-1].frame!=hitch-1)
                 throw new InvalidOperationException("A cut retained history or changed an in-flight export.");
 
-            v.Seat=0;
+            v.SwitchPairedViewer(0);
             var settings=new RidgeLocalSettings(new[]{"-batchmode"});
             if (!settings.TrySet("historyFrames",3) || !settings.TrySet("recoveryFrames",1) ||
                 !settings.TrySet("hitchMs",50) || settings.TrySet("historyFrames",0) ||

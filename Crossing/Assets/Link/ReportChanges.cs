@@ -30,23 +30,22 @@ namespace Crossing
         internal int PatchBudget(int full) => (int)((long)full * Percent / FullPercent) - DuelTransport.CommandBytes;
     }
 
-    // Keep only same-sized reports for a single private connection. The
-    // aggregate byte reserve can reduce the requested depth. Resizing resets it.
+    // Each private revision has its exact serialized length. Keep delayed
+    // acknowledgements usable across resizes within the shared byte ceiling.
     internal sealed class ReportHistory
     {
-        private readonly (long Revision, byte[]? Bytes)[] entries;
+        private readonly (long Revision, byte[]? Bytes, int Budget)[] entries;
         internal int Depth => entries.Length;
 
         internal ReportHistory(ReportPolicy? policy = null) =>
-            entries = new (long, byte[]?)[(policy ?? ReportPolicy.Standard).Depth];
-        private int slots;
+            entries = new (long, byte[]?, int)[(policy ?? ReportPolicy.Standard).Depth];
+        private int retained;
         private byte[]? spare;
-        internal int Length { get; private set; }
 
         internal void Clear()
         {
             Array.Clear(entries,0,entries.Length);
-            Length = slots = 0;
+            retained = 0;
             spare = null;
         }
 
@@ -61,31 +60,47 @@ namespace Crossing
             return bytes != null && bytes.Length == length ? bytes : new byte[length];
         }
 
-        internal byte[]? Find(long revision)
+        internal byte[]? Find(long revision) => Find(revision,out _);
+
+        internal byte[]? Find(long revision, out int budget)
         {
-            if (revision <= 0 || slots == 0) return null;
-            ref var entry = ref entries[revision % slots];
-            return entry.Revision == revision ? entry.Bytes : null;
+            budget = 0;
+            if (revision <= 0) return null;
+            ref var entry = ref entries[revision % Depth];
+            if (entry.Revision != revision) return null;
+            budget = entry.Budget;
+            return entry.Bytes;
         }
 
         // Senders reuse the displaced slot for their next copy. Receivers
         // can transfer ownership of an already validated independent buffer.
-        internal byte[] Retain(long revision, int length, byte[]? owned = null)
+        internal byte[] Retain(long revision, int length, byte[]? owned = null, int budget = 0)
         {
             if (length <= 0 || length > DuelTransport.MaxReport || revision <= 0 ||
                 owned != null && owned.Length != length) throw new InvalidDataException();
-            if (length != Length)
+            ref var entry = ref entries[revision % Depth];
+            var displaced = entry.Bytes;
+            retained -= displaced?.Length ?? 0;
+            entry = default;
+            // The ring normally evicts one entry. A larger report can also
+            // displace older revisions before the negotiated depth is reached.
+            while (retained > DuelTransport.MaxReport - length)
             {
-                Clear();
-                Length = length;
-                slots = Math.Min(Depth,DuelTransport.MaxReport / length);
+                int oldest = -1;
+                for (int i = 0; i < Depth; i++)
+                    if (entries[i].Bytes != null && (oldest < 0 || entries[i].Revision < entries[oldest].Revision))
+                        oldest = i;
+                var retired = entries[oldest].Bytes!;
+                retained -= retired.Length;
+                entries[oldest] = default;
+                if (displaced == null || retired.Length == length) displaced = retired;
             }
-            ref var entry = ref entries[revision % slots];
-            // Only a successful receiver commit can retire the previous slot.
-            // Preserve the byte ceiling and the full negotiated reference depth.
-            if (owned != null && slots < DuelTransport.MaxReport / length) spare = entry.Bytes;
-            entry.Revision = revision;
-            return entry.Bytes = owned ?? entry.Bytes ?? new byte[length];
+            var bytes = owned ?? (displaced?.Length == length ? displaced : new byte[length]);
+            entry = (revision, bytes, budget);
+            retained += length;
+            spare = owned != null && displaced != null && displaced.Length <= DuelTransport.MaxReport - retained
+                ? displaced : null;
+            return bytes;
         }
     }
 
@@ -103,39 +118,61 @@ namespace Crossing
 
         private readonly MemoryStream patch = new MemoryStream();
         private const int Range = sizeof(int) + sizeof(ushort);
-        private int session, viewer, independentBytes;
+        private int session, viewer;
         private long last;
 
         internal MemoryStream Select(MemoryStream body, MemoryStream encoded, int epoch, int seat,
             long revision, long acknowledged, bool replaceable)
         {
-            if (body.Length <= 0 || body.Length > DuelTransport.MaxReport || epoch <= 0 || (uint)seat > 1 ||
+            if (body.Length <= 0 || body.Length > DuelTransport.MaxReport || epoch <= 0 || (uint)seat >= RidgeCapacity.Participants ||
                 revision <= last || last != 0 && (epoch != session || seat != viewer))
                 throw new InvalidDataException();
             session = epoch;
             viewer = seat;
             last = revision;
 
-            // Keep independent decisions, effects, final results and periodic
-            // anchors. On a sparse change bypass GZip entirely, accounting
-            // for the acknowledgement and the selected compression margin.
-            var prior = history.Find(acknowledged);
+            // Keep decisions, effects, final results and periodic anchors
+            // independent. Preserve the no-compression path for sparse updates
+            // of the same size. A resize must beat the actual new full report.
+            // A late acknowledgement may name a much smaller base than the
+            // latest independent report. Inherit only that base's budget.
+            int budget = 0;
+            var prior = replaceable && revision % ReportPolicy.AnchorInterval != 0 &&
+                revision - acknowledged <= history.Depth ? history.Find(acknowledged,out budget) : null;
             MemoryStream frame;
-            if (replaceable && revision % ReportPolicy.AnchorInterval != 0 && prior != null &&
-                revision - acknowledged <= history.Depth && prior.Length == body.Length &&
-                WriteChanges(body,prior,revision,acknowledged,policy.PatchBudget(independentBytes)))
+            if (prior != null && prior.Length == body.Length &&
+                WriteChanges(body,prior,revision,acknowledged,budget))
                 frame = patch;
             else
             {
                 frame = DuelTransport.Pack(body,encoded);
-                independentBytes = (int)frame.Length;
+                budget = policy.PatchBudget((int)frame.Length);
+                if (prior != null && prior.Length != body.Length &&
+                    WriteChanges(body,prior,revision,acknowledged,budget))
+                    frame = patch;
             }
 
             // Unframed raw reports cannot be referenced. Do keep independent
             // compressed frames even before their acknowledgements arrive.
             if (policy.Percent == 0 || ReferenceEquals(frame,body)) history.Clear();
-            else body.GetBuffer().AsSpan(0,(int)body.Length).CopyTo(history.Retain(revision,(int)body.Length));
+            else body.GetBuffer().AsSpan(0,(int)body.Length).CopyTo(history.Retain(revision,(int)body.Length,budget:budget));
             return frame;
+        }
+
+        // One insertion or removal accounts for the length difference. Choose
+        // the split maximizing unchanged bytes, then encode the remaining
+        // differences as ordinary sparse runs. Shifting the split by one byte
+        // trades a suffix comparison for a prefix comparison. Ties stay left.
+        private static int Split(ReadOnlySpan<byte> shorter, ReadOnlySpan<byte> longer)
+        {
+            int extra = longer.Length - shorter.Length, best = 0, gain = 0, split = 0;
+            for (int i = 0; i < shorter.Length; i++)
+            {
+                if (shorter[i] == longer[i]) gain++;
+                if (shorter[i] == longer[i+extra]) gain--;
+                if (gain > best) { best = gain; split = i+1; }
+            }
+            return split;
         }
 
         private bool WriteChanges(MemoryStream body, byte[] prior, long revision, long reference, int budget)
@@ -146,24 +183,44 @@ namespace Crossing
             output.Write(session);
             output.Write(viewer);
             output.Write(reference);
-            // The reconstructed seat report independently carries its absolute
-            // revision. Substituting another retained reference must not work.
+            // The reconstructed report independently carries its absolute
+            // revision. Validate both byte lengths even if the base is lost.
             output.Write((int)(revision-reference));
-            output.Write((int)body.Length);
+            int length = (int)body.Length;
+            output.Write(prior.Length);
+            output.Write(length);
             long header = patch.Position;
             output.Write(0);
-            int length = (int)body.Length;
-            byte[] a=prior, b=body.GetBuffer();
-            int i=0;
-            while (i<length)
+            byte[] current = body.GetBuffer();
+            int start = 0, shift = prior.Length - length;
+            if (shift != 0)
             {
-                if (a[i]==b[i]) { i++; continue; }
+                int growth = Math.Max(0,-shift);
+                if (patch.Length + sizeof(int) + growth >= budget) return false;
+                var target = current.AsSpan(0,length);
+                int split = shift < 0 ? Split(prior,target) : Split(target,prior);
+                output.Write(split);
+                output.Write(current,split,growth);
+                if (!Runs(output,prior,current,0,split,0,budget)) return false;
+                start = split + growth;
+            }
+            if (!Runs(output,prior,current,start,length,shift,budget)) return false;
+            patch.Position=header;
+            output.Write((int)(patch.Length-header-sizeof(int)));
+            return patch.Length<budget;
+        }
+
+        private bool Runs(BinaryWriter output, byte[] a, byte[] b, int i, int limit, int shift, int budget)
+        {
+            while (i<limit)
+            {
+                if (a[i+shift]==b[i]) { i++; continue; }
                 int start=i, last=i++;
                 // Bridge a short unchanged gap only if it costs less than
-                // opening another run. Runs never overlap or extend the base.
-                while (i<length && i-start<ushort.MaxValue && i-last<=Range)
+                // opening another run. Never cross the inserted bytes.
+                while (i<limit && i-start<ushort.MaxValue && i-last<=Range)
                 {
-                    if (a[i]!=b[i]) last=i;
+                    if (a[i+shift]!=b[i]) last=i;
                     i++;
                 }
                 int count=last-start+1;
@@ -172,9 +229,7 @@ namespace Crossing
                 output.Write((ushort)count);
                 output.Write(b,start,count);
             }
-            patch.Position=header;
-            output.Write((int)(patch.Length-header-sizeof(int)));
-            return patch.Length<budget;
+            return true;
         }
 
         internal static byte[]? Apply(BinaryReader reader, int epoch, int seat, long revision,
@@ -183,31 +238,49 @@ namespace Crossing
             int session = reader.ReadInt32(), viewer = reader.ReadInt32();
             long reference = reader.ReadInt64();
             int distance = reader.ReadInt32();
-            int length = reader.ReadInt32(), bytes = reader.ReadInt32();
-            if (session!=epoch || epoch<=0 || viewer!=seat || reference<=0 ||
+            int source = reader.ReadInt32(), length = reader.ReadInt32(), bytes = reader.ReadInt32();
+            if (session!=epoch || epoch<=0 || (uint)seat>=RidgeCapacity.Participants || viewer!=seat || reference<=0 ||
                 distance<=0 || distance>history.Depth || reference>long.MaxValue-distance ||
-                reference+distance<=revision || length<=0 || length>DuelTransport.MaxReport ||
-                bytes<=Range || bytes>=length) throw new InvalidDataException();
+                reference+distance<=revision || source<=0 || source>DuelTransport.MaxReport ||
+                length<=0 || length>DuelTransport.MaxReport || bytes<=0 || bytes>=length)
+                throw new InvalidDataException();
             next = reference+distance;
+            int added = Math.Max(0,length-source), removed = Math.Max(0,source-length);
+            bool resize = source!=length;
+            if (resize ? bytes<sizeof(int)+added : bytes<=Range) throw new InvalidDataException();
+            byte[]? prior=history.Find(reference);
+            if (prior!=null && prior.Length!=source) throw new InvalidDataException("Incorrect reference size.");
             byte[] encoded=reader.ReadBytes(bytes);
             if (encoded.Length!=bytes) throw new EndOfStreamException();
-            // A missing base is recoverable. Consume and validate exactly
-            // this envelope without publishing a partial replacement.
-            byte[]? prior=history.Find(reference);
-            byte[]? raw=null;
-            if (prior != null && prior.Length == length)
-            {
-                raw = history.Take(length);
-                prior.CopyTo(raw,0);
-            }
             using var ranges=new BinaryReader(new MemoryStream(encoded,false));
+            int split=resize ? ranges.ReadInt32() : length;
+            if (split<0 || split>Math.Min(source,length)) throw new InvalidDataException();
+            // A missing reference is recoverable. Check the same layout either
+            // way. Every output byte comes from the named base or the patch,
+            // including when an exact-sized receiver buffer is recycled.
+            byte[]? raw=null;
+            if (prior!=null)
+            {
+                raw=history.Take(length);
+                prior.AsSpan(0,split).CopyTo(raw);
+                if (resize)
+                {
+                    encoded.AsSpan(sizeof(int),added).CopyTo(raw.AsSpan(split));
+                    prior.AsSpan(split+removed).CopyTo(raw.AsSpan(split+added));
+                }
+            }
+            if (resize)
+            {
+                ranges.BaseStream.Position+=added;
+                bytes-=sizeof(int)+added;
+            }
             int end=0;
             while (bytes!=0)
             {
                 if (bytes<=Range) throw new InvalidDataException();
                 int start=ranges.ReadInt32(), count=ranges.ReadUInt16();
-                if (start<end || count==0 || start>length-count || count>bytes-Range)
-                    throw new InvalidDataException();
+                if (start<end || count==0 || start>length-count || count>bytes-Range ||
+                    start<split+added && start+count>split) throw new InvalidDataException();
                 if (raw == null) ranges.BaseStream.Position += count;
                 else if (ranges.Read(raw,start,count)!=count) throw new EndOfStreamException();
                 bytes-=Range+count;

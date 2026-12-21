@@ -12,7 +12,7 @@ namespace Crossing
     {
         internal static object Query(RecordedMatch source, int seat, int from, int tick, int applied, int samples)
         {
-            if (!RidgeSeats.Player(seat) || from < source.StartTick || from > tick ||
+            if (seat < 0 || from < source.StartTick || from > tick ||
                 tick - from > 180 || samples < 0 || samples > 32)
                 throw new ArgumentException("Choose a player seat, up to 180 ticks and at most 32 fork samples.");
             int start = source.Position(from, true);
@@ -22,6 +22,7 @@ namespace Crossing
 
             // Seek once, then advance continuously, even if a newer checkpoint exists.
             var cursor = source.Open(from, start);
+            if (!cursor.Game.Player(seat)) throw new ArgumentException("Select a seat in this recording.");
             using var states = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             using var views = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             using var packet = new MemoryStream();

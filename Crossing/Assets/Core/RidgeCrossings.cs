@@ -97,7 +97,7 @@ namespace Crossing
             if(!moved && mask==OpenMask && built==BuiltMask && cleared==ClearedMask && rating==CableMask) return this;
             ulong valid=0;
             if(Wilds)
-                for(int s=0;s<Players;s++) for(int g=0;g<GroveCount;g++) valid|=1UL<<RidgeFeature.Grove(s,g);
+                for(int s=0;s<Banks;s++) for(int g=0;g<GroveCount;g++) valid|=1UL<<RidgeFeature.Grove(s,g);
             if((cleared & ~valid)!=0) throw new ArgumentException("Unknown obstruction");
             int[]? next=deckSites;
             if(moved)

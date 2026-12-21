@@ -148,7 +148,7 @@ namespace Crossing
         private static void DefaultOpening()
         {
             var d = Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore);
-            for (int seat = 0; seat < RidgeMap.Players; seat++)
+            for (int seat = 0; seat < RidgeCapacity.PairedSeats; seat++)
             {
                 var view = d.View(seat);
                 var hq = Own(d, seat, Hull.Base);
@@ -163,7 +163,7 @@ namespace Crossing
                     $"Ridge seat {seat} invalid default HQ, roster or private ore view");
                 Require(d.Apply(seat, Ready), "Default HQ failed to commit");
             }
-            for (int seat = 0; seat < RidgeMap.Players; seat++)
+            for (int seat = 0; seat < RidgeCapacity.PairedSeats; seat++)
                 Order(d, seat, Maneuver.Gather, Own(d, seat, Hull.Worker).Id,
                     RidgeLayout.HomeNode(d.View(seat).HomePad));
             int delivery = d.Config.StartAlloy + d.Config.Load(false);
@@ -180,7 +180,7 @@ namespace Crossing
             var lead = Own(d, 0, Hull.Lead);
             var hq = Own(d, 0, Hull.Base);
             var enemy = Own(d, 1, Hull.Base);
-            Require(v.Own == Side.Custodians && v.Rival == Side.FarShore &&
+            Require(v.Own == Side.Custodians && v.FactionOf(1-v.Seat) == Side.FarShore &&
                 At(lead, RidgeLayout.Start(0, 0)) && At(hq, RidgeLayout.Home(0)) &&
                 v.Units.All(u => u.Seat == 0 && u.Health == u.Maximum && u.Health > 0) &&
                 v.Units.Count(u => u.Kind == Hull.Worker) == v.Config.StartingWorkers &&

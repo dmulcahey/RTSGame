@@ -15,8 +15,16 @@ namespace Crossing
         private readonly Duel? live;
         private readonly RecordedMatch? archive;
         private readonly MatchCursor? cursor;
-        // Rewinding replaces the cursor's game, including both surveys.
+        // Rewinding replaces the cursor's game, including its surveys.
         private Duel game => live ?? cursor!.Game;
+
+        // Full and seat zero both describe the first seat. Select by the
+        // requested audience, never by the report's seat or the map bank.
+        internal static int Index(int pov,int seatCount)
+        {
+            if (pov < All || pov >= seatCount) throw new ArgumentOutOfRangeException(nameof(pov));
+            return pov+1;
+        }
 #if CROSSING_PROBE || CROSSING_DIAGNOSTICS
         // The headless worker and offscreen player exercise one ordinary match.
         public static RidgeMap LiveBoard(int seed, bool compact, bool lobby)
@@ -31,6 +39,7 @@ namespace Crossing
             new RidgeWatch(west, RidgeConfig.Standard, map, starts);
 #endif
 #if CROSSING_DIAGNOSTICS
+        public bool Paired => game.Participants.Paired;
         public string RulesDigest => game.Config.Digest;
         public DuelView PrivateReport(int seat) => advancing==null ? game.View(seat) :
             throw new InvalidOperationException("Wait for the final Watch publication.");
@@ -53,9 +62,11 @@ namespace Crossing
         public int EndTick => archive?.EndTick ?? Tick;
         public int Applied => shown?.Applied ?? cursor?.Applied ?? game.Recording?.InputCount ?? 0;
         public bool CanWatchAll => shown!=null || game.CanWatch;
+        public int SeatCount => shown?.SeatCount ?? game.SeatCount;
+        public bool CanObserve(int pov) => pov==All ? CanWatchAll : (uint)pov<(uint)SeatCount;
         public int FirstAtTick => archive?.Position(Tick,true) ?? Applied;
         public int LastAtTick => archive?.Position(Tick) ?? Applied;
-        public bool CanPractice => archive?.Staged == false && game.BothReady && game.Tick>0 && game.Winner<0;
+        public bool CanPractice => archive?.Staged == false && game.Participants.Paired && game.BothReady && game.Tick>0 && game.Winner<0;
         public bool Finished => archive == null ? Winner >= 0 :
             Tick == archive.EndTick && Applied == archive.InputCount;
         // This local clock is independent of the recorded player's pause orders.
@@ -81,6 +92,19 @@ namespace Crossing
             live = new Duel(Arena.Ridge, west, RidgeSeats.OtherFaction(west),
                 rules, false, map, starts, freePlacement, worldScale);
             live.OpenAudience();
+        }
+
+        internal RidgeWatch(Duel game)
+        {
+            live = game ?? throw new ArgumentNullException(nameof(game));
+            if (game.Map!=Arena.Ridge || game.Solo || game.Phase!=RidgePhase.Idle || game.StepPending)
+                throw new InvalidOperationException("Watch requires an idle local Ridge match.");
+            if (!game.CanWatch)
+            {
+                if (game.Recording!=null)
+                    throw new InvalidOperationException("A recording must open its own Watch audience.");
+                game.OpenAudience();
+            }
         }
 
         public MatchRecording StartRecording()
@@ -181,29 +205,29 @@ namespace Crossing
         // without touching the in-progress roster, history or event queues.
         private sealed class Publication
         {
-            internal readonly DuelView AllView, West, East;
+            private readonly DuelView[] reports;
+            internal DuelView AllView => reports[0];
+            internal int SeatCount => reports.Length-1;
             internal readonly int Applied;
             internal readonly string? Error;
 #if CROSSING_DIAGNOSTICS
             internal readonly string? Verified;
-            internal double StepMs, ReportMs;
+            internal double StepMs, ReportMs, QueueMs;
+            internal long ReadyAt;
 #endif
             internal Publication(RidgeWatch watch, MatchRecording? journal)
             {
                 var match=watch.game;
-                (AllView,West,East)=match.WatchReports();
+                reports=match.WatchReports();
                 Applied=journal?.InputCount??0;
                 Error=journal?.Error;
 #if CROSSING_DIAGNOSTICS
                 if(watch.VerifyDisplay) Verified=RecordedMatch.Hex(MatchRecording.Fingerprint(match));
+                ReadyAt=Stamp();
 #endif
             }
 
-            internal DuelView View(int pov) => pov switch
-            {
-                All => AllView, 0 => West, 1 => East,
-                _ => throw new ArgumentOutOfRangeException(nameof(pov))
-            };
+            internal DuelView View(int pov) => reports[Index(pov,SeatCount)];
         }
 
         // Bound a grant by the existing focus-loss allowance. Carry every
@@ -221,6 +245,11 @@ namespace Crossing
         private long scheduled;
         public double WorkerStepMs { get; private set; }
         public double WorkerReportMs { get; private set; }
+        public double WorkerQueueMs { get; private set; }
+        public double ReadyToPollMs { get; private set; }
+        // Age of the actual state submitted, including repeated frames.
+        // The synchronous opening has no worker publication timestamp.
+        public double ReportAgeMs => shown==null ? -1 : Ms(Stamp()-shown.ReadyAt);
         public double PublishMs { get; private set; }
         private static long Stamp() => System.Diagnostics.Stopwatch.GetTimestamp();
         private static double Ms(long ticks) => 1000.0*ticks/System.Diagnostics.Stopwatch.Frequency;
@@ -241,7 +270,8 @@ namespace Crossing
             var ready=new Publication(this,journal);
 #if CROSSING_DIAGNOSTICS
             ready.StepMs=Ms(stepped-start);
-            ready.ReportMs=Ms(Stamp()-stepped);
+            ready.ReportMs=Ms(ready.ReadyAt-stepped);
+            ready.QueueMs=Ms(start-scheduled);
 #endif
             return ready;
         }
@@ -267,7 +297,7 @@ namespace Crossing
             if(Playback) throw new InvalidOperationException("Playback uses a cursor.");
             if(elapsedMicros<0) throw new ArgumentOutOfRangeException(nameof(elapsedMicros));
 #if CROSSING_DIAGNOSTICS
-            WorkerStepMs=WorkerReportMs=PublishMs=0;
+            WorkerStepMs=WorkerReportMs=PublishMs=WorkerQueueMs=ReadyToPollMs=0;
 #endif
             if(paused || elapsedMicros==0 || Finished) return 0;
             credit=checked(credit+elapsedMicros*speed*Duel.Rate);
@@ -282,7 +312,10 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS
                 WorkerStepMs=shown.StepMs;
                 WorkerReportMs=shown.ReportMs;
-                PublishMs=Ms(Stamp()-scheduled);
+                long polled=Stamp();
+                WorkerQueueMs=shown.QueueMs;
+                ReadyToPollMs=Ms(polled-shown.ReadyAt);
+                PublishMs=Ms(polled-scheduled);
 #endif
             }
             if(!Finished && credit>=TickCost)
@@ -304,16 +337,16 @@ namespace Crossing
             return Tick-before;
         }
 
-        // Both surveys update even when neither is on screen. These reads must
+        // All surveys update even when off screen. These reads must
         // leave the active perspective and its presentation cutoff untouched.
         public DuelView Observe(int pov) => shown?.View(pov) ?? Report(game, pov);
 
         private static DuelView Report(Duel match, int pov)
         {
-            RidgeSeats.CheckPerspective(pov);
             // Older seat-only recordings have no audience event streams.
             // Opening one now would change the authoritative fingerprint.
             if (match.CanWatch) return match.WatchReport(pov);
+            Index(pov,match.SeatCount);
             if (pov == All) throw new InvalidOperationException("This recording has no audience report.");
             return match.View(pov);
         }
@@ -322,22 +355,23 @@ namespace Crossing
         public DuelView Display(int pov)
         {
             if(shown==null) return lens.Read(game,pov);
-            var report=shown.View(pov);
-            return lens.Cut(report.WithEvents(report.Events),pov);
+            return lens.Cut(shown.View(pov),pov);
         }
 
         internal sealed class Lens
         {
             private int? current;
             private int through;
-            private (int All, int West, int East)? cut;
+            private int[]? cut;
 
             internal void Reset(Duel match)
             {
                 // The desk may advance before drawing its first post-seek
                 // frame. Keep all events since the requested position.
                 current = null;
-                cut = match.WatchSerials;
+                cut = new int[match.SeatCount+1];
+                for (int pov=All;pov<match.SeatCount;++pov)
+                    cut[pov+1] = match.WatchSerial(pov);
                 match.BeginWatchSightings();
             }
 
@@ -345,23 +379,21 @@ namespace Crossing
             internal DuelView Cut(DuelView report,int pov)
             {
                 // Serial numbers are local to the incoming stream. Full and
-                // west share report.Seat but can have different histories.
+                // seat zero share report.Seat but can have different histories.
+                if (pov != (report.PublicAudience ? All : report.Seat))
+                    throw new InvalidOperationException("Watch report belongs to another audience.");
                 if (current != pov)
                 {
+                    through = cut == null ? report.EventSerial : cut[Index(pov,cut.Length-1)];
                     current = pov;
-                    through = cut switch
-                    {
-                        null => report.EventSerial,
-                        { } at when pov == All => at.All,
-                        { } at when pov == 0 => at.West,
-                        { } at => at.East
-                    };
                     cut = null;
                 }
                 // Retain the history. Every cue consumer, including a newly
                 // visible turret, must skip events predating the switch.
-                report.EffectsThrough = Math.Max(report.EffectsThrough, through);
-                return report;
+                if(report.EffectsThrough>=through) return report;
+                var display=report.WithEvents(report.Events);
+                display.EffectsThrough=through;
+                return display;
             }
         }
     }
@@ -377,51 +409,57 @@ namespace Crossing
         // constructing reports or attributing pre-seek events to them.
         internal void BeginWatchSightings()
         {
-            sightings ??= new Sightings?[RidgeMap.Players];
+            sightings ??= new Sightings?[SeatCount];
             for (int seat=0;seat<sightings.Length;seat++)
                 (sightings[seat] ??= new Sightings(seat)).Commit(this);
         }
 
-        internal (int All, int West, int East) WatchSerials => (audienceSerial, shotSerial[0], shotSerial[1]);
+        internal int WatchSerial(int pov)
+        {
+            RidgeWatch.Index(pov,SeatCount);
+            return pov==RidgeWatch.All ? audienceSerial : shotSerial[pov];
+        }
         internal void OpenAudience()
         {
-            audience=new Queue<BattleEvent>[3];
+            audience=new Queue<BattleEvent>[SeatCount+1];
             for(int i=0;i<audience.Length;i++) audience[i]=new Queue<BattleEvent>(BattleEvent.Limit);
         }
 
         internal void WatchTick(bool reversed=false)
         {
             if(Winner>=0)return;
-            int first=reversed?1:0;
-            if(Tick==0)
+            if(Tick==0 || Config.AIDue(Tick))
             {
-                Think(first);
-                Think(RidgeSeats.Rival(first));
-            }
-            else if(Config.AIDue(Tick))
-            {
-                // Both decision inputs describe the same committed tick.
-                // Apply keeps the ordinary costs, eligibility and fog checks.
-                var a=View(first);
-                var b=View(RidgeSeats.Rival(first));
-                RidgeThink(a);
-                RidgeThink(b);
+                // Opening deployments use the usual Think path. Later,
+                // take every eligible decision input before applying any
+                // orders. Paired Watch has always driven both opponents.
+                var inputs=Tick==0 ? Array.Empty<DuelView>() : new DuelView[SeatCount];
+                int count=0;
+                for(int i=0;i<SeatCount;++i)
+                {
+                    int seat=reversed ? SeatCount-1-i : i;
+                    if(!InPlay(seat) || !Participants.Paired && Participants[seat].Controller!=RidgeController.Computer)
+                        continue;
+                    if(Tick==0) Think(seat);
+                    else inputs[count++]=View(seat);
+                }
+                for(int i=0;i<count;++i) RidgeThink(inputs[i]);
             }
 #if CROSSING_PROBE
             Probe.StepBoundary(Tick);
 #endif
-            if(!BothReady) throw new InvalidOperationException("The two opponents could not deploy.");
+            if(!BothReady) throw new InvalidOperationException("The participants could not deploy.");
             Step();
         }
 
         private void WatchRecord(int pov,BattleEvent item)
         {
             if(audience==null)return;
+            var log=audience[RidgeWatch.Index(pov,SeatCount)];
 #if CROSSING_PROBE
             Probe.Event(pov,item);
 #endif
-            var log=audience[pov+1];
-            int window = BattleEvent.ObserverWindow(layout.WorldScale, Config);
+            int window = BattleEvent.ObserverWindow(layout.WorldScale, Config, Participants);
             BattleEvent.Retain(log, item, window, BattleEvent.Backlog);
         }
 
@@ -429,37 +467,60 @@ namespace Crossing
         {
             if(audience==null)return;
             var hit=damage>0 ? AimCentre(source,target) : (X:target.MapX,Y:target.MapY);
-            WatchRecord(-1,new BattleEvent {
+            WatchRecord(RidgeWatch.All,new BattleEvent {
                 Tick=Tick, Serial=++audienceSerial, Source=source.Id, Target=target.Id,
                 X=source.MapX, Y=source.MapY, TX=hit.X, TY=hit.Y,
                 Damage=damage, Lethal=lethal, Repaired=repair
             });
         }
 
-        internal DuelView AudienceView()=>WatchReport(-1);
+        internal DuelView AudienceView()=>WatchReport(RidgeWatch.All);
 
-        // One synchronous cut on the sole writer. The unfiltered rows
-        // are valid only for Full and for the unit's own seat. Keep the
-        // ordinary single-view path for players, replay and issue capture.
-        internal (DuelView All,DuelView West,DuelView East) WatchReports()
+        // Every worker sees the same immutable columns, origin grid and
+        // authority revision. No sighting, history or report escapes before
+        // all workers join. A failed preparation leaves the stream intact.
+        internal DuelView[] WatchReports(bool? parallel=null)
         {
             if(audience==null) throw new InvalidOperationException();
-            var owners=DescribeOwners();
-            return (WatchReport(RidgeWatch.All,owners),WatchReport(0,owners),WatchReport(1,owners));
+            bool opening=layout.FreePlacement && !BothReady;
+            var sensors=opening ? null : PrepareSensors();
+            var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
+            var cut=new Publication(this,sight,opening);
+            var reports=new DuelView[audience.Length];
+            void Prepare(int seat)
+            {
+                var eyes=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
+                reports[seat+1]=PrepareView(seat,false,opening,true,eyes,cut);
+                PreparedViewer(seat);
+            }
+
+            // Without a shared index small games keep the direct path.
+            if(parallel ?? (sensors!=null && Environment.ProcessorCount>1))
+                System.Threading.Tasks.Parallel.For(0,SeatCount,Prepare);
+            else for(int seat=0;seat<SeatCount;++seat) Prepare(seat);
+            reports[0]=PrepareView(0,true,false,true,default,cut);
+            for(int i=0;i<reports.Length;++i)
+                FinishView(reports[i],true,i==0 ? default : sight);
+            for(int i=0;i<reports.Length;++i)
+                AttachHistory(PublishView(reports[i]),i-1);
+            return reports;
         }
 
-        internal DuelView WatchReport(int pov) => WatchReport(pov,default);
+        partial void PreparedViewer(int seat);
 
-        private DuelView WatchReport(int pov,ReadOnlySpan<Contact> owners)
+        internal DuelView WatchReport(int pov)
         {
-            if(audience==null)throw new InvalidOperationException();
-            RidgeSeats.CheckPerspective(pov);
-            var log=audience[pov+1];
-            while(log.Count!=0 && Tick-log.Peek().Tick>=BattleEvent.Lifetime)log.Dequeue();
+            if(audience==null) throw new InvalidOperationException();
+            RidgeWatch.Index(pov,SeatCount);
             bool all=pov==RidgeWatch.All;
-            var v=PublishedRidgeView(all ? 0 : pov,all,owners);
+            return AttachHistory(PublishedRidgeView(all ? 0 : pov,all,watch:true),pov);
+        }
+
+        private DuelView AttachHistory(DuelView v,int pov)
+        {
+            var log=audience![RidgeWatch.Index(pov,SeatCount)];
             v.Events=log.ToArray();
-            if(pov<0)
+            if(v.PublicAudience)
             {
                 v.EventSerial=audienceSerial;
                 v.EffectsThrough=0;

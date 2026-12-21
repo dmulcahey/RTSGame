@@ -176,7 +176,7 @@ namespace Crossing
             {
                 if (!map.Wilds || !map.Frontier)
                     throw new System.ArgumentException("This survey has no seeded field groups.",nameof(map));
-                if ((uint)area.Bank>=RidgeMap.Players ||
+                if ((uint)area.Bank>=RidgeMap.Banks ||
                     (uint)area.Column>(map.LandMargin-map.NearEdge-1)/VergeSpan ||
                     (uint)area.Row>(limit-origin-1)/VergeSpan)
                     throw new System.ArgumentOutOfRangeException(nameof(patch));
@@ -186,15 +186,15 @@ namespace Crossing
             var leaves = new ValleyMesh();
             bool headlands=map.FreePlacement && map.WorldScale;
             if (!map.Frontier && !headlands) return leaves;
-            for (int seat = 0; seat < RidgeMap.Players; seat++)
+            for (int bank = 0; bank < RidgeMap.Banks; bank++)
             {
-                if (patch.HasValue && seat!=patch.Value.Bank) continue;
-                var random = new Random(5779 + seat * 419 + map.Dress(seat));
-                int sign = seat == 0 ? -1 : 1;
+                if (patch.HasValue && bank!=patch.Value.Bank) continue;
+                var random = new Random(5779 + bank * 419 + map.Dress(bank));
+                int sign = bank == 0 ? -1 : 1;
                 // Reserve both ends for both civilizations, even if the
                 // viewer has yet to learn where a workshop will operate.
-                (int X,int Y) inner = map.FreePlacement ? default : new CampusReport { Radial=RidgeMap.BayInner }.Ore(map,seat);
-                (int X,int Y) outer = map.FreePlacement ? default : new CampusReport { Radial=RidgeMap.BayOuter }.Ore(map,seat);
+                (int X,int Y) inner = map.FreePlacement ? default : new CampusReport { Radial=RidgeMap.BayInner }.Ore(map,bank);
+                (int X,int Y) outer = map.FreePlacement ? default : new CampusReport { Radial=RidgeMap.BayOuter }.Ore(map,bank);
                 // Cache the public footprints once per bank. Reconstructing
                 // every site and grove for each individual root is expensive.
                 var clear = new List<(int X,int Y,int Width,int Depth)>();
@@ -203,13 +203,13 @@ namespace Crossing
                 {
                     for (int i=0;!map.FreePlacement && i<RidgeLayout.PadCount;i++)
                     {
-                        if (RidgeLayout.Owner(i)!=seat) continue;
+                        if (RidgeLayout.Owner(i)!=bank) continue;
                         var pad=map.Pad(i);
                         clear.Add((pad.X,pad.Y,7100,7100));
                         if (RidgeLayout.Structure(i)!=Hull.Tower)
                             holdings.Add(new Vector2(pad.X-RidgeLayout.OriginX,map.MainY-pad.Y)*.001f);
                     }
-                    for (int i=0;i<map.CoverCount;i++) clear.Add(map.Cover(seat,i));
+                    for (int i=0;i<map.CoverCount;i++) clear.Add(map.Cover(bank,i));
                 }
                 int lowerOnly=clear.Count;
                 for (int i=map.Wilds || headlands ? 0 : RidgeLayout.SiteCount;i<map.DrySites;i++)
@@ -221,13 +221,13 @@ namespace Crossing
                 }
                 for (int i=0;i<map.WorkyardCount;i++)
                 {
-                    var lot=map.Workyard(seat,i);
+                    var lot=map.Workyard(bank,i);
                     clear.Add((lot.X,lot.Y,lot.Width+1800,lot.Depth+1800));
                     holdings.Add(new Vector2(lot.X-RidgeLayout.OriginX,map.MainY-lot.Y)*.001f);
                 }
                 for (int i=0;i<map.GroveCount;i++)
                 {
-                    var g=map.Grove(seat,i);
+                    var g=map.Grove(bank,i);
                     int buffer=map.Wilds ? 750 : 0;
                     clear.Add((g.X,g.Y,g.Width+buffer,g.Depth+buffer));
                 }
@@ -250,8 +250,8 @@ namespace Crossing
                 }
                 int gateA=map.GateRadius(0), gateB=map.GateRadius(1);
                 int GateDistance(int r) => Mathf.Min(Mathf.Abs(r-gateA),Mathf.Abs(r-gateB));
-                int climate = map.Dress(seat);
-                var plan = new FieldPlan(map,seat,habitat);
+                int climate = map.Dress(bank);
+                var plan = new FieldPlan(map,bank,habitat);
                 float Road(int x,int z) => roads[width*(south+Mathf.FloorToInt(z*.002f))
                     + width/2 + Mathf.FloorToInt(x*.002f)] * (8f/255);
 
@@ -260,8 +260,8 @@ namespace Crossing
                     bool Available(int x,int y) =>
                         OpenField(sign*(x-RidgeLayout.OriginX),RidgeLayout.SouthY-y,false) &&
                         Road(x-RidgeLayout.OriginX,map.MainY-y)>=4 && !WorkFace(x,y);
-                    PlantHeadlands(map,seat,leaves,plan,Available);
-                    PlantThickets(map,seat,leaves,plan,Available,Road);
+                    PlantHeadlands(map,bank,leaves,plan,Available);
+                    PlantThickets(map,bank,leaves,plan,Available,Road);
                 }
                 if (!map.Frontier) continue;
                 // Preserve the original shelf scatter on older surveys. On
@@ -735,7 +735,7 @@ namespace Crossing
                 int seed=unchecked(map.Dress(site.Seat)*1223+id*937);
                 Border(site.X,site.Y,ore.HalfX,ore.HalfY,site.Y>load ? 1:-1,seed,false);
             }
-            for(int bank=0;bank<RidgeMap.Players;bank++)
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
             for(int i=0;i<map.WorkyardCount;i++)
             {
                 var lot=map.Workyard(bank,i);

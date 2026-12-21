@@ -247,7 +247,7 @@ namespace Crossing
             internal int Charge, Partner;
         }
 
-        private readonly List<ClinicFeed>[] clinicFeeds = { new List<ClinicFeed>(), new List<ClinicFeed>() };
+        private readonly List<ClinicFeed>[] clinicFeeds;
         private readonly List<ClinicFeed> clinicForecast = new List<ClinicFeed>();
         private readonly List<Unit> civicTeams = new List<Unit>();
 

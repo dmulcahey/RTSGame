@@ -108,7 +108,7 @@ namespace Crossing
             {
                 var order=Positioned(x,y);
                 reason=ExactOperationNeed(v,actor,order);
-                var lot=new RidgeSite(true,operationLoad,v.Seat,kind,x,y,order.Heading,v.Layout.Scale);
+                var lot=new RidgeSite(true,operationLoad,v.Seat,kind,x,y,order.Heading,v.Layout.Scale,bank:v.BankOf(v.Seat));
                 bool blocked=reason.Length!=0;
                 bool busy=!blocked && RidgeSiting.InUse(v,lot,actor.Id);
                 colour=blocked ? Coral : busy ? Amber : Mint;
@@ -118,11 +118,11 @@ namespace Crossing
             }
             if (RidgeSelection.Find(v,operationCrane) is Contact receiver)
             {
-                DrawSiteFootprint(new RidgeSite(receiver),White);
+                DrawSiteFootprint(new RidgeSite(receiver,bank:v.BankOf(receiver.Seat)),White);
                 if (trafficHints && receiver.Kind==Hull.Crane)
-                    DrawSiteReach(v,new RidgeSite(receiver),Crossing.RidgeActions.CraneReach,fromSensor:true);
+                    DrawSiteReach(v,new RidgeSite(receiver,bank:v.BankOf(receiver.Seat)),Crossing.RidgeActions.CraneReach,fromSensor:true);
                 else if (trafficHints && receiver.Kind==Hull.Substation)
-                    DrawSiteReach(v,new RidgeSite(receiver),v.Layout.Scale.Service(kind));
+                    DrawSiteReach(v,new RidgeSite(receiver,bank:v.BankOf(receiver.Seat)),v.Layout.Scale.Service(kind));
             }
             operationReason=reason;
             operationTint=colour;

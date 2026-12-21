@@ -190,7 +190,7 @@ namespace Crossing
             RejectSeat(()=>DecodeSeat(SeatPacket(legacy.View(0)),owner),"historical view in a scaled session");
             var current=owner.Units.Single(c=>c.Id==worker.Id);
             Require(owner.Layout.WorldScale && owner.Units.All(c=>c.WorldScale &&
-                c.Faction==(c.Seat==owner.Seat ? owner.Own : owner.Rival)) &&
+                c.Faction==(c.Seat==owner.Seat ? owner.Own : owner.FactionOf(c.Seat))) &&
                 current.Flags==march.Flags && current.Orders.Single().Equals(tail),"Lost owner intent");
             foreach(var site in local.Layout.Structures)
                 Require(Same(site,owner.Layout.Structures.Single(s=>s.Id==site.Id)),"Incorrect reconstructed footprint");

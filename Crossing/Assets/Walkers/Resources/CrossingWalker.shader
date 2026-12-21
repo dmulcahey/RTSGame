@@ -40,6 +40,8 @@ Shader "Crossing/RescueWalker"
             #pragma multi_compile_fragment _ _ADDITIONAL_LIGHT_SHADOWS
             #pragma fragment WalkerFragment
             #pragma multi_compile_instancing
+            #pragma multi_compile_local_vertex _ CROSSING_WALKER_INDIRECT
+            #pragma target 4.5 CROSSING_WALKER_INDIRECT
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
             #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
             #include "WalkerPose.hlsl"
@@ -60,6 +62,8 @@ Shader "Crossing/RescueWalker"
             #pragma vertex WalkerShadow
             #pragma fragment EmptyFragment
             #pragma multi_compile_instancing
+            #pragma multi_compile_local_vertex _ CROSSING_WALKER_INDIRECT
+            #pragma target 4.5 CROSSING_WALKER_INDIRECT
             #pragma multi_compile_vertex _ _CASTING_PUNCTUAL_LIGHT_SHADOW
             #include "WalkerPose.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
@@ -68,10 +72,10 @@ Shader "Crossing/RescueWalker"
 
             float4 WalkerShadow(WalkerVertex input) : SV_POSITION
             {
-                UNITY_SETUP_INSTANCE_ID(input);
+                SetupWalker(input);
                 PoseWalker(input.positionOS, input.normalOS, input.joint);
-                float3 world = TransformObjectToWorld(input.positionOS);
-                float3 normal = TransformObjectToWorldNormal(input.normalOS);
+                float3 world = WalkerWorld(input.positionOS);
+                float3 normal = WalkerNormal(input.normalOS);
                 #if _CASTING_PUNCTUAL_LIGHT_SHADOW
                     float3 direction = normalize(_LightPosition - world);
                 #else
@@ -94,6 +98,8 @@ Shader "Crossing/RescueWalker"
             #pragma vertex DepthVertex
             #pragma fragment EmptyFragment
             #pragma multi_compile_instancing
+            #pragma multi_compile_local_vertex _ CROSSING_WALKER_INDIRECT
+            #pragma target 4.5 CROSSING_WALKER_INDIRECT
             #include "WalkerPose.hlsl"
             ENDHLSL
         }
@@ -108,11 +114,13 @@ Shader "Crossing/RescueWalker"
             #pragma vertex WalkerMotion
             #pragma fragment WalkerVelocity
             #pragma multi_compile_instancing
+            #pragma multi_compile_local_vertex _ CROSSING_WALKER_INDIRECT
+            #pragma target 4.5 CROSSING_WALKER_INDIRECT
             #include "WalkerPose.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/MotionVectorsCommon.hlsl"
 
-            // Separate from the current instance buffer. Other passes never
-            // consume a second pose or incur a second link solve.
+            // Only this pass reads history or incurs a second link solve.
+            #if !defined(CROSSING_WALKER_INDIRECT)
             UNITY_INSTANCING_BUFFER_START(WalkerHistory)
                 UNITY_DEFINE_INSTANCED_PROP(float4, _RidgeOldGait)
                 UNITY_DEFINE_INSTANCED_PROP(float4, _RidgeOldDeck)
@@ -120,6 +128,7 @@ Shader "Crossing/RescueWalker"
                 UNITY_DEFINE_INSTANCED_PROP(float4, _RidgeOldSwing)
                 UNITY_DEFINE_INSTANCED_PROP(float4, _RidgeOldSupport)
             UNITY_INSTANCING_BUFFER_END(WalkerHistory)
+            #endif
 
             struct WalkerMotionSample
             {
@@ -133,24 +142,39 @@ Shader "Crossing/RescueWalker"
             WalkerMotionSample WalkerMotion(WalkerVertex input)
             {
                 WalkerMotionSample output = (WalkerMotionSample)0;
-                UNITY_SETUP_INSTANCE_ID(input);
+                SetupWalker(input);
                 UNITY_TRANSFER_INSTANCE_ID(input,output);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(output);
                 float3 previous = input.positionOS;
                 float3 normal = input.normalOS;
                 PoseWalker(input.positionOS, input.normalOS, input.joint);
-                output.positionCS = TransformObjectToHClip(input.positionOS);
-                output.currentCS = mul(_NonJitteredViewProjMatrix, mul(UNITY_MATRIX_M,float4(input.positionOS,1)));
+                #if defined(CROSSING_WALKER_INDIRECT)
+                    float3 world = WalkerWorld(input.positionOS);
+                    output.positionCS = TransformWorldToHClip(world);
+                    output.currentCS = mul(_NonJitteredViewProjMatrix,float4(world,1));
+                    RidgeWalkerRow row = _RidgeWalkerPoses[ridgeWalkerSlot];
+                    float4 gait = row.PreviousGait;
+                #else
+                    output.positionCS = TransformObjectToHClip(input.positionOS);
+                    output.currentCS = mul(_NonJitteredViewProjMatrix, mul(UNITY_MATRIX_M,float4(input.positionOS,1)));
+                    float4 gait = UNITY_ACCESS_INSTANCED_PROP(WalkerHistory, _RidgeOldGait);
+                #endif
                 output.previousCS = output.currentCS;
-                float4 gait = UNITY_ACCESS_INSTANCED_PROP(WalkerHistory, _RidgeOldGait);
                 UNITY_BRANCH if (gait.w >= 0)
                 {
+                    #if defined(CROSSING_WALKER_INDIRECT)
+                    PoseWalkerAt(previous,normal,input.joint,gait,row.PreviousDeck,row.PreviousSupport,
+                        row.PreviousPlant,row.PreviousSwing);
+                    float3 oldWorld = mul(float3x4(row.PreviousX,row.PreviousY,row.PreviousZ),float4(previous,1));
+                    output.previousCS = mul(_PrevViewProjMatrix,float4(oldWorld,1));
+                    #else
                     PoseWalkerAt(previous,normal,input.joint,gait,
                         UNITY_ACCESS_INSTANCED_PROP(WalkerHistory, _RidgeOldDeck),
                         UNITY_ACCESS_INSTANCED_PROP(WalkerHistory, _RidgeOldSupport),
                         UNITY_ACCESS_INSTANCED_PROP(WalkerHistory, _RidgeOldPlant),
                         UNITY_ACCESS_INSTANCED_PROP(WalkerHistory, _RidgeOldSwing));
                     output.previousCS = mul(_PrevViewProjMatrix, mul(UNITY_PREV_MATRIX_M,float4(previous,1)));
+                    #endif
                 }
                 return output;
             }
@@ -175,6 +199,8 @@ Shader "Crossing/RescueWalker"
             #pragma vertex DepthVertex
             #pragma fragment WalkerNormals
             #pragma multi_compile_instancing
+            #pragma multi_compile_local_vertex _ CROSSING_WALKER_INDIRECT
+            #pragma target 4.5 CROSSING_WALKER_INDIRECT
             #pragma multi_compile_fragment _ _GBUFFER_NORMALS_OCT
             #include "WalkerPose.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/PackNormalsTexture.hlsl"

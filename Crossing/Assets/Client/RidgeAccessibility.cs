@@ -12,7 +12,7 @@ namespace Crossing
         private int keyPage,nextContact;
         private Vector2 aimPixel;
         private RidgeKey? captureKey;
-        private Vector2 FieldPixel=>keyboardAim ? aimPixel : (Vector2)Input.mousePosition;
+        private Vector2 FieldPixel=>dispatchEdge?.Pixel ?? (keyboardAim ? aimPixel : (Vector2)Input.mousePosition);
         private string Shortcut(RidgeKey id)=>keys.Name(id);
         private string PanKeys=>Shortcut(RidgeKey.North)+Shortcut(RidgeKey.West)+Shortcut(RidgeKey.South)+Shortcut(RidgeKey.East);
         private string OrbitKeys=>Shortcut(RidgeKey.Left)+"/"+Shortcut(RidgeKey.Right);
@@ -53,7 +53,7 @@ namespace Crossing
         {
             if (issueDraft != null) { IssueInput(issueDraft); return true; }
             keys.Context=KeyContext();
-            if(Input.GetMouseButtonDown(0) || Input.GetMouseButtonDown(1))
+            if(FieldPointer ? input.Events.Pressed : Input.GetMouseButtonDown(0) || Input.GetMouseButtonDown(1))
             { keyboardAim=false; ui.Blur(); }
             if(keys.Context==RidgeFocus.Text) { ui.Blur(); return false; }
             if(captureKey.HasValue)

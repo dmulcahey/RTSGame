@@ -59,7 +59,7 @@ namespace Crossing
             internal void Observe(object source,int viewer,DuelView v,int applied,bool paused,MatchIssue.FlightFrame sample)
             {
                 if (v.Map!=Arena.Ridge || (applied<0 && (!v.Solo || viewer!=0)) ||
-                    !(viewer==RidgeWatch.All ? v.PublicAudience : viewer is 0 or 1 && !v.PublicAudience && viewer==v.Seat))
+                    !(viewer==RidgeWatch.All ? v.PublicAudience : v.Player(viewer) && !v.PublicAudience && viewer==v.Seat))
                 { Reset(); return; }
                 var prior=recent[(next+history-1)%history];
                 if (owner!=source || prior.viewer!=viewer || v.Tick<prior.tick || applied<prior.applied ||
@@ -111,11 +111,11 @@ namespace Crossing
         // Only a played library entry or this desk's own AI recording can
         // supply a Watch cursor. A session never supplies an observer report.
         private bool WatchIssueSource(RidgeWatch player, DuelView v) =>
-            session==null && player.Tick==v.Tick &&
+            session==null && player.Tick==v.Tick && player.CanObserve(watchPov) &&
             (player.Playback ? playingEntry?.CanWatch==true :
                 playingEntry==null && player.CanCaptureLiveIssue(audienceCapture)) &&
             (watchPov==RidgeWatch.All ? player.CanWatchAll && v.PublicAudience :
-                watchPov is 0 or 1 && !v.PublicAudience && v.Seat==watchPov);
+                v.Player(watchPov) && !v.PublicAudience && v.Seat==watchPov);
 
         private void ObserveIssue()
         {
@@ -153,6 +153,7 @@ namespace Crossing
             internal readonly DuelSession? Owner;
             internal readonly RidgeWatch? Player;
             internal readonly int Viewer, Applied, Tick, Revision;
+            private readonly DuelView snapshot;
             internal int Subject;
             internal IssueTest Test;
             internal string Text = "";
@@ -161,6 +162,7 @@ namespace Crossing
             internal IssueDraft(DuelSession? owner, RidgeWatch? player, int viewer, DuelView v, int id, bool test)
             {
                 Owner=owner;
+                snapshot=v;
                 Player=player;
                 Viewer=viewer;
                 Applied=player?.Applied ?? -1;
@@ -172,8 +174,8 @@ namespace Crossing
 
             internal bool SamePosition(DuelSession? owner, RidgeWatch? player, int viewer, DuelView? v) =>
                 Owner==owner && Player==player && Viewer==viewer && Applied==(player?.Applied ?? -1) &&
-                v!=null && Tick==v.Tick && Revision==v.ConfigRevision &&
-                (viewer==RidgeWatch.All ? v.PublicAudience : !v.PublicAudience && v.Seat==viewer);
+                v!=null && Tick==v.Tick && Revision==v.ConfigRevision && RidgeSelection.SamePerspective(snapshot,v) &&
+                (viewer==RidgeWatch.All ? v.PublicAudience : v.Player(viewer) && !v.PublicAudience && v.Seat==viewer);
 
             internal void Edit(RidgeBindings keys,string input)
             {
@@ -348,7 +350,7 @@ namespace Crossing
                 }
                 ui.Button(new Rect(x,y+159,192,36),"Next visible subject",Next,enabled:v.Units.Length>0);
                 ui.Fit(new Rect(x+208,y+159,400,36),subject==null ? "No subject" :
-                    $"{(subject.Seat==v.Seat ? "Own" : "Rival")} {subject.Kind} #{subject.Id}",17,White);
+                    $"{Relation(v,subject.Seat)} {subject.Kind} #{subject.Id}",17,White);
                 void Option(float offset,float width,string text,IssueTest choice)
                 {
                     ui.Button(new Rect(x+offset,y+203,width,39),text,()=>draft.Test=choice,
@@ -500,7 +502,7 @@ namespace Crossing
                     throw new InvalidDataException("Lost recording retained live capture access.");
                 // The native player and the managed host use the same archive
                 // format. Exercise the menu writer independently of a capture.
-                var solo=new Duel(Arena.Ridge,side,player.Observe(0).Rival,RidgeConfig.Standard,
+                var solo=new Duel(Arena.Ridge,side,player.Observe(0).FactionOf(1),RidgeConfig.Standard,
                     solo:true,survey:board,deployments:starts);
                 using var history=solo.Record(watch:true);
                 var ready=new Directive(Maneuver.Commit,1);

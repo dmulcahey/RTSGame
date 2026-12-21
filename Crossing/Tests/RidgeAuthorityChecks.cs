@@ -71,10 +71,10 @@ namespace Crossing
             var phases=new List<RidgePhase>();
             game.PhaseChanged+=phases.Add;
             game.Step();
-            Require(game.Winner==2 && phases.SkipWhile(p=>p!=RidgePhase.Shelter).SequenceEqual(new[]{
+            Require(game.Winner == RidgeOutcome.Draw && phases.SkipWhile(p=>p!=RidgePhase.Shelter).SequenceEqual(new[]{
                 RidgePhase.Shelter,RidgePhase.Escort,RidgePhase.Observation,RidgePhase.Allocation,
                 RidgePhase.Victory,RidgePhase.Idle}),"Terminal volley entered a later phase");
-            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
                 Require(game.View(seat).Events.Count(e=>e.Lethal && e.Tick==1)==2,
                     "Both seats must observe the two lethal hits");
         }
@@ -132,7 +132,7 @@ namespace Crossing
             fixture.Replace(b,0);
             var next = fixture.Current;
             Require(next.Scale == b && first.Scale == a && before.Layout.Scale == a,"Independent snapshots");
-            for (int seat=0;seat<RidgeMap.Players;seat++)
+            for (int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 var v=next.View(seat);
                 Require(v.Layout.Scale==b && v.Units.All(u=>u.Scale==b) &&

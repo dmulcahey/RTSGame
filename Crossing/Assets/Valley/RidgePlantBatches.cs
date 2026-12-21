@@ -20,10 +20,16 @@ namespace Crossing
             private readonly Normals[] axes=new Normals[Capacity];
             private int[] slots=Array.Empty<int>(),visible=Array.Empty<int>();
             private int stored,buffered,valid,begin,end;
+            private int? submitted;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            private int dirty;
+#endif
 #if UNITY_EDITOR
             internal Func<int,int,GraphicsBuffer>? Allocate;
             internal int Uploaded;
+            internal Action<Action>? DelayRelease;
 #endif
+            internal void MarkSubmitted(int frame)=>submitted=frame;
             private Material? canopy,bark;
             internal int Size=>slots.Length;
             internal int Count=>stored+buffered;
@@ -41,7 +47,9 @@ namespace Crossing
 
             internal bool Start(int rows,bool reset)
             {
-                if(rows>Size)
+                // A replacement catalogue may have exactly the same size.
+                // Its first slot cannot alias a queued draw's old generation.
+                if(rows>Size || (reset && submitted.HasValue))
                 {
                     Clear();
                     try
@@ -69,10 +77,13 @@ namespace Crossing
                 else if(reset)
                 {
                     Array.Clear(slots,0,rows);
-                    stored=buffered=0;
+                    stored=buffered=valid=0;
                 }
                 begin=rows;
                 end=0;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                dirty=0;
+#endif
                 return true;
             }
 
@@ -96,6 +107,9 @@ namespace Crossing
                     int at=output+i;
                     if(at<valid && visible[at]==slot-1) continue;
                     visible[at]=slot-1;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                    dirty++;
+#endif
                     if(at<begin) begin=at;
                     if(at>=end) end=at+1;
                 }
@@ -107,6 +121,9 @@ namespace Crossing
                 if(buffered==0) return;
                 poses!.SetData(pending,0,stored,buffered);
                 normals!.SetData(axes,0,stored,buffered);
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                RidgePlantSubmission.ResidentPoses(buffered);
+#endif
                 stored+=buffered;
                 buffered=0;
             }
@@ -116,7 +133,15 @@ namespace Crossing
                 Flush();
                 // A lens change can leave all row addresses intact. Publish
                 // at most one range, including newly exposed trailing rows.
-                if(end>begin) selection!.SetData(visible,begin,begin,end-begin);
+                if(end>begin)
+                {
+                    // Standard SetData storage stays driver-synchronized.
+                    // A mapped writer would require a completed page instead.
+                    selection!.SetData(visible,begin,begin,end-begin);
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                    RidgePlantSubmission.ResidentSelection(dirty,end-begin);
+#endif
+                }
                 valid=rows;
 #if UNITY_EDITOR
                 Uploaded=Math.Max(0,end-begin);
@@ -155,16 +180,6 @@ namespace Crossing
                 material=null;
             }
 
-            // Commands that use a property block are queued for all cameras.
-            // Detach on a cut immediately, retain the submitted buffers through
-            // this frame, and let Unity own subsequent driver synchronization.
-            internal async void Retire()
-            {
-                try { await Awaitable.EndOfFrameAsync(Application.exitCancellationToken); }
-                catch(OperationCanceledException) { }
-                finally { Clear(); }
-            }
-
 #if UNITY_EDITOR
             internal void Inspect(int length,Action<Matrix4x4[],Normals[],int[]> visit)
             {
@@ -181,14 +196,39 @@ namespace Crossing
             internal void Clear()
             {
                 properties.Clear();
-                poses?.Dispose();
-                normals?.Dispose();
-                selection?.Dispose();
-                poses=normals=selection=null;
                 slots=visible=Array.Empty<int>();
                 stored=buffered=valid=0;
-                Release(ref bark);
-                Release(ref canopy);
+                if(submitted.HasValue) Retire(poses!,normals!,selection!,bark,canopy);
+                else
+                {
+                    poses?.Dispose();
+                    normals?.Dispose();
+                    selection?.Dispose();
+                    Release(ref bark);
+                    Release(ref canopy);
+                }
+                submitted=null;
+                poses=normals=selection=null;
+                bark=canopy=null;
+            }
+
+            // Capture only detached GPU objects. Late callbacks cannot reach
+            // the next field's buffers, site indices or viewer selection.
+            private void Retire(GraphicsBuffer transforms,GraphicsBuffer axes,GraphicsBuffer rows,
+                Material? wood,Material? leaves)
+            {
+                void Finish()
+                {
+                    transforms.Dispose();
+                    axes.Dispose();
+                    rows.Dispose();
+                    Release(ref wood);
+                    Release(ref leaves);
+                }
+#if UNITY_EDITOR
+                if(DelayRelease!=null) { DelayRelease(Finish); return; }
+#endif
+                new RidgePlantSubmission.Consumption().Retire(rows,submitted==Time.frameCount,Finish);
             }
         }
 
@@ -196,17 +236,19 @@ namespace Crossing
         // instancing path, inspection, and the resident rows used on Metal.
         internal sealed class Submissions
         {
-            private readonly bool supported;
+            private readonly bool supported,canRetire;
             private readonly Material wood,leaves;
             private readonly Views planes=new();
             private readonly List<RidgePlanting> owners=new();
             private readonly List<Draw> draws=new();
             private readonly List<(int group,RidgePlanting field,Level level,int first,int start,int count)> parts=new();
             private readonly Dictionary<(Mesh,Material,int,uint),int> open=new();
-            private SiteTable table=new();
+            private readonly SiteTable table=new();
+            private PlantGroup? group;
+            private bool grouping,groupRejected;
             private Matrix4x4[] direct=Array.Empty<Matrix4x4>();
             private int seen,sites,directCount,indexed,emitted=-1;
-            private bool combine,capture,changed,rebuild=true,available,rejected;
+            private bool combine,capture,pressure,changed,rebuild=true,available,rejected;
             private Vector3 eye;
             private float scale;
             internal Vector3 Eye=>eye;
@@ -216,7 +258,7 @@ namespace Crossing
                 internal Mesh Mesh;
                 internal RenderParams Settings;
                 internal int Start,Count;
-                internal bool Resident;
+                internal bool Resident,Batched;
             }
 
             internal Submissions(Material wood,Material leaves,bool supported)
@@ -224,14 +266,20 @@ namespace Crossing
                 this.wood=wood;
                 this.leaves=leaves;
                 this.supported=supported;
+                canRetire=supported && RidgePlantSubmission.DeviceCompletion!=RidgePlantSubmission.Completion.Unsupported;
             }
 
             internal void Begin(Camera lens,bool reclaim,bool staticProbes)
             {
                 capture=staticProbes;
+                pressure=reclaim;
                 combine=supported && !reclaim && !capture;
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                if(RidgePlantSubmission.Active!=null) combine=false;
+                if(reclaim) RidgePlantSubmission.ReclaimActive();
+                else if(RidgePlantSubmission.Active!=null) combine=false;
+#endif
+#if UNITY_EDITOR
+                table.Uploaded=0;
 #endif
                 if(!combine && (owners.Count>0 || direct.Length>0 || table.Size>0)) Clear();
                 seen=0;
@@ -245,7 +293,7 @@ namespace Crossing
                 bool reused=field.Prepare(eye,scale,planes,field.captured ? foliage : 1);
                 if(!combine)
                 {
-                    field.DrawPrepared(capture);
+                    field.DrawPrepared(capture,pressure);
                     return;
                 }
                 if(seen==owners.Count)
@@ -299,11 +347,12 @@ namespace Crossing
             // bounds if a material or transform needs ordinary instancing.
             private bool Pack(bool resident)
             {
-                if(resident && draws.Exists(draw=>draw.Resident) && !table.Start(sites,rebuild)) return false;
+                if(resident && draws.Exists(draw=>draw.Resident && !draw.Batched) && !table.Start(sites,rebuild)) return false;
                 indexed=directCount=0;
                 for(int i=0;i<draws.Count;i++)
                 {
                     var draw=draws[i];
+                    if(draw.Batched) continue;
                     draw.Resident&=resident;
                     draw.Start=draw.Resident ? indexed : directCount;
                     if(draw.Resident) indexed+=draw.Count;
@@ -316,6 +365,7 @@ namespace Crossing
                 foreach(var (group,field,level,first,start,count) in parts)
                 {
                     var draw=draws[group];
+                    if(draw.Batched) continue;
                     int output=draw.Start+draw.Count;
                     if(!draw.Resident) level.Copy(field.selected,start,direct,output,count);
                     else if(valid) valid=table.Choose(level.Source,first,field.selected,start,count,output);
@@ -331,15 +381,86 @@ namespace Crossing
                 source.shader.keywordSpace.FindKeyword(RidgePlantSubmission.Keyword).isValid &&
                 RidgePlantSubmission.Compatible(source.GetFloat("_Surface"),source.GetFloat("_BronzeFinish"));
 
-            private void Build(bool resident)
+            private void ReleaseGroup()
+            {
+                group?.Retire();
+                group=null;
+            }
+
+            // BRG uses the original selected indices, before the 511-instance
+            // direct draw limit. Keep original bounds and sectors for casters.
+            private static bool Batchable(in Draw draw) => draw.Resident &&
+                draw.Settings.shadowCastingMode==ShadowCastingMode.Off &&
+                (uint)draw.Settings.layer<32 && draw.Mesh.subMeshCount==1 &&
+                draw.Mesh.GetTopology(0)==MeshTopology.Triangles &&
+                !draw.Settings.material.IsKeywordEnabled(RidgePlantSubmission.Keyword);
+
+            private void BindGroup()
+            {
+                int count=0;
+                for(int i=0;i<draws.Count;i++)
+                {
+                    var draw=draws[i];
+                    draw.Batched=Batchable(draw);
+                    if(draw.Batched) count=checked(count+draw.Count);
+                    draws[i]=draw;
+                }
+                if(count==0) { ReleaseGroup(); return; }
+                try
+                {
+                    group??=new PlantGroup(sites);
+                    group.Begin(count);
+                    foreach(var (index,field,level,first,start,length) in parts)
+                    {
+                        var draw=draws[index];
+                        if(draw.Batched) group.Add(level,draw.Settings,first,field.selected,start,length);
+                    }
+                    group.Publish(count);
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                    if(!RidgePlantSubmission.SilentGroup) return;
+#else
+                    return;
+#endif
+                }
+                catch(Exception error) when(error is UnityException or InvalidOperationException or
+                    ArgumentException or OutOfMemoryException or NotSupportedException)
+                {
+                    ReleaseGroup();
+                    groupRejected=true;
+                    Debug.LogWarning("Plant group preparation failed. Using ordinary submissions. "+error.Message);
+                }
+                // A silent diagnostic group keeps identical registration and
+                // culling, but submits every original draw for comparison.
+                for(int i=0;i<draws.Count;i++)
+                {
+                    var draw=draws[i];
+                    draw.Batched=false;
+                    draws[i]=draw;
+                }
+            }
+
+            private void Build(bool resident,bool batch=false)
             {
                 if(seen<owners.Count)
                 {
                     owners.RemoveRange(seen,owners.Count-seen);
                     rebuild=true;
                 }
-                resident=resident && Eligible(wood) && Eligible(leaves);
-                if(available!=resident) { available=resident; rebuild=true; }
+                resident=resident && canRetire && Eligible(wood) && Eligible(leaves);
+                batch=batch && resident && BatchRendererGroup.BufferTarget==BatchBufferTarget.RawBuffer &&
+                    GraphicsSettings.useScriptableRenderPipelineBatching;
+                if(available!=resident || grouping!=batch)
+                {
+                    available=resident;
+                    grouping=batch;
+                    rebuild=true;
+                }
+                if(group?.Failed==true)
+                {
+                    groupRejected=true;
+                    changed=true;
+                    ReleaseGroup();
+                }
                 if(!changed && !rebuild) return;
                 draws.Clear();
                 int total=0;
@@ -355,7 +476,12 @@ namespace Crossing
                 sites=total;
                 // A rejected allocation or singular matrix must not trigger
                 // another allocation on every pan. Retry on a fresh catalogue.
-                if(rebuild) rejected=false;
+                if(rebuild)
+                {
+                    ReleaseGroup();
+                    rejected=groupRejected=false;
+                }
+                if(batch && !groupRejected && FitsGroup(sites,SystemInfo.maxGraphicsBufferSize)) BindGroup();
                 resident=resident && !rejected && SiteTable.Fits(sites,SystemInfo.maxGraphicsBufferSize);
                 if(!Pack(resident))
                 {
@@ -374,24 +500,38 @@ namespace Crossing
                 if(!combine) return;
                 // Two camera preparations in the same frame can still have
                 // queued work against the first selection. Never overwrite it.
-                if(emitted==Time.frameCount)
+                int frame=Time.frameCount;
+                if(emitted==frame)
                 {
+                    ReleaseGroup();
                     for(int i=0;i<seen;i++) owners[i].DrawPrepared(false);
                     rebuild=true;
                     return;
                 }
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                Build(!RidgePlantSubmission.Reference);
+                Build(!RidgePlantSubmission.Reference,RidgePlantSubmission.Grouped);
+                if(RidgePlantSubmission.Grouped && (!grouping || groupRejected || rejected ||
+                    (sites!=0 && !FitsGroup(sites,SystemInfo.maxGraphicsBufferSize)))) RidgePlantSubmission.GroupFallback();
 #else
-                Build(true);
+                Build(true,true);
 #endif
+                if(group!=null)
+                {
+                    group.Submit(frame);
+                    emitted=frame;
+                }
                 if(indexed>0)
                 {
                     table.Refresh(wood,leaves);
-                    emitted=Time.frameCount;
+                    table.MarkSubmitted(frame);
+                    emitted=frame;
                 }
                 foreach(var draw in draws)
                 {
+                    if(draw.Batched) continue;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                    if(group!=null && Batchable(draw)) RidgePlantSubmission.OriginalGroupRows(draw.Count);
+#endif
                     if(draw.Resident)
                         table.Draw(draw.Settings,draw.Mesh,draw.Settings.material==leaves,draw.Start,draw.Count);
                     else Graphics.RenderMeshInstanced(draw.Settings,draw.Mesh,0,direct,draw.Count,draw.Start);
@@ -403,16 +543,15 @@ namespace Crossing
 
             internal void Clear()
             {
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                RidgePlantSubmission.ReclaimActive();
+#endif
+                ReleaseGroup();
                 owners.Clear();
                 draws.Clear();
                 parts.Clear();
                 open.Clear();
-                if(emitted==Time.frameCount && table.Size!=0 && Application.isPlaying)
-                {
-                    table.Retire();
-                    table=new SiteTable();
-                }
-                else table.Clear();
+                table.Clear();
                 direct=Array.Empty<Matrix4x4>();
                 sites=indexed=directCount=seen=0;
                 changed=false;
@@ -427,6 +566,11 @@ namespace Crossing
             }
             internal static bool FitsTable(int rows,long bytes)=>SiteTable.Fits(rows,bytes);
             internal int SelectionWrites=>table.Uploaded;
+            internal void DeferResidentRelease(Action<Action> defer)
+            {
+                table.DelayRelease=defer;
+                table.MarkSubmitted(Time.frameCount);
+            }
             internal Func<int,int,GraphicsBuffer>? Allocation { set=>table.Allocate=value; }
             internal ArraySegment<Matrix4x4> DirectRows=>new(direct,0,directCount);
             internal int InspectTable(Action<Matrix4x4[],Normals[],int[]> visit)
@@ -435,6 +579,19 @@ namespace Crossing
                 if(indexed>0) table.Inspect(indexed,visit);
                 return indexed;
             }
+            internal void InspectGroup(Plane[] planes,uint mask,Action<float[],int[],int,int,Bounds> visit)
+            {
+                Build(true,true);
+                if(group==null) throw new InvalidOperationException("Expected an active BRG plant selection.");
+                group.Inspect(planes,mask,visit);
+            }
+            internal GraphicsBuffer DeferGroupRelease(Action<Action> defer)
+            {
+                group!.DelayRelease=defer;
+                group.Submit(Time.frameCount);
+                return group.Backing;
+            }
+            internal int GroupRows=>group?.Count??0;
             internal int Retained=>direct.Length+table.Size;
             internal bool Combining=>combine;
 #endif

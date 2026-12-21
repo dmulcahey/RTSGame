@@ -101,7 +101,7 @@ namespace Crossing.Editor
         public void StorageAndWorkFollowLocalOccupancy()
         {
             var index=new RidgeFootingCuts.Index();
-            var view=new DuelView { Map=Arena.Ridge,Layout=RidgeMap.Reference.AtScale() };
+            var view=new DuelView { Map=Arena.Ridge,Layout=RidgeMap.Reference.AtScale() }.PairedView();
             Contact[] Corners(int d) => new[] { Plate(1,-d,-d),Plate(2,d,d) };
             view.Units=Corners(32000);
             Check(Verify(index,view,view.Units)==1,"Separated sites overlapped.");
@@ -135,13 +135,13 @@ namespace Crossing.Editor
             old.WorldScale=false;
             var view=new DuelView { Map=Arena.Ridge,Tick=18,
                 Layout=RidgeMap.Reference.AtScale().WithSites(new[]{new RidgeSite(hidden)}),
-                Units=new[]{rival,plan,dead,old,Plate(6,4000,0,Hull.Dock)} };
+                Units=new[]{rival,plan,dead,old,Plate(6,4000,0,Hull.Dock)} }.PairedView();
             Verify(index,view,new[]{rival});
             view.Tick++;
             Check(!index.Observe(view),"Unchanged camera-independent cuts rebuilt.");
             rival.Sighting++;
             Verify(index,view,new[]{rival});
-            view.Seat=1;
+            view.SwitchPairedViewer(1);
             Verify(index,view,new[]{rival});
             view.Units=new[]{hidden};
             Verify(index,view,view.Units);

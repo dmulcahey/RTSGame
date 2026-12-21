@@ -18,10 +18,10 @@ namespace Crossing
             industry!=null && RidgeDesigns.Qualifies(actor.Kind) && industry.TryPickKit(report,actor,out var kit)
                 ? kit!.Project(lens,presentation) : null;
 
-        internal float Bearing(Contact actor)
+        internal float Bearing(DuelView report,Contact actor)
         {
             if(!RidgeStats.Mobile(actor.Kind) && actor.Kind!=Hull.Dock) return actor.Heading*.1f;
-            if(motion.Visible(actor)) return motion[actor.Id].Heading;
+            if(motion.Visible(report,actor)) return motion[actor.Id].Heading;
             return actor.FaceX!=0 || actor.FaceY!=0 ? Mathf.Atan2(actor.FaceX,-actor.FaceY)*Mathf.Rad2Deg : actor.Heading*.1f;
         }
 
@@ -31,7 +31,7 @@ namespace Crossing
         internal bool StructureHit(DuelView report,Contact unit,Vector3 ground,Ray ray,out float depth)
         {
             depth=float.PositiveInfinity;
-            var size=report.Layout.Scale.For(unit.Seat==report.Seat ? report.Own : report.Rival,unit.Kind);
+            var size=report.Layout.Scale.For(report.FactionOf(unit.Seat),unit.Kind);
             // A barrel can extend past the foundation. The broad phase covers
             // the complete turning diagonal and a full stroke above either end.
             float width=Mathf.Max(size.WidthM,size.DepthM);
@@ -81,7 +81,7 @@ namespace Crossing
                     var origin=motion[obstacle.Id].Position;
                     if(!StructureHit(report,obstacle,origin,ray,out float depth) || depth>=limit) continue;
                     covered.Add(c.Id);
-                    if(c.Seat!=report.Seat || !selection.Contains(c.Id)) break;
+                    if(!RidgeSelection.CanSelect(report,c) || !selection.Contains(c.Id)) break;
                     // Project into the view plane at unit distance. Keep the
                     // selected machine's near side intact, including its gear.
                     var point=lens.transform.InverseTransformDirection(centre-eye);
@@ -99,7 +99,7 @@ namespace Crossing
         internal bool CutThrough(DuelView report,Ray ray,float distance)
         {
             if(rig.Apertures==0 || coverageReport==null || report.PublicAudience ||
-                coverageReport.Seat!=report.Seat || coverageReport.Tick>report.Tick ||
+                !RidgeSelection.SamePerspective(coverageReport,report) || coverageReport.Tick>report.Tick ||
                 coverageReport.Layout.Survey!=report.Layout.Survey) return false;
             var hit=lens.transform.InverseTransformPoint(ray.GetPoint(distance));
             return rig.ThroughAperture(hit);

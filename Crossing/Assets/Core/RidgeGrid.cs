@@ -50,9 +50,9 @@ namespace Crossing
             }
         }
 
-        private readonly GridBudget[] grid = { new GridBudget(), new GridBudget() };
+        private readonly GridBudget[] grid;
         private readonly GridBudget gridPreview = new GridBudget();
-        private readonly int[] gridPriority = new int[2], salvaged = new int[2];
+        private readonly int[] gridPriority, salvaged;
         private readonly int[] renewal = new int[RidgeLayout.MaxSites];
         // A hull has one physical identity and one remaining material budget.
         // Each seat sees only the wrecks under its own observation.

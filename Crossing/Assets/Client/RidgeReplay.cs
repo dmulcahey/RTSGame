@@ -39,7 +39,7 @@ namespace Crossing
                 try
                 {
                     var history=watch!.CaptureAfterBatch(capture);
-                    string winner=view.Winner==2 ? "Draw" : view.Winner==0 ? "West won" : "East won";
+                    string winner=MatchResult(view.Winner,view.SeatCount==RidgeCapacity.PairedSeats);
                     string title=$"AI match · Ridge {view.Layout.Code} · {winner}";
                     writingReplay=Task.Run(()=>
                     {

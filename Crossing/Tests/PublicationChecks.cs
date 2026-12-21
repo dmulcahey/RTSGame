@@ -2,11 +2,169 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Runtime.CompilerServices;
 
 namespace Crossing
 {
+    internal static class PublicationChecks
+    {
+        internal static void Run() => DuelChecks.PublicationReaders();
+    }
+
+    public sealed partial class Duel
+    {
+        private static readonly ConditionalWeakTable<Duel,Action<int>> observers = new();
+        partial void PreparedViewer(int seat)
+        {
+            if(observers.TryGetValue(this,out var prepared)) prepared(seat);
+        }
+
+        internal DuelView[] CheckedCut(Action<int> prepared)
+        {
+            observers.Add(this,prepared);
+            try { return WatchReports(true); }
+            finally { observers.Remove(this); }
+        }
+
+        // Keep the same ID, position and slot. An old owner's plans,
+        // disclosures or sighting must not survive the transition.
+        internal int StageObservedTransfer(int owner,int priorId=0)
+        {
+            using var edit=new Scenario.Edit(this);
+            if(priorId==0)
+            {
+                var point=units.ForSeat(0).Actors[0];
+                while(units.Count<CandidateGrid.MinRoster)
+                    RidgeAdd(units.Count%SeatCount,Hull.Worker,(point.MapX,point.MapY));
+                return RidgeAdd(owner,Hull.Scout,(point.MapX,point.MapY)).Id;
+            }
+            var prior=Find(priorId)!;
+            if(!units.Remove(prior)) throw new InvalidOperationException("Missing transfer row");
+            var actor=new Unit(priorId,owner,prior.Kind,prior.MapX,prior.MapY,sides[owner]);
+            RidgeApplyStats(actor);
+            units.Add(actor);
+            return priorId;
+        }
+    }
+
     public static partial class DuelChecks
     {
+        private static void SameFullRows(DuelView current,DuelView expected)
+        {
+            var fields=typeof(Contact).GetFields();
+            var properties=typeof(Contact).GetProperties();
+            var same=System.Collections.StructuralComparisons.StructuralEqualityComparer;
+            for(int i=0;i<current.Units.Length;i++)
+            {
+                var a=current.Units[i];
+                var b=expected.Units[i];
+                foreach(var field in fields)
+                    if(!same.Equals(field.GetValue(a),field.GetValue(b)))
+                        throw new InvalidOperationException($"Full {a.Id} differs in {field.Name}");
+                foreach(var property in properties)
+                    if(!same.Equals(property.GetValue(a),property.GetValue(b)))
+                        throw new InvalidOperationException($"Full {a.Id} differs in {property.Name}");
+            }
+        }
+
+        private static bool PrivateRows(DuelView report) =>
+            !report.PublicAudience && report.Units.All(c=>c.HasOwnerFacts==(c.Seat==report.Seat));
+
+        internal static void PublicationReaders()
+        {
+            const int count=RidgeCapacity.Participants;
+            var game=MatchFixtures.Create(count,teamSize:count/2,sight:true);
+            Scenario.Audience(game);
+            int writer=Environment.CurrentManagedThreadId;
+            int workers=0;
+            DuelView[] Compare(string label)
+            {
+                var saved=game.SaveState();
+                var serial=game.WatchReports(false);
+                var seen=new int[count];
+                var prepared=game.CheckedCut(seat=>
+                {
+                    Interlocked.Increment(ref seen[seat]);
+                    if(Environment.CurrentManagedThreadId!=writer) Interlocked.Increment(ref workers);
+                });
+                Require(seen.All(x=>x==1) && prepared.Length==count+1 &&
+                    prepared[0].PublicAudience && !prepared.Skip(1).Any(r=>r.PublicAudience),
+                    $"Wrong audience set at {label}");
+                for(int i=0;i<prepared.Length;++i)
+                {
+                    var report=prepared[i];
+                    var single=game.WatchReport(i-1);
+                    Require(serial[i].Events.SequenceEqual(report.Events) && single.Events.SequenceEqual(report.Events) &&
+                        report.Units.Length==single.Units.Length && report.Units.Length==serial[i].Units.Length &&
+                        report.Units.Zip(single.Units,(a,b)=>a.SameSighting(b)).All(ok=>ok) &&
+                        report.Units.Zip(serial[i].Units,(a,b)=>a.SameSighting(b)).All(ok=>ok),
+                        $"Inconsistent sightings in {label}, audience {i}");
+                    if(i==0)
+                    {
+                        SameFullRows(report,single);
+                        SameFullRows(report,serial[i]);
+                        Require(report.Units.All(c=>c.HasOwnerFacts && c.Sighting==0),
+                            "Full lost owner facts");
+                        continue;
+                    }
+                    game.CheckViewerRows(report);
+                    Require(report.Seat==i-1 && PrivateRows(report) &&
+                        SeatPacket(report).SequenceEqual(SeatPacket(serial[i])) &&
+                        SeatPacket(report).SequenceEqual(SeatPacket(single)),
+                        $"Private payload or selection drift in {label}, audience {i}");
+                }
+                Require(saved.SequenceEqual(game.SaveState()),$"Observation changed authority at {label}");
+                return prepared;
+            }
+
+            var opening=Compare("opening");
+            Require(opening.Skip(1).All(v=>v.Units.All(c=>c.Seat==v.Seat)),
+                "Predeployment proposal leaked through a shared sight grant");
+            CommitRoster(game);
+            const int oldOwner=3,newOwner=5;
+            int id=game.StageObservedTransfer(oldOwner);
+            var held=Compare("committed");
+            var oldRow=held[1].ReportedContact(id)!;
+            var oldOwnerPacket=SeatPacket(held[oldOwner+1]);
+            var reader=held[1].WithEvents(Array.Empty<BattleEvent>());
+            var before=SeatPacket(reader);
+            Require(oldRow.Seat==oldOwner && oldRow.Sighting>0 && oldRow.Crew.Lineage==0 &&
+                held[oldOwner+1].ReportedContact(id)!.Crew.Lineage==id &&
+                held[0].ReportedContact(id)==held[oldOwner+1].ReportedContact(id),
+                "Owner sharing or disclosure failed");
+
+            // A serializer would filter this accidental alias and hide a
+            // leak to local consumers. Check the live object separately.
+            var leak=reader.WithEvents(Array.Empty<BattleEvent>());
+            leak.Units=(Contact[])reader.Units.Clone();
+            leak.Units[Array.IndexOf(leak.Units,oldRow)]=held[0].ReportedContact(id)!;
+            Require(!PrivateRows(leak) && PrivateRows(reader),"Missed a private row alias");
+
+            game.StageObservedTransfer(newOwner,id);
+            bool rejected=false;
+            try
+            {
+                game.CheckedCut(seat=>
+                {
+                    if(seat==count-1) throw new InvalidOperationException("publication control");
+                });
+            }
+            catch(AggregateException e) when(e.Flatten().InnerExceptions.All(x=>x.Message=="publication control"))
+            { rejected=true; }
+            Require(rejected,"A failed worker published a partial cut");
+            var next=Compare("same-tick transfer");
+            var changed=next[1].ReportedContact(id)!;
+            Require(next[1].Tick==reader.Tick && changed.Seat==newOwner && changed.Sighting!=oldRow.Sighting &&
+                next[newOwner+1].ReportedContact(id)!.Crew.Lineage==id &&
+                next[oldOwner+1].ReportedContact(id)?.HasOwnerFacts!=true &&
+                reader.ReportedContact(id)==oldRow && before.SequenceEqual(SeatPacket(reader)) &&
+                oldOwnerPacket.SequenceEqual(SeatPacket(held[oldOwner+1])),
+                "Ownership, sighting or retention crossed the cut");
+            Require(workers!=0 || Environment.ProcessorCount==1,"Parallel control never left writer");
+            Console.WriteLine($"PASS {count} viewers, {workers} off-thread projections, serial, direct, withheld, fault, transfer and held packets");
+        }
+
         // Two starting workers, continuous fog and no fixture inputs. Shorten
         // travel, sight and the work quote, hold daylight and omit guards.
         private static void PublicationChecks()
@@ -18,8 +176,29 @@ namespace Crossing
                     $"Unexpected v13 survey {survey.Code}");
                 // The inner faces of these estuary woods have a dry approach
                 // and a retreat beyond sight on both banks of the fixed roll.
-                for(int bank=0;bank<RidgeMap.Players;bank++)
+                for(int bank=0;bank<RidgeMap.Banks;bank++)
                     ClearingPublication(survey,bank,compact?22:21);
+            }
+        }
+
+        // Exercise the same audience checks through the cursor, a held
+        // publication and the last generation after a failed worker tick.
+        private static void CheckWatchAudiences(RidgeWatch watch,int count,bool full)
+        {
+            Require(watch.SeatCount==count && watch.CanObserve(RidgeWatch.All)==full,
+                "Watch exposed another roster or manufactured Full");
+            for(int seat=0;seat<count;++seat)
+            {
+                var report=watch.Observe(seat);
+                Require(watch.CanObserve(seat) && !report.PublicAudience && report.Seat==seat &&
+                    report.Tick==watch.Tick,"Watch selected another seat or generation");
+            }
+            foreach(int invalid in new[] { int.MinValue, RidgeWatch.All-1, count, int.MaxValue })
+            {
+                Require(!watch.CanObserve(invalid),"Watch accepted a stale audience");
+                try { watch.Display(invalid); }
+                catch(ArgumentOutOfRangeException) { continue; }
+                throw new InvalidOperationException($"Watch displayed stale audience {invalid}");
             }
         }
 
@@ -109,6 +288,7 @@ namespace Crossing
                 history.FinalFingerprint==stops[^1].Hash,$"Played history {label}");
             history.Verify();
             var watch=new RidgeWatch(history);
+            CheckWatchAudiences(watch,d.SeatCount,true);
             // Seek backwards through the reveal and both sides of the order.
             // Cutting through All must not replace either bank's private view.
             foreach(var stop in stops.AsEnumerable().Reverse())

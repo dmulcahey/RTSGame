@@ -21,7 +21,7 @@ namespace Crossing
             // open later. Stay seaward of the seams and their approach roads.
             bool Outer(int radial,int y)=>radial>=coast.SideStart+gap || y<=dune;
             var reserve=new List<(int X,int Y,int Width,int Depth)>();
-            for(int bank=0;bank<RidgeMap.Players;bank++)
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
             for(int i=0;i<map.Survey.GroveCount;i++)
             {
                 var g=map.Survey.Grove(bank,i);

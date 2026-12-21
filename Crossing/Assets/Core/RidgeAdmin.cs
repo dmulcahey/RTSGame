@@ -23,8 +23,8 @@ namespace Crossing
             if (layout.WorldScale && Scale.Profile != RidgeCapacity.Default) Config = Scale.Profile.Settings(Config);
             if (!layout.WorldScale && Config.PresetVersion == RidgeConfig.WorldVersion)
                 throw new ArgumentException("Expanded match limits require a current survey.", nameof(config));
-            stock[0] = stock[1] = Config.StartAlloy;
-            rare[0] = rare[1] = Config.StartRare;
+            Array.Fill(stock,Config.StartAlloy);
+            Array.Fill(rare,Config.StartRare);
         }
 
         private void RidgeApplyStats(Unit u)

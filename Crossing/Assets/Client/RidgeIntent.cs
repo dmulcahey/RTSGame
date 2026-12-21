@@ -7,18 +7,18 @@ using Clock=System.Diagnostics.Stopwatch;
 
 namespace Crossing
 {
-    // Transient presentation only. Every mobile actor on this seat can own
+    // Transient presentation only. Every mobile actor under this viewer's control may own
     // one preview. Eviction never removes an order from the receipt journal.
     internal sealed class RidgeIntent
     {
-        internal const int Limit=RidgeCapacity.Mobile;
+        internal const int Limit=RidgeCapacity.Render.Walkers;
         private static long Duration(int ms) => ms*Clock.Frequency/1000;
         internal static readonly long Lifetime=Duration(RidgeLocalSettings.Preview.Default);
         internal enum Phase { Pending, Accepted, Queued, Refused, Adjusted }
         internal struct Sample
         {
             internal long Sequence,InputAt,PreviewAt,DecisionAt,MovementAt,Keep;
-            internal int X,Y,RequestedX,RequestedY,InputTick,DecisionTick;
+            internal int Issuer,X,Y,RequestedX,RequestedY,InputTick,DecisionTick;
             internal Contact Start;
             internal Vector3 Origin;
             internal Phase Stage;
@@ -56,7 +56,7 @@ namespace Crossing
         {
             if(sequence<=0 || order.Action!=Maneuver.March || v.Winner>=0 || v.PublicAudience ||
                 v.Tick<=0 || RidgeSelection.Find(v,order.Unit) is not Contact u ||
-                u.Seat!=v.Seat || !RidgeStats.Mobile(u.Kind)) return;
+                !RidgeSelection.CanSelect(v,u) || !RidgeStats.Mobile(u.Kind)) return;
             Remove(u.Id);
             // Replace an existing actor in its own slot. A superseding order
             // must never evict a different actor while a slot is vacant.
@@ -70,7 +70,7 @@ namespace Crossing
             else { i=cursor; cursor=(cursor+1)%Limit; }
             units.Add(u.Id,i);
             latest=i;
-            slots[i]=new Sample { Sequence=sequence,Start=u,Origin=origin,InputAt=inputAt,
+            slots[i]=new Sample { Issuer=v.Seat,Sequence=sequence,Start=u,Origin=origin,InputAt=inputAt,
                 InputTick=v.Tick,X=order.X,Y=order.Y,RequestedX=order.X,RequestedY=order.Y,
                 Keep=settings==null ? Lifetime : Duration(settings[RidgeLocalSettings.Preview]) };
             Pending++;
@@ -81,7 +81,7 @@ namespace Crossing
             if(order.Action!=Maneuver.March || order.Unit!=result.Unit ||
                 !units.TryGetValue(order.Unit,out int i)) return;
             ref var s=ref slots[i];
-            if(s.Stage!=Phase.Pending || s.Sequence!=sequence || result.Seat!=s.Start.Seat ||
+            if(s.Stage!=Phase.Pending || s.Sequence!=sequence || result.Seat!=s.Issuer ||
                 result.Tick<s.InputTick || receivedAt<s.InputAt || order.X!=s.X || order.Y!=s.Y) return;
             if(receivedAt-s.InputAt>=s.Keep) { Remove(order.Unit); return; }
             switch(result.Stage)
@@ -107,11 +107,12 @@ namespace Crossing
                 ref var s=ref slots[i];
                 if(s.Sequence==0) continue;
                 var start=s.Start;
-                if(v.Seat!=start.Seat || v.Tick<s.InputTick ||
+                if(v.Seat!=s.Issuer || !v.Controls(start.Seat) || v.Tick<s.InputTick ||
                     now-(s.DecisionAt==0 ? s.InputAt : s.DecisionAt)>=s.Keep ||
                     RidgeSelection.Find(v,start.Id) is not Contact u || !start.SameSighting(u))
                 { Remove(start.Id); continue; }
-                if(v.Paused || s.Stage is not (Phase.Accepted or Phase.Adjusted) ||
+                // Only the owner sees the route and destination after dispatch.
+                if(v.Seat!=u.Seat || v.Paused || s.Stage is not (Phase.Accepted or Phase.Adjusted) ||
                     v.Tick<=s.InputTick || v.Tick<s.DecisionTick) continue;
                 bool changed=(u.State==Work.Move || u.RouteHeld) &&
                     (u.TargetX!=s.RequestedX || u.TargetY!=s.RequestedY);
@@ -153,7 +154,7 @@ namespace Crossing
         {
             ref readonly var s=ref slots[latest];
             if (s.Sequence==0 || v.PublicAudience || !v.Solo || v.Winner>=0 ||
-                v.Seat!=s.Start.Seat || v.Tick<s.InputTick || v.Tick<s.DecisionTick ||
+                v.Seat!=s.Issuer || v.Seat!=s.Start.Seat || v.Tick<s.InputTick || v.Tick<s.DecisionTick ||
                 RidgeSelection.Find(v,s.Start.Id) is not Contact u || !s.Start.SameSighting(u))
                 return false;
             long input=s.InputAt;
@@ -182,8 +183,8 @@ namespace Crossing
                 return;
             }
             var actor=RidgeSelection.Find(view,order.Unit);
-            if(actor!=null && actor.Seat==view.Seat && !view.PublicAudience)
-                marchIntent.Submit(view,sequence,order,inputAt,ridge.Member(actor),localSettings);
+            if(actor!=null && RidgeSelection.CanSelect(view,actor))
+                marchIntent.Submit(view,sequence,order,inputAt,ridge.Member(view,actor),localSettings);
         }
 
         partial void OrderObserved(OrderReceipt receipt,long inputAt)
@@ -202,7 +203,7 @@ namespace Crossing
             for(int i=0;i<RidgeIntent.Limit;i++)
             {
                 ref readonly var s=ref marchIntent[i];
-                if(s.Sequence==0 || s.Stage==RidgeIntent.Phase.Queued) continue;
+                if(s.Sequence==0 || s.Stage==RidgeIntent.Phase.Queued || v.Seat!=s.Issuer || !v.Controls(s.Start.Seat)) continue;
                 if(s.Stage!=RidgeIntent.Phase.Accepted && v.Layout.Contains(s.X,s.Y) &&
                     ui.Project(lens,ridge.Ground(s.X,s.Y),out var p) && !ui.Hit(p*Scale,false))
                 {
@@ -216,7 +217,7 @@ namespace Crossing
                 if(s.AcceptedAt==0 || s.MovementAt!=0 || s.Start.State==Work.Move ||
                     RidgeSelection.Find(v,s.Start.Id) is not Contact u || !s.Start.SameSighting(u)) continue;
                 if(u.X==s.Start.X && u.Y==s.Start.Y) continue;
-                var pose=ridge.Member(u);
+                var pose=ridge.Member(v,u);
                 var pixel=lens.WorldToScreenPoint(pose+Vector3.up*RidgeField.Height(v,u));
                 bool visible=pixel.z>=lens.nearClipPlane && pixel.z<=lens.farClipPlane &&
                     lens.pixelRect.Contains(pixel) && !ridge.CameraPath.Covered(v,u.Id) &&

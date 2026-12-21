@@ -21,16 +21,24 @@ namespace Crossing
         private readonly int[] offsets = new int[End + 1];
         private readonly Texture2D flat = new Texture2D(1, 1, TextureFormat.RGBAHalf, false, true);
         private readonly RenderTexture[] fields = new RenderTexture[3];
-        private readonly ComputeShader? solver;
-        private readonly GraphicsBuffer? contacts;
-        private readonly int clear, advance, resolve, firstTick;
+        private Texture2D? pendingBanks;
+        private ComputeShader? solver;
+        private GraphicsBuffer? contacts;
+        private int clear, advance, resolve, firstTick;
         private int tick = -1;
 
-        public ValleyWaves(ValleyFall fall, Texture2D banks)
+        public ValleyWaves(Texture2D banks, bool prepare)
         {
             flat.SetPixel(0, 0, Color.clear);
             flat.Apply(false, true);
+            // Both shaders sample the flat texture even when the wake is off.
             Publish(false);
+            if (prepare) Prepare(banks);
+            else pendingBanks = banks;
+        }
+
+        private void Prepare(Texture2D banks)
+        {
             var source = Resources.Load<ComputeShader>("Valley/ValleyWake");
             if (source == null || !SystemInfo.supportsComputeShaders ||
                 !SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, GraphicsFormatUsage.LoadStore))
@@ -39,7 +47,7 @@ namespace Crossing
                 return;
             }
 
-            Vector4[] strikes = Schedule(fall);
+            Vector4[] strikes = Schedule(ValleyCollapse.Motion);
             if (strikes.Length == 0) return;
             while (offsets[firstTick + 1] == 0) firstTick++;
             for (int i = 0; i < fields.Length; i++)
@@ -52,6 +60,7 @@ namespace Crossing
                     wrapMode = TextureWrapMode.Clamp
                 };
                 if (fields[i].Create()) continue;
+                ReleaseSolver();
                 Debug.LogWarning("Unable to allocate the Meridian wake textures.");
                 return;
             }
@@ -124,6 +133,13 @@ namespace Crossing
 
         public void Present(float observedAge)
         {
+            // Ridge normally never receives a Rescue collapse. Attempt the same
+            // setup once on first use, including the unsupported-device fallback.
+            if (observedAge >= 0 && pendingBanks is { } banks)
+            {
+                pendingBanks = null;
+                Prepare(banks);
+            }
             if (solver == null) return;
             int goal = Mathf.FloorToInt(observedAge * Hz);
             if (goal < firstTick || goal >= End)
@@ -160,23 +176,38 @@ namespace Crossing
             Shader.SetGlobalFloat(WakeOn, active ? 1 : 0);
         }
 
-        public void Dispose()
+        private static void Retire(Object asset)
         {
-            Texture current = Shader.GetGlobalTexture(Wake);
-            if (current == flat || current == fields[2])
-            {
-                Shader.SetGlobalFloat(WakeOn, 0);
-                Shader.SetGlobalTexture(Wake, null);
-            }
+            if (Application.isPlaying) Object.Destroy(asset);
+            else Object.DestroyImmediate(asset);
+        }
+
+        private void ReleaseSolver()
+        {
             contacts?.Dispose();
+            contacts = null;
+            if (solver != null) Retire(solver);
+            solver = null;
             foreach (RenderTexture field in fields)
             {
                 if (!field) continue;
                 field.Release();
-                Object.Destroy(field);
+                Retire(field);
             }
-            if (solver != null) Object.Destroy(solver);
-            Object.Destroy(flat);
+            Array.Clear(fields, 0, fields.Length);
+        }
+
+        public void Dispose()
+        {
+            pendingBanks = null;
+            Texture current = Shader.GetGlobalTexture(Wake);
+            if (current == flat || (fields[2] != null && current == fields[2]))
+            {
+                Shader.SetGlobalFloat(WakeOn, 0);
+                Shader.SetGlobalTexture(Wake, null);
+            }
+            ReleaseSolver();
+            Retire(flat);
         }
     }
 }

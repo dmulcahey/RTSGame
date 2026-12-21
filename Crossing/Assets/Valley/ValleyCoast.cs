@@ -211,7 +211,7 @@ namespace Crossing
                 // The river inlet and the ends of the survey have their
                 // own continuous profiles. Only use real two-sided turns.
                 if(!returns.TryGetValue((edge.X,edge.Y),out var incoming))continue;
-                bool island=edge.Region>=RidgeMap.Players;
+                bool island=edge.Region>=RidgeMap.Banks;
                 float angle=Mathf.Atan2(edge.DY,-edge.DX)+Range(.51f,1.03f);
                 float dx=Mathf.Cos(angle),dz=Mathf.Sin(angle);
                 float length=Range(7,12)*(island ? 1.48f : 1);
@@ -384,7 +384,7 @@ namespace Crossing
             {
                 var corner=new Vector3(X(edge.X),lip,Z(edge.Y));
                 var normal=new Vector3(edge.DX,0,-edge.DY);
-                reefs.Strata(corner,normal,edge.Length*.001f,edge.Region>=RidgeMap.Players);
+                reefs.Strata(corner,normal,edge.Length*.001f,edge.Region>=RidgeMap.Banks);
             }
             var headlands=new Landscape(canopy ?? new ValleyMesh(),map.Dress(1)+1711,true,uplands.Rock);
             var rims=new List<Vector3[,]>(2);

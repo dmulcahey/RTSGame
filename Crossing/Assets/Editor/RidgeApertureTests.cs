@@ -27,10 +27,83 @@ namespace Crossing.Editor
         // command camera and its storage, then invoke the same per-camera callbacks.
         private static T Empty<T>() where T:class => (T)FormatterServices.GetUninitializedObject(typeof(T));
 
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public static void VerifyIndex()
+        {
+            const int capacity=RidgeCapacity.Render.Apertures;
+            var areas=new Vector4[capacity];
+            int storage=ViewRig.ApertureIndex.Storage(capacity);
+            var data=new Vector4[storage];
+            bool rejected=false;
+            try { ViewRig.ApertureIndex.Storage(capacity+1); }
+            catch (ArgumentOutOfRangeException) { rejected=true; }
+            Check(rejected,"The first unsupported selection passed.");
+            rejected=false;
+            try { ViewRig.ApertureIndex.Pack(areas,data.AsSpan(0,storage-1)); }
+            catch (ArgumentException) { rejected=true; }
+            Check(rejected,"An undersized texture passed.");
+
+            // Decode the actual GPU layout independently. Compare broad
+            // rejection with the original linear picking predicate.
+            bool Search(Vector3 hit,int end,out int tested)
+            {
+                tested=0;
+                int next=0;
+                while (next<end)
+                {
+                    var bounds=data[next++];
+                    var node=data[next++];
+                    int after=(int)node.z;
+                    Check(after>next && after<=end,"Invalid subtree extent.");
+                    float d=hit.z;
+                    float x=Mathf.Max(0,Mathf.Max(bounds.x*d-hit.x,hit.x-bounds.z*d));
+                    float y=Mathf.Max(0,Mathf.Max(bounds.y*d-hit.y,hit.y-bounds.w*d));
+                    if (d>=node.x || x*x+y*y>node.y*d*d) { next=after; continue; }
+                    for (int i=0;i<node.w;i++)
+                    {
+                        tested++;
+                        if (RidgeSelection.InAperture(hit,data[next++])) return true;
+                    }
+                }
+                Check(next==end,"Leaf overrun.");
+                return false;
+            }
+
+            // Identical centres must terminate, and an earlier, shallower
+            // circle must never hide the only hit in the last physical slot.
+            Array.Fill(areas,new Vector4(0,0,1,.25f));
+            areas[capacity-1]=new Vector4(0,0,2,.25f);
+            int used=ViewRig.ApertureIndex.Pack(areas,data);
+            Check(data[1].z==used && data[used-1]==areas[capacity-1] &&
+                Search(Vector3.forward,used,out int seen) && seen<=ViewRig.ApertureIndex.Leaf,
+                "The final circle was unreachable or another leaf was scanned.");
+            Check(!Search(new Vector3(.5f,0,1),used,out _) &&
+                !Search(new Vector3(0,0,2),used,out _) &&
+                !Search(new Vector3(1,0,1),used,out int miss) && miss==0,
+                "Changed a strict tangent, near plane or disjoint cut.");
+
+            var random=new System.Random(1821);
+            float Unit()=>(float)random.NextDouble();
+            for (int i=0;i<capacity;i++)
+                areas[i]=new Vector4(2*Unit()-1,2*Unit()-1,1+4*Unit(),.001f*Unit());
+            var reference=(Vector4[])areas.Clone();
+            used=ViewRig.ApertureIndex.Pack(areas,data);
+            for (int i=0;i<128;i++)
+            {
+                var hit=new Vector3(2*Unit()-1,2*Unit()-1,1+4*Unit());
+                bool expected=Array.Exists(reference,a=>RidgeSelection.InAperture(hit,a));
+                Check(Search(hit,used,out _)==expected,"Spatial rejection changed the exact pick at "+hit);
+            }
+        }
+
         private static void Exercise(Camera lens,Camera mirror,RenderTexture target,Material surface,Mesh quad)
         {
             const BindingFlags instance=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
             var rig=Empty<ViewRig>();
+            using var index=new ViewRig.ApertureIndex();
+            typeof(ViewRig).GetField("apertureIndex",instance)!.SetValue(rig,index);
             typeof(ViewRig).GetField(nameof(ViewRig.Tactical),instance)!.SetValue(rig,lens);
             typeof(ViewRig).GetField("apertures",instance)!.SetValue(rig,new Vector4[RidgeCapacity.Render.Apertures]);
             Action<ScriptableRenderContext,Camera> Callback(string name) =>
@@ -48,8 +121,8 @@ namespace Crossing.Editor
             var pad=new Contact { Id=1,Kind=Hull.Tower,X=x,Y=map.MainY,Health=10,WorldScale=true };
             var actor=Worker(2,0);
             var clear=Worker(3,20000);
-            var view=new DuelView { Map=Arena.Ridge,Layout=map,Own=Side.Custodians,Rival=Side.FarShore,
-                Units=new[]{pad,actor,clear} };
+            var view=new DuelView { Map=Arena.Ridge,Layout=map,
+                Units=new[]{pad,actor,clear} }.PairedView();
             void Observe(DuelView report)
             {
                 motion.Advance(report,valley,0,0,true);
@@ -110,6 +183,17 @@ namespace Crossing.Editor
                 try
                 {
                     Check(Shader.GetGlobalInteger(Count)==count,"Wrong published count for "+source.name);
+                    var table=Shader.GetGlobalTexture(Data);
+                    Check((table!=null)==(count>0),"Unexpected aperture binding for "+source.name);
+                    if (count>0)
+                    {
+                        begin(default,mirror);
+                        Check(Shader.GetGlobalInteger(Count)==0 && Shader.GetGlobalTexture(Data)==null,
+                            "A nested mirror inherited command cuts.");
+                        end(default,mirror);
+                        Check(Shader.GetGlobalInteger(Count)==count && Shader.GetGlobalTexture(Data)==table,
+                            "Nested camera lost the command table.");
+                    }
                     surface.SetFloat("_RidgeEquipment",equipment?1:0);
                     foreach (string name in passes)
                     {
@@ -137,7 +221,8 @@ namespace Crossing.Editor
                     }
                 }
                 finally { end(default,source); }
-                Check(Shader.GetGlobalInteger(Count)==0,"Cutaway leaked past "+source.name);
+                Check(Shader.GetGlobalInteger(Count)==0 && Shader.GetGlobalTexture(Data)==null,
+                    "Cutaway leaked past "+source.name);
             }
 
             Draw(lens,view,front,true,1);
@@ -172,8 +257,7 @@ namespace Crossing.Editor
             Draw(lens,full,front,true,capacity);
 
             var other=full.WithEvents(Array.Empty<BattleEvent>());
-            other.Seat=1;
-            (other.Own,other.Rival)=(full.Rival,full.Own);
+            other.SwitchPairedViewer(1);
             Check(!Pick(other,middle,front),"Old seat's pick survived handover.");
             Observe(other);
             camera.Cutaway(other,selection);
@@ -192,7 +276,7 @@ namespace Crossing.Editor
             var prior=RenderTexture.active;
             bool asynchronous=ShaderUtil.allowAsyncCompilation;
             int saved=Shader.GetGlobalInteger(Count);
-            var data=Shader.GetGlobalVectorArray(Data);
+            var data=Shader.GetGlobalTexture(Data);
             var root=new GameObject("Command aperture test");
             var target=RenderTexture.GetTemporary(Size,Size,24,RenderTextureFormat.ARGBFloat,RenderTextureReadWrite.Linear);
             var surface=new Material(Resources.Load<Shader>("Valley/ValleySurface"));
@@ -209,14 +293,16 @@ namespace Crossing.Editor
             {
                 ShaderUtil.allowAsyncCompilation=false;
                 Shader.SetGlobalInteger(Count,0);
+                Shader.SetGlobalTexture(Data,null);
+                VerifyIndex();
                 surface.SetFloat("_Surface",2);
                 Exercise(Lens("Command"),Lens("River mirror"),target,surface,Resources.GetBuiltinResource<Mesh>("Quad.fbx"));
                 Debug.Log($"RIDGE APERTURE passed picking, forward, depth, normals, mirror, resets and {RidgeCapacity.Render.Apertures} selections plus overflow.");
             }
             finally
             {
+                Shader.SetGlobalTexture(Data,data);
                 Shader.SetGlobalInteger(Count,saved);
-                Shader.SetGlobalVectorArray(Data,data is { Length: >0 }?data:new Vector4[RidgeCapacity.Render.Apertures]);
                 ShaderUtil.allowAsyncCompilation=asynchronous;
                 RenderTexture.active=prior;
                 Object.DestroyImmediate(root);

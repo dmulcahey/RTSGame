@@ -14,8 +14,8 @@ namespace Crossing
         private long lastFrame;
         private double sampledAt, achieved;
         private int sampledTick;
-        private string SeatName(int bank) => watch?.Playback==true ?
-            bank==0 ? "West" : "East" : bank==0 ? "AI A" : "AI B";
+        private string SeatName(int seat) => watch?.SeatCount!=RidgeCapacity.PairedSeats ? $"P{seat+1}" :
+            watch?.Playback==true ? seat==0 ? "West" : "East" : seat==0 ? "AI A" : "AI B";
 
         private void BeginWatch()
         {
@@ -56,16 +56,19 @@ namespace Crossing
         private void ReadWatch()
         {
             view=watch!.Display(watchPov);
-            var a=watchPov==0 ? view : watch.Observe(0);
-            var b=watchPov==1 ? view : watch.Observe(1);
-            secondReport=watchPov==RidgeWatch.All ? b : null;
-            ridge!.SurveySeat(a);
-            ridge.SurveySeat(b);
+            secondReport=null;
+            for(int seat=0;seat<view.SeatCount;seat++)
+            {
+                var report=watchPov==seat ? view : watch.Observe(seat);
+                ridge!.SurveySeat(report);
+                if(watchPov==RidgeWatch.All && view.SeatCount==RidgeCapacity.PairedSeats && seat!=view.Seat)
+                    secondReport=report;
+            }
         }
 
         private void SwitchReport(int bank)
         {
-            if (watch==null || bank==RidgeWatch.All && !watch.CanWatchAll) return;
+            if (watch==null || !watch.CanObserve(bank)) return;
             bool opening=view==null;
             if (!opening && watchPov==bank) return;
             flight.Reset();
@@ -93,7 +96,7 @@ namespace Crossing
         private void WatchBase(int bank)
         {
             if (watch==null || ridge==null || view==null) return;
-            if (watchPov!=RidgeWatch.All && bank!=watchPov) return;
+            if (!view.Player(bank) || watchPov!=RidgeWatch.All && bank!=watchPov) return;
             var report=bank==view.Seat ? view : secondReport;
             if (report==null || report.Seat!=bank || report.HomePad<0) return;
             var home=RidgeHomeBuilding(report);
@@ -170,8 +173,8 @@ namespace Crossing
             // In a seat's view there is no second ledger. Reserve enough room
             // for its visible contact count even at the minimum font size.
             string caption=SeatName(report.Seat);
-            if(secondReport==null) caption+=" · "+seen+(seen==1 ? " contact" : " contacts");
-            else if(watch?.Playback!=true) caption+=report.Seat==0 ? " · West" : " · East";
+            if(secondReport==null && !report.PublicAudience) caption+=" · "+seen+(seen==1 ? " contact" : " contacts");
+            else if(watch?.Playback!=true) caption+=report.BankOf(report.Seat)==0 ? " · West" : " · East";
             // Keep the home button still as the contact count changes.
             float extra=secondReport==null ? 108 : 0;
             var area=new Rect(x,HeaderY,474+extra,HeaderHeight);
@@ -190,13 +193,13 @@ namespace Crossing
             Stat(217,51,"Rare",StockAmount(report.Rare,report.RareFraction));
             Stat(268,72,"Workers",workers.ToString());
             Stat(340,82,"Deployed",deployed.ToString());
-            int bank=report.Seat;
+            int owner=report.Seat;
             var home=new Rect(area.xMax-52,area.y,52,area.height);
             Divider(home);
-            Color baseInk=ui.Cell(home,()=>WatchBase(bank));
+            Color baseInk=ui.Cell(home,()=>WatchBase(owner));
             string subject=RidgeHomeBuilding(report)==null ? "Alloy" : "Base";
             ui.Fit(new Rect(home.x,area.y+4,home.width,22),subject,15,baseInk,true,TextAnchor.MiddleCenter);
-            ui.Text(new Rect(home.x,area.y+26,home.width,22),bank==0 ? "4" : "5",14,accent,true,TextAnchor.MiddleCenter,true);
+            ui.Text(new Rect(home.x,area.y+26,home.width,22),owner switch { 0=>"4", 1=>"5", _=>"" },14,accent,true,TextAnchor.MiddleCenter,true);
         }
 
         private void DrawWatch(DuelView v)
@@ -209,7 +212,7 @@ namespace Crossing
             // second bank disappear atomically when leaving the audience view.
             var identity=new Rect(FieldMargin,HeaderY,194,HeaderHeight);
             ui.Surface(identity);
-            string result=v.Winner<0 ? (watch.Playback ? "Replay " : "Live ")+ElapsedPlay(v.Tick) : v.Winner==2 ? "Draw" : SeatName(v.Winner)+" wins";
+            string result=v.Winner<0 ? (watch.Playback ? "Replay " : "Live ")+ElapsedPlay(v.Tick) : v.Outcome.Finish==RidgeFinish.Draw ? "Draw" : SeatName(v.Outcome.Seat)+" wins";
             ui.Fit(new Rect(21,16,121,25),result,17,Mint,true);
             ui.Fit(new Rect(21,40,121,21),v.Winner>=0 ? ElapsedPlay(v.Tick) :
                 watchPov<0 ? "Full vision" : SeatName(watchPov)+" sight only",14,White);
@@ -232,9 +235,9 @@ namespace Crossing
             {
                 var cell=new Rect(left+dx,y-18,width,45);
                 if(dx>8) Divider(cell);
-                CommandKey(cell,name,key,()=>SwitchReport(bank),enabled:bank!=RidgeWatch.All || watch.CanWatchAll,active:watchPov==bank);
+                CommandKey(cell,name,key,()=>SwitchReport(bank),enabled:watch.CanObserve(bank),active:watchPov==bank);
             }
-            Lens(-1,8,148,Shortcut(RidgeKey.FullMap),"Full map");
+            Lens(RidgeWatch.All,8,148,Shortcut(RidgeKey.FullMap),"Full map");
             Lens(0,156,110,Shortcut(RidgeKey.WestView),SeatName(0));
             Lens(1,266,110,Shortcut(RidgeKey.EastView),SeatName(1));
 

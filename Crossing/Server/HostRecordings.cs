@@ -114,7 +114,7 @@ namespace Crossing
                     if (owner != null && game.BothReady && game.Tick > 0 && !AbandonedSolo(match))
                     {
                         string mode = !game.Solo ? "Two players" : match.StartTick > 0 ? "Practice" : "Solo";
-                        string result = game.Winner == 2 ? "Draw" : game.Winner == 0 ? "West won" : "East won";
+                        string result = game.Winner == RidgeOutcome.Draw ? "Draw" : game.Winner == 0 ? "West won" : "East won";
                         owner.AfterResult($"{mode} · Ridge {game.BoardCode} · {result}", match);
                     }
                     if (directory != null) Store(directory, match, false);

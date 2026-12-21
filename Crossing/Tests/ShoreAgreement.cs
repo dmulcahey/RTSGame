@@ -61,7 +61,7 @@ namespace Crossing
                 var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
                 Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Shore readiness");
                 game.Step();
-                for(int seat=0;seat<RidgeMap.Players;seat++)
+                for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
                 {
                     ShoreContours(ShelterPacket(game,seat).Layout,sea);
                     ShoreSite North(int region,int x)

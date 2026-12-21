@@ -51,7 +51,7 @@ namespace Crossing
                 return scout.Detail.Deployed && Operate(view,scout,FieldOp.StandDown,0,apply);
             }
 
-            private static bool DenyCrossing(DuelView view,Contact gun,Contact[] ours,Contact[] seen,
+            private static bool DenyCrossing(DuelView view,Contact gun,Contact[] seen,
                 Func<int,Directive,bool> apply)
             {
                 if (gun.Rounds==0 || seen.Length<2) return false;
@@ -61,7 +61,7 @@ namespace Crossing
                     if (!RidgeBridgePermit.IsField(i) || !map.Open(i) ||
                         Distance(gun,OriginX,map.SpanY(i))>Squared(gun.Reach) ||
                         !map.FireLine(gun.X,gun.Y,OriginX,map.SpanY(i)) ||
-                        !RidgeBridgePermit.Target(view,i) || ours.Any(c=>OnDeck(c,map,i)) ||
+                        !RidgeBridgePermit.Target(view,i) || view.Units.Any(c=>!view.Hostile(c.Seat) && OnDeck(c,map,i)) ||
                         seen.Count(c=>OnDeck(c,map,i))<2) continue;
                     return gun.State==Work.Breach && gun.Span==i ||
                         apply(view.Seat,new Directive(Maneuver.Breach,gun.Id,i));
@@ -108,7 +108,7 @@ namespace Crossing
                             var hall=ours.FirstOrDefault(c=>c.Kind==Hull.Hall && c.BuildTicks==0);
                             if (hall==null) return false;
                             return Operate(view,rig,FieldOp.BridgeKit,hall.Id,apply) ||
-                                Approach(rig,new RidgeSite(hall),apply);
+                                Approach(rig,ReportedSite(view,hall),apply);
                         }
                         if (rig.Kind==Hull.Shuttle && !RidgeActions.Surveyed(view,x,y))
                         {
@@ -235,7 +235,7 @@ namespace Crossing
                                 if (actor.Detail.Mode==FieldOp.None)
                                     Operate(view,actor,FieldOp.Service,0,apply);
                                 else if (Front!=null && Distance(actor,Front.X,Front.Y)>Squared(view.Config.RelaySight+
-                                    view.Layout.Scale.Radius(actor.Kind))) Approach(actor,new RidgeSite(Front),apply);
+                                    view.Layout.Scale.Radius(actor.Kind))) Approach(actor,ReportedSite(view,Front),apply);
                                 break;
                             case Hull.Mover:
                                 MoveShop(actor,apply);
@@ -301,19 +301,19 @@ namespace Crossing
                     {
                         var hall=ours.FirstOrDefault(c=>c.Kind==Hull.Hall && c.BuildTicks==0);
                         if (hall!=null && !Operate(view,actor,FieldOp.BridgeKit,hall.Id,apply))
-                            Approach(actor,new RidgeSite(hall),apply);
+                            Approach(actor,ReportedSite(view,hall),apply);
                         return;
                     }
                     foreach (var host in ours.Where(c=>c.Kind is Hull.Depot or Hull.Base && !c.HoldPost &&
                         view.Residents.Any(r=>r.Host==c.Id && !r.Leaving) && (c.BlockedExit || plan.UnderFire(c.X,c.Y))))
-                        if (Operate(view,actor,FieldOp.Evacuate,host.Id,apply) || Approach(actor,new RidgeSite(host),apply)) return;
+                        if (Operate(view,actor,FieldOp.Evacuate,host.Id,apply) || Approach(actor,ReportedSite(view,host),apply)) return;
                     foreach (var patient in ours.Where(c=>RidgeActions.RescueHull(c.Kind) && FreeForDuty(c) && c.Health<c.Maximum &&
                         c.State==Work.Idle && c.Detail.Mode==FieldOp.None && !plan.UnderFire(c.X,c.Y))
                         .OrderBy(c=>Distance(actor,c.X,c.Y)))
                     {
                         if (Treat(actor,FieldOp.Recover,patient,apply)) return;
                         int r=view.Layout.Scale.Radius(patient.Kind);
-                        if (Approach(actor,new RidgeSite(patient.Id,patient.Seat,patient.Kind,patient.X,patient.Y,r,r,scale:view.Layout.Scale),apply)) return;
+                        if (Approach(actor,new RidgeSite(patient.Id,patient.Seat,patient.Kind,patient.X,patient.Y,r,r,scale:view.Layout.Scale,bank:view.BankOf(patient.Seat)),apply)) return;
                     }
                 }
 
@@ -326,7 +326,7 @@ namespace Crossing
                         if (!ours.Any(c=>c.BuildTicks==0 && RidgeActions.CivicExit(view.Layout,c.Kind,c.X,c.Y,
                             enemy.Kind,enemy.X,enemy.Y,c.Queued>0 ? c.Next : Hull.Worker,c.Heading))) continue;
                         int r=view.Layout.Scale.Radius(enemy.Kind);
-                        if (Approach(actor,new RidgeSite(enemy.Id,enemy.Seat,enemy.Kind,enemy.X,enemy.Y,r,r,scale:view.Layout.Scale),apply)) return;
+                        if (Approach(actor,new RidgeSite(enemy.Id,enemy.Seat,enemy.Kind,enemy.X,enemy.Y,r,r,scale:view.Layout.Scale,bank:view.BankOf(enemy.Seat)),apply)) return;
                     }
                 }
 
@@ -376,7 +376,7 @@ namespace Crossing
                     {
                         var yard=ours.FirstOrDefault(c=>c.Kind==Hull.Radiator && c.BuildTicks==0 && !c.Detail.Offline);
                         if (yard!=null && (Operate(view,actor,cool ? FieldOp.Cooling : FieldOp.Cover,yard.Id,apply) ||
-                            Approach(actor,new RidgeSite(yard),apply))) return;
+                            Approach(actor,ReportedSite(view,yard),apply))) return;
                     }
                     if (actor.Detail.Fitted && !RidgeActions.AtFarShop(view.Layout,view.Seat,home,
                         actor.X,actor.Y,view.Config.CanopyRadius) && Approach(actor,home.Footprint(view.Seat,view.Own),apply)) return;

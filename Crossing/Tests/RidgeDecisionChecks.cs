@@ -60,14 +60,14 @@ namespace Crossing
                 var open=Enumerable.Range(0,slots).Select(i=>map.PickupAt(node,i))
                     .Where(p=>!map.Blocked(p.X,p.Y)).ToArray();
                 if(open.Length==0) throw new Exception("No open pickup control");
-                var far=map.ServicePoint(RidgeSeats.Rival(view.Seat));
+                var far=map.ServicePoint((1-view.Seat));
                 foreach(int count in new[]{CandidateGrid.MinRoster-1,CandidateGrid.MinRoster})
                 {
                     var ai=new RidgeOpponent();
                     var team=Enumerable.Range(1,count).Select(id=>new Contact(map.Scale) {
                         Id=id,Seat=view.Seat,Kind=Hull.Worker,Health=1,TargetX=far.X,TargetY=far.Y }).ToArray();
                     var a=team[0]; var b=team[^1];
-                    var enemy=new Contact(map.Scale) { Id=count+1,Seat=RidgeSeats.Rival(view.Seat),
+                    var enemy=new Contact(map.Scale) { Id=count+1,Seat=(1-view.Seat),
                         Kind=Hull.Worker,Health=1,TargetX=open[0].X,TargetY=open[0].Y };
                     view.Units=team.Append(enemy).ToArray();
                     void Check(int claims)
@@ -117,7 +117,7 @@ namespace Crossing
 
             internal static void CheckRoundedAlerts(DuelView view,Contact a,Contact b)
             {
-                if(!view.Layout.FreePlacement || HomeBank(view.Seat,b.X) ||
+                if(!view.Layout.FreePlacement || HomeBank(view.BankOf(view.Seat),b.X) ||
                     CombatGap(a,b)>Squared(AlertRange))
                     throw new Exception("Missing rotated base alert control");
                 using var plan=new Decision(view,(_,_)=>false);
@@ -129,7 +129,7 @@ namespace Crossing
             internal static void CheckAlertReport(DuelView view)
             {
                 using var plan=new Decision(view,(_,_)=>false);
-                bool home(Contact c) => HomeBank(view.Seat,c.X);
+                bool home(Contact c) => HomeBank(view.BankOf(view.Seat),c.X);
                 bool near(Contact a,Contact b) => CombatGap(a,b)<=Squared(AlertRange);
                 bool free=view.Layout.FreePlacement;
                 bool raid=plan.Guns.Any(c=>home(c) && !RidgeStats.Marine(c.Kind) ||
@@ -254,7 +254,7 @@ namespace Crossing
             var purchase=new Directive(Maneuver.Train,home,(int)Hull.Worker);
             var denied=new Directive(Maneuver.Train,home,(int)Hull.Base);
             int before=plan.Quote(v.ResearchSite).Queued;
-            if(!plan.Priced || plan.Issue(RidgeSeats.Rival(seat),purchase) || plan.Issue(seat,denied) ||
+            if(!plan.Priced || plan.Issue((1-seat),purchase) || plan.Issue(seat,denied) ||
                 !plan.Priced || plan.Alloy!=v.Stock || plan.Roster.Queued!=before ||
                 !plan.Issue(seat,purchase) || plan.Priced) return false;
             var current=View(seat);
@@ -263,7 +263,7 @@ namespace Crossing
                 v.Stock-current.Stock==v.Config.Price(Hull.Worker) && fresh.Queued==before+1 &&
                 fresh.Queued==RidgeRecruitment.From(current).Queued &&
                 plan.Team.SequenceEqual(v.Units.Where(c=>c.Seat==seat)) &&
-                plan.Seen.SequenceEqual(v.Units.Where(c=>c.Seat==RidgeSeats.Rival(seat))) &&
+                plan.Seen.SequenceEqual(v.Units.Where(c=>c.Seat==(1-seat))) &&
                 plan.Team.All(c=>plan.Own(c.Id)==c) && plan.Seen.All(c=>plan.Own(c.Id)==null);
         }
     }
@@ -273,7 +273,7 @@ namespace Crossing
         private static void FireSearchChecks(RidgeConfig cfg,int seat)
         {
             var view=ScaleBattle(cfg).View(seat);
-            int rival=RidgeSeats.Rival(seat);
+            int rival=(1-seat);
             var board=view.Layout;
             var random=new Random(68231+seat);
             int n=Duel.IndexedRoster;
@@ -324,7 +324,7 @@ namespace Crossing
             var p=actors.First(c=>c.Kind==Hull.Patrol);
             var open=actors.First(c=>board.FireLine(c.X,c.Y,c.X,c.Y));
             p.X=open.X; p.Y=open.Y;
-            var maker=view.Rival==Side.Custodians ? Hull.Substation : Hull.Crane;
+            var maker=view.FactionOf(1-view.Seat)==Side.Custodians ? Hull.Substation : Hull.Crane;
             var idle=Place(maker,rival);
             var other=Place(Hull.Depot,rival);
             var active=Place(maker,rival);
@@ -392,7 +392,7 @@ namespace Crossing
             Require(cfg.PlanDue(tick),"Expected the common planning boundary");
             foreach(int seat in new[]{0,1})
             {
-                int other=RidgeSeats.Rival(seat);
+                int other=(1-seat);
                 int home=Own(d,seat,Hull.Base).Id;
                 int rival=Own(d,other,Hull.Base).Id;
                 FireSearchChecks(cfg,seat);

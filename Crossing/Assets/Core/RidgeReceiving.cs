@@ -78,7 +78,7 @@ namespace Crossing
                     {
                         if(usable && p.Bound>length*length) break;
                         Stack<(int X,int Y)>? route;
-                        if(!direct && !automatic && FrontierCampus.Applies(map,worker.Seat,x,y,p.X,p.Y))
+                        if(!direct && !automatic && FrontierCampus.Applies(map,BankOf(worker.Seat),x,y,p.X,p.Y))
                         {
                             if(report==null)
                             {

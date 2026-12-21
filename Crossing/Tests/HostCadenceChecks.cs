@@ -42,7 +42,7 @@ namespace Crossing
             CheckDelayedWakeups();
             CadenceFences(clock);
             var game = Match(solo:true);
-            for (int seat = 0; seat < RidgeMap.Players; seat++) clock.Reported(seat, game.Tick, clock.Next);
+            for (int seat = 0; seat < game.SeatCount; seat++) clock.Reported(seat, game.Tick, clock.Next);
             Require(!clock.CanWait(game, 0, clock.Next, false), "Deferred readiness at tick zero");
             int total = 0, peak = 0, aligned = 0, alignedPeak = 0;
             for (int tick = 1; tick <= 24; ++tick)
@@ -50,14 +50,14 @@ namespace Crossing
                 game.Step();
                 clock.Advance(clock.Next + step,0);
                 int work = 0;
-                for (int seat = 0; seat < RidgeMap.Players; seat++)
+                for (int seat = 0; seat < game.SeatCount; seat++)
                 {
                     Require(!clock.CanWait(game, seat, clock.Next, true), "Deferred a changed position");
                     if (clock.CanWait(game, seat, clock.Next, false)) continue;
                     clock.Reported(seat, game.Tick, clock.Next);
                     work++;
                 }
-                int together = tick % clock.Stride == 0 ? RidgeMap.Players : 0;
+                int together = tick % clock.Stride == 0 ? game.SeatCount : 0;
                 peak = Math.Max(peak, work);
                 alignedPeak = Math.Max(alignedPeak, together);
                 total += work;
@@ -186,7 +186,7 @@ namespace Crossing
             var reference = Duel.RestoreState(game.SaveState());
             using var capture = Scenario.Record(reference, 10, 3);
             var clock = new HostCadence(Duel.Rate * budget);
-            int seats = game.Solo ? 1 : RidgeMap.Players;
+            int seats = game.Solo ? 1 : game.SeatCount;
             var through = new int[seats];
             var pending = new bool[seats];
             game.OrderChanged += result => { if ((uint)result.Seat < seats) pending[result.Seat] = true; };
@@ -209,7 +209,7 @@ namespace Crossing
                 for (int seat = 0; seat < seats; seat++)
                 {
                     _ = reference.View(seat);
-                    int serial = seat == 0 ? game.WatchSerials.West : game.WatchSerials.East;
+                    int serial = game.WatchSerial(seat);
                     if (clock.CanWait(game, seat, now, i == 0) && serial == through[seat] && !pending[seat]) continue;
                     var report = game.View(seat);
                     Require(report.EventSerial == serial && report.Events.Length >= serial - through[seat],
@@ -223,7 +223,7 @@ namespace Crossing
                     Require(game.View(0).Events.Count(e => e.Lethal) >= 8, "Expected mass casualties");
                 if (i == 0 && name == "combat-checkpoint")
                 {
-                    Require(game.WatchSerials.West > 0, "Checkpoint missed combat");
+                    Require(game.WatchSerial(0) > 0, "Checkpoint missed combat");
                     capture.Capture().Verify();
                 }
                 Require(game.Tick == start + i + 1 && game.Winner == -1,

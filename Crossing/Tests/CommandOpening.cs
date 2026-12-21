@@ -31,7 +31,7 @@ namespace Crossing
                         var d = Scenario.Open(Arena.Ridge, west, Side.FarShore, cfg, false, board, deployment, freePlacement:false);
                         Require(d.Apply(0, Ready) && d.Apply(1, Ready), label + " readiness");
                         var view = d.View(seat);
-                        Require(view.Own == faction && view.AwayWorks.Phase == SitePhase.None &&
+                        Require(view.Own == faction && view.WorksFor(1-view.Seat).Phase == SitePhase.None &&
                             !view.Units.Any(c => c.Seat != seat), label + " leaked start");
                         var before = SeatPacket(view);
                         var sent = new List<Directive>();
