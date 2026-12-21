@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import stat
@@ -387,9 +388,13 @@ def cache_inventory(library, names):
             'Unowned Library')
     for name in names:
         visit(library/name)
-    require(all(k in manifest and manifest[k][-1] for k in
-                ('ArtifactDB', 'SourceAssetDB', 'DataStore/uds.db', 'DataStore/UDSData_0.bin')),
-            'Incomplete import cache')
+    # Unity can retire segment zero during a successful import. Verify the
+    # entire numbered set in the store root. Directory change times above
+    # also catch removal or replacement after the reviewed build receipt.
+    segments = [key for key in manifest if key.startswith('DataStore/UDSData_')]
+    require(all(k in manifest and manifest[k][-1] for k in ('ArtifactDB', 'SourceAssetDB', 'DataStore/uds.db'))
+            and segments and all(re.fullmatch(r'DataStore/UDSData_(?:0|[1-9][0-9]*)\.bin', k) and manifest[k][-1]
+                                 for k in segments), 'Incomplete import cache')
     return manifest, directories, latest
 
 

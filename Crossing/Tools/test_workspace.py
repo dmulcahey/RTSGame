@@ -279,6 +279,46 @@ class Fixture(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'fresh target'):
             ws.main(self.cmd)
 
+    def test_warm_preserves_rotated_store(self):
+        self.prepare_warm()
+        store = self.library/'DataStore'
+        (store/'UDSData_0.bin').rename(store/'UDSData_1.bin')
+        newer = store/'UDSData_2.bin'
+        newer.write_bytes(b'updated')
+        self.receipt.write_text(json.dumps(self.proof))
+        report = ws.main(self.cmd)
+        self.assertEqual(report['files'], 7)
+        self.assertEqual((self.target/'DataStore/UDSData_2.bin').read_bytes(), b'updated')
+        self.assertEqual(ws.sha(self.target/'DataStore/UDSData_1.bin'), ws.sha(store/'UDSData_1.bin'))
+        self.assertTrue(report['clean_comparison_required'])
+
+    def test_warm_rejects_lost_segment_after_receipt(self):
+        self.prepare_warm()
+        store = self.library/'DataStore'
+        old = store/'UDSData_0.bin'
+        (store/'UDSData_1.bin').write_bytes(b'other')
+        self.receipt.write_text(json.dumps(self.proof))
+        time.sleep(.01)
+        old.unlink()
+        with self.assertRaisesRegex(ValueError, 'Cache modified after build receipt'):
+            ws.main(self.cmd)
+        self.assertFalse(self.target.exists())
+
+    def test_warm_rejects_missing_empty_and_misnamed_store(self):
+        self.prepare_warm()
+        store = self.library/'DataStore'
+        (store/'UDSData_0.bin').unlink()
+        for name, data in [('ac/UDSData_1.bin', b'wrong folder'), ('UDSData_bad.bin', b'invalid'),
+                           ('UDSData_1.bin', b'')]:
+            with self.subTest(name=name):
+                counterfeit = store/name
+                counterfeit.write_bytes(data)
+                self.receipt.write_text(json.dumps(self.proof))
+                with self.assertRaisesRegex(ValueError, 'Incomplete import cache'):
+                    ws.main(self.cmd)
+                self.assertFalse(self.target.exists())
+                counterfeit.unlink()
+
     def test_warm_shader_changes_exclude_compiled_shader_cache(self):
         self.prepare_warm(change='Crossing/Tools/fixture.hlsl')
         self.assertEqual(ws.main(self.cmd)['files'], 4)
