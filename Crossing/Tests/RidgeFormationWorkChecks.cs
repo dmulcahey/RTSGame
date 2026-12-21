@@ -8,8 +8,59 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        private static void FormationStorage(RidgeScaleSnapshot scale,int pitch)
+        {
+            // One-based links must keep both endpoints. Four total rows put
+            // the origin and the sites eight cells east and west in the same
+            // initial bucket. Both occupied points must survive collisions.
+            static Member Worker(int id,int x)=>new Member(id,Hull.Worker,x,0);
+            var group=new[]{Worker(9,0),Worker(1,0),Worker(4,8*pitch)};
+            var held=new[]{Worker(2,-8*pitch)};
+            bool Fits(Hull kind,int x,int y)=>y==0 && (x==0 || Math.Abs(x)==8*pitch);
+            var placed=RidgeFormation.Assign(scale,pitch,group,held,Fits,0,0,0,0);
+            Require(placed.Assigned.SequenceEqual(new[]{group[1],group[2]}) &&
+                placed.Unassigned.SequenceEqual(new[]{9}) && group[0].Id==9,
+                "Cell collision lost a reservation or changed input order");
+            bool nested=false;
+            bool Reenter(Hull kind,int x,int y)
+            {
+                if(x!=0 && !nested)
+                {
+                    nested=true;
+                    var inner=RidgeFormation.Assign(scale,pitch,group,held,(_,_,_)=>false,0,0,0,0);
+                    Require(inner.Assigned.Count==0 && inner.Unassigned.SequenceEqual(new[]{1,4,9}),
+                        "Nested assignment retained a stale slot");
+                }
+                return Fits(kind,x,y);
+            }
+            var again=RidgeFormation.Assign(scale,pitch,group,held,Reenter,0,0,0,0);
+            Require(nested && again.Assigned.SequenceEqual(placed.Assigned) &&
+                again.Unassigned.SequenceEqual(placed.Unassigned),"Overlapping plans shared scratch storage");
+
+            // Compare warmed work against the payload of the returned rows.
+            // Allow two additional complete row buffers for runtime variance.
+            // Per-cell list creation exceeds this even on an open translation.
+            const int side=64;
+            var field=Enumerable.Range(0,side*side).Select(i=>
+                new Member(i+1,Hull.Worker,i%side*pitch,i/side*pitch)).ToArray();
+            long rowBytes=System.Runtime.CompilerServices.Unsafe.SizeOf<Member>()*(long)field.Length;
+            long least=long.MaxValue;
+            for(int trial=0;trial<4;++trial)
+            {
+                long start=GC.GetAllocatedBytesForCurrentThread();
+                var plan=RidgeFormation.Assign(scale,pitch,field,Array.Empty<Member>(),(_,_,_)=>true,0,0,0,0);
+                long bytes=GC.GetAllocatedBytesForCurrentThread()-start;
+                if(trial!=0) least=Math.Min(least,bytes);
+                Require(plan.Assigned.SequenceEqual(field) && plan.Unassigned.Count==0,
+                    "Reused formation storage changed a translated slot");
+            }
+            Require(least<=3*rowBytes,$"Formation allocation grew to {least} bytes for {rowBytes} output bytes");
+            Console.WriteLine($"PASS formation storage {field.Length} members {least} bytes for {rowBytes} output bytes");
+        }
+
         private static void FormationWork(RidgeScaleSnapshot scale,int pitch)
         {
+            FormationStorage(scale,pitch);
             // On the same crowded workload, allow region edges to cost extra
             // but reject a return to scanning all pairs (roughly 4x per doubling).
             static bool WithinBudget(long prior,long next) => prior>0 && next>0 && next<=3*prior;

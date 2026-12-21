@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 
 namespace Crossing
@@ -86,6 +87,86 @@ namespace Crossing
                 (int)(sx/members.Count),(int)(sy/members.Count),x,y,quarterTurns);
         }
 
+        private static int Floor(long coordinate,int span) =>
+            checked((int)(coordinate>=0 ? coordinate/span : -1-((-1-coordinate)/span)));
+
+        // One fixed row per eligible or reserved member. The cell table has
+        // at least two buckets per row, so every unsuccessful search reaches
+        // an empty bucket. A collision never replaces a different coordinate.
+        // Links are one-based and preserve insertion order within a cell.
+        private readonly struct Reservations : IDisposable
+        {
+            private struct Cell
+            {
+                internal int X,Y,First,Last;
+            }
+            private struct Row
+            {
+                internal Member Slot;
+                internal int Next;
+            }
+
+            private readonly Cell[] cells;
+            private readonly Row[] rows;
+            private readonly int width, length;
+
+            internal Reservations(int count,int width)
+            {
+                this.width=width;
+                length=checked(2*count);
+                cells=ArrayPool<Cell>.Shared.Rent(length);
+                rows=ArrayPool<Row>.Shared.Rent(count);
+                Array.Clear(cells,0,length);
+                Array.Clear(rows,0,count);
+            }
+            public void Dispose()
+            {
+                ArrayPool<Row>.Shared.Return(rows,clearArray:true);
+                ArrayPool<Cell>.Shared.Return(cells,clearArray:true);
+            }
+
+            internal Member this[int index] => rows[index].Slot;
+
+            private ref Cell Bucket(int x,int y)
+            {
+                uint hash=unchecked((uint)x*73856093u ^ (uint)y*19349663u);
+                int i=(int)(hash%(uint)length);
+                while(cells[i].First!=0 && (cells[i].X!=x || cells[i].Y!=y))
+                    if(++i==length) i=0;
+                return ref cells[i];
+            }
+
+            internal void Reserve(int index,Member member)
+            {
+                int x=Floor(member.X,width),y=Floor(member.Y,width);
+                ref var cell=ref Bucket(x,y);
+                if(cell.First==0)
+                {
+                    cell.X=x; cell.Y=y;
+                    cell.First=index+1;
+                }
+                else rows[cell.Last-1].Next=index+1;
+                cell.Last=index+1;
+                rows[index].Slot=member;
+            }
+
+            internal bool Clear(Member member,RidgeScaleSnapshot scale,int pitch,Result result)
+            {
+                int cx=Floor(member.X,width),cy=Floor(member.Y,width);
+                for(int j=-1;j<=1;j++)
+                for(int i=-1;i<=1;i++)
+                for(int p=Bucket(cx+i,cy+j).First;p!=0;p=rows[p-1].Next)
+                {
+                    ref var other=ref rows[p-1].Slot;
+                    result.Comparisons++;
+                    long gap=Math.Max(pitch,scale.Gap(member.Kind,other.Kind));
+                    long dx=(long)member.X-other.X,dy=(long)member.Y-other.Y;
+                    if(Math.Abs(dx)<gap && Math.Abs(dy)<gap && dx*dx+dy*dy<gap*gap) return false;
+                }
+                return true;
+            }
+        }
+
         // The reference point can stay fixed when members join. A caller can
         // also pass previous destinations to repair a plan after ground changes.
         // Quarter turns rotate positions, independent of actor facing or travel.
@@ -96,14 +177,20 @@ namespace Crossing
             if (pitch<=0 || (uint)quarterTurns>3) throw new ArgumentOutOfRangeException();
             var result=new Result();
             if (members.Count==0) return result;
-            var ordered=new Member[members.Count];
+            // The result owns this ordered snapshot. Compact it in place
+            // after placement so neither sorting nor a callback edits input.
+            var ordered=result.Assigned;
+            ordered.Capacity=members.Count;
+            bool sorted=true;
             var kinds=new HashSet<Hull>();
-            for (int i=0;i<ordered.Length;i++)
+            for (int i=0;i<members.Count;i++)
             {
-                ordered[i]=members[i];
-                kinds.Add(ordered[i].Kind);
+                var member=members[i];
+                if(i>0 && ordered[i-1].Id>member.Id) sorted=false;
+                ordered.Add(member);
+                kinds.Add(member.Kind);
             }
-            Array.Sort(ordered,(a,b)=>a.Id.CompareTo(b.Id));
+            if(!sorted) ordered.Sort((a,b)=>a.Id.CompareTo(b.Id));
             foreach (var site in reserved) kinds.Add(site.Kind);
 
             // The widest actual pair, including mixed pairs, bounds the
@@ -111,38 +198,16 @@ namespace Crossing
             int width=pitch;
             foreach (var a in kinds)
             foreach (var b in kinds) width=Math.Max(width,scale.Gap(a,b));
-            var taken=new Dictionary<(int,int),List<Member>>();
-            static int Floor(long coordinate,int span) =>
-                checked((int)(coordinate>=0 ? coordinate/span : -1-((-1-coordinate)/span)));
-            void Reserve(Member m)
-            {
-                var key=(Floor(m.X,width),Floor(m.Y,width));
-                if (!taken.TryGetValue(key,out var bucket)) taken.Add(key,bucket=new List<Member>());
-                bucket.Add(m);
-            }
-            foreach (var site in reserved) Reserve(site);
-            var slots=new Member?[ordered.Length];
+            using var taken=new Reservations(checked(ordered.Count+reserved.Count),width);
+            for(int i=0;i<reserved.Count;i++) taken.Reserve(ordered.Count+i,reserved[i]);
             bool Place(int index,int x,int y)
             {
                 var m=ordered[index];
                 result.Probes++;
                 if (!fits(m.Kind,x,y)) return false;
-                int cx=Floor(x,width),cy=Floor(y,width);
-                for (int j=-1;j<=1;j++)
-                for (int i=-1;i<=1;i++)
-                {
-                    if (!taken.TryGetValue((cx+i,cy+j),out var bucket)) continue;
-                    foreach (var other in bucket)
-                    {
-                        result.Comparisons++;
-                        long gap=Math.Max(pitch,scale.Gap(m.Kind,other.Kind));
-                        long dx=(long)x-other.X,dy=(long)y-other.Y;
-                        if (Math.Abs(dx)<gap && Math.Abs(dy)<gap && dx*dx+dy*dy<gap*gap) return false;
-                    }
-                }
                 var slot=new Member(m.Id,m.Kind,x,y);
-                slots[index]=slot;
-                Reserve(slot);
+                if(!taken.Clear(slot,scale,pitch,result)) return false;
+                taken.Reserve(index,slot);
                 return true;
             }
 
@@ -150,7 +215,7 @@ namespace Crossing
             // claim a later member's valid translated or rotated position.
             int span=checked(Side*pitch);
             var repair=new List<(int index,int rx,int ry)>();
-            for (int i=0;i<ordered.Length;i++)
+            for (int i=0;i<ordered.Count;i++)
             {
                 var m=ordered[i];
                 if (m.Id<=0 || i>0 && m.Id==ordered[i-1].Id)
@@ -164,61 +229,68 @@ namespace Crossing
                 repair.Add((i,Floor(x+span/2,span),Floor(y+span/2,span)));
             }
 
-            // A region's local slots are shared by all displaced members of
-            // each kind. Occupancy only grows, so a rejected slot cannot
-            // become legal for another member of that kind during this plan.
-            var cursor=new Dictionary<(int,int,Hull),int>();
-            bool Region(int index,int rx,int ry)
-            {
-                var key=(rx,ry,ordered[index].Kind);
-                if (!cursor.TryGetValue(key,out int next)) result.RepairRegions++;
-                while (next<LocalCapacity)
-                {
-                    int x=checked(aimX+(rx*Side+next%Side-Side/2)*pitch);
-                    int y=checked(aimY+(ry*Side+next/Side-Side/2)*pitch);
-                    next++;
-                    if (!Place(index,x,y)) continue;
-                    cursor[key]=next;
-                    return true;
-                }
-                cursor[key]=next;
-                return false;
-            }
-            foreach (var (index,rx,ry) in repair) Region(index,rx,ry);
-
-            // Allocate overflow regions from the aim outward. The search
-            // footprint grows with population. Exhaustion is reported, never
-            // interpreted as proof that the rest of the map is impassable.
-            int radius=(int)Math.Ceiling(Math.Sqrt(ordered.Length)/Side);
-            IEnumerable<(int,int)> Regions()
-            {
-                yield return (0,0);
-                for (int r=1;r<=radius;r++)
-                for (int k=-r;k<r;k++)
-                {
-                    yield return (r,k);
-                    yield return (-k,r);
-                    yield return (-r,-k);
-                    yield return (k,-r);
-                }
-            }
-            var regions=new List<(int x,int y)>(Regions());
-            var overflow=new Dictionary<Hull,int>();
-            foreach (var (index,_,_) in repair)
-            {
-                if (!slots[index].HasValue)
-                {
-                    var kind=ordered[index].Kind;
-                    overflow.TryGetValue(kind,out int r);
-                    while (r<regions.Count && !Region(index,regions[r].x,regions[r].y)) r++;
-                    overflow[kind]=r;
-                }
-                if (slots[index].HasValue) result.Displaced.Add(ordered[index].Id);
-                else result.Unassigned.Add(ordered[index].Id);
-            }
-            for (int i=0;i<slots.Length;i++)
-                if (slots[i] is Member slot) result.Assigned.Add(slot);
+            if(repair.Count!=0) Repair();
+            int assigned=0;
+            for (int i=0;i<ordered.Count;i++)
+                if (taken[i].Id>0) ordered[assigned++]=taken[i];
+            ordered.RemoveRange(assigned,ordered.Count-assigned);
             return result;
+
+            void Repair()
+            {
+                // A region's local slots are shared by all displaced members of
+                // each kind. Occupancy only grows, so a rejected slot cannot
+                // become legal for another member of that kind during this plan.
+                var cursor=new Dictionary<(int,int,Hull),int>();
+                bool Region(int index,int rx,int ry)
+                {
+                    var key=(rx,ry,ordered[index].Kind);
+                    if (!cursor.TryGetValue(key,out int next)) result.RepairRegions++;
+                    while (next<LocalCapacity)
+                    {
+                        int x=checked(aimX+(rx*Side+next%Side-Side/2)*pitch);
+                        int y=checked(aimY+(ry*Side+next/Side-Side/2)*pitch);
+                        next++;
+                        if (!Place(index,x,y)) continue;
+                        cursor[key]=next;
+                        return true;
+                    }
+                    cursor[key]=next;
+                    return false;
+                }
+                foreach (var (index,rx,ry) in repair) Region(index,rx,ry);
+
+                // Allocate overflow regions from the aim outward. The search
+                // footprint grows with population. Exhaustion is reported, never
+                // interpreted as proof that the rest of the map is impassable.
+                int radius=(int)Math.Ceiling(Math.Sqrt(ordered.Count)/Side);
+                IEnumerable<(int,int)> Regions()
+                {
+                    yield return (0,0);
+                    for (int r=1;r<=radius;r++)
+                    for (int k=-r;k<r;k++)
+                    {
+                        yield return (r,k);
+                        yield return (-k,r);
+                        yield return (-r,-k);
+                        yield return (k,-r);
+                    }
+                }
+                var regions=new List<(int x,int y)>(Regions());
+                var overflow=new Dictionary<Hull,int>();
+                foreach (var (index,_,_) in repair)
+                {
+                    if (taken[index].Id==0)
+                    {
+                        var kind=ordered[index].Kind;
+                        overflow.TryGetValue(kind,out int r);
+                        while (r<regions.Count && !Region(index,regions[r].x,regions[r].y)) r++;
+                        overflow[kind]=r;
+                    }
+                    if (taken[index].Id>0) result.Displaced.Add(ordered[index].Id);
+                    else result.Unassigned.Add(ordered[index].Id);
+                }
+            }
         }
     }
 }
