@@ -391,7 +391,14 @@ namespace Crossing
         private Unit? RidgeAim(Unit u,bool potential=false,int index=-1,MapSight eyes=default)
         {
             var grid = candidates?.Ready(this,RidgePhase.Combat)==true ? candidates : null;
-            var target = AimRows(u,potential,grid,index,eyes);
+            // Auto fire orders by threat, distance and ID. If the best
+            // geometric candidate has a legal shot, no other can beat it.
+            // Otherwise search again with every sight and terrain test.
+            if(!potential && u.AttackId<=0 && u.Fire==FirePolicy.Hold) return null;
+            bool rank=grid!=null && !potential && u.AttackId<=0;
+            var target = AimRows(u,potential,grid,index,eyes,rank);
+            if(rank && target!=null && !ShotPermitted(u,target,FiringLine(u,target),eyes))
+                target=AimRows(u,potential,grid,index,eyes);
 #if CROSSING_SPATIAL_SHADOW
             if (grid!=null && target!=AimRows(u,potential,null))
                 throw new InvalidOperationException($"Aim mismatch for {u.Id} at {Tick}.");
@@ -399,7 +406,25 @@ namespace Crossing
             return target;
         }
 
-        private Unit? AimRows(Unit u,bool potential,CandidateGrid? grid,int slot=-1,MapSight eyes=default)
+        // The roster, health and weapon profile stay fixed until damage lands.
+        [Flags] private enum AimClass : byte { Dead=0, Live=1, Armed=2, Point=4 }
+        private static AimClass ClassifyAim(Unit unit) => unit.Health<=0 ? AimClass.Dead :
+            AimClass.Live | (unit.Damage>0 && unit.BuildTicks==0 ? AimClass.Armed : 0) |
+            (RidgeBody.IsPoint(unit.Kind) ? AimClass.Point : 0);
+
+        private bool ShotPermitted(Unit u,Unit other,RidgeShotLine shot,MapSight eyes,bool potential=false)
+        {
+            if (!CurrentPassages.FireLine(shot.X,shot.Y,shot.TX,shot.TY)) return false;
+            if (potential) return !layout.WorldScale || !Config.Fog || BodyVisible(u.Seat,CombatBody(other),true);
+            // Reach already includes the sensor limit. Only a muzzle
+            // off the pivot, a concealed scout or a ship firing at a dock
+            // needs a separate friendly sighting.
+            if (layout.WorldScale && (shot.X!=u.MapX || shot.Y!=u.MapY) || Concealed(other) ||
+                other.Kind==Hull.Dock && RidgeStats.Marine(u.Kind)) return Disclosed(u.Seat,other,eyes);
+            return true;
+        }
+
+        private Unit? AimRows(Unit u,bool potential,CandidateGrid? grid,int slot=-1,MapSight eyes=default,bool rank=false)
         {
             Unit? best = null;
             long nearest = long.MaxValue;
@@ -409,6 +434,7 @@ namespace Crossing
             int search=layout.WorldScale ? reach+RidgeBody.Bound(u.Kind,Scale) : reach;
             if (grid!=null && grid.Deferred(slot,search)) return null;
             var gun=layout.WorldScale ? CombatBody(u) : default;
+            bool pivot=grid!=null && RidgeBody.IsPoint(u.Kind);
             bool strict=layout.WorldScale && !potential && u.AttackId>0 &&
                 (u.Speed==0 || (u.Flags&OrderFlags.Direct)!=0);
             Span<uint> rows=grid==null ? default : grid.Selection();
@@ -418,35 +444,32 @@ namespace Crossing
             if (first<0) grid?.EmptyAim(slot,x,y,search);
             for (int index=first; index>=0; index=scan.Next())
             {
-                var other=units[index];
-                if (other.Seat == u.Seat || other.Health <= 0) continue;
-                bool focus = other.Id == u.AttackId;
+                if (grid==null && units[index].Seat==u.Seat) continue;
+                AimClass type = grid==null ? ClassifyAim(units[index]) : grid.Classification(index);
+                if (type==AimClass.Dead) continue;
+                bool focus = u.AttackId>0 && units[index].Id==u.AttackId;
                 if(strict && !focus) continue;
-                bool armed = other.Damage > 0 && other.BuildTicks == 0;
+                bool armed = (type&AimClass.Armed)!=0;
                 if(!potential && !focus && (u.Fire==FirePolicy.Hold ||
                     u.Fire==FirePolicy.ArmedOnly && !armed)) continue;
                 if (!focus && danger && !armed) continue;
-                if(layout.WorldScale)
+                RidgeShotLine shot;
+                if(pivot && (type&AimClass.Point)!=0)
+                    shot=grid!.Line(x,y,index);
+                else if(layout.WorldScale)
                 {
-                    long limit=(long)search+RidgeBody.Bound(other.Kind,Scale);
-                    if(Math.Abs(x-other.MapX)>limit || Math.Abs(y-other.MapY)>limit) continue;
+                    var body=units[index];
+                    long limit=(long)search+RidgeBody.Bound(body.Kind,Scale);
+                    if(Math.Abs(x-body.MapX)>limit || Math.Abs(y-body.MapY)>limit) continue;
+                    shot=gun.To(CombatBody(body));
                 }
-                var shot=layout.WorldScale ? gun.To(CombatBody(other)) : FiringLine(u,other);
+                else shot=FiringLine(u,units[index]);
                 long d = shot.Square;
                 if (d > (long)reach * reach) continue;
                 if (!focus && armed == danger && best != null &&
-                    (d > nearest || (d == nearest && other.Id > best.Id))) continue;
-                // Reach includes the gun's own sight under fog. Even with
-                // full disclosure no projectile can travel through terrain.
-                // A pivot shot already passed this actor's own sensor ray
-                // and ambient sight cap. An offset gun may see less than its
-                // reach, so confirm a current friendly sighting separately.
-                if (!CurrentPassages.FireLine(shot.X,shot.Y,shot.TX,shot.TY) ||
-                    !potential && (layout.WorldScale && (shot.X!=x || shot.Y!=y) || Concealed(other) ||
-                        other.Kind==Hull.Dock && RidgeStats.Marine(u.Kind)) &&
-                    !Disclosed(u.Seat,other,eyes)) continue;
-                if(potential && layout.WorldScale && Config.Fog &&
-                    !BodyVisible(u.Seat,CombatBody(other),true)) continue;
+                    (d > nearest || (d == nearest && units[index].Id > best.Id))) continue;
+                var other=units[index];
+                if(!rank && !ShotPermitted(u,other,shot,eyes,potential)) continue;
                 if (focus) return other;
                 danger = armed;
                 nearest = d;

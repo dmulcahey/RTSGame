@@ -91,24 +91,27 @@ namespace Crossing
             internal Unit Passenger(int index) => passengers[index];
             internal void ReleasePassengers() => passengers.Clear();
 
-            private void Reset(Duel game,bool travel=false,int? count=null)
+            private void Reset(Duel game,bool travel=false,int? count=null,bool combat=false)
             {
                 revision = sensorRevision = -1;
                 var map = game.layout;
                 left = RidgeLayout.OriginX-map.Margin;
                 top = map.Top;
                 Pitch=defaultPitch;
-                if(travel)
+                if(travel || combat)
                 {
                     // Subdivide only where the roster amortizes the cell
-                    // heads. Even at scale, four fine heads per actor suffice.
+                    // heads. Travel visits shorter ranges than firing.
                     int gap=game.Scale.Gap(Hull.Worker,Hull.Worker);
                     while(Pitch/2>=gap)
                     {
                         int next=Pitch/2;
                         long cells=(2L*map.Margin/next+1)*((map.Bottom-top)/next+1);
-                        if(cells>4L*game.units.Count) break;
+                        if(cells>(travel ? 4L : 1L)*game.units.Count) break;
                         Pitch=next;
+                        // One finer combat tier cuts the crowded target set.
+                        // Smaller cells cost more to scan at weapon range.
+                        if(combat) break;
                     }
                 }
                 width = 2*map.Margin/Pitch+1;
@@ -188,23 +191,34 @@ namespace Crossing
 
             // The combat index covers every actor's centre as well as its
             // body. Reuse its cell rows and seat masks through the volley.
-            // Only a real disclosure needs the sensor columns.
+            // Only a real disclosure needs observer ranges.
             internal void VolleyOrigins(Duel game)
             {
                 if(sensorRevision!=game.Revision) FillOrigins(game,null,false);
             }
 
-            private void FillOrigins(Duel game,int? seat,bool index)
+            private AimClass[] targets=Array.Empty<AimClass>();
+            internal AimClass Classification(int i) => targets[i];
+            internal RidgeShotLine Line(int x,int y,int i) => new RidgeShotLine(x,y,sensorX[i],sensorY[i]);
+
+            private void EnsurePositions(int count)
             {
-                audience=seat;
-                int count=game.units.Count;
                 if(sensorX.Length<count)
                 {
                     int length=Math.Max(count,Math.Max(sensorX.Length*2,MinRoster));
                     sensorX=new int[length];
                     sensorY=new int[length];
-                    ranges=new int[length];
-                    hints=new int[length];
+                }
+            }
+
+            private void FillOrigins(Duel game,int? seat,bool index)
+            {
+                audience=seat;
+                EnsurePositions(game.units.Count);
+                if(ranges.Length<game.units.Count)
+                {
+                    ranges=new int[sensorX.Length];
+                    hints=new int[sensorX.Length];
                 }
                 sight=0;
                 for (int i=0;i<game.units.Count;++i)
@@ -217,10 +231,10 @@ namespace Crossing
                         ranges[i]=-1;
                         continue;
                     }
-                    sensorX[i]=o.MapX;
-                    sensorY[i]=o.MapY;
                     if(index)
                     {
+                        sensorX[i]=o.MapX;
+                        sensorY[i]=o.MapY;
                         if(!seat.HasValue) Exclude(o.Seat,i);
                         int x=Column(sensorX[i]),y=Row(sensorY[i]);
                         Mark(i,x,y,x,y);
@@ -338,10 +352,9 @@ namespace Crossing
                 return tracking;
             }
 
-            private void ObserveMotion(Unit actor,int index)
+            private void ObserveMotion(Unit actor,int index,int x,int y)
             {
                 ref var w=ref windows[index];
-                int x=actor.MapX,y=actor.MapY;
                 if (w.Id!=actor.Id || w.Seat!=actor.Seat || w.Kind!=actor.Kind ||
                     w.Speed!=actor.Speed || w.Range!=actor.Range ||
                     Math.Abs(x-w.X)>step || Math.Abs(y-w.Y)>step) generation++;
@@ -529,8 +542,13 @@ namespace Crossing
                 // If an oversized fixture breaks this, scan every blocker.
                 int count=game.units.Count+passengers.Count;
                 if(!FitsCandidateGrid(count)) { revision=-1; return; }
-                Reset(game,travel,count);
+                Reset(game,travel,count,combat:!travel);
                 if(travel) PrepareMarch(game,moving);
+                else
+                {
+                    EnsurePositions(count);
+                    if(targets.Length<count) targets=new AimClass[sensorX.Length];
+                }
                 bool observe=!travel && BeginExpiry(game);
                 int fastest=0;
                 // Travel excludes the other medium. Combat excludes the
@@ -539,16 +557,26 @@ namespace Crossing
                 for (int i=0; i<game.units.Count; ++i)
                 {
                     var actor = game.units[i];
-                    if (travel && actor.Speed<=0) continue;
-                    if (observe)
+                    if (!travel)
                     {
-                        ObserveMotion(actor,i);
-                        fastest=Math.Max(fastest,actor.Speed);
+                        // One rounded pose supplies membership, firing,
+                        // motion bounds and any disclosure during the volley.
+                        int x=sensorX[i]=actor.MapX,y=sensorY[i]=actor.MapY;
+                        if (observe)
+                        {
+                            ObserveMotion(actor,i,x,y);
+                            fastest=Math.Max(fastest,actor.Speed);
+                        }
+                        targets[i]=ClassifyAim(actor);
+                        Exclude(actor.Seat,i);
+                        int bound=RidgeBody.Bound(actor.Kind,game.Scale);
+                        Mark(i,Column(x-bound),Row(y-bound),Column(x+bound),Row(y+bound));
+                        continue;
                     }
-                    int group=travel ? (RidgeStats.Marine(actor.Kind) ? 0 : 1) : actor.Seat;
-                    Exclude(group,i);
-                    int r = travel ? Pad(game.Scale,actor.Kind) : RidgeBody.Bound(actor.Kind,game.Scale);
-                    if(travel && marchCount!=0)
+                    if (actor.Speed<=0) continue;
+                    Exclude(RidgeStats.Marine(actor.Kind) ? 0 : 1,i);
+                    int r=Pad(game.Scale,actor.Kind);
+                    if(marchCount!=0)
                     {
                         ref var box=ref routes[i];
                         Mark(i,Column(box.L-r),Row(box.T-r),Column(box.R+r),Row(box.B+r));
@@ -619,7 +647,9 @@ namespace Crossing
                         links[head-1].Bits|=bit;
                     else
                     {
-                        if (used==links.Length) Array.Resize(ref links,Math.Max(16,used*2));
+                        // Occupied words can just outgrow a power of two.
+                        // Keep geometric growth without doubling the retained pool.
+                        if (used==links.Length) Array.Resize(ref links,Math.Max(16,used+used/2));
                         links[used]=new Link { Next=head,Word=word,Bits=bit };
                         head=++used;
                     }

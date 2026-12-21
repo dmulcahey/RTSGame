@@ -15,11 +15,12 @@ namespace Crossing
         internal int X => Core.X;
         internal int Y => Core.Y;
 
+        // A point fires and takes hits at its rounded map coordinate.
         // A size can round out to integer half extents, then again at a
         // rotated corner or capsule tip. Reserve both millimetres before
         // rejecting a candidate. Only the exact line can grant a shot.
         internal static int Bound(Hull kind,RidgeScaleSnapshot? scale=null) =>
-            Extent(kind,scale??RidgeScale.Default)+2;
+            IsPoint(kind) ? 0 : Extent(kind,scale??RidgeScale.Default)+2;
 
         // A bearing sample determines an actual move. Keep its original
         // one-millimetre clearance independent of broad-phase padding.

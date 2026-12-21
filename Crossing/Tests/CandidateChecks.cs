@@ -248,7 +248,8 @@ namespace Crossing
             internal void CheckStorage(string label,int rectangles=0,int cornerCells=0)
             {
                 int cells=width*height, words=Words-summary;
-                int retained=(heads.Length+coarse.Length+sensorX.Length+sensorY.Length+ranges.Length)*sizeof(int)+(excluded.Length+selected.Length)*sizeof(uint)+
+                int retained=(heads.Length+coarse.Length+sensorX.Length+sensorY.Length+ranges.Length+hints.Length)*sizeof(int)+
+                    targets.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<AimClass>()+(excluded.Length+selected.Length)*sizeof(uint)+
                     links.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<Link>()+
                     routes.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<TravelBox>()+wide.Capacity*5*sizeof(int)+
                     passengers.Capacity*IntPtr.Size;
@@ -784,7 +785,7 @@ namespace Crossing
         internal void CheckCandidateStorage(bool dense) => candidates!.CheckStorage(dense ? "dense" : "spread");
 
         // Synthetic broad-phase only. Pack the field onto an interior corner
-        // (four memberships per body) except for two opposite survey edges.
+        // (one cell per patrol, four per tower) except for the two map edges.
         internal void CheckCandidateCells()
         {
             units.Clear();
@@ -807,7 +808,7 @@ namespace Crossing
             var fine=new CandidateGrid(grid.Pitch/2);
             fine.Build(this,RidgePhase.Combat);
             // On the finer grid the tower's diagonal reaches the outer
-            // ring of a 4x4 block. A patrol remains in the middle 2x2.
+            // ring of a 4x4 block. A patrol needs only its rounded centre.
             fine.CheckStorage("corner",cornerCells:16);
             var rows=new uint[grid.Words];
             void Expect(int first,int count)
@@ -919,6 +920,43 @@ namespace Crossing
             grid.Build(this,RidgePhase.Travel);
             At(x,true);
             At(x,false,walker.Id);
+        }
+
+        internal void CheckRankedFire()
+        {
+            StageSensorReserve();
+            int fringe=Config.EdgeDepth, offset=fringe+Config.CloseDetect+1;
+            var gun=Find(AtScreen(0,0,Hull.Patrol,offset,0))!;
+            gun.Fire=FirePolicy.Free;
+            var hidden=Find(AtScreen(0,1,Hull.Scout,fringe,0))!;
+            var farther=Find(AtScreen(0,1,Hull.Worker,offset+LiveReach(gun),0))!;
+            EnterPhase(RidgePhase.Combat);
+            try
+            {
+                PrepareCandidates(Phase);
+                var grid=candidates!;
+                var eyes=new MapSight(grid,new uint[grid.Words]);
+                if(!Concealed(hidden) || RidgeVisible(0,hidden) || !RidgeVisible(0,farther) ||
+                    AimRows(gun,false,grid,rank:true)!=hidden || AimRows(gun,false,null)!=farther ||
+                    RidgeAim(gun,eyes:eyes)!=farther)
+                    throw new InvalidOperationException("Nearest concealed scout displaced a legal shot");
+                gun.Fire=FirePolicy.ArmedOnly;
+                if(RidgeAim(gun,eyes:eyes)!=null) throw new InvalidOperationException("Unarmed fallback fired");
+                // Both coordinates round into the cell to the right. Using
+                // raw doubles for insertion would drop this boundary shot.
+                int x=RidgeLayout.OriginX-layout.Margin+grid.Pitch;
+                hidden.X=x-0.25;
+                farther.X=x;
+                grid.Build(this,Phase);
+                var rows=new uint[grid.Words];
+                grid.Targets(rows,x,hidden.MapY,0);
+                var scan=new CandidateRows(rows,units.Count);
+                bool found=false;
+                for(int i=scan.Next();i>=0;i=scan.Next()) if(units[i]==hidden) found=true;
+                if(!found || RidgeBody.Bound(hidden.Kind,Scale)!=0 || hidden.MapX!=x)
+                    throw new InvalidOperationException("Rounded combat point lost its cell");
+            }
+            finally { EnterPhase(RidgePhase.Idle); }
         }
 
         internal bool CheckTargetTie(int heavy,int post)
@@ -1384,6 +1422,10 @@ namespace Crossing
         {
             BuildingSensorChecks();
             var cfg=CapacityRules(("fog",1),("weatherTicks",300),("nightSight",50),("highSight",50));
+            var ranking=CapacityGame(cfg,false);
+            CapacityStart(ranking);
+            ranking.StageScaleDuel();
+            ranking.CheckRankedFire();
             var field=MarchingField(cfg,false);
             CapacityStart(field);
             field.StageScaleDuel();
