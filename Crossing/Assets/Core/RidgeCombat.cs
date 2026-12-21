@@ -108,6 +108,28 @@ namespace Crossing
                 CurrentPassages.FireLine(ox, oy, x, y);
         }
 
+        partial void CountGradeProbe();
+
+        // The grade bonus is nonnegative and capped at one full rise.
+        // Only points between the two radii need the terrain profile.
+        private bool GroundSight(Unit o,int x,int y,int cap=int.MaxValue,bool fullDay=false)
+        {
+            CountSensorProbe();
+            int ox=Round(o.X), oy=Round(o.Y);
+            long distance=RidgeSpan(ox,oy,x,y);
+            if(distance>(long)cap*cap) return false;
+            int sight=FieldSight(o,fullDay);
+            if(distance>(long)sight*sight)
+            {
+                int maximum=RidgeTactics.MaximumSight(Config,sight);
+                if(distance>(long)maximum*maximum) return false;
+                CountGradeProbe();
+                int reach=RidgeTactics.Elevated(Config,layout,ox,oy,x,y,sight);
+                if(distance>(long)reach*reach) return false;
+            }
+            return CurrentPassages.FireLine(ox,oy,x,y);
+        }
+
         private bool SeesPoint(int seat,int x,int y,MapSight sight) =>
             RidgeVisible(seat,x,y,sight.Near((x,y,0)));
 
@@ -119,7 +141,7 @@ namespace Crossing
             {
                 var observer=units[i];
                 if (observer.Seat == seat && observer.Health > 0 && observer.BuildTicks == 0 &&
-                    RidgeSees(observer, x, y, ObserverSight(observer,x,y))) return true;
+                    GroundSight(observer,x,y)) return true;
             }
             return ServiceSight(seat,x,y) || ShopSight(seat,x,y);
         }
@@ -149,8 +171,7 @@ namespace Crossing
                 var o=units[i];
                 if(o.Seat!=seat || o.Health<=0 || o.BuildTicks!=0) continue;
                 var p=body.Nearest(Round(o.X),Round(o.Y));
-                int vision=RidgeTactics.Elevated(Config,layout,Round(o.X),Round(o.Y),p.X,p.Y,FieldSight(o,fullDay));
-                if(RidgeSees(o,p.X,p.Y,vision)) return true;
+                if(GroundSight(o,p.X,p.Y,fullDay:fullDay)) return true;
             }
             var relay=layout.ServicePoint(seat);
             var edge=body.Nearest(relay.X,relay.Y);
@@ -170,7 +191,7 @@ namespace Crossing
             {
                 if(o.Seat!=seat || o.Health<=0 || o.BuildTicks!=0) continue;
                 var p=RidgeTargeting.Point(kind,x,y,fx,fy,Round(o.X),Round(o.Y),Scale);
-                if(RidgeSees(o,p.X,p.Y,ObserverSight(o,p.X,p.Y))) return true;
+                if(GroundSight(o,p.X,p.Y)) return true;
             }
             var relay=layout.ServicePoint(seat);
             var edge=RidgeTargeting.Point(kind,x,y,fx,fy,relay.X,relay.Y,Scale);
@@ -239,13 +260,42 @@ namespace Crossing
             u.State = Work.Idle;
         }
 
+        // Only pursuit and the final review share a sighting among attackers.
+        // Within each loop poses, observers and health are fixed. Ending an
+        // attack can change a scout's concealment, so check those live.
+        private bool FocusVisible(int seat,Unit target,ref CandidateGrid? focus)
+        {
+            if(target.Kind==Hull.Scout || target.Seat==seat || !Config.Fog ||
+                Phase is not (RidgePhase.Pursuit or RidgePhase.Combat) ||
+                units.Count<CandidateGrid.MinRoster || candidates?.Sensors==false)
+                return RidgeVisible(seat,target);
+
+            if(focus==null)
+            {
+                focus=candidates??=new CandidateGrid();
+                focus.Focus.Clear();
+            }
+            // A hostile target has exactly one opposing seat on Ridge.
+            if(!focus.Focus.TryGetValue(target.Id,out bool visible))
+            {
+                visible=RidgeVisible(seat,target);
+                focus.Focus.Add(target.Id,visible);
+            }
+#if CROSSING_SPATIAL_SHADOW
+            if(visible!=RidgeVisible(seat,target))
+                throw new InvalidOperationException($"Focus mismatch for {target.Id} in {Phase}");
+#endif
+            return visible;
+        }
+
         private void RidgePursuit()
         {
+            CandidateGrid? focus=null;
             foreach (var u in units)
             {
                 if (u.AttackId <= 0) continue;
                 var target = Find(u.AttackId);
-                if (target == null || !RidgeVisible(u.Seat, target))
+                if (target == null || !FocusVisible(u.Seat,target,ref focus))
                 {
                     RidgeEndAttack(u);
                     continue;
@@ -437,6 +487,7 @@ namespace Crossing
         // advance movement, shoot, or restart the current cooldown here.
         private void RidgeReviewFire(bool tuning = true)
         {
+            CandidateGrid? focus=null;
             foreach (var u in units)
             {
                 if (u.Health <= 0) continue;
@@ -449,7 +500,7 @@ namespace Crossing
                 }
                 if (u.AttackId <= 0) continue;
                 var target = Find(u.AttackId);
-                if (target == null || !RidgeVisible(u.Seat, target))
+                if (target == null || !FocusVisible(u.Seat,target,ref focus))
                     RidgeEndAttack(u);
                 else if (tuning)
                 {

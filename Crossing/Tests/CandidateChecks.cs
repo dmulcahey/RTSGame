@@ -45,6 +45,11 @@ namespace Crossing
 
         private sealed partial class CandidateGrid
         {
+            internal int Grades, TravelBuilds;
+            partial void CountBuild(RidgePhase phase)
+            {
+                if(phase==RidgePhase.Travel) ++TravelBuilds;
+            }
             internal RidgePhase LastBuild => pass;
             internal int Probes=-1;
 
@@ -180,6 +185,8 @@ namespace Crossing
             }
         }
 
+        internal int TravelBuilds => candidates?.TravelBuilds ?? 0;
+        internal static int IndexedRoster => CandidateGrid.MinRoster;
         internal RidgePhase LastCandidateBuild => candidates?.LastBuild ?? RidgePhase.Idle;
         internal bool SensorsCurrent => candidates?.Ready(this,RidgePhase.Idle)==true;
         internal bool HasSensorRun => candidates?.Run!=null;
@@ -205,6 +212,67 @@ namespace Crossing
                 return (report,grid.Probes);
             }
             finally { grid.Sensors=true; grid.Probes=-1; }
+        }
+
+        internal void CheckConcealedFocus(int id)
+        {
+            var target=Find(id)!;
+            EnterPhase(RidgePhase.Pursuit);
+            CandidateGrid? focus=null;
+            int seat=RidgeSeats.Rival(target.Seat);
+            try
+            {
+                target.State=Work.Move;
+                bool moving=FocusVisible(seat,target,ref focus);
+                target.State=Work.Idle;
+                bool stopped=FocusVisible(seat,target,ref focus);
+                if(!moving || stopped)
+                    throw new InvalidOperationException("Focus retained a scout after concealment");
+            }
+            finally { EnterPhase(RidgePhase.Idle); }
+        }
+
+        internal void CheckFocusSight(int target,int lookout)
+        {
+            var grid=candidates??=new CandidateGrid();
+            var eye=Find(lookout)!;
+            var squad=units.Where(u=>u.Seat==eye.Seat && u!=eye && u.Kind==Hull.Patrol).ToArray();
+            if(squad.Length<2) throw new InvalidOperationException("No second attacker");
+            int Pass(bool scan,RidgePhase phase,bool expected)
+            {
+                foreach(var u in squad)
+                {
+                    u.AttackId=target;
+                    u.PursueAt=Tick+1;
+                }
+                EnterPhase(phase);
+                grid.Sensors=!scan;
+                grid.Probes=0;
+                if(phase==RidgePhase.Pursuit) RidgePursuit();
+                else RidgeReviewFire(false);
+                if(squad.Any(u=>u.AttackId!=(expected?target:-1)))
+                    throw new InvalidOperationException($"Stale focus after observer change in {phase}");
+                return grid.Probes;
+            }
+            try
+            {
+                int full=Pass(true,RidgePhase.Pursuit,true);
+                int seen=Pass(false,RidgePhase.Pursuit,true);
+                // The volley removes the only observer. Focus must end now,
+                // even though neither the target nor the tick has changed.
+                eye.Health=0;
+                int lost=Pass(false,RidgePhase.Combat,false);
+                int missing=Pass(true,RidgePhase.Combat,false);
+                if(seen==0 || seen*squad.Length>full || lost*squad.Length>missing)
+                    throw new InvalidOperationException($"Repeated focus scans for {squad.Length} attacks: {full}/{seen}, {missing}/{lost}");
+                Console.WriteLine($"Focus sight {squad.Length} attacks probes={full}->{seen}, {missing}->{lost}");
+            }
+            finally
+            {
+                grid.Sensors=true;
+                grid.Probes=-1;
+                EnterPhase(RidgePhase.Idle);
+            }
         }
 
         internal int MapProbes(RidgePhase phase,bool scan)
@@ -234,6 +302,34 @@ namespace Crossing
             for (int i=0;i<32;++i)
                 RidgeAdd(seat,Hull.Patrol,(RidgeLayout.OriginX+(seat==0?-1:1)*(170000+i%8*2300),
                     layout.Bottom-6000-i/8*2300));
+        }
+
+        private int ObserverSight(Unit o,int x,int y) =>
+            RidgeTactics.Elevated(Config,layout,Round(o.X),Round(o.Y),x,y,FieldSight(o));
+
+        partial void CountGradeProbe()
+        {
+            if(candidates!=null) ++candidates.Grades;
+        }
+
+        internal void CheckGradeBand(int id)
+        {
+            var grid=candidates??=new CandidateGrid();
+            var o=Find(id)!;
+            int x=Round(o.X), y=Round(o.Y), sight=FieldSight(o);
+            int maximum=RidgeTactics.MaximumSight(Config,sight);
+            foreach(int d in new[]{0,sight-1,sight,sight+1,maximum-1,maximum,maximum+1})
+            foreach(int cap in new[]{sight,int.MaxValue})
+            foreach(int sign in new[]{-1,1})
+            {
+                int tx=x+d*sign;
+                int before=grid.Grades;
+                bool expected=RidgeSees(o,tx,y,Math.Min(cap,ObserverSight(o,tx,y)));
+                bool seen=GroundSight(o,tx,y,cap);
+                int budget=d>sight && d<=Math.Min(cap,maximum) ? 1 : 0;
+                if(expected!=seen || grid.Grades-before!=budget)
+                    throw new InvalidOperationException($"Grade sight changed at {tx},{y}, cap {cap} and range {sight}..{maximum}");
+            }
         }
 
         internal int StageServiceContact(int seat,bool relay)
@@ -901,6 +997,8 @@ namespace Crossing
             Require(jammed.Units.All(c=>c.Id!=hidden) && jammed.Units.Single(c=>c.Id==scout).JammerId==emitter,
                 "Hidden scout or jammer changed");
 
+            Duel.RestoreState(edge.SaveState()).CheckConcealedFocus(hidden);
+
             var blind=CapacityGame(CapacityRules(("fog",1),("jamRadius",30000),("Scout.sightMm",10000)),false);
             CapacityStart(blind);
             blind.StageScaleDuel();
@@ -924,11 +1022,14 @@ namespace Crossing
                 .First(row=>ground.Clear(crest,row,crest-24000,row) && ground.FireLine(crest,row,crest-24000,row));
             int lookout=slope.StageScaleActor(0,Hull.Patrol,(crest,y));
             int low=slope.StageScaleActor(1,Hull.Worker,(crest-24000,y));
+            slope.CheckGradeBand(lookout);
             var down=CompareSensors(slope,0);
             var up=CompareSensors(slope,1);
             Require(down.Units.Any(c=>c.Id==low) && up.Units.All(c=>c.Id!=lookout),
                 $"Expected one-way grade sight at {y}, down={down.Units.Any(c=>c.Id==low)} up={up.Units.Any(c=>c.Id==lookout)}");
+            Duel.RestoreState(slope.SaveState()).CheckFocusSight(low,lookout);
             slope.StageSensorNight();
+            slope.CheckGradeBand(lookout);
             Require(CompareSensors(slope,0).Units.All(c=>c.Id!=low),"Night kept a daylight sighting");
 
             var works=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,false,RidgeMap.Generate(68231));

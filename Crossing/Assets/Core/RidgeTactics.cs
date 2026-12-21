@@ -329,11 +329,10 @@ namespace Crossing
                 if(o.Seat!=seat||o.Health<=0||o.BuildTicks!=0) continue;
                 int scan=o.Kind==Hull.Scout && Stationary(o) && !o.Jamming && Jammer(o)==0
                     ? Config.ScanRadius:Config.CloseDetect;
-                if(RidgeSees(o,x,y,Math.Min(scan,ObserverSight(o,x,y)))) return true;
+                if(GroundSight(o,x,y,scan)) return true;
             }
             return false;
         }
-        private int ObserverSight(Unit o,int x,int y)=>RidgeTactics.Elevated(Config,layout,Round(o.X),Round(o.Y),x,y,FieldSight(o));
 
         // A target can use one wooded lip. A shot crossing the actual stone
         // is already rejected. A shot from the exposed side has no reduction.
@@ -389,7 +388,7 @@ namespace Crossing
                 var u=units[i];
                 if(u.Seat!=seat||u.Health<=0||u.BuildTicks>0) continue;
                 var p=RidgeFeature.Point(layout,id,Round(u.X),Round(u.Y));
-                if(RidgeSees(u,p.X,p.Y,ObserverSight(u,p.X,p.Y))) return true;
+                if(GroundSight(u,p.X,p.Y)) return true;
             }
             return false;
         }

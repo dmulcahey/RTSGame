@@ -162,7 +162,7 @@ namespace Crossing
         {
             if(layout.WorldScale && gun) return InWorksRange(u,s);
             var p=works[s].Face(layout,s,sides[s],Round(u.X),Round(u.Y));
-            return RidgeSees(u,p.X,p.Y,gun?LiveReach(u):ObserverSight(u,p.X,p.Y));
+            return gun ? RidgeSees(u,p.X,p.Y,LiveReach(u)) : GroundSight(u,p.X,p.Y);
         }
         private CampusReport ReportWorks(int observer,int s,CandidateGrid? sensors=null,Span<uint> observers=default)
         {

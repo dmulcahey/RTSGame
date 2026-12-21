@@ -71,11 +71,11 @@ namespace Crossing
                 int y=sea.BaseY-78000;
                 int moving=game.StageEstuary(1,Hull.Ferry,(OriginX+gap+1,y));
                 game.StageEstuary(0,Hull.Ferry,(OriginX,y));
-                if(scale==larger) game.StageMarchingLines(64,false);
+                if(scale==larger) game.StageMarchingLines(Duel.IndexedRoster,false);
                 March(game,1,moving,(OriginX+gap,y));
                 game.Step();
-                Require(At(Actor(game,1,moving),(OriginX+gap,y)) &&
-                    (scale!=larger || game.LastCandidateBuild==RidgePhase.Travel),"Blocked legal hull spacing");
+                Require(At(Actor(game,1,moving),(OriginX+gap,y)),"Blocked legal hull spacing");
+                Require(game.TravelBuilds==(scale==larger ? 1 : 0),"Unexpected marine travel grid count");
                 March(game,1,moving,(OriginX+gap-1,y));
                 game.Step();
                 Require(At(Actor(game,1,moving),(OriginX+gap,y)),"Ferry entered an occupied sweep");

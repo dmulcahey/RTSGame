@@ -19,6 +19,8 @@ namespace Crossing
         private sealed partial class CandidateGrid
         {
             internal const int MinRoster=64;
+            // Cleared before each focus pass. Never reused by a report.
+            internal readonly Dictionary<int,bool> Focus=new();
             internal bool Blockers = true, Shooters = true, Sensors = true;
             private readonly int defaultPitch;
             internal int Pitch { get; private set; }
@@ -224,8 +226,11 @@ namespace Crossing
                 w.Wake=(int)Math.Min(int.MaxValue,(long)observedTick+(margin-1)/(2*step)+1);
             }
 
+            partial void CountBuild(RidgePhase phase);
+
             internal void Build(Duel game,RidgePhase phase)
             {
+                CountBuild(phase);
                 Reset(game,phase==RidgePhase.Travel);
                 // Obstructions read only the travel pass. Combat rebuilds
                 // for all targets, including fixed structures, in this pool.
@@ -459,9 +464,9 @@ namespace Crossing
         {
             // The ordered scan wins for short lists, particularly for
             // aiming. Avoid filling even an eligible grid for idle fields.
-            const int minTargets=128, minActive=12;
+            const int minActive=12;
             bool travel=phase==RidgePhase.Travel;
-            if (!layout.WorldScale || units.Count < (travel ? CandidateGrid.MinRoster : minTargets) ||
+            if (!layout.WorldScale || units.Count < CandidateGrid.MinRoster ||
                 units.Count > RidgeCapacity.Contacts) return;
             if (travel)
             {
