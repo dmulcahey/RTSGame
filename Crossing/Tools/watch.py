@@ -1023,7 +1023,7 @@ def harness():
     import numpy
     import PIL
     import watch_metal
-    files = (__file__, measure.__file__, watch_experiment.__file__, stops.__file__, submissions.__file__, isolation.__file__, toolchain.__file__,
+    files = (__file__, measure.__file__, watch_experiment.__file__, stops.__file__, submissions.__file__, *isolation.SOURCES, toolchain.__file__,
              watch_graphics.__file__, watch_defaults.__file__, watch_metal.__file__, unity_log.__file__, player_native.__file__, feature_evidence.__file__)
     return dict(inputs={p.name:digest(p) for p in map(Path, files)}, numpy=numpy.__version__,
                 pillow=PIL.__version__, python=sys.version)

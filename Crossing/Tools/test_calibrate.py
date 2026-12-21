@@ -81,6 +81,9 @@ class Calibration(unittest.TestCase):
         sensors.__file__ = __file__
         sensors.sample = sample
         queue.__file__ = str(wrapper)
+        self.lifecycle = self.base / 'workspace_lifecycle.py'
+        self.lifecycle.write_text('original')
+        queue.SOURCES = (wrapper, Path(sensors.__file__), self.lifecycle)
         queue.hardware = lambda: dict(cpu_count=4, model='test')
         queue.MAXIMUM = dict(light=4)
         queue.MIN_GAIN, queue.MAX_SCATTER = 1.05, .25
@@ -185,6 +188,10 @@ class Calibration(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Different host'):
             self.cli('--promote', str(self.out))
         self.path.write_text(WORKLOAD)
+        self.lifecycle.write_text('changed')
+        with self.assertRaisesRegex(ValueError, 'Different host'):
+            self.cli('--promote', str(self.out))
+        self.lifecycle.write_text('original')
         (self.out / report['runs'][2]['jobs'][0]['output'] / 'stdout.log').write_text('changed')
         with self.assertRaisesRegex(ValueError, 'Changed job'):
             self.cli('--promote', str(self.out))

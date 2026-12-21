@@ -57,7 +57,7 @@ def fingerprint(path):
 
 def identity(path):
     return dict(adapter=fingerprint(path), driver=fingerprint(__file__),
-                scheduler=fingerprint(isolation.__file__), sensors=fingerprint(isolation_sensors.__file__),
+                scheduler={p.name: fingerprint(p) for p in isolation.SOURCES},
                 python=sys.version)
 
 

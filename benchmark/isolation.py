@@ -1,6 +1,6 @@
 """Fair per-user scheduler for isolated builds, functional runs and exclusive timings."""
 import argparse
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stdout, suppress
 from datetime import datetime
 import fcntl
 import hashlib
@@ -19,6 +19,12 @@ import threading
 import time
 
 from isolation_sensors import hardware, sample
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLS = ROOT / 'Crossing' / 'Tools'
+# Shared scheduler dependencies for run receipts, including the hooks outside timing.
+SOURCES = (Path(__file__).resolve(), ROOT / 'benchmark' / 'isolation_sensors.py',
+           TOOLS / 'workspace_lifecycle.py', TOOLS / 'workspace.py', TOOLS / 'workspace_archive.py')
 
 
 # Keep the original inode and path across checkouts, disposable homes and TMPDIRs.
@@ -117,8 +123,8 @@ def _queue_snapshot():
 
 
 @contextmanager
-def _registry():
-    with _gate(fcntl.LOCK_EX) as root:
+def _registry(*, nonblocking=False):
+    with _gate(fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0)) as root:
         path = root/'queue.json'
         state = _read(path, {'jobs': []})
         before = json.dumps(state)
@@ -216,7 +222,7 @@ def load_profile():
 def _project(project):
     # Device/inode keys cover case-insensitive aliases as well as symlinks.
     # A root conflicts with a nested writer, but sibling snapshots can overlap.
-    path = Path(project or Path(__file__).resolve().parents[1]).resolve(strict=True)
+    path = Path(project or ROOT).resolve(strict=True)
     if not path.is_dir():
         raise ValueError('Expected a project directory')
     return [[s.st_dev, s.st_ino] for s in (item.stat() for item in (path, *path.parents))]
@@ -224,6 +230,39 @@ def _project(project):
 
 def _overlap(left, right):
     return left[0] in right or right[0] in left
+
+
+@contextmanager
+def maintenance(project=None):
+    """Try once. Protect an optional retiring tree without blocking unrelated jobs."""
+    # The shared descriptor excludes legacy and current measurements. Calibration
+    # uses a shared descriptor too, so reserve a live row in the same queue.
+    # Both protections survive the loss of a launcher until its last guard exits.
+    with _open() as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        pin = None
+        try:
+            with _registry(nonblocking=True) as state:
+                jobs = state['jobs']
+                if state.get('calibrations') or any(
+                        job['resource'] in EXCLUSIVE or job.get('trial') for job in jobs):
+                    raise BlockingIOError('Measurement or calibration reserved')
+                # None cannot match a real device/inode pair.
+                key = _project(project) if project is not None else [None]
+                if project is not None and any(_overlap(key, job['project']) for job in jobs):
+                    raise BlockingIOError('Workspace in use')
+                pin = tempfile.NamedTemporaryFile(dir=_directory(), prefix='lease-', delete=False)
+                fcntl.flock(pin, fcntl.LOCK_EX)
+                jobs.append(dict(resource='maintenance', active=True, pid=os.getpid(),
+                                 ticket=secrets.token_hex(24), lease=Path(pin.name).name,
+                                 project=key, cost=[0, 0, 0]))
+            yield
+        finally:
+            if pin is not None:
+                pin.close()
+                # A busy gate is harmless. The next admission reaps expired pins.
+                with suppress(BlockingIOError), _registry(nonblocking=True):
+                    pass
 
 
 def _descendant(pid, owner, parents):
@@ -257,7 +296,8 @@ def _authenticate():
             raise SystemExit(invalid)
     with _registry() as state:
         for job in state['jobs']:
-            if job['active'] and job['pid'] == pid and secrets.compare_digest(job['ticket'], ticket):
+            if (job['active'] and job['resource'] != 'maintenance' and job['pid'] == pid
+                    and secrets.compare_digest(job['ticket'], ticket)):
                 return job
     raise SystemExit(invalid)
 
@@ -446,6 +486,7 @@ def _admit(state, job, lease, receipt):
     else:
         if any(_overlap(job['project'], item['project']) for item in active + prior):
             return 'project in use'
+        active = [item for item in active if item['resource'] != 'maintenance']
         # Respect the first eligible peer. A waiter that cannot enter its
         # project (e.g. preflight behind its Editor) must not occupy every
         # worker of the class. Still reserve its budget below, and never pass
@@ -539,6 +580,24 @@ def _calibration_ready(state, lease, wait):
 
 
 @contextmanager
+def _workspace(project, job, receipt):
+    # Inherited functional and measurement slots reuse their owner. Trial
+    # children run entirely inside calibration, where maintenance is excluded.
+    if job.get('trial'):
+        yield
+        return
+    if str(TOOLS) not in sys.path:
+        sys.path.insert(0, str(TOOLS))
+    import workspace_lifecycle
+    token = workspace_lifecycle.attach(Path(project or ROOT), job['resource'])
+    try:
+        yield
+    finally:
+        if token is not None:
+            workspace_lifecycle.release(token, receipt['result'])
+
+
+@contextmanager
 def _slot(resource, wait, project, trial=None, experiment=None):
     if not math.isfinite(wait) or wait < 0:
         raise ValueError('Invalid wait')
@@ -547,10 +606,12 @@ def _slot(resource, wait, project, trial=None, experiment=None):
     receipt = dict(resource=resource, result=1, limit=job['limit'], workers=job['workers'],
                    queue_s=0, run_s=0, started_s=None, ended_s=None, per_min=None, pressure=None, reason='waiting')
     saved = {key: os.getenv(key) for key in ('MERIDIAN_OWNER', 'MERIDIAN_TICKET', 'MERIDIAN_JOB_WORKERS')}
-    started = time.monotonic()
     begin = pin = None
     enrolled = False
-    with _open() as lease:
+    # Attach before queueing. Release after the child group, gate and descriptor,
+    # outside both the queue and execution clocks.
+    with _workspace(project, job, receipt), _open() as lease:
+        started = time.monotonic()
         try:
             while True:
                 with _registry() as state:
@@ -573,6 +634,8 @@ def _slot(resource, wait, project, trial=None, experiment=None):
                 if left <= 0:
                     raise SystemExit(f'{resource} wait expired after {receipt["queue_s"]:.3f}s ({reason}).')
                 time.sleep(min(.20, left))
+            if 'project' in job and _project(project) != job['project']:
+                raise SystemExit('Isolation project replaced while queued')
             begin = time.monotonic()
             receipt.update(reason='admitted', result=0, started_s=begin)
             os.environ.update(MERIDIAN_OWNER=str(job['pid']), MERIDIAN_TICKET=job['ticket'])

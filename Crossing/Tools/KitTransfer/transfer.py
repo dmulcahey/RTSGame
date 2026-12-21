@@ -248,8 +248,8 @@ def dependencies(source, family, seal):
 def provenance(seal):
     return dict(revision=seal['revision'],files=digest(seal['files']),changes=seal.get('changes',[]),
                 python=sys.version,adapter={p.name:sha(p) for p in (
-                    Path(__file__),Path(editor.__file__),Path(workspace.__file__),Path(toolchain.__file__),
-                    Path(background.__file__),Path(isolation.__file__),ROOT/'benchmark/isolation_sensors.py')})
+                    Path(__file__),Path(editor.__file__),Path(toolchain.__file__),
+                    Path(background.__file__),*isolation.SOURCES)})
 
 
 def geometry(spec):

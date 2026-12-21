@@ -1,0 +1,790 @@
+"""Private workspace ownership, admission and verified retirement.
+
+A seal never doubles as an accounting ledger. The small durable record sits
+outside the project. The scheduler holds a shared pin from request to child
+exit (also inherited by its crash guard). Retirement takes the exclusive pin,
+the scheduler's maintenance exclusion and the source lease. The accounting
+gate serializes only short metadata operations, never archiving or deletion.
+"""
+from contextlib import contextmanager
+from dataclasses import dataclass
+import fcntl
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+import workspace as ws
+from workspace import require, unique
+
+GIB = 1 << 30
+# Private tooling policy. Override individual byte/second values in policy.json
+# beside the registry. Scratch totals include estimates and can double-count
+# shared APFS extents. Only the filesystem reports actual free space.
+DEFAULTS = dict(soft_bytes=40*GIB, intervention_bytes=64*GIB,
+                warm_bytes=12*GIB, archive_bytes=15*GIB, logs_bytes=GIB,
+                minimum_free_bytes=150*GIB, critical_free_bytes=75*GIB,
+                create_bytes=GIB, editor_bytes=8*GIB, managed_bytes=GIB,
+                grace_s=30, retry_s=900, warn_after=3)
+RETENTION = ('held', 'disposable', 'warm')
+ERRORS = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
+LOCKS = ('Crossing/Temp/UnityLockfile', 'Crossing/Library/Pipeline/.unity-pipeline-port',
+         'Crossing/Library/DataStore/uds.db-lock', 'Crossing/Library/DataStore/uds.lock')
+
+
+def _maintenance(project=None):
+    if 'isolation' not in sys.modules:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'benchmark'))
+    import isolation
+    return isolation.maintenance(project=project)
+
+
+def _private(path, *, directory=False):
+    info = path.lstat()
+    kind = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+    require(kind and info.st_uid == os.getuid() and info.st_mode & 0o077 == 0
+            and path.resolve(strict=True) == path, f'Unsafe lifecycle path {path}')
+    return info
+
+
+def home():
+    parent = Path(pwd.getpwuid(os.getuid()).pw_dir)/'Library/Developer/Crossing'
+    root = Path(os.environ.get('CROSSING_WORKSPACE_HOME', parent/'Workspaces'))
+    require(root.is_absolute() and root.resolve() == root, 'Use a direct private CROSSING_WORKSPACE_HOME')
+    require(not any(os.path.lexists(p/ws.SEAL) for p in (root, *root.parents)),
+            'Lifecycle store inside a workspace')
+    root.mkdir(exist_ok=True, mode=0o700)
+    _private(root, directory=True)
+    return root
+
+
+def _json(path):
+    _private(path)
+    return json.loads(path.read_bytes(), object_pairs_hook=unique)
+
+
+def policy(root):
+    path = root/'policy.json'
+    overrides = _json(path) if os.path.lexists(path) else {}
+    require(isinstance(overrides, dict) and overrides.keys() <= DEFAULTS.keys()
+            and all(type(n) is int and n >= 0 for n in overrides.values()), 'Invalid storage policy')
+    limits = DEFAULTS | overrides
+    require(limits['soft_bytes'] <= limits['intervention_bytes']
+            and limits['critical_free_bytes'] <= limits['minimum_free_bytes']
+            and limits['warn_after'] and limits['retry_s'], 'Inconsistent storage policy')
+    return limits
+
+
+def _atomic(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.write-', delete=False) as out:
+        tmp = Path(out.name)
+        try:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+            os.replace(tmp, path)
+            fd = os.open(path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def _lock(path, mode):
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = _private(path)
+        fcntl.flock(fd, mode)
+        require(os.path.samestat(info, os.fstat(fd)) and os.path.samestat(info, path.lstat()),
+                'Replaced lifecycle lock')
+        return os.fdopen(fd, 'r+')
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _gate(root):
+    return _lock(root/'gate', fcntl.LOCK_EX)
+
+
+def _key(dest):
+    return hashlib.sha256(os.fsencode(dest)).hexdigest()
+
+
+def _record(root, dest):
+    return root/(_key(dest)+'.state')
+
+
+def _bytes(value):
+    return json.dumps(value, sort_keys=True, allow_nan=False, separators=(',', ':')).encode()
+
+
+def _save(root, item):
+    payload = _bytes(item)
+    _atomic(_record(root, item['path']), _bytes(dict(item=item, checksum=hashlib.sha256(payload).hexdigest())))
+
+
+def _load(path):
+    data = _json(path)
+    item = data['item']
+    require(isinstance(item, dict) and isinstance(item['path'], str)
+            and isinstance(item['id'], str) and isinstance(item['owner'], str)
+            and data['checksum'] == hashlib.sha256(_bytes(item)).hexdigest()
+            and item['version'] == 1 and _record(path.parent, item['path']) == path
+            and item['retention'] in RETENTION and uuid.UUID(item['id']).hex == item['id']
+            and uuid.UUID(item['owner']).hex == item['owner'] and isinstance(item['consumers'], dict),
+            f'Damaged lifecycle record {path.name}')
+    return item
+
+
+def _records(root):
+    result, blocked = [], []
+    for path in sorted(root.glob('*.state')):
+        try:
+            result.append(_load(path))
+        except ERRORS as exc:
+            blocked.append(dict(record=path.name, reason=str(exc)))
+    return result, blocked
+
+
+def _boot():
+    try:
+        if sys.platform == 'darwin':
+            value = subprocess.check_output(['/usr/sbin/sysctl', '-n', 'kern.bootsessionuuid'],
+                                            text=True, stderr=subprocess.DEVNULL, timeout=5)
+        else:
+            value = Path('/proc/sys/kernel/random/boot_id').read_text()
+        return uuid.UUID(value.strip()).hex
+    except ERRORS:
+        return None
+
+
+def _ps(*args):
+    return subprocess.check_output(['/bin/ps', '-ww', *args], text=True, stderr=subprocess.DEVNULL,
+                                   timeout=10, env=dict(os.environ, LC_ALL='C', TZ='UTC'))
+
+
+def _process(pid=None):
+    pid = pid or os.getpid()
+    try:
+        start = _ps('-p', str(pid), '-o', 'lstart=').strip() or None
+    except ERRORS:
+        start = None
+    return dict(pid=pid, start=start, boot=_boot())
+
+
+def _live(owner, boot, starts):
+    if boot and owner['boot'] and boot != owner['boot']:
+        return False
+    pid = owner['pid']
+    if pid not in starts:
+        # A missing row alone is not proof in a restricted process survey.
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        raise ValueError('Owner absent from process survey but still exists')
+    return not owner['start'] or owner['start'].split() == starts[pid].split()
+
+
+def _quiescent(dest, owners=()):
+    """Check engine arguments, all user open files (including cwd), locks and owner epochs."""
+    ws.idle(dest, stale_markers=True)
+    starts = {}
+    for row in _ps('-axo', 'pid=,lstart=').splitlines():
+        pid, started = row.split(None, 1)
+        require(len(started.split()) == 5, 'Incomplete process start time')
+        starts[int(pid)] = started
+    require(os.getpid() in starts and os.getppid() in starts, 'Process inspection unavailable')
+    boot = _boot()
+    require(not any(_live(p, boot, starts) for p in owners), 'Live workspace owner or consumer')
+    # A descendant can outlive the owner with a different process name. Check
+    # arbitrary commands as well as handles. Do not persist private arguments.
+    aliases = {str(dest).casefold(), str(dest).removeprefix('/private').casefold()}
+    for row in _ps('-axo', 'pid=,args=').splitlines():
+        fields = row.split(None, 1)
+        if len(fields) == 2 and int(fields[0]) != os.getpid():
+            require(all(p not in fields[1].casefold() for p in aliases), 'Workspace referenced by another process')
+    result = subprocess.run(['/usr/sbin/lsof', '-nP', '-F0pn', '-u', str(os.getuid())],
+                            capture_output=True, timeout=30)
+    require(result.returncode == 0 and not result.stderr and result.stdout,
+            'Open-file inspection unavailable')
+    pid = None
+    self_seen = False
+    for field in result.stdout.split(b'\0'):
+        field = field.lstrip(b'\n')
+        if field.startswith(b'p'):
+            pid = int(field[1:])
+            self_seen |= pid == os.getpid()
+        if field.startswith(b'n'):
+            path = os.fsdecode(field[1:]).casefold()
+            if any(path == p or path.startswith(p+'/') for p in aliases):
+                require(pid == os.getpid() and path == str(dest/ws.SEAL).casefold(), 'Open workspace handle')
+    require(self_seen, 'Open-file inspection unavailable')
+    for key in LOCKS:
+        if os.path.lexists(dest/key):
+            with ws.input_path(dest, key).open('rb') as marker:
+                fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _budget(root, dest, estimate):
+    require(type(estimate) is int and estimate >= 0, 'Invalid disk reservation')
+    limits = policy(root)
+    records, damaged = _records(root)
+    active = [r for r in records if r['status'] != 'retired']
+    promised = sum(r['reserve'] + sum(c['bytes'] for c in r['consumers'].values())
+                   for r in active if r['device'] == dest.parent.stat().st_dev)
+    scratch = sum(r['allocated'] for r in active) + promised
+    free = shutil.disk_usage(dest.parent).free
+    if estimate:
+        require(free - promised - estimate >= limits['critical_free_bytes'],
+                'Critical free-space reserve: delay disk-intensive work')
+        require(not promised or (free - promised - estimate >= limits['minimum_free_bytes']
+                and scratch + estimate <= limits['intervention_bytes']),
+                'Storage pressure: defer overlapping disk reservations')
+    return dict(free_bytes=free, scratch_bytes=scratch, reserved_bytes=promised,
+                warm_bytes=sum(r['allocated'] for r in active if r['retention'] == 'warm'),
+                logs_bytes=sum(r.get('logs', 0) for r in active),
+                damaged=damaged, pressure=scratch + estimate > limits['soft_bytes']
+                or free - promised - estimate < limits['minimum_free_bytes'])
+
+
+def _new(dest, owner, revision, info, retention, creator):
+    require(retention in RETENTION and uuid.UUID(owner).hex == owner, 'Invalid workspace ownership')
+    now = time.time()
+    return dict(version=1, id=uuid.uuid4().hex, path=str(dest), owner=owner, revision=revision,
+                created=now, last_activity=now, creator=creator, device=info.st_dev, inode=info.st_ino,
+                status='creating', retention=retention, consumers={}, recovery='pending',
+                attempts=0, retry=0, reserve=0, allocated=0, failures=0, workloads=0)
+
+
+@contextmanager
+def creation(dest, stage, owner, revision, retention, estimate):
+    root = home()
+    require(root != dest and dest not in root.parents, 'Store overlaps workspace')
+    # Recover eligible records on startup, including previous boots. A blocked
+    # sibling is an exception record, not a reason to discard working inputs.
+    recover()
+    item = _new(dest, owner, revision, stage.stat(), retention, _process())
+    require(not dest.is_relative_to(root), 'Workspace inside lifecycle store')
+    with _gate(root):
+        path = _record(root, dest)
+        require(not os.path.lexists(path) or _load(path)['status'] == 'retired',
+                'Destination already registered')
+        item['reserve'] = policy(root)['create_bytes'] if estimate is None else estimate
+        _budget(root, dest, item['reserve'])
+        item['stage'] = str(stage)
+        _save(root, item)
+    try:
+        yield item
+        require(item['status'] == 'ready', 'Incomplete workspace registration')
+    finally:
+        if not os.path.lexists(dest):
+            with _gate(root):
+                if _load(path)['id'] == item['id']:
+                    path.unlink()
+
+
+def publish(stage, dest, item, seal, overlays):
+    root = home()
+    allocated = sum((stage/key).stat().st_blocks*512 for key in seal['files'])
+    with _gate(root):
+        require(_load(_record(root, dest))['id'] == item['id'], 'Lost creation reservation')
+        item.update(seal=ws.sha(stage/ws.SEAL), overlays=overlays, status='ready',
+                    last_activity=time.time(), reserve=0, allocated=allocated)
+        _save(root, item)
+        require(not os.path.lexists(dest), 'Destination changed during capture')
+        import workspace_archive
+        workspace_archive._publish(stage, dest)
+
+
+def _bind(dest, item):
+    info = _private(dest, directory=True)
+    require((info.st_dev, info.st_ino) == (item['device'], item['inode']), 'Changed workspace ownership')
+    if item.get('staging'):
+        require(dest.name.startswith('.sealing-') and dest.parent == Path(item['path']).parent
+                and str(dest) == item['stage'], 'Unowned staging workspace')
+    else:
+        require(str(dest) == item['path'] and ws.sha(ws.input_path(dest, ws.SEAL)) == item['seal'],
+                'Changed workspace ownership')
+
+
+@dataclass
+class Token:
+    dest: Path
+    root: Path
+    key: str
+    pin: object
+    source: object = None
+
+
+def attach(project, workload, estimate_bytes=0):
+    """Register queued and running consumers. Unmanaged projects never create a registry."""
+    project = Path(project or ws.ROOT).resolve(strict=True)
+    dest = next((p for p in (project, *project.parents) if os.path.lexists(p/ws.SEAL)), None)
+    # Watch/scenario batches may reserve a private output directory while
+    # executing a player or compiler in a different sealed tree.
+    source = None
+    if dest != ws.ROOT and os.path.lexists(ws.ROOT/ws.SEAL):
+        source = _attach(ws.ROOT, workload, None if dest else estimate_bytes)
+    if dest is None:
+        return source
+    try:
+        token = _attach(dest, workload, estimate_bytes)
+        if token is None:
+            return source
+        token.source = source
+        return token
+    except BaseException:
+        release(source, 1)
+        raise
+
+
+def _attach(dest, workload, estimate_bytes):
+    seal = json.loads(ws.input_path(dest, ws.SEAL).read_bytes(), object_pairs_hook=unique)
+    if 'lifecycle' not in seal:  # Legacy copies need an explicit reviewed retirement.
+        return None
+    root = home()
+    require(seal['lifecycle']['home'] == str(root), 'Wrong workspace lifecycle store')
+    require(isinstance(workload, str) and workload, 'Missing workload identity')
+    estimate = 0 if estimate_bytes is None else estimate_bytes or policy(root).get(workload+'_bytes', 0)
+    key = uuid.uuid4().hex
+    consumer = dict(workload=workload, process=_process(), started=time.time(), bytes=estimate)
+    with _gate(root):
+        item = _load(_record(root, dest))
+        require(item['status'] in ('ready', 'active', 'completed', 'protected')
+                and item['id'] == seal['lifecycle']['id'], 'Workspace retirement in progress')
+        _bind(dest, item)
+        _budget(root, dest, estimate)
+        pin = _lock(root/(item['id']+'.pin'), fcntl.LOCK_SH | fcntl.LOCK_NB)
+        try:
+            item['consumers'][key] = consumer
+            item.update(status='active', last_activity=time.time(), retry=0)
+            _save(root, item)
+            return Token(dest, root, key, pin)
+        except BaseException:
+            pin.close()
+            raise
+
+
+def release(token, result):
+    if token is None:
+        return None
+    try:
+        return _release(token, result)
+    finally:
+        if token.source:
+            _release(token.source, result)
+
+
+@contextmanager
+def consumer(project, workload, receipt=None):
+    """Span setup, multiple scheduled operations and the last dependent read."""
+    outcome = {'result': 0} if receipt is None else receipt
+    token = attach(project, workload)
+    try:
+        yield outcome
+    except BaseException as exc:
+        outcome['result'] = (exc.code if isinstance(exc, SystemExit) and isinstance(exc.code, int)
+                             else 130 if isinstance(exc, KeyboardInterrupt) else 1)
+        raise
+    finally:
+        release(token, outcome.get('result', 1))
+
+
+def _release(token, result):
+    dest, root = token.dest, token.root
+    try:
+        with _gate(root):
+            item = _load(_record(root, dest))
+            consumer = item['consumers'].pop(token.key)
+            require(consumer['process']['pid'] == os.getpid(), 'Another process owns the workspace reservation')
+            item['workloads'] += 1
+            item['failures'] += int(result != 0)
+            if consumer['bytes'] or item['retention'] == 'warm':
+                item['refresh'] = True
+            item.update(last_result=result, last_workload=consumer['workload'], last_activity=time.time(),
+                        status='active' if item['consumers'] else 'completed')
+            _save(root, item)
+    finally:
+        token.pin.close()
+    if not item['consumers']:
+        # A launcher inside the sealed tree has neither the owning Git store
+        # nor a safe working directory for removal. Queue without a failure or
+        # retry penalty so the next external checkpoint can reclaim it.
+        if (ws.ROOT/ws.SEAL).exists() or Path.cwd().is_relative_to(dest):
+            return dict(retired=[], protected=[dict(path=str(dest), reason='Await owning checkout')])
+        return recover(parent=dest.parent)
+
+
+def _signature(info):
+    """Directories change size and timestamps as their children are retired."""
+    require(info.st_uid == os.getuid(), 'Foreign workspace entry')
+    identity = [info.st_dev, info.st_ino, info.st_mode]
+    if stat.S_ISDIR(info.st_mode):
+        return identity
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, 'Linked or special workspace entry')
+    return identity + [info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def _inventory(dest):
+    entries, allocated, logs = {}, 0, 0
+    device = _private(dest, directory=True).st_dev
+
+    def scan(fd, prefix):
+        nonlocal allocated, logs
+        for name in sorted(os.listdir(fd)):
+            key = ws.relative(prefix + name)
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            require(info.st_dev == device, f'Mounted workspace entry {key}')
+            entries[key] = _signature(info)
+            allocated += info.st_blocks*512
+            if key.startswith('Crossing/Logs/'):
+                logs += info.st_blocks*512
+            if stat.S_ISDIR(info.st_mode):
+                child = os.open(name, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                try:
+                    require(os.path.samestat(info, os.fstat(child)), 'Directory changed during inventory')
+                    scan(child, key + '/')
+                finally:
+                    os.close(child)
+    fd = os.open(dest, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        scan(fd, '')
+    finally:
+        os.close(fd)
+    return entries, allocated, logs
+
+
+# An import exclusion is not a deletion policy. Restrict discard to known
+# regeneration roots and their actual product types. Unexpected outputs,
+# amendments, screenshots, receipts, build reports and recordings are escrowed.
+_BUILD_PRODUCTS = (
+    'Crossing/Builds/Tools/.nuget/', 'Crossing/Builds/Tools/.dotnet/', 'Crossing/Builds/Tools/.local/',
+    'Crossing/Builds/Diagnostics/The Crossing.app/Contents/',
+    'Crossing/Builds/Diagnostics/The Crossing_BackUpThisFolder_ButDontShipItWithYourGame/',
+    'Crossing/Builds/Stage/The Crossing.app/Contents/', 'Crossing/Builds/Host/CrossingServer.dSYM/',
+    'Crossing/Library/Bee/', 'Crossing/Library/ShaderCache/', 'Crossing/Library/BurstCache/',
+    'Crossing/Library/PackageCache/', 'Crossing/Library/TempArtifacts/', 'Crossing/Temp/Burst/',
+    'Crossing/Library/ScriptAssemblies/', 'Crossing/Library/PlayerDataCache/', 'Crossing/obj/',
+    *(f'Crossing/Builds/Preflight/Release/{target}/' for target in
+      ('diagnostic-client', 'editor', 'client', 'server', 'checks', 'diagnostics')),
+    *(f'Crossing/{project}/{kind}/' for project in ('Server', 'Tests', 'Diagnostics') for kind in ('bin', 'obj')))
+_COMPILED = ('.a', '.o', '.obj', '.pdb', '.dylib', '.so', '.dll', '.exe', '.bc', '.cache', '.pch',
+             '.nupkg', '.dwarf', '.metallib', '.resS', '.resource', '.assets', '.unity3d')
+
+
+def _disposable(key):
+    if key in LOCKS or key in ('Crossing/Library/ArtifactDB', 'Crossing/Library/SourceAssetDB',
+                               'Crossing/Library/ShaderCache.db', 'Crossing/Library/DataStore/uds.db',
+                               'Crossing/Builds/Tools/MetalFX.o'):
+        return True
+    if re.fullmatch(r'Crossing/Library/(?:DataStore/UDSData_[0-9]+[.]bin|Artifacts/[0-9a-f]{2}/[0-9a-f]{32})', key):
+        return True
+    if '__pycache__' in key.split('/') and key.endswith('.pyc'):
+        return True
+    return key.startswith(_BUILD_PRODUCTS) and key.endswith(_COMPILED)
+
+
+def _selection(dest, seal, entries, approved):
+    """Never let an updated seal hide an unknown or uncommitted source."""
+    expected = seal['files']
+    require(isinstance(approved, dict) and all(
+        ws.relative(k) and (v is None or ws.is_digest(v)) for k, v in approved.items()),
+        'Invalid reviewed input mapping')
+    keep, changed = {}, {}
+    for key, signature in entries.items():
+        if stat.S_ISDIR(signature[2]):
+            continue
+        if key not in approved and key not in expected and _disposable(key):
+            continue
+        digest = ws.sha(ws.input_path(dest, key))
+        keep[key] = digest
+        if key in expected:
+            if digest != expected[key] or bool(signature[2] & 0o111) != (key in seal['executables']):
+                changed[key] = digest
+        elif key != ws.SEAL and not ws.excluded(key):
+            changed[key] = digest
+    changed.update({k: None for k in expected.keys() - keep.keys()})
+    mismatch = sorted(k for k in changed.keys() | approved.keys()
+                      if changed.get(k, False) != approved.get(k, False))
+    require(not mismatch, f'Unreviewed inputs: {mismatch[:5]}')
+    return keep
+
+
+def _remove(tomb, item, entries):
+    """Delete only inventoried inodes, under directory descriptors. Safe to resume a subset."""
+    parent = os.open(tomb.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+    def remove(fd, prefix):
+        for name in sorted(os.listdir(fd)):
+            key = prefix + name
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            require(_signature(info) == entries.get(key), f'Changed during retirement: {key}')
+            if stat.S_ISDIR(info.st_mode):
+                child = os.open(name, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                try:
+                    require(os.path.samestat(info, os.fstat(child)), 'Directory changed during retirement')
+                    remove(child, key + '/')
+                finally:
+                    os.close(child)
+                require(os.path.samestat(info, os.stat(name, dir_fd=fd, follow_symlinks=False)),
+                        'Replaced directory during retirement')
+                os.rmdir(name, dir_fd=fd)
+            else:
+                os.unlink(name, dir_fd=fd)
+    try:
+        fd = os.open(tomb.name, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        try:
+            info = os.fstat(fd)
+            require((info.st_dev, info.st_ino) == (item['device'], item['inode']),
+                    'Changed retirement identity')
+            remove(fd, '')
+        finally:
+            os.close(fd)
+        require(os.path.samestat(info, os.stat(tomb.name, dir_fd=parent, follow_symlinks=False)),
+                'Retirement root replaced')
+        os.rmdir(tomb.name, dir_fd=parent)
+        os.fsync(parent)
+    finally:
+        os.close(parent)
+
+
+def _journal(root, item):
+    return root/(item['id']+'.inventory.gz')
+
+
+def _tomb(dest, item):
+    return dest.parent/('.retiring-'+item['id'])
+
+
+def _complete(root, dest, item, entries):
+    import workspace_archive as archive
+    tomb = _tomb(dest, item)
+    if entries is None:
+        recovered = archive.verify(root/'archive', item['archive']['name'])
+        require(recovered['verified'] and recovered['sha256'] == item['archive']['sha256'],
+                'Changed archive during recovery')
+        journal = _journal(root, item)
+        _private(journal)
+        require(ws.sha(journal) == item['inventory'], 'Changed retirement journal')
+        entries = json.loads(gzip.decompress(journal.read_bytes()), object_pairs_hook=unique)
+    if os.path.lexists(dest):
+        require(not os.path.lexists(tomb), 'Retirement path already occupied')
+        _bind(dest, item)
+        require(_inventory(dest)[0] == entries, 'Workspace changed after archive verification')
+        _quiescent(dest)
+        _bind(dest, item)
+        archive._publish(dest, tomb)
+    if os.path.lexists(tomb):
+        info = _private(tomb, directory=True)
+        require((info.st_dev, info.st_ino) == (item['device'], item['inode']), 'Changed retirement root')
+        remaining = _inventory(tomb)[0]
+        require(all(entries.get(k) == v for k, v in remaining.items()), 'Unrecognized residual inputs')
+        _quiescent(tomb)
+        _remove(tomb, item, entries)
+    item.update(status='retired', recovery='verified', free_after=shutil.disk_usage(dest.parent).free,
+                removed=str(dest), last_activity=time.time(), consumers={}, reserve=0)
+    with _gate(root):
+        _save(root, item)
+        _journal(root, item).unlink(missing_ok=True)
+        (root/(item['id']+'.pin')).unlink(missing_ok=True)
+    return dict(removed=str(dest), archive=item['archive'], allocated_bytes=item['allocated'],
+                free_before=item['free_before'], free_after=item['free_after'])
+
+
+def _retire(root, dest, item, seal, approved, automatic):
+    import workspace_archive as archive
+    _bind(dest, item)
+    if item['status'] == 'retiring':
+        return _complete(root, dest, item, None)
+    owners = [c['process'] for c in item['consumers'].values()]
+    if item.get('staging') or automatic and item['status'] == 'ready':
+        owners.append(item['creator'])
+    _quiescent(dest, owners)
+    before = shutil.disk_usage(dest.parent).free
+    entries, size, logs = _inventory(dest)
+    # An aborted export has no final seal. Protect every byte via complete
+    # recovery, tied to its original private staging inode and dead owner.
+    keep = None if item.get('staging') else _selection(dest, seal, entries, approved)
+    # A changed input set gets a new name on retry. Repeating an identical
+    # interrupted pack verifies the same content-addressed objects.
+    packed = gzip.compress(_bytes(entries), mtime=0)
+    digest = hashlib.sha256(packed).hexdigest()
+    name = item['id'] + '-' + digest
+    result = archive.pack(root/'archive', name, dest, revision=item['revision'], paths=keep)
+    require(result['verified'] and (keep is None or result['files'] == len(keep)), 'Incomplete recovery archive')
+    # pack already recovers into a fresh tree and rechecks all selected
+    # bytes, metadata and the published manifest. Re-extract only on resume.
+    _bind(dest, item)
+    _atomic(_journal(root, item), packed)
+    item.update(status='retiring', inventory=digest, archive=result, allocated=size, logs=logs,
+                free_before=before, recovery='verified', last_activity=time.time())
+    with _gate(root):
+        _save(root, item)
+    return _complete(root, dest, item, entries)
+
+
+def retire(dest, owner, *, legacy_sha256=None, approved=None, _automatic=False):
+    """Explicit final release, or recovery of an already eligible owner."""
+    dest = Path(dest)
+    root = home()
+    path = _record(root, dest)
+    require(dest.is_absolute() and dest.resolve() == dest and dest != ws.ROOT
+            and ws.ROOT not in dest.parents and dest not in ws.ROOT.parents
+            and not root.is_relative_to(dest) and not dest.is_relative_to(root),
+            'Unowned workspace')
+    with _gate(root):
+        item = _load(path) if os.path.lexists(path) else None
+        if item is None:
+            require(not _automatic and ws.is_digest(legacy_sha256), 'Missing lifecycle metadata or legacy proof')
+            with ws.lease(dest, owner) as seal:
+                require('lifecycle' not in seal and legacy_sha256 == ws.sha(dest/ws.SEAL),
+                        'Wrong legacy seal or missing lifecycle metadata')
+                item = _new(dest, owner, seal['revision'], dest.stat(), 'held', _process())
+                item.update(status='ready', seal=legacy_sha256, legacy=True, overlays=seal['changes'])
+                _save(root, item)
+        require(owner == item['owner'], 'Wrong workspace owner')
+        if item.get('legacy') and item['status'] != 'retiring':
+            require(legacy_sha256 == item['seal'], 'Wrong legacy seal')
+        if item['status'] == 'retired':
+            require(not os.path.lexists(dest), 'Reused workspace path')
+            return dict(removed=str(dest), archive=item['archive'], already_retired=True)
+        if item['status'] == 'creating' or (item['status'] == 'ready' and not os.path.lexists(dest)
+                                              and item.get('stage') and os.path.lexists(item['stage'])):
+            item['staging'] = True
+        if item.get('staging'):
+            require(not os.path.lexists(dest), 'Destination reused after incomplete creation')
+            dest = Path(item['stage'])
+        if _automatic and item['status'] != 'retiring':
+            require(item.get('staging') or item['retention'] == 'disposable' or
+                    (item['retention'] == 'warm' and item['status'] == 'completed'),
+                    'Held workspace')
+        pin = _lock(root/(item['id']+'.pin'), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with pin:
+        missing = not os.path.lexists(dest)
+        tomb = _tomb(dest, item)
+        project = tomb if missing and os.path.lexists(tomb) else None if missing else dest
+        with _maintenance(project):
+            if missing:
+                require(item['status'] == 'retiring', 'Missing workspace')
+                return _complete(root, dest, item, None)
+            if item.get('staging'):
+                return _retire(root, dest, item, None, {}, _automatic)
+            with ws.lease(dest, owner) as seal:
+                return _retire(root, dest, item, seal, approved if approved is not None else {}, _automatic)
+
+
+def _defer(root, item, exc, limits, now):
+    with _gate(root):
+        path = _record(root, item['path'])
+        current = _load(path)
+        if current != item:
+            return None
+        current['attempts'] += 1
+        current.update(retry=now + limits['retry_s'], recovery=str(exc))
+        _save(root, current)
+        return dict(path=item['path'], reason=str(exc), retry=current['retry'],
+                    warn=current['attempts'] == limits['warn_after'])
+
+
+def _refresh(root, dest, item):
+    # Reap dead scheduler reservations even when the owner wants to retain
+    # the actual project. A still-open crash guard protects the entire cohort.
+    with _gate(root):
+        require(item == _load(_record(root, dest)), 'Reservation changed')
+        pin = _lock(root/(item['id']+'.pin'), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with pin, _maintenance(dest):
+        _bind(dest, item)
+        if item['consumers']:
+            _quiescent(dest, [c['process'] for c in item['consumers'].values()])
+        updated = dict(item, allocated=_allocation(dest), logs=_allocation(dest/'Crossing/Logs'),
+                       refresh=False, retry=0)
+        if item['consumers']:
+            updated.update(consumers={}, status='completed', failures=item['failures'] + len(item['consumers']),
+                           last_result='interrupted', recovery='abandoned workloads reconciled')
+        with _gate(root):
+            require(item == _load(_record(root, dest)), 'Reservation changed')
+            _save(root, updated)
+        return updated
+
+
+def recover(parent=None):
+    """Startup, final-consumer and checkpoint reconciliation. No age-only deletion."""
+    root = home()
+    limits = policy(root)
+    now = time.time()
+    with _gate(root):
+        records, errors = _records(root)
+    result = dict(retired=[], protected=errors)
+    warm = sum(r['allocated'] for r in records if r['retention'] == 'warm' and r['status'] != 'retired')
+    for item in sorted(records, key=lambda r: (r['last_activity'], r['id'])):
+        dest = Path(item['path'])
+        if parent and dest.parent != parent or item['status'] == 'retired' or item['retry'] > now:
+            continue
+        if item['status'] not in ('retiring', 'completed') and now - item['last_activity'] < limits['grace_s']:
+            continue
+        try:
+            if item['status'] not in ('retiring', 'creating') and item['retention'] != 'disposable':
+                if item['consumers'] or item.get('refresh'):
+                    previous = item['allocated']
+                    item = _refresh(root, dest, item)
+                    if item['retention'] == 'warm':
+                        warm += item['allocated'] - previous
+                if item['status'] == 'ready' and os.path.lexists(dest):
+                    continue
+                if item['status'] != 'ready' and (item['retention'] == 'held' or warm <= limits['warm_bytes']):
+                    continue
+            outcome = retire(dest, item['owner'], _automatic=True)
+            result['retired'].append(outcome)
+            if item['retention'] == 'warm':
+                warm -= item['allocated']
+        except ERRORS as exc:
+            delayed = _defer(root, item, exc, limits, now)
+            if delayed:
+                result['protected'].append(delayed)
+    warnings = [r for r in result['protected'] if r.get('warn')]
+    if warnings:
+        print('Workspace recovery needs review: ' + json.dumps(warnings, separators=(',', ':')),
+              file=sys.stderr)
+    return result
+
+
+def check_seal(dest, seal):
+    root = home()
+    with _gate(root):
+        item = _load(_record(root, dest))
+        require(item['id'] == seal['lifecycle']['id'] and item['status'] in ('active', 'ready', 'completed'),
+                'Unverified clone donor')
+        _bind(dest, item)
+
+
+def _allocation(path):
+    if not path.exists():
+        return 0
+    require(path.resolve() == path, 'Linked allocation root')
+    data = subprocess.check_output(['/usr/bin/du', '-skx', str(path)], text=True, timeout=60)
+    return int(data.split()[0])*1024
+
+
+def budget(parent):
+    root = home()
+    limits = policy(root)
+    with _maintenance():
+        with _gate(root):
+            usage = _budget(root, parent/'.request', 0)
+        usage['archive_bytes'] = _allocation(root/'archive')
+    usage['review'] = [key for key in ('archive_bytes', 'warm_bytes', 'logs_bytes')
+                       if usage[key] > limits[key]]
+    return dict(usage=usage, limits=limits)

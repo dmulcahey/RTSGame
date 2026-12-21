@@ -1,9 +1,20 @@
 """Stage an exact game revision with explicit, ordered changes outside the checkout.
 
 create PATH [--rev HEAD] [--overlay PATCH.json]... [--take REPO/PATH]...
+            [--retention held|disposable|warm] [--reserve-bytes SIZE]
+            [--clone-from SEALED --clone-owner ID]
+recover PARENT | budget PARENT
 plan SEALED_BASE [--overlay PATCH.json]... [--take REPO/PATH]...
 warm FRESH_DEST --owner ID --from IMPORTED_SOURCE --from-owner ID --receipt REVIEWED.json
-verify PATH | reset PATH --owner ID | remove PATH --owner ID
+verify PATH | reset PATH --owner ID
+remove PATH --owner ID [--legacy-sha256 HASH] [--approve-inputs REVIEWED.json]
+
+Default held copies require an explicit final release. Disposable is for a
+single scheduled workload (including any concurrently enrolled readers).
+Warm copies are eligible for budget eviction after successful use. Use an
+absolute, private CROSSING_WORKSPACE_HOME outside all scratch trees to
+override ~/Library/Developer/Crossing/Workspaces. Reviewed changes map exact
+relative paths to current SHA-256 values or null for approved deletions.
 
 An overlay maps repository paths to {before, after, file}. Hashes are SHA-256.
 Use null for absent files. Sources are relative to the overlay directory. Use
@@ -18,6 +29,8 @@ For a pointer-enabled donor, retain pointer.sha next to the receipt and the
 diagnostic app in the donor. Rebuild the target plugin with Tools/pointer.sh.
 """
 import argparse
+import ctypes
+import errno
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -249,54 +262,110 @@ def export(folder, revision):
     return initial
 
 
-def create(dest, revision, overlays=(), take=()):
+def copy_isolated(source, output):
+    """Use Apple's clonefile on compatible filesystems, never writable links."""
+    if sys.platform == 'darwin' and source.stat().st_dev == output.parent.stat().st_dev:
+        api = ctypes.CDLL(None, use_errno=True)
+        # sys/clonefile.h CLONE_NOFOLLOW_ANY and CLONE_NOOWNERCOPY
+        if api.clonefile(os.fsencode(source), os.fsencode(output), 0x0008 | 0x0002) == 0:
+            require(output.stat().st_ino != source.stat().st_ino and output.stat().st_nlink == 1,
+                    'Unexpected writable sharing')
+            return True
+        error = ctypes.get_errno()
+        if error not in (errno.EXDEV, errno.ENOTSUP, errno.ENOSYS, errno.EINVAL):
+            raise OSError(error, os.strerror(error))
+    shutil.copy2(source, output, follow_symlinks=False)
+    return False
+
+
+def clone_source(stage, commit, donor, owner):
+    """Reuse only a verified, unmodified revision. Never clone generated state."""
+    import workspace_lifecycle as life
+    require(owner and donor.resolve(strict=True) == donor, 'Expected a direct sealed clone source')
+    with lease(donor, owner, read_only=True) as seal:
+        require(seal['revision'] == commit and not seal['changes'], 'Incompatible clone source')
+        life.check_seal(donor, seal)
+        verify(donor, seal)
+        before = shutil.disk_usage(stage).free
+        count = total = 0
+        for key in seal['files']:
+            target = stage/key
+            target.parent.mkdir(parents=True, exist_ok=True)
+            count += int(copy_isolated(input_path(donor, key), target))
+            total += target.stat().st_size
+        verify(stage, seal)
+        verify(donor, seal)
+        return seal['files'], dict(cloned=count, copied=len(seal['files'])-count, logical_bytes=total,
+                                   free_before=before, free_after=shutil.disk_usage(stage).free)
+
+
+def create(dest, revision, overlays=(), take=(), *, retention='held', estimate=None,
+           clone_from=None, clone_owner=None):
+    import workspace_lifecycle as life
+    require(bool(clone_from) == bool(clone_owner), 'Supply both clone source and owner')
+    require(dest.is_absolute() and dest.resolve() == dest, 'Use a direct workspace path')
     require(not dest.exists() and not dest.is_symlink(), 'Destination already exists')
     require(ROOT != dest and ROOT not in dest.parents and dest.parent.is_dir(),
             'Use a private parent outside the checkout')
     commit = git('rev-parse', '--verify', '--end-of-options', revision + '^{commit}').decode().strip()
     stage = Path(tempfile.mkdtemp(dir=dest.parent, prefix='.sealing-'))
+    owner = uuid.uuid4().hex
     try:
-        initial = export(stage, commit)
-        steps, expected, observed = source_plan(overlays, take, initial)
-        for key, source, before, h in steps:
-            p = input_path(stage, key)
-            if h is None:
-                p.unlink()
-                while p.parent != stage and not any(p.parent.iterdir()):
-                    p.parent.rmdir()
-                    p = p.parent
-            elif before != h:
-                p.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(source, p)
-                if before is None:
-                    p.chmod(0o700 if source.stat().st_mode & 0o111 else 0o600)
-        require(files(stage) == expected, 'Incomplete capture')
-        if 'Crossing/Directory.Build.targets' in expected:
-            # Run the projection contract of the staged revision. Importing
-            # this checkout's verifier would mix schemas across controls.
-            command = ("from pathlib import Path; from runpy import run_path; "
-                       "run_path('Tools/projections.py')['check'](Path.cwd(), cache=False)")
-            result = subprocess.run([sys.executable, '-I', '-B', '-c', command],
-                                    cwd=stage/'Crossing', capture_output=True, text=True, timeout=90)
-            require(result.returncode == 0, 'Staged projection validation failed: ' + result.stderr.strip())
-            require(files(stage) == expected, 'Source changed during projection validation')
-        unchanged(observed)
-        # Baseline for a precise reset. Mutable caches are never copied back.
-        owner = uuid.uuid4().hex
-        seal = dict(version=1, revision=commit, owner=owner, path=str(dest),
-                    device=stage.stat().st_dev, inode=stage.stat().st_ino,
-                    changes=[[k, b, a] for k, _, b, a in steps], files=expected,
-                    executables=sorted(k for k in expected if (stage/k).stat().st_mode & 0o111))
-        with (stage/SEAL).open('x') as f:
-            json.dump(seal, f, sort_keys=True)
-            f.flush()
-            os.fsync(f.fileno())
-        require(not dest.exists() and not dest.is_symlink(), 'Destination changed during capture')
-        stage.rename(dest)
-        return dict(path=str(dest), owner=owner, revision=commit, inputs=len(expected), changes=len(steps))
+        with life.creation(dest, stage, owner, commit, retention, estimate) as item:
+            return _capture(stage, dest, commit, overlays, take, item, clone_from, clone_owner)
     finally:
         if stage.is_dir():
             shutil.rmtree(stage)
+
+
+def _capture(stage, dest, commit, overlays, take, item, clone_from, clone_owner):
+    import workspace_lifecycle as life
+    copy = None
+    if clone_from is None:
+        initial = export(stage, commit)
+    else:
+        initial, copy = clone_source(stage, commit, clone_from, clone_owner)
+    steps, expected, observed = source_plan(overlays, take, initial)
+    for key, source, before, h in steps:
+        p = input_path(stage, key)
+        if h is None:
+            p.unlink()
+            while p.parent != stage and not any(p.parent.iterdir()):
+                p.parent.rmdir()
+                p = p.parent
+        elif before != h:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, p)
+            if before is None:
+                p.chmod(0o700 if source.stat().st_mode & 0o111 else 0o600)
+    require(files(stage) == expected, 'Incomplete capture')
+    if 'Crossing/Directory.Build.targets' in expected:
+        # Run the projection contract of the staged revision. Importing
+        # this checkout's verifier would mix schemas across controls.
+        command = ("from pathlib import Path; from runpy import run_path; "
+                   "run_path('Tools/projections.py')['check'](Path.cwd(), cache=False)")
+        result = subprocess.run([sys.executable, '-I', '-B', '-c', command],
+                                cwd=stage/'Crossing', capture_output=True, text=True, timeout=90)
+        require(result.returncode == 0, 'Staged projection validation failed: ' + result.stderr.strip())
+        require(files(stage) == expected, 'Source changed during projection validation')
+    unchanged(observed)
+    # Baseline for a precise reset. Mutable caches are never copied back.
+    seal = dict(version=1, revision=commit, owner=item['owner'], path=str(dest),
+                lifecycle=dict(id=item['id'], home=str(life.home())),
+                device=stage.stat().st_dev, inode=stage.stat().st_ino,
+                changes=[[k, b, a] for k, _, b, a in steps], files=expected,
+                executables=sorted(k for k in expected if (stage/k).stat().st_mode & 0o111))
+    with (stage/SEAL).open('x') as f:
+        json.dump(seal, f, sort_keys=True)
+        f.flush()
+        os.fsync(f.fileno())
+    life.publish(stage, dest, item, seal, [dict(path=str(p.resolve()), sha256=observed[p.resolve()])
+                                          for p in overlays] + [dict(take=k, sha256=expected.get(k)) for k in take])
+    result = dict(path=str(dest), owner=item['owner'], revision=commit, inputs=len(expected),
+                  changes=len(steps), lifecycle=seal['lifecycle'], retention=item['retention'])
+    if copy is not None:
+        result['copy'] = copy
+    return result
 
 
 @contextmanager
@@ -307,6 +376,7 @@ def lease(dest, owner, *, read_only=False):
         mode = fcntl.LOCK_SH if read_only else fcntl.LOCK_EX
         fcntl.flock(stream, mode | fcntl.LOCK_NB)
         info = dest.stat()
+        require(os.path.samestat(os.fstat(stream.fileno()), path.lstat()), 'Replaced workspace seal')
         seal = json.load(stream, object_pairs_hook=unique)
         require(info.st_uid == os.getuid() and info.st_mode & 0o077 == 0
                 and (owner is None or (dest != ROOT and ROOT not in dest.parents and dest not in ROOT.parents))
@@ -339,11 +409,11 @@ def reset(dest, seal):
     return result
 
 
-def idle(*roots):
+def idle(*roots, stale_markers=False):
     """Do not wait out a live writer or assume that a missing lock means idle."""
     for root in roots:
         for lock in ('Crossing/Temp/UnityLockfile', 'Crossing/Library/Pipeline/.unity-pipeline-port'):
-            require(not os.path.lexists(root/lock), f'Active or stale Editor lock in {root}')
+            require(stale_markers or not os.path.lexists(root/lock), f'Active or stale Editor lock in {root}')
     rows = subprocess.check_output(['/bin/ps', '-axo', 'pid=,comm='], text=True, timeout=10).splitlines()
     processes = {int(pid):Path(name).name for pid, name in (row.split(None, 1) for row in rows)}
     require(os.getpid() in processes, 'Process inspection unavailable')
@@ -492,11 +562,13 @@ def warm(dest, owner, donor, donor_owner, receipt):
             for key in sorted(directories):
                 (stage/key).mkdir(parents=True, exist_ok=True)
             digests = {}
+            cloned = 0
+            free_before = shutil.disk_usage(stage).free
             for key in prior:
                 source, output = library/key, stage/key
                 output.parent.mkdir(parents=True, exist_ok=True)
                 digests[key] = sha(source)
-                shutil.copy2(source, output, follow_symlinks=False)
+                cloned += int(copy_isolated(source, output))
             copied, folders, _ = cache_inventory(stage, names)
             require(folders == directories and copied.keys() == digests.keys()
                     and all(sha(stage/k) == h for k, h in digests.items()),
@@ -512,22 +584,31 @@ def warm(dest, owner, donor, donor_owner, receipt):
         digest = hashlib.sha256(json.dumps(digests, sort_keys=True).encode()).hexdigest()
         return dict(pilot=True, source=proof[donor/SEAL], target=proof[dest/SEAL], receipt=proof[receipt],
                     editor=editor, changed=changed, caches=names, files=len(prior), bytes=size,
-                    sha256=digest, pointer_rebuild_required=pointer is not None, clean_comparison_required=True)
+                    sha256=digest, cloned=cloned, free_before=free_before, free_after=shutil.disk_usage(dest).free,
+                    pointer_rebuild_required=pointer is not None, clean_comparison_required=True)
 
 
 def main(argv=None):
+    import workspace_lifecycle as life
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='action', required=True)
-    for action in ('create', 'plan', 'warm', 'verify', 'reset', 'remove'):
+    for action in ('create', 'plan', 'warm', 'verify', 'reset', 'remove', 'recover', 'budget'):
         c = commands.add_parser(action)
         c.add_argument('path', type=Path)
         if action == 'create':
             c.add_argument('--rev', default='HEAD')
+            c.add_argument('--retention', choices=life.RETENTION, default='held')
+            c.add_argument('--reserve-bytes', type=int)
+            c.add_argument('--clone-from', type=Path)
+            c.add_argument('--clone-owner')
         if action in ('create', 'plan'):
             c.add_argument('--overlay', type=Path, action='append', default=[])
             c.add_argument('--take', action='append', default=[])
-        elif action != 'verify':
+        elif action not in ('verify', 'recover', 'budget'):
             c.add_argument('--owner', required=True)
+        if action == 'remove':
+            c.add_argument('--legacy-sha256')
+            c.add_argument('--approve-inputs', type=Path)
         if action == 'warm':
             c.add_argument('--from', dest='donor', type=Path, required=True)
             c.add_argument('--from-owner', required=True)
@@ -536,7 +617,16 @@ def main(argv=None):
     dest = args.path.parent.resolve(strict=True) / args.path.name
     require(dest.name not in ('', '.', '..') and not dest.is_symlink(), 'Invalid workspace')
     if args.action == 'create':
-        return create(dest, args.rev, args.overlay, args.take)
+        return create(dest, args.rev, args.overlay, args.take, retention=args.retention,
+                      estimate=args.reserve_bytes, clone_from=args.clone_from, clone_owner=args.clone_owner)
+    if args.action == 'remove':
+        approved = (json.loads(input_path(args.approve_inputs.parent.resolve(), args.approve_inputs.name)
+                               .read_bytes(), object_pairs_hook=unique) if args.approve_inputs else None)
+        return life.retire(dest, args.owner, legacy_sha256=args.legacy_sha256, approved=approved)
+    if args.action == 'recover':
+        return life.recover(dest)
+    if args.action == 'budget':
+        return life.budget(dest)
     if args.action == 'warm':
         return warm(dest, args.owner, args.donor.absolute(), args.from_owner, args.receipt)
     with lease(dest, getattr(args, 'owner', None), read_only=args.action in ('verify', 'plan')) as seal:
@@ -551,9 +641,7 @@ def main(argv=None):
             return verify(dest, seal)
         if args.action == 'reset':
             return reset(dest, seal)
-        require(not (dest/'Crossing/Temp/UnityLockfile').exists(), 'Active editor')
-        shutil.rmtree(dest)
-        return dict(removed=str(dest))
+        raise ValueError('Unknown workspace action')
 
 
 if __name__ == '__main__':

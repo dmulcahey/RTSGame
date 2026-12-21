@@ -47,8 +47,8 @@ def hashes(files):
 def harness():
     return hashes([Path(__file__), PROJECT / "Tools/scenario.sh", PROJECT / "Tools/python.sh",
                    PROJECT / "Tools/dependencies/requirements.txt", PROJECT / "Tools/toolchain.py",
-                   Path(managed.__file__), Path(projections.__file__), Path(isolation.__file__), Path(submissions.__file__),
-                   PROJECT / "Tools/feature_evidence.py", PROJECT.parent / "benchmark/isolation_sensors.py",
+                   Path(managed.__file__), Path(projections.__file__), *isolation.SOURCES, Path(submissions.__file__),
+                   PROJECT / "Tools/feature_evidence.py",
                    *(PROJECT / "Diagnostics" / name for name in
                      ("runner.py", "batch.py", "discovery.py", "coverage_registry.py", "registry.json"))])
 

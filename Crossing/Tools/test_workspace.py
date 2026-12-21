@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 import workspace as ws
+import workspace_lifecycle as life
 import toolchain
 sys.path.insert(0, str(ws.ROOT/'benchmark'))
 import isolation
@@ -22,6 +23,7 @@ class Fixture(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory(prefix="owned fixture ")
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name).resolve()
+        self.enterContext(mock.patch.dict(os.environ, CROSSING_WORKSPACE_HOME=str(self.root/'registry')))
         self.dest = self.root/'isolated copy'
         self.original = self.root/'source'
         self.original.write_text('original')
@@ -68,6 +70,8 @@ class Fixture(unittest.TestCase):
         for folder in ['Temp', 'Logs', 'Library', 'UserSettings']:
             (self.dest/'Crossing'/folder).mkdir()
         owner = ['--owner', result['owner']]
+        self.enterContext(mock.patch.object(life, '_maintenance', return_value=mock.MagicMock()))
+        self.enterContext(mock.patch.object(life, '_quiescent'))
         with mock.patch.object(ws, 'ROOT', self.dest):
             self.assertTrue(ws.main(['verify', str(self.dest)])['verified'])
             with self.assertRaisesRegex(ValueError, 'Unowned workspace'):
@@ -94,7 +98,15 @@ class Fixture(unittest.TestCase):
         (self.dest/key).write_text('invalid')
         with self.assertRaisesRegex(ValueError, 'Staged input changed'):
             ws.main(['verify', str(self.dest)])
-        ws.main(['remove', str(self.dest), *owner])
+        with self.assertRaisesRegex(ValueError, 'Unreviewed inputs'):
+            ws.main(['remove', str(self.dest), *owner])
+        (self.dest/key).write_text('new')
+        # This fixture uses a synthetic commit. Exercise actual archival and
+        # extraction with the Git lookup stubbed only for its synthetic tree.
+        import workspace_archive as archive
+        with mock.patch.object(archive, '_tree', return_value=(self.rev, {})), \
+                mock.patch.object(archive, '_blobs', return_value=mock.MagicMock()):
+            ws.main(['remove', str(self.dest), *owner])
         self.assertFalse(self.dest.exists())
 
     def test_staged_revision_owns_projection_contract(self):
@@ -384,16 +396,17 @@ class Fixture(unittest.TestCase):
         self.assertFalse(self.target.exists())
 
     def test_warm_pointer_race_never_publishes(self):
-        copy = ws.shutil.copy2
+        copy = ws.copy_isolated
         for path in self.prepare_pointer():
             def race(source, dest, **kwargs):
-                copy(source, dest, **kwargs)
+                cloned = copy(source, dest, **kwargs)
                 if source.name == 'ArtifactDB':
                     replacement = path.with_suffix('.replacement')
                     replacement.write_bytes(path.read_bytes())
                     replacement.replace(path)
+                return cloned
             self.receipt.touch()
-            with self.subTest(path=path), mock.patch.object(ws.shutil, 'copy2', race):
+            with self.subTest(path=path), mock.patch.object(ws, 'copy_isolated', race):
                 with self.assertRaisesRegex(ValueError, 'changed pointer|Pointer inputs replaced'):
                     ws.main(self.cmd)
             self.assertFalse(self.target.exists())
@@ -506,11 +519,11 @@ class Fixture(unittest.TestCase):
 
     def test_warm_interruption_and_transfer_races_never_publish(self):
         self.prepare_warm()
-        copy = ws.shutil.copy2
+        copy = ws.copy_isolated
         for mutation, failure in [('interrupt', KeyboardInterrupt), ('output', ValueError),
                                   ('input', ValueError), ('cache', ValueError)]:
             def race(source, dest, **kwargs):
-                copy(source, dest, **kwargs)
+                cloned = copy(source, dest, **kwargs)
                 if mutation == 'interrupt':
                     raise KeyboardInterrupt
                 if mutation == 'output':
@@ -519,7 +532,8 @@ class Fixture(unittest.TestCase):
                     (self.dest/self.key).write_text('drift')
                 if mutation == 'cache':
                     source.write_text('external writer')
-            with self.subTest(mutation=mutation), mock.patch.object(ws.shutil, 'copy2', race):
+                return cloned
+            with self.subTest(mutation=mutation), mock.patch.object(ws, 'copy_isolated', race):
                 with self.assertRaises(failure):
                     ws.main(self.cmd)
                 self.assertFalse(self.target.exists())
@@ -594,7 +608,12 @@ class Isolation(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         self.lock = self.root/'lock'
+        # Running this suite inside a sealed project must not enroll its
+        # real lifecycle registry. The launcher and child interpreter each
+        # resolve both the default project and the implicit source reader.
         for patch in (mock.patch.object(isolation, 'LOCK', self.lock),
+                      mock.patch.object(isolation, 'ROOT', self.root.resolve()),
+                      mock.patch.object(ws, 'ROOT', self.root.resolve()),
                       mock.patch.object(isolation, 'hardware', return_value=self.host),
                       mock.patch.object(isolation, 'sample', return_value=self.quiet),
                       mock.patch.dict(os.environ)):
@@ -604,7 +623,8 @@ class Isolation(unittest.TestCase):
             os.environ.pop(key, None)
         self.prologue = (
             'import sys,json; from pathlib import Path; sys.path.insert(0,sys.argv[1]); import isolation as m; '
-            'm.LOCK=Path(sys.argv[2]); m.hardware=lambda:json.loads(sys.argv[3]); '
+            'm.LOCK=Path(sys.argv[2]); sys.path.insert(0,str(m.TOOLS)); import workspace as w; '
+            'w.ROOT=m.ROOT=m.LOCK.parent.resolve(); m.hardware=lambda:json.loads(sys.argv[3]); '
             'm.sample=lambda previous:json.loads(sys.argv[4]); ')
         self.settings = [str(Path(isolation.__file__).parent), str(self.lock),
                          json.dumps(self.host), json.dumps(self.quiet)]
@@ -631,6 +651,30 @@ class Isolation(unittest.TestCase):
 
     def jobs(self):
         return isolation._queue_snapshot()['jobs']
+
+    def test_outer_slot_retires_disposable_copy_after_release(self):
+        import workspace_archive as archive
+        folder = self.root.resolve()
+        self.enterContext(mock.patch.object(ws, 'ROOT', folder/'source-checkout'))
+        self.enterContext(mock.patch.dict(os.environ, CROSSING_WORKSPACE_HOME=str(folder/'registry')))
+        self.enterContext(mock.patch.object(life, '_quiescent'))
+        self.enterContext(mock.patch.object(archive, '_tree', return_value=('a'*40, {})))
+        self.enterContext(mock.patch.object(archive, '_blobs', return_value=mock.MagicMock()))
+        self.enterContext(mock.patch.object(life.shutil, 'disk_usage', return_value=mock.Mock(
+            free=life.DEFAULTS['minimum_free_bytes']*2)))
+        def export(stage, revision):
+            (stage/'Crossing').mkdir()
+            (stage/'Crossing/fixture').write_text('original')
+            return ws.files(stage)
+        dest = folder/'disposable'
+        with mock.patch.object(ws, 'git', return_value=b'a'*40), mock.patch.object(ws, 'export', export):
+            ws.create(dest, 'HEAD', retention='disposable')
+        with isolation.slot('light', project=dest/'Crossing'):
+            self.assertTrue(dest.is_dir())
+        self.assertFalse(dest.exists())
+        self.assertFalse(self.jobs())
+        receipt = life._load(life._record(life.home(), dest))
+        self.assertTrue(receipt['archive']['verified'])
 
     def test_snapshots_exclude_replacement_between_open_and_fstat(self):
         root = isolation._directory()

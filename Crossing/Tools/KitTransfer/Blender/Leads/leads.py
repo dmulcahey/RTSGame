@@ -79,7 +79,7 @@ def run(args):
     require(not args.exercise or not args.allow, 'Exercise an unchanged master')
     inputs = [resource, Path(__file__).resolve(), SCRIPT, HERE / 'rfm.py', HERE.parents[2] / 'Atlas/mesh_policy.py',
               HERE.parents[2] / 'Atlas/retired-figures.json', Path(portable.__file__),
-              Path(background.__file__), Path(isolation.__file__)]
+              Path(background.__file__), *isolation.SOURCES]
     if not args.create:
         require(master.name == args.name + '.blend' and master.is_file() and not master.is_symlink(),
                 'Use a regular master with its original filename')
