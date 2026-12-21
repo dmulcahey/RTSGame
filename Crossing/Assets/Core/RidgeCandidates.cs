@@ -16,6 +16,16 @@ namespace Crossing
 
         private static int CandidateWords(int count) => (count+31)>>5;
 
+        // A summary word covers 1,024 actors. A sparse query on a large
+        // field should no longer touch every such word for every mover.
+        // Four or fewer are cheaper to scan without an extra header.
+        private static int CandidateHeader(int words,out int roots)
+        {
+            int groups=CandidateWords(words);
+            roots=groups>4 ? CandidateWords(groups) : 0;
+            return roots+groups;
+        }
+
         private sealed partial class CandidateGrid
         {
             internal const int MinRoster=64;
@@ -41,7 +51,7 @@ namespace Crossing
             private bool hasCoarse;
             private Link[] links = Array.Empty<Link>();
             private uint[] excluded = Array.Empty<uint>();
-            private int width, height, left, top, used, summary, sight;
+            private int width, height, left, top, used, summary, roots, sight;
             private readonly List<(int Index,int Left,int Top,int Right,int Bottom)> wide = new();
             // Borrowing the storage for a report invalidates physical rows,
             // while retaining the identity of the last simulation pass.
@@ -86,7 +96,7 @@ namespace Crossing
                 width = 2*map.Margin/Pitch+1;
                 height = (map.Bottom-top)/Pitch+1;
                 int words=CandidateWords(game.units.Count);
-                summary=CandidateWords(words);
+                summary=CandidateHeader(words,out roots);
                 Words=summary+words;
                 int length=width*height;
                 if (heads.Length<length) heads=new int[length];
@@ -367,11 +377,22 @@ namespace Crossing
             internal void Targets(Span<uint> rows,int x,int y,int search) =>
                 Query(rows,(double)x-search,(double)y-search,(double)x+search,(double)y+search);
 
-            // Only the summary needs clearing. First touch overwrites a
-            // stale data word. Later cells and sweep links merge into it.
+            // Clear only the outermost level. First touch overwrites stale
+            // summary and data words, later links merge into the same rows.
             private void Include(Span<uint> rows,int word,uint bits)
             {
-                ref uint present=ref rows[word>>5];
+                int group=word>>5;
+                ref uint present=ref rows[roots+group];
+                if(roots!=0)
+                {
+                    ref uint root=ref rows[group>>5];
+                    uint mark=1u<<(group&31);
+                    if((root&mark)==0)
+                    {
+                        root|=mark;
+                        present=0;
+                    }
+                }
                 uint bit=1u<<(word&31);
                 ref uint value=ref rows[summary+word];
                 value=(present&bit)==0 ? bits : value|bits;
@@ -380,7 +401,7 @@ namespace Crossing
 
             private void Query(Span<uint> rows,double x0,double y0,double x1,double y1)
             {
-                rows.Slice(0,summary).Clear();
+                rows.Slice(0,roots==0 ? summary : roots).Clear();
                 int a=Column(x0), b=Column(x1), first=Row(y0), last=Row(y1);
                 ReadCells(rows,heads,width,a,first,b,last);
                 if(hasCoarse)
@@ -411,13 +432,14 @@ namespace Crossing
         private ref struct CandidateRows
         {
             private readonly ReadOnlySpan<uint> rows, excluded;
-            private readonly int count, summary;
-            private int offset, word;
-            private uint bits, present;
+            private readonly int count, summary, roots;
+            private int offset, group, word;
+            private uint bits, present, occupied;
             internal CandidateRows(ReadOnlySpan<uint> rows,int count,ReadOnlySpan<uint> excluded=default)
             {
-                this.rows=rows; this.count=count; this.excluded=excluded; bits=present=0; offset=word=-1;
-                summary=CandidateWords(CandidateWords(count));
+                this.rows=rows; this.count=count; this.excluded=excluded;
+                bits=present=occupied=0; offset=group=word=-1;
+                summary=CandidateHeader(CandidateWords(count),out roots);
             }
             internal int Next() => rows.IsEmpty ? (++offset<count ? offset : -1) : Selected();
 
@@ -427,10 +449,23 @@ namespace Crossing
                 {
                     while (present==0)
                     {
-                        if (++offset>=summary) return -1;
-                        present=rows[offset];
+                        if(roots==0)
+                        {
+                            if (++offset>=summary) return -1;
+                            group=offset;
+                        }
+                        else
+                        {
+                            while(occupied==0)
+                            {
+                                if(++offset>=roots) return -1;
+                                occupied=rows[offset];
+                            }
+                            group=(offset<<5)+RidgeBits.TakeBit(ref occupied);
+                        }
+                        present=rows[roots+group];
                     }
-                    word=(offset<<5)+RidgeBits.TakeBit(ref present);
+                    word=(group<<5)+RidgeBits.TakeBit(ref present);
                     bits=rows[summary+word];
                     if (!excluded.IsEmpty) bits&=~excluded[word];
                 }
@@ -516,16 +551,18 @@ namespace Crossing
 
     internal static class RidgeBits
     {
+        // Each isolated bit has a unique top five bits after this
+        // de Bruijn multiply. Callers supply a nonempty word.
+        private static readonly byte[] positions={
+            0,1,28,2,29,14,24,3,30,22,20,15,25,17,4,8,
+            31,27,13,23,21,19,16,7,26,12,18,6,11,5,10,9
+        };
+
         internal static int TakeBit(ref uint bits)
         {
-            uint value=bits;
+            uint word=bits;
             bits&=bits-1;
-            int n=0;
-            if ((value&65535)==0) { n+=16; value>>=16; }
-            if ((value&255)==0) { n+=8; value>>=8; }
-            if ((value&15)==0) { n+=4; value>>=4; }
-            if ((value&3)==0) { n+=2; value>>=2; }
-            return (value&1)==0 ? n+1 : n;
+            return positions[unchecked((word^bits)*0x077cb531u)>>27];
         }
     }
 }

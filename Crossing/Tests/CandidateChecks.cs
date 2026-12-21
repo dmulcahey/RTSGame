@@ -168,6 +168,58 @@ namespace Crossing
                 return true;
             }
 
+            internal void CheckSparseRows()
+            {
+                uint all=uint.MaxValue;
+                for(int bit=0;bit<32;bit++)
+                {
+                    uint single=1u<<bit;
+                    if(RidgeBits.TakeBit(ref single)!=bit || single!=0 || RidgeBits.TakeBit(ref all)!=bit)
+                        throw new InvalidOperationException("Unstable low-bit order");
+                }
+                if(all!=0) throw new InvalidOperationException("Bit iteration did not terminate");
+                // Cross summary boundaries and a partial tail. Poison every
+                // borrowed word, then mix duplicate, out-of-order and masked rows.
+                foreach(int n in new[]{1,31,32,33,1024,1025,4096,4097,32768,32769,50000,65537})
+                {
+                    int data=CandidateWords(n);
+                    summary=CandidateHeader(data,out roots);
+                    if(n==50000 && roots!=2)
+                        throw new InvalidOperationException("A sparse query still scans every group");
+                    Words=summary+data;
+                    var rows=Enumerable.Repeat(uint.MaxValue,Words).ToArray();
+                    var excluded=new uint[data];
+                    var seen=new bool[n];
+                    void Fill(int i,bool omit)
+                    {
+                        uint bit=1u<<(i&31);
+                        Include(rows,i>>5,bit);
+                        if(omit) excluded[i>>5]|=bit;
+                        seen[i]=(excluded[i>>5]&bit)==0;
+                    }
+                    void Read()
+                    {
+                        var scan=new CandidateRows(rows,n,excluded);
+                        for(int i=0;i<n;i++)
+                            if(seen[i] && scan.Next()!=i)
+                                throw new InvalidOperationException($"Sparse candidate lost row {i} of {n}");
+                        if(scan.Next()!=-1) throw new InvalidOperationException("Stale sparse candidate");
+                    }
+                    width=height=1;
+                    heads=new int[1];
+                    Targets(rows,0,0,0);
+                    Read();
+                    for(int i=n-1;i>=0;i-=997) Fill(i,i%5==0);
+                    foreach(int i in new[]{0,1,31,32,1023,1024,4095,4096,32767,32768,n-1})
+                        if(i<n) Fill(i,false);
+                    Read();
+                    Targets(rows,0,0,0);
+                    Array.Clear(seen);
+                    Fill(n-1,false);
+                    Read();
+                }
+            }
+
             // Retained backing payload, including unused pool capacity.
             // No object headers, transient query stack or timing estimates.
             internal void CheckStorage(string label,int rectangles=0,int cornerCells=0)
@@ -393,6 +445,7 @@ namespace Crossing
         internal void CheckCandidateCells()
         {
             units.Clear();
+            new CandidateGrid().CheckSparseRows();
             var grid=new CandidateGrid();
             int west=RidgeLayout.OriginX-layout.Margin, east=RidgeLayout.OriginX+layout.Margin;
             int x=west+4*grid.Pitch, y=layout.Top+3*grid.Pitch;
