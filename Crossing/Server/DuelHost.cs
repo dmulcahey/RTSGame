@@ -392,8 +392,10 @@ namespace Crossing
 
             // Only consume complete fixed-size frames. A slow sender never blocks
             // simulation and a flooded connection cannot monopolize a tick.
-            public bool Receive(Duel? duel, int seat, out bool changed)
+            internal bool Receive(Duel? duel, int seat, out bool changed, int allowance = DuelOrders.Window)
             {
+                if (allowance < 1 || allowance > DuelOrders.Window)
+                    throw new ArgumentOutOfRangeException(nameof(allowance));
                 changed = false;
                 if (release != null || Disconnect.Length != 0) return false;
                 if (duel != match || duel != null &&
@@ -406,7 +408,7 @@ namespace Crossing
                     int frames = (pairTail.HasValue ? socket.Available : Available()) / DuelTransport.CommandBytes;
                     if (idle.ElapsedMilliseconds >= 6000) return Stop("idle");
                     if (frames != 0) idle.Restart();
-                    for (int i = 0; i < DuelOrders.Window && (pairTail.HasValue || frames > 0); i++)
+                    for (int i = 0; i < allowance && (pairTail.HasValue || frames > 0); i++)
                     {
                         // A pair consumes two decision slots. Keep its validated
                         // suffix ahead of all later frames across a budget cut

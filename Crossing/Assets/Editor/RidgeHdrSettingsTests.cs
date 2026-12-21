@@ -106,6 +106,11 @@ namespace Crossing.Editor
                 !RidgeUpscaling.Fits(default, Vector2Int.zero), "temporal size range");
             Check(RidgeUpscaling.Fits(UpscalerResolutionInfo.Fixed(hi), hi) &&
                 !RidgeUpscaling.Fits(UpscalerResolutionInfo.Fixed(hi), lo), "fixed temporal size");
+            string[] filters={RidgeMetalHistory.Temporal,RidgeMetalHistory.Automatic};
+            Check(RidgeMetalHistory.RestoreId(string.Empty,filters)==RidgeMetalHistory.Automatic &&
+                RidgeMetalHistory.RestoreId(string.Empty,new[]{RidgeMetalHistory.Temporal})==null &&
+                RidgeMetalHistory.RestoreId("unknown camera filter",filters)==null,
+                "native cameras restore URP auto and unknown filters are left alone");
             var empty=Array.Empty<string>();
             var live=new Local(empty,root);
             var rate=Local.Pacing;

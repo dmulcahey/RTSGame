@@ -100,7 +100,34 @@ class MetalClock(unittest.TestCase):
         self.assertIsNone(result["passCoverage"])
         self.assertEqual("untested", result["presentation"])
         self.rows[-1].update(gpuStart=19, gpuEnd=19.25)
-        self.assertIsNone(self.verify()["observedUnionMs"])
+        result = self.verify()
+        self.assertEqual((3, 750.), (result["uniqueTaggedBuffers"], result["observedUnionMs"]))
+
+    def test_overlapping_buffers_across_polls(self):
+        # A later poll starts first and overlaps the previous buffer. Another
+        # camera tags the first buffer again after a distinct nested interval.
+        self.rows[3].update(buffer=4, gpuStart=20.125, gpuEnd=20.25)
+        self.rows[6].update(buffer=5, gpuStart=19.875, gpuEnd=20.125)
+        self.rows[7].update(buffer=6, gpuStart=20, gpuEnd=20.25)
+        result = self.verify()
+        self.assertEqual((5, 625.), (result["uniqueTaggedBuffers"], result["observedUnionMs"]))
+        self.rows[7]["buffer"] = 5
+        result = self.verify()
+        self.assertIsNone(result["uniqueTaggedBuffers"])
+        self.assertEqual(625., result["observedUnionMs"])
+
+    def test_release_finished_intervals_at_next_issue(self):
+        self.info["ring"] = 2
+        # Same address may be reused exactly when its previous interval ends.
+        self.rows[-1].update(issued=20.25, event=20.25, gpuStart=20.25, gpuEnd=21.25)
+        result = self.verify()
+        self.assertEqual((3, 1500.), (result["uniqueTaggedBuffers"], result["observedUnionMs"]))
+        self.rows[-1].update(issued=2)
+        with self.assertRaisesRegex(ValueError, "capacity"):
+            self.verify()
+        self.rows[-1].update(issued=1)
+        with self.assertRaisesRegex(ValueError, "Reordered Metal ticket"):
+            self.verify()
 
     def test_invalid_evidence(self):
         for obj, changes in ((self.info, dict(requested=False, sealedTrace=False, failed=1, pending=1, mirrors=0,

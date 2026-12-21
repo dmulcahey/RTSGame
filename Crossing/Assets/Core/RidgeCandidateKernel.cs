@@ -41,9 +41,11 @@ namespace Crossing
         private readonly bool trace;
         internal readonly bool Serial;
         private int failed;
-        private long scalarWords,vectorWords,burstWords,combatWords,sightWords;
+        private long scalarWords,vectorWords,burstCombatWords,burstSightWords,combatWords,sightWords;
         internal long VectorWords => Interlocked.Read(ref vectorWords);
-        internal long BurstWords => Interlocked.Read(ref burstWords);
+        internal long BurstCombatWords => Interlocked.Read(ref burstCombatWords);
+        internal long BurstSightWords => Interlocked.Read(ref burstSightWords);
+        internal long BurstWords => BurstCombatWords+BurstSightWords;
         internal long CombatWords => Interlocked.Read(ref combatWords);
         internal long SightWords => Interlocked.Read(ref sightWords);
         internal bool Failed => Volatile.Read(ref failed)!=0;
@@ -84,7 +86,8 @@ namespace Crossing
 
         public override string ToString() =>
             $"candidate serial={Serial} failed={Failed} scalarWords={Interlocked.Read(ref scalarWords)} " +
-            $"vectorWords={VectorWords} burstWords={BurstWords} combatWords={CombatWords} sightWords={SightWords}";
+            $"vectorWords={VectorWords} burstWords={BurstWords} combatWords={CombatWords} sightWords={SightWords} " +
+            $"burstCombatWords={BurstCombatWords} burstSightWords={BurstSightWords}";
 
         private bool TryNative(int[] x,int[] y,int start,in Bounds bounds,out uint mask)
         {
@@ -154,7 +157,13 @@ namespace Crossing
                         if(TryNative(x,y,start,bounds,out uint result) &&
                             (!trace || (result&bits)==Scalar(x,y,start,bounds,bits)))
                         {
-                            if(trace) Interlocked.Increment(ref burstWords);
+                            // Attribute only successful packed words, after
+                            // the compiled marker and trace comparison pass.
+                            if(trace)
+                            {
+                                if(combat) Interlocked.Increment(ref burstCombatWords);
+                                else Interlocked.Increment(ref burstSightWords);
+                            }
                             return result&bits;
                         }
                         Interlocked.Exchange(ref failed,1);

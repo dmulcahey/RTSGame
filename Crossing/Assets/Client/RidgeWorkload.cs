@@ -131,6 +131,9 @@ namespace Crossing
         private double age,pollSeconds;
         private double PollInterval => settings[Local.PressurePoll]/1000d;
         private FrameTiming[]? samples;
+        private readonly ulong cpuFrequency;
+        internal enum GpuEvidence { Missing, Invalid, Unbounded, Consistent, Contradictory }
+        internal GpuEvidence GpuTiming { get; private set; }
         internal ulong TimingStamp { get; private set; }
         internal int PressureFrame => last.Frame;
         internal bool CpuValid { get; private set; }
@@ -163,17 +166,18 @@ namespace Crossing
         internal float Foliage => Scale(Math.Max(0,Math.Max(Gpu,Thermal)-settings[Local.FoliageGrace]));
         internal float Reflection => Scale(Math.Max(0,Gpu-settings[Local.MirrorGrace]));
 
-        internal RidgeWorkload(Local settings,bool live=false)
+        internal RidgeWorkload(Local settings,bool live=false,ulong cpuFrequency=0)
         {
             this.settings=settings;
             this.live=live;
+            this.cpuFrequency=cpuFrequency;
             Configure();
             settings.PresentationChanged+=Configure;
         }
 
         internal static RidgeWorkload Open(Local settings)
         {
-            var control=new RidgeWorkload(settings,true);
+            var control=new RidgeWorkload(settings,true,FrameTimingManager.GetCpuTimerFrequency());
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
             Application.quitting+=control.FlushSamples;
             Debug.Log($"Ridge workload adaptive={control.adaptive} memory={control.memory}");
@@ -187,23 +191,25 @@ namespace Crossing
         private int frames,polls,cpuCount,gpuCount,heatCount,memoryCount,warningCount,powerCount,lowPowerCount,trims;
         private int maxCpu,maxGpu,maxThermal,maxReclaim;
         private int missingStamp,repeatedStamp,oldStamp,freshStamp,mainRead,renderRead,waitRead,waitExceedsMain,gpuRead,overrun;
+        private int gpuUnbounded,gpuConsistent,gpuContradictory,gpuInvalid;
         private void CountTiming(in FrameTiming t)
         {
             if (t.frameStartTimestamp==0) { missingStamp++; return; }
             if (t.frameStartTimestamp==TimingStamp) { repeatedStamp++; return; }
             if (t.frameStartTimestamp<TimingStamp) { oldStamp++; return; }
             freshStamp++;
-            if (t.cpuMainThreadFrameTime>0) mainRead++;
-            if (t.cpuRenderThreadFrameTime>0) renderRead++;
-            if (t.cpuMainThreadPresentWaitTime>0) waitRead++;
-            if (t.cpuMainThreadPresentWaitTime>t.cpuMainThreadFrameTime) waitExceedsMain++;
-            if (t.gpuFrameTime>0) gpuRead++;
-            if (t.gpuFrameTime>settings[Local.Reduce]) overrun++;
+            if (Work(t.cpuMainThreadFrameTime)>0) mainRead++;
+            if (Work(t.cpuRenderThreadFrameTime)>0) renderRead++;
+            if (Work(t.cpuMainThreadPresentWaitTime)>0) waitRead++;
+            if (Work(t.cpuMainThreadPresentWaitTime)>t.cpuMainThreadFrameTime) waitExceedsMain++;
+            if (Work(t.gpuFrameTime)>0) gpuRead++;
+            if (Work(t.gpuFrameTime)>settings[Local.Reduce]) overrun++;
         }
         internal string TimingLog() =>
             $"Ridge timing fresh={freshStamp} missing={missingStamp} repeated={repeatedStamp} older={oldStamp} "+
             $"main={mainRead} render={renderRead} wait={waitRead} waitExceedsMain={waitExceedsMain} "+
-            $"gpu={gpuRead} gpuLongerThanReduction={overrun}";
+            $"gpu={gpuRead} gpuLongerThanReduction={overrun} gpuUnbounded={gpuUnbounded} "+
+            $"gpuConsistent={gpuConsistent} gpuContradictory={gpuContradictory} gpuInvalid={gpuInvalid}";
 
         private void CountSamples(bool polled)
         {
@@ -257,6 +263,7 @@ namespace Crossing
             warning.Configure(stages);
             pulse.Configure(stages);
             CpuValid=GpuValid=current=false;
+            GpuTiming=GpuEvidence.Missing;
             age=pollSeconds=0;
             Trim=false;
             if (!memory) lowMemory=trim=0;
@@ -322,17 +329,15 @@ namespace Crossing
             double dt=Math.Min(settings[Local.SampleCap]/1000d,elapsed);
             if (adaptive)
             {
-#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-                CountTiming(timing);
-#endif
                 Timing(timing,out double cpuMs,out double gpuMs);
                 CpuValid=dt>0 && cpuMs>0;
                 GpuValid=dt>0 && gpuMs>0;
                 double budget=fps>0 ? 1000d/fps : 0;
                 double highMs=settings[Local.OverBudget]/100d*budget, lowMs=settings[Local.UnderBudget]/100d*budget;
-                // Keep the dominant bottleneck when both timings are known.
-                // A missing channel can neither veto its peer nor recover itself.
-                bool cpuLimited=CpuValid && budget>0 && cpuMs>highMs && (!GpuValid || cpuMs>gpuMs);
+                // A GPU duration lacking a completion clock can inform its
+                // own trend but must not hide independently measured CPU load.
+                bool cpuLimited=CpuValid && budget>0 && cpuMs>highMs &&
+                    (GpuTiming!=GpuEvidence.Consistent || cpuMs>gpuMs);
                 bool gpuLimited=GpuValid && budget>0 && gpuMs>highMs && (!CpuValid || gpuMs>=cpuMs);
                 double window=budget>0 ? elapsed : 0;
                 cpu.Timed(settings,window,cpuMs,cpuLimited,CpuValid && cpuMs<lowMs,settings[Local.CpuSteps]);
@@ -377,19 +382,51 @@ namespace Crossing
 #endif
         }
 
-        internal bool Timing(in FrameTiming t,out double main,out double render)
+        private static double Work(double ms) => ms>0 && double.IsFinite(ms) ? ms : 0;
+
+        private GpuEvidence InspectGpu(in FrameTiming t)
         {
-            main=render=0;
+            if (t.gpuFrameTime==0) return GpuEvidence.Missing;
+            if (Work(t.gpuFrameTime)==0) return GpuEvidence.Invalid;
+            // Metal can span CPU frames and polling can be late. Use only
+            // the same record's CPU clock envelope, never a frame budget,
+            // expected delivery delay or a separate clock's epoch.
+            ulong complete=t.cpuTimeFrameComplete;
+            if (complete==0) return GpuEvidence.Unbounded;
+            if (complete<t.frameStartTimestamp || complete<t.firstSubmitTimestamp)
+                return GpuEvidence.Contradictory;
+            if (cpuFrequency==0) return GpuEvidence.Unbounded;
+            // Allow one tick for timestamp quantization. Unity can synthesize
+            // completion, so agreement alone does not prove GPU coverage.
+            double envelopeMs=(complete-t.frameStartTimestamp+1d)*1000d/cpuFrequency;
+            return t.gpuFrameTime<=envelopeMs ? GpuEvidence.Consistent : GpuEvidence.Contradictory;
+        }
+
+        internal bool Timing(in FrameTiming t,out double cpuMs,out double gpuMs)
+        {
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            CountTiming(t);
+#endif
+            cpuMs=gpuMs=0;
+            GpuTiming=GpuEvidence.Missing;
             if (t.frameStartTimestamp<=TimingStamp) return false;
             TimingStamp=t.frameStartTimestamp;
-            // cpuFrameTime includes pacing. Use finite active thread times
-            // only. A broken main-thread clock need not hide render work.
-            static double Work(double ms) => ms>0 && double.IsFinite(ms) ? ms : 0;
-            double wait=t.cpuMainThreadPresentWaitTime;
-            double active=wait>=0 ? Work(t.cpuMainThreadFrameTime-wait) : 0;
-            main=Math.Max(active,Work(t.cpuRenderThreadFrameTime));
-            render=Work(t.gpuFrameTime);
-            return main>0 || render>0;
+            // Unity 6000.7 Frame timing API counter reference: both thread
+            // counters already exclude presentation waits. Total frame time
+            // includes pacing. Never subtract the separate wait a second time.
+            cpuMs=Math.Max(Work(t.cpuMainThreadFrameTime),Work(t.cpuRenderThreadFrameTime));
+            GpuTiming=InspectGpu(t);
+            if (GpuTiming is GpuEvidence.Consistent or GpuEvidence.Unbounded) gpuMs=t.gpuFrameTime;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            switch (GpuTiming)
+            {
+                case GpuEvidence.Unbounded: gpuUnbounded++; break;
+                case GpuEvidence.Consistent: gpuConsistent++; break;
+                case GpuEvidence.Contradictory: gpuContradictory++; break;
+                case GpuEvidence.Invalid: gpuInvalid++; break;
+            }
+#endif
+            return cpuMs>0 || gpuMs>0;
         }
 
         internal void Present(ViewRig rig)
@@ -465,6 +502,7 @@ namespace Crossing
             FlushSamples();
 #endif
             CpuValid=GpuValid=current=Trim=false;
+            GpuTiming=GpuEvidence.Missing;
             settings.PresentationChanged-=Configure;
             if (listening) { Application.lowMemory-=LowMemory; listening=false; }
 #if UNITY_STANDALONE_OSX && !UNITY_EDITOR

@@ -63,13 +63,25 @@ namespace Crossing
             var injected=new Kernel(callback.Filter,false,true);
             var all=new Kernel.Bounds(0,0,int.MaxValue);
             uint control=scalar.Select(x,y,0,all,uint.MaxValue,false);
-            if(injected.Select(x,y,0,all,uint.MaxValue,false)!=control || injected.BurstWords!=1)
-                throw new InvalidOperationException("Valid callback rejected");
+            if(injected.Select(x,y,0,all,uint.MaxValue,false)!=control ||
+                injected.BurstSightWords!=1 || injected.BurstCombatWords!=0 ||
+                injected.Select(x,y,0,all,uint.MaxValue,true)!=control ||
+                injected.BurstCombatWords!=1 || injected.BurstWords!=2 ||
+                !injected.ToString().Contains("burstCombatWords=1 burstSightWords=1"))
+                throw new InvalidOperationException("Packed callback attributed to the wrong phase");
+            var quiet=new Kernel(callback.Filter,false,false);
+            var managed=new Kernel(callback.Filter,false,true);
+            if(quiet.Select(x,y,0,all,uint.MaxValue,true)!=control || quiet.BurstWords!=0 ||
+                injected.Select(x,y,0,all,2,true)!=(control&2) || injected.BurstWords!=2)
+                throw new InvalidOperationException("Untraced or single-candidate word counted as packed");
+            callback.Managed=true;
+            if(managed.Select(x,y,0,all,uint.MaxValue,true)!=control || !managed.Failed || managed.BurstWords!=0)
+                throw new InvalidOperationException("Uncompiled callback counted as packed combat");
             callback.Throw=true;
-            if(injected.Select(x,y,0,all,uint.MaxValue,false)!=control || !injected.Failed)
+            if(injected.Select(x,y,0,all,uint.MaxValue,false)!=control || !injected.Failed || injected.BurstWords!=2)
                 throw new InvalidOperationException("Worker failure did not recover the full word");
 
-            DuelChecks.CandidateKernelComparison();
+            DuelChecks.CandidateKernelComparison(new Callback().Filter);
         }
     }
 
@@ -106,28 +118,41 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        internal static void CandidateKernelComparison()
+        internal static void CandidateKernelComparison(Kernel.Processor callback)
         {
-            static Duel Open(bool serial)
+            static Duel Open(bool serial,Kernel.Processor? processor=null)
             {
                 var game=MatchFixtures.Create(4);
-                game.CandidateKernel=new Kernel(null,serial,true);
+                game.CandidateKernel=new Kernel(processor,serial,true);
                 CommitRoster(game);
                 game.StageEngagementComparison(false);
                 return game;
             }
-            var reference=Open(true);
+            var reference=Open(true,callback);
             var parallel=Open(false);
+            var bound=Open(false,callback);
             for(int i=0;i<2;i++)
             {
                 parallel.Step();
+                bound.Step();
                 reference.Step();
-                Require(parallel.SaveState().SequenceEqual(reference.SaveState()),"Candidate kernel changed state");
+                var expected=reference.SaveState();
+                Require(parallel.SaveState().SequenceEqual(expected) && bound.SaveState().SequenceEqual(expected),
+                    "Candidate kernel changed state");
                 for(int seat=0;seat<parallel.SeatCount;seat++)
-                    Require(SeatPacket(parallel.View(seat)).SequenceEqual(SeatPacket(reference.View(seat))),
+                {
+                    var view=SeatPacket(reference.View(seat));
+                    Require(SeatPacket(parallel.View(seat)).SequenceEqual(view) &&
+                        SeatPacket(bound.View(seat)).SequenceEqual(view),
                         $"Candidate kernel changed private view {seat}");
+                }
             }
             var actual=parallel.CandidateKernel;
+            var packed=bound.CandidateKernel;
+            Require(!packed.Failed && packed.BurstCombatWords>0 && packed.BurstCombatWords<=packed.CombatWords &&
+                packed.BurstSightWords>0 && packed.BurstSightWords<=packed.SightWords &&
+                actual.BurstWords==0 && reference.CandidateKernel.BurstWords==0,
+                "Wrong callback counts for live combat, sight, host or serial execution");
             Require(actual.CombatWords>0 && actual.SightWords>0 &&
                 (!Vector128.IsHardwareAccelerated || actual.VectorWords>0) && reference.CandidateKernel.VectorWords==0,
                 "Missing real combat, sight or serial control");

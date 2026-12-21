@@ -8,6 +8,7 @@ using UnityEngine;
 using Object = UnityEngine.Object;
 using Stage = Crossing.RidgeWorkload.Stage;
 using Pressure = Crossing.RidgeWorkload.Pressure;
+using GpuEvidence = Crossing.RidgeWorkload.GpuEvidence;
 
 namespace Crossing.Editor
 {
@@ -39,6 +40,7 @@ namespace Crossing.Editor
             var tests=new RidgeWorkloadTests();
             tests.SeparateSignalsProtectTheReferenceAndFloors();
             tests.RepeatedTimingAndPresentWaitAreNotNewCpuWork();
+            tests.CompletionEvidenceIsLocalToTheGpuSample();
             tests.ChannelsLoseAndRecoverTimingIndependently();
             tests.NativeReadingsExpireAndRecoverIndependently();
             tests.MemoryStagesRespectHintsAndRebound();
@@ -342,13 +344,75 @@ namespace Crossing.Editor
         public void RepeatedTimingAndPresentWaitAreNotNewCpuWork()
         {
             using var c=new RidgeWorkload(new Local(new[]{"-ridge-workload","adaptive"}));
-            var frame=new FrameTiming { frameStartTimestamp=42, cpuFrameTime=31,
-                cpuMainThreadFrameTime=28, cpuMainThreadPresentWaitTime=20, cpuRenderThreadFrameTime=6, gpuFrameTime=9 };
-            Check(c.Timing(frame,out double cpu,out double gpu) && cpu==8 && gpu==9,
-                "Present wait was counted as work.");
+            // A retained NativeGraphicsJobs frame. Unity's main thread
+            // counter already excludes its longer target-frame wait.
+            var frame=new FrameTiming { frameStartTimestamp=1, cpuFrameTime=16.66175,
+                cpuMainThreadFrameTime=3.874125, cpuMainThreadPresentWaitTime=11.586625 };
+            Check(c.Timing(frame,out double cpu,out double gpu) && cpu==frame.cpuMainThreadFrameTime && gpu==0,
+                "Present wait erased active CPU work.");
             Check(!c.Timing(frame,out cpu,out gpu) && cpu==0 && gpu==0,"Duplicate sample accepted.");
-            frame.frameStartTimestamp=41;
+            frame.frameStartTimestamp++;
+            frame.cpuMainThreadPresentWaitTime=frame.cpuMainThreadFrameTime/2;
+            Check(c.Timing(frame,out cpu,out _) && cpu==frame.cpuMainThreadFrameTime,
+                "Shorter Present wait was subtracted twice.");
+            frame.frameStartTimestamp++;
+            frame.cpuMainThreadPresentWaitTime=double.NaN;
+            frame.cpuRenderThreadFrameTime=frame.cpuMainThreadFrameTime*2;
+            Check(c.Timing(frame,out cpu,out _) && cpu==frame.cpuRenderThreadFrameTime,
+                "Invalid wait time hid independent render work.");
+            frame.frameStartTimestamp--;
             Check(!c.Timing(frame,out _,out _),"Out-of-order sample accepted.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void CompletionEvidenceIsLocalToTheGpuSample()
+        {
+            const ulong ticksPerMs=1000, frequency=ticksPerMs*1000;
+            const double busy=2000d/Target;
+            var settings=new Local(Array.Empty<string>());
+            using var c=new RidgeWorkload(settings,cpuFrequency:frequency);
+            int longMs=settings[Local.Restore]+settings[Local.Reduce];
+            var sample=Timing(1,busy,longMs);
+            sample.cpuFrameTime=busy;
+            sample.cpuTimeFrameComplete=sample.frameStartTimestamp+(ulong)longMs*ticksPerMs;
+            Check(c.Timing(sample,out double cpu,out double gpu) && cpu==busy && gpu==longMs &&
+                c.GpuTiming==GpuEvidence.Consistent,"Long GPU work clipped to CPU frame time or a policy threshold.");
+            sample.frameStartTimestamp+=ticksPerMs;
+            Check(c.Timing(sample,out cpu,out gpu) && cpu==busy && gpu==0 &&
+                c.GpuTiming==GpuEvidence.Contradictory,"GPU duration exceeding its completion envelope accepted.");
+            sample.frameStartTimestamp++;
+            sample.cpuTimeFrameComplete=sample.frameStartTimestamp-1;
+            Check(c.Timing(sample,out cpu,out gpu) && cpu==busy && gpu==0 &&
+                c.GpuTiming==GpuEvidence.Contradictory,"Reversed clock poisoned the CPU or admitted GPU work.");
+            sample.frameStartTimestamp++;
+            sample.cpuTimeFrameComplete=0;
+            Check(c.Timing(sample,out cpu,out gpu) && cpu==busy && gpu==longMs &&
+                c.GpuTiming==GpuEvidence.Unbounded,"A missing completion was mistaken for a clock contradiction.");
+            using var unknown=new RidgeWorkload(settings);
+            sample.cpuTimeFrameComplete=sample.frameStartTimestamp+1;
+            Check(unknown.Timing(sample,out _,out gpu) && gpu==longMs &&
+                unknown.GpuTiming==GpuEvidence.Unbounded,"A timer frequency was invented.");
+            sample.frameStartTimestamp++;
+            sample.gpuFrameTime=double.PositiveInfinity;
+            Check(c.Timing(sample,out cpu,out gpu) && cpu==busy && gpu==0 &&
+                c.GpuTiming==GpuEvidence.Invalid,"Malformed GPU result became evidence.");
+
+            int reduce=Steps(Local.Reduce);
+            foreach (bool absent in new[]{false,true})
+            {
+                using var signal=new RidgeWorkload(settings,cpuFrequency:frequency);
+                for (int i=0;i<reduce;i++)
+                {
+                    var high=Timing(signal.TimingStamp+1,busy,longMs);
+                    high.cpuTimeFrameComplete=absent ? 0 : high.frameStartTimestamp+ticksPerMs;
+                    signal.Observe(Step,high,Target,null);
+                }
+                Check(signal.Cpu==1 && signal.CpuValid && signal.GpuValid==absent,
+                    "Unbounded or contradictory GPU results suppressed valid CPU pressure.");
+                if (!absent) Check(signal.Gpu==0 && signal.Resolution==1,"A contradicted GPU forced a reduction.");
+            }
         }
 
 #if UNITY_INCLUDE_TESTS

@@ -38,6 +38,29 @@ namespace Crossing
         internal int Generation { get; private set; }
         internal bool Reset { get; private set; }
         internal const string Temporal="apple.metalfx-temporal";
+        internal const string Automatic="unity.auto";
+
+        // At native scale URP can start without an active upscaler. Its
+        // camera path then resolves the automatic spatial filter. Restore
+        // that same choice after borrowing the pipeline for this lens.
+        internal static string? RestoreId(string name, IReadOnlyList<string> available)
+        {
+            string? id=null;
+            for (int i=0;i<available.Count;i++)
+            {
+                string key=available[i];
+                if (name.Length==0)
+                {
+                    if (key==Automatic) return key;
+                    continue;
+                }
+                if (!UpscalerRegistry.s_RegisteredUpscalers.TryGetValue(key,out var row) ||
+                    row.DisplayName!=name) continue;
+                if (id!=null) return null; // Ambiguous third-party display name.
+                id=key;
+            }
+            return id;
+        }
 
         internal RidgeMetalHistory(Camera camera)
         {

@@ -827,7 +827,7 @@ internal static partial class NetworkChecks
             StampPacket(view, ++tick);
             for (int i = 0; i < count; i++)
             {
-                var hit = first.Events[i];
+                var hit = first.Events[i % first.Events.Length];
                 hit.Tick = tick;
                 hit.Serial = ++serial;
                 view.Events[i] = hit;
@@ -842,12 +842,19 @@ internal static partial class NetworkChecks
         {
             Require(first.Events.Length == 70 && writer.Send(Batch(first.Events.Length)) &&
                 gate.Entered.Task.Wait(2000), "overflow probe did not block its first volley");
+            // Reserve ticks for the last slot and its overflow. Repeating a small
+            // volley once per tick at wider capacities would test age expiry
+            // before reaching either the writer's or the reader's count limit.
+            int fillTicks = BattleEvent.Lifetime - tick - 2;
+            int fill = Math.Max(first.Events.Length, (BattleEvent.Backlog - 1 - serial + fillTicks - 1) / fillTicks);
+            Require(fill <= BattleEvent.Limit, "overflow probe cannot fill the backlog inside a cue lifetime");
             while (serial < BattleEvent.Backlog - 1)
-                Require(writer.Send(Batch(Math.Min(first.Events.Length, BattleEvent.Backlog - 1 - serial))),
+                Require(writer.Send(Batch(Math.Min(fill, BattleEvent.Backlog - 1 - serial))),
                     "sender rejected a batch within its advertised capacity");
             Require(serial == BattleEvent.Backlog-1 && writer.Send(Batch(1)) &&
                 serial == BattleEvent.Backlog, "last event slot lost");
             var extra = Batch(1);
+            Require(tick <= BattleEvent.Lifetime, "overflow probe expired its first volley by age");
             extra.Winner = 0;
             if (!server)
             {

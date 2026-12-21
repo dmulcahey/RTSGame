@@ -1,5 +1,7 @@
 """Validate the real offscreen player after Unity exits."""
+from collections import Counter
 import csv
+from heapq import heappop, heappush
 from itertools import groupby, islice, zip_longest
 import json
 from math import isfinite
@@ -116,6 +118,52 @@ def _markers(reader):
         yield r
 
 
+class _TaggedBuffers:
+    """Sweep observed GPU endpoints, bounded by the native in-flight ring."""
+
+    def __init__(self, ring):
+        self.ring = ring
+        self.pending = set()
+        self.edges = []
+        self.active = Counter()
+        self.issued = self.start = self.union = 0.
+        self.distinct = 0
+        self.ambiguous = False
+
+    def advance(self, issued):
+        # Only ticket issue is ordered. A subsequent GPU start cannot precede
+        # this host timestamp. Finish equal-time ends before accepting starts.
+        require(issued >= self.issued, "Reordered Metal ticket issue")
+        self.issued = issued
+        while self.edges and self.edges[0][:2] < (issued, True):
+            when, entering, uid = heappop(self.edges)
+            token = uid[1]
+            if entering:
+                if not self.active:
+                    self.start = when
+                # A token can be recycled after retirement. Overlapping
+                # lifetimes for the same token leave its identity unresolved.
+                self.ambiguous |= token in self.active
+                self.active[token] += 1
+            else:
+                self.pending.remove(uid)
+                self.active[token] -= 1
+                if not self.active[token]:
+                    del self.active[token]
+                if not self.active:
+                    self.union += when - self.start
+
+    def observe(self, row):
+        self.advance(row["issued"])
+        uid = row["uid"]
+        if uid not in self.pending:
+            require(len(self.pending) < self.ring, "Metal intervals exceed outstanding ticket capacity")
+            self.pending.add(uid)
+            heappush(self.edges, (row["gpuStart"], True, uid))
+            heappush(self.edges, (row["gpuEnd"], False, uid))
+            self.distinct += 1
+
+
 def clock(folder, player, cycles):
     """Match each live Watch poll to its submitted camera pairs in bounded space."""
     info = json.loads(read(folder / "gpu-info.json"), object_pairs_hook=unique)
@@ -132,12 +180,11 @@ def clock(folder, player, cycles):
             player[9].startswith(f"graphics={info.get('mode')} "), "Stale Metal player or dimensions")
     paths = (folder / "frames.csv", folder / "metal.csv")
     require(all(p.is_file() and not p.is_symlink() for p in paths), "Missing Metal trace or polls")
-    events = polls = mirrors = paired = split = distinct = shared = 0
+    events = polls = mirrors = paired = split = shared = 0
     last_cycle = last_frame = poll = -1
     previous = set()
-    registry = uid = None
-    ordered = True
-    union = last_start = last_finish = last_end = 0.
+    registry = None
+    buffers = _TaggedBuffers(info["ring"])
     with (paths[0].open(encoding="utf-8-sig", newline="") as frames,
           paths[1].open(encoding="utf-8-sig", newline="") as markers):
         groups = groupby(_markers(csv.DictReader(markers)), lambda r: (r["name"], r["stage"], r["i"], r["frame"]))
@@ -159,15 +206,7 @@ def clock(folder, player, cycles):
                 require(registry in (None, r["registry"]), "Metal device changed")
                 registry = r["registry"]
                 require(r["camera"] != "primary" or [r["width"], r["height"]] == size, "Changed primary dimensions")
-                if r["uid"] != uid:
-                    start, end = r["gpuStart"], r["gpuEnd"]
-                    # Count observed intervals only. Unordered starts or ambiguous
-                    # duplicate times cannot establish a streaming union.
-                    ordered &= start >= last_start and (start, end) != (last_start, last_finish)
-                    union += max(0., end - max(start, last_end))
-                    last_start, last_finish, last_end = start, end, max(end, last_end)
-                    distinct += 1
-                    uid = r["uid"]
+                buffers.observe(r)
             for a, b in zip(pair[::2], pair[1::2], strict=True):
                 require((a["edge"], b["edge"]) == ("before", "after") and
                         all(a[k] == b[k] for k in ("camera", "width", "height")), "Unmatched Metal camera edges")
@@ -181,8 +220,9 @@ def clock(folder, player, cycles):
             last_cycle, last_frame = cycle, frame
     require(last_cycle == cycles and events > 0 and (events, polls, mirrors) ==
             (info["events"], info["polls"], info["mirrors"]), "Incomplete Metal trace counts")
+    buffers.advance(float("inf"))
     return dict(events=events, polls=polls, cyclesIncludingWarmup=last_cycle+1, mirrors=mirrors,
                 sameBufferPairs=paired, splitBufferPairs=split, adjacentPollsSharingBuffers=shared,
-                uniqueTaggedBuffers=distinct if ordered else None, observedUnionMs=union*1000 if ordered else None,
+                uniqueTaggedBuffers=None if buffers.ambiguous else buffers.distinct, observedUnionMs=buffers.union*1000,
                 fullFrameGpuMs=None, passCoverage=None, presentation="untested", mode=info["mode"],
                 target=size, device=info["device"])

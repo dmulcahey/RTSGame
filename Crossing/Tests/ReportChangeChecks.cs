@@ -427,41 +427,56 @@ internal static partial class NetworkChecks
             Require(peer.Receive(game,0,out var applied) && !applied,"initial ack");
             return peer.Acknowledged == 1;
         },"initial ack");
-        void Frames(int n) => Wait(() => socket.Available >= n*DuelTransport.CommandBytes, $"queued frames {n}");
         for (int i=1;i<=delayed;i++)
         {
             game.Step();
             Require(peer.Send(game.View(0)), "held state");
-            Frames(i);
-            Require(link.Latest?.Tick == game.Tick && link.SubmittedOrders == 0 && !link.Closed, "ack drift");
+            Wait(() => link.Latest?.Tick == game.Tick && socket.Available >= i*DuelTransport.CommandBytes,
+                $"queued acknowledgement {i}");
+            Require(link.SubmittedOrders == 0 && !link.Closed, "ack drift");
         }
         Require(peer.SentChanges == policy.Depth,
             "held acknowledgement did not reuse exactly its bounded history");
         int cap = DuelOrders.Window;
         var before = game.Operation;
+        // Hold decisions for the entire window, but let TCP drain between
+        // submissions. The kernel need only buffer the pulses and one command.
+        Directive Order(int n) => new Directive(Maneuver.Reserve,0,n%RidgeStanding.ReserveMax);
         for (int n=1;n<=cap;n++)
         {
-            Require(link.Send(new Directive(Maneuver.Reserve,0,n%100),out long seq) && seq==n, $"send {n}");
-            if (n%RidgeCapacity.Wire.Orders==0) Frames(delayed+n);
+            Require(link.Send(Order(n),out long seq) && seq==n, $"send {n}");
+            if (n%RidgeCapacity.Wire.Orders!=0 && n!=cap) continue;
+            if (n==RidgeCapacity.Wire.Orders)
+            {
+                Wait(() => socket.Available >= (delayed+1)*DuelTransport.CommandBytes, "first queued command");
+                Require(peer.Receive(game,0,out bool applied,delayed) && !applied && peer.ReceivedOrders==0,
+                    "poll exceeded its acknowledgement allowance");
+            }
+            Wait(() => {
+                Require(peer.Receive(game,0,out _), $"admission {n} {peer.Disconnect}");
+                return peer.ReceivedOrders==n;
+            }, $"receive through {n}");
         }
-        Require(!link.Send(new Directive(Maneuver.Reserve,0,77)), "accepted a new command above window");
+        Require(peer.Acknowledged==delayed+1 && peer.ReportDue && !link.TryReadReceipt(out _) && !link.Closed,
+            "delayed pulse or pending decisions lost");
+        Require(!link.Send(Order(cap+1),out long refused) && refused==0 && link.SubmittedOrders==cap,
+            "accepted a new command above window");
+        long decided=peer.LastDecision;
         Require(link.Retry(1), "accepted retry missing");
-        Frames(delayed+cap+1);
-        Require(peer.Receive(game,0,out var changed) && changed && peer.ReceivedOrders < cap,
-            "first poll disconnected or exceeded its budget");
         Wait(() => {
-            Require(peer.Receive(game,0,out _), "deferred pulse or retry disconnected");
-            return peer.ReceivedOrders == cap && socket.Available < DuelTransport.CommandBytes;
-        }, "deferred commands did not drain");
-        Require(game.Operation-before==cap,"admission order or repeated execution");
+            Require(peer.Receive(game,0,out bool changed) && !changed, "oldest retry disconnected or reapplied");
+            return peer.LastDecision>decided;
+        }, "oldest retry did not drain");
+        Require(peer.ReceivedOrders==cap && game.Operation-before==cap,"admission order or repeated execution");
         Require(peer.Send(game.View(0)), "decisions");
         for(int n=1;n<=cap;n++)
         {
             OrderReceipt r=default;
             Wait(() => link.TryReadReceipt(out r), $"decision {n}");
-            Require(r.Sequence==n && r.Result.Seat==0 && r.Result.Stage==RidgeOrderStage.Accepted, "unexpected decision");
+            Require(r.Sequence==n && r.Order.Equals(Order(n)) && r.Result.Seat==0 &&
+                r.Result.Stage==RidgeOrderStage.Accepted, "unexpected decision");
         }
-        Require(!link.TryReadReceipt(out _) && !link.Closed, "extra receipt");
+        Require(!link.TryReadReceipt(out _) && !link.Retry(1) && !link.Closed, "extra receipt or stale retry");
         Console.WriteLine($"PASS bounded polls, {delayed} delayed acknowledgements, {cap} ordered decisions and one retry");
     }
 }

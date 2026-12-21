@@ -97,8 +97,7 @@ namespace Crossing
                 {
                     // Save the actual prior selection. An unknown third-party
                     // filter cannot be safely restored or temporarily replaced.
-                    foreach (var row in UpscalerRegistry.s_RegisteredUpscalers)
-                        if (row.Value.DisplayName == urp.activeUpscalerName) { previous = row.Key; break; }
+                    previous = RidgeMetalHistory.RestoreId(urp.activeUpscalerName, urp.availableUpscalerIds);
                     if (previous != null)
                     {
                         owner = urp;
@@ -112,9 +111,11 @@ namespace Crossing
                             return;
                         }
                         RestoreFilter();
+                        Description = "Spatial (MetalFX not registered)";
                     }
+                    else Description = "Spatial (cannot restore camera filter)";
                 }
-                Description = "Temporal selection unavailable";
+                else Description = "Spatial (URP unavailable)";
                 Retire();
             }
             catch { End(); throw; }

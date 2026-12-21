@@ -666,20 +666,27 @@ internal static partial class NetworkChecks
         }
         // Leave just one slot for a pair, followed by its two exact retries
         // and a fresh order. A complete frame survives an orderly half-close.
-        frame.SetLength(0);
-        for (int i=1;i<DuelOrders.Window;i++)
-            DuelTransport.WriteCommand(encode,report.Epoch,0,new Directive((Maneuver)DuelWire.Pulse));
-        encode.Write(pair);
         encode.Write(pair);
         DuelTransport.WriteCommand(encode,report.Epoch,3,new Directive(Maneuver.Stop,second.Unit));
         frame.WriteTo(stream);
         client.Client.Shutdown(SocketShutdown.Send);
-        Wait(()=>socket.Available==frame.Length,"formation budget burst");
-        Require(peer.Receive(game,0,out _) && peer.ReceivedOrders==1 && log.InputCount==1,
-            "pair exceeded per-poll command budget");
+        Wait(()=>socket.Available>=DuelTransport.CommandBytes,"first formation pair");
+        foreach (int invalid in new[]{-1,0,DuelOrders.Window+1})
+        {
+            try { peer.Receive(game,0,out _,invalid); }
+            catch (ArgumentOutOfRangeException error) when (error.ParamName=="allowance") { continue; }
+            throw new InvalidOperationException($"Accepted invalid poll allowance {invalid}");
+        }
+        Require(peer.ReceivedOrders==0 && log.InputCount==0,"invalid allowance consumed a command");
+        Require(peer.Receive(game,0,out bool split,allowance:1) && split &&
+            peer.ReceivedOrders==1 && log.InputCount==1,"pair exceeded per-poll command budget");
         game.Step();
-        Require(peer.Receive(game,0,out _) && peer.ReceivedOrders==3 && log.InputCount==3 &&
-            !peer.Receive(game,0,out _),"pair tail, exact retry or disconnect fence lost");
+        Wait(()=>{
+            Require(peer.Receive(game,0,out _,DuelOrders.Window),"pair tail or exact retry lost");
+            return peer.ReceivedOrders==3;
+        },"fresh order after split pair");
+        Wait(()=>!peer.Receive(game,0,out _),"formation half-close");
+        Require(peer.Disconnect=="input closed" && log.InputCount==3,"pair retry or disconnect fence lost");
         var replay=RecordedMatch.Read(log.Capture().Encode());
         replay.Verify();
         Require(game.SaveState().SequenceEqual(replay.Fork(game.Tick).SaveState()),"split pair restore drift");

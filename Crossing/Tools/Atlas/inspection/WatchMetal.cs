@@ -118,7 +118,8 @@ namespace Crossing
                     {
                         if (RenderPipelineManager.currentPipeline is not UniversalRenderPipeline urp)
                             throw new InvalidOperationException("Missing URP camera.");
-                        savedUpscaler=Framework().activeUpscaler?.upscalerId ?? "unity.auto";
+                        savedUpscaler=RidgeMetalHistory.RestoreId(urp.activeUpscalerName,urp.availableUpscalerIds)
+                            ?? throw new InvalidOperationException("Cannot restore the active URP camera filter.");
                         RidgeMetalHistory.Select(urp,pipeline,RidgeMetalHistory.Temporal,.5f);
                     }
                     history.Arm(data);
