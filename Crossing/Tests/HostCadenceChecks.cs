@@ -27,18 +27,19 @@ namespace Crossing
             for (int i = 0; i < 4; ++i)
             {
                 now = Math.Max(now, clock.Next);
-                clock.Advance(now);
+                clock.Advance(now,0);
                 Require(clock.Stride == 1, "One stall exhausted normal reporting");
             }
             Require(clock.LostClock == 6 * step && output.ToString() == "", "Single-stall accounting");
             for (int i = 1; i <= 8; ++i)
             {
-                clock.Advance(clock.Next + step);
+                clock.Advance(clock.Next + step,0);
                 Require(clock.Stride == (i < 4 ? 1 : i < 8 ? 2 : 4), "Premature or missing overload response");
             }
 
             // Same number of eligible reports, first on coinciding ticks,
             // then offset per seat. Exclude mandatory publications here.
+            CheckDelayedWakeups();
             CadenceFences(clock);
             var game = Match(solo:true);
             for (int seat = 0; seat < RidgeMap.Players; seat++) clock.Reported(seat, game.Tick, clock.Next);
@@ -47,7 +48,7 @@ namespace Crossing
             for (int tick = 1; tick <= 24; ++tick)
             {
                 game.Step();
-                clock.Advance(clock.Next + step);
+                clock.Advance(clock.Next + step,0);
                 int work = 0;
                 for (int seat = 0; seat < RidgeMap.Players; seat++)
                 {
@@ -64,11 +65,11 @@ namespace Crossing
             }
             Require(total == aligned && total == 12 && peak == 1 && alignedPeak == 2, "Staggered seat work");
             Console.WriteLine($"PASS Cadence aligned={aligned}/{alignedPeak} offset={total}/{peak} reports/peak over 24 ticks");
-            for (int i = 0; i < 3; ++i) clock.Advance(clock.Next);
-            clock.Advance(clock.Next + step/2);
+            for (int i = 0; i < 3; ++i) clock.Advance(clock.Next,0);
+            clock.Advance(clock.Next + step/2,0);
             for (int i = 1; i <= 8; ++i)
             {
-                clock.Advance(clock.Next);
+                clock.Advance(clock.Next,0);
                 Require(clock.Stride == (i < 4 ? 4 : i < 8 ? 2 : 1), "Recovery hysteresis");
             }
             var lines = output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
@@ -91,6 +92,35 @@ namespace Crossing
             PressureTrace("reinforcements", 10, 210);
             PressureTrace("AI", 16, 145);
             PressureTrace("combat-checkpoint", 12, 250);
+        }
+
+        private static void CheckDelayedWakeups()
+        {
+            // Reproduce a host that finishes well before its deadlines but
+            // repeatedly wakes ~11 ms late at 30 Hz. Separate busy neighbors.
+            const long step = 300;
+            var clock = new HostCadence(Duel.Rate * step);
+            for (int i = 0; i < 8; ++i) clock.Advance(clock.Next + step,0);
+            clock.Advance(clock.Next,0);
+            for (int i = 0; i < 8; ++i) clock.Advance(clock.Next + step / 3,0);
+            Require(clock.Stride == 4,"A busy host recovered without headroom");
+            for (int i = 0; i < 8; ++i) clock.Advance(clock.Next + step / 3,step / 4);
+            Require(clock.Stride == 4,"An insufficient wait counted as headroom");
+            // Even a requested wait must not excuse a missed tick.
+            for (int i = 0; i < 3; ++i) clock.Advance(clock.Next + step / 3,step / 2);
+            clock.Advance(clock.Next + step,step / 2);
+            Require(clock.Stride == 4,"A full tick of lag counted toward recovery");
+            clock.Advance(clock.Next,0);
+            clock.Advance(clock.Next + step / 2,0);
+            long lost = clock.LostClock;
+            for (int i = 1; i <= 8; ++i)
+            {
+                long due = clock.Next;
+                clock.Advance(due + step / 3,step / 2);
+                Require(clock.Stride == (i < 4 ? 4 : i < 8 ? 2 : 1) &&
+                    clock.Next == due + step && clock.LostClock == lost,
+                    "Timer delay prevented normal reporting or moved a deadline");
+            }
         }
 
         private static void CadenceFences(HostCadence clock)
@@ -166,9 +196,11 @@ namespace Crossing
             int polls = duration + 20;
             for (int i = 0; i < polls; ++i)
             {
-                now = Math.Max(next, now + (i < duration ? cost : budget / 2));
+                long ready = now + (i < duration ? cost : budget / 2);
+                long left = next - ready;
+                now = Math.Max(next, ready);
                 next = Math.Max(next + budget, now - 2 * budget);
-                clock.Advance(now);
+                clock.Advance(now,left);
                 Require(clock.Next == next, "Changed fixed-step scheduling");
                 peakStride = Math.Max(peakStride, clock.Stride);
                 if (game.Solo) { game.Think(1); reference.Think(1); }

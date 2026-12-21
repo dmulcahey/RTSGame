@@ -146,18 +146,23 @@ namespace Crossing
             var pending = new bool[RidgeMap.Players];
             game.OrderChanged += result => { if ((uint)result.Seat < pending.Length) pending[result.Seat] = true; };
             var stride = new int[polls];
+            var lag = new long[polls];
+            var left = new long[polls];
             int reports = 0, recovered = -1;
             long start = timed ? Stopwatch.GetTimestamp() : 0, now = 0, released = 0, elapsed = 0;
             for (int i=0; i<polls; i++)
             {
                 long due = i < blocked ? now + step * 2 : cadence.Next;
+                // The forced stall represents busy service, never idle time.
+                if (i >= blocked) left[i] = cadence.Next - (timed ? Stopwatch.GetTimestamp() - start : now);
                 if (timed)
                 {
                     while ((now = Stopwatch.GetTimestamp() - start) < due)
                         Thread.Sleep((int)Math.Ceiling((due - now) * 1000.0 / frequency));
                 }
                 else now = Math.Max(now,due);
-                cadence.Advance(now);
+                lag[i] = now - cadence.Next;
+                cadence.Advance(now,left[i]);
                 stride[i] = cadence.Stride;
                 game.Step();
                 for (int seat=0; seat<RidgeMap.Players; seat++)
@@ -180,15 +185,16 @@ namespace Crossing
                 }
             }
             Advance(reference,polls);
-            Require(stride[blocked-1] == 4 && cadence.Stride == 1 && recovered > blocked &&
-                reports < polls * RidgeMap.Players && through[0] == game.WatchSerials.West &&
-                through[1] == game.WatchSerials.East && !pending.Any(p => p) &&
-                game.SaveState().SequenceEqual(reference.SaveState()),"Host failed to recover after forced stalls");
             var recovery = JsonSerializer.Serialize(new {
-                blocked, polls, frequency, step, stride, cadence.LostClock, reports, recovered, elapsed,
+                blocked, polls, frequency, step, stride, lag, left, cadence.LostClock, reports, recovered, elapsed,
                 game.WatchSerials.West, game.WatchSerials.East
             });
             if (timed) Console.WriteLine("CONTENTION_PRESSURE " + recovery);
+            Require(stride[blocked-1] == 4 && cadence.Stride == 1 && recovered > blocked &&
+                reports < polls * RidgeMap.Players, "Host failed to recover after forced stalls: " + recovery);
+            Require(through[0] == game.WatchSerials.West && through[1] == game.WatchSerials.East &&
+                !pending.Any(p => p), "Pending authority after forced stalls");
+            Require(game.SaveState().SequenceEqual(reference.SaveState()),"Host state changed after forced stalls");
         }
     }
 }

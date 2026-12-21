@@ -159,7 +159,7 @@ namespace Crossing
                 if (duel.Winner != -1) return;
                 long left = cadence.Next - clock.ElapsedTicks;
                 if (left > 0) Thread.Sleep((int)Math.Ceiling(left * 1000.0 / Stopwatch.Frequency));
-                cadence.Advance(clock.ElapsedTicks);
+                cadence.Advance(clock.ElapsedTicks,left);
                 changed = false;
                 for (int seat = 0; seat < players.Count && duel.Winner == -1; seat++)
                 {

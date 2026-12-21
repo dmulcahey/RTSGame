@@ -30,7 +30,7 @@ namespace Crossing
 
         // Call once per input poll after sleeping, even when paused. Preserve
         // the original two-step catch-up bound and account for discarded lag.
-        internal void Advance(long now)
+        internal void Advance(long now,long leftBeforeWait)
         {
             polls++;
             long lag = now - Next;
@@ -43,7 +43,12 @@ namespace Crossing
             if (lag < step) late = 0;
             else if (now - previous >= step) late = Math.Min(late + 1, 2 * Window);
             previous = now;
-            early = lag <= step / 4 ? early + 1 : 0;
+            // A late wakeup can follow a mostly idle poll. Count that headroom
+            // toward recovery only when the wakeup missed less than a whole
+            // tick. A busy poll still has to meet the original quarter-step cut.
+            long margin = step / 4;
+            bool rested = leftBeforeWait > margin && lag < step;
+            early = lag <= margin || rested ? early + 1 : 0;
             if (late == 2 * Window && Stride != 4)
             {
                 Stride = 4;
