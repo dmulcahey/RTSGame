@@ -136,12 +136,12 @@ namespace Crossing
 
         // Call beside FrameShops after resolving this observer's visibility.
         // Inactive roots also stop normal lift and cart updates.
-        internal static void DrawHome(GameObject? root, Camera lens, float seconds)
+        internal static void DrawHome(GameObject? root, RidgePlanting.Submissions plants, float seconds)
         {
             if(root != null && root.activeInHierarchy && root.TryGetComponent<RidgeSettlements>(out var site))
             {
                 site.PresentLifts(seconds);
-                site.stands.Draw(lens);
+                plants.Add(site.stands);
             }
         }
 

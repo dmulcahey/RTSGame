@@ -8,10 +8,10 @@ namespace Crossing
     // These are the same authored prefab meshes as the courtyard trees.
     // There are too many individual hillside plants for a Renderer per
     // sprig. Use RidgeCompany's instanced path with immutable site poses.
-    internal sealed class RidgePlanting
+    internal sealed partial class RidgePlanting
     {
         // RenderMeshInstanced includes inverse matrices for nonuniform scale.
-        private const int Capacity = 511;
+        internal const int Capacity = 511;
         internal const float WindMargin = .16f;
         private readonly Dictionary<(string key,Material material,int sector), Stand> stands = new();
         // Every level flushes before the next stand. A planting owns one
@@ -23,7 +23,10 @@ namespace Crossing
         private readonly Material canopy;
         private readonly bool shadows;
         private readonly int layer;
-        private readonly Views planes = new(), previous = new();
+        private readonly Views previous = new();
+#if UNITY_EDITOR
+        private readonly Views planes = new();
+#endif
         private Vector3 lastEye;
         private float lastScale,lastFoliage;
         private bool captured, reusable;
@@ -311,22 +314,16 @@ namespace Crossing
             }
         }
 
-        private (Vector3 eye,float scale) ReadLens(Camera lens,float bias)
+        private static (Vector3 eye,float scale) ReadLens(Camera lens,float bias,Views planes)
         {
-            // The first submission is also used by the static environment cubes.
-            if (captured)
-            {
-                GeometryUtility.CalculateFrustumPlanes(lens,planes.Direct);
-                RiverMirror.PlantFrustum(lens,planes.Mirror);
-            }
+            GeometryUtility.CalculateFrustumPlanes(lens,planes.Direct);
+            RiverMirror.PlantFrustum(lens,planes.Mirror);
             // Both views use the direct lens's existing LOD classification.
             return (lens.transform.position,bias/(2*Mathf.Tan(lens.fieldOfView*Mathf.Deg2Rad*.5f)));
         }
 
-        public void Draw(Camera lens,float foliage=1)
+        private void DrawPrepared()
         {
-            var (eye,scale)=ReadLens(lens,QualitySettings.lodBias);
-            Prepare(eye,scale,planes,captured ? foliage : 1);
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
             var stream=RidgePlantSubmission.Active;
             if (stream!=null && stream.Begin(Time.frameCount,used,batches.Count))
@@ -406,7 +403,7 @@ namespace Crossing
         internal bool Inspect(Camera lens,float bias,
             System.Action<RenderParams,Mesh,Matrix4x4[],int,int> visit,float foliage=1)
         {
-            var (eye,scale)=ReadLens(lens,bias);
+            var (eye,scale)=ReadLens(lens,bias,planes);
             return InspectPrepared(eye,scale,visit,captured ? foliage : 1);
         }
 
@@ -429,12 +426,17 @@ namespace Crossing
 
         private static bool InView(Views planes,Bounds area)
         {
-            if (GeometryUtility.TestPlanesAABB(planes.Direct,area)) return true;
+            return GeometryUtility.TestPlanesAABB(planes.Direct,area) ||
+                GeometryUtility.TestPlanesAABB(planes.Mirror,Reflected(area));
+        }
+
+        private static Bounds Reflected(Bounds area)
+        {
             // Reflect the bounds instead of the river mirror's camera.
             var centre=area.center;
             centre.y=2*ValleyFall.Water-centre.y;
             area.center=centre;
-            return GeometryUtility.TestPlanesAABB(planes.Mirror,area);
+            return area;
         }
 
         // A grove pairs its wood and leaf draws after planting. Resolve one

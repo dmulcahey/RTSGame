@@ -17,6 +17,7 @@ namespace Crossing
         internal ValleyScene Valley => valley;
         private RidgeMap layout = RidgeMap.Reference;
         private readonly ViewRig rig;
+        private readonly RidgePlanting.Submissions plants;
         private readonly Mesh carrier;
         private readonly Material paint;
         private readonly Transform walker;
@@ -98,6 +99,8 @@ namespace Crossing
                     if (entries[i] && entries[i].name == "RidgeClustered") { renderer = i; break; }
             }
             rig = new ViewRig(root,valley,renderer);
+            plants = new RidgePlanting.Submissions(valley.CampusMaterial,valley.CampusFoliage,
+                renderer>=0 && SystemInfo.graphicsDeviceType==GraphicsDeviceType.Metal);
             // Broad return from the pale river bank, fixed in world space.
             var sky = new GameObject("South bank bounce").AddComponent<Light>();
             sky.transform.SetParent(root,false);
@@ -224,11 +227,13 @@ namespace Crossing
             Object.Destroy(capture.gameObject);
         }
 
+        private int ProbeCount => layout.WorkyardCount > 0 ? probes.Length : FirstWorkyard;
+
         private void PresentReflections()
         {
             // The real menu presents the reference valley before a player
             // enters a survey. Capture each static volume at most once.
-            int count = layout.WorkyardCount > 0 ? probes.Length : FirstWorkyard;
+            int count = ProbeCount;
             bool changed = captured < count;
             if (changed)
             {
@@ -532,6 +537,7 @@ namespace Crossing
         private bool preserveLens;
         internal void CutView(int through,bool preserve=false)
         {
+            plants.Clear();
             // ReadWatch has already collected both ordinary reports for this
             // tick. Remove the outgoing overlay without erasing either bank.
             // ResetRidge / Present(null) owns session teardown.
@@ -662,7 +668,9 @@ namespace Crossing
             }
             requestedMode = requestedFocus = -1;
             CameraPath.Present(match != null,own,dt,time);
-            valley.FrameShops(Lens,UnitTime,workload.Foliage);
+            // Keep original sector bounds for the six faces of a static capture.
+            plants.Begin(Lens,!workload.Speculate || captured<ProbeCount);
+            valley.FrameShops(plants,UnitTime,workload.Foliage);
             if (walker.gameObject.activeSelf) april.SetLens(Lens);
             if (lintel.Root.gameObject.activeSelf) lintel.SetLens(Lens);
             // Capture before enabling any destructible site or combat light.
@@ -704,6 +712,7 @@ namespace Crossing
 
         public void Dispose()
         {
+            plants.Clear();
             workload.Dispose();
             RenderSettings.ambientMode = oldAmbient;
             RenderSettings.ambientSkyColor = oldSky;

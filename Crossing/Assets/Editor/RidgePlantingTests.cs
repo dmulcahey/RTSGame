@@ -26,6 +26,105 @@ namespace Crossing.Editor
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
+        public void PlantSubmissionsRespectVisibilityMaterialsAndCapacity()
+        {
+            var root=new GameObject("Plant command boundaries");
+            var lens=new GameObject("Plant test view").AddComponent<Camera>();
+            lens.enabled=false;
+            lens.transform.SetPositionAndRotation(new Vector3(0,20,-65),Quaternion.Euler(18,0,0));
+            lens.fieldOfView=60;
+            lens.aspect=1.6f;
+            var leaves=new Material(Resources.Load<Shader>("Valley/ValleySurface"));
+            var works=new Material(leaves);
+            var other=new Material(leaves);
+            leaves.SetFloat("_Surface",3);
+            works.SetFloat("_Surface",2);
+            try
+            {
+                RidgePlanting Plant(Material material,int n,int layer=8,bool shadows=false,float x=1)
+                {
+                    var tile=new ValleyMesh();
+                    for(int i=0;i<n;i++)
+                        tile.AddStand("NurseryGreen",Matrix4x4.TRS(
+                            new Vector3(x,0,1+i*.001f),Quaternion.Euler(0,i,0),new Vector3(3,shadows?32:6,4)));
+                    var field=new RidgePlanting(material,layer,shadows);
+                    field.Add(tile,root.transform);
+                    return field;
+                }
+                var calls=new RidgePlanting.Submissions(works,leaves,true);
+                var commandSizes=new List<int>();
+                var poses=new List<Matrix4x4>();
+                var batches=new List<RenderParams>();
+                void Run(params RidgePlanting[] fields)
+                {
+                    commandSizes.Clear();poses.Clear();batches.Clear();
+                    calls.Begin(lens,false);
+                    foreach(var field in fields) calls.Add(field);
+                    calls.Inspect((settings,mesh,list,start,count)=>{
+                        Check(count>0 && count<=RidgePlanting.Capacity,"An invalid command reached Unity.");
+                        commandSizes.Add(count);batches.Add(settings);
+                        for(int i=0;i<count;i++) poses.Add(list[start+i]);
+                    });
+                }
+                int limit=RidgePlanting.Capacity;
+                var large=Plant(leaves,limit-1);
+                var next=Plant(leaves,1,x:2);
+                var tail=Plant(leaves,1,x:3);
+                Run(large,next,tail);
+                Check(commandSizes.Count==2 && commandSizes[0]==limit && commandSizes[1]==1 &&
+                    calls.JoinedRows==limit && calls.Retained==limit,"Boundary row split, storage or copy count.");
+                var expected=poses.ToArray();
+                Run(large,next,tail);
+                Check(poses.Count==expected.Length,"First camera selection lost an authorized pose.");
+                for(int i=0;i<poses.Count;i++)Check(poses[i].Equals(expected[i]),"Pose or ordering changed in aggregation.");
+                Check(poses[limit-1].m03==2 && poses[limit].m03==3,"Last valid pose or first overflow was misplaced.");
+                Check(batches[0].worldBounds.Contains(poses[limit-1].MultiplyPoint3x4(Vector3.zero)),
+                    "Union excluded the final plant.");
+                Run(large,next);
+                Check(poses.Count==limit && commandSizes.Count==1,"A retired owner remained selectable.");
+                Run(large,tail);
+                Check(poses.Count==limit && poses[limit-1].m03==3,"A replacement owner reused stale poses.");
+                var hardwood=Plant(works,1);
+                var otherLayer=Plant(leaves,1,7);
+                var extra=Plant(other,1);
+                var caster=Plant(leaves,1,shadows:true);
+                Run(next,hardwood,otherLayer,extra,Plant(other,1),caster,Plant(leaves,1,shadows:true));
+                Check(commandSizes.Count==7 && calls.JoinedRows==0,"Material, layer, caster or custom owner was merged.");
+                Check(batches[5].shadowCastingMode==ShadowCastingMode.On,"Caster control did not select a casting LOD.");
+                Run(hardwood,Plant(works,1));
+                Check(commandSizes.Count==1 && poses.Count==2 && batches[0].material==works,"Field works did not combine.");
+                Run(Plant(leaves,1,x:500),Plant(leaves,1,x:501));
+                Check(commandSizes.Count==2,"Offscreen cube batches must stay independent.");
+                Run(large,next);
+                next.ClearGround(new List<Rect>{new Rect(1.9f,.5f,.2f,1)},true);
+                Run(large,next);
+                Check(poses.Count==limit-1 && calls.JoinedRows==0,"Covered location survived the cached submit list.");
+                next.ClearGround(new List<Rect>(),true);
+                Run(large,next);
+                Check(poses.Count==limit && calls.JoinedRows==limit,"A cleared plant failed to return.");
+                calls.Begin(lens,true);
+                Check(!calls.Combining && calls.Retained==0,"Pressure did not release pose storage.");
+                Run(large,next);
+                Check(calls.Combining && poses.Count==limit,"Pressure recovery failed.");
+                calls.Clear();
+                Check(calls.Retained==0 && calls.JoinedRows==0,"Field teardown retained joined rows.");
+                var unsupported=new RidgePlanting.Submissions(works,leaves,false);
+                unsupported.Begin(lens,false);
+                Check(!unsupported.Combining,"Unsupported renderer enabled aggregation.");
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(other);
+                UnityEngine.Object.DestroyImmediate(works);
+                UnityEngine.Object.DestroyImmediate(leaves);
+                UnityEngine.Object.DestroyImmediate(lens.gameObject);
+                UnityEngine.Object.DestroyImmediate(root);
+            }
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
         public void WideRiverRetainsGuardBandOnlyPlantsAcrossCameraCuts()
         {
             var root=new GameObject("River guard plants");

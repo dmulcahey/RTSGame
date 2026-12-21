@@ -1366,16 +1366,17 @@ namespace Crossing
             driveBends=bends;
         }
 
-        internal void FrameShops(Camera lens, float seconds,float foliage)
+        internal void FrameShops(RidgePlanting.Submissions plants,float seconds,float foliage)
         {
-            RidgeSettlements.DrawHome(homes[0],lens,seconds);
-            RidgeSettlements.DrawHome(homes[1],lens,seconds);
-            for(int i=0;i<forkTrees.Length;i++) if(standing[i]) forkTrees[i]?.Draw(lens);
-            planting?.Draw(lens);
-            waterfront?.DrawBanks(lens);
-            northTrees?.Draw(lens);
-            uplandForest?.Draw(lens,foliage);
-            Vector3 worldEye = lens.transform.position;
+            RidgeSettlements.DrawHome(homes[0],plants,seconds);
+            RidgeSettlements.DrawHome(homes[1],plants,seconds);
+            for(int i=0;i<forkTrees.Length;i++) if(standing[i]) plants.Add(forkTrees[i]);
+            plants.Add(planting);
+            waterfront?.DrawBanks(plants);
+            plants.Add(northTrees);
+            plants.Add(uplandForest,foliage);
+            plants.Submit();
+            Vector3 worldEye = plants.Eye;
             Vector3 eye = basin.InverseTransformPoint(worldEye);
             foreach (var (lamp, centre) in shopLights)
             {

@@ -157,10 +157,10 @@ namespace Crossing
             foreach(var item in planters) stands.Add(item.Plants,item.Root,item.Material);
         }
 
-        internal void DrawBanks(Camera lens)
+        internal void DrawBanks(RidgePlanting.Submissions plants)
         {
-            stands.Draw(lens);
-            strand?.Draw(lens);
+            plants.Add(stands);
+            plants.Add(strand);
         }
 
         internal static void Ward(Transform root, Material alloy, Material foliage, int shore, int end, RidgePlanting stands)
