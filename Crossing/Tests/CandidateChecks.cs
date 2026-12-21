@@ -248,7 +248,9 @@ namespace Crossing
             internal void CheckStorage(string label,int rectangles=0,int cornerCells=0)
             {
                 int cells=width*height, words=Words-summary;
-                int retained=(heads.Length+coarse.Length+sensorX.Length+sensorY.Length+ranges.Length+hints.Length)*sizeof(int)+
+                int retained=(heads.Length+coarse.Length+sensorX.Length+sensorY.Length+ranges.Length)*sizeof(int)+
+                    hints.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<SightLine>()+
+                    windows.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<AimWindow>()+
                     targets.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<AimClass>()+(excluded.Length+selected.Length)*sizeof(uint)+
                     links.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<Link>()+
                     routes.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<TravelBox>()+wide.Capacity*5*sizeof(int)+
@@ -375,6 +377,54 @@ namespace Crossing
                 grid.Probes=-1;
                 EnterPhase(RidgePhase.Idle);
             }
+        }
+
+        // The crest fixture has exactly one successful observer here.
+        // Exercise the hit and every dependency on a private restored copy.
+        internal void CheckSightLine(int origin,int id)
+        {
+            var eye=Find(origin)!;
+            var target=Find(id)!;
+            int slot=Enumerable.Range(0,units.Count).Single(i=>units[i]==eye);
+            var grid=candidates??=new CandidateGrid();
+            void Verify(bool visible,bool reused=false)
+            {
+                grid.BuildSensors(this,eye.Seat);
+                grid.Suggest(target.Id,slot);
+                if(GroundSight(eye,target.MapX,target.MapY)!=visible)
+                    throw new InvalidOperationException("Unexpected crest sight control");
+                grid.Probes=0;
+                bool seen=grid.LocalSight(this,eye.Seat,target,-1,new uint[grid.Words]);
+                if(seen!=visible || (grid.Probes==0)!=reused)
+                    throw new InvalidOperationException($"Invalid sight reuse or disclosure at {Tick}, expected {visible}/{reused}, saw {seen} in {grid.Probes} probes");
+                grid.Probes=-1;
+            }
+
+            Verify(true);
+            Verify(true,true);
+            double x=target.X;
+            int tooFar=RidgeTactics.MaximumSight(Config,FieldSight(eye))+1;
+            target.X=eye.MapX-tooFar;
+            Verify(false);
+            target.X=x;
+            double from=eye.X;
+            eye.X=target.MapX+tooFar;
+            Verify(false);
+            eye.X=from;
+            Verify(true,true);
+            // Place a new obstruction without changing either endpoint.
+            var map=CurrentPassages;
+            var block=new RidgeSite(true,nextId[eye.Seat],eye.Seat,Hull.Tower,
+                (eye.MapX+target.MapX)/2,target.MapY,scale:Scale);
+            physicalSpans=map.WithSites(new[]{block});
+            Verify(false);
+            physicalSpans=map;
+            Verify(true);
+            ++ConfigRevision;
+            Verify(true);
+            Verify(true,true);
+            StageSensorNight();
+            Verify(false);
         }
 
         internal void CheckStaleObserver(int seat,int id)
@@ -1610,6 +1660,7 @@ namespace Crossing
             var up=CompareSensors(slope,1);
             Require(down.Units.Any(c=>c.Id==low) && up.Units.All(c=>c.Id!=lookout),
                 $"Expected one-way grade sight at {y}, down={down.Units.Any(c=>c.Id==low)} up={up.Units.Any(c=>c.Id==lookout)}");
+            Duel.RestoreState(slope.SaveState()).CheckSightLine(lookout,low);
             Duel.RestoreState(slope.SaveState()).CheckFocusSight(low,lookout);
             slope.StageSensorNight();
             slope.CheckGradeBand(lookout);

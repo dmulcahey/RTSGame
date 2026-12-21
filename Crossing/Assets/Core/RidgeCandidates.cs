@@ -155,11 +155,17 @@ namespace Crossing
             // indexes one seat. A map scan also needs the seat exclusion.
             private int[] sensorX=Array.Empty<int>(),sensorY=Array.Empty<int>(),ranges=Array.Empty<int>();
             private int? audience;
-            // Store a roster slot plus one. Compaction, ID collisions or
-            // a different seat can change the slot's occupant. Confirm the
-            // owner and the full sight line every time before accepting it.
-            private int[] hints=Array.Empty<int>();
-            internal void Suggest(int id,int slot) => hints[id%hints.Length]=slot+1;
+            // A hint is a slot, never an identity. A ground sight proof
+            // binds the two rounded endpoints to this map and rule set.
+            // Recheck the live observer, range and concealment on every use.
+            private struct SightLine
+            {
+                internal int Slot,X,Y,TX,TY,Radius;
+            }
+            private SightLine[] hints=Array.Empty<SightLine>();
+            private RidgeMap? ground;
+            private int optics;
+            internal void Suggest(int id,int slot) => hints[id%hints.Length].Slot=slot+1;
             internal SensorOrigin Origin(int i) => new SensorOrigin(sensorX[i],sensorY[i],ranges[i]);
 
             internal ReadOnlySpan<uint> ExcludeObservers(int seat)
@@ -218,8 +224,12 @@ namespace Crossing
                 if(ranges.Length<game.units.Count)
                 {
                     ranges=new int[sensorX.Length];
-                    hints=new int[sensorX.Length];
+                    hints=new SightLine[sensorX.Length];
                 }
+                else if(ground!=game.CurrentPassages || optics!=game.ConfigRevision)
+                    Array.Clear(hints,0,hints.Length);
+                ground=game.CurrentPassages;
+                optics=game.ConfigRevision;
                 sight=0;
                 for (int i=0;i<game.units.Count;++i)
                 {
@@ -264,10 +274,15 @@ namespace Crossing
             partial void BeginSensorRows(int seat);
             partial void Partition(Duel game,int index,Span<uint> rows,ref bool completed);
 
-            private bool ConfirmsSight(Duel game,int slot,Unit target,int x,int y)
+            private bool ConfirmsSight(Duel game,int slot,Unit target,int x,int y,ref SightLine line)
             {
                 var eye=Origin(slot);
-                if(!game.GroundSight(eye,x,y)) return false;
+                if(line.Radius<=0 || line.Radius>eye.Sight || line.X!=eye.X || line.Y!=eye.Y ||
+                    line.TX!=x || line.TY!=y)
+                {
+                    if(!game.GroundSight(eye,x,y)) return false;
+                    line.X=eye.X; line.Y=eye.Y; line.TX=x; line.TY=y; line.Radius=eye.Sight;
+                }
                 if(target.Kind!=Hull.Scout) return true;
                 // Both scan modes include this inner radius. Concealed
                 // contacts outside it need the full jammer-aware check.
@@ -286,9 +301,10 @@ namespace Crossing
                 {
                     int x=target.MapX,y=target.MapY;
                     var exclude=ExcludeObservers(seat);
-                    int hint=hints[target.Id%hints.Length]-1;
+                    ref var line=ref hints[target.Id%hints.Length];
+                    int hint=line.Slot-1;
                     if((uint)hint<(uint)game.units.Count && ranges[hint]>=0 && game.units[hint].Seat==seat &&
-                        ConfirmsSight(game,hint,target,x,y)) return true;
+                        ConfirmsSight(game,hint,target,x,y,ref line)) return true;
                     for(int link=heads[Row(y)*width+Column(x)];link!=0;)
                     {
                         ref readonly var entry=ref links[link-1];
@@ -297,9 +313,9 @@ namespace Crossing
                         if(!exclude.IsEmpty) bits&=~exclude[entry.Word];
                         if(bits==0) continue;
                         int slot=(entry.Word<<5)+RidgeBits.TakeBit(ref bits);
-                        if(slot!=hint && ranges[slot]>=0 && ConfirmsSight(game,slot,target,x,y))
+                        if(slot!=hint && ranges[slot]>=0 && ConfirmsSight(game,slot,target,x,y,ref line))
                         {
-                            Suggest(target.Id,slot);
+                            line.Slot=slot+1;
                             return true;
                         }
                         break;
