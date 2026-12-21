@@ -94,6 +94,7 @@ namespace Crossing
             private void Reset(Duel game,bool travel=false,int? count=null,bool combat=false)
             {
                 revision = sensorRevision = -1;
+                indexedOrigins=-1;
                 var map = game.layout;
                 left = RidgeLayout.OriginX-map.Margin;
                 top = map.Top;
@@ -177,12 +178,37 @@ namespace Crossing
 
             // Index only observer origins. A large detector should enlarge
             // the search, never turn into a sensor at its nearest wall.
+            private int indexedOrigins=-1;
+
+            // A combat footprint contains the rounded centre. A change of
+            // actor is safe only if that slot still has the same position
+            // and belongs to the same side. Ranges are always read anew.
+            private bool CoversOrigins(Duel game)
+            {
+                if(indexedOrigins!=game.units.Count || indexedOrigins<MinRoster) return false;
+                var seat0=Friendly(0);
+                for(int i=0;i<indexedOrigins;++i)
+                {
+                    var actor=game.units[i];
+                    if(actor.MapX!=sensorX[i] || actor.MapY!=sensorY[i] ||
+                        (actor.Seat==0)!=((seat0[i>>5]&(1u<<(i&31)))!=0)) return false;
+                }
+                return true;
+            }
+
             internal void BuildSensors(Duel game,int? seat)
             {
+                if(!seat.HasValue && CoversOrigins(game))
+                {
+                    revision=-1;
+                    FillOrigins(game,null,false);
+                    return;
+                }
                 Reset(game);
                 if(seat.HasValue) BeginSensorRows(seat.Value);
                 else ResetMasks(RidgeMap.Players);
                 FillOrigins(game,seat,true);
+                if(!seat.HasValue) indexedOrigins=game.units.Count;
             }
 
             // Only the origin columns survive a redirect. Concealment,
@@ -230,17 +256,16 @@ namespace Crossing
                     Array.Clear(hints,0,hints.Length);
                 ground=game.CurrentPassages;
                 optics=game.ConfigRevision;
+                // Within a pass only seat, hull and deployment distinguish
+                // optics. Refresh after every rules, weather or study change.
+                const int hulls=(int)RidgeDesigns.Last+1;
+                Span<int> profiles=stackalloc int[RidgeMap.Players*((int)RidgeDesigns.Last+1)*2];
+                profiles.Clear();
                 sight=0;
                 for (int i=0;i<game.units.Count;++i)
                 {
                     var o=game.units[i];
                     if (seat.HasValue && o.Seat!=seat.Value) continue;
-                    if (o.Health<=0 || o.BuildTicks!=0)
-                    {
-                        // Foundations are valid targets but never observers.
-                        ranges[i]=-1;
-                        continue;
-                    }
                     if(index)
                     {
                         sensorX[i]=o.MapX;
@@ -249,7 +274,15 @@ namespace Crossing
                         int x=Column(sensorX[i]),y=Row(sensorY[i]);
                         Mark(i,x,y,x,y);
                     }
-                    ranges[i]=game.FieldSight(o);
+                    if (o.Health<=0 || o.BuildTicks!=0)
+                    {
+                        // Foundations are valid targets but never observers.
+                        ranges[i]=-1;
+                        continue;
+                    }
+                    ref int range=ref profiles[(o.Seat*hulls+(int)o.Kind)*2+(o.Detail.Deployed?1:0)];
+                    if(range==0) range=game.FieldSight(o);
+                    ranges[i]=range;
                     sight=Math.Max(sight,ranges[i]);
                 }
                 sight=RidgeTactics.MaximumSight(game.Config,sight);
@@ -609,6 +642,7 @@ namespace Crossing
                     Exclude(1,i);
                     Mark(i,Column(rider.X-r),Row(rider.Y-r),Column(rider.X+r),Row(rider.Y+r));
                 }
+                if(!travel) indexedOrigins=count;
                 if (observe) step=(fastest+Rate-1)/Rate+1;
                 pass = phase;
                 revision = game.Revision;

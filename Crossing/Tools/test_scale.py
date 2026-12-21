@@ -65,7 +65,8 @@ class RosterStorage(unittest.TestCase):
 
     def test_roster_size_never_sets_thread_stack_size(self):
         # Packed query words have one bit per actor. Other variable sizes
-        # here are bounded bridge arrays. Review new shapes before raising
+        # here are bounded bridge arrays or two optics states per seat and
+        # byte-sized hull kind. Review new shapes before raising
         # the profile, including indirect counts and tuple element types.
         def unsafe(source):
             for match in re.finditer(r'\bstackalloc\s+([^;{]+?)\[([^;{]*?)\]', source):
@@ -74,6 +75,7 @@ class RosterStorage(unittest.TestCase):
                     continue
                 if kind == 'int' and count in {
                         'SpanCount', 'survey.SpanCount', 'layout.SpanCount', 'MaxPassages',
+                        'RidgeMap.Players*((int)RidgeDesigns.Last+1)*2',
                         'FreeSpans?SpanCount:0', 'layout.FreeSpans?layout.SpanCount:0', 'v.Passages.Length'}:
                     continue
                 if kind == 'uint' and count in {'sensors?.Words??0', 'grid?.Words??0'}:
@@ -81,7 +83,7 @@ class RosterStorage(unittest.TestCase):
                 yield match.group()
 
         for sample in ('(double,double)[count]', 'Group[contacts.Length]', 'int[assigned.Count]',
-                       'GridLoad[Math.Min(units.Count,RidgeCapacity.Sites)]'):
+                       'int[RidgeMap.Players*units.Count*2]', 'GridLoad[Math.Min(units.Count,RidgeCapacity.Sites)]'):
             self.assertTrue(list(unsafe('stackalloc ' + sample)))
         for directory in ('Core', 'Client', 'Link'):
             for path in (scale.ROOT / 'Crossing/Assets' / directory).rglob('*.cs'):

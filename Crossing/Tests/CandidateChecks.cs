@@ -71,6 +71,7 @@ namespace Crossing
             internal RidgePhase LastBuild => pass;
             internal int Probes=-1, CombatProbes;
             internal void ForgetObservers() => Array.Clear(hints,0,hints.Length);
+            internal bool CanReuse(Duel game) => CoversOrigins(game);
 
             private sealed class SensorBlock
             {
@@ -526,8 +527,29 @@ namespace Crossing
                 catch(InvalidOperationException) { refused=true; }
                 if(!refused) throw new InvalidOperationException("Private observer rows crossed banks");
             }
+            var left=RidgeAdd(0,Hull.Scout,(units[0].MapX,units[0].MapY));
+            var right=RidgeAdd(0,Hull.Scout,(units[1].MapX,units[1].MapY));
+            left.Detail.Deployed=true;
+            Compare(null,0);
+            left.Detail.Deployed=false;
+            right.Detail.Deployed=true;
+            if(!grid.CanReuse(this)) throw new InvalidOperationException("Optics invalidated positions");
+            Compare(null,0);
+            // Same number of rows, same points, different audience.
+            units.Remove(right);
+            var other=RidgeAdd(1,Hull.Scout,(right.MapX,right.MapY));
+            if(grid.CanReuse(this)) throw new InvalidOperationException("Lent a sensor to the rival");
+            Compare(null,1);
+            other.Health=0;
+            Compare(null,1);
+            other.Health=other.Maximum;
+            other.BuildTicks=1;
+            Compare(null,1);
+            other.BuildTicks=0;
+            Compare(null,1);
             var prior=units[0];
             prior.X+=1.75;
+            if(grid.CanReuse(this)) throw new InvalidOperationException("Moved observer used old position");
             units[1].Health=0;
             units[units.Count-1].BuildTicks=1;
             StageSensorNight();
@@ -559,6 +581,7 @@ namespace Crossing
                         throw new InvalidOperationException("Volley disclosed the wrong actor");
                 }
                 if(!targets.SequenceEqual(saved)) throw new InvalidOperationException("Disclosure replaced target rows");
+                if(!grid.CanReuse(this)) throw new InvalidOperationException("Volley lost positions");
             }
             finally { EnterPhase(RidgePhase.Idle); }
         }
