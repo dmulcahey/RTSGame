@@ -546,7 +546,7 @@ namespace Crossing
                     CivicPatch(u, other, terms);
                     return true;
                 case FieldOp.Evacuate:
-                    var q = Post(other);
+                    var q = other.Room;
                     if (q == null || q.Hold) return true;
                     for (int i = 0; i < q.Guests.Count; i++)
                     {

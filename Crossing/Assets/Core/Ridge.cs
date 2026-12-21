@@ -214,14 +214,22 @@ namespace Crossing
         {
             bool sea=RidgeStats.Marine(u.Kind);
             Span<uint> rows=grid==null ? default : grid.Selection();
-            // A ferry passenger is outside the field roster and remains live.
+            // A route proof covers field traffic only. Recheck any active
+            // ramps even when the roster and all its bounds are unchanged.
             if(grid==null) marchIndex=-1;
-            if(marchIndex>=0 && grid!.Alone(marchIndex)) return RampObstruction(u,x,y,sweep);
+            int passengers=grid?.Passengers ?? 0;
+            if(passengers==0 && marchIndex>=0 && grid!.Alone(marchIndex)) return null;
             bool proving=marchIndex>=0 && grid!.CheckRoute(rows,marchIndex);
             if(!proving) grid?.Obstructions(rows,this,u,x,y,sweep);
-            var scan = new CandidateRows(rows,units.Count,grid==null ? default : grid.OtherMedium(sea));
+            var scan = new CandidateRows(rows,units.Count+passengers,grid==null ? default : grid.OtherMedium(sea));
             for (int i=scan.Next();i>=0;i=scan.Next())
             {
+                if(i>=units.Count)
+                {
+                    var guest=grid!.Passenger(i-units.Count);
+                    if(BlocksRamp(guest,u,x,y,sweep)) return guest;
+                    continue;
+                }
                 var v=units[i];
                 if(proving && i!=marchIndex)
                 {
@@ -259,7 +267,7 @@ namespace Crossing
                 if (Distance2(v, x, y) < (long)r * r) return v;
             }
             if(proving) grid!.ProveEmpty(marchIndex);
-            return layout.WorldScale && !sea ? RampObstruction(u,x,y,sweep) : null;
+            return grid==null && layout.WorldScale && !sea ? RampObstruction(u,x,y,sweep) : null;
         }
 
         private static bool Waiting(Unit u) => !(u.Path?.Count > 0) || u.Stalled >= Rate / 2;
@@ -316,8 +324,10 @@ namespace Crossing
             int dy=sea ? dx : 13000;
             Span<uint> rows=grid==null ? default : grid.Selection();
             grid?.Detours(rows,this,u,dx,dy);
-            var scan=new CandidateRows(rows,units.Count,grid==null ? default : grid.OtherMedium(sea));
-            for(int i=scan.Next();i>=0;i=scan.Next())
+            // Detours only use parked field actors. Decode the complete
+            // travel header and stop before any boarding passengers.
+            var scan=new CandidateRows(rows,units.Count+(grid?.Passengers ?? 0),grid==null ? default : grid.OtherMedium(sea));
+            for(int i=scan.Next();i>=0 && i<units.Count;i=scan.Next())
             {
                 var v=units[i];
                 if (v == u || v.Health <= 0 || v.Speed <= 0 || sea!=RidgeStats.Marine(v.Kind) || !Waiting(v)) continue;

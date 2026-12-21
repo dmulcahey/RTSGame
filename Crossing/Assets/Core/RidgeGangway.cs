@@ -84,7 +84,7 @@ namespace Crossing
         private bool FerryCrossing(Unit u)
         {
             if(!layout.WorldScale) return false;
-            if(u.Kind==Hull.Ferry) return Post(u) is Quarters room && CrossingGuest(room)!=null;
+            if(u.Kind==Hull.Ferry) return u.Room is Quarters room && CrossingGuest(room)!=null;
             if(u.State!=Work.Board || u.Path?.Count!=1) return false;
             var ship=Find(u.Receiver);
             if(ship==null || ship.Kind!=Hull.Ferry) return false;
@@ -93,14 +93,16 @@ namespace Crossing
             // each preventing the other reaching the final point. Give
             // the nearer passenger room for that last step.
             double distance=Distance2(u,u.TargetX,u.TargetY);
-            if(Post(ship) is Quarters ferry && CrossingGuest(ferry) is Guest rider)
+            if(ship.Room is Quarters ferry && CrossingGuest(ferry) is Guest rider)
             {
                 // Keep the dry end free if the rider reverses mid-walk.
                 int reach=Gap(u,rider.Crew)+(u.Speed+Rate-1)/Rate+2;
                 if(distance<=(long)reach*reach) return true;
             }
-            foreach(var other in units)
+            int link=units.Arrivals(u.Receiver);
+            while(link!=0)
             {
+                var other=units.TravelActor(ref link);
                 if(other==u || other.Health<=0 || !Boarding(other,u.Receiver)) continue;
                 int reach=2*Gap(u,other)+(u.Speed+Rate-1)/Rate+2;
                 if(distance>(long)reach*reach) continue;
@@ -110,16 +112,17 @@ namespace Crossing
             return false;
         }
 
+        private static Unit? RampPassenger(Quarters room) =>
+            room.Host.Kind==Hull.Ferry && room.Host.Health>0 ? CrossingGuest(room)?.Crew : null;
+
+        private bool BlocksRamp(Unit guest,Unit actor,double x,double y,bool sweep) =>
+            guest!=actor && RidgeFleet.Obstructs(guest.X,guest.Y,sweep?actor.X:x,sweep?actor.Y:y,x,y,
+                Scale.Gap(actor.Kind,guest.Kind));
+
         private Unit? RampObstruction(Unit actor,double x,double y,bool sweep)
         {
             foreach(var room in quarters)
-            {
-                if(room.Host.Kind!=Hull.Ferry || room.Host.Health<=0) continue;
-                var guest=CrossingGuest(room)?.Crew;
-                if(guest==null || guest==actor) continue;
-                if(RidgeFleet.Obstructs(guest.X,guest.Y,sweep?actor.X:x,sweep?actor.Y:y,x,y,
-                    Scale.Gap(actor.Kind,guest.Kind))) return guest;
-            }
+                if(RampPassenger(room) is Unit guest && BlocksRamp(guest,actor,x,y,sweep)) return guest;
             return null;
         }
 
@@ -128,9 +131,7 @@ namespace Crossing
             if(!layout.WorldScale || RidgeStats.Marine(kind)) return false;
             foreach(var room in quarters)
             {
-                if(room.Host.Kind!=Hull.Ferry || room.Host.Health<=0) continue;
-                var guest=CrossingGuest(room)?.Crew;
-                if(guest==null) continue;
+                if(RampPassenger(room) is not Unit guest) continue;
                 int gap=Scale.Gap(kind,guest.Kind);
                 if(Distance2(guest,x,y)<(long)gap*gap) return true;
             }
@@ -190,7 +191,7 @@ namespace Crossing
             if(!layout.WorldScale || ship.Kind!=Hull.Ferry) return;
             foreach(var u in units)
                 if(Boarding(u,ship.Id)) CancelBoarding(u);
-            var room=Post(ship);
+            var room=ship.Room;
             if(room==null) return;
             foreach(var g in room.Guests)
             {

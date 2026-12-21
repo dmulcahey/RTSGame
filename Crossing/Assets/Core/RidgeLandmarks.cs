@@ -552,7 +552,7 @@ namespace Crossing
             if (origin == null || !layout.WorldScale && (away == null || Denied(away)) || WatchFreight(u) && Denied(origin) ||
                 (travelling ? u.Stalled >= LiftStallLimit || WatchFreight(u) && !SafeTrip(u, u.Path) : u.RouteHeld || !AtHook(u, origin)) ||
                 lot == null || lot.Health <= 0 || lot.BuildTicks != 0 || lot.Detail.Offline || !AtHook(lot, origin) ||
-                lot.Training.Count > 0 || lot.Detail.Mode == FieldOp.Service || Post(lot)?.Guests.Count > 0 ||
+                lot.Training.Count > 0 || lot.Detail.Mode == FieldOp.Service || lot.Room?.Guests.Count > 0 ||
                 units.Exists(c => c.Seat == u.Seat && (Boarding(c, lot.Id) ||
                     c.Kind == Hull.Parasol && c.Detail.Target == lot.Id && c.Detail.Mode is FieldOp.Cover or FieldOp.Cooling)))
             {

@@ -18,6 +18,8 @@ namespace Crossing
             // Per-instance query epochs and observers have no archived identity.
             if (owner == typeof(Duel) && field is "<Phase>k__BackingField" or "<Operation>k__BackingField" or
                 "<Revision>k__BackingField" or "PhaseChanged" or "OrderChanged" or "RouteObserved") return true;
+            // Attaching the room during restore sets its host backlink.
+            if (owner.DeclaringType == typeof(Duel) && owner.Name == "Unit" && field == "Room") return true;
             // The verified profile is reconstructed on load. Site and works
             // references mirror that same immutable match definition.
             if (owner == typeof(RidgeMap) && field == "<Scale>k__BackingField") return true;
@@ -69,7 +71,7 @@ namespace Crossing
                     if (type == typeof(Duel) && field.Name == "units" && stored.DeclaringType == type && stored.Name == "ActorRoster")
                     {
                         var rows = stored.GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)
-                            .Where(f => f.Name is not ("byId" or "scanOnly" or "screens" or "guards" or "teams" or "grouped")).ToArray();
+                            .Where(f => f.Name is not ("byId" or "scanOnly" or "screens" or "arrivals" or "links" or "teams" or "grouped")).ToArray();
                         if (rows.Length != 1 || rows[0].Name != "ordered")
                             throw new InvalidOperationException("Review the actor roster persistence contract.");
                         stored = rows[0].FieldType;

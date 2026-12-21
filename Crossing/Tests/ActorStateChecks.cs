@@ -33,10 +33,29 @@ namespace Crossing
             if (!original.SequenceEqual(units) || !ActorBytes().SequenceEqual(bytes)) return false;
             ReadActorBytes(bytes);
             return !original.Intersect(units).Any() && ActorBytes().SequenceEqual(bytes) &&
-                quarters.All(q => Find(q.Host.Id) == q.Host && q.Guests.All(g => Find(g.Crew.Id) == null)) &&
+                units.Count(u=>u.Room!=null)==quarters.Count &&
+                quarters.All(q => Find(q.Host.Id) == q.Host && q.Host.Room==q && q.Guests.All(g => Find(g.Crew.Id) == null)) &&
                 houseLifts.All(h => Find(h.Mover.Id) == h.Mover &&
                     Find(h.Lot.Id) == (h.Mover.Detail.Load == 0 ? h.Lot : null)) &&
                 clinicFeeds.SelectMany(x => x).All(p => Find(p.Site.Id) == p.Site);
+        }
+
+        internal void CheckRoomLifetime()
+        {
+            var host=units.First(u=>u.Kind==Hull.Base);
+            var room=new Quarters(host);
+            quarters.Add(room);
+            try
+            {
+                _=new Quarters(host);
+                throw new InvalidOperationException("Accepted duplicate shelter host");
+            }
+            catch(InvalidDataException) { }
+            if(host.Room!=room) throw new InvalidOperationException("Duplicate room replaced an occupant");
+            ShelterStep();
+            if(host.Room!=null || quarters.Count!=0) throw new InvalidOperationException("Closed shelter stayed attached");
+            quarters.Add(new Quarters(host) { Hold=true });
+            if(!ReplaceActors()) throw new InvalidOperationException("Reopened shelter lost on restore");
         }
 
         // Staged private state never represented by a seat packet.
@@ -121,6 +140,7 @@ namespace Crossing
             Require(Actor(road, 0, lot).Detail.Equals(before), "Packing overwrote the original shop detail");
 
             Scenario.Probe(SnapshotFields);
+            Scenario.Isolated(()=>Match().CheckRoomLifetime());
             Scenario.Isolated(RejectActorHeaders);
             Console.WriteLine("PASS actor state: private crew, clinic, paths, guests, refit, packing, release and corrupt references");
         }

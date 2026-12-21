@@ -312,6 +312,7 @@ namespace Crossing
                 if(attack) c.AttackId=-1;
                 if(!repair) continue;
                 c.RepairId=-1;
+                c.BoardingId=0;
                 c.State=Work.Idle;
                 c.WorkTicks=0;
                 c.TargetX=c.X;

@@ -37,7 +37,12 @@ namespace Crossing
             internal readonly List<Guest> Guests = new List<Guest>();
             internal bool Hold;
             internal int NoticeUntil;
-            internal Quarters(Unit host) { Host = host; }
+            internal Quarters(Unit host)
+            {
+                if(host.Room!=null) throw new System.IO.InvalidDataException("Duplicate shelter host.");
+                Host=host;
+                host.Room=this;
+            }
         }
 
         private readonly List<Quarters> quarters = new List<Quarters>();
@@ -59,16 +64,16 @@ namespace Crossing
                 foreach (var g in q.Guests) RidgeApplyStats(g.Crew);
         }
 
-        private Quarters? Post(Unit host)
+        private void CloseRoom(int index)
         {
-            foreach (var q in quarters) if (q.Host == host) return q;
-            return null;
+            quarters[index].Host.Room=null;
+            quarters.RemoveAt(index);
         }
 
         private int PostDamage(Unit target, int incoming)
         {
             if (incoming <= 1 || !RidgeShelter.Post(target.Kind)) return incoming;
-            var q = Post(target);
+            var q = target.Room;
             if (q == null || !q.Hold) return incoming;
             int guards = 0;
             foreach (var g in q.Guests)
@@ -103,7 +108,7 @@ namespace Crossing
         {
             if(!Ramp(ship,out var shore)) return false;
             if(Boarding(crew,ship.Id)) return true;
-            int load=PassengerLoad(Post(ship))+RidgeFleet.Weight(crew.Kind);
+            int load=PassengerLoad(ship.Room)+RidgeFleet.Weight(crew.Kind);
             foreach(var u in units)
                 if(Boarding(u,ship.Id)) load+=RidgeFleet.Weight(u.Kind);
             var p=shore.Landing;
@@ -176,7 +181,7 @@ namespace Crossing
                     host.BuildTicks != 0) return false;
                 if(host.Kind==Hull.Ferry) return BoardFerry(u,host);
                 if(!RidgeShelter.Post(host.Kind) || host.Kind==Hull.Procession && !Stationary(host)) return false;
-                var post = Post(host);
+                var post = host.Room;
                 if (AtRisk(host) && post?.Hold != true) return false;
                 if (Boarding(u, host.Id)) return true;
                 int taken = post?.Guests.Count ?? 0;
@@ -190,7 +195,7 @@ namespace Crossing
                 if(o.Action!=Maneuver.Evacuate || !Ramp(u,out _)) return false;
             }
             else if (!RidgeShelter.Post(u.Kind)) return false;
-            var q = Post(u);
+            var q = u.Room;
             if (o.Action == Maneuver.HoldPost)
             {
                 if ((uint)o.X > 1) return false;
@@ -237,7 +242,7 @@ namespace Crossing
                 CancelBoarding(crew);
                 return;
             }
-            var q = Post(host);
+            var q = host.Room;
             bool ship=host.Kind==Hull.Ferry;
             (int X,int Y) p;
             if(ship)
@@ -353,13 +358,13 @@ namespace Crossing
                 {
                     foreach(var g in q.Guests) CrewLost(g.Crew);
                     lostCrew[q.Host.Seat] += q.Guests.Count;
-                    quarters.RemoveAt(i);
+                    CloseRoom(i);
                     continue;
                 }
                 if(layout.WorldScale && q.Host.Kind==Hull.Ferry)
                 {
                     RampStep(q);
-                    if(q.Guests.Count==0 && Tick>=q.NoticeUntil) quarters.RemoveAt(i);
+                    if(q.Guests.Count==0 && Tick>=q.NoticeUntil) CloseRoom(i);
                     continue;
                 }
                 bool danger = q.Host.Kind!=Hull.Ferry && !q.Hold && AtRisk(q.Host);
@@ -375,42 +380,48 @@ namespace Crossing
                     g.Blocked = g.Leaving;
                     j++;
                 }
-                if (!q.Hold && q.Guests.Count == 0 && Tick >= q.NoticeUntil) quarters.RemoveAt(i);
+                if (!q.Hold && q.Guests.Count == 0 && Tick >= q.NoticeUntil) CloseRoom(i);
             }
         }
 
-        private void ShelterView(DuelView v,bool shared)
+        // Boarding and exit flags belong to the owner view. Set them once
+        // before Full and the private lens share that row.
+        private void DescribeShelter(Unit actor,Contact c)
+        {
+            if(actor.State==Work.Board) c.BoardingId=actor.Receiver;
+            if(actor.Room is not Quarters q) return;
+            c.HoldPost=q.Hold;
+            c.Evacuating=Tick<q.NoticeUntil;
+            foreach(var guest in q.Guests)
+            {
+                c.BlockedExit|=guest.Blocked;
+                c.Evacuating|=guest.Leaving;
+            }
+        }
+
+        private void ShelterView(DuelView v)
         {
             v.Evacuated = evacuated[v.Seat];
             v.LostCrew = lostCrew[v.Seat];
             int count = HousedCount(v.Seat) + (v.PublicAudience ? HousedCount(1-v.Seat) : 0);
-            if (count > 0) v.Residents = new Resident[count];
+            if(count==0) return;
+            v.Residents = new Resident[count];
             int index = 0;
-            for(int i=0;i<v.Units.Length;i++)
+            // Residents follow report order, even if hosts filled in reverse.
+            foreach(var c in v.Units)
             {
-                var c=v.Units[i];
-                if (!v.Reports(c)) continue;
-                if (c.State == Work.Board) v.EditContact(i,shared).BoardingId=Find(c.Id)?.Receiver ?? 0;
-                if (!RidgeShelter.Post(c.Kind) && c.Kind!=Hull.Ferry) continue;
-                foreach (var q in quarters)
+                if(!v.Reports(c) || !(RidgeShelter.Post(c.Kind) || c.Kind==Hull.Ferry) ||
+                    Find(c.Id)?.Room is not Quarters q || q.Host.Health<=0) continue;
+                foreach(var g in q.Guests)
                 {
-                    if (q.Host.Id != c.Id) continue;
-                    c=v.EditContact(i,shared);
-                    c.HoldPost = q.Hold;
-                    c.Evacuating = Tick < q.NoticeUntil;
-                    foreach (var g in q.Guests)
+                    var p = g.Crew;
+                    v.Residents[index++] = new Resident
                     {
-                        var p = g.Crew;
-                        c.BlockedExit |= g.Blocked;
-                        c.Evacuating |= g.Leaving;
-                        v.Residents[index++] = new Resident
-                        {
-                            Id = p.Id, Kind = p.Kind, Host = c.Id, Veteran = p.Veteran, Crew=CrewStatus(p),
-                            DeckSlot = layout.WorldScale && c.Kind==Hull.Ferry ? p.Slot+1 : 0,
-                            Ramp = layout.WorldScale && c.Kind==Hull.Ferry ? p.WorkTicks : 0,
-                            Health = p.Health, Maximum = p.Maximum, Leaving = g.Leaving
-                        };
-                    }
+                        Id = p.Id, Kind = p.Kind, Host = c.Id, Veteran = p.Veteran, Crew=CrewStatus(p),
+                        DeckSlot = layout.WorldScale && c.Kind==Hull.Ferry ? p.Slot+1 : 0,
+                        Ramp = layout.WorldScale && c.Kind==Hull.Ferry ? p.WorkTicks : 0,
+                        Health = p.Health, Maximum = p.Maximum, Leaving = g.Leaving
+                    };
                 }
             }
         }

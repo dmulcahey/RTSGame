@@ -126,13 +126,14 @@ namespace Crossing
 
             // Only travel borrows these links. An assignment may be released
             // during movement, so check its current owner and readiness live.
-            private readonly Dictionary<int,int> screens=new();
-            private readonly List<(int Index,int Next)> guards=new();
+            private readonly Dictionary<int,int> screens=new(), arrivals=new();
+            private readonly List<(int Index,int Next)> links=new();
 
             internal int PrepareTravel(Span<(double X,double Y)> origins)
             {
                 screens.Clear();
-                guards.Clear();
+                arrivals.Clear();
+                links.Clear();
                 int moving=0;
                 // Prepend in reverse so the first eligible guard to wake
                 // is still the first in roster order, independent of Tick.
@@ -144,19 +145,25 @@ namespace Crossing
                         origins[i]=(actor.X,actor.Y);
                         if(actor.Path?.Count>0) ++moving;
                     }
-                    if(actor.EscortId<=0) continue;
-                    screens.TryGetValue(actor.EscortId,out int head);
-                    guards.Add((i,head));
-                    screens[actor.EscortId]=guards.Count;
+                    if(actor.EscortId>0) Link(screens,actor.EscortId,i);
+                    if(actor.State==Work.Board && actor.Receiver>0) Link(arrivals,actor.Receiver,i);
                 }
                 return moving;
             }
 
-            internal int Screen(int id) => guards.Count>0 && screens.TryGetValue(id,out int first) ? first : 0;
-
-            internal Unit Guard(ref int link)
+            private void Link(Dictionary<int,int> heads,int id,int index)
             {
-                var row=guards[link-1];
+                heads.TryGetValue(id,out int head);
+                links.Add((index,head));
+                heads[id]=links.Count;
+            }
+
+            internal int Screen(int id) => screens.Count>0 && screens.TryGetValue(id,out int first) ? first : 0;
+            internal int Arrivals(int id) => arrivals.TryGetValue(id,out int first) ? first : 0;
+
+            internal Unit TravelActor(ref int link)
+            {
+                var row=links[link-1];
                 link=row.Next;
                 return ordered[row.Index];
             }

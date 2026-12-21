@@ -92,7 +92,7 @@ namespace Crossing
             int link=units.Screen(worker.Id);
             while(link!=0)
             {
-                var guard=units.Guard(ref link);
+                var guard=units.TravelActor(ref link);
                 if (guard.EscortId != worker.Id || guard.Health <= 0 || guard.Standby != Standby.Ready ||
                     guard.Stalled > 0) continue;
                 int x = worker.MapX, y = worker.MapY, gap = Config.EscortGap;

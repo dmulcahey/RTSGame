@@ -101,6 +101,21 @@ namespace Crossing
                 Row(next.West,patrol.Id).AttackId==-1 && Row(next.All,patrol.Id).AttackId==enemy.Id &&
                 Row(next.East,home.Id).GridHeld==0 && Row(first.East,home.Id).GridHeld!=0 &&
                 prior.SequenceEqual(SeatPacket(first.West)),"Target or grid edits crossed a Watch publication");
+
+            // The enemy sees the post and the approach, never its policy or
+            // boarding reservation. Full can reuse the exact owner rows.
+            var post=Own(game,0,Hull.Base);
+            game.SetObserverFixture(enemy.Id,(worker.X,worker.Y));
+            Scenario.Order(game,0,new Directive(Maneuver.HoldPost,post.Id,1));
+            Scenario.Order(game,0,new Directive(Maneuver.Shelter,worker.Id,post.Id));
+            var shelter=game.WatchReports();
+            CheckSeat(shelter.West);
+            CheckSeat(shelter.East);
+            Require(Row(shelter.West,worker.Id).BoardingId==post.Id &&
+                Row(shelter.West,worker.Id)==Row(shelter.All,worker.Id) &&
+                Row(shelter.West,post.Id).HoldPost && !Row(shelter.East,post.Id).HoldPost &&
+                Row(shelter.East,worker.Id).BoardingId==0 && !Row(next.West,post.Id).HoldPost &&
+                Row(next.West,worker.Id).BoardingId==0,"Shared shelter facts escaped their seat or tick");
         }
 
         private static void HeldVolleys(bool scaled)

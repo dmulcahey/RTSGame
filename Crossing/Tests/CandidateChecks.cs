@@ -249,7 +249,8 @@ namespace Crossing
                 int cells=width*height, words=Words-summary;
                 int retained=(heads.Length+coarse.Length+sensorX.Length+sensorY.Length+ranges.Length)*sizeof(int)+(excluded.Length+selected.Length)*sizeof(uint)+
                     links.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<Link>()+
-                    routes.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<TravelBox>()+wide.Capacity*5*sizeof(int);
+                    routes.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<TravelBox>()+wide.Capacity*5*sizeof(int)+
+                    passengers.Capacity*IntPtr.Size;
                 int prior=2*((width*Pitch+defaultPitch-1)/defaultPitch)*
                     ((height*Pitch+defaultPitch-1)/defaultPitch)*words*sizeof(uint);
                 Console.WriteLine($"Candidate storage {label} pitch={Pitch} cells={cells} words={words} " +
@@ -547,9 +548,13 @@ namespace Crossing
             Build(); Build();
             if(!Alone()) throw new InvalidOperationException("Stowed rider blocked a march");
             rider.WorkTicks=1;
+            Build();
             if(!grid.Alone(0) || ConflictRows(a,x+2*step,y,true,default,grid,0)!=rider ||
                 ConflictRows(a,x+2*step,y,true,default,null)!=rider)
                 throw new InvalidOperationException("Cached route ignored active ferry ramp");
+            rider.WorkTicks=0;
+            Build();
+            if(grid.Passengers!=0 || !Alone()) throw new InvalidOperationException("Reboarded rider kept a stale ramp");
             int river=RidgeLayout.OriginX;
             if(!CurrentPassages.FreeSpans || CurrentPassages.OpenTravel(kind,river-1,y,river+1,y))
                 throw new InvalidOperationException("March bypassed river clearance");
@@ -557,6 +562,82 @@ namespace Crossing
             Build();
             if(grid.OpenGround(0) || Walkable(a,a.X,a.Y))
                 throw new InvalidOperationException("Changed walls kept stale clearance");
+        }
+
+        // Two ramp walkers in reverse host order, plus a field actor.
+        // Cross the 32 by 32 summary boundary, then the legal last slot.
+        internal void CheckRampRows()
+        {
+            units.Clear();
+            int x=RidgeLayout.OriginX,y=layout.MainY,gap=Scale.Gap(Hull.Worker,Hull.Worker);
+            var probe=RidgeAdd(0,Hull.Worker,(x-gap,y));
+            var peer=RidgeAdd(0,Hull.Worker,(x+2*gap,y));
+            var ship=RidgeAdd(0,Hull.Ferry,(x,y));
+            var other=RidgeAdd(1,Hull.Ferry,(x,y));
+            foreach(var u in new[]{probe,peer})
+            {
+                u.State=Work.Board;
+                u.Receiver=ship.Id;
+                u.TargetX=x;
+                u.TargetY=y;
+                u.Path=new();
+                u.Path.Push((x,y));
+            }
+            peer.X=probe.X;
+            units.PrepareTravel(default);
+            if(FerryCrossing(probe) || !FerryCrossing(peer))
+                throw new InvalidOperationException("Ferry arrival lost its ID tie break");
+            peer.X=x;
+            if(!FerryCrossing(probe)) throw new InvalidOperationException("Earlier movement did not update the queue");
+            CancelBoarding(peer);
+            if(FerryCrossing(probe)) throw new InvalidOperationException("Canceled passenger retained priority");
+
+            Unit Rider(Unit host)
+            {
+                var crew=RidgeAdd(host.Seat,Hull.Worker,(x,y));
+                units.Remove(crew);
+                var room=new Quarters(host);
+                room.Guests.Add(new Guest(crew));
+                quarters.Add(room);
+                crew.WorkTicks=1;
+                return crew;
+            }
+            var first=Rider(other);
+            var second=Rider(ship);
+            var grid=new CandidateGrid();
+            EnterPhase(RidgePhase.Travel);
+            void Expect(Unit? expected)
+            {
+                grid.Build(this,RidgePhase.Travel);
+                if(!grid.Ready(this,RidgePhase.Travel) ||
+                    ConflictRows(probe,x,y,true,default,grid)!=expected ||
+                    ConflictRows(probe,x,y,true,default,null)!=expected ||
+                    !Parked(probe,probe.X,y,grid).SequenceEqual(Parked(probe,probe.X,y,null)))
+                    throw new InvalidOperationException("Passenger changed field priority, shelter order or detours");
+            }
+            const int summary=32*32;
+            void Fill(int count)
+            {
+                while(units.Count<count) RidgeAdd(0,Hull.Worker,(x,y+3*gap));
+            }
+            Fill(Math.Min(summary,Limit.Contacts-2));
+            Expect(peer);
+            peer.Y=y+3*gap;
+            Expect(first);
+            first.WorkTicks=0;
+            Expect(second);
+            first.WorkTicks=1;
+            Fill(Limit.Contacts-2);
+            Expect(first);
+            candidates=grid;
+            EnterPhase(RidgePhase.Idle);
+            if(grid.Passengers!=0) throw new InvalidOperationException("Travel retained passengers without a rebuild");
+            EnterPhase(RidgePhase.Travel);
+            Fill(Limit.Contacts-1);
+            grid.Build(this,RidgePhase.Travel);
+            if(grid.Ready(this,RidgePhase.Travel))
+                throw new InvalidOperationException("Oversized ramp pass exposed a partial index");
+            EnterPhase(RidgePhase.Idle);
         }
 
         internal void CheckBookingChanges()
@@ -1361,6 +1442,7 @@ namespace Crossing
                 CapacityGame().CheckCandidateCells();
                 CapacityGame().CheckBookingChanges();
                 MarchingField(RidgeConfig.Standard,false).CheckMarchBounds();
+                MarchingField(RidgeConfig.Standard,false).CheckRampRows();
                 SensorTrace();
                 SensorChecks();
                 var scale=RidgeScale.Default;

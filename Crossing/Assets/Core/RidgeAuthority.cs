@@ -47,6 +47,8 @@ namespace Crossing
             // one between two commands while the clock is stopped.
             if (sightings != null && (phase is RidgePhase.Command or RidgePhase.Clock))
                 foreach (var observer in sightings) observer?.CheckSkipped(this);
+            // A quiet field may skip the next grid build entirely.
+            if(Phase==RidgePhase.Travel) candidates?.ReleasePassengers();
             Phase = phase;
             InvalidateDerived();
             PhaseChanged?.Invoke(phase);

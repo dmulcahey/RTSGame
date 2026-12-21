@@ -84,6 +84,13 @@ namespace Crossing
             private int Column(double x) => Math.Clamp((int)((x-left)/Pitch),0,width-1);
             private int Row(double y) => Math.Clamp((int)((y-top)/Pitch),0,height-1);
 
+            // During travel only. The shelter phase moves passengers later,
+            // so these references are stationary for this complete sweep.
+            private readonly List<Unit> passengers=new();
+            internal int Passengers => passengers.Count;
+            internal Unit Passenger(int index) => passengers[index];
+            internal void ReleasePassengers() => passengers.Clear();
+
             private void Reset(Duel game,bool travel=false,int? count=null)
             {
                 revision = sensorRevision = -1;
@@ -435,10 +442,16 @@ namespace Crossing
             internal void Build(Duel game,RidgePhase phase,int moving=0)
             {
                 CountBuild(phase);
-                Reset(game,phase==RidgePhase.Travel);
-                // Obstructions read only the travel pass. Combat rebuilds
-                // for all targets, including fixed structures, in this pool.
                 bool travel = phase == RidgePhase.Travel;
+                passengers.Clear();
+                if(travel && game.layout.WorldScale)
+                    foreach(var room in game.quarters)
+                        if(RampPassenger(room) is Unit rider) passengers.Add(rider);
+                // A valid match counts field and housed actors together.
+                // If an oversized fixture breaks this, scan every blocker.
+                int count=game.units.Count+passengers.Count;
+                if(!FitsCandidateGrid(count)) { revision=-1; return; }
+                Reset(game,travel,count);
                 if(travel) PrepareMarch(game,moving);
                 bool observe=!travel && BeginExpiry(game);
                 int fastest=0;
@@ -463,6 +476,16 @@ namespace Crossing
                         Mark(i,Column(box.L-r),Row(box.T-r),Column(box.R+r),Row(box.B+r));
                     }
                     else Mark(i,Column(actor.X-r),Row(actor.Y-r),Column(actor.X+r),Row(actor.Y+r));
+                }
+                // Ramp walkers are considered after every field actor in
+                // shelter order. They can only block ground movement.
+                for(int j=0;j<passengers.Count;j++)
+                {
+                    int i=game.units.Count+j;
+                    var rider=passengers[j];
+                    int r=Pad(game.Scale,rider.Kind);
+                    Exclude(1,i);
+                    Mark(i,Column(rider.X-r),Row(rider.Y-r),Column(rider.X+r),Row(rider.Y+r));
                 }
                 if (observe) step=(fastest+Rate-1)/Rate+1;
                 pass = phase;

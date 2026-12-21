@@ -920,6 +920,7 @@ namespace Crossing
                 c.State = u.State;
                 c.AttackId = u.AttackId;
                 c.RepairId = u.RepairId;
+                DescribeShelter(u,c);
                 // Stopping releases the lane, not the ore. The owner can
                 // still order a delivery after this shoal leaves sight.
                 c.NodeId = u.Kind==Hull.Skimmer && u.Cargo>0
@@ -1026,7 +1027,7 @@ namespace Crossing
             result.RedactTargets(shared);
             result.Cancelled=cancelledJobs[seat];
             CrewHistory(result);
-            ShelterView(result,shared);
+            ShelterView(result);
             GridView(result,all,shared);
             EngineeringView(result,all,sight,shared);
             return result;

@@ -58,6 +58,8 @@ namespace Crossing
                 Jamming=on;
                 roster.SignalChanged(this);
             }
+            // Backlink to the same room kept in shelter order and the archive.
+            internal Quarters? Room;
             internal int LoadNode = -1, Slot = -1, Receiver = -1, ServiceAt, GatherLoad, RallyX, RallyY;
             internal int Escrow, RareEscrow, Foundation = -1, ConstructionTicks;
             internal int PlannedX, PlannedY, DeliveryX, DeliveryY;

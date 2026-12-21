@@ -149,18 +149,25 @@ namespace Crossing
             var before=new (double X,double Y)[units.Count];
             first.EscortId=third.EscortId=carrier.Id;
             second.EscortId=other.Id;
+            first.State=third.State=Work.Board;
+            first.Receiver=second.Receiver=third.Receiver=other.Id;
             units.PrepareTravel(before);
+            int line=units.Arrivals(other.Id);
+            if(line==0 || units.TravelActor(ref line)!=first || line==0 ||
+               units.TravelActor(ref line)!=third || line!=0 || units.Arrivals(carrier.Id)!=0) return false;
             for(int i=0;i<before.Length;i++)
                 if(before[i]!=(units[i].X,units[i].Y)) return false;
             int a=units.Screen(carrier.Id),b=units.Screen(other.Id);
-            if(a==0 || b==0 || units.Guard(ref a)!=first || a==0 || units.Guard(ref b)!=second ||
-               b!=0 || units.Guard(ref a)!=third || a!=0 || units.Screen(first.Id)!=0) return false;
+            if(a==0 || b==0 || units.TravelActor(ref a)!=first || a==0 || units.TravelActor(ref b)!=second ||
+               b!=0 || units.TravelActor(ref a)!=third || a!=0 || units.Screen(first.Id)!=0) return false;
             units.Remove(first);
             second.EscortId=0;
             third.EscortId=other.Id;
+            third.State=Work.Idle;
             units.PrepareTravel(default);
+            if(units.Arrivals(other.Id)!=0) return false;
             b=units.Screen(other.Id);
-            return units.Screen(carrier.Id)==0 && b!=0 && units.Guard(ref b)==third && b==0;
+            return units.Screen(carrier.Id)==0 && b!=0 && units.TravelActor(ref b)==third && b==0;
         }
 
         internal bool RosterEdges()

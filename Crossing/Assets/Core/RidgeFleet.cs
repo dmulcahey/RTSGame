@@ -203,7 +203,7 @@ namespace Crossing
             if(u.Kind==Hull.Ferry)
             {
                 if(layout.WorldScale) CancelRamp(u);
-                else if(Post(u) is Quarters q)
+                else if(u.Room is Quarters q)
                     foreach(var rider in q.Guests) rider.Manual=rider.Blocked=false;
             }
             u.Path=path;
@@ -254,7 +254,7 @@ namespace Crossing
                     !RidgeFleet.TryRamp(CurrentPassages,u.MapX,u.MapY,out var land)) return;
                 SetHull(u,-land.DX,-land.DY);
                 if(layout.WorldScale) u.ServiceAt=Tick+RidgeGangway.OpenTicks;
-                var q=Post(u);
+                var q=u.Room;
                 if(q!=null) foreach(var g in q.Guests) g.Manual=true;
             }
             else if(layout.WorldScale && u.Kind==Hull.Ferry &&

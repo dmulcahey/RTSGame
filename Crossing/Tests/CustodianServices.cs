@@ -37,7 +37,7 @@ namespace Crossing
         {
             using var edit = new Scenario.Edit(this);
             var host = Find(id)!;
-            var passenger = Post(host)!.Guests[0].Crew;
+            var passenger = host.Room!.Guests[0].Crew;
             (int Id, int X, int Y) first = default;
             for (int i = 0; i < SiteExitCount; i++)
             {
