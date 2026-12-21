@@ -99,14 +99,28 @@ namespace Crossing
             private readonly Team[] teams=new Team[RidgeMap.Players];
             private bool grouped;
 
+            // Survey geometry and utility allocation must keep the original
+            // order across both sides. A stopped worker is never a building.
+            private readonly List<Unit> sites=new();
+            internal List<Unit> Sites { get { EnsureGroups(); return sites; } }
+
+            private void Include(Unit actor)
+            {
+                teams[actor.Seat].Include(actor);
+                if(!RidgeStats.Mobile(actor.Kind)) sites.Add(actor);
+            }
+
+            private void EnsureGroups()
+            {
+                if(grouped) return;
+                for(int i=0;i<teams.Length;i++) teams[i]??=new Team();
+                foreach(var actor in ordered) Include(actor);
+                grouped=true;
+            }
+
             internal Team ForSeat(int seat)
             {
-                if(!grouped)
-                {
-                    for(int i=0;i<teams.Length;i++) teams[i]??=new Team();
-                    foreach(var actor in ordered) teams[actor.Seat].Include(actor);
-                    grouped=true;
-                }
+                EnsureGroups();
                 return teams[seat];
             }
 
@@ -120,6 +134,7 @@ namespace Crossing
             private void Ungroup()
             {
                 if(!grouped) return;
+                sites.Clear();
                 foreach(var team in teams) team.Clear();
                 grouped=false;
             }
@@ -195,7 +210,7 @@ namespace Crossing
                 if (actor.Id <= 0 || (byId != null ? !byId.TryAdd(actor.Id,actor) : Scan(actor.Id) != null))
                     throw new InvalidOperationException($"Invalid or duplicate actor {actor.Id}.");
                 ordered.Add(actor);
-                if(grouped) teams[actor.Seat].Include(actor);
+                if(grouped) Include(actor);
                 if (ordered.Count == IndexFrom && !scanOnly) Rebuild();
             }
 

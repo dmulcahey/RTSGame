@@ -844,7 +844,11 @@ namespace Crossing
         private CandidateGrid? PrepareSensors(int? seat=null,bool redirect=false)
         {
             bool eligible=Phase is RidgePhase.Observation or RidgePhase.FinalObservation ||
-                (redirect || Phase is RidgePhase.Idle or RidgePhase.Engineering) && units.Count>=CandidateGrid.MinRoster;
+                // Commands, automatic orders and end checks may ask for a
+                // private report too. Rebuild from the current roster unless
+                // the live pursuit, travel or combat pass owns the scratch.
+                (redirect || Phase is not (RidgePhase.Pursuit or RidgePhase.Travel or RidgePhase.Combat)) &&
+                units.Count>=CandidateGrid.MinRoster;
             if (!Config.Fog || !layout.WorldScale || !eligible ||
                 !FitsCandidateGrid(units.Count) || candidates?.Sensors==false) return null;
             var grid=candidates??=new CandidateGrid();

@@ -921,6 +921,7 @@ namespace Crossing
                     c.PlannedHeading=u.PlannedHeading;
                 }
                 c.AimSite=u.AimSite;
+                if(u.Span>=0 && (RidgeBridgePermit.Builder(u.Kind) || u.State==Work.Breach)) c.Span=u.Span;
                 c.Concealed=Concealed(u); c.Jamming=u.Emitting; c.JammerId=KnownJammer(u);
                 c.Rounds=u.Rounds; c.AmmoPack=u.AmmoPack; c.ResupplyId=u.ResupplyId;
                 c.Speed=u.Speed; c.Reach=LiveReach(u); c.Damage=u.Damage; c.Period=u.Period;
@@ -1046,7 +1047,7 @@ namespace Crossing
             CrewHistory(result);
             ShelterView(result);
             GridView(result,all,shared,sight);
-            EngineeringView(result,all,sight,shared);
+            EngineeringView(result,all,sight);
             return result;
         }
     }

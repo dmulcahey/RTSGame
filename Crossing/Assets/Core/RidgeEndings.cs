@@ -144,9 +144,9 @@ namespace Crossing
             var campus = works[seat];
             bool laboratory = false;
             if (campus.Phase == SitePhase.Cold && Sponsor(seat) != null) campus.Phase = SitePhase.Active;
-            foreach (var u in units)
+            foreach (var u in units.Sites)
                 if (u.Seat == seat && u.BuildTicks == 0) support.Add(u.Kind, true);
-            foreach (var u in units)
+            foreach (var u in units.Sites)
             {
                 if (u.Seat != seat || u.BuildTicks > 0 || !RidgeEconomy.Trainer(u.Kind)) continue;
                 laboratory |= u.Kind == Hull.Depot;

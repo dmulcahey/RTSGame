@@ -469,18 +469,16 @@ namespace Crossing
             return map.WithReportedWorks(mask,sites,built,cleared,cables,farSites);
         }
 
-        private void EngineeringView(DuelView v,bool all,MapSight sight,bool shared)
+        private void EngineeringView(DuelView v,bool all,MapSight sight)
         {
             v.Passages = new RidgePassage[layout.SpanCount];
             v.Layout=ReportedPassages(v.Seat,all,v.Passages,v.Features,out _,sight);
-            for(int i=0;i<v.Units.Length;i++)
+            // Only a crew at work can overlay a passage. Keep roster order
+            // and require its exact ID in this cut before exposing progress.
+            foreach(var u in units)
             {
-                var c=v.Units[i];
-                if (!RidgeBridgePermit.Builder(c.Kind) && c.State != Work.Breach) continue;
-                var u = Find(c.Id);
-                if (u == null || u.Span < 0) continue;
-                if (v.Reports(c)) v.EditContact(i,shared).Span=u.Span;
-                if (u.State != Work.Engineer) continue;
+                if (u.Span<0 || u.State!=Work.Engineer || !RidgeBridgePermit.Builder(u.Kind)) continue;
+                if (!all && u.Seat!=v.Seat && v.ReportedContact(u.Id)==null) continue;
                 // Opposing crews can work on different unseen strips in
                 // the same tick. Seeing a worker does not let its proposal
                 // overwrite a footing already known to this recipient.

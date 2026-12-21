@@ -126,19 +126,17 @@ namespace Crossing
 
         // Rebuild for each observation. A paused order, a volley or a lost
         // operator can change the answer without a new clock tick. Retain no
-        // actor references or memberships across either allocation boundary.
+        // budgets or power priorities across either allocation boundary.
         private void GridBudgetFor(int seat, GridBudget budget)
         {
             budget.Reset();
-            bool preferred=false, clinics=false, service=false;
+            bool preferred=false, clinics=false;
             int count=0, depotPower=0;
-            using var sites = new RidgeCapacity.Scratch<GridLoad>(Math.Min(units.Count,RidgeCapacity.Sites));
+            using var sites = new RidgeCapacity.Scratch<GridLoad>(Math.Min(units.Sites.Count,RidgeCapacity.Sites));
             var loads = sites.Items;
-            foreach (var u in units.ForSeat(seat).Actors)
+            foreach (var u in units.Sites)
             {
-                if (u.Health<=0) continue;
-                if (u.Kind==Hull.Procession && u.Detail.Mode==FieldOp.Service) service=true;
-                if (u.BuildTicks!=0) continue;
+                if (u.Seat!=seat || u.Health<=0 || u.BuildTicks!=0) continue;
                 if (u.Kind==Hull.Base)
                 {
                     budget.PowerSupply+=Config.BasePower;
@@ -162,7 +160,7 @@ namespace Crossing
                 {
                     // Unusual staged rosters can exceed the installed site
                     // envelope. Never truncate a valid load or grow the stack.
-                    var expanded=new GridLoad[units.Count];
+                    var expanded=new GridLoad[units.Sites.Count];
                     loads.CopyTo(expanded);
                     loads=expanded;
                 }
@@ -172,7 +170,8 @@ namespace Crossing
 
             budget.PowerSupply+=depotPower;
             SupplyWorks(seat,budget,depotPower);
-            if(service) LandmarkBudget(seat,budget);
+            // Mobile processions draw on their own service pass.
+            if(units.ForSeat(seat).Landmarks.Count!=0) LandmarkBudget(seat,budget);
             if(count!=0)
             {
                 var active=loads.Slice(0,count);

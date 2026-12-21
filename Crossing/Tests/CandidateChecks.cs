@@ -443,6 +443,22 @@ namespace Crossing
             }
         }
 
+        internal (DuelView View,int Probes) OrderReport(int seat,RidgePhase phase,bool scan)
+        {
+            var grid=candidates??=new CandidateGrid();
+            grid.ForgetObservers();
+            grid.Sensors=!scan;
+            EnterPhase(phase);
+            grid.Probes=0;
+            try { return (View(seat),grid.Probes); }
+            finally
+            {
+                grid.Probes=-1;
+                grid.Sensors=true;
+                EnterPhase(RidgePhase.Idle);
+            }
+        }
+
         internal void CheckGroupSight()
         {
             var grid=candidates??=new CandidateGrid();
@@ -1539,6 +1555,18 @@ namespace Crossing
             Require(field.StageMarchingLines(Limit.Walkers,false)==Limit.Walkers,"Sensor formation truncated");
             Duel.RestoreState(field.SaveState()).CheckObserverOrigins();
             Duel.RestoreState(field.SaveState()).CheckGroupSight();
+            // All four phases can request a private view for production,
+            // crew operations or the last chance to buy a unit.
+            var directOrders=Duel.RestoreState(field.SaveState());
+            var localOrders=Duel.RestoreState(field.SaveState());
+            foreach(var phase in new[]{RidgePhase.Command,RidgePhase.Standing,RidgePhase.Intents,RidgePhase.End})
+                for(int seat=0;seat<RidgeMap.Players;seat++)
+                {
+                    var plain=directOrders.OrderReport(seat,phase,true);
+                    var indexedOrder=localOrders.OrderReport(seat,phase,false);
+                    Require(indexedOrder.Probes<plain.Probes && SeatPacket(plain.View).SequenceEqual(SeatPacket(indexedOrder.View)),
+                        $"Order report {phase} seat {seat} sight checks {plain.Probes}->{indexedOrder.Probes}");
+                }
             var ordered=Duel.RestoreState(field.SaveState());
             var shared=Duel.RestoreState(field.SaveState());
             var cost=ordered.DisclosureProbes(true);

@@ -255,7 +255,7 @@ namespace Crossing
         private bool ProjectReady(int seat,Hull kind)
         {
             var support=new RidgeDesigns.Support();
-            foreach(var u in units)
+            foreach(var u in units.Sites)
                 if(u.Seat==seat && u.Health>0 && u.BuildTicks==0)
                     support.Add(u.Kind,!u.Detail.Offline && (u.Kind!=Hull.Clinic || GridRuns(u)));
             return support.Reason(kind,works[seat],!Config.Progression || study[seat].Branch!=0)=="";

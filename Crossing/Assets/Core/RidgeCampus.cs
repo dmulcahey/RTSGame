@@ -206,7 +206,7 @@ namespace Crossing
             }
             return true;
         }
-        private Unit? Sponsor(int seat)=>units.Find(u=>u.Seat==seat && u.Health>0 && u.BuildTicks==0 && RidgeStanding.Producer(u.Kind));
+        private Unit? Sponsor(int seat)=>units.Sites.Find(u=>u.Seat==seat && u.Health>0 && u.BuildTicks==0 && RidgeStanding.Producer(u.Kind));
         private bool WorksOrder(int seat,Directive d)
         {
             ref var k=ref works[seat];

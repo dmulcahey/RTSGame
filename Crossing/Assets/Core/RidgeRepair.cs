@@ -287,7 +287,7 @@ namespace Crossing
             if(coast==null) return false;
             int x=target.MapX,y=target.MapY;
             if(target.Kind==Hull.Dock) return coast.TryDock(x,y,out site,heading:layout.WorldScale ? target.Heading : null);
-            foreach(var dock in units)
+            foreach(var dock in units.Sites)
                 if(dock.Kind==Hull.Dock && dock.Seat==target.Seat && dock.Health>0 && dock.BuildTicks==0 &&
                     coast.TryDock(dock.MapX,dock.MapY,out site,heading:layout.WorldScale ? dock.Heading : null) && site.Berth==(x,y)) return true;
             return false;

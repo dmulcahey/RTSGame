@@ -25,6 +25,7 @@ namespace Crossing
 
         private bool GroupsMatch()
         {
+            if(!units.Sites.SequenceEqual(units.Where(u=>!RidgeStats.Mobile(u.Kind)))) return false;
             for(int seat=0;seat<RidgeMap.Players;seat++)
             {
                 var team=units.ForSeat(seat);
@@ -72,8 +73,12 @@ namespace Crossing
             int id=1;
             for(int copy=0;copy<2;copy++)
                 foreach(Hull kind in Enum.GetValues(typeof(Hull)))
+                {
+                    if(RidgeStats.Mobile(kind) && (RidgeEconomy.Trainer(kind) || RidgeStanding.Producer(kind) ||
+                        RidgeGrid.CanPrioritize(kind))) return false;
                     for(int seat=0;seat<RidgeMap.Players;seat++)
                         units.Add(new Unit(id++,seat,kind,0,0,sides[seat]));
+                }
             if(!GroupsMatch()) return false;
             var scouts=units.Where(u=>u.Seat==0 && u.Kind==Hull.Scout).ToArray();
             foreach(var scout in scouts.Reverse()) scout.SetJamming(units,true);

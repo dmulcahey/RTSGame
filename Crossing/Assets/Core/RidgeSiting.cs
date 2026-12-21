@@ -296,9 +296,9 @@ namespace Crossing
             if(!layout.FreePlacement) return;
             siteBuffer.Clear();
             var physical=CurrentPassages;
-            foreach(var u in units)
+            foreach(var u in units.Sites)
             {
-                if(u.Health<=0 || RidgeStats.Mobile(u.Kind)) continue;
+                if(u.Health<=0) continue;
                 // Docks translate a shoreline anchor into a different centre.
                 // Always resolve those through the survey's pier definition.
                 int i=siteBuffer.Count;

@@ -225,7 +225,7 @@ namespace Crossing
             ref var home = ref works[seat];
             if (home.Phase != SitePhase.None && (!home.Online || home.Arrears > 0)) return false;
             int sites = 0;
-            foreach (var site in units)
+            foreach (var site in units.Sites)
                 if (site.Seat == seat && site.Kind == Hull.Substation && site.BuildTicks == 0 &&
                     site.Health > 0 && !site.Detail.Offline && ++sites == 2) return true;
             return false;
