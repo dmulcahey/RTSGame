@@ -66,6 +66,26 @@ namespace Crossing
             return false;
         }
 
+        private bool BeyondRiver(double x,double tx,double extent) =>
+            x<OriginX-ThirdHalf-extent && tx<OriginX-ThirdHalf-extent ||
+            x>OriginX+ThirdHalf+extent && tx>OriginX+ThirdHalf+extent;
+
+        // Certify only rectangles wholly outside the river and separated
+        // from every closed wall, including the half-millimetre margin.
+        // Both the rectangle and wall limits are integral millimetres.
+        internal bool OpenTravel(Hull kind,int l,int t,int r,int b)
+        {
+            var walls=ConvoyWalls(kind);
+            if(walls.Index==null || FreeSpans && !BeyondRiver(l,r,walls.HalfX)) return false;
+            var rows=new Battlefield.WallIndex.Rows(walls.Index,l,t,r,b);
+            for(int i=rows.Next();i<walls.Boxes.Length;i=rows.Next())
+            {
+                var w=walls.Boxes[i];
+                if(l<=w.R && r>=w.L && t<=w.B && b>=w.T) return false;
+            }
+            return true;
+        }
+
         public bool RiverClear(double x,double y,double tx,double ty,int halfX=0,int halfY=0,int heading=-1)
         {
             if(!FreeSpans) return true;
@@ -75,8 +95,7 @@ namespace Crossing
             double c=angle==0 ? 1 : Math.Cos(angle),s=angle==0 ? 0 : Math.Sin(angle);
             double ex=Math.Abs(c)*halfX+Math.Abs(s)*halfY;
             double ey=Math.Abs(c)*halfY+Math.Abs(s)*halfX;
-            if(x<OriginX-ThirdHalf-ex && tx<OriginX-ThirdHalf-ex ||
-                x>OriginX+ThirdHalf+ex && tx>OriginX+ThirdHalf+ex) return true;
+            if(BeyondRiver(x,tx,ex)) return true;
             double a=0,b=1,dx=tx-x,dy=ty-y;
             if(!WaterClip(x-OriginX,dx,-ThirdHalf-ex,ThirdHalf+ex,ref a,ref b) ||
                 !WaterClip(y,dy,ShelfTop-ey,Bottom+ey,ref a,ref b)) return true;

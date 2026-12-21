@@ -198,10 +198,10 @@ namespace Crossing
             Conflict(u,x,y,false)==null;
 
         private Unit? Conflict(Unit u, double x, double y,bool sweep=true,
-            ReadOnlySpan<(double X,double Y)> before=default)
+            ReadOnlySpan<(double X,double Y)> before=default,int marchIndex=-1)
         {
             var grid = candidates?.Ready(this,RidgePhase.Travel)==true ? candidates : null;
-            var hit = ConflictRows(u,x,y,sweep,before,grid);
+            var hit = ConflictRows(u,x,y,sweep,before,grid,marchIndex);
 #if CROSSING_SPATIAL_SHADOW
             if (grid!=null && hit!=ConflictRows(u,x,y,sweep,before,null))
                 throw new InvalidOperationException($"Blocker mismatch for {u.Id} at {Tick}.");
@@ -210,15 +210,24 @@ namespace Crossing
         }
 
         private Unit? ConflictRows(Unit u,double x,double y,bool sweep,
-            ReadOnlySpan<(double X,double Y)> before,CandidateGrid? grid)
+            ReadOnlySpan<(double X,double Y)> before,CandidateGrid? grid,int marchIndex=-1)
         {
             bool sea=RidgeStats.Marine(u.Kind);
             Span<uint> rows=grid==null ? default : grid.Selection();
-            grid?.Obstructions(rows,this,u,x,y,sweep);
+            // A ferry passenger is outside the field roster and remains live.
+            if(grid==null) marchIndex=-1;
+            if(marchIndex>=0 && grid!.Alone(marchIndex)) return RampObstruction(u,x,y,sweep);
+            bool proving=marchIndex>=0 && grid!.CheckRoute(rows,marchIndex);
+            if(!proving) grid?.Obstructions(rows,this,u,x,y,sweep);
             var scan = new CandidateRows(rows,units.Count,grid==null ? default : grid.OtherMedium(sea));
             for (int i=scan.Next();i>=0;i=scan.Next())
             {
                 var v=units[i];
+                if(proving && i!=marchIndex)
+                {
+                    if(grid!.Separated(marchIndex,i,Gap(u,v)+1)) continue;
+                    proving=false;
+                }
                 if (v == u || v.Health <= 0 || v.Speed <= 0 || sea!=RidgeStats.Marine(v.Kind)) continue;
                 if(sea)
                 {
@@ -249,6 +258,7 @@ namespace Crossing
                 if(Math.Abs(v.X - x) > r || Math.Abs(v.Y - y) > r) continue;
                 if (Distance2(v, x, y) < (long)r * r) return v;
             }
+            if(proving) grid!.ProveEmpty(marchIndex);
             return layout.WorldScale && !sea ? RampObstruction(u,x,y,sweep) : null;
         }
 
@@ -422,7 +432,7 @@ namespace Crossing
             return false;
         }
 
-        private void RidgeMove(Unit u,ReadOnlySpan<(double X,double Y)> before)
+        private void RidgeMove(Unit u,ReadOnlySpan<(double X,double Y)> before,int index)
         {
             if (u.Health <= 0 || u.Speed <= 0 || u.Path == null || u.Path.Count == 0) return;
             var p = u.Path.Peek();
@@ -443,7 +453,14 @@ namespace Crossing
             }
             double x = step == distance ? p.X : u.X + step * vx;
             double y = step == distance ? p.Y : u.Y + step * vy;
-            if (!Walkable(u, x, y))
+            var march=candidates?.Ready(this,RidgePhase.Travel)==true && candidates.OnRoute(index,u,x,y)
+                ? candidates : null;
+            bool open=march?.OpenGround(index)==true;
+#if CROSSING_SPATIAL_SHADOW
+            if(open && !Walkable(u,x,y))
+                throw new InvalidOperationException($"Terrain mismatch for {u.Id} at {Tick}.");
+#endif
+            if (!open && !Walkable(u, x, y))
             {
                 // Only contact with the actual gap can stop an order based
                 // on stale information. Never inspect a hidden future step.
@@ -461,7 +478,8 @@ namespace Crossing
                 else if (y != u.Y && Walkable(u, u.X, y)) x = u.X;
                 else return;
             }
-            var blocker = Conflict(u,x,y,before:before);
+            // Both axial fallback steps above stay inside the same box.
+            var blocker = Conflict(u,x,y,before:before,marchIndex:march==null ? -1 : index);
             if (blocker != null)
             {
                 u.Stalled++;
@@ -507,7 +525,7 @@ namespace Crossing
                 var u = units[index];
                 double x=u.X, y=u.Y;
                 if(layout.Frontier) ReviewNorth(u);
-                if (!FerryCrossing(u) && !IntentHold(u) && !EscortRegroup(u)) RidgeMove(u,before);
+                if (!FerryCrossing(u) && !IntentHold(u) && !EscortRegroup(u)) RidgeMove(u,before,index);
                 bool sea=RidgeStats.Marine(u.Kind);
                 if(u.X!=x || u.Y!=y)
                 {

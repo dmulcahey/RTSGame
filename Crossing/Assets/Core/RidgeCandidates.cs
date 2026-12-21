@@ -306,15 +306,140 @@ namespace Crossing
             private void Exclude(int group,int index) =>
                 excluded[group*(Words-summary)+(index>>5)]|=1u<<(index&31);
 
+            // During a march a short rectangle ahead of each actor can
+            // stay empty across several ticks. It grants no movement. Every
+            // step must still lie inside its rectangle, and an overlap
+            // always falls back to the ordinary ordered relative sweep.
+            private enum Clearance : byte { Unknown, Check, Clear }
+            private struct TravelBox
+            {
+                internal readonly int L,T;
+                // Store bounded extents in millimetres. World coordinates
+                // and the actual movement calculation keep full precision.
+                private readonly ushort width,height;
+                internal int R => L+width;
+                internal int B => T+height;
+                internal readonly Hull Kind;
+                internal readonly bool Mobile;
+                internal Clearance Terrain, Traffic;
+
+                internal TravelBox(Unit u,int distance)
+                {
+                    int x=u.MapX,y=u.MapY;
+                    Kind=u.Kind;
+                    Mobile=u.Speed>0;
+                    Terrain=Traffic=Clearance.Unknown;
+                    // Enclose the continuous origin and integer endpoint.
+                    // Limit growth on both axes, including on long diagonals.
+                    var (tx,ty)=Mobile && u.Path?.Count>0 ? u.Path.Peek() : (x,y);
+                    L=Math.Max(x-distance,Math.Min(x,tx)-1);
+                    width=checked((ushort)(Math.Min(x+distance,Math.Max(x,tx)+1)-L));
+                    T=Math.Max(y-distance,Math.Min(y,ty)-1);
+                    height=checked((ushort)(Math.Min(y+distance,Math.Max(y,ty)+1)-T));
+                }
+
+                internal bool Contains(double x,double y) => x>=L && x<=R && y>=T && y<=B;
+                internal bool Covers(Unit u) => Kind==u.Kind && Mobile==(u.Speed>0) && (!Mobile || Contains(u.X,u.Y));
+            }
+
+            private TravelBox[] routes=Array.Empty<TravelBox>();
+            private RidgeMap? routeMap;
+            private int marchCount;
+            private bool trafficReady;
+
+            // Indexed by current roster position. Only physical separation
+            // survives reuse, so a replacement with identical bounds, hull
+            // and mobility is interchangeable. A map change also invalidates
+            // previous wall and bridge clearances.
+            private void PrepareMarch(Duel game,int moving)
+            {
+                int n=game.units.Count;
+                trafficReady=false;
+                // Reuse the grid crossover for actual movers. The roster
+                // alone can be large even when the field is standing still.
+                if(moving<MinRoster)
+                {
+                    marchCount=0;
+                    routeMap=null;
+                    return;
+                }
+                bool same=marchCount==n && routeMap==game.CurrentPassages;
+                if(same)
+                {
+                    int i=0;
+                    while(i<n && routes[i].Covers(game.units[i])) i++;
+                    if(i==n) { trafficReady=true; return; }
+                }
+                // After a turn outside the old bounds, keep valid terrain
+                // results but defer the wider traffic search until these
+                // paths hold for another step. A fresh formation starts now.
+                trafficReady=!same;
+                routeMap=game.CurrentPassages;
+                ReserveRoutes(n);
+                marchCount=n;
+                for(int i=0;i<n;i++)
+                {
+                    ref var box=ref routes[i];
+                    if(same && box.Covers(game.units[i])) box.Traffic=Clearance.Unknown;
+                    else box=new TravelBox(game.units[i],Math.Min(Pitch,ushort.MaxValue)/2);
+                }
+            }
+
+            private void ReserveRoutes(int n)
+            {
+                // A count change invalidates every proof. Grow geometrically
+                // as reinforcements arrive, without copying obsolete rows.
+                if(routes.Length<n)
+                    routes=new TravelBox[Math.Max(n,Math.Min(RidgeCapacity.Contacts,routes.Length*2))];
+            }
+
+            internal bool OnRoute(int index,Unit u,double x,double y) =>
+                marchCount>0 && !RidgeStats.Marine(u.Kind) && routes[index].Contains(x,y);
+
+            internal bool OpenGround(int index)
+            {
+                ref var box=ref routes[index];
+                if(box.Terrain==Clearance.Unknown)
+                    box.Terrain=routeMap!.OpenTravel(box.Kind,box.L,box.T,box.R,box.B) ? Clearance.Clear : Clearance.Check;
+                return box.Terrain==Clearance.Clear;
+            }
+
+            internal bool Alone(int index) => trafficReady && routes[index].Traffic==Clearance.Clear;
+
+            // On first use, search the whole route instead of just the
+            // next segment. One near neighbour keeps ordinary swept tests
+            // active. Never assume a live blocker or a dead one persists.
+            internal bool CheckRoute(Span<uint> rows,int index)
+            {
+                ref var box=ref routes[index];
+                if(!trafficReady || box.Traffic!=Clearance.Unknown) return false;
+                int r=Pad(routeMap!.Scale,box.Kind);
+                Query(rows,box.L-r,box.T-r,box.R+r,box.B+r);
+                return true;
+            }
+
+            internal bool Separated(int index,int i,int gap)
+            {
+                ref var box=ref routes[index];
+                ref var other=ref routes[i];
+                if(box.L>other.R+gap || box.R+gap<other.L ||
+                    box.T>other.B+gap || box.B+gap<other.T) return true;
+                box.Traffic=Clearance.Check;
+                return false;
+            }
+
+            internal void ProveEmpty(int index) => routes[index].Traffic=Clearance.Clear;
+
             partial void CountBuild(RidgePhase phase);
 
-            internal void Build(Duel game,RidgePhase phase)
+            internal void Build(Duel game,RidgePhase phase,int moving=0)
             {
                 CountBuild(phase);
                 Reset(game,phase==RidgePhase.Travel);
                 // Obstructions read only the travel pass. Combat rebuilds
                 // for all targets, including fixed structures, in this pool.
                 bool travel = phase == RidgePhase.Travel;
+                if(travel) PrepareMarch(game,moving);
                 bool observe=!travel && BeginExpiry(game);
                 int fastest=0;
                 // Travel excludes the other medium. Combat excludes the
@@ -332,7 +457,12 @@ namespace Crossing
                     int group=travel ? (RidgeStats.Marine(actor.Kind) ? 0 : 1) : actor.Seat;
                     Exclude(group,i);
                     int r = travel ? Pad(game.Scale,actor.Kind) : RidgeBody.Bound(actor.Kind,game.Scale)+1;
-                    Mark(i,Column(actor.X-r),Row(actor.Y-r),Column(actor.X+r),Row(actor.Y+r));
+                    if(travel && marchCount!=0)
+                    {
+                        ref var box=ref routes[i];
+                        Mark(i,Column(box.L-r),Row(box.T-r),Column(box.R+r),Row(box.B+r));
+                    }
+                    else Mark(i,Column(actor.X-r),Row(actor.Y-r),Column(actor.X+r),Row(actor.Y+r));
                 }
                 if (observe) step=(fastest+Rate-1)/Rate+1;
                 pass = phase;
@@ -399,6 +529,13 @@ namespace Crossing
             // cells through the pass and add the swept rectangle immediately.
             internal void Moved(Duel game,int index,Unit u,double x,double y)
             {
+                if(marchCount!=0)
+                {
+                    if(routes[index].Contains(u.X,u.Y)) return;
+                    // This mover left its rectangle. Keep the actual sweep
+                    // visible immediately, and suspend traffic reuse this pass.
+                    trafficReady=false;
+                }
                 int r=Pad(game.Scale,u.Kind);
                 int a=Column(Math.Min(x,u.X)-r), b=Column(Math.Max(x,u.X)+r);
                 int first=Row(Math.Min(y,u.Y)-r), last=Row(Math.Max(y,u.Y)+r);
@@ -666,7 +803,7 @@ namespace Crossing
                     if (actor.Damage>0 && actor.BuildTicks==0 && ++guns>=minActive) break;
                 if (guns<minActive) return;
             }
-            (candidates ??= new CandidateGrid()).Build(this,phase);
+            (candidates ??= new CandidateGrid()).Build(this,phase,moving);
         }
     }
 

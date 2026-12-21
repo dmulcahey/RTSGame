@@ -345,9 +345,13 @@ class ScaleEdits(unittest.TestCase):
         path.write_text(original)
         cells = self.root / "Crossing/Assets/Core/RidgeCandidates.cs"
         bound = cells.read_text()
-        cells.write_text(bound.replace('RidgeCapacity.Contacts', 'RidgeCapacity.Contacts - 1'))
-        with self.assertRaisesRegex(ValueError, 'RidgeCandidates'):
-            limits.inspect(self.root, current)
+        for prefix in ('(uint)count<=', 'Math.Min('):
+            with self.subTest(reader=prefix):
+                token = prefix + 'RidgeCapacity.Contacts'
+                self.assertEqual(bound.count(token), 1)
+                cells.write_text(bound.replace(token, token + ' - 1'))
+                with self.assertRaisesRegex(ValueError, 'RidgeCandidates'):
+                    limits.inspect(self.root, current)
         cells.write_text(bound)
         self.invoke("check")
 

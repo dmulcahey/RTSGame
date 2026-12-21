@@ -45,6 +45,24 @@ namespace Crossing
 
         private sealed partial class CandidateGrid
         {
+            internal bool Proven(int index) => marchCount!=0 && routes[index].Terrain==Clearance.Clear && Alone(index);
+            internal void CheckMarchGrowth()
+            {
+                long allocated=0;
+                for(int n=MinRoster;n<=Limit.Contacts;n++)
+                {
+                    int prior=routes.Length;
+                    ReserveRoutes(n);
+                    if(routes.Length!=prior) allocated+=routes.Length;
+                    if(routes.Length<n || routes.Length>Limit.Contacts)
+                        throw new InvalidOperationException("Route storage escaped roster bounds");
+                }
+                // Doubling through the final capped growth uses fewer
+                // than three complete rosters, including the retained one.
+                if(allocated>=3L*Limit.Contacts)
+                    throw new InvalidOperationException("Route growth copied the roster too often");
+            }
+
             internal int Grades, TravelBuilds;
             partial void CountBuild(RidgePhase phase)
             {
@@ -231,7 +249,7 @@ namespace Crossing
                 int cells=width*height, words=Words-summary;
                 int retained=(heads.Length+coarse.Length+sensorX.Length+sensorY.Length+ranges.Length)*sizeof(int)+(excluded.Length+selected.Length)*sizeof(uint)+
                     links.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<Link>()+
-                    wide.Capacity*5*sizeof(int);
+                    routes.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<TravelBox>()+wide.Capacity*5*sizeof(int);
                 int prior=2*((width*Pitch+defaultPitch-1)/defaultPitch)*
                     ((height*Pitch+defaultPitch-1)/defaultPitch)*words*sizeof(uint);
                 Console.WriteLine($"Candidate storage {label} pitch={Pitch} cells={cells} words={words} " +
@@ -442,6 +460,103 @@ namespace Crossing
                 return RidgeAdd(1-seat,Hull.Worker,(x,y)).Id;
             }
             throw new InvalidOperationException($"No isolated service contact relay={relay}");
+        }
+
+        // A clear stretch of a march must survive ordinary movement, never
+        // a new occupant, a crossing mover, or a change to the physical map.
+        internal void CheckMarchBounds()
+        {
+            units.Clear();
+            new CandidateGrid().CheckMarchGrowth();
+            var grid=new CandidateGrid();
+            const Hull kind=Hull.Worker;
+            int gap=Scale.Gap(kind,kind),step=(Config.Speed(kind,sides[0])+Rate-1)/Rate;
+            (int X,int Y) Lane()
+            {
+                for(int x=RidgeLayout.OriginX-layout.Margin+gap;x<RidgeLayout.OriginX-RidgeLayout.Bank;x+=gap)
+                for(int y=layout.Top+gap;y<layout.Bottom-gap;y+=gap)
+                    if(CurrentPassages.OpenTravel(kind,x-1,y-1,x+2*step+1,y+1)) return (x,y);
+                throw new InvalidOperationException("No clear travel bounds");
+            }
+            var (x,y)=Lane();
+            var a=RidgeAdd(0,kind,(x,y));
+            var b=RidgeAdd(1,kind,(x,y+2*gap));
+            a.Path=new();
+            a.Path.Push((x+2*step,y));
+            while(units.Count<CandidateGrid.MinRoster)
+                RidgeAdd(1,kind,(x,y+2*gap));
+            int n=units.Count;
+            grid.Build(this,RidgePhase.Travel,n-1);
+            if(grid.OnRoute(0,a,x,y)) throw new InvalidOperationException("Small march created a route cache");
+            void Build() => grid.Build(this,RidgePhase.Travel,n);
+            // Recheck the ordinary solver whenever the proof is absent.
+            bool Alone()
+            {
+                var hit=ConflictRows(a,x+2*step,y,true,default,grid,0);
+                if(hit!=ConflictRows(a,x+2*step,y,true,default,null))
+                    throw new InvalidOperationException("Different first blocker inside travel bounds");
+                return grid.Alone(0);
+            }
+            Build();
+            if(!grid.OnRoute(0,a,x+step,y) || grid.OnRoute(0,a,x+step,y+step) ||
+                !grid.OpenGround(0) || !Alone())
+                throw new InvalidOperationException("Expected a bounded, empty route");
+            a.X+=step;
+            grid.Moved(this,0,a,x,y);
+            Build();
+            if(!grid.Proven(0)) throw new InvalidOperationException("March discarded unchanged clearance");
+            var prior=units.Select(u=>(u.X,u.Y)).ToArray();
+            b.X=a.X;
+            b.Y=y;
+            grid.Moved(this,1,b,prior[1].X,prior[1].Y);
+            if(grid.Alone(0) ||
+                ConflictRows(a,x+2*step,y,true,prior,grid)!=b || ConflictRows(a,x+2*step,y,true,prior,null)!=b)
+                throw new InvalidOperationException("Crossing mover escaped a cached sweep");
+            // A blocker still outside the gap is heading into this actor's
+            // corridor. Its current centre alone cannot certify clearance.
+            b.Y=y+gap+step;
+            b.Path=new();
+            b.Path.Push((a.MapX,y+gap-step));
+            // Traffic proofs resume after one complete stable pass.
+            Build(); Build();
+            if(Alone()) throw new InvalidOperationException("Missed an approaching blocker");
+            int speed=b.Speed;
+            b.Speed=0;
+            Build(); Build();
+            if(!Alone() || !grid.OpenGround(0))
+                throw new InvalidOperationException("Removed mover still occupies the route");
+            b.Speed=speed;
+            Build(); Build();
+            if(Alone()) throw new InvalidOperationException("Mobility change kept stale clearance");
+            b.Y=y+2*gap;
+            b.Path.Clear();
+            Build(); Build();
+            if(!Alone() || !grid.OpenGround(0))
+                throw new InvalidOperationException("Expected an open approach");
+            // Keep the count fixed and replace a distant unit with a new
+            // blocker in the same slot. Then take it out of the roster.
+            units.Remove(units[n-1]);
+            var rider=RidgeAdd(1,kind,(x+2*step,y));
+            Build();
+            if(grid.Alone(0) || ConflictRows(a,x+2*step,y,true,default,grid,0)!=rider)
+                throw new InvalidOperationException("Reinforcement inherited a distant clearance");
+            units.Remove(rider);
+            var room=new Quarters(RidgeAdd(1,Hull.Ferry,(x,y+2*gap)));
+            room.Guests.Add(new Guest(rider));
+            quarters.Add(room);
+            Build(); Build();
+            if(!Alone()) throw new InvalidOperationException("Stowed rider blocked a march");
+            rider.WorkTicks=1;
+            if(!grid.Alone(0) || ConflictRows(a,x+2*step,y,true,default,grid,0)!=rider ||
+                ConflictRows(a,x+2*step,y,true,default,null)!=rider)
+                throw new InvalidOperationException("Cached route ignored active ferry ramp");
+            int river=RidgeLayout.OriginX;
+            if(!CurrentPassages.FreeSpans || CurrentPassages.OpenTravel(kind,river-1,y,river+1,y))
+                throw new InvalidOperationException("March bypassed river clearance");
+            physicalSpans=CurrentPassages.WithSites(new[]{new RidgeSite(true,b.Id,1,Hull.Tower,a.MapX,y,scale:Scale)});
+            Build();
+            if(grid.OpenGround(0) || Walkable(a,a.X,a.Y))
+                throw new InvalidOperationException("Changed walls kept stale clearance");
         }
 
         internal void CheckBookingChanges()
@@ -1245,6 +1360,7 @@ namespace Crossing
             {
                 CapacityGame().CheckCandidateCells();
                 CapacityGame().CheckBookingChanges();
+                MarchingField(RidgeConfig.Standard,false).CheckMarchBounds();
                 SensorTrace();
                 SensorChecks();
                 var scale=RidgeScale.Default;
