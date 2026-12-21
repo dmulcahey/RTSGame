@@ -202,6 +202,7 @@ class Cases(unittest.TestCase):
                                                ("targeted", ["--wait", "0"], 0, 0),
                                                ("full", ["--wait", "2700.5"], 2700.5, 2700.5)):
             with self.subTest(profile=profile, args=args), \
+                    patch.object(checks.isolation, "require_counter_access"), \
                     patch.object(checks.scenario, "prepare", side_effect=InterruptedError) as prepare:
                 argv = [profile, "--timeout", "11", *args]
                 with self.assertRaises(InterruptedError):
@@ -389,6 +390,204 @@ while not (Path(root) / other).is_file():
             result = subprocess.run([sys.executable, "-B", checks.__file__, "_unit", file],
                                     capture_output=True, timeout=15)
             self.assertNotEqual(result.returncode, 0, result.stdout)
+
+
+class Reuse(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+
+    def test_provider_only_preserves_gate_without_suite_admission(self):
+        with patch.object(checks.scenario, "prepare") as prepare, \
+                patch.object(checks.scenario.projections, "check") as projected, \
+                patch.object(checks.isolation, "require_counter_access") as counters, \
+                patch.object(checks, "dispatch", return_value=0) as dispatch:
+            self.assertEqual(0, checks.main(["targeted", "Tools/test_checks.py"]))
+            projected.assert_called_once()
+            self.assertEqual(dispatch.call_args.args[1]["builds"], 0)
+            for args in (["Tools/test_unknown.py"], ["Tools/test_checks.py"] * 2, ["compare"],
+                         ["BOARD_LIBRARY", "--out", str(self.root)]):
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    checks.main(["targeted", *args])
+            counters.assert_not_called()
+            counters.side_effect = SystemExit("full host counters")
+            with self.assertRaisesRegex(SystemExit, "host counters"):
+                checks.main(["targeted", "BOARD_LIBRARY"])
+            prepare.assert_not_called()
+        with patch("sys.stderr"):
+            for profile in ("full", "integration", "quick"):
+                with self.assertRaises(SystemExit):
+                    checks.options([profile, "--reuse", str(self.root)])
+
+    def test_same_seal_can_validate_build_without_reserving_a_compiler(self):
+        project = self.root/"Crossing"
+        binary = project/"Tests/bin/Checks.dll"
+        stamp = project/"Tests/obj/scenario-build.json"
+        binary.parent.mkdir(parents=True)
+        stamp.parent.mkdir(parents=True)
+        binary.write_bytes(b"checked")
+        compiler = self.root/"sdk"
+        compiler.write_bytes(b"sdk")
+        checksum = checks.scenario.digest
+        build = dict(source=dict(profile=dict(TargetPath=str(binary)),
+                                 files={"../sdk": checksum(compiler), "Tests/Test.cs": "source"}),
+                     outputs={"Tests/bin/Checks.dll": checksum(binary)})
+        checks.atomic(stamp, build)
+        opts = checks.options(["targeted", "BOARD_LIBRARY"])
+        deps = {"BOARD_LIBRARY": dict(kind="suite", inputs="validated")}
+        plan = dict(workspace="seal", assembly=checksum(binary), build=checks.build_id(build),
+                    dependencies=deps, timeout=opts.timeout)
+        seal = dict(files={"Crossing/Tests/Test.cs": "source"})
+        rows = dict(BOARD_LIBRARY=dict(status=0))
+        def validated(identity="seal"):
+            return checks.retained_build(opts, (identity, seal), (plan, {}, rows, {}), {})
+        with patch.object(checks, "PROJECT", project), \
+                patch.object(checks.scenario, "siblings", return_value=build["outputs"]), \
+                patch.object(checks.scenario.managed, "sdk", return_value={"paths": dict(dotnet=compiler, csc=compiler)}), \
+                patch.object(checks.affected, "dependencies", return_value=deps), \
+                patch.object(checks.scenario.projections, "check") as gate, patch.object(checks.isolation, "slot") as slot:
+            self.assertEqual(validated(), build)
+            gate.assert_called_once()
+            self.assertIsNone(validated("other"))
+            rows["BOARD_LIBRARY"]["status"] = 1
+            self.assertIsNone(validated())
+            rows["BOARD_LIBRARY"]["status"] = 0
+            compiler.write_bytes(b"updated")
+            self.assertIsNone(validated())
+            compiler.write_bytes(b"sdk")
+            binary.write_bytes(b"unexpected")
+            self.assertIsNone(validated())
+            slot.assert_not_called()
+
+    def test_changed_dependencies_are_scoped_by_consumer(self):
+        managed = "SCENARIOS"
+        render = "Tools/test_valley_variants.py"
+        verifier = checks.affected.VERIFIER
+        shader = "Crossing/Assets/Valley/Resources/Valley/ValleySurface.shader"
+        config = "Crossing/ProjectSettings/ProjectVersion.txt"
+        source = "Assets/Core/Duel.cs"
+        inventory = {managed: dict(provider="managed", recording="ExplicitRecorder", host=False),
+                     render: dict(provider="python"), "skill-shell": dict(provider="control"),
+                     "scorecard": dict(provider="diagnostic"), "NETWORK": dict(provider="native"),
+                     "CONTENTION_1": dict(provider="managed", recording="Managed", host=False)}
+        plan = dict(inventory=inventory, selected=list(inventory), timeout=30)
+        def keys(change=None, flag="initial", compiler="sdk"):
+            files = dict.fromkeys((shader, config, "Crossing/" + render, "Crossing/" + source, "README.md", verifier,
+                                   "Crossing/Tools/scenario.py", "Crossing/Native/Plugin.c"), "source")
+            if change:
+                files[change] = "changed"
+            profile = dict(TargetPath=str(checks.PROJECT / "Tests/bin/Checks.dll"), NETCoreSdkVersion=compiler)
+            build = dict(source=dict(profile=profile, files={source: files["Crossing/" + source]}))
+            with patch.object(checks.scenario, "harness", return_value={}), \
+                    patch.object(checks.affected, "environment", return_value=flag), \
+                    patch.object(checks.scenario.managed.toolchain, "resolve", return_value={"versions": {}}):
+                return checks.affected.dependencies(plan, dict(files=files, executables=[]), build)
+        previous = keys()
+        self.assertEqual(set(previous), {managed, render, "skill-shell"})
+        self.assertEqual(previous, keys())
+        docs = keys("README.md")
+        self.assertNotEqual(previous["skill-shell"], docs["skill-shell"])
+        self.assertEqual(previous[managed], docs[managed])
+        self.assertEqual(previous[render], docs[render])
+        self.assertNotEqual(previous[render], keys(shader)[render])
+        self.assertEqual(previous[managed], keys(shader)[managed])
+        for updated in (keys("Crossing/" + source), keys(config), keys("Crossing/Native/Plugin.c"),
+                        keys("Crossing/Tools/scenario.py"), keys(flag="runtime"), keys(compiler="new")):
+            self.assertNotEqual(previous[managed]["inputs"], updated[managed]["inputs"])
+        self.assertEqual(previous[managed]["inputs"], keys(verifier)[managed]["inputs"])
+        self.assertNotEqual(previous[managed]["verifier"], keys(verifier)[managed]["verifier"])
+
+    def test_failure_retry_preserves_only_independent_passes_and_original_provenance(self):
+        order = ["one.sh", "two.sh"]
+        plan = dict(profile="targeted", selected=order, inventory={k: dict(provider="shell") for k in order},
+                    workspace="source", dependencies={k: dict(inputs=k, verifier="test", kind="syntax") for k in order})
+        attempted = []
+        def run(name, prior=None):
+            folder = self.root/name
+            args = ["targeted", *order, "--out", str(folder), "--jobs", "1"]
+            details = plan.copy()
+            if prior:
+                args.extend(["--reuse", str(prior)])
+                details["reuse"] = checks.affected.reuse(prior, plan)
+            def execute(job):
+                attempted.append(job.name)
+                job.log.write_text("result")
+                code = int(name == "first" and job.name == "two.sh")
+                return [(job.name, code, job.log, dict(queue_s=1, run_s=2), None)]
+            with patch.object(checks, "execute", execute), patch.object(checks.affected, "workspace_id", return_value="source"):
+                self.assertEqual(checks.dispatch(checks.options(args), details), int(name == "first"))
+            return folder
+        first = run("first")
+        second = run("retry", first)
+        retry = checks.runner.read(second/"plan.json")["reuse"]
+        self.assertEqual(retry["run"], {"two.sh": "previous failure"})
+        different = dict(plan, dependencies={**plan["dependencies"], "one.sh": dict(inputs="new", kind="syntax")})
+        self.assertEqual(checks.affected.reuse(first, different)["run"],
+                         {"one.sh": "inputs changed", "two.sh": "previous failure"})
+        third = run("repeat", second)
+        self.assertEqual(attempted, ["one.sh", "two.sh", "two.sh"])
+        self.assertEqual(list(checks.runner.read(second/"results.json")), order)
+        for path, count in ((second, 1), (third, 0)):
+            summary = checks.runner.read(path/"summary.json")
+            self.assertEqual([summary[k] for k in ("executed", "reused", "queue_s", "run_s")],
+                             [count, 2-count, count, 2*count])
+        (first/"check-001.log").write_text("different")
+        with self.assertRaisesRegex(ValueError, "retained evidence"):
+            checks.affected.reuse(third, plan)
+        (first/"check-001.log").unlink()
+        with self.assertRaises(OSError):
+            checks.affected.reuse(first, plan)
+        (second/"results.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            checks.affected.reuse(second, plan)
+
+    def test_verifier_change_reprocesses_raw_assertions_and_verified_histories(self):
+        key, target = "BOARD_LIBRARY", "Tests/bin/Release/net11.0/Checks.dll"
+        case = self.root / "suites" / key
+        records = case / "records/simulator/completed"
+        records.mkdir(parents=True)
+        (records/"game.rcm").write_bytes(b"fixture")
+        output = case/"output.log"
+        lines = ["RECORDED match 1 verified, 0 staged"]
+        output.write_text("PASS board\n" + lines[0] + "\n")
+        digest = checks.scenario.digest
+        build = dict(source=dict(profile={"TargetPath": str(checks.PROJECT / target)}), outputs={target: "dll"})
+        checks.atomic(case.parent/"build.json", build)
+        row = dict(key=key, args=["suite", key], status=0, log=digest(output), inputs={}, pass_lines=1,
+                   native=False, recorded=lines, simulation=checks.scenario.simulation(case, False, lines))
+        receipt = case.parent/"receipt.json"
+        checks.atomic(receipt, dict(schema=2, complete=True, requested=1, results=[row], failures=0,
+                      source=checks.scenario.fingerprint(build["source"]), assembly="dll", target=target,
+                      build=digest(case.parent/"build.json")))
+        (case.parent/"receipt.sha256").write_text(digest(receipt))
+        def plan(version):
+            return dict(profile="targeted", selected=[key], inventory={key: dict(provider="managed")},
+                        dependencies={key: dict(inputs="same", kind="suite", verifier=version)},
+                        build=checks.build_id(build), workspace="source", assembly="dll")
+        results = {key: dict(status=0, evidence=str(output), log=digest(output))}
+        checks.atomic(self.root/"plan.json", plan("before"))
+        checks.atomic(self.root/"results.json", results)
+        with patch("builtins.print"):
+            checks.summarize(self.root, plan("before"), [key], results, checks.time.monotonic())
+        for version, expected in (("before", "reused"), ("after", "reprocessed")):
+            matched = checks.affected.reuse(self.root, plan(version))["matches"][key]
+            self.assertEqual(matched["decision"], expected)
+        batch = checks.runner.read(receipt)
+        row["native"] = True
+        checks.atomic(receipt, dict(batch, results=[row]))
+        (case.parent/"receipt.sha256").write_text(digest(receipt))
+        with patch("builtins.print"):
+            checks.summarize(self.root, plan("before"), [key], results, checks.time.monotonic())
+        with self.assertRaisesRegex(ValueError, "raw suite evidence"):
+            checks.affected.reuse(self.root, plan("after"))
+        checks.atomic(receipt, batch)
+        (case.parent/"receipt.sha256").write_text(digest(receipt))
+        with patch("builtins.print"):
+            checks.summarize(self.root, plan("before"), [key], results, checks.time.monotonic())
+        (records/"game.rcm").write_bytes(b"wrong")
+        with self.assertRaisesRegex(ValueError, "histories"):
+            checks.affected.reuse(self.root, plan("after"))
 
 
 if __name__ == "__main__":

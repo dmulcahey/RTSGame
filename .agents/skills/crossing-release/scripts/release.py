@@ -237,6 +237,10 @@ def signed(root, peer):
             shutil.copy2(input_path(project, native), duplicate)
             toolchain.run(tools["codesign"], "--force", "--sign", "-", duplicate)
             require(sha(duplicate) == actual["Contents/" + key][2], f"Stale signed native input {key}")
+    return package_receipt(actual, code)
+
+
+def package_receipt(actual, code):
     return {"version": 1, "cdhash": code, "helper": actual["Contents/" + HOST][2], "entries": len(actual),
             "payloadSHA256": hashlib.sha256(json.dumps(actual, sort_keys=True).encode()).hexdigest()}
 

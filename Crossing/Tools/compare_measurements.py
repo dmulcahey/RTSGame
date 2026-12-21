@@ -2,6 +2,8 @@
 
 Use design REQUEST.json to rank matched Watch pairs or review a held dependency.
 Compare independent repeats on each side. For a frame probe, select two exact shots.
+For live Watch, supply recorded --lobby or --workload summary.json files with
+the enclosing run.log or sibling NAME.log. Keep the profile fixed on both arms.
 A mirror comparison pairs opposite holds in each process. No launcher runs here.
 Screens require two repeats per side, 90% channel coverage, separated ranges
 and a median shift exceeding both 5% and the larger repeat range.
@@ -21,6 +23,7 @@ from statistics import median
 import sys
 
 import measure
+import watch_experiment
 import feature_evidence
 import scenario
 from scenario import fingerprint
@@ -38,6 +41,10 @@ class Evidence:
     metrics: dict = field(default_factory=dict)
     coverage: dict = field(default_factory=dict)
     failures: list = field(default_factory=list)
+    executed: dict = field(default_factory=dict)
+    timing: dict = field(default_factory=dict)
+    classifications: list = field(default_factory=list)
+    observations: dict = field(default_factory=dict)
 
 
 def pick(row, keys):
@@ -69,7 +76,19 @@ def scenario_batch(path, data):
         for name in ("pass_lines", "recorded", "outcome", "simulation"):
             outcomes[key + "." + name] = row.get(name)
     # Per-case queue_s and run_s are scheduling observations, never simulation times.
-    return Evidence(pin, fixed, dict(assembly=data["assembly"]), outcomes, failures=failed)
+    classifications = [scenario_failure(read(path.parent / key / "output.log").decode(errors="replace"))
+                       for key in failed]
+    return Evidence(pin, fixed, dict(assembly=data["assembly"]), outcomes, failures=failed,
+                    classifications=classifications)
+
+
+def scenario_failure(log):
+    # Deployment admission failures invalidate a fixture. Never translate an
+    # arbitrary game exception or an incidental HQ mention into a fixture error.
+    if re.search(r"^Scenario failed\. (?:Start \d+ at \(-?\d+, -?\d+\)\. |The starting footprints overlap\.|"
+                 r"Invalid starting bank or basin\.)", log, re.M):
+        return "invalid fixture"
+    return "invalid experiment"
 
 
 def capture(folder, source, shot=None):
@@ -84,7 +103,7 @@ def capture(folder, source, shot=None):
     # Keep harness, request and plan fixed. Player content and generated build ID
     # travel together when the player is the explicitly tested factor.
     binaries = {k: identity["inputs"].pop(k) for k in list(identity["inputs"])
-                if k.endswith(".dll") or k == "The Crossing"}
+                if k.endswith(".dll") or k in ("The Crossing", "GameAssembly.dylib", "global-metadata.dat")}
     fixed = dict(binding=identity, viewport=stops.SIZE, frames={}, machine=machine(folder / "unity.log"),
                  features=feature_evidence.fixed(report["features"]))
     claim = report["binding"].get("experiment")
@@ -94,6 +113,18 @@ def capture(folder, source, shot=None):
         factors = claim["factors"]
         if claim["fixed"] is not None:
             fixed["local"] = claim["fixed"]
+    # Settings outside the declared treatment must stay fixed on both arms.
+    profile = folder / "local-effective.txt"
+    if "local" not in fixed and profile.exists():
+        fixed["local"] = sha(read(profile))
+    if "metal" in report:
+        import watch_metal
+        data = read(folder / "metal/evidence.jsonl")
+        require(report["metal"]["evidence"] == sha(data), "Stale MetalFX evidence")
+        # Keep all consumed reset inputs. The selected treatment and resulting
+        # pixels are checked separately. No final image can hide an input drift.
+        keys = tuple(k for k in watch_metal.INPUTS if k not in ("arm", "opaque", "requested", "produced"))
+        fixed["metal"] = [pick(json.loads(line, object_pairs_hook=unique), keys) for line in data.splitlines()]
     # The same player can choose async or sync without an explicit switch.
     factors = dict(factors, readback=report["readback"]["mode"])
     result = {}
@@ -102,7 +133,9 @@ def capture(folder, source, shot=None):
             continue
         key = row["name"] if shot is None else "shot"
         fixed["frames"][key] = pick(row, ("unity", "gpu", "quality", "audience", "rate", "seconds") +
-                                    stops.POSITION + stops.PRIVATE + stops.CAMERA + stops.LIGHT + stops.SUBJECT + ("cue",))
+                                    tuple(k for k in stops.POSITION if k != "authority") +
+                                    stops.CAMERA + stops.LIGHT + stops.SUBJECT + ("cue",))
+        result[key + ".gameplay"] = pick(row, ("authority",) + stops.PRIVATE)
         require(row["gpu"] and row["quality"], "Missing graphics identity")
         result[key + ".pixels"] = row["pixelsSha256"]
         result[key + ".parts"] = stops.parts(row)
@@ -116,20 +149,32 @@ def watch_batch(path):
         bool(r["status"]) for r in data["results"]), "Incomplete Watch receipt")
     fixed = dict(kind="watch", cases={}, **pick(data, ("batch", "expected", "harness")))
     outcomes, failures, factors = {}, [], None
+    counts, classifications, observed = [], [], {}
     for row in data["results"]:
         key = row["key"]
         require(Path(key).name == key and key not in (".", ".."), "Invalid Watch key")
         fixed["cases"][key] = pick(row, ("source", "request", "labels", "resource"))
+        folder = path.parent / key
         if row["status"]:
+            failure = read(folder / "failure.json")
+            require(sha(failure) == row["failure"], "Stale Watch failure")
+            classifications.append(json.loads(failure, object_pairs_hook=unique).get("classification", "invalid experiment"))
             failures.append(key)
             continue
-        folder = path.parent / key
-        _, view, results, bundle = capture(folder, row["source"])
+        report, view, results, bundle = capture(folder, row["source"])
+        executed = watch_experiment.execution(read(folder / "unity.log").decode(errors="replace"), bundle)
+        if "metal" in report:
+            executed["arm"] = report["metal"]["frames"]
+            observed[key] = feature_evidence.classify(report["metal"]["execution"], executions=executed["arm"])
+        counts.append(executed)
         require(bundle["player"] == data["player"] and factors in (None, bundle), "Mixed Watch players or settings")
         factors = bundle
         fixed["cases"][key]["view"] = view
         outcomes.update({key + "." + name: value for name, value in results.items()})
-    return Evidence(sha(read(path)), fixed, factors or {}, outcomes, failures=failures)
+    common = set.intersection(*(set(c) for c in counts)) if counts else set()
+    return Evidence(sha(read(path)), fixed, factors or {}, outcomes, failures=failures,
+                    executed={name: min(c[name] for c in counts) for name in common},
+                    classifications=classifications, observations=observed)
 
 
 def machine(log):
@@ -283,13 +328,19 @@ def probe(path, data, label):
     else:
         require(mode in ("profile", "inspection"), "Unsupported probe mode")
     source = data["inputs"].get("samples.csv", record["metadata"])
-    return Evidence(source, fixed, dict(bundle, mirror=mirror), outcomes, metrics, coverage)
+    # These counts come from this exact hold. Full-launch counters cannot
+    # establish execution of a particular feature in the measured window.
+    executed = dict(player=sample["window"], mirror=sample["window"] if mirror else 0) if config["timed"] else {}
+    return Evidence(source, fixed, dict(bundle, mirror=mirror), outcomes, metrics, coverage,
+                    executed=executed, timing=sample["gpuEvidence"] if config["timed"] else {},
+                    observations={"hdrPresentation":feature_evidence.classify(record["features"]["hdrPresentation"])})
 
 
 def scale(path, data):
     folder = path.parent
     job = json.loads(read(folder / "isolation.json"))
     require(job["exitChecked"] and job["status"] == data["status"] in ("measured", "slow")
+            and job["backend"] == "IL2CPP" and valid_hash(job["metadataSha256"])
             and valid_hash(job["sha256"]) and not (folder / "retired.txt").exists(), "Unqualified scale trial")
     checked = measure.read_result(folder, job, int(data["individuals"]), int(data["cohorts"]),
                                   "distinct" if data["distinct"] == "True" else "shared", data["mode"])
@@ -313,7 +364,125 @@ def scale(path, data):
         coverage[key] = [count, eligible]
         for stat in ("median", "p95", "p99"):
             metrics[key + "." + stat] = data[key][stat] if count*10 >= eligible*9 else None
-    return Evidence(sha(read(folder / "frames.csv")), fixed, dict(assembly=job["sha256"]), outcomes, metrics, coverage)
+    return Evidence(sha(read(folder / "frames.csv")), fixed, dict(assembly=fingerprint(pick(job, ("sha256", "metadataSha256")))), outcomes, metrics, coverage,
+                    executed=dict(assembly=data["frames"]), timing=data["gpuEvidence"],
+                    observations={"hdrPresentation":feature_evidence.classify(data["features"]["hdrPresentation"])})
+
+
+def admission(folder, case, seconds, worker_limit):
+    """Watch writes its summary path immediately after the exclusive launch receipt."""
+    expected = str(Path(case["output"]) / "summary.json")
+    captures = []
+    for path in (folder.parent / "run.log", folder.parent / (folder.name + ".log")):
+        if not path.exists():
+            continue
+        lines = read(path).decode(errors="replace").splitlines()
+        for i, line in enumerate(lines):
+            if line != expected:
+                continue
+            require(i > 2 and lines[i-1].startswith("MERIDIAN_JOB "), "Missing Watch measurement reservation")
+            job = json.loads(lines[i-1].removeprefix("MERIDIAN_JOB "), object_pairs_hook=unique)
+            start = i-2
+            while start and "watch-start no blockers" not in lines[start]:
+                start -= 1
+            segment = lines[start:i-1]
+            require(job["resource"] == "measure" and job["result"] == 0 and job["limit"] == 1
+                    and job["reason"] == "admitted" and 0 < seconds <= job["run_s"]
+                    and job["workers"] == (int(worker_limit) if worker_limit is not None else None)
+                    and 0 <= job["started_s"] < job["ended_s"] and
+                    abs(job["ended_s"]-job["started_s"]-job["run_s"]) <= .001
+                    and "watch-start no blockers" in segment[0] and "watch-exit no blockers" in segment[-1]
+                    and not any(s.startswith("MERIDIAN_JOB ") for s in segment), "Unconfirmed Watch isolation")
+            captures.append(dict(interval=[job["started_s"], job["ended_s"]], log=fingerprint(lines[start:i+1])))
+    require(len(captures) == 1, "Missing or ambiguous Watch launch log")
+    return captures[0]
+
+
+def live_metrics(rows, cycles):
+    """Pool complete post-load intervals. Repeated views spend time but do not publish a frame."""
+    from collections import Counter
+    from itertools import groupby
+    groups = groupby(rows, lambda r: int(r["cycle"]))
+    warmup, first = next(groups)
+    require(warmup == 0, "Missing Watch warmup")
+    latest = max(int(row["stamp"]) for row in first)
+    clocks = Counter()
+    seconds = ticks = views = steps = stepped = 0
+    cpu, eligible, covered = [], 0, True
+    for cycle, (index, group) in zip(cycles, groups, strict=True):
+        rows = list(group)
+        native, windows = cycle["native"], cycle["windows"]
+        polls = sum(w["polls"] for w in windows)
+        start = len(rows)-polls-1
+        require(index == cycle["cycle"] and start > 0 and windows and
+                int(rows[start]["tick"]) == windows[0]["fromTick"] and
+                int(rows[-1]["tick"]) == windows[-1]["throughTick"] and
+                native["cpuMs"]["eligiblePolls"] == polls+1, "Incomplete live measurement window")
+        clocks.update(native["gpuMs"]["evidence"])
+        seconds += sum(w["seconds"] for w in windows)
+        fresh = publications = 0
+        for i, (row, stamp, valid) in enumerate(measure.fresh_stamps(rows, latest)):
+            if valid:
+                latest = stamp
+            if i >= start and valid and 0 < float(row["cpuMs"]) < math.inf:
+                cpu.append(float(row["cpuMs"]))
+                fresh += 1
+            if i <= start:
+                continue
+            delta = int(row["tick"])-int(rows[i-1]["tick"])
+            require(int(row["rendered"]) == int(rows[i-1]["rendered"])+1,
+                    "Missing offscreen camera in measured interval")
+            if delta:
+                cost = float(row["workerStepMs"])
+                steps += cost
+                stepped += delta if cost > 0 else 0
+                ticks += delta
+                publications += 1
+        require(publications and publications == sum(w["publications"] for w in windows)
+                and fresh == native["cpuMs"]["valid"], "Missing live publication or CPU evidence")
+        views += publications
+        eligible += polls+1
+        covered &= native["cpuMs"]["timing"] is not None
+    require(views and ticks and seconds > 0, "Empty Watch workload")
+    metrics = {"cpuMs.mean": sum(cpu)/len(cpu) if covered else None,
+               "msPerView.mean": 1000*seconds/views, "workerMsPerTick.mean": steps/ticks if stepped == ticks else None}
+    coverage = dict(cpuMs=[len(cpu), eligible], msPerView=[views, views], workerMsPerTick=[stepped, ticks])
+    return metrics, coverage, dict(clocks), seconds
+
+
+def live(path):
+    import watch
+    import watch_defaults
+    folder = path.parent
+    case, result = watch_defaults.retained(folder)
+    config = result["configurationComparison"]
+    profile = config["profile"]
+    require(config["scope"] == "offscreen" and profile in ("fixed", "defaults") and
+            config["inputs"]["source"] in ("lobby", "workload") and bool(case["workload"]) != bool(case["lobby"])
+            and not result.get("functional") and case["ticks"] >= watch.MIN_TIMING_TICKS
+            and len(result["cycles"]) == case["cycles"] and valid_hash(result["playerSha256"]),
+            "Expected a complete recorded lobby or staged live workload")
+    # Keep machine, workers, actual runtime, viewer, active layers and every
+    # rendered resolution fixed. Build GUID and bundle digest change together.
+    lines = result["player"]
+    require(len(lines) >= 6 and re.fullmatch("[a-fA-F0-9]{32}", lines[1]), "Missing Watch build identity")
+    device = result["device"]
+    counts = config["executions"]
+    layers = [{k: n > 0 for k, n in row.items()} for row in counts["walkerSnapshots"]]
+    identity = dict(kind="live", profile=profile, harness=result["harness"], machine=lines[:1]+lines[2:],
+        case={k:v for k,v in case.items() if k not in ("output", "workload", "timeout")},
+        configuration=pick(config, ("inputs", "observed", "declaredDifferences", "unknown")),
+        features=feature_evidence.fixed(result["features"]), walkers=layers,
+        render=pick(device, ("start", "end", "camera", "scenes")))
+    outcomes = pick(result, ("seats", "recordings", "workload" if case["workload"] else "ordinary"))
+    raw = read(folder / "frames.csv")
+    require(sha(raw) == result["files"]["frames.csv"], "Changed live Watch samples")
+    metrics, coverage, timing, seconds = live_metrics(csv.DictReader(raw.decode().splitlines()), result["cycles"])
+    receipt = admission(folder, case, seconds, device["requestedWorkers"])
+    receipt.update(summary=sha(read(path)), executions=counts)
+    return Evidence(result["files"]["frames.csv"], identity, dict(player=result["playerSha256"], build=lines[1]), outcomes,
+                    metrics, coverage, executed=dict(player=coverage["msPerView"][0]), timing=timing,
+                    observations=receipt)
 
 
 def load(path, shot=None):
@@ -321,10 +490,12 @@ def load(path, shot=None):
     data = json.loads(raw, object_pairs_hook=unique)
     if path.name.endswith(".read.json"):
         item = probe(path, data, shot)
+    elif path.name == "summary.json" and shot is None:
+        item = live(path)
     elif path.name == "result.json" and shot is None:
         item = scale(path, data)
     else:
-        require(path.name == "receipt.json" and shot is None, "Use a receipt, scale result or frame readout")
+        require(path.name == "receipt.json" and shot is None, "Use a receipt, live summary, scale result or frame readout")
         item = scenario_batch(path, data) if "schema" in data else watch_batch(path)
     require(read(path) == raw, "Input changed during verification")
     return item
@@ -352,7 +523,7 @@ def screen(left, right):
                 repeatRange=spread, threshold=threshold)
 
 
-def compare(left, right, factor, approval=None):
+def _compare(left, right, factor, approval=None):
     all_runs = left + right
     require(left and len(left) == len(right), "Use balanced independent repeats")
     require(all(len({r.source for r in group}) == len(group) for group in (left, right)),
@@ -365,16 +536,26 @@ def compare(left, right, factor, approval=None):
         require(len({r.source for r in all_runs}) == len(all_runs), "Aliased evidence")
     failed = sorted({name for row in all_runs for name in row.failures})
     if failed:
-        return dict(status="failure", failures=failed)
+        causes = {c for r in all_runs for c in r.classifications}
+        classification = next((c for c in ("correctness failure", "invalid fixture", "invalid comparison",
+            "invalid measurement", "invalid experiment", "environment unavailable", "inconclusive") if c in causes),
+            "invalid experiment")
+        return dict(status="failure", failures=failed, sources=[r.source for r in all_runs],
+                    **feature_evidence.verdict(classification, "Failed input receipt"))
     first = left[0]
     for row in all_runs:
         drift = sorted(k for k in row.identity.keys() | first.identity.keys()
-                       if k not in row.identity or k not in first.identity or row.identity[k] != first.identity[k])
-        require(not drift, "Changed fixed input " + ", ".join(drift))
+                       if k not in row.identity or k not in first.identity or stops.canonical(row.identity[k]) != stops.canonical(first.identity[k]))
+        if drift:
+            raise feature_evidence.InvalidExperiment("invalid comparison", "Changed fixed input " + ", ".join(drift))
+    if first.identity.get("kind") == "live":
+        intervals = sorted(r.observations["interval"] for r in all_runs)
+        require(all(a[1] <= b[0] for a,b in zip(intervals, intervals[1:])), "Overlapping live Watch launches")
     for group in (left, right):
-        require(all(row.factors == group[0].factors for row in group), "Factor drift within repeats")
+        require(all(stops.canonical(row.factors) == stops.canonical(group[0].factors) for row in group),
+                "Factor drift within repeats")
     a, b = first.factors, right[0].factors
-    changed_factors = {k for k in a if a[k] != b.get(k)}
+    changed_factors = {k for k in a if stops.canonical(a[k]) != stops.canonical(b.get(k))}
     require(factor != "build", "Declare a changed player")
     if "player" in changed_factors:
         changed_factors.discard("build")
@@ -384,11 +565,12 @@ def compare(left, right, factor, approval=None):
     report = dict(factor=factor, values=[a.get(factor), b.get(factor)], runsPerArm=len(left),
                   sources=sources, identity=fingerprint(first.identity),
                   joinedRecheckRequired=True, coverage=[r.coverage for r in all_runs])
-    if any(row.outcomes != group[0].outcomes for group in (left, right) for row in group):
+    if any(stops.canonical(row.outcomes) != stops.canonical(group[0].outcomes)
+           for group in (left, right) for row in group):
         return dict(report, status="failure", reason="Repeat outcomes diverged")
     before, after = first.outcomes, right[0].outcomes
     require(before.keys() == after.keys(), "Incomplete outcome set")
-    changed = sorted(k for k in before if before[k] != after[k])
+    changed = sorted(k for k in before if stops.canonical(before[k]) != stops.canonical(after[k]))
     metrics = {}
     for name in sorted(set().union(*(r.metrics for r in all_runs))):
         metrics[name] = screen(*([row.metrics.get(name) for row in group] for group in (left, right)))
@@ -400,8 +582,7 @@ def compare(left, right, factor, approval=None):
     if changed:
         report["changed"] = changed
         report["change"] = fingerprint([report, a, b, before, after])
-        if approval is None or factor == "repeat" or not all(k.endswith((".pixels", ".simulation", ".outcome"))
-                                                               for k in changed):
+        if approval is None or factor == "repeat" or not all(k.endswith(".pixels") for k in changed):
             return dict(report, status="failure", functional="failure", reason="Unapproved outcome change")
         require(isinstance(approval, dict) and approval.get("change") == report["change"] and all(
             isinstance(approval[k], str) and approval[k].strip() for k in ("reviewer", "reason")),
@@ -409,6 +590,145 @@ def compare(left, right, factor, approval=None):
         return dict(report, status="intended", functional="intended", approval=fingerprint(approval))
     require(approval is None, "Unused approval")
     return dict(report, status=status, functional="matched")
+
+
+def gpu_status(timing):
+    """One invalid clock disqualifies this GPU claim, never an independent CPU measurement."""
+    bad = {k: n for k, n in timing.items() if n and k not in ("Consistent", "Missing")}
+    if bad:
+        return feature_evidence.verdict("invalid measurement", "GPU sample attribution", samples=bad)
+    if not timing.get("Consistent"):
+        return feature_evidence.verdict("inconclusive", "No consistent GPU samples")
+    return None
+
+
+def verifier():
+    # The control log and comparison must describe the same reader and tests.
+    names = ("compare_measurements", "test_compare_measurements", "watch_experiment", "feature_evidence",
+             "watch_stops", "watch_metal", "watch_graphics", "scenario", "measure", "watch", "watch_defaults",
+             "test_watch", "test_feature_evidence")
+    return fingerprint({k: sha(read(Path(__file__).with_name(k + ".py"))) for k in names})
+
+
+def compare(left, right, factor, approval=None):
+    result = _compare(left, right, factor, approval)
+    runs = left + right
+    if "classification" not in result:
+        failure = result["status"] == "failure"
+        result.update(feature_evidence.verdict("correctness failure" if failure else "inconclusive",
+                      result.get("reason", "Screen only. Independent controls and review required.")))
+    # Pin individual observations as well as the summary. A median cannot
+    # identify a repeat, a binary, or a particular experimental configuration.
+    result.update(verifier=verifier(), scope=left[0].identity.get("kind"),
+                  observations=[r.observations for r in runs] if any(r.observations for r in runs) else [],
+                  executions=[r.executed.get(factor) for r in runs],
+                  gpu=[gpu_status(r.timing) for r in runs] if any(r.timing for r in runs) else [])
+    if result["scope"] == "live":
+        result.update(profile=left[0].identity["profile"], presentation="untested",
+                      basis="Post-load native CPU ms per fresh sample, elapsed ms per fresh offscreen view, "
+                            "worker step ms per simulated tick. Results apply only to this profile and workload.")
+    result["comparison"] = fingerprint([result, [vars(r) for r in runs]])
+    return result
+
+
+def controls(root, pin, expected):
+    """Read the dispatcher's retained check. Do not accept a self-reported pass flag."""
+    summary = root / pin["path"]
+    raw = read(summary)
+    require(sha(raw) == pin["sha256"], "Changed control receipt")
+    data = json.loads(raw, object_pairs_hook=unique)
+    plan, results = (read(summary.parent / name) for name in ("plan.json", "results.json"))
+    require(data["complete"] is True and not data["missing"] and data["failed"] == 0
+            and sha(plan) == data["plan"] and sha(results) == data["results"], "Incomplete or stale controls")
+    key = "Tools/test_compare_measurements.py"
+    check = json.loads(results, object_pairs_hook=unique)[key]
+    log = read(summary.parent / Path(check["evidence"]).name)
+    require(check["status"] == 0 and key in json.loads(plan, object_pairs_hook=unique)["selected"]
+            and sha(log) == check["log"] and b"\nOK\n" in log
+            and ("comparison controls " + expected).encode() in log, "Missing or stale deliberate negative control")
+
+
+def words(data, keys):
+    return all(isinstance(data.get(k), str) and data[k].strip().casefold() not in
+               ("", "unknown", "pending", "unresolved", "n/a", "none") for k in keys)
+
+
+def review(path, request, result):
+    """Bind human judgement to this exact readout, check run and current dependencies."""
+    dependencies = request["dependencies"]
+    require(isinstance(dependencies, dict) and dependencies and all(
+        name and scenario.digest(path.parent / name) == digest for name, digest in dependencies.items()),
+        "Changed decision dependency. Reopen investigation.")
+    controls(path.parent, request["controls"], result["verifier"])
+    ref = request["review"]
+    raw = read(path.parent / ref["path"])
+    require(sha(raw) == ref["sha256"], "Changed independent review")
+    record = json.loads(raw, object_pairs_hook=unique)
+    require(words(request, ("author",)) and words(record, ("reviewer", "findings"))
+            and request["author"].strip().casefold() != record["reviewer"].strip().casefold()
+            and record["request"] == fingerprint({k: v for k, v in request.items() if k != "review"})
+            and record["scope"] == result["scope"] and record["classification"] == result["classification"],
+            "Independent review must match the exact decision")
+    result.update(review=ref["sha256"], reviewer=record["reviewer"], dependencies=fingerprint(dependencies))
+
+
+def decide(path, result):
+    """Scope verification to this workload and this metric. Never accept a whole architecture here."""
+    raw = read(path)
+    request = json.loads(raw, object_pairs_hook=unique)
+    purpose = request["purpose"]
+    require(purpose in ("explore", "verify", "reject") and request["comparison"] == result["comparison"],
+            "Unknown or stale decision. Reopen investigation.")
+    result = dict(result, purpose=purpose, decision=sha(raw))
+    if purpose == "explore":
+        require(words(request, ("question", "objective")), "Exploration requires question and objective")
+        return result
+    # Never override a failed or non-identical correctness outcome with a review.
+    if result.get("functional") != "matched":
+        return result
+    scope, factor, metric = result["scope"], result["factor"], request["metric"]
+    channel, stat = metric.split(".")
+    supported = {"live": ("player", ("cpuMs", "msPerView", "workerMsPerTick")),
+                 "probe": ("player", ("cpu", "main", "thread", "gpu", "wall")),
+                 "scale": ("assembly", ("frameMs", "stepMs", "engineGpuMs", "engineCpuMs", "engineMainMs"))}
+    if scope == "live":
+        require(request.get("profile") == result["profile"], "Declare the matched live profile")
+    stats = ("mean",) if scope == "live" else ("median", "p95", "p99")
+    require(scope in supported and (factor == supported[scope][0] and channel in supported[scope][1])
+            and stat in stats and metric in result["metrics"],
+            "Unverified scope, treatment or metric")
+    result.update(metric=metric, unit="ms", presentation="untested")
+    if not all(type(n) is int and n > 0 for n in result["executions"]):
+        return dict(result, reason="Missing positive execution counts for this workload")
+    if channel in ("gpu", "engineGpuMs"):
+        if not result["gpu"]:
+            return dict(result, reason="No GPU attribution")
+        faults = [issue for issue in result["gpu"] if issue]
+        if faults:
+            issue = next((f for f in faults if f["classification"] == "invalid measurement"), faults[0])
+            return {**result, **issue}
+    reading = result["metrics"][metric]
+    if reading["status"] == "missing" or not all(
+            type(n) is int and type(total) is int and 0 < total and total >= n and n*10 >= total*9
+            for n, total in (row[channel] for row in result["coverage"])):
+        return dict(result, reason="Insufficient repeats or coverage")
+    if reading["status"] == "noise" and (
+            reading["baseline"] <= 0 or reading["repeatRange"] > .05 * reading["baseline"]):
+        return dict(result, reason="Unresolved repeat spread")
+    outcome = {"improvement": "verified improvement", "regression": "verified regression",
+               "noise": "equivalent within measured uncertainty"}[reading["status"]]
+    result.update(classification=outcome, reason="Matched workload and scoped repeat comparison")
+    if purpose == "reject":
+        diagnosis = request["diagnosis"]
+        require(outcome == "verified regression" and words(diagnosis, (
+            "technique", "benefit", "requirements", "implementation", "setup", "activation", "failure",
+            "rootCause", "alternatives", "correction", "retest", "remainingDisadvantage", "scope", "reopen"))
+            and all(diagnosis[k] in request["dependencies"] for k in ("research", "causeEvidence", "retestEvidence")),
+            "Rejection requires diagnosed and retested regression, research and scope")
+    review(path, request, result)
+    result["promotable"] = purpose == "verify" and outcome == "verified improvement" and result["performance"] != "regression"
+    result["rejectable"] = purpose == "reject"
+    return result
 
 
 def metal_support(key, log):
@@ -523,11 +843,13 @@ def run(argv):
     parser.add_argument("--shots", nargs=2, default=(None, None), metavar=("BASE", "CANDIDATE"),
                         help="Required for .read.json, e.g. normal-return-basin sky-basin")
     parser.add_argument("--approval", type=Path, help="Private review JSON with change digest, reviewer and reason")
+    parser.add_argument("--decision", type=Path, help="Bounded exploration or pinned, independently reviewed claim")
     args = parser.parse_args(argv)
     require(args.factor == "mirror" or args.shots[0] == args.shots[1], "Unexpected shot substitution")
     groups = [[load(p, shot) for p in paths] for paths, shot in zip((args.baseline, args.candidate), args.shots)]
     approval = json.loads(read(args.approval), object_pairs_hook=unique) if args.approval else None
-    return compare(*groups, args.factor, approval)
+    result = compare(*groups, args.factor, approval)
+    return decide(args.decision, result) if args.decision else result
 
 
 def main(argv=None):
@@ -536,9 +858,13 @@ def main(argv=None):
         print(json.dumps(result, sort_keys=True, allow_nan=False))
         if result.get("status") in ("regression", "failure", "unstable") or result.get("performance") == "regression":
             return 1
+        if result.get("purpose") in ("verify", "reject"):
+            return 0 if result["classification"] in ("verified improvement", "equivalent within measured uncertainty") else 3
         return 3 if result.get("metrics") and result["performance"] == "missing" else 0
-    except (KeyError, IndexError, OSError, ValueError, TypeError, AttributeError, ImportError, OverflowError, csv.Error) as error:
-        print(json.dumps(dict(status="invalid", reason=str(error))))
+    except (KeyError, IndexError, OSError, ValueError, RuntimeError, TypeError, AttributeError, ImportError,
+            OverflowError, csv.Error) as error:
+        print(json.dumps(dict(status="invalid", **feature_evidence.verdict(
+            getattr(error, "classification", "invalid experiment"), str(error)))))
         return 2
 
 

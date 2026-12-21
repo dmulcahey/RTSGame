@@ -68,7 +68,10 @@ class MetalClock(unittest.TestCase):
                          api="Metal", plugin="IUnityGraphicsMetalV2", renderWidth=40, renderHeight=20, ring=8,
                          target="Watch RenderTexture", coverage="camera request boundaries only", presentation="unobserved",
                          requested=True, sealedTrace=True, events=8, polls=3, mirrors=1, pending=0, failed=0)
-        (self.folder / "frames.csv").write_text("cycle,pollFrame\n0,30\n1,61\n1,62\n")
+        self.player.append("cpuTimerFrequency=1000")
+        self.environment = {"CROSSING_GPU_TAGS": "1"}
+        self.frames = [(0, 30), (1, 61), (1, 62)]
+        self.unity = {}
         self.rows = []
         for cycle, poll, frame, camera in ((0, 0, 30, "primary"), (1, 0, 61, "mirror"),
                                            (1, 0, 61, "primary"), (1, 1, 62, "primary")):
@@ -84,9 +87,17 @@ class MetalClock(unittest.TestCase):
                                       complete=start+1))
 
     def verify(self):
+        request = dict(command=["player", "-batchmode", "-force-metal"], environment=self.environment)
+        (self.folder / "invocation.json").write_text(json.dumps(request))
+        with (self.folder / "frames.csv").open("w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(("cycle", "pollFrame", "stamp", "firstSubmitStamp", "completeStamp", "gpuMs", "gpuEvidence"))
+            for cycle, frame in self.frames:
+                writer.writerow((cycle, frame, *self.unity.get(frame, (0, 0, 0, 0, "Missing"))))
         (self.folder / "gpu-info.json").write_text(json.dumps(self.info))
         with (self.folder / "metal.csv").open("w", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=graphics.CLOCK_COLUMNS)
+            extra = graphics.CONTROL_COLUMNS if self.info.get("triplet") else []
+            writer = csv.DictWriter(f, fieldnames=graphics.CLOCK_COLUMNS + extra)
             writer.writeheader()
             writer.writerows(self.rows)
         return graphics.clock(self.folder, self.player, 1)
@@ -129,12 +140,102 @@ class MetalClock(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Reordered Metal ticket"):
             self.verify()
 
+    def test_unity_and_completed_buffers_have_distinct_coverage(self):
+        self.unity = {30: (100, 99, 0, 3, "Contradictory"), 61: (100, 99, 0, 3, "Contradictory"),
+                      62: (110, 111, 113, 2, "Consistent")}
+        result = self.verify()
+        self.assertEqual(result["unityGpuEvidence"], dict(Contradictory=1, Stale=1, Consistent=1))
+        self.assertEqual(result["multipleBufferPolls"], 1)
+        self.assertEqual(result["callbacksPastNextPoll"], 2)
+        self.assertEqual(result["maxCallbackLagMs"], 750.)
+        self.assertEqual(result["measured"]["taggedMsPerPoll"], 250.)
+        self.assertIsNone(result["sensitivity"])
+        self.unity[30] = (100, 99, 0, 3, "Consistent")
+        with self.assertRaisesRegex(ValueError, "source clocks"):
+            self.verify()
+
+    def controls(self, polls=graphics._PROOF_POLLS):
+        self.environment["CROSSING_GPU_CONTROL"] = "triplet"
+        self.frames = [(0, 1)] + [(1, i+2) for i in range(polls)]
+        self.info.update(triplet=True, events=2*len(self.frames), polls=len(self.frames), mirrors=0)
+        prototype, self.rows = self.rows[0], []
+        for cycle, frame in self.frames:
+            i = max(0, frame-2)
+            for edge in ("before", "after"):
+                serial = len(self.rows)+1
+                load = graphics._ROTATION[i % len(graphics._ROTATION)] if edge == "after" else 0
+                base = 1+frame*.02
+                start = base + (.010 if load else .005)
+                row = dict(prototype, name=f"cycle{cycle}", frame=frame, i=i, serial=serial, edge=edge,
+                           stage="sample" if cycle else "settle", buffer=serial, issued=base, event=base+.0001,
+                           gpuStart=start, gpuEnd=start+(.004 if load==2 else .001), complete=base+.040)
+                row.update(dict.fromkeys(graphics.CONTROL_COLUMNS, 0))
+                if load:
+                    threads = 1 << 18
+                    gpu, cpu = (4096 if load==2 else 8), (1 << 20 if load==3 else 8)
+                    row.update(load=load, threads=threads, gpuRounds=gpu, cpuRounds=cpu,
+                               cpuNs=2000000 if load==3 else 1000, first=graphics._pulse(serial, gpu),
+                               last=graphics._pulse(serial+threads-1, gpu), cpuHash=graphics._cpu_hash(cpu))
+                self.rows.append(row)
+
+    def test_matched_load_separation_and_delayed_completion(self):
+        self.controls()
+        result = self.verify()
+        self.assertEqual(result["sensitivity"]["status"], "verified")
+        self.assertIsNone(result["measured"]["taggedMsPerPoll"])
+        self.assertEqual(result["callbacksPastNextPoll"], len(self.frames)-1)
+        self.assertAlmostEqual(result["sensitivity"]["gpu"]["gpuLoadMs"], 4.)
+        self.assertEqual(result["sensitivity"]["cpu"]["cpuLoadMs"], 2.)
+        self.assertIsNone(result["fullFrameGpuMs"])
+        self.assertEqual(result["presentation"], "untested")
+        self.assertEqual(result["unityGpuEvidence"], dict(Missing=len(self.frames)))
+        for row in self.rows:
+            if row["load"] == 2:
+                row.update(gpuEnd=row["gpuStart"]+.001, complete=row["complete"]+5)
+        sensitivity = self.verify()["sensitivity"]
+        self.assertEqual(sensitivity["status"], "inconclusive")
+        self.assertFalse(sensitivity["gpu"]["detected"])
+        self.assertTrue(sensitivity["cpu"]["detected"])
+        self.controls()
+        for row in self.rows:
+            if row["load"] == 3:
+                row["cpuNs"] = 1000
+        self.assertFalse(self.verify()["sensitivity"]["cpu"]["detected"])
+        self.controls(graphics._PROOF_POLLS-1)
+        self.assertEqual(self.verify()["sensitivity"]["reason"], "incomplete rotations")
+
+    def test_reject_unbound_failed_or_reused_load(self):
+        self.controls()
+        for key in graphics.CONTROL_COLUMNS:
+            row = self.rows[3]
+            old = row[key]
+            row[key] = -1
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.verify()
+            row[key] = old
+        self.environment.pop("CROSSING_GPU_CONTROL")
+        with self.assertRaisesRegex(ValueError, "Unbound"):
+            self.verify()
+        self.controls()
+        before, after = self.rows[2:4]
+        before.update(gpuStart=after["gpuStart"], gpuEnd=after["gpuEnd"])
+        report = self.verify()
+        self.assertEqual(report["repeatedIntervals"], 1)
+        self.assertEqual(report["sensitivity"]["status"], "inconclusive")
+        self.assertIsNone(report["measured"]["taggedMsPerPoll"])
+        # Two independent treatments in one command buffer cannot be timed separately.
+        first = self.rows[1]
+        first.update(buffer=after["buffer"], gpuStart=after["gpuStart"], gpuEnd=after["gpuEnd"])
+        with self.assertRaisesRegex(ValueError, "Repeated control"):
+            self.verify()
+
     def test_invalid_evidence(self):
         for obj, changes in ((self.info, dict(requested=False, sealedTrace=False, failed=1, pending=1, mirrors=0,
                                               polls=True, events=6, mode="Direct", build="old", presentation="verified")),
                              (self.rows[-1], dict(phase=3, serial=1, i=0, result=-6, registry=10, status=1, unityQueue=0,
+                                                  buffer=0, gpuStart=0,
                                                   edge="before", camera="mirror", frame=61, width=2, gpuEnd=1e20,
-                                                  gpuStart="nan", complete="inf"))):
+                                                  event="nan", complete="inf"))):
             for key, value in changes.items():
                 old, obj[key] = obj[key], value
                 with self.subTest(key=key), self.assertRaises(ValueError):

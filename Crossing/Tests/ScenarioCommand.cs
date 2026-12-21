@@ -152,8 +152,8 @@ All artifacts are private. Exports require new files. Successful migrations and 
                             Console.Write(Json(Summary(match)));
                             break;
                         }
-                        int seed = a.Number("seed", 68231);
-                        int starts = a.Number("starts", 0, RidgeMap.StartsPerBank * RidgeMap.StartsPerBank - 1);
+                        int seed = a.Number("seed", ScenarioRules.DefaultSeed);
+                        int starts = a.Number("starts", 0, RidgeMap.PairedDrawCount - 1);
                         int ticks = a.Number("ticks", 300, 1_000_000);
                         string? units = a.Flag("stage-unit"), input = a.Flag("rules");
                         a.End();
@@ -458,12 +458,7 @@ All artifacts are private. Exports require new files. Successful migrations and 
             {
                 int before = game.Tick;
                 if (policy == "both") game.WatchTick();
-                else
-                {
-                    foreach (int seat in seats)
-                        if (game.InPlay(seat)) game.Think(seat);
-                    game.Step();
-                }
+                else ScenarioScript.Advance(game, seats);
                 if (game.Tick == before) throw new InvalidOperationException($"Clock held at {before}. Check pause, readiness or the result.");
             }
             return recording.Capture();

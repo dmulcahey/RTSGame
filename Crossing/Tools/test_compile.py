@@ -225,6 +225,10 @@ class ServerProcess {{
         for name, symbol in (
                 ("Core/ActorState.cs", "RidgeCapacity.Save.Queue"),
                 ("Core/RidgeParticipants.cs", "RidgeCapacity.Participants"),
+                ("Core/Duel.cs", "RidgeMap.PairedDrawCount"),
+                ("Editor/Package.cs", "RidgeMap.PairedDrawCount"),
+                ("Client/WatchDiagnostics.cs", "PAIRED_DRAWS"),
+                ("../Tools/watch.py", "paired-draws.txt"),
                 ("Core/RidgeWatchWorkload.cs", "participants==RidgeCapacity.Participants"),
                 ("Core/RidgeCandidates.cs", "3*game.SeatCount"),
                 ("Core/RidgeCandidates.cs", "opticsProfiles=new int[count]"),

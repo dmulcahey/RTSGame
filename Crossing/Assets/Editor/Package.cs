@@ -122,6 +122,10 @@ namespace Crossing.Editor
             string packaged = Path.Combine(report.summary.outputPath, "Contents/PlugIns", bundle);
             if (!File.ReadAllBytes(packaged).AsSpan().SequenceEqual(File.ReadAllBytes("Assets/Plugins/" + bundle)))
                 throw new BuildFailedException("The packaged Mac plug-in did not match the verified source.");
+            if (diagnostics)
+                File.WriteAllText(Path.Combine("Builds", folder, "paired-draws.txt"),
+                    RidgeMap.PairedDrawCount.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    System.Text.Encoding.ASCII);
             Debug.Log($"Crossing built with {report.summary.totalErrors} errors, {report.summary.totalWarnings} warnings");
         }
     }

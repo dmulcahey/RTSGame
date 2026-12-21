@@ -27,10 +27,18 @@ QUIET = ("Watch combatAudio requested=disabled started=False status=disabled rea
 SIGNAL = ("Watch combatAudio requested=offline started=True status=signal reason=none "
           "rate=48000 channels=2 pulls=124 samples=182272 peak=0.13 voices=6 plays=9 nearby=2 full=1 "
           "maxPlaying=5 maxMixed=5 signalPulls=25\n")
+PATHS = ("Ridge visibility shared RG16\nRidge trace mesh True\nRidge ground wear region copies\n"
+         "Ridge plant path brg\nRidge plant submissions indexed=1 direct=0 probes=1\n"
+         "Plant BRG groups=1 released=1 uploadBytes=864 rows=9 contexts=2 cameras=2 "
+         "candidates=28 commands=2 emitted=28 original=0 fallback=0\n"
+         "Plant completion fences=0 readbacks=1 pending=0 errors=0 deferredFenceFrames=0\n")
+TEST_DRAWS = 13  # Synthetic build. Exercise an exported count independent of the installed game.
 
 
 def live_capture(folder, args, metadata):
     """Exercise the production command, environment and receipts with a synthetic subprocess."""
+    if not args.workload:
+        args.paired_draws = TEST_DRAWS
     config = {k: v for k, v in vars(args).items() if k not in ("gpu", "timing")}
     (folder / "case.json").write_text(json.dumps(config))
     defaults = args.configuration == "defaults"
@@ -40,13 +48,18 @@ def live_capture(folder, args, metadata):
         assert env["CROSSING_WATCH_DEFAULTS"] == str(int(defaults))
         assert (env["CROSSING_WATCH_WIDTH"], env["CROSSING_WATCH_HEIGHT"]) == (str(width), str(height))
         assert env["HOME"] == str(folder / "home")
+        for cycle in range(args.cycles + 1):
+            (folder / f"walkers-{cycle}.json").write_text(json.dumps(
+                dict(Mode="production", Errors=0, Pending=0, Commands=42, Dispatches=3, Fallbacks=0)))
         (folder / "player.txt").write_text(
             "Unity\nBuild\nModel\nDevice\nMetal\nHigh\n"
             f"vSync=0 target=60 size={width}x{height}\n{metadata}\ngraphics=NativeGraphicsJobs workers=1\ncpuTimerFrequency=1000\n")
+        ordinary = ("hdr:0,pacing:0,quality:1,dynamicResolution:1,workload:3,cpuSteps:2,gpuSteps:3,"
+                    "thermalSteps:3,trimMs:250")
+        selected = ordinary if defaults else ordinary.replace("pacing:0", "pacing:60").replace("workload:3", "workload:0")
         device = (f"configuration={args.configuration} width={width} height={height} scale=1 fps=60 vsync=0 "
                   "high=True aa=SubpixelMorphologicalAntiAliasing dynamic=True profile=isolated input=none presentation=offscreen capture=linearFP16 "
-                  f"settings=hdr:0,pacing:{0 if defaults else 60},quality:1,dynamicResolution:1,"
-                  f"workload:{3 if defaults else 0},cpuSteps:2,gpuSteps:3,thermalSteps:3 locked=none\n")
+                  f"settings={selected} locked=none\n")
         samples = ("frames=120 polls=7 cpu=90 gpu=80 thermal=5 memory=7 warning=7 power=2 lowPower=1 trims=0 "
                    "maxCpu=1 maxGpu=2 maxThermal=0 maxReclaim=0" if defaults else
                    "frames=0 polls=0 cpu=0 gpu=0 thermal=0 memory=0 warning=0 power=0 lowPower=0 trims=0 "
@@ -56,8 +69,9 @@ def live_capture(folder, args, metadata):
                   if defaults else
                   "fresh=0 missing=0 repeated=0 older=0 main=0 render=0 wait=0 waitExceedsMain=0 "
                   "gpu=0 gpuLongerThanReduction=0 gpuUnbounded=0 gpuConsistent=0 gpuContradictory=0 gpuInvalid=0")
-        (folder / "unity.log").write_text(native_startup() +
+        (folder / "unity.log").write_text(native_startup() + PATHS +
             "Watch camera target R16G16B16A16_SFloat, Linear space\n"
+            f"Watch profile defaults={ordinary} initial={selected} hdr=Auto target=60 pairedDraws={TEST_DRAWS}\n"
             f"Ridge workload adaptive={defaults} memory={defaults}\nWatch device phase=start {device}"
             f"Watch scene requested=1 scale=1 width={width} height={height} format=R16G16B16A16_SFloat generation=1\n"
             f"Watch device phase=end {device}Ridge workloadSamples {samples}\nRidge timing {timing}\n" + (SIGNAL if defaults else QUIET))
@@ -65,7 +79,7 @@ def live_capture(folder, args, metadata):
             patch.object(watch.isolation, "slot"), patch.object(watch.isolation, "check"), \
             patch.object(watch, "player_backend", return_value="IL2CPP"), \
             patch.object(watch.isolation, "command", side_effect=fake_player):
-        return watch.capture(args, folder, config, None, lambda: None)
+        return watch.capture(args, folder, config, None, lambda: "arm64")
 
 
 class ReplayTests(unittest.TestCase):
@@ -222,6 +236,42 @@ class ReplayTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "readback"):
                         watch.capture(args, folder, {}, None, lambda: None)
 
+    def test_live_admission_confirms_worker_assignment_and_fails_ambient_factors_early(self):
+        for i, (inherited, assigned) in enumerate((("7", None), ("7", "3"), (None, "2"))):
+            folder = self.folder / str(i)
+            folder.mkdir()
+            args = watch.parse_case(["--output", str(folder)])
+            def player(command, *, env, **kwargs):
+                self.assertEqual(env.get("MERIDIAN_JOB_WORKERS"), assigned)
+                self.assertEqual("-job-worker-count" in command, assigned is not None)
+                if assigned:
+                    self.assertEqual(command[-2:], ["-job-worker-count", assigned])
+                (folder / "unity.log").write_text(native_startup())
+                (folder / "player.txt").write_text(f"graphics=NativeGraphicsJobs workers={assigned or 1}\n")
+            env = {"MERIDIAN_JOB_WORKERS": inherited} if inherited else {}
+            with patch.dict(os.environ, env, clear=True), patch.object(watch.isolation, "slot") as slot, \
+                    patch.object(watch.isolation, "check"), patch.object(watch, "player_backend", return_value="IL2CPP"), \
+                    patch.object(watch.isolation, "command", side_effect=player):
+                slot.return_value = patch.dict(os.environ, {"MERIDIAN_JOB_WORKERS": assigned} if assigned else {}, clear=True)
+                watch.capture(args, folder, {}, None, lambda: "arm64")
+                self.assertEqual(os.getenv("MERIDIAN_JOB_WORKERS"), inherited)
+                launch = watch_defaults.load(folder / "invocation.json")
+                self.assertEqual(launch["environment"].get("MERIDIAN_JOB_WORKERS"), assigned)
+        for key in ("CROSSING_PLANT_DRAWS", "F17_GPU", "MTL_CAPTURE_ENABLED", "DYLD_INSERT_LIBRARIES",
+                    "CROSSING_GPU_CONTROL", "CROSSING_EXPERIMENT"):
+            folder = self.folder / key
+            folder.mkdir()
+            with self.subTest(key=key), patch.dict(os.environ, {key:"unexpected"}, clear=True), \
+                    patch.object(watch.isolation, "slot") as slot, self.assertRaises(ValueError):
+                watch.capture(args, folder, {}, None, lambda: None)
+            slot.assert_not_called()
+        timed = watch.parse_case(self.command + ["--timing"])
+        watch_defaults.preflight({"CROSSING_EXPERIMENT": "verified-by-sequence"}, timed)
+        watch_defaults.preflight({"CROSSING_READBACK": "sync"}, timed)
+        for key in ("CROSSING_STEP_PRESSURE", "CROSSING_READBACK", "CROSSING_FULL_WEAR", "MTL_DEBUG_LAYER"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                watch_defaults.preflight({key: "1"}, timed)
+
     def test_single_stop_keeps_the_exact_record_and_separate_activation_evidence(self):
         binary = self.folder / "TestPlayer"
         binary.write_text("fixture")
@@ -357,6 +407,28 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual("10", child["CROSSING_WATCH_SPEED"])
             self.assertEqual("60", child["CROSSING_WATCH_WARMUP_TICKS"])
             self.assertEqual("old", os.environ["CROSSING_WATCH_REPLAY"])
+
+    def test_paired_start_choices_come_from_the_compiled_player_before_admission(self):
+        case = ["--output", str(self.folder / "valid"), "--lobby", "--starts"]
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            watch.parse_case(case + ["-1"])
+        last = watch.parse_case(case + [str(TEST_DRAWS - 1)])
+        first_invalid = watch.parse_case(case + [str(TEST_DRAWS)])
+        invalid = self.folder / "invalid"
+        table = self.folder / "paired-draws.txt"
+        with patch.object(watch, "PLAYER", self.folder / "Game.app/Contents/MacOS/game"):
+            with self.assertRaises(ValueError):
+                watch.prepare_case(last, invalid, None, "player")
+            for malformed in (b"0", b"1\n", b"01", b"-1", b"2147483648", str(TEST_DRAWS - 1).encode()):
+                table.write_bytes(malformed)
+                with self.assertRaises(ValueError):
+                    watch.prepare_case(last, invalid, None, "player")
+            table.write_text(str(TEST_DRAWS))
+            with self.assertRaisesRegex(ValueError, "--starts"):
+                watch.prepare_case(first_invalid, invalid, None, "player")
+            self.assertFalse(invalid.exists())
+            config, _ = watch.prepare_case(last, Path(last.output), None, "player")
+            self.assertEqual(watch_defaults.controls(config)["CROSSING_WATCH_PAIRED_DRAWS"], str(TEST_DRAWS))
 
     def test_live_lobby_clock_and_issue_control(self):
         live = self.base[:2]
@@ -578,6 +650,16 @@ class WorkloadTests(unittest.TestCase):
         self.assertEqual(report["defaultsCoverage"]["sensors"]["gpu"], "sampled")
         self.assertEqual(report["defaultsCoverage"]["timing"], "functional-only")
         self.assertNotIn("cycles", report["defaults"])
+        diff = report["configurationComparison"]
+        self.assertEqual(set(diff["observed"]), {"audio", "adaptive", "memory"})
+        self.assertEqual(set(diff["local"]), {"pacing", "workload"})
+        control = report["fixed"]["configurationComparison"]
+        self.assertEqual(control["declaredDifferences"]["graphicsSwitches"], ["-force-gfx-jobs", "native"])
+        self.assertEqual(control["observed"]["architecture"], "arm64")
+        self.assertEqual(control["executions"]["plants"], 2)
+        self.assertFalse(control["diagnostic"])
+        self.assertIn("unforcedGraphics", control["unknown"])
+        self.assertIn("fullFrameGpuDuration", control["unknown"])
         for pair in ((defaults, fixed), (fixed, other)):
             with self.assertRaises(ValueError):
                 watch_defaults.compare(*pair)
@@ -585,6 +667,53 @@ class WorkloadTests(unittest.TestCase):
         path.write_text(path.read_text().replace("peak=0.13", "peak=0.25"))
         with self.assertRaisesRegex(ValueError, "raw inputs"):
             watch_defaults.compare(fixed, defaults)
+
+    def test_recomputed_defaults_cannot_hide_undeclared_catalogue_drift(self):
+        fixed = self.folder
+        for profile in ("fixed", "defaults"):
+            if profile == "defaults":
+                self.folder = fixed.parent / "changed"
+                self.command[-1] = str(self.folder)
+            args = self.stage("all", "--configuration", profile)
+            if profile == "defaults":
+                log = self.folder / "unity.log"
+                log.write_text(log.read_text().replace("trimMs:250", "trimMs:251"))
+            watch.save_summary(self.folder, watch.live_result(self.folder, args, "A"*64))
+        with self.assertRaisesRegex(ValueError, "Uncontrolled local settings"):
+            watch_defaults.compare(fixed, self.folder)
+
+    def test_each_live_result_requires_the_game_profile_and_effective_path(self):
+        args = self.stage("all")
+        def check():
+            return watch.live_result(self.folder, args, "player")
+        path = self.folder / "unity.log"
+        original = path.read_text()
+        for before, after in (("Watch profile", "Stale profile"), ("trimMs:250 locked", "trimMs:251 locked"),
+                              ("locked=none", "locked=hdr"), ("hdr=Auto", "hdr=Off"),
+                              ("phase=start configuration=fixed", "phase=start configuration=defaults"),
+                              ("scale=1 fps", "scale=0.9 fps"), ("target=60", "target=30"),
+                              ("NativeGraphicsJobs", "SingleThreaded"), ("workers=1", "workers=2"),
+                              ("shared RG16", "separate RGBA32 overlay"), ("trace mesh True", "trace mesh False"),
+                              ("plant path brg", "plant path reference"), ("fallback=0", "fallback=1")):
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                self.assertIn(before, original)
+                path.write_text(original.replace(before, after))
+                check()
+        path.write_text(original)
+        walkers = self.folder / "walkers-0.json"
+        raw = walkers.read_bytes()
+        walkers.write_text(json.dumps(dict(watch_defaults.load(walkers), Mode="reference")))
+        with self.assertRaisesRegex(ValueError, "submission path"):
+            check()
+        walkers.write_bytes(raw)
+        launch = self.folder / "invocation.json"
+        record = watch_defaults.load(launch)
+        launch.write_text(json.dumps(dict(record, architecture="x86_64")))
+        with self.assertRaisesRegex(ValueError, "invocation"):
+            check()
+        record["environment"]["CROSSING_CANDIDATE_SERIAL"] = "1"
+        launch.write_text(json.dumps(record))
+        self.assertTrue(check()["configurationComparison"]["diagnostic"])
 
     def test_metal_tag_request_requires_matching_complete_raw_pair(self):
         args = self.stage("all")
@@ -598,12 +727,14 @@ class WorkloadTests(unittest.TestCase):
         invocation = self.folder / "invocation.json"
         request = json.loads(invocation.read_bytes())
         request["environment"]["CROSSING_GPU_TAGS"] = "1"
+        request["environment"]["CROSSING_GPU_CONTROL"] = "triplet"
         invocation.write_text(json.dumps(request))
         with self.assertRaisesRegex(ValueError, "Missing .*gpu-info.json"):
             check()
         info.write_text("{}")
         with patch.object(watch.watch_graphics, "clock", return_value={"events": 4}) as verify:
             result = check()
+            self.assertTrue(result["configurationComparison"]["diagnostic"])
             verify.assert_called_once_with(self.folder, result["player"], args.cycles)
             self.assertEqual(result["taggedBuffers"], {"events": 4})
             for path in (info, trace):
@@ -886,7 +1017,15 @@ class WatchTests(unittest.TestCase):
         result = check(rows)
         self.assertEqual(result["ordinary"][0]["endTick"], "60")
         self.assertEqual(result["ordinary"][-1]["endTick"], "75")
+        seeds = result["configurationComparison"]["inputs"]
+        self.assertEqual((seeds["seed"], seeds["rolledSeed"]), (76039, 76040))
         self.assertEqual(result["files"]["ordinary.csv"], watch.digest(table))
+        path = self.folder / "unity.log"
+        log = path.read_text()
+        path.write_text(log.replace(f"pairedDraws={TEST_DRAWS}", f"pairedDraws={TEST_DRAWS-1}"))
+        with self.assertRaisesRegex(ValueError, "deployment count"):
+            check(rows)
+        path.write_text(log)
         for altered in (rows[1:], rows[1::-1]+rows[2:], rows+[rows[-1]]):
             with self.assertRaises(ValueError):
                 check(altered)

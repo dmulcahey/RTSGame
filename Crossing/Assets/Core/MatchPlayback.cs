@@ -86,7 +86,10 @@ namespace Crossing
         public int Tick => game.Tick;
         public int Applied { get; private set; }
         public int RestoredTick { get; private set; }
+        // Diagnostics need the failing operation and its actual state. Watch
+        // can publish only after all checks through the requested position.
         internal Duel Game => game;
+        internal Duel VerifiedGame => ready ? game : throw new InvalidDataException("Seek a valid replay position.");
 
         internal MatchCursor(RecordedMatch source) => match = source;
 
@@ -113,6 +116,7 @@ namespace Crossing
 
         private void Restore(int at)
         {
+            ready = false;
             var mark = match.Marks[at];
             game = Duel.RestoreState(mark.State ?? throw new InvalidDataException("Missing checkpoint."), match.Scale);
             MatchStream.Check(game.Tick == mark.Tick, "Checkpoint clock disagrees with its index.");
@@ -146,6 +150,10 @@ namespace Crossing
         internal void Advance(int tick, int applied)
         {
             if (!ready) Restore(0);
+            // A failing command or fingerprint may already have advanced Tick
+            // and Applied. Never reuse that position on a retry, even for a
+            // request whose target now happens to match both counters.
+            ready = false;
             while (Tick < tick || Applied < applied)
             {
                 if (Applied < applied && match.Inputs[Applied].Tick == Tick)
@@ -183,6 +191,7 @@ namespace Crossing
                 }
                 CheckMarks();
             }
+            ready = true;
         }
     }
 }

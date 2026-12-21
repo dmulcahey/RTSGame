@@ -65,6 +65,7 @@ namespace Crossing
         {
             if (recording != null) throw new InvalidOperationException("This match is already being recorded.");
             if (source.Staged != stagedSource || source.EndTick != Tick ||
+                SourceSeed is int known && source.Seed != known ||
                 !MatchRecording.Fingerprint(this).SequenceEqual(source.Marks[source.Marks.Length - 1].Hash))
                 throw new InvalidDataException("This position does not match the end of the recording.");
             return recording = new MatchRecording(this, source);

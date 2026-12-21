@@ -313,7 +313,7 @@ internal static partial class NetworkChecks
             Side west=fog ? Side.FarShore : Side.Custodians;
             var rules=RoleRules(fog);
             int last=0;
-            for(int start=0;start<RidgeMap.StartsPerBank*RidgeMap.StartsPerBank;start++)
+            for(int start=0;start<RidgeMap.PairedDrawCount;start++)
             {
                 var d=Scenario.Open(Arena.Ridge,west,fog ? Side.Custodians : Side.FarShore,rules,false,map,start,
                     freePlacement:true,worldScale:scaled);

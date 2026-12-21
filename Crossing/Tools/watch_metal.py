@@ -6,6 +6,7 @@ from math import isfinite
 
 from watch_stops import SIZE, read, require, sha, valid_hash
 from workspace import unique
+from feature_evidence import InvalidExperiment
 
 # Distinguish the pre-mask scene and camera state from the scaler output.
 # A matched final PNG cannot hide a divergent reset or intermediate image.
@@ -33,7 +34,8 @@ def check_exposure(row):
 
 
 def differences(left, right):
-    require(len(left) == len(right) and left, 'Different or missing MetalFX submission counts')
+    if not left or len(left) != len(right):
+        raise InvalidExperiment('invalid comparison', 'Different or missing MetalFX submission counts')
     result = []
     for a, b in zip(left, right):
         check_exposure(a)
@@ -51,7 +53,8 @@ def exact(left, right):
         first = mismatch[0]
         a, b = first['pair']
         detail = ', '.join(first['inputs'] + first['outputs'])
-        raise ValueError(f'MetalFX first difference at submissions {a}/{b} in {detail}')
+        category = 'invalid comparison' if first['inputs'] else 'correctness failure'
+        raise InvalidExperiment(category, f'MetalFX first difference at submissions {a}/{b} in {detail}')
 
 
 def rgb(folder, row, kind='real'):

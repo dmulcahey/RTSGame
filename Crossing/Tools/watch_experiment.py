@@ -1,5 +1,7 @@
 """Strict, per-launch comparisons for disposable Watch players."""
+import csv
 import json
+import feature_evidence
 import re
 from pathlib import Path
 
@@ -185,13 +187,43 @@ def issue_pin(folder, text):
     return result
 
 
+def execution(text, factors):
+    """Completed draws for a previously checked launch. Never attribute a total to one shot."""
+    counts = {}
+    for key, pattern in {
+        "plants": r"^Ridge plant submissions indexed=(\d+) direct=(\d+) probes=\d+$",
+        "walkers": r"^Ridge walker pose \w+ class=1 instances=(\d+)$",
+    }.items():
+        if key not in factors:
+            continue
+        if key == "plants" and factors[key] == "brg":
+            pattern = r"^Plant BRG groups=.* commands=(\d+) emitted=\d+ original=0 fallback=0$"
+        elif key == "plants" and factors[key] in ("indirect", "jobs", "compute"):
+            pattern = r"^Plant draws .* draws=(\d+) poses=\d+ .*fallback=0 busy=0$"
+        elif factors[key] in ("silent", "drop"):
+            counts[key] = 0
+            continue
+        matches = list(re.finditer(pattern, text, re.M))
+        if len(matches) == 1:
+            counts[key] = sum(map(int, matches[0].groups()))
+    return counts
+
+
 def proof(folder, raw, text, *, timing=False, exports=None):
     """Validate actual production branches. Never label a fallback as the requested path."""
     values = decode(raw, timing=timing)
     require(read(folder/"experiment.json") == raw, "Experiment changed during capture")
+    return check_paths(folder, values, text, exports=exports)
+
+
+def check_paths(folder, values, text, *, exports=None):
+    """Check branches shared by live and replay launches after validating the request."""
     found = {}
 
     def check(key, ok):
+        if not ok and execution(text, values).get(key) == 0:
+            raise feature_evidence.InvalidExperiment("inconclusive",
+                f"Missing effective {key} evidence for {values[key]}: zero executions")
         require(ok, f"Missing or conflicting effective {key} evidence for {values[key]}")
         found[key] = values[key]
 
@@ -203,15 +235,24 @@ def proof(folder, raw, text, *, timing=False, exports=None):
         events = [json.loads(r, object_pairs_hook=unique)
                   for r in read(folder/"metal/evidence.jsonl").splitlines()]
         on = values["mask"] == "on"
+        import watch_metal
         require(events and events[0]["reset"] is True, "Missing temporal reset")
+        watch_metal.check_history(events)
         for key in ("arm", "opaque"):
             check(key, all(row[key] == values[key] for row in events))
         check("mask", all(row["requested"] is row["produced"] is row["contextMask"] is on for row in events))
     if "instrumentation" in values:
         info = json.loads(read(folder/"gpu-info.json"), object_pairs_hook=unique)
-        check("instrumentation", info["api"] == "Metal" and
-              (info["plugin"] == "disabled" if values["instrumentation"] == "cpu"
-               else info["plugin"] != "disabled" and bool(read(folder/"metal.csv").strip())))
+        if values["instrumentation"] == "cpu":
+            check("instrumentation", info["api"] == "Metal" and info["plugin"] == "disabled")
+        else:
+            import watch_graphics
+            check("instrumentation", info["api"] == "Metal" and info["plugin"] == "IUnityGraphicsMetalV2")
+            markers = csv.DictReader(read(folder/"metal.csv").decode("utf-8-sig").splitlines())
+            completed = sum(1 for _ in watch_graphics._markers(markers, controlled=False))
+            if not completed:
+                raise feature_evidence.InvalidExperiment("inconclusive", "No completed Metal events")
+            check("instrumentation", type(info["events"]) is int and info["events"] == completed)
     if "plants" in values:
         path = values["plants"]
         if path in ("reference", "resident", "brg", "silent", "drop"):

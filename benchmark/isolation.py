@@ -403,6 +403,21 @@ def _fit(active, prior, cost, host, reduction):
     return True
 
 
+def _missing_counters(resource, data):
+    missing = ', '.join(data.get('unavailable', [])) or 'required pressure counters'
+    raise SystemExit(f'{resource} requires full host counters ({missing} unavailable). '
+                     'Run the launcher where host counters are accessible.')
+
+
+def require_counter_access(resource):
+    """Check permission before preparing a cohort. Admission still samples live pressure."""
+    if resource in INITIAL and resource not in ('light', 'managed') and not _inherited():
+        # The first sample needs no history to identify denied Darwin counters.
+        data = sample(None)
+        if data['degraded']:
+            _missing_counters(resource, data)
+
+
 def _admit(state, job, lease, receipt):
     jobs = state['jobs']
     prior = [item for item in jobs[:jobs.index(job)] if not item['active']]
@@ -423,10 +438,8 @@ def _admit(state, job, lease, receipt):
         if data is None:
             return 'waiting for fresh CPU counters'
         if full and data['degraded']:
-            missing = ', '.join(data.get('unavailable', [])) or 'required pressure counters'
             receipt['reason'] = 'incomplete host counters'
-            raise SystemExit(f'{resource} requires full host counters ({missing} unavailable). '
-                             'Run the launcher where host counters are accessible.')
+            _missing_counters(resource, data)
     if resource in EXCLUSIVE:
         if active or prior:
             return 'draining earlier work'
@@ -824,6 +837,7 @@ def main(argv):
         # A shell launcher calling 'owned' from a grandchild must see the
         # process tree even when the resource itself is an ordinary compiler.
         preflight(argv[1], descendants=True)
+        require_counter_access(argv[1])
         return 0
     if argv[:1] == ['owned'] and len(argv) == 4 and argv[2] == '--project':
         owned(argv[1], argv[3])

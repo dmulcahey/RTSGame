@@ -122,7 +122,7 @@ Only verified import caches transfer. Rebuild the pointer with `Crossing/Tools/p
 
 ## Compile before an engine build
 
-From `Crossing` in a disposable copy, choose the affected `Tools/check.sh preflight` targets after source changes. Repeat `--target` for several. The default `all` requires **both** the managed and Unity prerequisites. When `Library/ScriptAssemblies` exists, `Tools/editor.sh` already requests the Editor target before builds and pipeline sessions, adding the diagnostic client for `diagnostics`. A first import supplies the references. Reuse matching receipts and avoid redundant manual checks.
+From `Crossing` in a disposable copy, choose the affected `Tools/check.sh preflight` targets after source changes. Repeat `--target` for several. The default `all` requires **both** the managed and Unity prerequisites. When `Library/ScriptAssemblies` exists, `Tools/editor.sh` already requests the Editor target before builds and pipeline sessions, adding the ordinary client for `build` and the diagnostic client for `diagnostics`. A first import supplies the references. Reuse matching receipts and avoid redundant manual checks.
 
 | Target | Scope |
 | --- | --- |
@@ -135,6 +135,8 @@ Tools/check.sh preflight --target diagnostic-client --assemblies "$imported/Libr
 ```
 
 Set `imported` to the absolute path of a trusted matching **Crossing** project for the second command, or omit `--assemblies` when this copy already has the correct import. Verify the Editor revision, manifest and package lock. For a new overlay outside Assets add `--source "Client=$fixture"` with an absolute C# path. Files already staged in Assets are included automatically. Keep diagnostic sources out of production builds.
+
+Clear ambient `IL2CPP_ADDITIONAL_ARGS` before launching Unity. The project sets the compilation flags. For managed builds, check the evaluated SDK settings in the receipt. The production profile requires optimization, deterministic compilation and the project’s ordinary unchecked arithmetic. A changed input invalidates reuse even when the configuration name stays the same.
 
 Reuse the same output root for the same copy. The default is `Builds/Preflight`. Inspect `Release/<target>/result.json` there, or choose `--profile Debug` and inspect the corresponding profile. The compiler checks relevant inputs and outputs and rebuilds affected targets. Preserve the first compiler error and logs on failure. Fix the source or mismatched references before queuing a build. A compile receipt covers the specified configuration. Follow it with focused behavior checks and any required Editor, player and independent verification.
 

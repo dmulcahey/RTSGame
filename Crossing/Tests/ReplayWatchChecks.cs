@@ -90,7 +90,16 @@ namespace Crossing
             var altered = new RecordedMatch(match.Inputs, marks, match.SnapshotEvery, match.FingerprintEvery, match.Seed);
             var verify = new RidgeWatch(altered) { PlaybackPaused = false };
             Refuse<InvalidDataException>(() => verify.Advance(long.MaxValue));
-            Require(verify.Tick == point.Tick && point.Tick < match.EndTick, "Skipped first divergent fingerprint");
+            Require(verify.ReplayPosition == (point.Tick, point.Applied) && point.Tick < match.EndTick,
+                "Skipped first divergent fingerprint");
+            Refuse<InvalidDataException>(() => _ = verify.Tick);
+            Refuse<InvalidDataException>(() => verify.Display(RidgeWatch.All));
+            Refuse<InvalidDataException>(() => verify.Observe(0));
+            verify.Seek(match.StartTick);
+            Require(verify.Tick == match.StartTick && verify.Display(RidgeWatch.All).Tick == match.StartTick,
+                "Failed to restore a verified view");
+            Refuse<InvalidDataException>(() => verify.Advance(long.MaxValue));
+            Require(verify.ReplayPosition == (point.Tick, point.Applied), "Retry skipped the first divergence");
 
             // Seat-only clips cannot synthesize the missing audience stream.
             var solo = Match(solo:true);

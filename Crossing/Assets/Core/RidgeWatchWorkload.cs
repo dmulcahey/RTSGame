@@ -13,6 +13,47 @@ namespace Crossing
         // Diagnostic only. A restored opening starts a new interval, even
         // if its audience already contains damage from the deployment tick.
         internal long WatchDamage { get; private set; }
+
+        // Restoring the survey validates its recorded starts. A generic
+        // fixture edit can still move the actual actors away from them.
+        // Check the authoritative bodies before advancing a single AI tick.
+        internal void CheckWatchOpening(int active)
+        {
+            var deployment=Deployment ?? throw new InvalidDataException("Expected a roster deployment.");
+            var counts=new int[SeatCount];
+            for(int seat=0;seat<SeatCount;seat++)
+            {
+                var site=deployment.Home(seat).Site;
+                var hq=Find(site.Id);
+                Check(hq!=null && hq.Health>0 && hq.Kind==Hull.Base && hq.Seat==seat &&
+                    site.SameOccupancy(SiteOf(hq)), $"Founding HQ differs from deployment for seat {seat}.");
+            }
+
+            // Use the travel pass's blocker test and broad phase. Never
+            // publish this read-only scratch as a live phase's work.
+            var grid=units.Count>=CandidateGrid.MinRoster && FitsCandidateGrid(units.Count) ? new CandidateGrid() : null;
+            grid?.Build(this,RidgePhase.Travel);
+            foreach(var u in units)
+            {
+                if(!RidgeStats.Mobile(u.Kind)) continue;
+                Check(Player(u.Seat) && u.Health>0 && !RidgeStats.Marine(u.Kind) &&
+                    RidgeConvoy.Fits(CurrentPassages,u.Kind,u.MapX,u.MapY) &&
+                    ConflictRows(u,u.X,u.Y,false,default,grid)==null,
+                    $"Obstructed mobile {u.Id} in workload opening.");
+                if(u.State==Work.Move)
+                    Check(ClearWatchLane(u.Seat,u.Kind,u.MapX,u.MapY,u.TargetX,u.TargetY),
+                        $"Unreachable opening lane for actor {u.Id}.");
+                counts[u.Seat]++;
+            }
+            for(int seat=0;seat<SeatCount;seat++)
+                Check(InPlay(seat) && Participants[seat].Controller==RidgeController.Computer &&
+                    counts[seat]==RidgeWatchWorkload.MobileAt(active,SeatCount,seat),
+                    $"Invalid controller or opening population for seat {seat}.");
+        }
+
+        internal bool ClearWatchLane(int seat,Hull kind,int x,int y,int targetX,int targetY) =>
+            RidgeConvoy.Clear(CurrentPassages,kind,x,y,targetX,targetY) &&
+            RidgeConvoy.Clear(TravelFor(seat),kind,x,y,targetX,targetY) && !RampOccupied(kind,x,y);
     }
 
     public sealed partial class RidgeWatch
@@ -81,6 +122,11 @@ namespace Crossing
         private readonly RecordedMatch source;
         private readonly Dictionary<int,(int X,int Y)> opening = new();
         private readonly int openingSerial;
+        // Lower seat IDs receive the remainder. Seat zero determines
+        // the required per-seat capacity even for unequal populations.
+        internal static int MobileAt(int active,int participants,int seat) =>
+            active/participants+(seat<active%participants ? 1 : 0);
+
         public int Active => opening.Count;
         public int SeatCount { get; }
         public int StartTick => source.StartTick;
@@ -132,22 +178,22 @@ namespace Crossing
             Paired=game.Participants.Paired;
             Check(SeatCount==participants && !Paired && game.CanWatch && game.BothReady &&
                 game.Map==Arena.Ridge && !game.Solo && game.Winner==RidgeOutcome.Playing &&
-                game.Config.Capacity==((long)active+participants-1)/participants,
+                game.Config.Capacity==MobileAt(active,participants,0),
                 "Wrong deployment, capacity or Watch audience.");
+            game.CheckWatchOpening(active);
             Board=game.BoardCode;
             Rules=game.Config.Digest;
             Controller=game.Participants[0].Controller.ToString();
             var initial=game.WatchReport(RidgeWatch.All);
             Survey=initial.Layout.BoardVersion;
             openingSerial=initial.EventSerial;
-            var counts=new int[SeatCount];
             foreach(var unit in initial.Units)
             {
                 if(!RidgeStats.Mobile(unit.Kind)) continue;
                 Check((uint)unit.Seat<SeatCount && unit.Health>0 && opening.TryAdd(unit.Id,(unit.X,unit.Y)),
                     "Invalid mobile in workload opening.");
-                counts[unit.Seat]++;
             }
+            Check(opening.Count==active,"Incomplete Full opening roster.");
             var decided=new bool[SeatCount];
             foreach(var input in source.Inputs)
             {
@@ -159,9 +205,7 @@ namespace Crossing
                 if(input.Tick==StartTick) decided[input.Seat]=true;
             }
             for(int seat=0;seat<SeatCount;seat++)
-                Check(game.InPlay(seat) && game.Participants[seat].Controller==RidgeController.Computer &&
-                    counts[seat]==active/SeatCount+(seat<active%SeatCount ? 1 : 0) && decided[seat],
-                    $"Invalid population or missing opening AI decision for seat {seat}.");
+                Check(decided[seat],$"Missing opening AI decision for seat {seat}.");
 
             // As in RecordedMatch.Verify, traverse every input and checkpoint.
             cursor.Advance(EndTick,InputCount);

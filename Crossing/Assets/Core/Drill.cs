@@ -79,7 +79,7 @@ namespace Crossing
         public int AffectedOrders { get; private set; }
         public int FirstDetourTick { get; private set; }
         public int FirstDeckTick { get; private set; }
-        public int WarningCount { get; private set; }
+        public int WarningCount => warningSequence.Count;
         public int SecuredAt { get; private set; }
         public bool Complete => SecuredAt >= 0;
         public bool SafeNow => BeaconInside == SquadSize && Lost == 0 &&
@@ -97,7 +97,7 @@ namespace Crossing
 
         private void Reset(bool march)
         {
-            Tick = Sequence = FirstDeckTick = IndependentOrders = WarningCount = 0;
+            Tick = Sequence = FirstDeckTick = IndependentOrders = 0;
             SeenAt = FirstDetourTick = SecuredAt = -1;
             nextExit = 0;
             Paused = Dispatched = broken = armed = false;
@@ -109,6 +109,7 @@ namespace Crossing
             Squads = new Squad[(Units.Length + SquadSize - 1) / SquadSize];
             Array.Clear(laneReady, 0, laneReady.Length);
             warnedOrders.Clear();
+            warningSequence.Clear();
             reservationsDirty = true;
             int rows = FormationRows();
             for (int i = 0; i < Units.Length; i++)

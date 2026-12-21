@@ -51,6 +51,14 @@ class Batches(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing value for --rules"):
             scenario.paths(["record", "--rules"])
 
+    def test_plan_cannot_replace_the_requested_command(self):
+        plan = self.root / "plan.json"
+        plan.write_text('[{"key":"sample","args":["suite","N"],"args":["suite","M"]}]')
+        with self.assertRaisesRegex(ValueError, "Duplicate.*args"):
+            self.plan(plan=plan)
+        plan.write_text('[{"key":"sample","args":["suite","M"]}]')
+        self.assertEqual(self.plan(plan=plan), [dict(key="sample", args=["suite", "M"])])
+
     def test_canonical_registry(self):
         self.assertEqual(self.index["network"], ["M", "N"])
         self.assertEqual(self.plan("M"), [dict(key="M", args=["suite", "M"])])

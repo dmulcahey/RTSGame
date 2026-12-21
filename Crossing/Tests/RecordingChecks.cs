@@ -58,6 +58,8 @@ namespace Crossing
     {
         internal static void RecordingChecks()
         {
+            ReplayRecovery();
+            RecordingProvenance();
             ControllerHistory();
             PausedRecording();
             BranchChecks();
@@ -330,6 +332,70 @@ namespace Crossing
                 BinaryPrimitives.WriteInt32LittleEndian(bad.AsSpan(1 + field * sizeof(int)), value);
                 Reject(bad);
             }
+        }
+
+        private static void ReplayRecovery()
+        {
+            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore);
+            using var recording = game.Record(2, 1, watch:true);
+            game.WatchTick();
+            var good = recording.Capture();
+            var changed = RecordedMatch.Decode(good.Encode());
+            // A complete archive can have a divergent non-snapshot fingerprint.
+            // Seeking the same endpoint twice must check it twice.
+            var end = changed.Marks.Last();
+            Require(end.State == null && end.Tick == 1, "Expected a fingerprint after the opening checkpoint");
+            end.Hash[0] ^= 1;
+            var damaged = RecordedMatch.Decode(changed.Encode());
+            var cursor = damaged.Open(0);
+            RejectRecording(() => cursor.Seek(end.Tick), "divergent fingerprint");
+            RejectRecording(() => cursor.Seek(end.Tick), "repeated divergent seek");
+            RejectRecording(() => cursor.Advance(end.Tick, end.Applied), "repeated divergent advance");
+            cursor.Seek(0);
+            Require(cursor.Game.SaveState().SequenceEqual(good.Fork(0).SaveState()), "Retry poisoned an earlier position");
+            var watch = new RidgeWatch(damaged);
+            RejectRecording(() => watch.SingleStep(), "divergent Watch step");
+            RejectRecording(() => watch.Observe(0), "publication after failed Watch step");
+            watch.Seek(0);
+            Require(watch.Observe(0).Tick == 0, "Watch did not recover at an earlier position");
+            good.Verify();
+            var valid = good.Open(0);
+            valid.Seek(end.Tick);
+            valid.Seek(end.Tick);
+            Require(valid.Game.SaveState().SequenceEqual(game.SaveState()), "Valid repeated seek changed state");
+            Console.WriteLine("PASS failed cursor retries, Watch recovery and identical repeated seeks");
+        }
+
+        private static void RecordingProvenance()
+        {
+            const int seed = 5139;
+            var map = RidgeMap.Generate(seed).WithFrontier(true, true).WithWilds();
+            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, survey:map);
+            static void RejectSeed(Duel match)
+            {
+                try
+                {
+                    using var wrong = match.Record(watch:true, seed:seed + 1);
+                    throw new Exception("Overrode the known survey seed");
+                }
+                catch (ArgumentException e) when (e.ParamName == "seed") { }
+                Require(!match.CanWatch && match.Recording == null, "Rejected seed changed the recording audience");
+            }
+            RejectSeed(game);
+            using var owner = game.Record(seed:seed);
+            var saved = RecordedMatch.Decode(owner.Capture().Encode());
+            var replay = saved.Fork(0);
+            RejectSeed(replay);
+            var unrelated = new RecordedMatch(saved.Inputs, saved.Marks, saved.SnapshotEvery, saved.FingerprintEvery,
+                seed + 1, scale:saved.Scale);
+            RejectRecording(() => replay.Continue(unrelated), "continuation with conflicting provenance");
+            using var resumed = replay.Continue(saved);
+            Require(resumed.Capture().Encode().SequenceEqual(saved.Encode()), "Matching seed changed archive bytes");
+            var imported = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, survey:RidgeMap.Reference);
+            using var annotated = imported.Record(seed:seed);
+            Require(imported.SourceSeed == null && annotated.Capture().Seed == seed,
+                "Lost supplied provenance for an unseeded blueprint");
+            Console.WriteLine("PASS generated and restored survey identity, continuation and archive bytes");
         }
 
         private static void BranchChecks()

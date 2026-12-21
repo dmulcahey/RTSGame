@@ -37,7 +37,7 @@ Choose the [checks for your change](Crossing/README.md#project-checks). For a no
 ./Crossing/Tools/build.sh
 ```
 
-The launcher builds the local host, runs the traditional checks, builds the native pointer plugin and signs the Mac player under `Crossing/Builds/Stage`. It leaves the player closed. Use [offscreen Watch](Crossing/Tools/Watch.md) in a separate diagnostic copy for capture and [release verification](.agents/skills/crossing-release/SKILL.md) for a candidate.
+The launcher builds the local host, runs the traditional checks, builds the native pointer plugin and signs the Mac player under `Crossing/Builds/Stage`. For a sealed build it also runs the signed app offscreen under a temporary profile and closes that process. Check the printed `Stage evidence` directory for `smoke/receipt.json`. Use [offscreen Watch](Crossing/Tools/Watch.md) in a separate diagnostic copy for capture and [release verification](.agents/skills/crossing-release/SKILL.md) for a candidate.
 
 ### Interactive playtest
 

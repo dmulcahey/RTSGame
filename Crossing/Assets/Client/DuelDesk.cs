@@ -46,11 +46,15 @@ namespace Crossing
             field = owner;
             toggle = window;
             string[] args = Environment.GetCommandLineArgs();
-            ConfigureMatch(path, args, MatchProfile);
+            string? isolated = null;
+            PrepareStage(args, ref isolated);
+            ConfigureMatch(path, args, isolated ?? MatchProfile);
             display = RidgeDisplay.Open(localSettings, args);
             ridge = new RidgeField(transform,localSettings);
             StartSound();
         }
+
+        partial void PrepareStage(string[] args, ref string? isolated);
 
         private void StartSound()
         {

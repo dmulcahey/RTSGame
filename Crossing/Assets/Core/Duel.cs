@@ -131,7 +131,7 @@ namespace Crossing
                 layout=survey ?? (config!=null && config.CoverCount!=RidgeMap.Breaks ?
                     RidgeMap.Generate(0,false,config.CoverCount) : RidgeMap.Reference);
                 if(freePlacement) layout=layout.Survey.ForDeployment(worldScale);
-                if((uint)deployments>=RidgeMap.StartsPerBank*RidgeMap.StartsPerBank)
+                if((uint)deployments>=RidgeMap.PairedDrawCount)
                     throw new ArgumentOutOfRangeException(nameof(deployments));
             }
             else

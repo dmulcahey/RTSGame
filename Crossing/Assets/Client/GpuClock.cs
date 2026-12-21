@@ -22,6 +22,8 @@ namespace Crossing
             internal ulong serial, buffer, registry, thread;
             internal double eventHost, start, end, complete;
             internal int result, status, error, unityQueue, mainThread, encoder;
+            internal ulong cpuNs;
+            internal uint load, threads, gpuRounds, cpuRounds, first, last, cpuHash, reserved;
         }
         [DllImport("CrossingWindow")] private static extern IntPtr CrossingGpuEvent(out int token, int size, out int capacity);
         [DllImport("CrossingWindow")] private static extern int CrossingGpuReserve(ulong serial, out double host);
@@ -34,7 +36,7 @@ namespace Crossing
                 driver=SystemInfo.graphicsDeviceVersion, mode=SystemInfo.renderingThreadingMode.ToString(),
                 plugin="unavailable", target="Watch RenderTexture", format="",
                 presentation="unobserved", coverage="camera request boundaries only";
-            public bool requested=true, sealedTrace=false;
+            public bool requested=true, sealedTrace=false, triplet=false;
             public int ring, renderWidth, renderHeight, pending;
             public long events, polls, mirrors, failed;
         }
@@ -61,9 +63,13 @@ namespace Crossing
 
         internal static GpuClock? Open(string folder, Camera lens, Camera mirror)
         {
-            if (Environment.GetEnvironmentVariable("CROSSING_GPU_TAGS")!="1") return null;
+            string? control=Environment.GetEnvironmentVariable("CROSSING_GPU_CONTROL");
+            bool requested=Environment.GetEnvironmentVariable("CROSSING_GPU_TAGS")=="1";
+            if (control!=null && (!requested || control!="triplet" || !Application.isBatchMode))
+                throw new InvalidOperationException("Use the triplet control only with tagged offscreen Watch.");
+            if (!requested) return null;
             var target=lens.targetTexture;
-            var info=new Info { renderWidth=target.width, renderHeight=target.height, format=target.graphicsFormat.ToString() };
+            var info=new Info { triplet=control!=null, renderWidth=target.width, renderHeight=target.height, format=target.graphicsFormat.ToString() };
             try
             {
                 var callback=CrossingGpuEvent(out int token, Marshal.SizeOf<Reply>(), out info.ring);
@@ -117,7 +123,11 @@ namespace Crossing
             info.events++;
             if (!t.primary && !after) info.mirrors++;
             command.Clear();
-            command.IssuePluginEventAndData(callback,token,new IntPtr((long)t.serial));
+            // In the explicit sensitivity test only, record one known workload
+            // at the primary after edge. Every ordering occurs once per rotation.
+            const string rotation="123231312132321213"; // 1 reference, 2 GPU, 3 CPU
+            int load=info.triplet && t.primary && after?rotation[poll%rotation.Length]-'0':0;
+            command.IssuePluginEventAndData(callback,token+load,new IntPtr((long)t.serial));
             Graphics.ExecuteCommandBuffer(command);
         }
 
@@ -142,12 +152,14 @@ namespace Crossing
         private void Write()
         {
             using var output=new StreamWriter(Path.Combine(folder,"metal.csv"),false);
-            output.WriteLine("serial,name,stage,i,frame,camera,edge,width,height,phase,result,issued,event,buffer,registry,thread,mainThread,unityQueue,encoder,status,error,gpuStart,gpuEnd,complete");
+            string controls=info.triplet?",load,threads,gpuRounds,cpuRounds,cpuNs,first,last,cpuHash":"";
+            output.WriteLine("serial,name,stage,i,frame,camera,edge,width,height,phase,result,issued,event,buffer,registry,thread,mainThread,unityQueue,encoder,status,error,gpuStart,gpuEnd,complete"+controls);
             foreach (var t in completed.GetConsumingEnumerable())
             {
                 var r=t.row;
                 string stage=t.cycle==0?"settle":"sample", camera=t.primary?"primary":"mirror", edge=t.after?"after":"before";
-                output.WriteLine(FormattableString.Invariant($"{t.serial},cycle{t.cycle},{stage},{t.poll},{t.frame},{camera},{edge},{t.width},{t.height},4,{r.result},{t.issued:R},{r.eventHost:R},{r.buffer},{r.registry},{r.thread},{r.mainThread},{r.unityQueue},{r.encoder},{r.status},{r.error},{r.start:R},{r.end:R},{r.complete:R}"));
+                string sample=info.triplet?FormattableString.Invariant($",{r.load},{r.threads},{r.gpuRounds},{r.cpuRounds},{r.cpuNs},{r.first},{r.last},{r.cpuHash}"):"";
+                output.WriteLine(FormattableString.Invariant($"{t.serial},cycle{t.cycle},{stage},{t.poll},{t.frame},{camera},{edge},{t.width},{t.height},4,{r.result},{t.issued:R},{r.eventHost:R},{r.buffer},{r.registry},{r.thread},{r.mainThread},{r.unityQueue},{r.encoder},{r.status},{r.error},{r.start:R},{r.end:R},{r.complete:R}{sample}"));
             }
         }
 

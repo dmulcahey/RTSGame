@@ -54,6 +54,12 @@ namespace Crossing
             }
         }
 
+        internal static void Advance(Duel game, int[] seats)
+        {
+            game.ThinkSelectedControllers(seats);
+            game.Step();
+        }
+
         private static InvalidDataException Invalid(string problem) => new InvalidDataException("Scenario: " + problem);
 
         internal static JsonDocument Document(string json)
@@ -137,8 +143,7 @@ namespace Crossing
             internal void Next(string? waiting = null)
             {
                 int tick = Game.Tick;
-                foreach (int seat in AI) if (Game.InPlay(seat)) Game.Think(seat);
-                Game.Step();
+                Advance(Game, AI);
                 if (Game.Tick != tick + 1)
                     throw Failure($"expected tick {tick + 1}, actual {Game.Tick} (clock held){waiting}");
                 if (Game.Recording == null) throw Failure("recording stopped");

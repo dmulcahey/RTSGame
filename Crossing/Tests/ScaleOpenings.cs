@@ -92,7 +92,7 @@ namespace Crossing
             const int seed=68231;
             var survey=ConvoyBoard(seed);
             int total=0;
-            for(int draw=0;draw<RidgeMap.StartsPerBank*RidgeMap.StartsPerBank;draw++)
+            for(int draw=0;draw<RidgeMap.PairedDrawCount;draw++)
             for(int slot=1;slot<=SlotCount;slot++)
             {
                 var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,
@@ -183,7 +183,7 @@ namespace Crossing
             {
                 var dry=RidgeMap.Generate(seed,compact).WithFrontier(true,true).WithWilds();
                 foreach(var map in new[]{dry,dry.WithCoast()})
-                for(int starts=0;starts<RidgeMap.StartsPerBank*RidgeMap.StartsPerBank;++starts)
+                for(int starts=0;starts<RidgeMap.PairedDrawCount;++starts)
                 {
                     var first=starts%2==0 ? Side.Custodians : Side.FarShore;
                     var d=new Duel(Arena.Ridge,first,first,survey:map,deployments:starts);

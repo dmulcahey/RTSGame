@@ -8,6 +8,33 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        // A generic staged archive may contain deliberately relocated sites.
+        // It must not pass as the surveyed opening of an integrated workload.
+        internal void ShiftWatchHeadquarters()
+        {
+            using var edit=new Scenario.Edit(this);
+            var site=units.Last(u=>u.Kind==Hull.Base);
+            site.X++;
+            RefreshBuildings();
+            InvalidateDerived();
+        }
+
+        internal void ObstructWatchCrew(bool overlap)
+        {
+            using var edit=new Scenario.Edit(this);
+            var actor=units.Last(u=>u.Kind==Hull.Worker);
+            var blocker=units.First(u=>u.Kind==(overlap ? Hull.Worker : Hull.Base));
+            if(overlap)
+            {
+                actor.X=blocker.X;
+                actor.Y=blocker.Y;
+            }
+            actor.State=Work.Move;
+            actor.TargetX=blocker.MapX;
+            actor.TargetY=blocker.MapY;
+            InvalidateDerived();
+        }
+
         // Stage one paid repair and, optionally, one ready patrol. Every
         // other weapon starts cooling down for the duration of the control.
         // After this cut only Watch drives the decisions, service and volley.
@@ -41,9 +68,8 @@ namespace Crossing
         {
             using var edit=new Scenario.Edit(this);
             int[] need=Enumerable.Range(0,SeatCount)
-                .Select(i=>active/SeatCount+(i<active%SeatCount ? 1 : 0)).ToArray();
+                .Select(i=>RidgeWatchWorkload.MobileAt(active,SeatCount,i)).ToArray();
             int missing=active;
-            var field=CurrentPassages;
             // The dense mixed ranks and 200 mm first stride come from the
             // 50k placement control. Resolve actual clearances at this scale.
             const int stride=200;
@@ -89,9 +115,7 @@ namespace Crossing
             bool Add(int seat,Hull kind,int x,int y,int direction)
             {
                 int target=x+direction*stride;
-                if(!RidgeConvoy.Clear(field,kind,x,y,target,y) ||
-                    !RidgeConvoy.Clear(TravelFor(seat),kind,x,y,target,y) ||
-                    RampOccupied(kind,x,y) || !Reserve(kind,x,y,target)) return false;
+                if(!ClearWatchLane(seat,kind,x,y,target,y) || !Reserve(kind,x,y,target)) return false;
                 var actor=RidgeAdd(seat,kind,(x,y));
                 marches.Add((seat,new Directive(Maneuver.March,actor.Id,target,y,flags:OrderFlags.Direct)));
                 --need[seat];
@@ -171,16 +195,16 @@ namespace Crossing
         // installed profile must refuse at admission, before allocating lanes.
         internal static RecordedMatch ActiveRoster(int active,int participants,int ticks)
         {
-            const int seed=68231;
+            const int seed=ScenarioRules.DefaultSeed;
             if(participants!=RidgeCapacity.PairedSeats && participants!=RidgeCapacity.Participants)
                 throw new ArgumentOutOfRangeException(nameof(participants));
             if(ticks<1) throw new ArgumentOutOfRangeException(nameof(ticks));
             var standard=RidgeConfig.Standard;
             int limit=RidgeCapacity.MobilePerSeat(participants,RidgeCapacity.Default);
-            if(active/participants<standard.StartingWorkers+standard.StartingGuards+2 ||
+            if(active/participants<=RidgeCapacity.OpeningMobiles(standard) ||
                 active>(long)participants*limit) throw new ArgumentOutOfRangeException(nameof(active),
                 $"Need a lead, opening crews and a front patrol per seat. Installed limit is {limit} per seat.");
-            int capacity=(active+participants-1)/participants;
+            int capacity=RidgeWatchWorkload.MobileAt(active,participants,0);
             if(!standard.TrySet(RidgeConfig.IndexOf("capacity"),capacity,out var rules))
                 throw new ArgumentException("Invalid mobile capacity.");
             if(!RidgeMap.TryRollBoard(seed,false,rules.CoverCount,null,out var map))
@@ -193,6 +217,7 @@ namespace Crossing
             game.WatchTick();
             long openingDamage=game.WatchDamage;
             game.StageWatchRoster(active);
+            game.CheckWatchOpening(active);
             using var recording=Scenario.Record(game,watch:true);
             for(int i=0;i<ticks && game.Winner<0;i++) game.WatchTick();
             var match=recording.Capture();
@@ -298,6 +323,10 @@ namespace Crossing
                     throw new Exception("Admitted invalid Watch fixture "+parameter);
                 }
                 int limit=RidgeCapacity.MobilePerSeat(participants,RidgeCapacity.Default);
+                // One fewer than the smallest cohort leaves the final
+                // participant without its required front patrol.
+                int minimum=participants*(RidgeCapacity.OpeningMobiles(RidgeConfig.Standard)+1);
+                Reject(minimum-1,participants,ticks,"active");
                 Reject(participants*limit+1,participants,ticks,"active");
                 Reject(active,participants,0,"ticks");
                 Reject(active,participants+1,ticks,"participants");
@@ -316,6 +345,22 @@ namespace Crossing
                 RejectRecording(()=>RidgeWatchWorkload.VerifySaved(opening,recovery),"corrupt staged recovery");
                 void BadCut(byte[] data,int count,int seats,int steps,string label) =>
                     RejectRecording(()=>RidgeWatchWorkload.Read(data,count,seats,steps),label);
+                foreach(bool overlap in new[]{false,true})
+                {
+                    var blocked=history.Fork(history.StartTick,0);
+                    blocked.ObstructWatchCrew(overlap);
+                    RejectRecording(()=>blocked.CheckWatchOpening(active),
+                        overlap ? "overlapping mobile bodies" : "a direct march through a headquarters");
+                }
+                var shifted=history.Fork(history.StartTick,0);
+                shifted.ShiftWatchHeadquarters();
+                using(var shiftedJournal=shifted.Record(watch:true))
+                {
+                    for(int i=0;i<ticks;i++) shifted.WatchTick();
+                    var movedSite=shiftedJournal.Capture();
+                    movedSite.Verify();
+                    BadCut(movedSite.Encode(),active,participants,ticks,"relocated founding HQ");
+                }
                 // A player can submit the exact same order and reach the same
                 // state. The input provenance must still fail both validators.
                 var altered=history.Inputs.ToArray();

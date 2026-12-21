@@ -15,10 +15,12 @@ namespace Crossing
         private void Awake()
         {
 #if !UNITY_SERVER && !UNITY_EDITOR
-            if (!enabled || Application.isBatchMode || FilmTrack.Bypass(Environment.GetCommandLineArgs())) return;
+            if (!enabled) return;
             var args = Environment.GetCommandLineArgs();
-            if (Array.IndexOf(args, "-intro") < 0 && Array.IndexOf(args, "-film-signal") < 0 &&
-                Array.IndexOf(args, "-film-audit") < 0)
+            bool stage = DuelDesk.StageRequested(args);
+            if (!stage && (Application.isBatchMode || FilmTrack.Bypass(args))) return;
+            if (stage || (Array.IndexOf(args, "-intro") < 0 && Array.IndexOf(args, "-film-signal") < 0 &&
+                Array.IndexOf(args, "-film-audit") < 0))
             {
                 enabled = false;
                 var lobby = new GameObject("Match desk");

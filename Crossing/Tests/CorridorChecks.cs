@@ -79,6 +79,13 @@ internal static class CorridorChecks
         run.Issue(blocked, Command.North, (int)Passage.Safe);
         run.Issue(blocked, Command.North, (int)Passage.Closed);
         Require(blocked.WarningCount == 1, "Repeating the same incident spammed the commander");
+        run.Issue(blocked, Command.Garrison, 0, 0, 0);
+        Require(blocked.WarningCount == 2, "A distinct order must retain its own warning");
+        run.Issue(blocked, Command.Restart);
+        Require(blocked.WarningCount == 0, "Warnings survived a restart");
+        run.Issue(blocked, Command.March, 1);
+        run.Issue(blocked, Command.Collapse);
+        Require(blocked.WarningCount == 1, "New generation inherited a duplicate order");
         Console.WriteLine("PASS one incident warning per cohort");
     }
 

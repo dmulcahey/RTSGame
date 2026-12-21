@@ -12,6 +12,9 @@ namespace Crossing
         // Persist finished public geometry, never the generator seed or deployment.
         // The same validated record is handed to the helper and both players.
         public const int Banks = 2, StartsPerBank=3, MaxStarts=Banks*StartsPerBank;
+        // One candidate per opposing bank in the paired draw. This count
+        // describes the encoded choices, not the number of legal deployments.
+        public const int PairedDrawCount = StartsPerBank * StartsPerBank;
         // The pair playing this match is independent of the number of starts.
         // Field 64 encodes withheld slots so a zero-filled plan offers all six.
         public int Capacity => MaxStarts-plan[LandFields];

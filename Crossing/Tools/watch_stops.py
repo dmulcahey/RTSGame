@@ -377,6 +377,8 @@ def bind(folder, request_path, source, player, root, player_hash):
 def failure(folder, exc):
     details = dict(outcome='inconclusive' if isinstance(exc, Inconclusive) else 'failed',
                    error=str(exc), observed=progress(folder))
+    if isinstance(exc, feature_evidence.InvalidExperiment):
+        details['classification'] = exc.classification
     log = folder/'unity.log'
     if log.is_file():
         detail = next((line[:512] for line in log.read_text(errors='replace').splitlines()
@@ -640,11 +642,12 @@ def readback_evidence(folder, log, shots=None, records=None):
 def check_privacy(group, rows):
     views = {rows[n]['pov']:rows[n] for n in group}
     packets = [row['packet'].lower() for seat,row in views.items() if seat >= 0]
-    require(len(packets) == len(set(packets)), 'Repeated packet across private seats')
+    if len(packets) != len(set(packets)):
+        raise feature_evidence.InvalidExperiment('correctness failure', 'Repeated packet across private seats')
     if -1 in views:
         public = set(zip(views[-1]['contacts'], views[-1]['owners'], strict=True))
-        require(all(set(zip(row['contacts'], row['owners'], strict=True)) <= public for row in views.values()),
-                'Unknown contact outside audience')
+        if any(not set(zip(row['contacts'], row['owners'], strict=True)) <= public for row in views.values()):
+            raise feature_evidence.InvalidExperiment('correctness failure', 'Unknown contact outside audience')
 
 
 def verify(folder, source, plan=None):

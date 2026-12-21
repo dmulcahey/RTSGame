@@ -85,19 +85,18 @@ namespace Crossing
 
         private static bool Conflict(RidgeHomestead a,Side sa,RidgeHomestead b,Side sb,RidgeConfig rules)
         {
-            static Hull Role(int index) => index==0 ? Hull.Lead : index<=SlotCount ? Hull.Worker : Hull.Patrol;
             if(a.Site.Overlaps(b.Site)) return true;
             for(int i=0;i<a.Crew.Length;i++)
             {
                 if(!RidgeHomestead.Included(rules,i)) continue;
                 var p=a.Crew[i]; var q=b.Crew[i];
-                if(Duel.IndustryOverlap(b.Site,sa,Role(i),p.X,p.Y,0) ||
-                   Duel.IndustryOverlap(a.Site,sb,Role(i),q.X,q.Y,0)) return true;
+                if(Duel.IndustryOverlap(b.Site,sa,RidgeHomestead.Role(i),p.X,p.Y,0) ||
+                   Duel.IndustryOverlap(a.Site,sb,RidgeHomestead.Role(i),q.X,q.Y,0)) return true;
                 for(int j=0;j<b.Crew.Length;j++)
                 {
                     if(!RidgeHomestead.Included(rules,j)) continue;
                     var r=b.Crew[j];
-                    long dx=(long)p.X-r.X,dy=(long)p.Y-r.Y,gap=a.Site.Scale.Gap(Role(i),Role(j));
+                    long dx=(long)p.X-r.X,dy=(long)p.Y-r.Y,gap=a.Site.Scale.Gap(RidgeHomestead.Role(i),RidgeHomestead.Role(j));
                     if(dx*dx+dy*dy<gap*gap) return true;
                 }
             }

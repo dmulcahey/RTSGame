@@ -30,6 +30,8 @@ Reuse a verified equivalent signed comparison when available. Otherwise, with ma
 CROSSING_VERIFY_PACKAGE=1 "$copy/Crossing/Tools/build.sh" > "$evidence/build.log" 2>&1
 ```
 
+The [build procedure](../SKILL.md) includes an isolated offscreen smoke for the signed application. Match its receipt to the build’s `cdhash` and payload, retain the logs and check the save digest and replay endpoint. Stop on a startup, binding, deployment, recovery or shutdown failure. Follow the existing helper and release checks for their additional coverage.
+
 To repeat the comparison with a separately prepared fixture, use the following check. `peer` is the physical parent of the scratch app. The command verifies strict ad hoc signatures, release settings, native identities, the ARM64 game library, IL2CPP metadata, directory entries, modes and digests. It rejects diagnostic markers. It independently signs copies of the built host and Mac plug-in and reports the packaged helper digest. Preserve the JSON with the build receipt. The failure controls below affect new replicas only.
 
 ```sh

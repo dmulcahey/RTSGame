@@ -150,6 +150,14 @@ namespace Crossing
             if (local.OrdinarySession != RidgeLocalSettings.OrdinaryDefaults)
                 throw new InvalidDataException("Watch loaded a different device configuration.");
             string configuration = local.OrdinarySession ? "defaults" : "fixed";
+            if (phase == "start")
+            {
+                // Use the same catalogue and batch policy as the game. Compare
+                // these with both effective snapshots after the run.
+                string defaults = string.Join(",", RidgeLocalSettings.Fields.Select(f => $"{f.Key}:{f.Default}"));
+                string initial = string.Join(",", RidgeLocalSettings.Fields.Select(f => $"{f.Key}:{local.Initial(f)}"));
+                Debug.Log(FormattableString.Invariant($"Watch profile defaults={defaults} initial={initial} hdr={local.HdrMode} target={local.TargetFps(double.NaN)} pairedDraws={RidgeMap.PairedDrawCount}"));
+            }
             bool high = ridge!.AppliedQuality;
             var aa = ridge.Lens.GetUniversalAdditionalCameraData().antialiasing;
             bool dynamicScale = local[RidgeLocalSettings.DynamicResolution] != 0;
@@ -184,6 +192,8 @@ namespace Crossing
             {
                 if (replay == null)
                 {
+                    if (int.Parse(Setting("PAIRED_DRAWS")) != RidgeMap.PairedDrawCount)
+                        throw new InvalidDataException("The paired deployment catalogue changed.");
                     int seed = int.Parse(Setting("SEED"));
                     bool compact = Setting("COMPACT") == "1";
                     board = RidgeWatch.LiveBoard(seed, compact, lobby);

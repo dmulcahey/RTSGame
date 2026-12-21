@@ -94,6 +94,10 @@ namespace Crossing
         {
             if (recording != null) throw new InvalidOperationException("This match is already being recorded.");
             if (snapshotEvery < 1 || fingerprintEvery < 1) throw new ArgumentOutOfRangeException("Recording intervals must be positive.");
+            // A supplied seed can annotate an imported blueprint. A generated
+            // survey or restored recording already owns its source identity.
+            if (seed.HasValue && SourceSeed is int known && seed != known)
+                throw new ArgumentException("The seed differs from the recorded survey.", nameof(seed));
             if (watch && audience == null)
             {
                 if (map != Arena.Ridge) throw new InvalidOperationException("Watch requires Ridge.");

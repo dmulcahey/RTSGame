@@ -169,11 +169,14 @@ namespace Crossing
                 history = new ReportHistory(policy);
                 updates = (policy ?? ReportPolicy.Standard).Percent != 0;
             }
-            // A retained byte reference may predate an elimination. Validation
-            // still belongs to the latest publication, including after a miss.
+            // A delta may name older encoded bytes. Its private baseline must
+            // still be this receiver's latest publication, including after a
+            // miss. Seat and active mask alone cannot rule out a clock rewind.
             private int viewer = -1, active;
+            private DuelView? published;
             private bool CurrentAudience(DuelView? previous) =>
-                previous != null && previous.Seat == viewer && previous.ActiveMask == active;
+                previous != null && ReferenceEquals(previous, published) &&
+                previous.Seat == viewer && previous.ActiveMask == active;
             internal long Acknowledge => history.Find(Revision) == null ? 0 : Revision;
 
             internal DuelView? Update(BinaryReader r, DuelView? previous)
@@ -222,7 +225,7 @@ namespace Crossing
                 int epoch = r.ReadInt32();
                 long revision = r.ReadInt64(), through = r.ReadInt64();
                 int count = r.ReadInt32();
-                if (epoch <= 0 || Epoch != 0 && (epoch != Epoch || !CurrentAudience(previous)) ||
+                if (epoch <= 0 || (Epoch == 0 ? previous != null : epoch != Epoch || !CurrentAudience(previous)) ||
                     revision <= Revision ||
                     (uint)count > DuelOrders.OutcomeLimit || through < count || through - count != received)
                     throw new InvalidDataException();
@@ -260,6 +263,7 @@ namespace Crossing
                 if (!bounded) history.Clear();
                 viewer = view.Seat;
                 active = view.ActiveMask;
+                published = view;
                 Epoch = epoch;
                 Revision = revision;
                 received = through;

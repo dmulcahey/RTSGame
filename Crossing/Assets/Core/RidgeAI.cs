@@ -18,19 +18,40 @@ namespace Crossing
             return view;
         }
 
-        // Capture every eligible seat's private observations before any
-        // controller changes the position. Commands still settle in roster
-        // order. Only paired Watch drives both seats regardless of role.
-        internal void ThinkControllers(bool watch = false, bool reversed = false)
+        // Only paired Watch drives both seats regardless of role.
+        internal void ThinkControllers(bool watch = false, bool reversed = false) =>
+            ThinkControllers(watch, reversed, null);
+
+#if CROSSING_CHECKS
+        // A fresh scenario may take over named human seats in author order.
+        // Reject a bad list before an opening commitment can change the game.
+        internal void ThinkSelectedControllers(int[] seats)
+        {
+            int mask = 0;
+            foreach (int seat in seats)
+            {
+                if (!Player(seat) || (mask & (1 << seat)) != 0)
+                    throw new ArgumentException("Expected distinct participant IDs.", nameof(seats));
+                mask |= 1 << seat;
+            }
+            ThinkControllers(false, false, seats);
+        }
+#endif
+
+        // Every eligible seat sees the same cut before any planner can
+        // change the position. Settle commands in the chosen input order.
+        private void ThinkControllers(bool watch, bool reversed, int[]? selected)
         {
             if (Winner >= 0 || Paused && !StepPending || Tick != 0 && !Config.AIDue(Tick)) return;
             bool both = watch && Participants.Paired;
             var inputs = Array.Empty<DuelView>();
             int count = 0;
-            for (int i = 0; i < SeatCount; i++)
+            int total = selected?.Length ?? SeatCount;
+            for (int i = 0; i < total; i++)
             {
-                int seat = reversed ? SeatCount - 1 - i : i;
-                if (!InPlay(seat) || !both && Participants[seat].Controller != RidgeController.Computer) continue;
+                int seat = selected != null ? selected[i] : reversed ? SeatCount - 1 - i : i;
+                if (!InPlay(seat) || selected == null && !both && Participants[seat].Controller != RidgeController.Computer)
+                    continue;
                 if (Tick == 0) { Think(seat); continue; }
                 if (count == 0) inputs = new DuelView[SeatCount];
                 inputs[count++] = ControllerView(seat);

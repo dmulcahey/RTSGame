@@ -249,6 +249,12 @@ class ExperimentTests(unittest.TestCase):
                    f"candidates=6 commands={active} emitted={6 if active else 0} original={original} fallback=0\n"
                    "Plant completion fences=3 readbacks=0 pending=0 errors=0 deferredFenceFrames=0\n")
             self.assertEqual(experiment.proof(self.directory, raw, log)[0], {"plants": name})
+            self.assertEqual(experiment.execution(log, {"plants":name}), {"plants":active})
+            if name == "brg":
+                empty = log.replace("commands=2 emitted=6", "commands=0 emitted=0")
+                with self.assertRaises(experiment.feature_evidence.InvalidExperiment) as error:
+                    experiment.proof(self.directory, raw, empty)
+                self.assertEqual(error.exception.classification, "inconclusive")
             faults = [("groups=1", "groups=0"), ("uploadBytes=864", "uploadBytes=0"),
                       ("candidates=6", "candidates=0"), ("contexts=2", "contexts=0"),
                       ("cameras=2", "cameras=1"), ("fallback=0", "fallback=1"),
@@ -317,14 +323,32 @@ class ExperimentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             experiment.proof(self.directory,raw,"Ridge trace mesh True\n")
 
+    def test_gpu_instrumentation_requires_an_actual_completed_buffer(self):
+        import watch_graphics
+        raw = self.prepare("measure", instrumentation="metal")
+        (self.directory/"gpu-info.json").write_text(json.dumps(dict(api="Metal", plugin="IUnityGraphicsMetalV2",
+                                                                   events=1)))
+        markers = self.directory/"metal.csv"
+        header = ",".join(watch_graphics.CLOCK_COLUMNS) + "\n"
+        markers.write_text(header)
+        with self.assertRaises(experiment.feature_evidence.InvalidExperiment) as failure:
+            experiment.proof(self.directory, raw, "Ridge readback sync\n", timing=True)
+        self.assertEqual(failure.exception.classification, "inconclusive")
+        event = dict.fromkeys(watch_graphics.CLOCK_COLUMNS, 1)
+        event.update(phase=4, status=4, error=0, gpuStart=2, gpuEnd=3, complete=4)
+        markers.write_text(header + ",".join(map(str, event.values())) + "\n")
+        self.assertEqual(experiment.proof(self.directory, raw, "Ridge readback sync\n", timing=True)[0]["instrumentation"], "metal")
+
     def test_temporal_agreement(self):
         raw = self.prepare("gpu", arm="combined", mask="on", opaque="full")
         (self.directory/"metal").mkdir()
         p = self.directory/"metal/evidence.jsonl"
-        row = dict(arm="combined",opaque="full", reset=True, requested=True, produced=True, contextMask=True)
+        row = dict(arm="combined", opaque="full", reset=True, requested=True, produced=True, contextMask=True,
+                   sequence=1, generation=1, pov=0, tick=10, action="seek", submitted=0, eventState="reset",
+                   candidateSha="", candidateLinearSha="")
         p.write_text(json.dumps(row))
         self.assertEqual(experiment.proof(self.directory, raw, "")[0], experiment.decode(raw))
-        p.write_text(json.dumps(row)+"\n"+json.dumps(dict(row,contextMask=False)))
+        p.write_text(json.dumps(dict(row, contextMask=False)))
         with self.assertRaises(ValueError):
             experiment.proof(self.directory, raw, "")
 

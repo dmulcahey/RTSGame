@@ -51,8 +51,12 @@ namespace Crossing
             return Math.Min(mobile/count,total/count-profile.Sites);
         }
 
+        // Each founding roster includes a lead alongside the configured crews.
+        internal static int OpeningMobiles(RidgeConfig config) =>
+            1+config.StartingWorkers+config.StartingGuards;
+
         internal static bool Admits(int count,RidgeConfig config,RidgeCapacityProfile profile) =>
-            config.Capacity>=1+config.StartingWorkers+config.StartingGuards &&
+            config.Capacity>=OpeningMobiles(config) &&
             config.Capacity<=MobilePerSeat(count,profile) && count*profile.Sites<=Render.SiteCapacity &&
             count*profile.Sites+Remembered<=Math.Min(Save.SiteLayerCapacity,
                 Math.Min(Wire.SiteLayerCapacity,Render.SiteLayerCapacity));

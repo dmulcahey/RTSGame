@@ -1,4 +1,4 @@
-"""Compare two retained live Watch runs, fixed first, then clean defaults. No player launch."""
+"""Check each live Watch configuration and compare one retained fixed/defaults pair."""
 import argparse
 import json
 from math import isfinite
@@ -32,19 +32,39 @@ def command(player, args, log):
 
 # Only copy known simulation/graphics controls into private receipts. Never
 # serialize arbitrary shell variables, credentials or a user's actual home.
-EXTRA = set(watch_experiment.ENV.values()) | {
-    "CROSSING_OCCLUSION_PROBE", "CROSSING_GPU_TAGS",
+EXTRA = {
+    "CROSSING_OCCLUSION_PROBE", "CROSSING_GPU_TAGS", "CROSSING_GPU_CONTROL", "CROSSING_STEP_PRESSURE",
     "CROSSING_PROJECTION_CHECK", "CROSSING_RESIDENT_PROBE", "CROSSING_CANDIDATE_SERIAL",
     "CROSSING_CANDIDATE_TRACE", "CROSSING_DRAW_AUDIT", "MTL_DEBUG_LAYER", "MTL_SHADER_VALIDATION"}
 HOME = {"HOME", "CFFIXED_USER_HOME", "TMPDIR", "DOTNET_CLI_HOME"}
 
 
-def invocation(folder, argv, environment, backend):
+def preflight(environment, args):
+    if args.replay and not args.timing:
+        return  # Untimed replay probes are independent of the live profiles.
+    inherited = set(environment).intersection(watch_experiment.ENV.values())
+    if args.replay:
+        # A timed sequence binds its own manifest and effective controls.
+        if "CROSSING_EXPERIMENT" not in environment and environment.get("CROSSING_READBACK") == "sync":
+            inherited.discard("CROSSING_READBACK")
+        inherited.update(EXTRA.intersection(environment))
+    elif "CROSSING_EXPERIMENT" in environment:
+        inherited.add("CROSSING_EXPERIMENT")
+    require(not inherited, "Clear inherited Watch factors: " + ", ".join(sorted(inherited)))
+    require(not any(k.startswith(("MTL_", "METAL_", "DYLD_")) and k not in EXTRA for k in environment),
+            "Unexpected graphics or loader override on Watch")
+    tags = environment.get("CROSSING_GPU_TAGS")
+    require(tags in (None, "0", "1") and ("CROSSING_GPU_CONTROL" not in environment or
+            tags == "1" and environment["CROSSING_GPU_CONTROL"] == "triplet"),
+            "Unexpected Metal instrumentation control")
+
+
+def invocation(folder, argv, environment, backend, architecture):
     include = HOME | EXTRA | {"MERIDIAN_JOB_WORKERS", "CROSSING_METAL_WALKERS"}
     overrides = {key: value for key, value in environment.items()
                  if key.startswith("CROSSING_WATCH_") or key in include}
     (folder / "invocation.json").write_bytes(canonical(dict(
-        command=list(map(str, argv)), environment=overrides, backend=backend)))
+        command=list(map(str, argv)), environment=overrides, backend=backend, architecture=architecture)))
 
 
 def load(path):
@@ -54,7 +74,8 @@ def load(path):
 def launched(folder, args):
     config = load(folder / "case.json")
     run = load(folder / "invocation.json")
-    require(run.keys() == {"backend", "command", "environment"} and run["backend"] in ("Mono", "IL2CPP"),
+    require(run.keys() == {"backend", "architecture", "command", "environment"} and
+            (run["backend"], run["architecture"]) in (("IL2CPP", "arm64"), ("Mono", "unknown")),
             "Missing live Watch invocation")
     env, argv = run["environment"], run["command"]
     require(isinstance(env, dict) and isinstance(argv, list) and argv and all(isinstance(v, str) for v in argv)
@@ -71,6 +92,7 @@ def launched(folder, args):
         expected["MERIDIAN_JOB_WORKERS"] = workers
         flags.extend(["-job-worker-count", workers])
     extras = {key: env[key] for key in EXTRA if key in env}
+    preflight(env, args)
     require(env == expected | extras and argv == list(map(str, flags)) and
             config == {k: v for k, v in vars(args).items() if k not in ("gpu", "timing")},
             "Watch invocation disagrees with its requested configuration")
@@ -92,6 +114,31 @@ def numbers(row, names, *, signed=False):
     for key in names:
         require(re.fullmatch(r"-?[0-9]+" if signed else r"[0-9]+", row[key]), f"Invalid {key} counter")
         row[key] = int(row[key])
+
+
+def settings_map(raw):
+    values = unique(token.split(":") for token in raw.split(","))
+    numbers(values, values)
+    return values
+
+
+def profile(text, defaults):
+    row, = probes(text, "Watch profile ", "defaults initial hdr target pairedDraws")
+    numbers(row, ["target", "pairedDraws"])
+    baseline = settings_map(row["defaults"])
+    selected = settings_map(row["initial"])
+    require(selected.keys() == baseline.keys() and
+            {"hdr", "pacing", "quality", "dynamicResolution", "workload", "cpuSteps", "gpuSteps", "thermalSteps"}
+            <= selected.keys(), "Incomplete Watch settings catalogue")
+    # The game owns each value. Only the pacing and workload policies
+    # intentionally change in the fixed reference.
+    differences = {key: dict(default=baseline[key], selected=value)
+                   for key, value in selected.items() if value != baseline[key]}
+    require(differences.keys() == (set() if defaults else {"pacing", "workload"}) and
+            row["hdr"] == "Auto" and row["target"] > 0 and baseline["pacing"] == 0 and
+            baseline["workload"] == 3 and (defaults or selected["pacing"] == row["target"] and
+                                           selected["workload"] == 0), "Unexpected Watch profile policy")
+    return selected, differences, row
 
 
 def audio(text, defaults):
@@ -174,35 +221,35 @@ def observe(folder, args, fields):
     run, extras = launched(folder, args)
     text = read(folder / "unity.log").decode(errors="replace")
     defaults = args.configuration == "defaults"
+    selected, differences, policy = profile(text, defaults)
+    require(0 < policy["pairedDraws"] < 2**31 and (args.workload or
+            policy["pairedDraws"] == args.paired_draws and 0 <= args.starts < args.paired_draws),
+            "Paired deployment count disagrees with the live player")
     phases = probes(text, "Watch device ", "phase configuration width height scale fps vsync high aa dynamic "
                     "profile input presentation capture settings locked")
     require([row["phase"] for row in phases] == ["start", "end"], "Missing or reordered device lifecycle")
     expected = dict(configuration=args.configuration, width=args.width, height=args.height,
                     profile="isolated", input="synthetic" if args.verify_live_issues else "none",
                     presentation="offscreen", capture="linearFP16")
-    preset = dict(hdr=0, pacing=0 if defaults else 60, quality=1, dynamicResolution=1, workload=3 if defaults else 0)
     for row in phases:
         numbers(row, ("width", "height", "fps", "vsync"))
         row["scale"] = float(row["scale"])
-        settings = unique(token.split(":") for token in row["settings"].split(","))
-        numbers(settings, settings)
-        locks = [] if row["locked"] == "none" else row["locked"].split(",")
-        # Offscreen only. Without a presenting display, Auto falls back to
-        # the reference budget. This does not establish a panel refresh rate.
+        settings = settings_map(row["settings"])
+        # Live commands accept no per-setting overrides. Replay experiments
+        # bind those separately. Never credit an unrequested lock as a default.
+        require(row["locked"] == "none" and settings == selected,
+                "Unrequested local setting or lock in live Watch")
         require(0 < row["scale"] <= 1 and row["vsync"] == 0 and all(row[k] == v for k, v in expected.items())
-                and {"cpuSteps", "gpuSteps", "thermalSteps"} <= settings.keys()
-                and set(locks) <= settings.keys() and len(set(locks)) == len(locks)
-                and all(key in settings and (key in locks or settings[key] == value) for key, value in preset.items())
-                and row["fps"] == (settings["pacing"] or 60)
+                and row["fps"] == policy["target"]
                 and row["high"] == str(settings["quality"] == 1)
                 and row["aa"] == ("SubpixelMorphologicalAntiAliasing" if settings["quality"] else
                                   "FastApproximateAntialiasing")
                 and row["dynamic"] == str(settings["dynamicResolution"] == 1),
                 "Device configuration disagrees with the live request")
-        row.update(settings=settings, locked=locks)
+        row.update(settings=settings, locked=[])
     start, end = phases
-    require(start["settings"] == end["settings"] and start["locked"] == end["locked"]
-            and fields.get("size") == f"{args.width}x{args.height}" and fields.get("target") == str(start["fps"])
+    require(start["scale"] == 1 and fields.get("size") == f"{args.width}x{args.height}"
+            and fields.get("target") == str(start["fps"])
             and fields.get("vSync") == str(start["vsync"]), "Player metadata changed or disagrees with device controls")
     camera = re.findall(r"^Watch camera target (.+)$", text, re.M)
     require(camera == ["R16G16B16A16_SFloat, Linear space"], "Missing linear FP16 capture target")
@@ -225,9 +272,55 @@ def observe(folder, args, fields):
     samples = adaptation(text, settings)
     if not samples["adaptive"] or not settings["dynamicResolution"]:
         require(all(scene["requested"] == 1 for scene in scenes), "Unexpected resolution scaling")
-    return dict(start=start, end=end, scenes=scenes, camera=camera[0], workload=samples,
-                requestedWorkers=run["environment"].get("MERIDIAN_JOB_WORKERS"),
-                combatAudio=audio(text, defaults), backend=run["backend"], overrides=extras)
+    workers = run["environment"].get("MERIDIAN_JOB_WORKERS")
+    runtime = watch_graphics.confirm(folder, args, text, run["backend"], workers)
+    features = runtime["features"]
+    require(features["hdrPresentation"]["requested"] == policy["hdr"], "HDR request changed")
+    device = dict(start=start, end=end, scenes=scenes, camera=camera[0], workload=samples,
+                  requestedWorkers=workers, combatAudio=audio(text, defaults), backend=run["backend"], overrides=extras)
+    comparison = configuration(folder, args, run, text, runtime, device, differences)
+    return device, comparison, features
+
+
+def configuration(folder, args, run, text, runtime, device, differences):
+    """Separate intentional controls from observed activation and unavailable evidence."""
+    paths, _, _ = watch_experiment.check_paths(
+        folder, dict(plants="brg", visibility="shared", wear="region", traces="mesh"), text)
+    walkers = []
+    for cycle in range(args.cycles + 1):
+        row = watch_graphics.witness(load(folder / f"walkers-{cycle}.json"), args.metal_walkers)
+        counts = {k: row[k] for k in ("Dispatches", "Commands", "Fallbacks")}
+        require(all(type(n) is int and n >= 0 for n in counts.values()), "Invalid Metal walker counters")
+        walkers.append(counts)
+    active = device["start"]
+    diagnostic = bool(device["overrides"] or args.verify_live_issues or not args.record or
+                      args.metal_walkers != "production" or run["backend"] != "IL2CPP" or
+                      args.graphics not in ("native", "build"))
+    flags = list(watch_graphics.MODES[args.graphics][0])
+    declared = dict(local=differences, audio=device["combatAudio"]["requested"], input=active["input"],
+                    resolution=[args.width, args.height], graphics=args.graphics, graphicsSwitches=flags,
+                    workerLimit=device["requestedWorkers"], walkers=args.metal_walkers,
+                    recording=args.record, overrides=device["overrides"])
+    observed = dict(architecture=run["architecture"], backend=runtime["backend"], api="Metal",
+                    graphics=runtime["graphics"], workers=runtime["workers"], paths=paths,
+                    resolution=[active["width"], active["height"]], quality=active["settings"]["quality"],
+                    high=active["high"] == "True", aa=active["aa"], profile=active["profile"],
+                    hdrRequest=runtime["features"]["hdrPresentation"]["requested"],
+                    targetFps=active["fps"], adaptive=device["workload"]["adaptive"],
+                    memory=device["workload"]["memory"], audio=device["combatAudio"]["status"],
+                    capture=active["capture"])
+    unknown = ["presentation", "hdrPresentation", "panelRefresh", "speakerOutput", "physicalInput", "fullFrameGpuDuration"]
+    if flags:
+        unknown.append("unforcedGraphics")
+    if not any(w["Dispatches"] for w in walkers):
+        unknown.append("walkerDispatch")
+    if device["combatAudio"]["status"] != "signal":
+        unknown.append("offlineCombatSignal")
+    if run["architecture"] == "unknown":
+        unknown.append("architecture")
+    return dict(profile=args.configuration, scope="offscreen", diagnostic=diagnostic,
+                declaredDifferences=declared, observed=observed, unknown=unknown,
+                executions=dict(**watch_experiment.execution(text, paths), walkerSnapshots=walkers))
 
 
 def retained(folder):
@@ -238,20 +331,17 @@ def retained(folder):
     saved = json.loads(raw, object_pairs_hook=unique)
     case = load(folder / "case.json")
     require(not case["replay"] and not case["dry_run"] and not case["verify_live_issues"]
-            and case["metal_walkers"] == "production", "Expected ordinary or staged live Watch controls")
+            and case["record"] and case["metal_walkers"] == "production", "Expected recorded live Watch controls")
     args = argparse.Namespace(**case)
-    run, _ = launched(folder, args)
-    text = read(folder / "unity.log").decode(errors="replace")
-    runtime = watch_graphics.confirm(folder, args, text, run["backend"], run["environment"].get("MERIDIAN_JOB_WORKERS"))
     fresh = watch.live_result(folder, args, saved["playerSha256"])
-    fresh["features"] = runtime["features"]
     require(canonical(fresh) == canonical(saved), "Retained Watch result disagrees with raw inputs")
-    return case, fresh, runtime
+    require(not fresh["configurationComparison"]["diagnostic"], "Unexpected diagnostic in a clean comparison")
+    return case, fresh
 
 
 def compare(fixed, defaults):
-    left, a, runtime_a = retained(fixed)
-    right, b, runtime_b = retained(defaults)
+    left, a = retained(fixed)
+    right, b = retained(defaults)
     require(left["configuration"] == "fixed" and right["configuration"] == "defaults",
             "Supply the fixed result first, then defaults")
     def common(request):
@@ -259,20 +349,25 @@ def compare(fixed, defaults):
     require(common(left) == common(right) and bool(left["workload"]) == bool(right["workload"]) and
             a["playerSha256"] == b["playerSha256"] and a["harness"] == b["harness"]
             and a["player"] == b["player"] and a["device"]["requestedWorkers"] == b["device"]["requestedWorkers"]
-            and runtime_a["workers"] == runtime_b["workers"] and runtime_a["backend"] == runtime_b["backend"]
             and feature_evidence.fixed(a["features"]) == feature_evidence.fixed(b["features"]),
             "Different Watch input, executable, host, workers or output mode")
     require(a["seats"] == b["seats"] and a.get("workload") == b.get("workload")
             and a.get("ordinary") == b.get("ordinary")
             and a.get("recordings") == b.get("recordings"), "Different simulation outcome")
-    for result in (a, b):
-        require(not result["device"]["start"]["locked"] and not result["device"]["overrides"],
-                "Unexpected overrides on a clean comparison")
-    def shared(result):
-        return {k: v for k, v in result["device"]["start"]["settings"].items() if k not in ("pacing", "workload")}
-    require(shared(a) == shared(b), "Uncontrolled local settings difference")
+    x, y = (result["configurationComparison"] for result in (a, b))
+    def differences(left, right):
+        require(left.keys() == right.keys(), "Changed Watch settings catalogue")
+        return {key: dict(fixed=left[key], defaults=right[key]) for key in left if left[key] != right[key]}
+    settings = differences(a["device"]["start"]["settings"], b["device"]["start"]["settings"])
+    declared = x["declaredDifferences"]["local"]
+    require(settings == {k: dict(fixed=v["selected"], defaults=v["default"]) for k, v in declared.items()},
+            "Uncontrolled local settings difference")
+    observed = differences(x["observed"], y["observed"])
+    require(observed.keys() == {"audio", "adaptive", "memory"}, "Uncontrolled effective Watch configuration")
+    comparison = dict(local=settings, observed=observed,
+                      variableOutcomes=["sceneScale", "controllerSamples", "audioSignal", "executionCounts"])
     def report(result, folder):
-        keys = ("device", "features", "cycles", "functional", "memory", "notes")
+        keys = ("device", "features", "cycles", "functional", "memory", "notes", "configurationComparison")
         return dict({k: result[k] for k in keys if k in result}, summarySha256=sha(read(folder / "summary.json")))
     device = b["device"]
     counts = device["workload"]["samples"]
@@ -284,7 +379,7 @@ def compare(fixed, defaults):
                     offlineCombat=device["combatAudio"]["status"], overlap=device["combatAudio"]["overlap"],
                     physicalInput="untested", timing="functional-only" if b.get("functional") else "offscreen")
     return dict(scope="offscreen", presentation="untested", speakerOutput="untested", inputs=common(left),
-                defaultsCoverage=coverage,
+                defaultsCoverage=coverage, configurationComparison=comparison,
                 playerSha256=a["playerSha256"], matchedPackets=len(a["seats"]),
                 fixed=report(a, fixed), defaults=report(b, defaults))
 

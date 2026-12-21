@@ -43,7 +43,7 @@ namespace Crossing
                 RidgeStats.Marine(kind) || kind == Hull.Lead))
                 throw new ArgumentException("Use mobile ground units from the same faction. Leads already deploy.");
             var game = new Duel(Arena.Ridge,side,RidgeSeats.OtherFaction(side),RidgeConfig.Standard,
-                survey:RidgeMap.Generate(seed).WithFrontier(true,true),deployments:starts,worldScale:true);
+                survey:RidgeMap.Generate(seed,coverCount:RidgeConfig.Standard.CoverCount).WithFrontier(true,true),deployments:starts,worldScale:true);
             using var recording = game.Record(HostRecordings.SnapshotEvery,HostRecordings.FingerprintEvery,
                 watch:true,seed:seed);
             CapacityStart(game);
@@ -64,6 +64,19 @@ namespace Crossing
 
         internal static void ScenarioCaseChecks()
         {
+            // A preset's cover count controls the physical survey, not just
+            // the recorded rule digest. Check the actual restored terrain.
+            var cover = RidgeConfig.WorldSetting(RidgeConfig.CoverIndex);
+            foreach (int count in new[] {cover.Min, cover.Max})
+            {
+                Require(RidgeConfig.Standard.TrySet(RidgeConfig.CoverIndex, count, out var rules),
+                    "Invalid cover control");
+                var control = ScenarioRules.Start(rules, ScenarioRules.DefaultSeed, 0);
+                using var journal = control.Record();
+                var replay = RecordedMatch.Read(journal.Capture().Encode()).Fork(0);
+                Require(replay.Config.CoverCount == count && replay.View(0).Layout.CoverCount == count,
+                    "Recorded preset and generated cover disagree");
+            }
             foreach (string keys in new[]{"CU-Cradle,CU-Ward","FS-Thimble","CU-Heavy"})
             {
                 var staged=StageUnits(keys,68231,0,15);

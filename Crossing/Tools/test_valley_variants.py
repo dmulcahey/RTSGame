@@ -2,11 +2,14 @@
 Unity's build log still owns the retained counts and strict matching needs a player.
 """
 from pathlib import Path
+import json
 import math
 import re
 import unittest
 
-SHADER = Path(__file__).resolve().parents[1] / 'Assets/Valley/Resources/Valley/ValleySurface.shader'
+PROJECT = Path(__file__).resolve().parents[1]
+SHADER = PROJECT / 'Assets/Valley/Resources/Valley/ValleySurface.shader'
+URP = 'com.unity.render-pipelines.universal'
 # URP 17.7.0 ShaderKeywordStrings. A renamed or missing keyword can keep
 # the same variant count while losing the exact pass used by the renderer.
 KEYWORDS = {
@@ -21,12 +24,18 @@ KEYWORDS = {
     'DepthNormals': {'_GBUFFER_NORMALS_OCT', '_WRITE_RENDERING_LAYERS'},
     'ParcelSurvey': set(),
 }
-# The indirect path is one local vertex axis in the plant passes only.
-# Keep the fragment budgets independent of that axis.
-BUDGET = {'Valley': (16, 2560), 'ShadowCaster': (8, 2), 'DepthOnly': (4, 2),
-          'DepthNormals': (4, 8), 'ParcelSurvey': (1, 1)}
+# DOTS.hlsl adds a global multi_compile axis to both stages for GPU
+# Resident Drawer. Plant indirect remains a separate local vertex axis.
+# These are source products before Unity strips unsupported combinations.
+BUDGET = {'Valley': (32, 5120), 'ShadowCaster': (16, 4), 'DepthOnly': (8, 4),
+          'DepthNormals': (8, 16), 'ParcelSurvey': (1, 1)}
 INDIRECT = 'CROSSING_PLANT_INDIRECT'
-LAYERS = 'Packages/com.unity.render-pipelines.universal/ShaderLibrary/RenderingLayers.hlsl'
+DOTS = f'"Packages/{URP}/ShaderLibrary/DOTS.hlsl"'
+LAYERS = f'"Packages/{URP}/ShaderLibrary/RenderingLayers.hlsl"'
+INCLUDES = {
+    DOTS: ('multi_compile', ['_', 'DOTS_INSTANCING_ON']),
+    LAYERS: ('multi_compile_fragment', ['_', '_WRITE_RENDERING_LAYERS']),
+}
 
 
 def verify(source):
@@ -38,21 +47,27 @@ def verify(source):
         if len(bodies) != 1:
             raise ValueError(f'{name} pass missing or repeated')
         words, vertex, fragment = set(), [], []
-        local = targets = 0
+        plants = name != 'ParcelSurvey'
+        required = {DOTS} if plants else set()
+        if name == 'DepthNormals':
+            required.add(LAYERS)
+        local = targets = instancing = 0
         for line in re.findall(r'^\s*#\s*(pragma|include_with_pragmas)\s+([^\n]+)', shared + '\n' + bodies[0], re.M):
             directive, content = line
             kind, *choices = content.split()
             if directive == 'include_with_pragmas':
-                if kind != f'"{LAYERS}"' or choices:
+                if kind not in required or choices:
                     raise ValueError(f'{name} review included keyword groups in {kind}')
-                kind, choices = 'multi_compile_fragment', ['_', '_WRITE_RENDERING_LAYERS']
+                required.remove(kind)
+                kind, choices = INCLUDES[kind]
             if kind == 'target' and INDIRECT in choices:
                 if choices != ['4.5', INDIRECT]:
                     raise ValueError(f'{name} changed indirect target')
                 targets += 1
             if not kind.startswith(('multi_compile', 'shader_feature', 'skip_variants', 'dynamic_branch')):
                 continue
-            if kind == 'multi_compile_instancing':
+            if kind == 'multi_compile_instancing' and not choices:
+                instancing += 1
                 vertex.append(2)
                 fragment.append(2)
             elif kind == 'multi_compile_local_vertex' and choices == ['_', INDIRECT]:
@@ -66,18 +81,56 @@ def verify(source):
                     fragment.append(len(choices))
             else:
                 raise ValueError(f'{name} review pragma {kind}')
-        if local != targets or local != int(name != 'ParcelSurvey'):
+        if required:
+            raise ValueError(f'{name} missing required pragma includes {sorted(required)}')
+        if instancing != int(plants):
+            raise ValueError(f'{name} changed instancing axis')
+        if local != targets or local != int(plants):
             raise ValueError(f'{name} changed indirect axis or target')
         actual = math.prod(vertex), math.prod(fragment)
         if actual != budget:
             raise ValueError(f'{name} variant space changed from {budget} to {actual}')
-        if words != KEYWORDS[name]:
-            raise ValueError(f'{name} changed URP keywords {sorted(words ^ KEYWORDS[name])}')
+        expected = KEYWORDS[name] | ({'DOTS_INSTANCING_ON'} if plants else set())
+        if words != expected:
+            raise ValueError(f'{name} changed URP keywords {sorted(words ^ expected)}')
 
 
 class ValleyVariants(unittest.TestCase):
     def test_source(self):
+        packages = json.loads((PROJECT / 'Packages/manifest.json').read_text())
+        self.assertEqual(packages['dependencies'][URP], '17.7.0', 'Review URP pragma includes and keyword groups')
         verify(SHADER.read_text())
+
+    def test_required_pass_includes(self):
+        source = SHADER.read_text()
+        dots = '#include_with_pragmas ' + DOTS
+        for name in BUDGET:
+            if name == 'ParcelSurvey':
+                continue
+            start, program = source.split(f'Name "{name}"', 1)
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, f'{name} missing required'):
+                verify(start + f'Name "{name}"' + program.replace(dots, '', 1))
+        # An inline keyword alone matches the counts but drops URP's target.
+        for include, replacement in ((DOTS, '#pragma multi_compile _ DOTS_INSTANCING_ON'),
+                                     (LAYERS, '#pragma multi_compile_fragment _ _WRITE_RENDERING_LAYERS')):
+            with self.subTest(include=include), self.assertRaisesRegex(ValueError, 'missing required'):
+                verify(source.replace('#include_with_pragmas ' + include, replacement, 1))
+
+    def test_unreviewed_or_duplicate_includes(self):
+        source = SHADER.read_text()
+        dots = '#include_with_pragmas ' + DOTS
+        for old, new in ((dots, dots.replace('DOTS.hlsl', 'Other.hlsl')),
+                         (dots, dots + ' extra'),
+                         (dots, dots + '\n' + dots),
+                         ('#pragma vertex SurveyVertex', dots + '\n#pragma vertex SurveyVertex')):
+            with self.subTest(change=new), self.assertRaisesRegex(ValueError, 'review included keyword groups'):
+                verify(source.replace(old, new, 1))
+
+    def test_dots_and_classic_instancing_are_distinct(self):
+        source = SHADER.read_text()
+        with self.assertRaisesRegex(ValueError, 'Valley changed instancing axis'):
+            verify(source.replace('#pragma multi_compile_instancing',
+                                  '#pragma multi_compile _ DOTS_INSTANCING_ON', 1))
 
     def test_equal_size_stale_keyword(self):
         with self.assertRaisesRegex(ValueError, 'Valley changed URP keywords'):
@@ -98,7 +151,7 @@ class ValleyVariants(unittest.TestCase):
                 verify(source.replace(old, new, 1))
 
     def test_accidental_extra_axis(self):
-        with self.assertRaisesRegex(ValueError, r'Valley variant space changed .*5120'):
+        with self.assertRaisesRegex(ValueError, rf'Valley variant space changed .*{2 * BUDGET["Valley"][1]}'):
             verify(SHADER.read_text().replace('#pragma fragment Fragment',
                                              '#pragma multi_compile_fragment _ EXTRA\n#pragma fragment Fragment'))
 

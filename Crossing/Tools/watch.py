@@ -413,7 +413,8 @@ def live_result(folder, args, player):
                      functional=bool(args.workload) and args.ticks < MIN_TIMING_TICKS)
     seats = stops.seat_rows(folder / "seats.csv", stops.live_roster(fields), args.cycles, ticks, warmup)
     raw = ["case.json", "invocation.json", "player.txt", "seats.csv", "memory.csv", "frames.csv", "unity.log"]
-    result["device"] = watch_defaults.observe(folder, args, fields)
+    result["device"], result["configurationComparison"], result["features"] = watch_defaults.observe(folder, args, fields)
+    raw.extend(f"walkers-{cycle}.json" for cycle in range(args.cycles + 1))
     trace = result["device"]["overrides"].get("CROSSING_GPU_TAGS")
     require(trace in (None, "0", "1"), "Invalid Metal trace request")
     files = ("gpu-info.json", "metal.csv")
@@ -436,6 +437,14 @@ def live_result(folder, args, player):
     elif args.record:
         result["ordinary"] = check_ordinary(folder, args, fields, seats, result["recordings"])
         raw.append("ordinary.csv")
+    inputs = dict(board=fields["board"], rules=fields["rules"], rate=int(fields["rate"]),
+                  speedTenths=args.speed, cpuTimerFrequency=int(fields["cpuTimerFrequency"]))
+    if args.workload:
+        inputs.update(source="workload", seed=reference["seed"], sourceSha256=reference["sourceSha256"])
+    else:
+        inputs.update(source="lobby" if args.lobby else "generated", seed=args.seed, starts=args.starts,
+                      pairedDraws=args.paired_draws, rolledSeed=int(result["ordinary"][0]["rolledSeed"]) if args.record else None)
+    result["configurationComparison"]["inputs"] = inputs
     if args.verify_live_issues:
         log = (folder / "unity.log").read_text(errors="replace")
         receipts = re.findall(r"^Live issue panel verified tick=(\d+) applied=(\d+) viewer=(-?\d+) "
@@ -539,7 +548,7 @@ def parse_case(argv=None):
     parser.add_argument("--verify-live-issues", action="store_true", help="Check live issue controls before recorded cycles")
     parser.add_argument("--speed", metavar="X", help="Live Watch speed in tenths, e.g. 1.1 or 8")
     parser.add_argument("--seed", type=int)
-    parser.add_argument("--starts", type=int, choices=range(9))
+    parser.add_argument("--starts", type=int, help="Zero-based deployment ID from the diagnostic player")
     parser.add_argument("--compact", action="store_true")
     parser.add_argument("--west", choices=["FarShore", "Custodians"])
     parser.add_argument("--view", metavar="VIEW", help="all, a numeric seat ID, or west/east for a paired match")
@@ -561,6 +570,8 @@ def parse_case(argv=None):
     camera.add_argument("--pose", type=float, nargs=6, metavar=("X", "Y", "Z", "RANGE", "PITCH", "YAW"))
     args = parser.parse_args(argv)
     args.width, args.height = args.resolution
+    if args.starts is not None and args.starts < 0:
+        parser.error("--starts must be nonnegative")
     del args.resolution
     if not all(0 < value < 2**31 for value in (args.width, args.height)):
         parser.error("Resolution requires positive 32-bit dimensions")
@@ -678,7 +689,17 @@ def resource_for(args):
     return "gpu" if args.gpu else "player"
 
 
+def paired_draws(starts):
+    raw = stops.read(PLAYER.parents[3] / "paired-draws.txt")
+    require(re.fullmatch(rb"[1-9][0-9]{0,9}", raw) and int(raw) < 2**31, "Invalid paired deployment catalogue")
+    count = int(raw)
+    require(0 <= starts < count, f"Choose --starts from 0 to {count-1} for this player")
+    return count
+
+
 def prepare_case(args, folder, recording, player_hash):
+    if not (args.replay or args.workload or args.dry_run):
+        args.paired_draws = paired_draws(args.starts)
     folder.mkdir(mode=0o700, parents=True)
     if args.workload:
         bind_workload(args, folder, prepare=True)
@@ -703,13 +724,14 @@ def capture(args, folder, config, plan, available, leases=None):
     timed_replay = resource == "measure" and bool(args.replay)
     project = folder if leases is not None else None
     environment = player_environment(folder, config)
+    watch_defaults.preflight(environment, args)
     require("CROSSING_METAL_WALKERS" not in environment, "Use --metal-walkers for a recorded treatment")
     environment["CROSSING_METAL_WALKERS"] = args.metal_walkers
     if args.sequence and (folder / "inspection.json").exists():
         environment["ATLAS_INSPECTION"] = str(folder / "inspection.json")
     log = folder / "unity.log"
     with isolation.slot(resource, 5400, project=project) as lease:
-        available()
+        architecture = available()
         isolation.check("watch-start")
         try:
             command = watch_defaults.command(PLAYER, args, log)
@@ -721,10 +743,15 @@ def capture(args, folder, config, plan, available, leases=None):
                 require(environment.setdefault(watch_experiment.ENV["readback"], "sync") == "sync",
                         "Separate capture trials from timing")
             workers = os.getenv("MERIDIAN_JOB_WORKERS")
-            if workers:
+            # Admission can assign a different worker count or remove an
+            # inherited limit. Pass only the actual reservation to the child.
+            environment.pop("MERIDIAN_JOB_WORKERS", None)
+            if workers is not None:
+                require(re.fullmatch("[1-9][0-9]*", workers), "Invalid Watch worker reservation")
+                environment["MERIDIAN_JOB_WORKERS"] = workers
                 command.extend(["-job-worker-count", workers])
             if not args.replay:
-                watch_defaults.invocation(folder, command, environment, player_backend())
+                watch_defaults.invocation(folder, command, environment, player_backend(), architecture)
             if leases is not None:
                 leases.append(lease)
                 require(isolation.owned(resource, project) == resource and workers
@@ -763,6 +790,7 @@ def check_player(dry_run):
         raise SystemExit("Run Crossing/Tools/editor.sh diagnostics first")
     if player_backend() == "IL2CPP":
         player_native.verify_player(PLAYER.parents[1])
+        return "arm64"
     else:
         # Only a sealed backend control may request the managed player.
         source = ROOT / "Crossing/Assets/Editor/Package.cs"
@@ -770,6 +798,7 @@ def check_player(dry_run):
                 "Backend = ScriptingImplementation.Mono2x;" in source.read_text() and
                 not (PLAYER.parents[1] / "Frameworks/GameAssembly.dylib").exists(),
                 "Expected an ARM64 IL2CPP diagnostic player")
+        return "unknown"
 
 
 def player_stamp(contents=False):
@@ -1131,7 +1160,7 @@ def main():
         prepare_case(args, folder, None, None)
         print(folder / "workload.json")
         return
-    check_player(args.dry_run)
+    architecture = check_player(args.dry_run)
     if args.verify_live_issues:
         import managed
         managed.require_host(ROOT / "Crossing")
@@ -1151,6 +1180,8 @@ def main():
             require(not HOST.is_symlink() and digest(HOST) == native_host, "Input host changed during capture")
         if args.workload:
             bind_workload(args, folder)
+        elif not args.replay:
+            require(paired_draws(args.starts) == args.paired_draws, "Paired deployment catalogue changed")
         required = Path(args.replay).stat().st_size if args.replay else 1
         if args.workload and not (folder / "workload.csv").exists():
             required = (args.cycles + 1) * Path(args.workload).stat().st_size
@@ -1166,6 +1197,9 @@ def main():
                     and digest(Path(args.sequence)) == digest(folder / "request.json"),
                     "Player, request or binding changed during capture")
             stops.bound(folder, recording, plan)
+        # The lipo check was performed before waiting. Only use its result
+        # once the exact same player bundle and case have been confirmed.
+        return architecture
     available()
     try:
         features = capture(args, folder, config, plan, available)
@@ -1182,7 +1216,7 @@ def main():
         else:
             available()
             result = live_result(folder, args, contents)
-            result["features"] = features
+            require(result["features"] == features, "Watch activation changed after launch")
     except Exception as exc:
         if args.sequence:
             stops.failure(folder, exc)

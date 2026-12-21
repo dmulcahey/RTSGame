@@ -16,7 +16,7 @@ namespace Crossing
         private readonly RecordedMatch? archive;
         private readonly MatchCursor? cursor;
         // Rewinding replaces the cursor's game, including its surveys.
-        private Duel game => live ?? cursor!.Game;
+        private Duel game => live ?? cursor!.VerifiedGame;
 
         // Full and seat zero both describe the first seat. Select by the
         // requested audience, never by the report's seat or the map bank.

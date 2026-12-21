@@ -462,6 +462,10 @@ internal static partial class NetworkChecks
             catch (Exception e) when (e is EndOfStreamException or InvalidDataException) { return; }
             throw new InvalidOperationException("accepted " + why);
         }
+        Require(game.Apply(0, new Directive(Maneuver.Step)), "prepare newer private report");
+        game.Step();
+        var later = game.View(0);
+        Require(later.Tick > last.Tick && later.ActiveMask == last.ActiveMask, "expected unchanged audience");
         foreach (bool compressed in new[] { false, true })
         {
             var receiver = new DuelTransport.Receiver();
@@ -480,6 +484,11 @@ internal static partial class NetworkChecks
             Reject(() => Receive(receiver,missing,recovered),"stale report");
             Reject(() => Receive(receiver,current,recovered),"duplicate report");
             Reject(() => Receive(receiver,Packet(last,4,compressed,84),recovered),"changed epoch");
+            var published = Receive(receiver,Packet(later,4,compressed),recovered);
+            Reject(() => Receive(receiver,Packet(last,5,compressed),recovered),"tick rollback with obsolete private baseline");
+            Reject(() => Receive(new DuelTransport.Receiver(),Packet(last,1,compressed),recovered),"foreign opening baseline");
+            Require(receiver.Revision == 4 && Receive(receiver,Packet(later,5,compressed),published).Tick == later.Tick,
+                "Rejected predecessor displaced the latest report");
             var restart = Receive(new DuelTransport.Receiver(),Packet(last,1,compressed,84),null);
             Require(restart.KeepAlloy==40 && restart.Config.Equals(last.Config), "session did not reset to a full report");
             if (compressed)

@@ -51,10 +51,10 @@ internal static partial class NetworkChecks
         var prior = Read(start,null)!;
         var delta = Encode(second,2,receiver.Acknowledge);
         Require(start[0] == DuelTransport.Gzip && delta[0] == DuelTransport.Changes, "delta not selected");
-        void Invalid(byte[] frame)
+        void Invalid(byte[] frame, DuelView? baseline = null)
         {
             long ack = receiver.Acknowledge;
-            try { Read(frame,prior); }
+            try { Read(frame,baseline ?? prior); }
             catch (Exception e) when (e is EndOfStreamException or InvalidDataException)
             {
                 Require(receiver.Acknowledge == ack && prior.KeepAlloy == 0, "invalid delta advanced base");
@@ -97,8 +97,9 @@ internal static partial class NetworkChecks
         var delayed = Encode(first,3,1);
         Require(delayed[0] == DuelTransport.Changes && BitConverter.ToInt64(delayed,reference) == 1 &&
             BitConverter.ToInt32(delayed,distance) == 2, "late acknowledgement forced a full report");
-        Invalid(delta);                         // already published
-        Invalid(Set(delayed,reference,2));       // valid retained bytes, wrong absolute revision
+        Invalid(delta,updated);                         // already published
+        Invalid(Set(delayed,reference,2),updated);       // valid retained bytes, wrong absolute revision
+        Invalid(delayed,prior);                         // valid byte reference, obsolete private report
         var current = Read(delayed,updated)!;
         Require(current.KeepAlloy == 0 && updated.KeepAlloy == 20 && receiver.Acknowledge == 3,
             "older reference published newer private fields");

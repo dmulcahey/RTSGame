@@ -184,8 +184,12 @@ class StopTests(unittest.TestCase):
         stops.check_privacy(names, rows)
         with self.assertRaisesRegex(ValueError, 'Repeated packet'):
             stops.check_privacy(names, dict(rows, third=dict(rows['third'], packet=rows['last']['packet'])))
-        with self.assertRaisesRegex(ValueError, 'outside audience'):
+        with self.assertRaisesRegex(stops.feature_evidence.InvalidExperiment, 'outside audience') as failure:
             stops.check_privacy(names, dict(rows, last=dict(rows['last'], contacts=[12])))
+        with tempfile.TemporaryDirectory() as temp:
+            stops.failure(Path(temp), failure.exception)
+            receipt = json.loads((Path(temp)/'failure.json').read_bytes())
+            self.assertEqual((receipt['outcome'], receipt['classification']), ('failed', 'correctness failure'))
         with self.assertRaisesRegex(ValueError, 'outside audience'):
             stops.check_privacy(names, dict(rows, last=dict(rows['last'], owners=[1])))
 

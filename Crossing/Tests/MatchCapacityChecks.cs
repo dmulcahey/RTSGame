@@ -131,15 +131,10 @@ namespace Crossing
         {
             var game = CapacityGame(CapacityRules(("thinkTicks", 60), ("reactionTicks", 15)), solo:false);
             using var recording = Scenario.Record(game, MatchRecording.DefaultSnapshotEvery,
-                MatchRecording.DefaultFingerprintEvery, seed:68231);
+                MatchRecording.DefaultFingerprintEvery);
             int opening = recording.CapturedBytes;
-            void Play(Duel d)
-            {
-                for (int seat = 0; seat < RidgeCapacity.PairedSeats; ++seat) d.Think(seat);
-                d.Step();
-            }
             const int minute = 60 * Duel.Rate;
-            for (int i = 0; i < minute; ++i) Play(game);
+            for (int i = 0; i < minute; ++i) game.WatchTick();
             Require(game.Tick == minute, "AI capacity case failed to advance");
             byte[] file = recording.Capture().Encode();
             var match = RecordedMatch.Decode(file);
@@ -185,7 +180,7 @@ namespace Crossing
             var cursor = rebuilt.Open(resume);
             Require(cursor.RestoredTick == match.SnapshotEvery, "Skipped midpoint checkpoint");
             using var continuation = cursor.Game.Record();
-            for (int tick = resume; tick < minute; ++tick) Play(cursor.Game);
+            for (int tick = resume; tick < minute; ++tick) cursor.Game.WatchTick();
             var tail = continuation.Capture();
             Require(cursor.Game.SaveState().SequenceEqual(game.SaveState()) &&
                 tail.InputCount == match.InputCount - cursor.Applied, "Resumed controller state or count changed");

@@ -270,7 +270,7 @@ namespace Crossing
             }
             int speed=Number("speed",10,0,10), ticks=Number("ticks",300,1,216000);
             int seed=Number("seed",68231,0,int.MaxValue);
-            int starts=Number("starts",0,0,RidgeMap.StartsPerBank*RidgeMap.StartsPerBank-1);
+            int starts=Number("starts",0,0,RidgeMap.PairedDrawCount-1);
             var west=Number("west",1,0,1)==1?Side.FarShore:Side.Custodians;
             bool compact=Number("compact",0,0,1)==1, pace=Number("pace",1,0,1)==1;
             bool lobby=Number("lobby",0,0,1)==1;

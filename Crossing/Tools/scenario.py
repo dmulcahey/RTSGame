@@ -27,6 +27,7 @@ import submissions
 import runner
 import projections
 import managed
+import toolchain
 from batch import atomic, digest
 
 
@@ -230,7 +231,7 @@ def cohort(opts, names, prior=None):
     elif opts.plan:
         if opts.keys:
             raise ValueError("Choose suite selectors or --plan")
-        rows = json.loads(opts.plan.read_text())
+        rows = toolchain.read(opts.plan)
     else:
         rows = [dict(key=key, args=["suite", key]) for key in opts.keys]
     if not isinstance(rows, list) or not 1 <= len(rows) <= 10000:
@@ -497,6 +498,7 @@ def batch(argv):
     opts = parser.parse_args(argv)
     if not 0 < opts.timeout <= 86400 or opts.first and not opts.retry:
         parser.error("Invalid timeout or --first without --retry")
+    isolation.require_counter_access("native")
     start = time.monotonic()
     out = opts.out.resolve()
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -580,6 +582,8 @@ def main(argv):
         print(usage[1].replace('""', '"'))
         print("Tools/scenario.sh batch --out NEW_FOLDER [--jobs N] [--compare RECEIPT] SUITE... (batch --help for options)")
         return 0
+    if argv[0] == "suite":
+        isolation.require_counter_access("native")
     dll, _ = prepare()
     names = discovery.suites(dll)[0] if argv[:1] == ["suite"] else {}
     code = invoke(dll, argv, host_for(argv, names))

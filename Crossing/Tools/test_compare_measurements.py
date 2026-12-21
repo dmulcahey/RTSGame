@@ -73,9 +73,11 @@ class Comparisons(unittest.TestCase):
                 pairs.compare(before, after, "assembly")
 
     def test_approval_pins_both_results_and_cannot_hide_failed_checks(self):
-        self.right[0].outcomes["case.simulation"] = "changed"
+        for row in self.left + self.right:
+            row.outcomes = {"case.pixels": "unchanged"}
+        self.right[0].outcomes["case.pixels"] = "changed"
         self.assertEqual(pairs.compare(self.left, self.right, "assembly")["status"], "failure")
-        self.right[1].outcomes["case.simulation"] = "changed"
+        self.right[1].outcomes["case.pixels"] = "changed"
         rejected = pairs.compare(self.left, self.right, "assembly")
         self.assertEqual(rejected["status"], "failure")
         approval = dict(change=rejected["change"], reviewer="control", reason="synthetic intended outcome")
@@ -85,6 +87,210 @@ class Comparisons(unittest.TestCase):
             pairs.compare(self.left, self.right, "assembly", approval)
         self.right[0].failures.append("case")
         self.assertEqual(pairs.compare(self.left, self.right, "assembly", approval)["status"], "failure")
+
+    def test_gameplay_authority_and_private_outcomes_cannot_be_approved_away(self):
+        for key in ("case.simulation", "case.gameplay", "case.outcome", "case.recorded"):
+            for row in self.left + self.right:
+                row.outcomes = {key: {"packet": "00", "events": 1}}
+            for row in self.right:
+                row.outcomes[key]["events"] = True  # JSON bool and integer must remain distinct.
+            rejected = pairs.compare(self.left, self.right, "assembly")
+            approval = dict(change=rejected["change"], reviewer="control", reason="unrelated approval")
+            failed = pairs.compare(self.left, self.right, "assembly", approval)
+            self.assertEqual(failed["classification"], "correctness failure")
+            self.assertFalse(failed["promotable"])
+
+    def _pin(self, name, content):
+        raw = content if isinstance(content, bytes) else json.dumps(content).encode()
+        (self.root / name).write_bytes(raw)
+        return dict(path=name, sha256=pairs.sha(raw))
+
+    def claim(self, expected, *, purpose="verify", metric="stepMs.p95", factor="assembly", **extra):
+        # A synthetic check receipt has the actual dispatcher's layout and digests.
+        result = pairs.compare(self.left, self.right, factor)
+        provider = "Tools/test_compare_measurements.py"
+        log = self._pin("check.log", f"comparison controls {result['verifier']}\nOK\n".encode())
+        plan = self._pin("plan.json", dict(selected=[provider]))
+        statuses = self._pin("results.json", {provider:dict(status=0, evidence="check.log", log=log["sha256"])})
+        controls = self._pin("summary.json", dict(complete=True, failed=0, missing=[], plan=plan["sha256"],
+                                                 results=statuses["sha256"]))
+        dependencies = {k:self._pin(k, k.encode())["sha256"] for k in ("research", "finding", "retest")}
+        request = dict(purpose=purpose, comparison=result["comparison"], metric=metric,
+                       author="implementer", controls=controls, dependencies=dependencies, **extra)
+        request["review"] = self._pin("review.json", dict(reviewer="independent", request=pairs.fingerprint(request),
+            scope=result["scope"], findings="synthetic evidence", classification=expected))
+        self._pin("claim.json", request)
+        return self.root / "claim.json", result
+
+    def trial(self, after):
+        for i, row in enumerate(self.left + self.right):
+            row.identity["kind"] = "scale"
+            row.executed = dict(assembly=100)
+            row.metrics = {"stepMs.p95":100 + i if i < 2 else after + i-2, "engineGpuMs.median":None}
+            row.coverage = dict(stepMs=[100,100], engineGpuMs=[0,100])
+            row.timing = dict(Stale=1, Missing=99)
+
+    def test_controlled_scoped_decision_rejects_changed_evidence_and_zero_execution(self):
+        self.trial(50)
+        path, screen = self.claim("verified improvement")
+        self.assertFalse(screen["promotable"])
+        self.assertTrue(pairs.decide(path, screen)["promotable"])
+        for child in ("check.log", "results.json", "review.json", "retest"):
+            target = self.root / child
+            saved = target.read_bytes()
+            target.write_bytes(saved+b" ")
+            with self.subTest(child=child), self.assertRaises(ValueError):
+                pairs.decide(path, screen)
+            target.write_bytes(saved)
+        self.right[0].executed["assembly"] = 0
+        with self.assertRaisesRegex(ValueError, "stale decision"):
+            pairs.decide(path, pairs.compare(self.left, self.right, "assembly"))
+        result = pairs.decide(*self.claim("verified improvement"))
+        self.assertEqual(result["classification"], "inconclusive")
+        self.assertFalse(result["promotable"])
+        print("comparison controls " + screen["verifier"])
+
+    def test_clocks_and_uncertainty_stay_scoped(self):
+        self.trial(101)
+        with self.assertRaisesRegex(ValueError, "scope"):
+            pairs.decide(*self.claim("verified improvement", metric="presentation.p95"))
+        gpu = pairs.decide(*self.claim("verified improvement", metric="engineGpuMs.median"))
+        self.assertEqual(gpu["classification"], "invalid measurement")
+        self.assertFalse(gpu["promotable"])
+        self.assertEqual(pairs.gpu_status(dict(Missing=12))["classification"], "inconclusive")
+        self.assertIsNone(pairs.gpu_status(dict(Consistent=21)))
+        match = pairs.decide(*self.claim("equivalent within measured uncertainty"))
+        self.assertFalse(match["promotable"])
+        self.right[0].metrics["stepMs.p95"] = 85
+        self.assertEqual(pairs.decide(*self.claim("verified improvement"))["classification"], "inconclusive")
+        self.right[0].coverage["stepMs"] = [89,100]
+        self.assertIn("coverage", pairs.decide(*self.claim("verified improvement"))["reason"])
+
+    def test_rejection_needs_diagnosis_retest_and_research(self):
+        self.trial(150)
+        reasons = {k:"synthetic finding" for k in ("technique", "benefit", "requirements", "implementation",
+            "setup", "activation", "failure", "rootCause", "alternatives", "correction", "retest",
+            "remainingDisadvantage", "scope", "reopen")}
+        reasons.update(research="research", causeEvidence="finding", retestEvidence="retest")
+        expected = "verified regression"
+        result = pairs.decide(*self.claim(expected, purpose="reject", diagnosis=reasons))
+        self.assertTrue(result["rejectable"])
+        self.assertFalse(result["promotable"])
+        for change in (dict(rootCause="unknown"), dict(research="missing"), dict(retest="")):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "Rejection"):
+                pairs.decide(*self.claim(expected, purpose="reject", diagnosis=dict(reasons, **change)))
+        self.trial(50)
+        with self.assertRaisesRegex(ValueError, "Rejection"):
+            pairs.decide(*self.claim(expected, purpose="reject", diagnosis=reasons))
+
+    def test_fixture_and_exploration_status(self):
+        self.assertEqual(pairs.scenario_failure("Scenario failed. Start 3 at (24, 7). Invalid HQ"), "invalid fixture")
+        self.assertEqual(pairs.scenario_failure("Scenario failed. HQ disappeared"), "invalid experiment")
+        result = pairs.compare(self.left, self.right, "assembly")
+        request = dict(purpose="explore", comparison=result["comparison"])
+        path = self.root / "query.json"
+        self._pin(path.name, request)
+        with self.assertRaisesRegex(ValueError, "objective"):
+            pairs.decide(path, result)
+        self._pin(path.name, dict(request, question="Does the arm run?", objective="Find first executed frame"))
+        self.assertFalse(pairs.decide(path, result)["promotable"])
+
+    def live_case(self, index, *, lobby=False, profile="fixed"):
+        # Reuse Watch's synthetic process boundary, all raw checks and the actual
+        # invocation/analysis writers. Each entry is a separate measured launch.
+        import test_watch
+        import watch
+        fixture = test_watch.WorkloadTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.reference(fixture.maximum, ticks=60)
+        args = fixture.stage("all", "--configuration", profile)
+        root = fixture.folder
+        if lobby:
+            root = fixture.folder.parent/"lobby"
+            root.mkdir()
+            for name in ("frames.csv", "memory.csv", "cycle-0.rcm", "cycle-1.rcm"):
+                (root/name).write_bytes((fixture.folder/name).read_bytes())
+            args = watch.parse_case(["--output", str(root), "--lobby", "--configuration", profile,
+                                     "--cycles", "1", "--ticks", "61", "--seed", "17", "--starts", "0"])
+            count, limit = watch.stops.participant_limits()
+            test_watch.live_capture(root, args, f"board=1234ABCD pov=-1 rules=5678CDEF seats={count} "
+                f"paired=True draw={limit+1} lobby=True speedTenths=10 rate=30 warmupTicks=61 "
+                "survey=13 west=FarShore starts=0 seed=17 compact=0")
+            packets = [f"{i:064X}" for i in range(count)]
+            (root/"seats.csv").write_text("cycle,tick,winner,seat,hash\n" +
+                "".join(f"{c},61,-1,{i},{p}\n" for c in (0,1) for i,p in enumerate(packets)))
+            (root/"ordinary.csv").write_text(
+                "cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,seed,"
+                "rolledSeed,starts,west,board,survey,rules,finalFingerprint,fullHash,seatHashes,recordingSha256\n" +
+                "".join(f"{c},0,61,12,-1,-1,10,False,Watch,4,8,17,18,0,FarShore,1234ABCD,13,5678CDEF,"
+                        f"{'A'*64},{'B'*64},{'|'.join(packets)},{watch.digest(root/f'cycle-{c}.rcm')}\n"
+                        for c in (0,1)))
+        build = "a" if index < 2 else "b"
+        card = root/"player.txt"
+        card.write_text(card.read_text().replace("Build", build*32))
+        frames = root/"frames.csv"
+        ms = (10, 11, 5, 6)[index]
+        frames.write_text(frames.read_text().replace(",10,6,3,2,0,", f",{ms},6,3,2,0,"))
+        path = watch.save_summary(root, watch.live_result(root, args, build*64))
+        job = dict(resource="measure", result=0, limit=1, workers=None, started_s=10*index, ended_s=10*index+6,
+                   run_s=6, reason="admitted")
+        (root.parent/"run.log").write_text("watch-start no blockers\nwatch-exit no blockers\nMERIDIAN_JOB " +
+                                          json.dumps(job) + "\n" + str(path) + "\n")
+        return path
+
+    def test_live_workload_decision_rereads_actual_profiles_and_intervals(self):
+        paths = [self.live_case(i, profile="defaults") for i in range(4)]
+        arguments = ["--baseline", *map(str, paths[:2]), "--candidate", *map(str, paths[2:]), "--factor", "player"]
+        screen = pairs.run(arguments)
+        self.assertEqual((screen["status"], screen["scope"]), ("improvement","live"))
+        self.assertAlmostEqual(screen["metrics"]["msPerView.mean"]["candidate"], 1000/30)
+        self.assertAlmostEqual(screen["metrics"]["workerMsPerTick.mean"]["candidate"], .4)
+        rows = list(map(pairs.load, paths))
+        self.left, self.right = rows[:2], rows[2:]
+        request, _ = self.claim("verified improvement", factor="player", metric="cpuMs.mean", profile="defaults")
+        self.assertTrue(pairs.run(arguments+["--decision", str(request)])["promotable"])
+        new_profile = json.loads(request.read_bytes())
+        self._pin(request.name, dict(new_profile, profile="fixed"))
+        with self.assertRaisesRegex(ValueError, "profile"):
+            pairs.run(arguments+["--decision", str(request)])
+        for key in ("machine", "configuration", "render", "walkers", "profile"):
+            with self.subTest(key=key), patch.dict(self.right[0].identity, {key:"drift"}), \
+                    self.assertRaisesRegex(ValueError, "Changed fixed input"):
+                pairs.compare(self.left, self.right, "player")
+        self.right[0].observations["interval"] = self.left[1].observations["interval"]
+        with self.assertRaisesRegex(ValueError, "Overlapping"):
+            pairs.compare(self.left, self.right, "player")
+
+    def test_live_rejects_a_diagnostic_even_with_a_consistent_summary(self):
+        import argparse
+        import watch
+        path = self.live_case(0)
+        invocation = path.parent/"invocation.json"
+        config = json.loads(invocation.read_bytes())
+        config["environment"]["CROSSING_GPU_TAGS"] = "0"
+        invocation.write_text(json.dumps(config))
+        args = argparse.Namespace(**json.loads((path.parent/"case.json").read_bytes()))
+        watch.save_summary(path.parent, watch.live_result(path.parent, args, "a"*64))
+        with self.assertRaisesRegex(ValueError, "diagnostic"):
+            pairs.load(path)
+
+    def test_live_lobby_requires_matched_seats_measurement_log_and_frames(self):
+        left, right = self.live_case(0, lobby=True), self.live_case(2, lobby=True)
+        a,b = pairs.load(left), pairs.load(right)
+        self.assertEqual(pairs.compare([a],[b],"player")["status"], "missing")
+        with self.assertRaisesRegex(ValueError, "Aliased"):
+            pairs.compare([a], [pairs.load(left)], "player")
+        for file in ("frames.csv", "ordinary.csv", "cycle-1.rcm", "seats.csv", "invocation.json", "summary.json",
+                     "../run.log"):
+            target = right.parent/file
+            saved = target.read_bytes()
+            target.write_bytes(saved.replace(b"measure", b"shared") if file=="../run.log" else saved+b" ")
+            with self.subTest(file=file), self.assertRaises((ValueError, KeyError)):
+                pairs.load(right)
+            target.write_bytes(saved)
+        b.outcomes["seats"][-1]["hash"] = "A"*64
+        self.assertEqual(pairs.compare([a],[b],"player")["classification"],"correctness failure")
 
     def test_registered_experiment_factors_and_unchanged_control(self):
         for i, row in enumerate(self.left + self.right):

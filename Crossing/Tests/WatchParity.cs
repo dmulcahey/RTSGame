@@ -14,7 +14,7 @@ namespace Crossing
             foreach (Side west in new[] { Side.FarShore, Side.Custodians })
             {
                 bool compact = west == Side.Custodians;
-                int starts = compact ? RidgeMap.StartsPerBank * RidgeMap.StartsPerBank - 1 : 0;
+                int starts = compact ? RidgeMap.PairedDrawCount - 1 : 0;
                 RidgeMap Board() => RidgeMap.Generate(68231, compact);
                 // Enter from an existing no-fog sandbox preset. Neither
                 // changing it in place nor passing it to either AI is valid.
@@ -75,7 +75,16 @@ namespace Crossing
         private static void OrdinaryRecording()
         {
             const int seed=76039;
-            int last=RidgeMap.StartsPerBank*RidgeMap.StartsPerBank-1;
+            int last=RidgeMap.PairedDrawCount-1;
+            foreach (int invalid in new[] { -1, RidgeMap.PairedDrawCount })
+            {
+                try
+                {
+                    _ = new RidgeWatch(Side.FarShore, RidgeConfig.Standard, RidgeMap.Reference, invalid);
+                    throw new InvalidOperationException("Invalid paired draw accepted.");
+                }
+                catch (ArgumentOutOfRangeException e) when (e.ParamName == "deployments") { }
+            }
             foreach(bool lobby in new[] {false,true})
             {
                 var west=lobby ? Side.Custodians : Side.FarShore;

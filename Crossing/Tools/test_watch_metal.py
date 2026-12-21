@@ -170,6 +170,16 @@ class MetalHistory(TestCase):
         with self.assertRaisesRegex(ValueError, 'Unexpected URP exposure'):
             self.verify()
 
+    def test_unequal_reset_inputs_are_not_an_output_regression(self):
+        left, right = self.events[:3], self.events[3:6]
+        metal.exact(left, right)
+        for field, expected in (("opaqueSha", "invalid comparison"), ("maskSha", "invalid comparison"),
+                                ("realSha", "correctness failure")):
+            changed = [dict(right[0], **{field:"changed"}), *right[1:]]
+            with self.subTest(field=field), self.assertRaises(metal.InvalidExperiment) as failure:
+                metal.exact(left, changed)
+            self.assertEqual(failure.exception.classification, expected)
+
     def test_consumed_exposure_is_still_exact(self):
         self.events[0]['preExposure'] = 0.
         self.events[3]['postExposure'] = 0.125

@@ -963,6 +963,24 @@ class Isolation(unittest.TestCase):
             self.assertEqual(isolation.sample.call_count, 4)
         self.assertEqual(self.jobs(), [])
 
+    def test_counter_access_before_cohort_preparation_never_reserves(self):
+        denied = dict(self.quiet, ready=False, degraded=True, unavailable=['swap_mib', 'pressure_level'])
+        isolation.sample.return_value = denied
+        with mock.patch.object(isolation, '_open') as opened:
+            for resource in ('managed', 'light'):
+                isolation.require_counter_access(resource)
+            isolation.sample.assert_not_called()
+            with self.assertRaisesRegex(SystemExit, 'full host counters .*swap_mib, pressure_level'):
+                isolation.require_counter_access('native')
+            isolation.sample.return_value = dict(self.quiet, ready=False)
+            isolation.require_counter_access('native')
+            opened.assert_not_called()
+        # An accessible bootstrap sample grants no subsequent admission.
+        isolation.sample.return_value = denied | dict(ready=True)
+        with self.assertRaisesRegex(SystemExit, 'full host counters'):
+            with isolation.slot('native'):
+                self.fail('Admitted with stale counter permissions')
+
     def test_missing_counters_refuse_immediately_and_recheck_on_next_host(self):
         partial = dict(self.quiet, degraded=True, pressure_level=None, unavailable=['pressure_level'])
         isolation.sample.return_value = partial

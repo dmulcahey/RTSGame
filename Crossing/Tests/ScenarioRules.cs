@@ -52,12 +52,15 @@ namespace Crossing
             return result;
         }
 
+        internal const int DefaultSeed = 68231;
+
         internal static Duel Start(RidgeConfig config, int seed, int starts)
         {
             // Watch enables scouting for both opponents. Never record a
             // silently normalized version of a requested preset.
             if (!config.Fog) throw new ArgumentException("AI vs AI recordings require fog=1.");
-            var game = new RidgeWatch(Side.Custodians, config, RidgeMap.Generate(seed), starts).WatchFixture;
+            var board = RidgeMap.Generate(seed, coverCount:config.CoverCount);
+            var game = new RidgeWatch(Side.Custodians, config, board, starts).WatchFixture;
             if (!game.Config.Equals(config)) throw new InvalidDataException("Recording rules changed during setup.");
             return game;
         }

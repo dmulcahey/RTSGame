@@ -19,12 +19,32 @@ INCOMPATIBLE = ("Crossing HDR target=CG-9 capability=unsupported environment=una
 
 
 class FeatureEvidence(unittest.TestCase):
+    def test_classify_observations_without_confusing_configuration_and_verification(self):
+        for log, expected in ((BATCH, "environment unavailable"), (WINDOW, "inconclusive"),
+                              (INCOMPATIBLE, "confirmed unsupported")):
+            row = evidence.display_event(log.strip())
+            verdict = evidence.classify(row)
+            self.assertEqual(verdict["classification"], expected)
+            self.assertFalse(verdict["promotable"])
+        with self.assertRaises(ValueError):
+            evidence.classify(dict(evidence.display_event(BATCH.strip()), capability="unsupported"))
+        active = evidence.display_event(WINDOW.strip())
+        self.assertIn("No execution", evidence.classify(active, executions=0)["reason"])
+        self.assertEqual(evidence.classify(active, executions=100)["classification"], "inconclusive")
+        with self.assertRaises(ValueError):
+            evidence.classify(active, executions=True)
+
+
     def test_batch_display_incident_and_offscreen_readback_never_establish_hardware_or_delivery(self):
         # Minimal tools17/dev batch regression. Neither probe describes a physical panel.
         legacy = ("DISPLAY Windowed 640x480 outputAvailable=false\n"
                   "CAPTURE SDR outputAvailable=false\nValley HDR 1024 RGBAHalf 11 mips, Linear\n")
-        with self.assertRaisesRegex(ValueError, "Missing HDR probe"):
+        with self.assertRaisesRegex(evidence.InvalidExperiment, "Missing HDR probe") as failure:
             evidence.display(legacy, scope="offscreen")
+        self.assertEqual(failure.exception.classification, "environment unavailable")
+        missing = evidence.record(dict(target="Core/network", capability="unknown",
+            environment="unavailable", requested="unknown", active="unknown", reason="no Core signal"))
+        self.assertEqual(evidence.classify(dict(missing, status="uninstrumented"))["classification"], "uninstrumented")
         observed = evidence.display(legacy + BATCH, scope="offscreen")
         self.assertEqual((observed["capability"], observed["environment"], observed["result"]),
                          ("unknown", "unavailable", "untested"))

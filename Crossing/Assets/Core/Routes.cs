@@ -7,6 +7,8 @@ namespace Crossing
     public sealed partial class Drill
     {
         private readonly HashSet<int> warnedOrders = new HashSet<int>();
+        // Replay hashes use first warning order regardless of hash table layout.
+        private readonly List<int> warningSequence = new List<int>();
         private readonly HashSet<int> orderSet = new HashSet<int>();
 
         private void Plan(ref Walker w, Squad order, int index)
@@ -30,7 +32,7 @@ namespace Crossing
             {
                 Target(ref w, Phase.Holding, w.X, w.Z);
                 w.Remember(Record.Halted, Tick);
-                if (warnedOrders.Add(order.Sequence)) WarningCount++;
+                if (warnedOrders.Add(order.Sequence)) warningSequence.Add(order.Sequence);
                 return;
             }
             int corridor = KnownDown ? NorthZ : 0;
@@ -295,7 +297,7 @@ namespace Crossing
             Add(WarningCount); Add(LongestWait); Add(IndependentOrders); Add(AffectedOrders);
             Add(reservationsDirty ? 1 : 0);
             foreach (int ready in laneReady) Add(ready);
-            foreach (int sequence in warnedOrders) Add(sequence);
+            foreach (int sequence in warningSequence) Add(sequence);
             foreach (Squad s in Squads)
             {
                 Add(s.X); Add(s.Z); Add(s.Sequence); Add((int)s.Intent); Add((int)s.Policy);

@@ -49,6 +49,7 @@ namespace Crossing
                     return actor;
             return null;
         }
+        internal static Hull Role(int index) => index==0 ? Hull.Lead : index<=SlotCount ? Hull.Worker : Hull.Patrol;
         internal static bool Included(RidgeConfig config,int index) =>
             index<=SlotCount ? index<=config.StartingWorkers : index-SlotCount<=config.StartingGuards;
 
@@ -193,7 +194,6 @@ namespace Crossing
             var pickup=field.PickupAt(node,SlotCount/2);
             var receiver=site.Delivery(SlotCount/2,false);
             var crew=new (int X,int Y)[1+SlotCount+RidgeMap.GuardStartCount];
-            static Hull Role(int n)=>n==0 ? Hull.Lead : n<=SlotCount ? Hull.Worker : Hull.Patrol;
             bool Try(int i,(int X,int Y) p)
             {
                 if(!RidgeConvoy.Fits(field,Role(i),p.X,p.Y)) return false;
@@ -286,12 +286,12 @@ namespace Crossing
         private void SetupHomestead(int seat)
         {
             var plan=Deployment?.Home(seat) ?? RidgeHomestead.Suggest(layout,seat,homePads[seat],Config);
-            RidgeAdd(seat,Hull.Lead,plan.Crew[0]);
+            RidgeAdd(seat,RidgeHomestead.Role(0),plan.Crew[0]);
             RidgeAdd(seat,Hull.Base,(plan.Site.X,plan.Site.Y),heading:plan.Site.Heading);
             for(int i=1;i<plan.Crew.Length;i++)
             {
                 if(!RidgeHomestead.Included(Config,i)) AllocateId(seat);
-                else RidgeAdd(seat,i<=RidgeLayout.SlotCount ? Hull.Worker : Hull.Patrol,plan.Crew[i]);
+                else RidgeAdd(seat,RidgeHomestead.Role(i),plan.Crew[i]);
             }
         }
 

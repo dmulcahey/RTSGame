@@ -5,6 +5,38 @@ import re
 from workspace import require, unique
 
 
+class InvalidExperiment(ValueError):
+    """Keep diagnosis and evidence separate from an engine or hardware verdict."""
+    def __init__(self, classification, reason):
+        super().__init__(reason)
+        self.classification = classification
+
+
+def verdict(classification, reason, **facts):
+    return dict(classification=classification, reason=reason, promotable=False, **facts)
+
+
+def classify(feature, *, executions=None):
+    """Describe a validated feature observation. Execution alone cannot establish a gain."""
+    if executions is not None:
+        require(type(executions) is int and executions >= 0, "Invalid feature execution count")
+    reason = feature["reason"]
+    result = dict(target=feature["target"], executions=executions)
+    if feature.get("status") == "uninstrumented":
+        return verdict("uninstrumented", reason, **result)
+    if feature["capability"] == "unsupported":
+        # Reconstruct the only negative hardware observation emitted by the player.
+        require(feature.get("scope") == "window" and
+                display_event(HDR_PREFIX + " ".join(f"{key}={feature[key]}" for key in HDR_FIELDS)) == feature,
+                "Missing affirmative hardware probe")
+        return verdict("confirmed unsupported", reason, **result)
+    if feature["environment"] == "unavailable":
+        return verdict("environment unavailable", reason, **result)
+    if executions == 0:
+        reason = "No execution observed for the requested workload"
+    return verdict("inconclusive", reason, **result)
+
+
 def record(fields, *, compatible=None, witness=None):
     """Only a target-specific capability probe can establish incompatibility.
     A separate, matching observation can verify activation for its stated scope.
@@ -91,6 +123,10 @@ def display(text, *, scope, measured=False):
                     f"Changed or mismatched HDR output for {scope}")
             if not measured:
                 locked = current
+    if not current and scope == "offscreen" and re.search(
+            r"^DISPLAY [^\n]* outputAvailable=false$", text, re.M):
+        # A failed output query is affirmative evidence only about this environment.
+        raise InvalidExperiment("environment unavailable", "Missing HDR probe. Offscreen display unavailable.")
     require(current, f"Missing HDR probe for {scope}. Display availability and capture format alone are insufficient")
     require(locked, "Missing HDR output measurement boundary")
     return current

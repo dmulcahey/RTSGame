@@ -8,6 +8,45 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        // Fresh policies can take over human seats in an explicit order.
+        // A retired seat must not observe, issue commands or consume a turn.
+        private static void CheckScenarioControllers(RecordedMatch source)
+        {
+            var fresh = source.Fork(0, 0);
+            foreach (var invalid in new[] { new[] { 1, 1 }, new[] { 1, fresh.SeatCount } })
+            {
+                long before = fresh.Operation;
+                try { fresh.ThinkSelectedControllers(invalid); throw new Exception("Invalid controller list"); }
+                catch (ArgumentException e) when (e.ParamName == "seats") { }
+                Require(fresh.Operation == before, "A bad list partially committed a participant");
+            }
+            var game = source.Fork(1);
+            Require(game.Apply(0, new Directive(Maneuver.Concede)) && !game.InPlay(0),
+                "Expected a retired seat in the scenario controller cut");
+            using var journal = game.Record();
+            var opening = journal.Capture();
+            int[] selected = { 3, 0, 1 };
+            int[] expected = { 3, 1 };
+            var views = game.CheckControllerCut(() => ScenarioScript.Advance(game, selected));
+            Require(views.Select(v => v.Seat).SequenceEqual(expected), "Wrong scenario planner inputs");
+            var result = journal.Capture();
+            var branch = ScenarioCommand.Branch(opening, 1, 0, 1, "3,0,1");
+            const string script = @"{""version"":1,""tick"":1,""ai"":[3,0,1],
+                ""steps"":[{""advance"":1},{""expect"":{""view.SeatCount"":4}}]}";
+            var scripted = ScenarioScript.Run(script, opening);
+            foreach (var history in new[] { result, branch, scripted })
+            {
+                history.Verify();
+                Require(history.FinalFingerprint == result.FinalFingerprint &&
+                    history.Inputs.Where(i => i.Origin == InputOrigin.Decision).Select(i => i.Seat).SequenceEqual(expected) &&
+                    history.Inputs.Where(i => i.Origin == InputOrigin.Controller && i.Accepted)
+                        .Select(i => i.Seat).Distinct().SequenceEqual(expected),
+                    "Scenario controllers lost the requested order or drove an ineligible seat");
+            }
+            Require(ScenarioCommand.Branch(opening, 1, 0, 1, "none").InputCount == 0,
+                "An empty controller selection issued commands");
+        }
+
         internal static void RosterReplayTools()
         {
             var game = MatchFixtures.Create(4);
@@ -46,6 +85,17 @@ namespace Crossing
                 return JsonSerializer.Deserialize<JsonElement>(text.ToString());
             }
 
+            // Perspective-only inspection omits selectors. The historical
+            // empty actors object must fail when the case is compiled.
+            const string lens = @"{""version"":1,""tick"":1,""perspective"":3,""steps"":[{""expect"":{""view.Tick"":1}}]}";
+            RejectRecording(() => ScenarioScript.Opening(lens.Replace(@"""steps""", @"""actors"":{},""steps""")),
+                "an empty actor selector object");
+            string casePath = Path.Combine(area.FullName, "lens.json");
+            File.WriteAllText(casePath, lens);
+            var cursor = Query(true, "replay", path, "--case", casePath).GetProperty("cursor");
+            Require(cursor.GetProperty("pov").GetInt32() == last && !cursor.GetProperty("actors").EnumerateObject().Any(),
+                "Perspective-only replay selected actors or changed seat");
+
             var summary = Query(true, "verify", path);
             var participants = summary.GetProperty("participants");
             Require(!summary.GetProperty("paired").GetBoolean() && participants.GetArrayLength() == game.SeatCount &&
@@ -75,6 +125,7 @@ namespace Crossing
             var all = ScenarioCommand.Branch(source, 1, -1, 1, "all");
             all.Verify();
             Require(all.EndTick == game.Tick, "All-seat branch did not advance");
+            CheckScenarioControllers(source);
 
             const string script = @"{""version"":1,""tick"":1,""perspective"":3,""ai"":[0,1,2,3],
                  ""actors"":{""lead"":{""kind"":""Lead"",""seat"":3}},

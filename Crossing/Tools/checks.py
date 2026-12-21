@@ -205,6 +205,8 @@ def options(argv):
                         help="Repeat for each repository-relative change. Targeted selects, full verifies coverage.")
     parser.add_argument("--audit-selection", type=Path, metavar="RUN",
                         help="On full, compare a completed affected run in this same sealed workspace")
+    parser.add_argument("--reuse", type=Path, metavar="RUN",
+                        help="Targeted selectors only. Verify a prior sealed targeted run and rerun unresolved checks.")
     parser.add_argument("--plan", action="store_true", help="Print inventory and selected checks as JSON")
     parser.add_argument("--expect", type=Path, help="Reject checks missing from an earlier inventory")
     parser.add_argument("--out", type=Path, help="New private evidence directory")
@@ -223,6 +225,8 @@ def options(argv):
         opts.wait = submissions.DEFAULT_WAIT
     if not 0 < opts.timeout <= 86400:
         parser.error("Choose a positive timeout no greater than a day")
+    if opts.reuse and (opts.profile != "targeted" or not opts.selectors or opts.changed or opts.audit_selection):
+        parser.error("--reuse requires explicit targeted selectors. Integration and audits run fresh.")
     if opts.audit_selection and (opts.profile != "full" or opts.changed):
         parser.error("--audit-selection requires full and takes changes from the prior run")
     if opts.changed or opts.audit_selection:
@@ -404,7 +408,10 @@ def summarize(out, plan, order, results, started, blocker=None):
                   queue_s=round(sum(r["queue_s"] for r in timed), 4),
                   run_s=round(sum(r["run_s"] for r in timed), 4), timed=len(timed),
                   dispatch_s=round(time.monotonic() - started, 4),
-                  builds=plan.get("builds"), assembly=plan.get("assembly"),
+                  executed=sum("origin" not in r for r in results.values()),
+                  reused=sum(r.get("decision") == "reused" for r in results.values()),
+                  reprocessed=sum(r.get("decision") == "reprocessed" for r in results.values()),
+                  prepare_s=plan.get("prepare_s"), builds=plan.get("builds"), assembly=plan.get("assembly"),
                   plan=scenario.digest(out / "plan.json"),
                   firstFailure=next((k for k in order if k in results and results[k]["status"]), None),
                   results=scenario.digest(out / "results.json") if (out / "results.json").is_file() else None)
@@ -444,9 +451,17 @@ def dispatch(opts, plan):
     if "scorecard" in selected and opts.worker is None:
         order.insert(order.index("scorecard"), "diagnostic-build")
     started = time.monotonic()
-    results = {}
+    results = dict(plan.get("reuse", {}).get("matches", {}))
     try:
-        execute_plan(opts, plan, out, order, keys, results)
+        for key, row in results.items():
+            print(row["decision"].upper(), key, row["evidence"], flush=True)
+        if results:
+            atomic(out / "results.json", {k: results[k] for k in order if k in results})
+        pending = [k for k in selected if k not in results]
+        if pending:
+            execute_plan(opts, dict(plan, selected=pending), out, order, [k for k in keys if k in pending], results)
+        if opts.reuse and affected.reuse(opts.reuse, plan) != plan["reuse"]:
+            raise ValueError("Reuse evidence changed during checks")
         if plan.get("workspace") and affected.workspace_id() != plan["workspace"]:
             raise ValueError("Changed workspace during affected checks")
         if opts.audit_selection and affected.reference(opts.audit_selection, plan) != plan["baseline"]:
@@ -513,6 +528,50 @@ def execute_plan(opts, plan, out, order, keys, results):
         raise ValueError("Mandatory checks were not dispatched")
 
 
+def retained_build(opts, source, prior, local):
+    """On a same-seal hit, verify the original build without queuing MSBuild.
+
+    A different seal, stale output or pending suite goes through normal SDK
+    evaluation. Only a verified suite receipt can supply a result.
+    """
+    previous, _, rows, _ = prior
+    suites = [k for k in opts.selectors if k not in local]
+    if (source[0] != previous["workspace"] or not suites or previous["timeout"] != opts.timeout
+            or any(key not in rows or rows[key]["status"] or
+                   previous["dependencies"].get(key, {}).get("kind") != "suite" for key in suites)):
+        return None
+    try:
+        path = PROJECT / "Tests/obj/scenario-build.json"
+        if path.resolve() != path:
+            return None
+        build = runner.read(path)
+        if build_id(build) != previous["build"]:
+            return None
+        target = Path(build["source"]["profile"]["TargetPath"])
+        if (not target.is_relative_to(PROJECT / "Tests/bin") or target.name != "Checks.dll"
+                or scenario.siblings(target) != build["outputs"] or scenario.digest(target) != previous["assembly"]):
+            return None
+        tools = scenario.managed.sdk(PROJECT)
+        files = build["source"]["files"]
+        if any(os.path.relpath(tools["paths"][k], PROJECT) not in files for k in ("dotnet", "csc")):
+            return None
+        for name, expected in files.items():
+            input_path = PROJECT / name
+            if name.startswith("../"):
+                actual = scenario.projections.digest(input_path)
+            else:
+                actual = source[1]["files"].get("Crossing/" + name)
+            if actual != expected:
+                return None
+        dependencies = affected.dependencies(dict(previous, selected=suites), source[1], build)
+        if any(dependencies.get(key) != previous["dependencies"][key] for key in suites):
+            return None
+    except (KeyError, OSError, ValueError):
+        return None
+    scenario.projections.check(PROJECT, cache=False)
+    return build
+
+
 def main(argv):
     os.umask(0o077)
     if argv[:1] == ["_unit"]:
@@ -520,11 +579,47 @@ def main(argv):
     if argv == ["_skill_shell"]:
         return skill_shell()
     opts = options(argv)
-    dll, build = scenario.prepare(wait=opts.wait)
-    names, capabilities = discovery.suites(dll)
-    items = inventory(names)
-    plan = dict(profile=opts.profile, assembly=scenario.digest(dll), builds=build["builds"],
-                build=build_id(build), timeout=opts.timeout, wait=opts.wait, measureWait=opts.measure_wait,
+    started = time.monotonic()
+    if opts.out and not opts.plan and (opts.out.exists() or opts.out.is_symlink()):
+        raise ValueError("Choose a new evidence directory")
+    if len(set(opts.selectors)) != len(opts.selectors):
+        raise ValueError("Duplicate dispatch is not allowed")
+    if not opts.plan and "compare" in opts.selectors and "scorecard" not in opts.selectors and not opts.pair:
+        raise ValueError("Select scorecard or supply --pair LEFT RIGHT for compare")
+    for path in [*(opts.pair or ()), opts.worker, opts.expect]:
+        if path is not None:
+            path.resolve(strict=True)
+    if opts.reuse:
+        prior = affected.prior_run(opts.reuse)
+        source = affected.verified_source()
+        if not source:
+            raise ValueError("--reuse requires a verified sealed workspace")
+    local = None
+    if opts.profile == "targeted" and opts.selectors and not opts.expect and not opts.changed and not opts.plan:
+        local = inventory({})
+        for key in opts.selectors:
+            if (key.startswith(("Tools/", "Tests/", "Diagnostics/")) or key.endswith((".sh", ".py"))) and key not in local:
+                raise ValueError(f"Missing requested provider {key}")
+    if local and all(key in local and local[key]["provider"] in ("shell", "control", "python", "atlas", "blender")
+                     for key in opts.selectors):
+        # No suite, tag or inventory audit. Keep the projection gate without
+        # queuing a managed build merely to discover unused suite names.
+        scenario.projections.check(PROJECT, cache=False)
+        items, capabilities, build = local, {}, None
+        plan = dict(inventoryScope="tools", assembly=None, builds=0, build=None)
+    elif opts.reuse and local and (build := retained_build(opts, source, prior, local)):
+        previous = prior[0]
+        items, capabilities = previous["inventory"], previous["capabilities"]
+        plan = dict(inventoryScope="verified-build", assembly=previous["assembly"], builds=0, build=previous["build"])
+    else:
+        if not opts.plan and not opts.reuse and (opts.profile != "targeted" or any(
+                k.startswith("cap:") or re.fullmatch(r"[A-Z][A-Z0-9_]*", k) for k in opts.selectors)):
+            isolation.require_counter_access("native")
+        dll, build = scenario.prepare(wait=opts.wait)
+        names, capabilities = discovery.suites(dll)
+        items = inventory(names)
+        plan = dict(inventoryScope="all", assembly=scenario.digest(dll), builds=build["builds"], build=build_id(build))
+    plan.update(profile=opts.profile, timeout=opts.timeout, wait=opts.wait, measureWait=opts.measure_wait,
                 inventory=items, capabilities=capabilities)
     if opts.changed:
         plan["affected"] = affected.selection(opts.changed, capabilities, items)
@@ -535,6 +630,16 @@ def main(argv):
         if opts.audit_selection:
             plan["baseline"] = affected.reference(opts.audit_selection, plan)
     plan["selected"] = select(opts, capabilities, items)
+    if opts.profile == "targeted" and not opts.changed and (opts.reuse or not opts.plan and any(
+            affected.scope(k, items[k]) for k in plan["selected"])):
+        if not opts.reuse:
+            source = affected.verified_source()
+        if source:
+            plan["workspace"], seal = source
+            plan["dependencies"] = affected.dependencies(plan, seal, build)
+        if opts.reuse:
+            plan["reuse"] = affected.reuse(opts.reuse, plan)
+    plan["prepare_s"] = round(time.monotonic() - started, 4)
     if opts.plan:
         print(json.dumps(plan, indent=2))
         return 0

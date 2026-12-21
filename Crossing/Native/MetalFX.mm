@@ -60,6 +60,7 @@ public:
         const auto state=cb.status;
         return state==MTLCommandBufferStatusNotEnqueued || state==MTLCommandBufferStatusEnqueued;
     }
+    id<MTLCommandBuffer> buffer() const { return ready()?cb:nil; }
     id<MTLDevice> device() const { return cb.device; }
     bool copyPixels(id<MTLTexture> from,id<MTLTexture> to) {
         if(!ready()) return false;
@@ -194,8 +195,8 @@ static void UNITY_INTERFACE_API record(int code,void *pointer) {
         }
     }
 }
-// Non-owning command-buffer boundary tags for the diagnostic player. No encoder
-// transition, texture, command buffer, queue submission or wait belongs to us.
+// Ordinary tags only attach completion handlers. The opt-in, offscreen
+// sensitivity control also encodes into the tagged buffer. Unity owns commit.
 namespace GpuClock {
 static double hostSeconds() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)*1.e-9; }
 // Immutable serial is also the opaque plugin-event payload. A generation cannot
@@ -204,8 +205,10 @@ struct Reply {
     uint64_t serial, buffer, registry, thread;
     double eventHost, gpuStart, gpuEnd, completeHost;
     int32_t result, status, error, unityQueue, mainThread, encoder;
+    uint64_t cpuNs;
+    uint32_t load, threads, gpuRounds, cpuRounds, first, last, cpuHash, reserved;
 };
-static_assert(sizeof(Reply)==88 && sizeof(void*)==8);
+static_assert(sizeof(Reply)==128 && sizeof(void*)==8);
 static constexpr uint64_t capacity=4096;
 enum Phase:uint64_t { queued=1, attaching, submitted, ready };
 struct Slot { std::atomic<uint64_t> state{0}; Reply row{}; };
@@ -235,6 +238,57 @@ static int take(uint64_t serial,Reply *value) {
     slot.state.store(0,std::memory_order_release);
     return ready;
 }
+// Every control dispatch writes all lanes into fresh storage. Two independent
+// witnesses bind the completed output to this ticket and its iteration count.
+// Keep this pipeline out of ordinary tagged and shipping execution.
+enum Load : uint32_t { passive, reference, gpuLoad, cpuLoad };
+static id<MTLComputePipelineState> pipeline;
+static bool prepare(id<MTLDevice> device) {
+    if(pipeline) return pipeline.device==device;
+    NSString *source=@"#include <metal_stdlib>\n"
+        "using namespace metal; "
+        "kernel void pulse(device uint *out [[buffer(0)]], constant uint2 &p [[buffer(1)]], "
+        "uint i [[thread_position_in_grid]]) { "
+        "uint v=p.x+i; for(uint j=0;j<p.y;++j){v^=v<<13;v^=v>>17;v^=v<<5;} out[i]=v; }";
+    NSError *error=nil;
+    id<MTLLibrary> library=[device newLibraryWithSource:source options:nil error:&error];
+    id<MTLFunction> function=[library newFunctionWithName:@"pulse"];
+    if(function) pipeline=[device newComputePipelineStateWithFunction:function error:&error];
+    if(!pipeline) fprintf(stderr,"Watch Metal control pipeline failed: %s\n",error.localizedDescription.UTF8String ?: "missing function");
+    return pipeline!=nil;
+}
+static void cpuPulse(Reply& row) {
+    // Unlike wall time, the thread CPU clock excludes time spent queued.
+    row.cpuRounds=row.load==cpuLoad ? 1u<<20 : 8;
+    volatile uint32_t state=1;
+    const auto start=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+    for(uint32_t i=0;i<row.cpuRounds;++i) {
+        uint32_t v=state;
+        v^=v<<13;v^=v>>17;v^=v<<5;
+        state=v;
+    }
+    row.cpuNs=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-start;
+    row.cpuHash=state;
+}
+static id<MTLBuffer> pulse(id<MTLCommandBuffer> cb,Reply& row) {
+    if(!prepare(cb.device)) return nil;
+    cpuPulse(row);
+    row.threads=1u<<18;
+    row.gpuRounds=row.load==gpuLoad ? 4096 : 8;
+    const uint32_t params[]={uint32_t(row.serial),row.gpuRounds};
+    id<MTLBuffer> output=[cb.device newBufferWithLength:sizeof(uint32_t)*row.threads options:MTLResourceStorageModeShared];
+    if(!output) return nil;
+    id<MTLComputeCommandEncoder> encoder=[cb computeCommandEncoder];
+    if(!encoder) return nil;
+    @try {
+        [encoder setComputePipelineState:pipeline];
+        [encoder setBuffer:output offset:0 atIndex:0];
+        [encoder setBytes:params length:sizeof(params) atIndex:1];
+        [encoder dispatchThreads:MTLSizeMake(row.threads,1,1)
+            threadsPerThreadgroup:MTLSizeMake(pipeline.threadExecutionWidth,1,1)];
+    } @finally { [encoder endEncoding]; }
+    return output;
+}
 static void UNITY_INTERFACE_API tag(int code,void *payload) {
     const auto serial=reinterpret_cast<uintptr_t>(payload);
     if(!serial || !attach(serial)) return;
@@ -247,18 +301,23 @@ static void UNITY_INTERFACE_API tag(int code,void *payload) {
     @autoreleasepool {
         @try {
             auto *api=metal.load();
-            if(code!=token+1 || !api) {row.result=-1;publish(row);return;}
-            id<MTLCommandBuffer> cb=api->CurrentCommandBuffer();
+            if(code<token+1 || code>token+1+int(cpuLoad) || !api) {row.result=-1;publish(row);return;}
+            row.load=uint32_t(code-token-1);
+            Encoding scope;
+            if(row.load && scope.begin(api)!=0) {row.result=-8;publish(row);return;}
+            id<MTLCommandBuffer> cb=row.load?scope.buffer():api->CurrentCommandBuffer();
             if(!cb) {row.result=-2;publish(row);return;}
             if(cb.device!=api->MetalDevice()) {row.result=-3;publish(row);return;}
             row.registry=cb.device.registryID;
             row.unityQueue=(cb.commandQueue==api->CommandQueue());
-            row.encoder=(api->CurrentCommandEncoder()!=nil);
+            row.encoder=row.load ? -1 : (api->CurrentCommandEncoder()!=nil);
             // Process-local opaque token; match with the exact execution interval
             // because Metal may reuse the address after retirement.
             row.buffer=reinterpret_cast<uintptr_t>((__bridge void *)cb)^salt;
             row.status=int(cb.status);
             if(row.status>=int(MTLCommandBufferStatusCommitted)) {row.result=-4;publish(row);return;}
+            id<MTLBuffer> output=row.load ? pulse(cb,row) : nil;
+            if(row.load && !output) {row.result=-9;publish(row);return;}
             slots[serial%capacity].state.store(serial*8+submitted);
             [cb addCompletedHandler:^(id<MTLCommandBuffer> finished) {
                 Reply done=row;
@@ -269,7 +328,14 @@ static void UNITY_INTERFACE_API tag(int code,void *payload) {
                 done.gpuEnd=finished.GPUEndTime;
                 if(finished.status!=MTLCommandBufferStatusCompleted || finished.error) done.result=-6;
                 else if(!(done.gpuStart>0 && done.gpuEnd>done.gpuStart && std::isfinite(done.gpuEnd))) done.result=-7;
-                else done.result=1;
+                else {
+                    done.result=1;
+                    if(output) {
+                        const auto *words=static_cast<const uint32_t*>(output.contents);
+                        done.first=words[0];
+                        done.last=words[done.threads-1];
+                    }
+                }
                 publish(done);
             }];
         } @catch(NSException *) {
@@ -284,7 +350,7 @@ void UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API UnityPluginLoad(IUnityInterfaces
     auto *g=u->Get<IUnityGraphics>();
     if(g && g->GetRenderer()==kUnityGfxRendererMetal) {
         arc4random_buf(&GpuClock::salt,sizeof(GpuClock::salt));
-        token=g->ReserveEventIDRange(2);
+        token=g->ReserveEventIDRange(2+int(GpuClock::cpuLoad));
         metal.store(u->Get<IUnityGraphicsMetalV2>());
     }
 }
@@ -292,6 +358,7 @@ void UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API UnityPluginUnload() {
     accepted=0;
     previous=nil;
     if (@available(macOS 26.0, *)) effect=nil;
+    GpuClock::pipeline=nil;
     metal.store(nullptr);
     for(int i=0;i<4;i++) scratch[i]=nil;
 }

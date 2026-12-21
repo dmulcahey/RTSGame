@@ -48,11 +48,13 @@ JSON
 cat "$cases/branches/at-89/output.log"
 ```
 
-`record` starts a generated Ridge AI match. `verify` replays the full history and checks authoritative fingerprints. `replay` restores the nearest preceding checkpoint and advances to the requested tick. Check `RestoredTick`, `Applied` and the observations. To stop among orders issued at the same tick, give `replay` or `fork` an absolute `--applied` count from the beginning of this archive, including earlier ticks. Omit it for the position after that tick's recorded inputs.
+`record` starts a generated Ridge AI match. The requested cover count applies when generating the survey. A known survey seed must agree with the recorded seed. `verify` replays the full history and checks authoritative fingerprints. `replay` restores the nearest preceding checkpoint and advances to the requested tick. Check `RestoredTick`, `Applied` and the observations. To stop among orders issued at the same tick, give `replay` or `fork` an absolute `--applied` count from the beginning of this archive, including earlier ticks. Omit it for the position after that tick's recorded inputs.
 
 The five independent commands read the same recording. The two-tick window checks both the authoritative state and West’s report. Each fork writes its own `history.rcm`. Verify both branches together once those files exist. For a single replay use `Tools/scenario.sh replay "$cases/game.rcm" --at 89`. For a single fork use `Tools/scenario.sh fork "$cases/game.rcm" --at 89 --ticks 90 --ai recorded --output "$cases/one.rcm"`.
 
-The `recorded` fork retains the original decisions inside a recorded interval. For fresh decisions choose `all` or a comma-separated list of distinct seat IDs in decision order. Use `none` for no new AI orders. Paired matches also accept `west`, `east` and the paired Watch step `both`. A held clock needs a legal resume before it can advance. For a standalone fork, use a new filename in an existing private directory. Keep the parent immutable.
+The `recorded` fork retains the original decisions inside a recorded interval. For fresh decisions choose `all` or a comma-separated list of distinct seat IDs in decision order. The controllers read their authorized views at the same point in the tick. Their decisions take effect in the specified order. Use `none` for no new AI orders. Paired matches also accept `west`, `east` and the paired Watch step `both`. A held clock needs a legal resume before it can advance. For a standalone fork, use a new filename in an existing private directory. Keep the parent immutable.
+
+In a replay case that needs only a perspective, omit the optional `actors` field. An empty object is invalid.
 
 For private multiplayer checks, start with the [active roster instructions](../Tools/Scale.md#use-a-private-active-roster). A staged recording includes all perspectives and stays outside player libraries. Compare the roster and every authorized projection after restore. A Full observation and a private seat on the same team have different access. Use the recorded result and participant directory to interpret the winner. Seat 2 can win.
 

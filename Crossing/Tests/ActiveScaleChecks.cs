@@ -44,7 +44,6 @@ namespace Crossing
                 for (int seat = 0; seat < RidgeCapacity.PairedSeats; seat++)
                 {
                     int sign = seat == 0 ? -1 : 1, placed = 0;
-                    var map = TravelFor(seat);
                     for (int y = layout.Top + pitch; y < layout.Bottom - pitch && placed < Config.Capacity; y += pitch)
                     for (int offset = start; offset < layout.Margin - pitch - travel && placed < Config.Capacity;
                         offset += pitch + travel)
@@ -53,8 +52,7 @@ namespace Crossing
                         int target = x + sign * travel;
                         // A bare survey omits structures. Check the authoritative
                         // field and the exact map used to accept the seat's order.
-                        if (!RidgeConvoy.Clear(CurrentPassages,Hull.Worker,x,y,target,y) ||
-                            !RidgeConvoy.Clear(map,Hull.Worker,x,y,target,y)) continue;
+                        if (!ClearWatchLane(seat,Hull.Worker,x,y,target,y)) continue;
                         lanes[seat,placed++] = (x,y);
                     }
                     if (placed == Config.Capacity) continue;
@@ -78,7 +76,7 @@ namespace Crossing
     {
         private static void ActiveScale(Duel game)
         {
-            const int seed = 68231;
+            const int seed = ScenarioRules.DefaultSeed;
             int bound = game.ActiveGrid().UpperBound;
             if (game.Config.Capacity > bound)
             {
@@ -89,7 +87,7 @@ namespace Crossing
             CapacityStart(game);
             int travel = game.StageActiveRoster();
             var map = game.View(0).Layout;
-            game.Inherit(true, map.SourceSeed ?? seed);
+            game.Inherit(true, map.SourceSeed ?? throw new InvalidDataException("Expected a generated trial survey."));
             Scenario.Audience(game);
             using var recording = Scenario.Record(game, 30, 2, seed:game.SourceSeed);
             int tick = game.Tick, count = game.Config.Capacity;
