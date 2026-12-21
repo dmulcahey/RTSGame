@@ -249,7 +249,7 @@ def compile_target(item):
     # below the source project even for an external --output, so an import
     # or other writer of the whole project still excludes these readers.
     with tempfile.TemporaryDirectory(dir=project/'Builds', prefix='.preflight-') as reservation, \
-            isolation.slot('managed', 600, project=reservation), \
+            isolation.slot('managed', args.wait, project=reservation), \
             tempfile.TemporaryDirectory(prefix='compiler-') as tmp:
         # Roslyn otherwise sizes each compilation for every core on the host.
         env = dict(os.environ, DOTNET_PROCESSOR_COUNT=str(math.ceil(isolation.COST['managed'][0])),
@@ -300,6 +300,7 @@ def main(argv=None):
     cli.add_argument('--profile', default='Release', choices=('Release','Debug'))
     cli.add_argument('--output', type=Path, help='disposable output root')
     cli.add_argument('--jobs', type=submissions.jobs, help='maximum simultaneous targets, 1 for serial')
+    submissions.add_wait(cli)
     cli.add_argument('--define', action='append', help='require this explicit set of symbols (repeat per symbol)')
     cli.add_argument('--source', type=source, action='append', default=[], help='extra Unity source, e.g. Client=fixture.cs')
     args = cli.parse_args(argv)

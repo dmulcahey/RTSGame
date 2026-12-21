@@ -130,6 +130,7 @@ class Batches(unittest.TestCase):
             scenario.freeze(original, self.root / "stale", expected)
         projects = []
         def check(dll, args, native, timeout, wait, *, project, env, stdout, **kw):
+            self.assertEqual((timeout, wait), (3, 5))
             self.assertTrue(project.is_dir())
             self.assertEqual(Path(env["HOME"]), project)
             self.assertEqual(Path(env["TMPDIR"]), project)
@@ -221,14 +222,30 @@ class Batches(unittest.TestCase):
         self.assertNotEqual(result["status"], 0)
 
     def test_inherited_measurement_has_one_queue_and_nested_execution_window(self):
-        timing = {}
-        with patch.object(scenario.isolation, "slot", return_value=nullcontext({})) as slot, \
-             patch.object(scenario.runner, "command", return_value=subprocess.CompletedProcess([], 0)):
-            scenario.invoke("Checks.dll", ["suite", "M"], False, project=self.root, timing=timing)
-        slot.assert_called_once_with("native", 600, project=self.root)
-        self.assertTrue(timing["inherited"])
-        self.assertNotIn("queue_s", timing)
-        self.assertEqual(timing["run_s"], timing["ended_s"] - timing["started_s"])
+        for args, wait in (({}, 600), (dict(wait=2700), 2700)):
+            timing = {}
+            with self.subTest(wait=wait), patch.object(scenario.isolation, "slot", return_value=nullcontext({})) as slot, \
+                    patch.object(scenario.runner, "command", return_value=subprocess.CompletedProcess([], 0)) as run:
+                scenario.invoke("Checks.dll", ["suite", "M"], False, timeout=9, project=self.root, timing=timing, **args)
+                slot.assert_called_once_with("native", wait, project=self.root)
+                self.assertEqual(run.call_args.kwargs["timeout"], 9)
+                self.assertTrue(timing["inherited"])
+                self.assertNotIn("queue_s", timing)
+                self.assertEqual(timing["run_s"], timing["ended_s"] - timing["started_s"])
+
+    def test_batch_admission_before_runtime_setup(self):
+        with patch.object(scenario, "TESTS", self.root), patch.object(scenario.managed, "sdk"), \
+                patch.object(scenario.isolation, "slot", side_effect=InterruptedError) as slot:
+            out = self.root / "refused"
+            with patch("sys.stderr"), self.assertRaises(SystemExit):
+                scenario.batch(["--out", str(out), "--wait", "inf", "M"])
+            slot.assert_not_called()
+            self.assertFalse(out.exists())
+            for args, wait in (([], 600), (["--wait", "0"], 0), (["--wait", "2700"], 2700)):
+                with self.subTest(wait=wait), self.assertRaises(InterruptedError):
+                    scenario.batch(["--out", str(self.root / str(wait)), "--no-build", *args, "M"])
+                slot.assert_called_once_with("managed", wait)
+                slot.reset_mock()
 
     def test_stale_sibling_and_profile(self):
         out = self.root / "bin"

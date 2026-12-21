@@ -197,6 +197,48 @@ class Cases(unittest.TestCase):
         self.assertEqual(command[:3], ["env", "CROSSING_MAX_JOBS=1", "bash"])
         self.assertIn("Tools/scenario.sh batch", command[-1])
 
+    def test_wait_reaches_preparation_and_only_owned_slots(self):
+        for profile, args, normal, measure in (("full", [], 600, 1800),
+                                               ("targeted", ["--wait", "0"], 0, 0),
+                                               ("full", ["--wait", "2700.5"], 2700.5, 2700.5)):
+            with self.subTest(profile=profile, args=args), \
+                    patch.object(checks.scenario, "prepare", side_effect=InterruptedError) as prepare:
+                argv = [profile, "--timeout", "11", *args]
+                with self.assertRaises(InterruptedError):
+                    checks.main(argv)
+                prepare.assert_called_once_with(wait=normal)
+                opts = checks.options(argv)
+                plan = dict(selected=["a.sh", "Tools/test_route.py", "scenario-examples", "scorecard"],
+                            inventory={"a.sh": dict(provider="shell"), "Tools/test_route.py": dict(provider="python"),
+                                       "scenario-examples": dict(provider="examples"), "scorecard": dict(provider="diagnostic")})
+                def run(job):
+                    self.assertEqual(job.timeout, 11)
+                    with patch.object(checks.isolation, "slot") as slot:
+                        checks.admission(job, self.root)
+                        if job.name == "a.sh":
+                            slot.assert_called_once_with("light", normal, project=self.root)
+                        elif job.name.endswith("test_route.py"):
+                            slot.assert_called_once_with("measure", measure)
+                        else:
+                            slot.assert_not_called()
+                    if job.name == "diagnostic-build":
+                        self.assertEqual(float(job.argv[job.argv.index("--wait") + 1]), normal)
+                        worker = job.log.parent / "preflight/Release/diagnostics/artifacts/bin/a/b/Diagnostics"
+                        worker.parent.mkdir(parents=True)
+                        worker.touch()
+                    job.log.touch()
+                    return [(job.name, 0, job.log, {}, None)]
+                opts.out = self.root / str(normal)
+                with patch.object(checks, "execute", run):
+                    self.assertEqual(checks.dispatch(opts, plan), 0)
+
+    def test_wait_refused_before_build(self):
+        with patch("sys.stderr"), patch.object(checks.scenario, "prepare") as prepare:
+            for value in ("-1", "86400.01", "inf", "nan", "x"):
+                with self.subTest(value=value), self.assertRaises(SystemExit):
+                    checks.main(["targeted", "A", "--wait", value])
+            prepare.assert_not_called()
+
     def test_overlapping_commands_have_private_temp_and_ordered_results(self):
         # These fixture programs synchronize with one another inside the test's
         # own lease. Neither can pass if dispatch serializes the pair.
@@ -233,6 +275,8 @@ while not (Path(root) / other).is_file():
             batch = jobs[0]
             self.assertEqual([j.name for j in jobs[1:]], ["Tools/test_fixture.py", "skill-shell"])
             cases = int(batch.argv[batch.argv.index("--jobs") + 1])
+            self.assertEqual(float(batch.argv[batch.argv.index("--wait") + 1]), wait)
+            self.assertEqual(float(batch.argv[batch.argv.index("--timeout") + 1]), 13)
             self.assertEqual((width, cases), (min(2, limit), min(2, limit)))
             self.assertLessEqual(cases + width - 1, limit)
             for index in reversed(range(len(jobs))):
@@ -248,12 +292,13 @@ while not (Path(root) / other).is_file():
             self.assertIn("A", checks.runner.read(job.log.parent / "results.json"))
             with patch.object(checks.isolation, "slot") as slot:
                 checks.admission(job, job.log.parent)
-                slot.assert_called_once_with("managed", 600, project=checks.PROJECT.parent)
+                slot.assert_called_once_with("managed", wait, project=checks.PROJECT.parent)
             job.log.touch()
             return [(job.name, 0, job.log, {}, None)]
-        for limit in (1, 3):
+        for limit, wait in ((1, 0), (3, 2700)):
             out = self.root / str(limit)
-            opts = checks.options(["integration", "--jobs", str(limit), "--allow-native", "1", "--out", str(out)])
+            opts = checks.options(["integration", "--jobs", str(limit), "--allow-native", "1", "--out", str(out),
+                                   "--wait", str(wait), "--timeout", "13"])
             with patch.object(checks.submissions, "width", return_value=limit), \
                     patch.object(checks.submissions, "completed", reverse), patch.object(checks, "execute", writer):
                 self.assertEqual(checks.dispatch(opts, plan), 0)

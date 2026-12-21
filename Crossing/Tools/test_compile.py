@@ -246,12 +246,21 @@ class Catalogue(unittest.TestCase):
 
     def test_flags_and_scoped_outputs(self):
         with patch.object(preflight, "managed") as compiler, patch("sys.stderr"):
-            for flags in (["--target", "all", "--target", "checks"],
+            for flags in (["--wait", "nan"], ["--target", "all", "--target", "checks"],
                           ["--target", "checks", "--define", "UNITY_EDITOR"],
                           ["--target", "checks", "--output", str(self.project/"Assets")]):
                 with self.assertRaises(SystemExit):
                     preflight.main(["--project", str(self.project), *flags])
             compiler.assert_not_called()
+
+    def test_each_compiler_uses_selected_queue_wait(self):
+        for args, wait in (([], 600), (["--wait", "0"], 0), (["--wait", "86400"], 86400)):
+            with self.subTest(wait=wait), patch.object(preflight.toolchain, "resolve"), \
+                    patch.object(preflight.isolation, "slot", side_effect=InterruptedError) as slot:
+                with self.assertRaises(InterruptedError):
+                    preflight.main(["--project", str(self.project), "--target", "editor", *args])
+                self.assertEqual(slot.call_args.args, ("managed", wait))
+                self.assertEqual(Path(slot.call_args.kwargs["project"]).parent, self.project / "Builds")
 
     def test_missing_dependencies_fail_before_admission_and_clear_prior_success(self):
         output = self.project/'Builds/Preflight/Release/editor/result.json'

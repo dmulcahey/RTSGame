@@ -213,8 +213,12 @@ def options(argv):
     parser.add_argument("--worker", type=Path, help="Existing trusted local Diagnostics worker")
     parser.add_argument("--pair", type=Path, nargs=2, help="Existing diagnostic cases for compare")
     parser.add_argument("--allow-native", choices=(0, 1), type=int, default=0)
-    parser.add_argument("--timeout", type=float, default=3600)
+    submissions.add_wait(parser, measurements=True)
+    parser.add_argument("--timeout", type=float, default=3600, help="Wall seconds per command")
     opts = parser.parse_intermixed_args(argv)
+    opts.measure_wait = opts.wait if opts.wait is not None else submissions.MEASURE_WAIT
+    if opts.wait is None:
+        opts.wait = submissions.DEFAULT_WAIT
     if not 0 < opts.timeout <= 86400:
         parser.error("Choose a positive timeout no greater than a day")
     if opts.audit_selection and (opts.profile != "full" or opts.changed):
@@ -275,7 +279,8 @@ def deferred(opts, out, checks, results):
             if not (TOOLS / "compile.py").is_file():
                 raise ValueError("Supply --worker or install the diagnostic preflight provider")
             build = out / "preflight"
-            yield "diagnostic-build", [TOOLS / "check.sh", "preflight", "--target", "diagnostics", "--output", build], None
+            yield "diagnostic-build", [TOOLS / "check.sh", "preflight", "--target", "diagnostics", "--output", build,
+                                       "--wait", str(opts.wait)], None
             if results["diagnostic-build"]["status"]:
                 raise ValueError("Diagnostic preflight failed. Scorecard and dependent comparison were not run.")
             workers = list(build.glob("Release/diagnostics/artifacts/bin/*/*/Diagnostics"))
@@ -299,6 +304,7 @@ class Check:
     log: Path
     project: Path
     timeout: float
+    wait: float
 
     @property
     def writes_project(self):
@@ -307,12 +313,12 @@ class Check:
 
 def admission(check, work):
     if check.resource == "measure":
-        return isolation.slot("measure", 1800)
+        return isolation.slot("measure", check.wait)
     if not check.resource:
         # These launchers take their own leases by phase.
         return nullcontext()
     project = check.project.parent if check.writes_project else work
-    return isolation.slot(check.resource, 600, project=project)
+    return isolation.slot(check.resource, check.wait, project=project)
 
 
 @dataclass
@@ -470,7 +476,9 @@ def execute_plan(opts, plan, out, order, keys, results):
         atomic(out / "results.json", {k: results[k] for k in order if k in results})
 
     def task(index, spec):
-        return Check(*spec, out / f"check-{index:03d}.log", PROJECT, opts.timeout)
+        name, argv, resource = spec
+        wait = opts.measure_wait if resource == "measure" else opts.wait
+        return Check(name, argv, resource, out / f"check-{index:03d}.log", PROJECT, opts.timeout, wait)
 
     providers = [task(i, spec) for i, spec in enumerate(independent(plan), 1)]
     # Avoid racing the batch's build verification for the project lease.
@@ -485,7 +493,7 @@ def execute_plan(opts, plan, out, order, keys, results):
         cases = min(len(keys), submissions.width(opts.jobs, "native"), max(1, width - 1) if ready else width)
         folder = out / "suites"
         argv = ["--no-build", "--out", str(folder), "--allow-native", str(opts.allow_native),
-                "--timeout", str(opts.timeout), "--jobs", str(cases), *keys]
+                "--timeout", str(opts.timeout), "--wait", str(opts.wait), "--jobs", str(cases), *keys]
         ready.insert(0, Suites(keys, folder, argv, plan["assembly"], plan["build"]))
         width -= cases - 1
     if ready:
@@ -510,11 +518,11 @@ def main(argv):
     if argv == ["_skill_shell"]:
         return skill_shell()
     opts = options(argv)
-    dll, build = scenario.prepare()
+    dll, build = scenario.prepare(wait=opts.wait)
     names, capabilities = discovery.suites(dll)
     items = inventory(names)
     plan = dict(profile=opts.profile, assembly=scenario.digest(dll), builds=build["builds"],
-                build=build_id(build), timeout=opts.timeout,
+                build=build_id(build), timeout=opts.timeout, wait=opts.wait, measureWait=opts.measure_wait,
                 inventory=items, capabilities=capabilities)
     if opts.changed:
         plan["affected"] = affected.selection(opts.changed, capabilities, items)

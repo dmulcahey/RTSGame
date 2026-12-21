@@ -31,6 +31,8 @@ Use exact `key` values from the suite list. Old command aliases and `CROSSING_<s
 
 [Project checks](../../../Crossing/README.md#project-checks) and [batches](../../../Crossing/Tests/SCENARIOS.md#run-a-verified-batch) schedule independent work automatically. On `scenario.sh batch` and `check.sh` profiles, use `--jobs N` to cap submissions or `--jobs 1` for serial reproduction. An inherited ordinary reservation serializes nested work. Let launchers request admission directly. Keep dependent steps in one case. Matching builds are reused. Only `scenario.sh batch` accepts `--no-build` here. If it refuses stale inputs, omit it to rebuild. For `--compare` preserve the exact ordered cases and arguments. Check build and harness identity separately. For native suites verify the matching `Tools/host.sh` helper first. Only add `--allow-native 1` to trusted batches, dispatches or regressions.
 
+When a measurement delays admission, set [`--wait SECONDS`](../../../Crossing/Tools/Scheduling.md#run-and-diagnose) on the profile, preflight or batch. Each request gets that wait, including build preparation. Keep `--timeout` for command execution on profiles and batches.
+
 Review `affected.checks`, `affected.followup` and the selected providers. Keep the `--changed` arguments and replace `--plan` with `--out "$run"`. Native selections such as RidgeFormation require the verified helper and `--allow-native 1`. Reuse shared compilation. For the [full backstop](../../../Crossing/README.md#project-checks) pass `--audit-selection "$run"` on the same sealed inputs. Inspect `summary.json` for missing coverage and changed results. Correct a missed dependency in the selector and exercise the original failure.
 
 ## Change a rule or limit

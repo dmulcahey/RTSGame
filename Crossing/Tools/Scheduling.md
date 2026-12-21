@@ -38,6 +38,10 @@ Within a functional class the first eligible project has priority. A preflight b
 
 ## Run and diagnose
 
+Use `--wait SECONDS` on a `check.sh` profile, `check.sh preflight` or `scenario.sh batch` to set the limit for **each queue request**. For example, `Tools/check.sh targeted BOARD_LIBRARY --wait 2700` from `Crossing` allows up to 45 minutes per request when a measurement is ahead. Choose 0 for immediate admission or failure. The maximum is 86400 seconds. The default is 600 seconds for functional work and 1800 for measurements.
+
+The limit covers build preparation, preflight targets, dispatched checks and suite cases, including build verification with `--no-build`. Profiles and batches use `--timeout` for each command. A command that launches its own work still has that outer wall limit. The scorecard and documented scenario examples keep their own queue settings.
+
 Use the engine launchers without an enclosing job. The build orchestrator, checks and two-master transfers already split their work by phase. For a custom single operation specify the resource, canonical project and bounded waits. A nested launcher can reuse the same class or a genuine measurement reservation. It cannot upgrade a functional reservation. Leave the scheduler's ownership and worker environment variables alone.
 
 ```sh

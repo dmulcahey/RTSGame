@@ -64,14 +64,14 @@ def siblings(assembly):
     return hashes(paths)
 
 
-def prepare(no_build=False):
+def prepare(no_build=False, *, wait=submissions.DEFAULT_WAIT):
     start = time.monotonic()
     obj = TESTS / "obj"
     obj.mkdir(exist_ok=True)
     stamp = obj / "scenario-build.json"
     managed.toolchain.scratch(obj)
     managed.sdk(PROJECT)
-    with isolation.slot("managed", 600), (obj / "scenario-build.lock").open("a+") as lock:
+    with isolation.slot("managed", wait), (obj / "scenario-build.lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         source = inputs()
         dll = Path(source["profile"]["TargetPath"])
@@ -109,7 +109,7 @@ def host_for(args, names):
     return args[0] == "regress" and "--allow-native" in args
 
 
-def invoke(dll, args, native, timeout=3600, wait=600, *, project=None, timing=None, **options):
+def invoke(dll, args, native, timeout=3600, wait=submissions.DEFAULT_WAIT, *, project=None, timing=None, **options):
     args = list(args)
     cwd = Path.cwd()
     if project is not None:
@@ -492,15 +492,15 @@ def batch(argv):
     parser.add_argument("--no-build", action="store_true", help="Reject a stale or absent build")
     parser.add_argument("--jobs", type=submissions.jobs, help="Maximum concurrent submissions. Use 1 for serial order.")
     parser.add_argument("--timeout", type=float, default=3600, help="Wall seconds per command")
-    parser.add_argument("--wait", type=float, default=600, help="Maximum simulation queue wait in seconds")
+    submissions.add_wait(parser)
     parser.add_argument("keys", nargs="*")
     opts = parser.parse_args(argv)
-    if (not 0 < opts.timeout <= 86400 or not 0 <= opts.wait <= 86400 or opts.first and not opts.retry):
-        parser.error("Invalid timeout, wait or --first without --retry")
+    if not 0 < opts.timeout <= 86400 or opts.first and not opts.retry:
+        parser.error("Invalid timeout or --first without --retry")
     start = time.monotonic()
     out = opts.out.resolve()
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
-    dll, build = prepare(opts.no_build)
+    dll, build = prepare(opts.no_build, wait=opts.wait)
     build["harness"] = harness()
     build["catalogue"] = projections.check(PROJECT)[0]
     with tempfile.TemporaryDirectory(prefix=".runtime-", dir=out) as temporary:
@@ -530,7 +530,7 @@ def run_batch(opts, start, out, dll, build, frozen):
     receipt = out / "receipt.json"
     status = dict(schema=2, source=fingerprint(build["source"]), assembly=digest(frozen), target=target,
                   harness=digest(Path(__file__)), build=digest(out / "build.json"), builds=build["builds"],
-                  setupSeconds=time.monotonic()-start, requested=len(rows), results=[], complete=False,
+                  setupSeconds=time.monotonic()-start, wait=opts.wait, requested=len(rows), results=[], complete=False,
                   workload=workload(rows), jobs=min(len(rows), submissions.width(opts.jobs, "native")))
     if source:
         mode = "compare" if opts.compare else "retry-first" if opts.first else "retry-all"

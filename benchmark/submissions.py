@@ -1,4 +1,5 @@
 """Submit bounded, independent calls. Only isolation.slot admits actual work."""
+import argparse
 from contextlib import contextmanager, suppress
 from itertools import count
 import multiprocessing as mp
@@ -10,6 +11,26 @@ import time
 import traceback
 
 import isolation
+
+
+DEFAULT_WAIT = 600
+MEASURE_WAIT = 1800
+MAX_WAIT = 86400
+
+
+def add_wait(parser, *, measurements=False):
+    def seconds(text):
+        value = float(text)
+        if not 0 <= value <= MAX_WAIT:
+            raise argparse.ArgumentTypeError(f"Choose a queue wait from 0 to {MAX_WAIT} seconds")
+        return value
+
+    defaults = str(DEFAULT_WAIT)
+    if measurements:
+        defaults += f", {MEASURE_WAIT} for measurements"
+    parser.add_argument("--wait", type=seconds, metavar="SECONDS",
+                        default=None if measurements else DEFAULT_WAIT,
+                        help=f"Maximum wait per queue admission (0 to {MAX_WAIT} seconds, default {defaults})")
 
 
 def jobs(text):
