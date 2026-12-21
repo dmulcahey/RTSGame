@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Threading;
 using System.Collections.Generic;
 using static Crossing.RidgeLayout;
 
@@ -23,7 +24,7 @@ namespace Crossing
             : Wilds ? new[] { NorthLip, (MainY-NorthReach, MainY+SouthReach) }
             : new[] { (MainY-34000, MainY+8000) };
         // Terrain may sample this presentation copy many times per tile.
-        public (int Min,int Max)[] BridgeShores => shores ??= DryGround();
+        public (int Min,int Max)[] BridgeShores => Volatile.Read(ref shores) ?? PublishGeometry(ref shores,DryGround());
 
         public static bool DecksOverlap(int a,int b) =>
             Math.Abs((long)a-b) < BridgeHalfWidth*2;
@@ -63,7 +64,7 @@ namespace Crossing
         // Sorted, disjoint centre intervals. Only compute them once for this
         // immutable map. A client receives a copy, never the authoritative array.
         private (int Min,int Max)[]? bridgeRuns;
-        private (int Min,int Max)[] FreeRuns => bridgeRuns ??= ClearBridgeRuns();
+        private (int Min,int Max)[] FreeRuns => Volatile.Read(ref bridgeRuns) ?? PublishGeometry(ref bridgeRuns,ClearBridgeRuns());
         public (int Min,int Max)[] BridgeRanges(int span)
         {
             if (!Wilds || span<2 || span>=SpanCount || !FreePlacement && span>=LegacyMaxPassages)

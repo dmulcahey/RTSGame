@@ -3,6 +3,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 
 namespace Crossing
 {
@@ -156,6 +157,130 @@ namespace Crossing
             Refuse<InvalidDataException>(() => new RidgeWatch(record.Capture()));
             Console.WriteLine("PASS Watch v2 AI clock, controls, live isolation, bank-only clips, terminal rewind and fixture rejection");
             ReplayWatchCues();
+            LivePublicationChecks();
+            Scenario.Isolated(InterruptedWatchChecks);
+        }
+
+        private static void InterruptedWatchChecks()
+        {
+            // Recovery can race the next write even if the player never
+            // polls again. A good batch belongs in a diagnostic history.
+            var live = new RidgeWatch(Side.FarShore, RidgeConfig.Standard, RidgeMap.Generate(68231), 7);
+            using var journal = live.StartRecording();
+            live.SpeedTenths = RidgeWatch.Maximum;
+            live.PollLive(RidgeWatch.MaxGap);
+            var good = live.CaptureAfterBatch(journal, recover:true);
+            good.Verify();
+            Require(good.EndTick > live.Tick && live.PollLive(1) == good.EndTick && live.Applied == good.InputCount,
+                "Recovery did not join the unfinished Watch batch");
+            var prior = journal.LastValid();
+            void Interrupt(RidgePhase phase)
+            {
+                if (phase == RidgePhase.Travel) throw new InvalidDataException("Injected Watch interruption");
+            }
+            var match = live.WatchFixture;
+            match.PhaseChanged += Interrupt;
+            try
+            {
+                live.PollLive(RidgeWatch.MaxGap);
+                RejectRecording(live.DrainLive, "unreported worker exception");
+                RejectRecording(() => live.PollLive(1), "unreported polling exception");
+                var saved = live.CaptureAfterBatch(journal, recover:true);
+                saved.Verify();
+                Require(saved.EndTick == prior.EndTick && saved.InputCount == prior.InputCount &&
+                    saved.FinalFingerprint == prior.FinalFingerprint, "Recovery certified a partial Watch tick");
+            }
+            finally { match.PhaseChanged -= Interrupt; }
+            Console.WriteLine("PASS Watch failure keeps completed history and rejects a partial worker step");
+        }
+
+        private static void LivePublicationChecks()
+        {
+            static RidgeWatch Open() => new RidgeWatch(Side.FarShore, RidgeConfig.Standard, RidgeMap.Generate(68231), 7);
+            var reference = Open();
+            var live = Open();
+            using var baseline = reference.StartRecording();
+            using var capture = live.StartRecording();
+            const long first = (1_000_000 + Duel.Rate - 1) / Duel.Rate;
+            Require(reference.Advance(first) == 1 && live.Advance(first) == 1, "Watch opening grant");
+            int tick = live.Tick, applied = live.Applied;
+            bool refused = false;
+            try { live.CaptureAfterBatch(baseline, recover:true); }
+            catch (InvalidOperationException) { refused = true; }
+            Require(refused, "Watch captured another match's history");
+            var expected = baseline.Capture();
+            var west = SeatPacket(reference.Observe(0));
+            var east = SeatPacket(reference.Observe(1));
+            var retained = live.Observe(0);
+            var match = live.WatchFixture;
+            using var entered = new ManualResetEventSlim();
+            using var resume = new ManualResetEventSlim();
+            var timeout = TimeSpan.FromSeconds(15);
+            int owner = Environment.CurrentManagedThreadId;
+            void Hold(RidgePhase phase)
+            {
+                if (phase != RidgePhase.Clock) return;
+                Require(owner != Environment.CurrentManagedThreadId, "Watch ran the batch on the desk");
+                entered.Set();
+                Require(resume.Wait(timeout), "Watch worker never released");
+            }
+            // Switch lenses, change speed and pin an issue while live inputs
+            // are already changing. A hold cannot borrow the next generation.
+            const int grant = 100_000, slices = 5, slice = 10_000;
+            match.PhaseChanged += Hold;
+            try
+            {
+                live.SpeedTenths = reference.SpeedTenths = RidgeWatch.Maximum;
+                Require(live.PollLive(grant) == 0 && entered.Wait(timeout), "Watch worker never entered");
+                live.SpeedTenths = RidgeWatch.Minimum;
+                for (int i = 0; i < slices; i++)
+                {
+                    Require(live.PollLive(slice) == 0 && live.Tick == tick && live.Applied == applied &&
+                        live.Display(RidgeWatch.All).Tick == tick &&
+                        west.SequenceEqual(SeatPacket(live.Observe(0))) &&
+                        east.SequenceEqual(SeatPacket(live.Observe(1))) &&
+                        live.Display(i % 2).Tick == tick, "Watch exposed an unpublished tick");
+                }
+                Require(live.PauseForIssue(capture), "Watch hold during a live batch");
+            }
+            finally
+            {
+                resume.Set();
+                live.DrainLive();
+                match.PhaseChanged -= Hold;
+            }
+            Require(live.PollLive(long.MaxValue) == 0 && live.Tick == tick && live.Applied == applied &&
+                match.Tick > tick, "Watch hold moved the desk");
+            var temp = Directory.CreateTempSubdirectory("crossing-watch-publication-");
+            try
+            {
+                string home = PhysicalFolder(temp);
+                var local = new MatchLibrary(Path.Combine(home, "library"));
+                string id = live.CaptureIssue(local, 0, tick, applied).GetAwaiter().GetResult() ??
+                    throw new InvalidOperationException("Watch refused held publication");
+                var note = new MatchIssue(live.Display(0), 0, Array.Empty<int>(), 0, IssueTest.None, applied);
+                local.FinishIssue(id, note, item => JsonSerializer.Serialize(item,
+                    new JsonSerializerOptions { IncludeFields=true, IgnoreReadOnlyProperties=true }));
+                var saved = RecordedMatch.Decode(File.ReadAllBytes(Path.Combine(home, MatchLibrary.IssueFolder, id, "match.rcm")));
+                saved.Verify();
+                Require(saved.EndTick == tick && saved.InputCount == applied &&
+                    saved.FinalFingerprint == expected.FinalFingerprint, "Watch issue included future actions");
+            }
+            finally { temp.Delete(true); }
+            live.ResumeAfterIssue();
+            Require(live.PollLive(0) == 0 && live.Tick == tick, "Watch charged time returning from an issue");
+            int fast = reference.Advance(grant);
+            reference.SpeedTenths = RidgeWatch.Minimum;
+            int slow = reference.Advance(slices * slice + 2);
+            int published = live.PollLive(1);
+            live.DrainLive();
+            Require(published == fast && live.PollLive(1) == slow && slow > 0 && live.Applied == reference.Applied &&
+                live.Tick == reference.Tick && west.SequenceEqual(SeatPacket(retained)) &&
+                baseline.Capture().Encode().SequenceEqual(capture.Capture().Encode()), "Watch lost credit or changed history");
+            capture.Dispose();
+            Require(!live.CanCaptureLiveIssue(capture) && !live.PauseForIssue(capture),
+                "Detached Watch recorder retained access");
+            Console.WriteLine("PASS Live Watch held batch, seat publication, exact issue cursor, speed credit and detach");
         }
 
         private static void LiveWatchIssueChecks(RidgeWatch live, MatchRecording capture, RecordedMatch match)

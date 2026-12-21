@@ -38,7 +38,7 @@ namespace Crossing
             {
                 try
                 {
-                    var history=capture.Capture();
+                    var history=watch!.CaptureAfterBatch(capture);
                     string winner=view.Winner==2 ? "Draw" : view.Winner==0 ? "West won" : "East won";
                     string title=$"AI match · Ridge {view.Layout.Code} · {winner}";
                     writingReplay=Task.Run(()=>
@@ -68,7 +68,7 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
                 double before = Time.realtimeSinceStartupAsDouble;
 #endif
-                bool changed = watch.Advance(micros)>0 || watch.Applied!=applied;
+                bool changed = (watch.Playback ? watch.Advance(micros) : watch.PollLive(micros))>0 || watch.Applied!=applied;
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
                 double advanced = Time.realtimeSinceStartupAsDouble;
                 watchStepMs = (advanced-before)*1000;
@@ -83,13 +83,25 @@ namespace Crossing
                 // runner owns the archive and checks it at the pinned tick.
                 if (watch.LiveStop != int.MaxValue)
                 {
-                    if (audienceCapture?.Error != null) throw new InvalidOperationException(audienceCapture.Error);
+                    if (watch.RecordingError != null) throw new InvalidOperationException(watch.RecordingError);
                     return true;
                 }
 #endif
             }
-            catch(Exception e) when (watch.Playback) { ReplayFault(e); return false; }
-            if(audienceCapture?.Error!=null)
+            catch(Exception e)
+            {
+                if(watch.Playback) ReplayFault(e);
+                else
+                {
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                    if(watch.LiveStop!=int.MaxValue) throw;
+#endif
+                    ExitWatch();
+                    Notice(e.Message);
+                }
+                return false;
+            }
+            if(audienceCapture!=null && watch.RecordingError!=null)
             {
                 WatchNote("The replay could not be recorded. Live play continues.");
                 audienceCapture.Dispose();

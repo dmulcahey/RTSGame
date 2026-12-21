@@ -372,8 +372,8 @@ class WatchTests(unittest.TestCase):
         self.frames = self.folder / "frames.csv"
         self.frames.write_text(
             "cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,"
-            "stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events\n" +
-            "".join(f"{c},{n},{n+1},{n/30},{n},{100*c+n},11,5,4,{7 if n == 12 else 0},0,1,2,4,2,3,90,2\n"
+            "stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs\n" +
+            "".join(f"{c},{n},{n+1},{n/30},{n},{100*c+n},11,5,4,{7 if n == 12 else 0},0,1,2,4,2,3,90,2,.4,.6,3\n"
                     for c in range(4) for n in range(59)))
 
     def test_incomplete_gpu_coverage_and_transient_memory(self):
@@ -402,8 +402,29 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(slow["over100ms"], 2)
         self.assertEqual(slow["ticksPerPoll"]["max"], 10)
         self.assertAlmostEqual(slow["stepMs"]["mean"], 1)
+        self.assertEqual(slow["publications"], 2)
+        self.assertAlmostEqual(slow["workerStepMs"]["mean"], .4)
+        repeat = dict(rows[-1], tick=rows[-2]["tick"])
+        with self.assertRaisesRegex(ValueError, "Repeated Watch report"):
+            watch.live_windows(rows[:-1] + [repeat], rate=1, speed=80)
+        repeat.update(workerStepMs=0, workerReportMs=0, publishMs=0)
+        held = watch.live_windows(rows[:-1] + [repeat], rate=1, speed=80)[-1]
+        self.assertEqual(held["publications"], 1)
+        self.assertAlmostEqual(held["workerReportMs"]["mean"], .6)
+        self.assertAlmostEqual(held["publicationsPerSecond"], held["pollsPerSecond"] / 2)
+        # Keep the preceding minute's final publication through a repeated report.
+        pause = dict(repeat, tick=rows[-3]["tick"], wallSeconds=rows[-2]["wallSeconds"])
+        gap = watch.live_windows(rows[:-2] + [pause, rows[-1]], rate=1, speed=80)[-1]
+        self.assertEqual(gap["publications"], 1)
+        self.assertAlmostEqual(gap["publicationIntervalMs"]["max"], 1000 * gap["seconds"], places=3)
+        silent = watch.live_windows(rows[:-2] + [pause, dict(pause, wallSeconds=rows[-1]["wallSeconds"])],
+                                    rate=1, speed=80)[-1]
+        self.assertEqual(silent["publicationsPerSecond"], 0)
+        self.assertIsNone(silent["publicationIntervalMs"])
+        self.assertIsNone(silent["workerStepMs"])
         for field, value in (("tick", "0"), ("wallSeconds", "nan"), ("wallSeconds", "0"),
-                             ("stepMs", "-1"), ("reportMs", "inf")):
+                             ("stepMs", "-1"), ("reportMs", "inf"), ("workerStepMs", "nan"),
+                             ("workerReportMs", "-.2"), ("publishMs", ".9")):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 watch.live_windows(rows[:-1] + [dict(rows[-1], **{field: value})], rate=1, speed=80)
 

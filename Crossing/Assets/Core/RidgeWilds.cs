@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Threading;
 using static Crossing.RidgeLayout;
 
 namespace Crossing
@@ -158,9 +159,9 @@ namespace Crossing
             (int R,int N,int W,int D) pocket;
             if(id<2)
             {
-                valleyCuts??=FeederWoods ? new[]{ValleyCut(0),FeederWood(0),FeederWood(1)}
-                                         : new[]{ValleyCut(0),ValleyCut(1)};
-                pocket=valleyCuts[id==1 && FeederWoods ? 1+seat : id];
+                var cuts=Volatile.Read(ref valleyCuts) ?? PublishGeometry(ref valleyCuts,
+                    FeederWoods ? new[]{ValleyCut(0),FeederWood(0),FeederWood(1)} : new[]{ValleyCut(0),ValleyCut(1)});
+                pocket=cuts[id==1 && FeederWoods ? 1+seat : id];
             }
             else if(id==2)
                 pocket=(WildRange(90,33000,39000),WildRange(91,117000,132000),

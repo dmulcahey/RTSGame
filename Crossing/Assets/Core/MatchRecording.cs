@@ -58,7 +58,9 @@ namespace Crossing
     public sealed partial class Duel
     {
         private MatchRecording? recording;
-        internal MatchRecording? Recording => recording;
+        // A live Watch draft can check attachment while the worker advances.
+        // Read the identity only. Recording contents require exclusive ownership.
+        internal MatchRecording? Recording => System.Threading.Volatile.Read(ref recording);
         // Source provenance follows a restored match, even if it is recorded
         // again without any further fixture edits. Neither field affects play.
         private bool stagedSource;
@@ -101,7 +103,7 @@ namespace Crossing
 
         internal void Unlink(MatchRecording owner)
         {
-            if (recording == owner) recording = null;
+            System.Threading.Interlocked.CompareExchange(ref recording,null,owner);
         }
 
         internal bool CanWatch => audience != null;
@@ -124,6 +126,7 @@ namespace Crossing
         private int size;
         private bool closed;
         public string? Error { get; private set; }
+        internal bool Records(Duel? match) => game == match;
         public int InputCount => inputs.Count;
         public MatchInput Input(int index)
         {

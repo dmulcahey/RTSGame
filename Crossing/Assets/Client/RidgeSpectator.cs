@@ -39,6 +39,8 @@ namespace Crossing
         private void EndWatch()
         {
             if (watch==null) return;
+            try { watch.DrainLive(); }
+            catch(Exception e) { Notice(e.Message); }
             audienceCapture?.Dispose();
             audienceCapture=null;
             writingReplay=null; // Retire still drains any pending save.
@@ -128,7 +130,7 @@ namespace Crossing
             long stamp=(long)(time*1000000);
             // Bound catch-up after suspension. Neither the game tick nor
             // Unity's timeScale changes when the observer moves the slider.
-            long micros=lastFrame==0 ? 0 : Math.Min(250000,Math.Max(0,stamp-lastFrame));
+            long micros=lastFrame==0 ? 0 : Math.Min(RidgeWatch.MaxGap,Math.Max(0,stamp-lastFrame));
             lastFrame=stamp;
             if(sampledAt==0) { sampledAt=time; sampledTick=watch.Tick; }
             if(!AdvanceWatch(micros)) return;

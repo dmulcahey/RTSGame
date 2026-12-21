@@ -42,6 +42,10 @@ def live_windows(group, rate, speed):
     """Assign each whole update to its starting game minute. Include the last crossing frame."""
     windows = []
     first = 8  # post-load boundary shared with the steady throughput measurement
+    # Keep the last publication across minute boundaries. Count complete
+    # intervals inside the steady sample only, even when a poll repeats.
+    last_publication = (float(group[first]["wallSeconds"]) if first < len(group) and
+                        int(group[first]["tick"]) > int(group[first-1]["tick"]) else None)
     while first < len(group) - 1:
         start = group[first]
         tick = int(start["tick"])
@@ -61,8 +65,29 @@ def live_windows(group, rate, speed):
         for field in ("stepMs", "reportMs", "updateMs", "presentMs", "submitMs"):
             samples = [float(r[field]) for r in rows]
             phases[field] = dict(summary(samples), mean=round(sum(samples) / len(samples), 4))
+        # A publication can contain several ticks. A repeated view has
+        # no completed batch and must not dilute the worker distribution.
+        published, gaps = [], []
+        for count, row in zip(steps, rows):
+            times = tuple(float(row[k]) for k in ("workerStepMs", "workerReportMs", "publishMs"))
+            require(all(isfinite(t) and t >= 0 for t in times), "Invalid worker timing")
+            if count:
+                require(times[2] > 0 and times[0] + times[1] <= times[2] + .00002,
+                        "Worker phases exceed the publication interval")
+                published.append(times)
+                stamp = float(row["wallSeconds"])
+                if last_publication is not None:
+                    gaps.append(1000 * (stamp - last_publication))
+                last_publication = stamp
+            else:
+                require(not any(times), "Repeated Watch report counted worker time")
+        for i, field in enumerate(("workerStepMs", "workerReportMs", "publishMs")):
+            samples = [p[i] for p in published]
+            phases[field] = dict(summary(samples), mean=round(sum(samples) / len(samples), 4)) if samples else None
         windows.append(dict(minute=minute, fromTick=tick, throughTick=int(rows[-1]["tick"]),
-                            seconds=elapsed, polls=len(rows), pollsPerSecond=len(rows) / elapsed,
+                            seconds=elapsed, polls=len(rows), publications=len(published), pollsPerSecond=len(rows) / elapsed,
+                            publicationsPerSecond=len(published) / elapsed,
+                            publicationIntervalMs=summary(gaps) if gaps else None,
                             requestedX=speed / 10, achievedX=sum(steps) / (rate * elapsed),
                             pollIntervalMs=summary(dt), ticksPerPoll=summary(steps),
                             over33ms=sum(d > 1000/30 for d in dt), over100ms=sum(d > 100 for d in dt),
@@ -143,7 +168,8 @@ def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed):
     return dict(cycles=results, memory=counters, notes=[
         "Offscreen camera, audio disabled. No displayed FPS measurement.",
         "Windows include whole frame intervals after load. presentMs is LateUpdate preparation. updateMs includes stepMs and reportMs.",
-        "Null timing means under 90% positive unique coverage. Poll tick is not source tick.",
+        "Worker timings cover completed batches only. publishMs runs from scheduling to visibility, including both worker phases.",
+        "Null native timing means under 90% positive unique coverage. Poll tick is not source tick.",
         "Persistent idle growth is a lead only. Confirm retention with snapshots."])
 
 

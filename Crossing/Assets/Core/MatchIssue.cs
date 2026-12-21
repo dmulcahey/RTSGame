@@ -70,7 +70,7 @@ namespace Crossing
         // transport to a running game nor records a player's Pause command.
         public bool CanCaptureLiveIssue(MatchRecording? owner) =>
             live != null && Tick > 0 && !Finished && !live.StagedSource &&
-            owner != null && owner == live.Recording && owner.Error == null;
+            owner != null && owner == live.Recording && RecordingError == null;
 
         public bool PauseForIssue(MatchRecording? owner)
         {
@@ -95,7 +95,12 @@ namespace Crossing
             RecordedMatch source;
             // The player can close the draft and resume before disk I/O ends.
             // Freeze the owned history on this thread, leaving its recorder attached.
-            try { source = archive ?? game.Recording!.Capture(); }
+            try
+            {
+                if(archive!=null) source=archive;
+                else if(game.Recording is MatchRecording owner) source=CaptureAfterBatch(owner);
+                else return Task.FromResult<string?>(null);
+            }
             catch (Exception e) { return Task.FromException<string?>(e); }
             return Task.Run<string?>(() => library.StageIssue(
                 tick == source.EndTick && applied == source.InputCount ? source :

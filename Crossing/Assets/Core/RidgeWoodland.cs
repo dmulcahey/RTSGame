@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Threading;
 using System.Collections.Generic;
 using static Crossing.RidgeLayout;
 
@@ -10,7 +11,8 @@ namespace Crossing
         // One public roll per survey. Match and observer overlays can remove
         // these rectangles, never move them or resample the other bank.
         private WoodPair[]? estuaryLots;
-        private WoodPair[] EstuaryGroves=>Survey.estuaryLots??=Survey.PlantWoods();
+        private WoodPair[] EstuaryGroves=>Volatile.Read(ref Survey.estuaryLots) ??
+            PublishGeometry(ref Survey.estuaryLots,Survey.PlantWoods());
 
         private readonly struct WoodPair
         {

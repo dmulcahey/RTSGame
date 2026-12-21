@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading.Tasks;
 
 namespace Crossing
 {
@@ -31,7 +32,8 @@ namespace Crossing
 #endif
 #if CROSSING_DIAGNOSTICS
         public string RulesDigest => game.Config.Digest;
-        public DuelView PrivateReport(int seat) => game.View(seat);
+        public DuelView PrivateReport(int seat) => advancing==null ? game.View(seat) :
+            throw new InvalidOperationException("Wait for the final Watch publication.");
         // Pin the last observation to the same tick even if multiple steps are
         // due in that final frame. The diagnostic cycle ends at this boundary.
         public int LiveStop { get; set; } = int.MaxValue;
@@ -44,13 +46,13 @@ namespace Crossing
         private long credit;
         private int speed = Minimum;
         private bool paused;
-        public int Tick => game.Tick;
-        public int Winner => game.Winner;
+        public int Tick => shown?.AllView.Tick ?? game.Tick;
+        public int Winner => shown?.AllView.Winner ?? game.Winner;
         public bool Playback => archive != null;
         public int StartTick => archive?.StartTick ?? 0;
         public int EndTick => archive?.EndTick ?? Tick;
-        public int Applied => cursor?.Applied ?? game.Recording?.InputCount ?? 0;
-        public bool CanWatchAll => game.CanWatch;
+        public int Applied => shown?.Applied ?? cursor?.Applied ?? game.Recording?.InputCount ?? 0;
+        public bool CanWatchAll => shown!=null || game.CanWatch;
         public int FirstAtTick => archive?.Position(Tick,true) ?? Applied;
         public int LastAtTick => archive?.Position(Tick) ?? Applied;
         public bool CanPractice => archive?.Staged == false && game.BothReady && game.Tick>0 && game.Winner<0;
@@ -83,7 +85,7 @@ namespace Crossing
 
         public MatchRecording StartRecording()
         {
-            if (Playback || Tick != 0) throw new InvalidOperationException("Start recording when opening a live match.");
+            if (Playback || shown!=null || Tick != 0) throw new InvalidOperationException("Start recording when opening a live match.");
             return game.Record(watch:true);
         }
 
@@ -129,6 +131,7 @@ namespace Crossing
 
         public int Advance(long elapsedMicros)
         {
+            if (shown!=null) throw new InvalidOperationException("Live Watch owns the game.");
             if (elapsedMicros < 0) throw new ArgumentOutOfRangeException(nameof(elapsedMicros));
             if (paused) return 0;
             int before = game.Tick;
@@ -148,7 +151,14 @@ namespace Crossing
                 if (steps > 0) PlayTo((int)Math.Min(EndTick, before + steps));
                 return game.Tick - before;
             }
-            while (credit >= TickCost && game.Winner < 0)
+            RunTicks(credit/TickCost);
+            credit-=(game.Tick-before)*TickCost;
+            return game.Tick-before;
+        }
+
+        private void RunTicks(long count)
+        {
+            while (count-- > 0 && game.Winner < 0)
             {
 #if CROSSING_DIAGNOSTICS
                 if (game.Tick >= LiveStop) break;
@@ -160,17 +170,145 @@ namespace Crossing
 #else
                 game.WatchTick();
 #endif
-                credit -= TickCost;
 #if CROSSING_PROBE
                 if(Probe.Failed) break;
 #endif
             }
-            return game.Tick - before;
+        }
+
+        // The worker is the only Duel reader or writer during a live batch.
+        // The desk can keep the previous generation and change perspective
+        // without touching the in-progress roster, history or event queues.
+        private sealed class Publication
+        {
+            internal readonly DuelView AllView, West, East;
+            internal readonly int Applied;
+            internal readonly string? Error;
+#if CROSSING_DIAGNOSTICS
+            internal readonly string? Verified;
+            internal double StepMs, ReportMs;
+#endif
+            internal Publication(RidgeWatch watch, MatchRecording? journal)
+            {
+                var match=watch.game;
+                AllView=match.WatchReport(All);
+                West=match.WatchReport(0);
+                East=match.WatchReport(1);
+                Applied=journal?.InputCount??0;
+                Error=journal?.Error;
+#if CROSSING_DIAGNOSTICS
+                if(watch.VerifyDisplay) Verified=RecordedMatch.Hex(MatchRecording.Fingerprint(match));
+#endif
+            }
+
+            internal DuelView View(int pov) => pov switch
+            {
+                All => AllView, 0 => West, 1 => East,
+                _ => throw new ArgumentOutOfRangeException(nameof(pov))
+            };
+        }
+
+        // Bound a grant by the existing focus-loss allowance. Carry every
+        // fractional tick and any work still due across rate changes.
+        public const long MaxGap=250000;
+        private Publication? shown;
+        private Task<Publication>? advancing;
+        private int batch;
+        public string? RecordingError => shown!=null ? shown.Error : game.Recording?.Error;
+
+#if CROSSING_DIAGNOSTICS
+        public bool VerifyDisplay { get; set; }
+        public string DisplayFingerprint => shown==null ? RecordedMatch.Hex(MatchRecording.Fingerprint(game)) :
+            shown.Verified ?? throw new InvalidOperationException("Display verification was not enabled.");
+        private long scheduled;
+        public double WorkerStepMs { get; private set; }
+        public double WorkerReportMs { get; private set; }
+        public double PublishMs { get; private set; }
+        private static long Stamp() => System.Diagnostics.Stopwatch.GetTimestamp();
+        private static double Ms(long ticks) => 1000.0*ticks/System.Diagnostics.Stopwatch.Frequency;
+#endif
+
+        private Publication Produce()
+        {
+            // A failed recorder detaches itself. Retain its error for the
+            // returning frame, without handing mutable history to the reader.
+            var journal=game.Recording;
+#if CROSSING_DIAGNOSTICS
+            long start=Stamp();
+#endif
+            RunTicks(batch);
+#if CROSSING_DIAGNOSTICS
+            long stepped=Stamp();
+#endif
+            var ready=new Publication(this,journal);
+#if CROSSING_DIAGNOSTICS
+            ready.StepMs=Ms(stepped-start);
+            ready.ReportMs=Ms(Stamp()-stepped);
+#endif
+            return ready;
+        }
+
+        // An explicit capture can wait for ownership, but must never present
+        // that future tick. Leaving the desk also joins before closing history.
+        public void DrainLive() => advancing?.GetAwaiter().GetResult();
+
+        // The desk owns the recorder only between batches. A diagnostic
+        // failure retains the last completed batch, even if it has not been
+        // shown. If the worker failed, only sealed marks can be trusted.
+        public RecordedMatch CaptureAfterBatch(MatchRecording owner, bool recover=false)
+        {
+            if(!owner.Records(live)) throw new InvalidOperationException("Foreign Watch history.");
+            try { DrainLive(); }
+            catch(Exception) when(recover) { return owner.LastValid(); }
+            if(recover && owner.Error!=null) return owner.LastValid();
+            return owner.Capture();
+        }
+
+        public int PollLive(long elapsedMicros)
+        {
+            if(Playback) throw new InvalidOperationException("Playback uses a cursor.");
+            if(elapsedMicros<0) throw new ArgumentOutOfRangeException(nameof(elapsedMicros));
+#if CROSSING_DIAGNOSTICS
+            WorkerStepMs=WorkerReportMs=PublishMs=0;
+#endif
+            if(paused || elapsedMicros==0 || Finished) return 0;
+            credit=checked(credit+elapsedMicros*speed*Duel.Rate);
+            int before=Tick;
+            if(advancing!=null)
+            {
+                if(!advancing.IsCompleted) return 0;
+                // A fault must remain visible to recovery. Never certify the
+                // partly mutated game if a scheduled tick failed.
+                shown=advancing.GetAwaiter().GetResult();
+                advancing=null;
+#if CROSSING_DIAGNOSTICS
+                WorkerStepMs=shown.StepMs;
+                WorkerReportMs=shown.ReportMs;
+                PublishMs=Ms(Stamp()-scheduled);
+#endif
+            }
+            if(!Finished && credit>=TickCost)
+            {
+                batch=(int)Math.Min(credit/TickCost,MaxGap*Maximum*Duel.Rate/TickCost);
+#if CROSSING_DIAGNOSTICS
+                batch=Math.Min(batch,Math.Max(0,LiveStop-Tick));
+#endif
+                if(batch>0)
+                {
+                    shown??=new Publication(this,game.Recording);
+                    credit-=batch*TickCost;
+#if CROSSING_DIAGNOSTICS
+                    scheduled=Stamp();
+#endif
+                    advancing=Task.Run(Produce);
+                }
+            }
+            return Tick-before;
         }
 
         // Both surveys update even when neither is on screen. These reads must
         // leave the active perspective and its presentation cutoff untouched.
-        public DuelView Observe(int pov) => Report(game, pov);
+        public DuelView Observe(int pov) => shown?.View(pov) ?? Report(game, pov);
 
         private static DuelView Report(Duel match, int pov)
         {
@@ -183,7 +321,12 @@ namespace Crossing
         }
 
         private readonly Lens lens = new Lens();
-        public DuelView Display(int pov) => lens.Read(game, pov);
+        public DuelView Display(int pov)
+        {
+            if(shown==null) return lens.Read(game,pov);
+            var report=shown.View(pov);
+            return lens.Cut(report.WithEvents(report.Events),pov);
+        }
 
         internal sealed class Lens
         {
@@ -200,9 +343,9 @@ namespace Crossing
                 match.BeginWatchSightings();
             }
 
-            internal DuelView Read(Duel match, int pov)
+            internal DuelView Read(Duel match,int pov) => Cut(Report(match,pov),pov);
+            internal DuelView Cut(DuelView report,int pov)
             {
-                var report = Report(match, pov);
                 // Serial numbers are local to the incoming stream. Full and
                 // west share report.Seat but can have different histories.
                 if (current != pov)

@@ -404,6 +404,7 @@ namespace Crossing
                 library=new MatchLibrary(Path.Combine(home,"RidgeMatches"));
                 var player=watch=RidgeWatch.LiveControl(side,board,starts);
                 var recorder=audienceCapture=player.StartRecording();
+                player.VerifyDisplay=true;
                 player.Advance(step);
                 SwitchReport(RidgeWatch.All);
                 SetWatchSpeed(speed);
@@ -469,7 +470,7 @@ namespace Crossing
                     archive.Verify();
                     if (note.tick!=tick || note.applied!=applied || note.viewer!=viewer || !note.replay || note.paused ||
                         note.description!=draft.Text || note.sourceSha256!=WatchDigest(bytes) ||
-                        archive.EndTick!=tick || archive.InputCount!=applied || archive.FinalFingerprint!=recorder.Capture().FinalFingerprint ||
+                        archive.EndTick!=tick || archive.InputCount!=applied || archive.FinalFingerprint!=player.DisplayFingerprint ||
                         !note.contacts.Select(c=>c.id).SequenceEqual(report.Units.Select(c=>c.Id)) ||
                         File.Exists(Path.Combine(path,"steps.json"))!=test || (note.flight.Length==0)!=test ||
                         note.flight.Length>localSettings[RidgeLocalSettings.History]+localSettings[RidgeLocalSettings.Recovery] ||
@@ -492,13 +493,14 @@ namespace Crossing
                 if (issueDraft==null) throw new InvalidDataException("No live draft to cancel.");
                 Footer(true);
                 Paint();
+                player.DrainLive();
                 recorder.Dispose();
                 WatchUpdate(OpenPoint(false));
                 if (CanOpenIssue || issueDraft!=null || player.PlaybackPaused)
                     throw new InvalidDataException("Lost recording retained live capture access.");
                 // The native player and the managed host use the same archive
                 // format. Exercise the menu writer independently of a capture.
-                var solo=new Duel(Arena.Ridge,side,player.PrivateReport(0).Rival,RidgeConfig.Standard,
+                var solo=new Duel(Arena.Ridge,side,player.Observe(0).Rival,RidgeConfig.Standard,
                     solo:true,survey:board,deployments:starts);
                 using var history=solo.Record(watch:true);
                 var ready=new Directive(Maneuver.Commit,1);

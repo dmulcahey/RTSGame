@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Threading;
 using System.Collections.Generic;
 using static Crossing.RidgeLayout;
 
@@ -15,7 +16,8 @@ namespace Crossing
         private RidgeCoast? coast;
         // The first terrain assembly creates this once. Physical and reported
         // maps share public contours, never a list of occupied berths.
-        public RidgeCoast? Coast=>!Coastal ? null : (Survey.coast??=new RidgeCoast(Survey,WildRange));
+        public RidgeCoast? Coast=>!Coastal ? null : (Volatile.Read(ref Survey.coast) ??
+            PublishGeometry(ref Survey.coast,new RidgeCoast(Survey,WildRange)));
 
         // Upgrade an accepted Frontier or feeder survey explicitly. Loading or
         // changing the density of an older board cannot add a sea to that board.

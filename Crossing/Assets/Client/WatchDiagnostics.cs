@@ -49,13 +49,14 @@ namespace Crossing
             internal int Frame, Tick, Rendered, Collections;
             internal double Wall;
             internal double Step, Read, Update, Present, Submit;
+            internal double WorkerStep, WorkerReport, Publish;
             internal int Contacts, Events;
             internal FrameTiming Native;
             internal long Draws, Triangles;
 
             internal void Write(StreamWriter file, int cycle)
             {
-                file.WriteLine(FormattableString.Invariant($"{cycle},{Frame},{Tick},{Wall:R},{Rendered},{(ulong)Native.frameStartTimestamp},{Native.cpuFrameTime:R},{Native.cpuMainThreadFrameTime:R},{Native.cpuRenderThreadFrameTime:R},{Native.gpuFrameTime:R},{Collections},{Draws},{Triangles},{Step:F5},{Read:F5},{Update:F5},{Present:F5},{Submit:F5},{Contacts},{Events}"));
+                file.WriteLine(FormattableString.Invariant($"{cycle},{Frame},{Tick},{Wall:R},{Rendered},{(ulong)Native.frameStartTimestamp},{Native.cpuFrameTime:R},{Native.cpuMainThreadFrameTime:R},{Native.cpuRenderThreadFrameTime:R},{Native.gpuFrameTime:R},{Collections},{Draws},{Triangles},{Step:F5},{Read:F5},{Update:F5},{Present:F5},{Submit:F5},{Contacts},{Events},{WorkerStep:F5},{WorkerReport:F5},{Publish:F5}"));
             }
         }
 
@@ -165,7 +166,7 @@ namespace Crossing
                 {
                     states.WriteLine("cycle,tick,winner,west,east");
                     memory.WriteLine("cycle,stage,tick,allocated,reserved,monoUsed,collections");
-                    frames.WriteLine("cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,draws,triangles,stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events");
+                    frames.WriteLine("cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,draws,triangles,stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs");
                     // Cycle zero warms shaders and caches. No forced collections.
                     for (int cycle = 0; cycle <= cycles; cycle++)
                     {
@@ -210,6 +211,7 @@ namespace Crossing
                             {
                                 Frame = Time.frameCount, Tick = watch.Tick, Wall = Time.realtimeSinceStartupAsDouble,
                                 Step = watchStepMs, Read = watchReadMs, Update = (updated - begin) * 1000,
+                                WorkerStep = watch.WorkerStepMs, WorkerReport = watch.WorkerReportMs, Publish = watch.PublishMs,
                                 Present = (prepared - updated) * 1000, Submit = (submittedAt - prepared) * 1000,
                                 Contacts = view!.Units.Length, Events = view.Events.Length,
                                 Rendered = rendered, Native = valid ? timing[0] : default,
@@ -217,7 +219,7 @@ namespace Crossing
                             };
                             if (watch.Tick >= nextProgress)
                             {
-                                Debug.Log(FormattableString.Invariant($"Watch cycle={cycle} tick={watch.Tick} applied={watch.Applied} contacts={view.Units.Length} stepMs={watchStepMs:F2} wall={submittedAt:F3}"));
+                                Debug.Log(FormattableString.Invariant($"Watch cycle={cycle} tick={watch.Tick} applied={watch.Applied} contacts={view.Units.Length} stepMs={watchStepMs:F2} workerStepMs={watch.WorkerStepMs:F2} workerReportMs={watch.WorkerReportMs:F2} wall={submittedAt:F3}"));
                                 nextProgress += Duel.Rate * 60;
                             }
                             if (used == samples.Length && watch.Tick < target && watch.Winner < 0)

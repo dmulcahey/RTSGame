@@ -81,6 +81,12 @@ namespace Crossing
     // a PRNG stream, a home marker or the server's generation seed.
     public sealed partial class RidgeMap
     {
+        // Published reports can share a survey with a running AI match.
+        // Build cold geometry privately and publish complete immutable rows.
+        // A second simultaneous reader always receives the winning instance.
+        private static T PublishGeometry<T>(ref T? slot,T value) where T:class =>
+            System.Threading.Interlocked.CompareExchange(ref slot,value,null) ?? value;
+
         public const int Version = 7, LandFields = 64;
         // Keep capacity in field 64. A zero offset in field 65 represents
         // the original crossing interval on every pre-spacing survey.

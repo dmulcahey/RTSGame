@@ -12,18 +12,23 @@ namespace Crossing
     internal sealed partial class DuelDesk
     {
         // Preserve the bytes before verification so a divergence remains reproducible.
-        private void PreserveWatch(string file)
+        private void PreserveWatch(string file, bool recover=false)
         {
             var recording = audienceCapture;
             if (recording == null) return;
+            var player = watch ?? throw new InvalidOperationException("Recorder without a live Watch.");
             audienceCapture = null;
             using (recording)
             {
                 var path = Path.Combine(Setting("OUTPUT"), file);
-                File.WriteAllBytes(path, recording.Capture().Encode());
+                var history = player.CaptureAfterBatch(recording, recover);
+                File.WriteAllBytes(path, history.Encode());
+                if (recover)
+                    Debug.Log($"Watch failure displayed {player.Tick}/{player.Applied}, saved {history.EndTick}/{history.InputCount}.");
                 var match = RecordedMatch.Decode(File.ReadAllBytes(path));
                 match.Verify();
-                if (match.EndTick != watch?.Tick || match.InputCount != recording.InputCount)
+                if (!recover && (match.EndTick != player.Tick || match.InputCount != player.Applied ||
+                    match.InputCount != recording.InputCount))
                     throw new InvalidDataException("Watch recording missed the final position.");
             }
         }
@@ -51,7 +56,7 @@ namespace Crossing
                     catch (Exception failure)
                     {
                         Debug.LogException(failure);
-                        try { PreserveWatch("failed.rcm"); }
+                        try { PreserveWatch("failed.rcm", recover:true); }
                         catch (Exception save) { Debug.LogException(save); }
                         Application.Quit(2);
                         break;

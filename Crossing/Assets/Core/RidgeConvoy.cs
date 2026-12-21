@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Threading;
 using System.Collections.Generic;
 using static Crossing.RidgeLayout;
 
@@ -168,12 +169,13 @@ namespace Crossing
             }
         }
 
-        private ClearanceLayer[]? convoyWalls;
+        private ClearanceLayer?[]? convoyWalls;
         internal ClearanceLayer ConvoyWalls(Hull kind,bool aligned=false)
         {
             int index = (int)kind*2 + (aligned ? 1 : 0);
-            var cache = convoyWalls ??= new ClearanceLayer[((int)RidgeDesigns.Last + 1)*2];
-            if (cache[index] is { } prior) return prior;
+            var cache = Volatile.Read(ref convoyWalls) ??
+                PublishGeometry(ref convoyWalls,new ClearanceLayer?[((int)RidgeDesigns.Last + 1)*2]);
+            if (Volatile.Read(ref cache[index]) is { } prior) return prior;
             int hx = WorldScale ? Scale.Wall(kind) : Scale.Radius(kind), hy = hx;
             if (aligned)
             {
@@ -183,8 +185,9 @@ namespace Crossing
             }
             // Hulls with the same resolved clearance share an immutable
             // layer of this map. A new survey, site or deck gets a new cache.
-            foreach(var layer in cache)
-                if(layer!=null && layer.HalfX==hx && layer.HalfY==hy) return cache[index]=layer;
+            for(int slot=0;slot<cache.Length;slot++)
+                if(Volatile.Read(ref cache[slot]) is { } layer && layer.HalfX==hx && layer.HalfY==hy)
+                    return PublishGeometry(ref cache[index],layer);
             var result = new (int,int,int,int)[walls.Length + 4];
             // MovementWalls places already inflated foundations, deposits
             // and supports between bare terrain and water/deck closures.
@@ -202,7 +205,7 @@ namespace Crossing
             result[i++] = (right - hx + 1,Top,right,Bottom);
             result[i++] = (left,Top,right,Top + hy - 1);
             result[i] = (left,Bottom - hy + 1,right,Bottom);
-            return cache[index]=new ClearanceLayer(hx,hy,result);
+            return PublishGeometry(ref cache[index],new ClearanceLayer(hx,hy,result));
         }
     }
 
