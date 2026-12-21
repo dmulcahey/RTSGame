@@ -146,6 +146,28 @@ namespace Crossing
             v.Units=new[]{eye};
             eye.X=a; eye.Y=y;
             Require(RidgeVision.Current(v,b,y),"Downhill sight lost");
+            // Reconstruct a sight radius independently of the bounded query.
+            // Change eligibility without advancing time or replacing the array.
+            var observers=new RidgeVision.Observers(v);
+            Require(observers.Next(out var source) && source.Id==eye.Id && source.Elevated &&
+                !observers.Next(out _),"Observer list lost the only patrol or retained a dead relay");
+            int radius=RidgeAdvance.Sight(v,eye);
+            int limit=RidgeTactics.MaximumSight(v.Config,radius);
+            foreach(int step in new[]{radius-1,radius,radius+1,limit-1,limit,limit+1})
+            {
+                int x=a-dir*step;
+                bool visible=step<=RidgeTactics.Sight(v,eye,x,y) && map.FireLine(a,y,x,y);
+                Require(RidgeVision.Current(v,x,y)==visible && source.Covers(v,x,y)==visible,
+                    $"Elevation band changed near {step} on bank {seat}");
+            }
+            int health=eye.Health;
+            eye.Health=0;
+            Require(!RidgeVision.Current(v,b,y),"Lost observer still saw terrain");
+            eye.Health=health;
+            eye.BuildTicks=1;
+            Require(!RidgeVision.Current(v,b,y),"Uncommissioned observer saw terrain");
+            eye.BuildTicks=0;
+            Require(RidgeVision.Current(v,b,y),"Reinstated observer did not recover on the same tick");
             eye.X=b;
             Require(!RidgeVision.Current(v,a,y),"Uphill sight invented");
             var rock=map.Cover(seat,0);

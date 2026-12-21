@@ -49,6 +49,14 @@ namespace Crossing
             this.scale=scale;
             Id=id; Seat=seat; Kind=kind; X=x; Y=y; Heading=heading; WorldScale=worldScale;
             LocalHalfX=halfX; LocalHalfY=halfY;
+            // Ordinary combat points and unrotated pads have an exact
+            // identity basis. Keep it distinct from a default (unset) site.
+            if(heading==0)
+            {
+                cosine=1; sine=0;
+                HalfX=halfX; HalfY=halfY;
+                return;
+            }
             double angle=heading*(Math.PI/1800);
             cosine=Math.Round(Math.Cos(angle),10);
             sine=Math.Round(Math.Sin(angle),10);

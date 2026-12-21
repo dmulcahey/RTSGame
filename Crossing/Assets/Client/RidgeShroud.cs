@@ -88,15 +88,15 @@ namespace Crossing
 
             // Keep the exact, seat-authorized sample inputs. A digest cannot
             // stand in for observer membership, optics or a rotated wall.
-            internal readonly List<(int Id,int X,int Y,int Radius,bool Elevated,bool Deployed)> Sources=new();
+            internal readonly List<RidgeVision.Source> Sources=new();
 
             internal bool RefreshSources(DuelView v,int left,int bottom)
             {
                 int count=0;
                 bool changed=false;
-                void Add(int id,int x,int y,int radius,bool elevated,bool deployed=false)
+                var observers=new RidgeVision.Observers(v);
+                while(observers.Next(out var source))
                 {
-                    var source=(id,x,y,radius,elevated,deployed);
                     if(count==Sources.Count)
                     {
                         Sources.Add(source);
@@ -105,32 +105,24 @@ namespace Crossing
                     else
                     {
                         var old=Sources[count];
-                        if(!changed && (old.Id!=id || old.Radius!=radius || old.Elevated!=elevated ||
-                            old.Deployed!=deployed ||
-                            (old.X-left)/Cell!=(x-left)/Cell || (bottom-old.Y)/Cell!=(bottom-y)/Cell))
+                        if(!changed && (old.Id!=source.Id || old.Radius!=source.Radius ||
+                            old.Elevated!=source.Elevated || old.Deployed!=source.Deployed ||
+                            (old.X-left)/Cell!=(source.X-left)/Cell || (bottom-old.Y)/Cell!=(bottom-source.Y)/Cell))
                             changed=true;
                         Sources[count]=source;
                     }
                     count++;
                 }
-                foreach(var c in v.Units)
-                    if(c.Seat==v.Seat && c.Health>0 && c.BuildTicks==0)
-                        Add(c.Id,c.X,c.Y,RidgeAdvance.Sight(v,c),true,c.Kind==Hull.Scout && c.Detail.Deployed);
-                int shop=RidgeActions.ShopVision(v.Own,v.HomeWorks,v.Config,v.Tick);
-                if(shop>0)
-                {
-                    var p=v.HomeWorks.Point(v.Layout,v.Seat);
-                    Add(0,p.X,p.Y,shop,false);
-                }
-                int service=RidgeFeature.Service(v.Seat);
-                if(service<v.Features.Length && v.Features[service].Health>0)
-                {
-                    var p=v.Layout.ServicePoint(v.Seat);
-                    Add(service,p.X,p.Y,RidgeTactics.Ambient(v.Config,v.Tick,v.Config.RelaySight),false);
-                }
                 if(count==Sources.Count) return changed;
                 Sources.RemoveRange(count,Sources.Count-count);
                 return true;
+            }
+
+            private bool Covered(DuelView v,int x,int y)
+            {
+                foreach(var observer in Sources)
+                    if(observer.Covers(v,x,y)) return true;
+                return false;
             }
 
             internal bool SameWalls(RidgeMap map)
@@ -210,7 +202,7 @@ namespace Crossing
                     foreach(var entry in prior)
                     {
                         var old=entry.Value;
-                        if(next.ContainsKey(entry.Key) || RidgeVision.Current(v,old.X,old.Y)) continue;
+                        if(next.ContainsKey(entry.Key) || Covered(v,old.X,old.Y)) continue;
                         old.Live=false;
                         next[entry.Key]=old;
                     }

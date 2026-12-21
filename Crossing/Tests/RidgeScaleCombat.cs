@@ -65,6 +65,23 @@ namespace Crossing
 
         private static void ScaleShotGeometry()
         {
+            // Every point shortcut must agree with the full surface solver,
+            // including rotated sites, water, specialists and an open slip.
+            foreach(Hull kind in Enum.GetValues(typeof(Hull)))
+            {
+                var a=ScalePiece(kind,0,0);
+                var body=RidgeBody.From(a);
+                foreach(Hull other in Enum.GetValues(typeof(Hull)))
+                {
+                    var b=ScalePiece(other,2*RidgeStats.Range(Hull.Cutter),RidgeStats.Range(Hull.Patrol),437,1);
+                    var expected=body.To(RidgeBody.From(b));
+                    var point=body.To(RidgeBody.Point(b.X,b.Y));
+                    var direct=RidgeTargeting.PointLine(a,b.X,b.Y);
+                    Require(RidgeTargeting.Shot(a,b)==(expected.X,expected.Y,expected.TX,expected.TY) &&
+                        (direct.X,direct.Y,direct.TX,direct.TY)==(point.X,point.Y,point.TX,point.TY),
+                        $"Firing surface drift for {kind} against {other}");
+                }
+            }
             var gun=ScalePiece(Hull.Heavy,0,0);
             var tower=ScalePiece(Hull.Tower,17500,0,0,1);
             Require(RidgeTargeting.Shot(tower,gun)==(11500,0,0,0) &&

@@ -37,6 +37,9 @@ namespace Crossing
         internal static int RoundRadius(Hull kind,int halfX,int halfY) =>
             kind is Hull.Tower or Hull.Eccentric ? Math.Min(halfX,halfY) : 0;
 
+        internal static bool IsPoint(Hull kind) =>
+            !RidgeDesigns.Added(kind) && !RidgeStats.Marine(kind) && RidgeStats.Mobile(kind);
+
         internal static RidgeBody From(Contact c) => From(c.Kind,c.X,c.Y,c.Heading,c.FaceX,c.FaceY,c.Faction,c.Scale);
 
         // Forward in this frame is local -Y. Moving hulls turn with their
@@ -45,10 +48,8 @@ namespace Crossing
             RidgeScaleSnapshot? scale=null)
         {
             scale??=RidgeScale.Default;
-            bool ship=RidgeStats.Marine(kind);
-            bool mobile=RidgeStats.Mobile(kind);
-            if(mobile && !ship && !RidgeDesigns.Added(kind)) return Point(x,y);
-            if(mobile)
+            if(IsPoint(kind)) return Point(x,y);
+            if(RidgeStats.Mobile(kind))
             {
                 if(fx==0 && fy==0) fx=1;
                 heading=RidgeConvoy.Bearing(fx,fy);
@@ -57,7 +58,7 @@ namespace Crossing
             int w=size.HalfX,h=size.HalfY;
             int radius=RoundRadius(kind,w,h);
             if(radius>0) return Point(x,y,radius);
-            if(ship) return new RidgeBody(new RidgeSite(0,0,kind,x,y,0,h-w,heading,true,scale),w);
+            if(RidgeStats.Marine(kind)) return new RidgeBody(new RidgeSite(0,0,kind,x,y,0,h-w,heading,true,scale),w);
             var box=new RidgeSite(0,0,kind,x,y,w,h,heading,true,scale);
             return new RidgeBody(box,slip:kind==Hull.Dock);
         }
@@ -191,7 +192,12 @@ namespace Crossing
     {
         internal static RidgeShotLine Line(Contact source,Contact target)
         {
-            if(source.WorldScale || target.WorldScale) return RidgeBody.From(source).To(RidgeBody.From(target));
+            if(source.WorldScale || target.WorldScale)
+            {
+                if(RidgeBody.IsPoint(source.Kind) && RidgeBody.IsPoint(target.Kind))
+                    return new RidgeShotLine(source.X,source.Y,target.X,target.Y);
+                return RidgeBody.From(source).To(RidgeBody.From(target));
+            }
             var p=Point(target.Kind,target.X,target.Y,target.FaceX,target.FaceY,source.X,source.Y,target.Scale);
             return new RidgeShotLine(source.X,source.Y,p.X,p.Y);
         }
@@ -209,7 +215,7 @@ namespace Crossing
             PointLine(source,x,y).Within(map,reach);
 
         internal static RidgeShotLine PointLine(Contact source,int x,int y) =>
-            source.WorldScale ? RidgeBody.From(source).To(RidgeBody.Point(x,y)) :
+            source.WorldScale && !RidgeBody.IsPoint(source.Kind) ? RidgeBody.From(source).To(RidgeBody.Point(x,y)) :
                 new RidgeShotLine(source.X,source.Y,x,y);
 
         internal static RidgeShotLine WorksLine(RidgeMap map,RidgeBody gun,CampusReport works,int seat,Side side)

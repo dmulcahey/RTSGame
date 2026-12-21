@@ -9,27 +9,79 @@ namespace Crossing
     // site. A hidden scout still requires the separate detection check.
     public static class RidgeVision
     {
+        // The same authorized sources feed exact point tests and the fog
+        // texture. A second report on this tick can change any of them.
+        public readonly struct Source
+        {
+            public readonly int Id,X,Y,Radius;
+            public readonly bool Elevated,Deployed;
+
+            internal Source(int id,int x,int y,int radius,bool elevated=false,bool deployed=false)
+            {
+                Id=id; X=x; Y=y; Radius=radius;
+                Elevated=elevated; Deployed=deployed;
+            }
+
+            public bool Covers(DuelView view,int x,int y)
+            {
+                long dx=x-X,dy=y-Y;
+                var range=new RidgeTactics.SightRange(view.Config,Radius,Elevated);
+                return range.Contains(view.Layout,X,Y,x,y,dx*dx+dy*dy) &&
+                    view.Layout.FireLine(X,Y,x,y);
+            }
+        }
+
+        public ref struct Observers
+        {
+            private readonly DuelView view;
+            private int cursor;
+            public Observers(DuelView view) { this.view=view; cursor=0; }
+
+            public bool Next(out Source source)
+            {
+                var units=view.Units;
+                while(cursor<units.Length)
+                {
+                    var u=units[cursor++];
+                    if(u.Seat!=view.Seat || u.Health<=0 || u.BuildTicks!=0) continue;
+                    source=new Source(u.Id,u.X,u.Y,RidgeAdvance.Sight(view,u),true,
+                        u.Kind==Hull.Scout && u.Detail.Deployed);
+                    return true;
+                }
+                if(cursor==units.Length)
+                {
+                    cursor++;
+                    int radius=RidgeActions.ShopVision(view.Own,view.HomeWorks,view.Config,view.Tick);
+                    if(radius>0)
+                    {
+                        var p=view.HomeWorks.Point(view.Layout,view.Seat);
+                        source=new Source(0,p.X,p.Y,radius);
+                        return true;
+                    }
+                }
+                if(cursor==units.Length+1)
+                {
+                    cursor++;
+                    int relay=RidgeFeature.Service(view.Seat);
+                    if(relay<view.Features.Length && view.Features[relay].Health>0)
+                    {
+                        var p=view.Layout.ServicePoint(view.Seat);
+                        source=new Source(relay,p.X,p.Y,RidgeTactics.Ambient(view.Config,view.Tick,view.Config.RelaySight));
+                        return true;
+                    }
+                }
+                source=default;
+                return false;
+            }
+        }
+
         public static bool Current(DuelView view,int x,int y)
         {
             if(!view.Config.Fog) return true;
-            bool Covers(int ox,int oy,int radius)
-            {
-                long dx=x-ox,dy=y-oy;
-                return dx*dx+dy*dy<=(long)radius*radius && view.Layout.FireLine(ox,oy,x,y);
-            }
-            foreach(var u in view.Units)
-                if(u.Seat==view.Seat && u.Health>0 && u.BuildTicks==0 &&
-                   Covers(u.X,u.Y,RidgeTactics.Sight(view,u,x,y))) return true;
-            int radius=RidgeActions.ShopVision(view.Own,view.HomeWorks,view.Config,view.Tick);
-            if(radius>0)
-            {
-                var shop=view.HomeWorks.Point(view.Layout,view.Seat);
-                if(Covers(shop.X,shop.Y,radius)) return true;
-            }
-            int relay=RidgeFeature.Service(view.Seat);
-            if(relay>=view.Features.Length || view.Features[relay].Health<=0) return false;
-            var p=view.Layout.ServicePoint(view.Seat);
-            return Covers(p.X,p.Y,RidgeTactics.Ambient(view.Config,view.Tick,view.Config.RelaySight));
+            var observers=new Observers(view);
+            while(observers.Next(out var source))
+                if(source.Covers(view,x,y)) return true;
+            return false;
         }
     }
 
