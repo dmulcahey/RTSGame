@@ -52,7 +52,7 @@ namespace Crossing
                 if(unit.State!=Work.Idle) Coverage.Observe(activities[(int)unit.State],Tick);
                 if(unit.Training.Count>0) Coverage.Observe("queue",Tick);
                 if(unit.Capturing) Coverage.Observe("capture",Tick);
-                if(unit.Jamming) Coverage.Observe("jamming",Tick);
+                if(unit.Emitting) Coverage.Observe("jamming",Tick);
                 if(unit.Kind==Hull.Skimmer && unit.Cargo>0) Coverage.Observe("marineCargo",Tick);
             }
             foreach(var seat in study)

@@ -96,7 +96,7 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        private static void FaceOffshore(Unit actor,ShoreSite shore)
+        private void FaceOffshore(Unit actor,ShoreSite shore)
         {
             if(shore.WorldScale)
             {

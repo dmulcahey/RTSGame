@@ -29,6 +29,87 @@ namespace Crossing
             internal Unit? Find(Predicate<Unit> match) => ordered.Find(match);
             internal int Indexed => byId?.Count ?? 0;
 
+            // Kind and seat are fixed at creation. Keep ordered references,
+            // never copies of health, orders, production or equipment. A
+            // capture, boarding or release changes the roster itself.
+            internal sealed class Team
+            {
+                internal readonly List<Unit> Actors=new(), Depots=new(), Clinics=new(), Wards=new(),
+                    Parasols=new(), Thimbles=new(), Industrial=new(), Landmarks=new(), Civic=new();
+
+                private readonly List<Unit> emitters=new();
+                private bool changed;
+
+                internal void Signal(Unit u,bool on)
+                {
+                    if(on) changed=true; // Enabling out of order must preserve the first emitter.
+                    else if(!changed) emitters.Remove(u);
+                }
+
+                internal List<Unit> Emitters()
+                {
+                    if(changed)
+                    {
+                        emitters.Clear();
+                        foreach(var actor in Actors) if(actor.Emitting) emitters.Add(actor);
+                        changed=false;
+                    }
+                    return emitters;
+                }
+
+                internal void Include(Unit u)
+                {
+                    Actors.Add(u);
+                    if(u.Emitting) emitters.Add(u);
+                    switch(u.Kind)
+                    {
+                        case Hull.Depot: Depots.Add(u); break;
+                        case Hull.Clinic: Clinics.Add(u); break;
+                        case Hull.Ward: Wards.Add(u); break;
+                        case Hull.Parasol: Parasols.Add(u); break;
+                        case Hull.Thimble: Thimbles.Add(u); break;
+                    }
+                    if(RidgeDesigns.Industrial(u.Kind)) Industrial.Add(u);
+                    if(RidgeDesigns.Landmark(u.Kind)) Landmarks.Add(u);
+                    if(u.Kind is Hull.Ward or Hull.Cradle or Hull.Bailiff) Civic.Add(u);
+                }
+
+                internal void Clear()
+                {
+                    emitters.Clear(); changed=false;
+                    Actors.Clear(); Depots.Clear(); Clinics.Clear(); Wards.Clear();
+                    Parasols.Clear(); Thimbles.Clear(); Industrial.Clear(); Landmarks.Clear(); Civic.Clear();
+                }
+            }
+
+            private readonly Team[] teams=new Team[RidgeMap.Players];
+            private bool grouped;
+
+            internal Team ForSeat(int seat)
+            {
+                if(!grouped)
+                {
+                    for(int i=0;i<teams.Length;i++) teams[i]??=new Team();
+                    foreach(var actor in ordered) teams[actor.Seat].Include(actor);
+                    grouped=true;
+                }
+                return teams[seat];
+            }
+
+            internal void SignalChanged(Unit actor)
+            {
+                if(grouped) teams[actor.Seat].Signal(actor,actor.Emitting);
+            }
+
+            // A batch of removals needs one new pass, even when many
+            // passengers embark together. Keep every list's storage.
+            private void Ungroup()
+            {
+                if(!grouped) return;
+                foreach(var team in teams) team.Clear();
+                grouped=false;
+            }
+
             // Only travel borrows these links. An assignment may be released
             // during movement, so check its current owner and readiness live.
             private readonly Dictionary<int,int> screens=new();
@@ -93,12 +174,14 @@ namespace Crossing
                 if (actor.Id <= 0 || (byId != null ? !byId.TryAdd(actor.Id,actor) : Scan(actor.Id) != null))
                     throw new InvalidOperationException($"Invalid or duplicate actor {actor.Id}.");
                 ordered.Add(actor);
+                if(grouped) teams[actor.Seat].Include(actor);
                 if (ordered.Count == IndexFrom && !scanOnly) Rebuild();
             }
 
             internal bool Remove(Unit actor)
             {
                 if (!ordered.Remove(actor)) return false;
+                Ungroup();
                 if (ordered.Count < IndexFrom) byId = null;
                 else if (byId != null && !byId.Remove(actor.Id)) UseScan();
                 return true;
@@ -107,13 +190,18 @@ namespace Crossing
             internal void Clear()
             {
                 ordered.Clear();
+                Ungroup();
                 byId = null;
             }
 
             internal int RemoveAll(Predicate<Unit> match)
             {
                 int removed = ordered.RemoveAll(match);
-                if (removed != 0 && byId != null) Rebuild();
+                if(removed!=0)
+                {
+                    Ungroup();
+                    if(byId!=null) Rebuild();
+                }
                 return removed;
             }
 
@@ -138,6 +226,7 @@ namespace Crossing
                 if (!stream.Reading) { stream.List(ordered,transfer,limit); return; }
                 var rows = new List<Unit>();
                 stream.List(rows,transfer,limit);
+                Ungroup();
                 ordered = rows;
                 Rebuild();
             }

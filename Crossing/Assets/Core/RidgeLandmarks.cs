@@ -236,8 +236,8 @@ namespace Crossing
         private void LandmarkBudget(int seat, GridBudget budget)
         {
             if (!ServiceSupported(seat)) return;
-            foreach (var u in units)
-                if (u.Seat == seat && u.Kind == Hull.Procession && u.Health > 0 && u.Detail.Mode == FieldOp.Service)
+            foreach (var u in units.ForSeat(seat).Landmarks)
+                if (u.Kind == Hull.Procession && u.Health > 0 && u.Detail.Mode == FieldOp.Service)
                     budget.Request(u.Id, Config.TrainPower, Config.TrainCompute);
         }
 
@@ -784,9 +784,9 @@ namespace Crossing
 
         private void LandmarkStep(int seat)
         {
-            foreach (var u in units)
+            foreach (var u in units.ForSeat(seat).Landmarks)
             {
-                if (u.Seat != seat || u.Health <= 0 || u.BuildTicks > 0) continue;
+                if (u.Health <= 0 || u.BuildTicks > 0) continue;
                 if (u.Kind == Hull.Procession) ConcourseStep(u);
                 else if (u.Kind == Hull.Mover && u.Detail.Mode == FieldOp.MoveShop) PickupStep(u);
             }

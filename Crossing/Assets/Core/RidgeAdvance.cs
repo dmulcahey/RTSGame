@@ -136,9 +136,9 @@ namespace Crossing
         private bool LinkedSites(int seat)
         {
             int first=-1;
-            foreach(var u in units)
+            foreach(var u in units.ForSeat(seat).Depots)
             {
-                if(u.Seat!=seat || u.Kind!=Hull.Depot || u.Health<=0 || u.BuildTicks!=0) continue;
+                if(u.Health<=0 || u.BuildTicks!=0) continue;
                 int key=layout.FreePlacement ? u.Id : u.Pad;
                 if(key<0) continue;
                 if(first>=0 && key!=first) return true;
@@ -155,8 +155,8 @@ namespace Crossing
             if(s.Linked) return NetworkOn(site.Seat) ? 3 : 4;
             if(layout.WorldScale && s.Id!=0)
             {
-                foreach(var other in units)
-                    if(other.Seat==site.Seat && other.Lab.Id==RidgeAdvance.Network)
+                foreach(var other in units.ForSeat(site.Seat).Depots)
+                    if(other.Lab.Id==RidgeAdvance.Network)
                         return LinkedSites(site.Seat) && GridRuns(other) ? 1 : 2;
                 return 0;
             }
@@ -208,8 +208,8 @@ namespace Crossing
         // progress and refund the original ticket on the individual depot.
         private void RefreshStudy(int seat)
         {
-            foreach (var u in units)
-                if (u.Seat == seat && u.Health > 0 && u.Lab.Id != 0)
+            foreach (var u in units.ForSeat(seat).Depots)
+                if (u.Health > 0 && u.Lab.Id != 0)
                 {
                     DescribeStudy(study[seat], u.Id, u.Lab);
                     return;
@@ -242,9 +242,9 @@ namespace Crossing
             if (current.Id==0) return;
             if (layout.WorldScale)
             {
-                foreach (var lab in units)
+                foreach (var lab in units.ForSeat(seat).Depots)
                 {
-                    if (lab.Seat != seat || lab.Lab.Id == 0 || lab.Health <= 0 || !GridRuns(lab) ||
+                    if (lab.Lab.Id == 0 || lab.Health <= 0 || !GridRuns(lab) ||
                         lab.Lab.Id == RidgeAdvance.Network && !LinkedSites(seat)) continue;
                     if (--lab.Lab.Left > 0) continue;
                     CompleteStudy(seat, lab.Lab.Id);

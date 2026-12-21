@@ -462,9 +462,8 @@ namespace Crossing
 
         private void HarvestStep(int seat)
         {
-            foreach(var u in units)
+            foreach(var u in units.ForSeat(seat).Industrial)
             {
-                if(u.Seat!=seat || !RidgeDesigns.Industrial(u.Kind)) continue;
                 if(u.Detail.Mode==FieldOp.Transfer)
                 {
                     var partner=Find(u.Detail.Partner);

@@ -64,12 +64,12 @@ namespace Crossing
                     if (Derived(type,field.Name)) continue;
                     var stored = field.FieldType;
                     // A roster wraps the same ordered List<Unit> contract.
-                    // Its ID and travel indexes are local. Any other field
+                    // Its ID, seat and travel indexes are local. Any other field
                     // or a change to the row type must still trip drift.
                     if (type == typeof(Duel) && field.Name == "units" && stored.DeclaringType == type && stored.Name == "ActorRoster")
                     {
                         var rows = stored.GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)
-                            .Where(f => f.Name is not ("byId" or "scanOnly" or "screens" or "guards")).ToArray();
+                            .Where(f => f.Name is not ("byId" or "scanOnly" or "screens" or "guards" or "teams" or "grouped")).ToArray();
                         if (rows.Length != 1 || rows[0].Name != "ordered")
                             throw new InvalidOperationException("Review the actor roster persistence contract.");
                         stored = rows[0].FieldType;

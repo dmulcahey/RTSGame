@@ -242,8 +242,8 @@ namespace Crossing
         private bool Surveyed(int seat,int x,int y)
         {
             if(sides[seat]!=Side.FarShore || !works[seat].Online) return false;
-            foreach(var u in units)
-                if(u.Seat==seat && u.Kind==Hull.Thimble && u.Health>0 && RidgeActions.FarMarker(Config,u.Detail,x,y)) return true;
+            foreach(var u in units.ForSeat(seat).Thimbles)
+                if(u.Health>0 && RidgeActions.FarMarker(Config,u.Detail,x,y)) return true;
             return false;
         }
 
@@ -252,9 +252,9 @@ namespace Crossing
             if(!Stationary(target) || !RidgeStats.Mobile(target.Kind) || RidgeStats.Marine(target.Kind)) return false;
             if(RidgeActions.HoldingCover(target.Kind,target.Detail)) return true;
             if(sides[target.Seat]==Side.Custodians) return WardCover(target);
-            foreach(var u in units)
+            foreach(var u in units.ForSeat(target.Seat).Parasols)
             {
-                if(u==target || u.Seat!=target.Seat || u.Health<=0 || !RidgeActions.CoveringCrew(u.Kind,u.Detail) ||
+                if(u==target || u.Health<=0 || !RidgeActions.CoveringCrew(u.Kind,u.Detail) ||
                     !Stationary(u)) continue;
                 if(RidgeSees(u,Round(target.X),Round(target.Y),Config.CanopyRadius)) return true;
             }
@@ -275,8 +275,8 @@ namespace Crossing
             if(freeCooling[seat]<0)
             {
                 freeCooling[seat]=1;
-                foreach(var u in units)
-                    if(u.Seat==seat && u.Health>0 && u.BuildTicks==0 && RidgeActions.ExtraCooling(CurrentPassages,seat,
+                foreach(var u in units.ForSeat(seat).Actors)
+                    if(u.Health>0 && u.BuildTicks==0 && RidgeActions.ExtraCooling(CurrentPassages,seat,
                         works[seat],Config,u.Kind,Round(u.X),Round(u.Y),u.Detail)) freeCooling[seat]++;
             }
             if(freeCooling[seat]==0) return false;
@@ -465,9 +465,9 @@ namespace Crossing
         {
             if(sides[seat]!=Side.FarShore) return;
             freeCooling[seat]=-1;
-            foreach(var u in units)
+            foreach(var u in units.ForSeat(seat).Actors)
             {
-                if(u.Seat!=seat || u.Health<=0) continue;
+                if(u.Health<=0) continue;
                 ref var d=ref u.Detail;
                 if(u.Kind==Hull.Base && reserveSurveyorSpent[seat]) d.Deployed=true;
                 if(u.BuildTicks!=0 || d.Offline) continue;

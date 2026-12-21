@@ -263,13 +263,13 @@ namespace Crossing
         private readonly int[,] witnessed=new int[RidgeMap.Players,RidgeFeature.Limit];
         private int FeatureHealth(int id)=>Math.Max(0,RidgeFeature.Strength(Config,id)-siteHits[id]);
         private void RetireEvents()=>Array.Copy(shotSerial,retiredEffects,shotSerial.Length);
-        private static void SetHull(Unit u,double dx,double dy)
+        private void SetHull(Unit u,double dx,double dy)
         {
             double divisor=Math.Max(Math.Abs(dx),Math.Abs(dy));
             if(divisor<=0) return;
             u.FaceX=Round(dx*1000000/divisor);
             u.FaceY=Round(dy*1000000/divisor);
-            u.Jamming=false;
+            u.SetJamming(units,false);
         }
         private static bool Stationary(Unit u) => u.State==Work.Idle && !(u.Path?.Count>0);
         private bool TacticalOrder(Unit u,Directive order)
@@ -283,8 +283,8 @@ namespace Crossing
             }
             if(order.Action==Maneuver.Signal)
             {
-                if(u.Kind!=Hull.Scout || !Stationary(u) || u.Jamming==(order.X!=0)) return false;
-                u.Jamming=order.X!=0;
+                if(u.Kind!=Hull.Scout || !Stationary(u) || u.Emitting==(order.X!=0)) return false;
+                u.SetJamming(units,order.X!=0);
                 RidgeReviewFire();
                 return true;
             }
@@ -301,15 +301,15 @@ namespace Crossing
         private Func<int,bool>? intactEdge;
         private int Fringe(Unit u) => RidgeTactics.Fringe(layout,Config.EdgeDepth,
             u.Kind,Round(u.X),Round(u.Y),intactEdge??=id=>FeatureHealth(id)>0);
-        private bool Concealed(Unit u)=>u.Kind==Hull.Scout && !u.Jamming && Stationary(u) && Fringe(u)>=0;
+        private bool Concealed(Unit u)=>u.Kind==Hull.Scout && !u.Emitting && Stationary(u) && Fringe(u)>=0;
         // Only acknowledge interference from an emitter already detected by
         // this side. A warning must never become a sensor through night fog.
         private int KnownJammer(Unit scout) => Config.Fog && scout.Kind==Hull.Scout &&
-            Stationary(scout) && !scout.Jamming ? Jammer(scout,knownOnly:true) : 0;
+            Stationary(scout) && !scout.Emitting ? Jammer(scout,knownOnly:true) : 0;
         private int Jammer(Unit observer,bool knownOnly=false)
         {
-            foreach(var emitter in units)
-                if(emitter.Seat!=observer.Seat && emitter.Health>0 && emitter.Jamming &&
+            foreach(var emitter in units.ForSeat(RidgeSeats.Rival(observer.Seat)).Emitters())
+                if(emitter.Health>0 &&
                     RidgeSees(emitter,Round(observer.X),Round(observer.Y),Config.JamRadius) &&
                     (!knownOnly || RidgeVisible(observer.Seat,emitter))) return emitter.Id;
             return 0;
@@ -327,7 +327,7 @@ namespace Crossing
             {
                 var o=units[i];
                 if(o.Seat!=seat||o.Health<=0||o.BuildTicks!=0) continue;
-                int scan=o.Kind==Hull.Scout && Stationary(o) && !o.Jamming && Jammer(o)==0
+                int scan=o.Kind==Hull.Scout && Stationary(o) && !o.Emitting && Jammer(o)==0
                     ? Config.ScanRadius:Config.CloseDetect;
                 if(GroundSight(o,x,y,scan)) return true;
             }

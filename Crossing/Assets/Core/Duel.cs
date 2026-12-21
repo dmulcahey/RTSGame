@@ -43,7 +43,17 @@ namespace Crossing
             internal int Rounds, AmmoPack, ResupplyId, FaceX, FaceY;
             internal int AimSite=-1;
             internal bool AimWorks;
-            internal bool Capturing, Jamming;
+            internal bool Capturing;
+            private bool Jamming;
+            internal bool Emitting => Jamming;
+            // Archive rows are restored before joining the active roster.
+            internal void TransferSignal(MatchStream stream) => stream.Field(ref Jamming);
+            internal void SetJamming(ActorRoster roster,bool on)
+            {
+                if(Jamming==on) return;
+                Jamming=on;
+                roster.SignalChanged(this);
+            }
             internal int LoadNode = -1, Slot = -1, Receiver = -1, ServiceAt, GatherLoad, RallyX, RallyY;
             internal int Escrow, RareEscrow, Foundation = -1, ConstructionTicks;
             internal int PlannedX, PlannedY, DeliveryX, DeliveryY;

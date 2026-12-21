@@ -172,7 +172,7 @@ namespace Crossing
                     "Invalid actor power or research state.");
                 s.Field(ref u.SalvageBasis); s.Field(ref u.WreckId); s.Field(ref u.Scrap);
                 s.Field(ref u.Rounds); s.Field(ref u.AmmoPack); s.Field(ref u.ResupplyId); s.Field(ref u.FaceX); s.Field(ref u.FaceY);
-                s.Field(ref u.AimSite); s.Field(ref u.AimWorks); s.Field(ref u.Capturing); s.Field(ref u.Jamming);
+                s.Field(ref u.AimSite); s.Field(ref u.AimWorks); s.Field(ref u.Capturing); u.TransferSignal(s);
                 s.Field(ref u.LoadNode); s.Field(ref u.Slot); s.Field(ref u.Receiver); s.Field(ref u.ServiceAt);
                 s.Field(ref u.GatherLoad); s.Field(ref u.RallyX); s.Field(ref u.RallyY);
 

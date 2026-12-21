@@ -9,6 +9,7 @@ namespace Crossing
     {
         internal bool RosterMatches()
         {
+            if (!GroupsMatch()) return false;
             if (Find(0) != null || Find(-1) != null || Find(int.MaxValue) != null) return false;
             foreach (var actor in units)
             {
@@ -20,6 +21,52 @@ namespace Crossing
                 foreach (var guest in room.Guests)
                     if (Find(guest.Crew.Id) != null) return false;
             return true;
+        }
+
+        private bool GroupsMatch()
+        {
+            for(int seat=0;seat<RidgeMap.Players;seat++)
+            {
+                var team=units.ForSeat(seat);
+                var all=units.Where(u=>u.Seat==seat).ToArray();
+                if(!team.Actors.SequenceEqual(all) ||
+                   !team.Industrial.SequenceEqual(all.Where(u=>RidgeDesigns.Industrial(u.Kind))) ||
+                   !team.Landmarks.SequenceEqual(all.Where(u=>RidgeDesigns.Landmark(u.Kind))) ||
+                   !team.Civic.SequenceEqual(all.Where(u=>u.Kind is Hull.Ward or Hull.Cradle or Hull.Bailiff)) ||
+                   !team.Depots.SequenceEqual(all.Where(u=>u.Kind==Hull.Depot)) ||
+                   !team.Clinics.SequenceEqual(all.Where(u=>u.Kind==Hull.Clinic)) ||
+                   !team.Wards.SequenceEqual(all.Where(u=>u.Kind==Hull.Ward)) ||
+                   !team.Parasols.SequenceEqual(all.Where(u=>u.Kind==Hull.Parasol)) ||
+                   !team.Thimbles.SequenceEqual(all.Where(u=>u.Kind==Hull.Thimble)) ||
+                   !team.Emitters().SequenceEqual(all.Where(u=>u.Emitting))) return false;
+            }
+            return true;
+        }
+
+        internal bool MembershipChanges()
+        {
+            units.Clear();
+            if(!GroupsMatch()) return false;
+            int id=1;
+            for(int copy=0;copy<2;copy++)
+                foreach(Hull kind in Enum.GetValues(typeof(Hull)))
+                    for(int seat=0;seat<RidgeMap.Players;seat++)
+                        units.Add(new Unit(id++,seat,kind,0,0,sides[seat]));
+            if(!GroupsMatch()) return false;
+            var scouts=units.Where(u=>u.Seat==0 && u.Kind==Hull.Scout).ToArray();
+            foreach(var scout in scouts.Reverse()) scout.SetJamming(units,true);
+            if(!GroupsMatch()) return false;
+            SetHull(scouts[0],1,0);
+            if(!GroupsMatch()) return false;
+            scouts[0].SetJamming(units,true);
+            scouts[1].SetJamming(units,false);
+            if(!GroupsMatch() || !units.Remove(scouts[0]) || !GroupsMatch()) return false;
+            units.Add(scouts[0]);
+            if(!GroupsMatch()) return false;
+            units.RemoveAll(u=>u.Seat==0 || u.Kind==Hull.Ward);
+            if(!GroupsMatch()) return false;
+            units.Clear();
+            return GroupsMatch();
         }
 
         internal bool EscortRows()
@@ -126,6 +173,7 @@ namespace Crossing
         internal static void RosterChecks()
         {
             Scenario.Isolated(ReportMembership);
+            Scenario.Isolated(() => Require(Match().MembershipChanges(),"Seat, role or signal membership drifted"));
             Scenario.Isolated(() => Require(Match().EscortRows(),"Escort index changed guard order or retained a lost assignment"));
             Scenario.Isolated(() => Require(Match().RosterEdges(),"Invalid, duplicate, gap, casualty or teardown lookup"));
             var game = CapacityGame(CapacityRules(("fog",0)),solo:false);

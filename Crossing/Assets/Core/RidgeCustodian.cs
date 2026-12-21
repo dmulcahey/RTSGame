@@ -140,8 +140,8 @@ namespace Crossing
             int power = Config.WorksPower;
             if (power >= Config.WorksReserve) return power;
             if (depotPower.HasValue) return power+depotPower.Value;
-            foreach (var site in units)
-                if (site.Seat == seat && site.Kind == Hull.Depot && site.BuildTicks == 0 && site.Health > 0)
+            foreach (var site in units.ForSeat(seat).Depots)
+                if (site.BuildTicks == 0 && site.Health > 0)
                     power += Config.DepotPower;
             return power;
         }
@@ -267,9 +267,9 @@ namespace Crossing
             if (!clinics) return;
             int draw = Config.ClinicPower, capacity = 2 * draw * Config.WorksSeat;
             bool reserve = study[seat].Branch == 2, mutual = study[seat].Branch == 1;
-            foreach (var site in units)
+            foreach (var site in units.ForSeat(seat).Clinics)
             {
-                if (site.Seat != seat || site.Kind != Hull.Clinic || site.Health <= 0 || site.BuildTicks != 0) continue;
+                if (site.Health <= 0 || site.BuildTicks != 0) continue;
                 var worker = ClinicOperator(site);
                 var plan = new ClinicFeed
                 {
@@ -416,8 +416,8 @@ namespace Crossing
 
         private bool WardCover(Unit target)
         {
-            foreach (var ward in units)
-                if (ward != target && ward.Seat == target.Seat && WardOnDuty(ward) &&
+            foreach (var ward in units.ForSeat(target.Seat).Wards)
+                if (ward != target && WardOnDuty(ward) &&
                     CivicClose(ward, target, Config.RelaySight)) return true;
             return false;
         }
@@ -432,9 +432,9 @@ namespace Crossing
             // counter follows the same round-robin turnover as CrewRecord.
             if (d.Fitted && crew.Replacements - d.Load < crew.Members) return true;
             d.Fitted = false;
-            foreach (var mentor in units)
+            foreach (var mentor in units.ForSeat(ward.Seat).Wards)
             {
-                if (mentor == ward || mentor.Seat != ward.Seat || !WardOnDuty(mentor) ||
+                if (mentor == ward || !WardOnDuty(mentor) ||
                     mentor.Veteran == 0 || CrewStatus(mentor).Originals == 0 ||
                     !CivicClose(ward, mentor, Config.RelaySight)) continue;
                 if (++d.Charge < Config.WorksSeat) return false;
@@ -625,9 +625,8 @@ namespace Crossing
             // A rescue can release a resident and a capture changes the field
             // roster. Take the set of active crews once before either happens.
             civicTeams.Clear();
-            foreach (var u in units)
-                if (u.Seat == seat && u.Health > 0 && u.Detail.Mode != FieldOp.None &&
-                    u.Kind is Hull.Ward or Hull.Cradle or Hull.Bailiff) civicTeams.Add(u);
+            foreach (var u in units.ForSeat(seat).Civic)
+                if (u.Health > 0 && u.Detail.Mode != FieldOp.None) civicTeams.Add(u);
             foreach (var team in civicTeams)
             {
                 if (!Stationary(team)) CivicRelease(team);

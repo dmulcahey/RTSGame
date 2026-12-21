@@ -134,9 +134,9 @@ namespace Crossing
             int count=0, depotPower=0;
             using var sites = new RidgeCapacity.Scratch<GridLoad>(Math.Min(units.Count,RidgeCapacity.Sites));
             var loads = sites.Items;
-            foreach (var u in units)
+            foreach (var u in units.ForSeat(seat).Actors)
             {
-                if (u.Seat!=seat || u.Health<=0) continue;
+                if (u.Health<=0) continue;
                 if (u.Kind==Hull.Procession && u.Detail.Mode==FieldOp.Service) service=true;
                 if (u.BuildTicks!=0) continue;
                 if (u.Kind==Hull.Base)

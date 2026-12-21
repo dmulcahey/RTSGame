@@ -408,7 +408,7 @@ namespace Crossing
             u.AimWorks=false;
             LeaveWorks(u);
             u.AimSite=-1;
-            u.Jamming=false;
+            u.SetJamming(units,false);
             u.RepairId = -1;
             u.RepairTerms = null;
             u.WorkTicks = u.GatherLoad = u.ServiceAt = u.ConstructionTicks = 0;
@@ -910,7 +910,7 @@ namespace Crossing
                         c.PlannedHeading=u.PlannedHeading;
                     }
                     c.AimSite=u.AimSite;
-                    c.Concealed=Concealed(u); c.Jamming=u.Jamming; c.JammerId=KnownJammer(u);
+                    c.Concealed=Concealed(u); c.Jamming=u.Emitting; c.JammerId=KnownJammer(u);
                     c.Rounds=u.Rounds; c.AmmoPack=u.AmmoPack; c.ResupplyId=u.ResupplyId;
                     c.Speed=u.Speed; c.Reach=LiveReach(u); c.Damage=u.Damage; c.Period=u.Period;
                     c.ActorStats=u.Stats;
