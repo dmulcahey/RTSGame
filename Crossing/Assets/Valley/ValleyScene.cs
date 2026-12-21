@@ -669,15 +669,8 @@ namespace Crossing
             }
         }
 
-        internal static bool SameSurvey(RidgeMap? a, RidgeMap b)
-        {
-            if (a == b) return true;
-            if (a == null || a.WorldScale != b.WorldScale || a.Scale.PhysicalRevision != b.Scale.PhysicalRevision ||
-                a.FreePlacement != b.FreePlacement || a.Fingerprint != b.Fingerprint) return false;
-            for (int j = 0; j < RidgeMap.Fields; j++)
-                if (a[j] != b[j]) return false;
-            return true;
-        }
+        internal static bool SameSurvey(RidgeMap? a, RidgeMap b) =>
+            a!=null && a.FreePlacement==b.FreePlacement && a.SameSurvey(b);
 
         private void Rebind(Transform part,Mesh mesh)
         {
