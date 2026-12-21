@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Buffers;
 
 namespace Crossing
 {
@@ -26,7 +27,6 @@ namespace Crossing
                 private bool[]? defended;
                 private int nearby;
                 private FireSearch search;
-                private readonly int gunLeft,gunTop,gunRight,gunBottom;
                 private ILookup<int,Hull>? occupants;
                 private int quotedAlloy, quotedRare, quotedLab;
                 internal bool Priced { get; private set; }
@@ -90,22 +90,22 @@ namespace Crossing
                     int seen=contacts.Length-team;
                     Seen=Slots(seen);
                     Workers=Slots(workers); Scouts=Slots(scouts); Army=Slots(army); Guns=Slots(guns);
-                    gunLeft=gunTop=int.MaxValue;
-                    gunRight=gunBottom=int.MinValue;
                     for(int i=contacts.Length-1;i>=0;i--)
                     {
                         var c=contacts[i];
                         var group=groups[i];
                         if((group&Group.Team)!=0) Team[--team]=c;
-                        else Seen[--seen]=c;
-                        if((group&Group.Gun)!=0)
+                        else
                         {
-                            Guns[--guns]=c;
-                            if(Guns.Length>=CandidateGrid.MinRoster)
+                            Seen[--seen]=c;
+                            if(c.Kind==Hull.Heavy) heavy=true;
+                            int size=Seen.Length>=CandidateGrid.MinRoster ? RidgeBody.Bound(c.Kind,c.Scale) : 0;
+                            if(Seen.Length>=CandidateGrid.MinRoster) enemies.Include(c,size);
+                            if((group&Group.Gun)!=0)
                             {
-                                int r=view.Config.Reach(c.Kind)+(c.WorldScale ? RidgeBody.Bound(c.Kind,c.Scale) : 0);
-                                gunLeft=Math.Min(gunLeft,c.X-r); gunTop=Math.Min(gunTop,c.Y-r);
-                                gunRight=Math.Max(gunRight,c.X+r); gunBottom=Math.Max(gunBottom,c.Y+r);
+                                Guns[--guns]=c;
+                                if(Guns.Length>=CandidateGrid.MinRoster)
+                                    weapons.Include(c,(long)view.Config.Reach(c.Kind)+(c.WorldScale ? size : 0));
                             }
                         }
                         if((group&Group.Producer)!=0) Producers[--producers]=c;
@@ -131,21 +131,183 @@ namespace Crossing
 
                 internal static bool Armed(DuelView v,Contact c) => c.BuildTicks==0 && v.Config.Damage(c.Kind)>0;
 
-                private bool[] Defended()
+                // The same report supplies raid memory, immediate danger,
+                // defensive targeting and tower arcs. A distant group can be
+                // rejected even if the first shot has not built a search tree.
+                private readonly Envelope enemies,weapons;
+                private readonly bool heavy;
+                private Zone[]? zones;
+                private bool inRange;
+
+                // Bounds reject distant reports. They never authorize a shot.
+                private struct Envelope
+                {
+                    private long left,top,right,bottom;
+                    private bool initialized;
+
+                    internal void Include(Contact c,long radius)
+                    {
+                        left=initialized ? Math.Min(left,c.X-radius) : c.X-radius;
+                        top=initialized ? Math.Min(top,c.Y-radius) : c.Y-radius;
+                        right=initialized ? Math.Max(right,c.X+radius) : c.X+radius;
+                        bottom=initialized ? Math.Max(bottom,c.Y+radius) : c.Y+radius;
+                        initialized=true;
+                    }
+
+                    internal bool Distant(int x,int y,long radius) => initialized &&
+                        (x+radius<left || x-radius>right || y+radius<top || y-radius>bottom);
+                }
+
+                private ReadOnlySpan<Zone> Alerts
+                {
+                    get
+                    {
+                        if(zones==null && Producers.Length!=0 && Seen.Length!=0)
+                        {
+                            zones=ArrayPool<Zone>.Shared.Rent(Producers.Length);
+                            for(int i=0;i<Producers.Length;i++)
+                            {
+                                zones[i]=new Zone(Producers[i],AlertRange,enemies);
+                                if(!zones[i].Distant) inRange=true;
+                            }
+                        }
+                        return inRange ? zones.AsSpan(0,Producers.Length) : default;
+                    }
+                }
+
+                // Every zone keeps the same exact oriented surface for
+                // reports entering the alert area and outgoing defence.
+                private readonly struct Zone
+                {
+                    private readonly Contact site;
+                    private readonly RidgeBody body;
+                    private readonly long reach;
+                    internal readonly bool Distant;
+
+                    internal Zone(Contact site,int range,in Envelope bounds)
+                    {
+                        this.site=site;
+                        reach=(long)range+RidgeBody.Bound(site.Kind,site.Scale);
+                        Distant=bounds.Distant(site.X,site.Y,reach);
+                        body=!Distant && site.WorldScale ? RidgeBody.From(site) : default;
+                    }
+
+                    private bool Outside(Contact c,long size)
+                    {
+                        long radius=reach+size;
+                        return radius<=int.MaxValue && Distance(c,site.X,site.Y)>Squared(radius);
+                    }
+
+                    internal bool Near(Contact c) =>
+                        !Outside(c,RidgeBody.Bound(c.Kind,c.Scale)) && Close(c,true);
+
+                    internal bool Covers(Contact c,int size) => !Distant && !Outside(c,size) && Close(c,false);
+
+                    private bool Close(Contact c,bool incoming)
+                    {
+                        AlertSurface();
+                        if(!c.WorldScale || !site.WorldScale)
+                            return CombatGap(incoming ? c : site,incoming ? site : c)<=Squared(AlertRange);
+                        var other=RidgeBody.From(c);
+                        var shot=incoming ? other.To(body) : body.To(other);
+                        return shot.Square<=Squared(AlertRange);
+                    }
+
+                    internal bool Intruder(Contact c) =>
+                        c.Health>0 && RidgeStanding.Armed(c.Kind) && RidgeStats.Mobile(c.Kind) && Near(c);
+
+                    internal bool Hits(RidgeMap map,Contact c)
+                    {
+                        if(!map.FreePlacement || !map.WorldScale)
+                            return Distance(site,c.X,c.Y)<=Squared(site.Reach) && map.FireLine(site.X,site.Y,c.X,c.Y);
+                        if(!c.WorldScale || !site.WorldScale)
+                            return RidgeTargeting.Within(map,site,c,site.Reach);
+                        return !Outside(c,RidgeBody.Bound(c.Kind,c.Scale)) && body.To(RidgeBody.From(c)).Within(map,site.Reach);
+                    }
+                }
+
+                internal bool Observe(int producer,ref Watch watch)
+                {
+                    var areas=Alerts;
+                    if(areas.IsEmpty || areas[producer].Distant) return false;
+                    ref readonly var zone=ref areas[producer];
+                    // The sequential fold keeps the first intruder and the
+                    // last different intruder. Only heavy presence remains.
+                    for(int i=0;i<Seen.Length;i++)
+                    {
+                        var c=Seen[i];
+                        if(!zone.Intruder(c)) continue;
+                        if(watch.First==0) watch.First=c.Id;
+                        else if(watch.First!=c.Id) watch.Second=c.Id;
+                        if(c.Kind==Hull.Heavy) watch.Heavy=true;
+                        bool other=false;
+                        for(int j=Seen.Length-1;j>i;j--)
+                        {
+                            if(other && (watch.Heavy || !heavy)) break;
+                            c=Seen[j];
+                            if((other && c.Kind!=Hull.Heavy) || !zone.Intruder(c)) continue;
+                            if(!other && c.Id!=watch.First) { watch.Second=c.Id; other=true; }
+                            if(c.Kind==Hull.Heavy) watch.Heavy=true;
+                        }
+                        watch.Last=View.Tick;
+                        return true;
+                    }
+                    return false;
+                }
+
+                internal bool Raid()
+                {
+                    foreach(var c in Guns)
+                        if(HomeBank(View.Seat,c.X) && !RidgeStats.Marine(c.Kind)) return true;
+                    if(View.Layout.FreePlacement && Guns.Length>0)
+                        foreach(ref readonly var zone in Alerts)
+                        {
+                            if(zone.Distant) continue;
+                            foreach(var gun in Guns)
+                                if(zone.Near(gun)) return true;
+                        }
+                    return false;
+                }
+
+                internal bool TowerContact()
+                {
+                    foreach(var site in Team)
+                    {
+                        if(site.Kind!=Hull.Tower || site.BuildTicks!=0 || Seen.Length==0) continue;
+                        var zone=new Zone(site,site.Reach,enemies);
+                        if(zone.Distant) continue;
+                        foreach(var c in Seen)
+                            if(zone.Hits(View.Layout,c)) return true;
+                    }
+                    return false;
+                }
+
+                internal bool[] Defended()
                 {
                     if(defended!=null) return defended;
                     defended=new bool[Seen.Length];
                     for(int i=0;i<Seen.Length;i++)
                     {
                         ClassifiedTarget();
-                        var enemy=Seen[i];
-                        bool close=HomeBank(View.Seat,enemy.X);
-                        if(!close && View.Layout.FreePlacement)
-                            foreach(var c in Producers)
-                                if(CombatGap(c,enemy)<=Squared(AlertRange)) { close=true; break; }
-                        if(!close) continue;
+                        if(!HomeBank(View.Seat,Seen[i].X)) continue;
                         defended[i]=true;
                         nearby++;
+                    }
+                    if(!View.Layout.FreePlacement || nearby==Seen.Length) return defended;
+                    var areas=Alerts;
+                    if(areas.IsEmpty) return defended;
+                    for(int i=0;i<Seen.Length;i++)
+                    {
+                        if(defended[i]) continue;
+                        var c=Seen[i];
+                        int size=RidgeBody.Bound(c.Kind,c.Scale);
+                        foreach(ref readonly var area in areas)
+                            if(area.Covers(c,size))
+                            {
+                                defended[i]=true;
+                                nearby++;
+                                break;
+                            }
                     }
                     return defended;
                 }
@@ -157,14 +319,17 @@ namespace Crossing
                     return search.Target(unit,Seen,defend,View,allowed);
                 }
 
-                public void Dispose() => search.Dispose();
+                public void Dispose()
+                {
+                    search.Dispose();
+                    if(zones!=null) ArrayPool<Zone>.Shared.Return(zones,clearArray:true);
+                }
 
                 internal bool UnderFire(int x,int y,int buffer=0)
                 {
                     if(Guns.Length>=CandidateGrid.MinRoster && buffer>=0)
                     {
-                        if((long)x+buffer<gunLeft || (long)y+buffer<gunTop ||
-                            (long)x-buffer>gunRight || (long)y-buffer>gunBottom) return false;
+                        if(weapons.Distant(x,y,buffer)) return false;
                         if(search.Prepare(View,Seen,false) is FireIndex tree) return tree.UnderFire(View,x,y,buffer);
                     }
                     for(int i=0;i<Guns.Length;i++)

@@ -15,11 +15,20 @@ namespace Crossing
         internal int X => Core.X;
         internal int Y => Core.Y;
 
-        // Cheap rejection only. A turning circle must never grant a shot.
-        internal static int Bound(Hull kind,RidgeScaleSnapshot? scale=null)
+        // A size can round out to integer half extents, then again at a
+        // rotated corner or capsule tip. Reserve both millimetres before
+        // rejecting a candidate. Only the exact line can grant a shot.
+        internal static int Bound(Hull kind,RidgeScaleSnapshot? scale=null) =>
+            Extent(kind,scale??RidgeScale.Default)+2;
+
+        // A bearing sample determines an actual move. Keep its original
+        // one-millimetre clearance independent of broad-phase padding.
+        internal static int BearingProbe(Hull kind,RidgeScaleSnapshot scale) =>
+            Extent(kind,scale)+(kind==Hull.Dock ? 0 : 1);
+
+        private static int Extent(Hull kind,RidgeScaleSnapshot scale)
         {
-            scale??=RidgeScale.Default;
-            if(kind!=Hull.Dock) return scale.Sweep(kind)+1;
+            if(kind!=Hull.Dock) return scale.Sweep(kind);
             var pier=RidgePier.For(true,scale);
             return Math.Max(pier.WetLength,pier.DryLength)+pier.DockHalf;
         }
@@ -274,7 +283,7 @@ namespace Crossing
             int inset=Math.Min(500,Math.Max(0,(outer-room)/2));
             int pitch=Math.Max(2200,reach/4);
             int clearance=Gap(u,target);
-            int extent=RidgeBody.Bound(target.Kind,Scale)+outer;
+            int extent=RidgeBody.BearingProbe(target.Kind,Scale)+outer;
             for(int ring=outer;ring>0;ring-=inset>0 && ring==outer ? inset : pitch)
             {
                 // The last navigable position can be exactly tangent.

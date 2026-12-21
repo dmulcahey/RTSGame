@@ -14,8 +14,111 @@ namespace Crossing
         internal static void CheckFireWork(DuelView v,Contact p,Contact close,int middle) =>
             RidgeOpponent.CheckFireWork(v,p,close,middle);
 
+        internal static void CheckRoundedAlerts(DuelView view,Contact a,Contact b)
+        {
+            // Odd sizes round the half extents outwards, then both corners
+            // round again after rotation. These bases remain in alert range.
+            var scale=RidgeScale.Default.With(new RidgeScaleEdit("CU-Base",15999,12001),
+                new RidgeScaleEdit("FS-Base",15999,12001));
+            long radius=RidgeBody.Bound(a.Kind,scale);
+            var size=scale.Site(a.Kind);
+            for(int heading=0;heading<3600;heading++)
+            {
+                var footprint=new RidgeSite(true,a.Id,a.Seat,a.Kind,0,0,heading,scale);
+                var corner=footprint.ToWorld(size.HalfX,size.HalfY);
+                if((long)corner.X*corner.X+(long)corner.Y*corner.Y>radius*radius)
+                    throw new Exception($"Corner outside firing radius at heading {heading}");
+            }
+            a.Scale=b.Scale=scale;
+            a.Heading=b.Heading=225;
+            a.X=RidgeLayout.OriginX; a.Y=view.Layout.MainY;
+            int sign=view.Seat==0 ? 1 : -1;
+            b.X=a.X+sign*18319; b.Y=a.Y+sign*30993;
+            view.Units=new[]{a,b};
+            RidgeOpponent.CheckRoundedAlerts(view,a,b);
+        }
+
+        internal static void CheckAlertReport(DuelView view) => RidgeOpponent.CheckAlertReport(view);
+        internal static void CheckWatch(DuelView view,Contact site,Contact[] enemies) =>
+            RidgeOpponent.CheckWatch(view,site,enemies);
+
         private sealed partial class RidgeOpponent
         {
+            [ThreadStatic] private static int alertSurfaces;
+            static partial void AlertSurface() => alertSurfaces++;
+
+            internal static void CheckRoundedAlerts(DuelView view,Contact a,Contact b)
+            {
+                if(!view.Layout.FreePlacement || HomeBank(view.Seat,b.X) ||
+                    CombatGap(a,b)>Squared(AlertRange))
+                    throw new Exception("Missing rotated base alert control");
+                using var plan=new Decision(view,(_,_)=>false);
+                if(!plan.Defended()[0]) throw new Exception("Rounded bases lost a defended target");
+            }
+
+            // Independent ordered predicates. An incoming gun, a defended
+            // position and a powered tower do not have the same criteria.
+            internal static void CheckAlertReport(DuelView view)
+            {
+                using var plan=new Decision(view,(_,_)=>false);
+                bool home(Contact c) => HomeBank(view.Seat,c.X);
+                bool near(Contact a,Contact b) => CombatGap(a,b)<=Squared(AlertRange);
+                bool free=view.Layout.FreePlacement;
+                bool raid=plan.Guns.Any(c=>home(c) && !RidgeStats.Marine(c.Kind) ||
+                    free && plan.Producers.Any(p=>near(c,p)));
+                bool towers=plan.Team.Any(t=>t.Kind==Hull.Tower && t.BuildTicks==0 &&
+                    plan.Seen.Any(c=>free && view.Layout.WorldScale
+                        ? RidgeTargeting.Within(view.Layout,t,c,t.Reach)
+                        : Distance(t,c.X,c.Y)<=Squared(t.Reach) && view.Layout.FireLine(t.X,t.Y,c.X,c.Y)));
+                var expected=plan.Seen.Select(c=>home(c) || free && plan.Producers.Any(p=>near(p,c)));
+                if(raid!=plan.Raid() || towers!=plan.TowerContact() || !expected.SequenceEqual(plan.Defended()))
+                    throw new Exception("Alert classification differed from the ordered report");
+                for(int i=0;i<plan.Producers.Length;i++)
+                {
+                    var inside=plan.Seen.Where(c=>c.Health>0 && RidgeStanding.Armed(c.Kind) &&
+                        RidgeStats.Mobile(c.Kind) && near(c,plan.Producers[i])).ToArray();
+                    var watch=new Watch();
+                    if(plan.Observe(i,ref watch)!=(inside.Length!=0) || watch.First!=(inside.FirstOrDefault()?.Id??0) ||
+                        watch.Second!=(inside.LastOrDefault(c=>c.Id!=watch.First)?.Id??0) ||
+                        watch.Heavy!=inside.Any(c=>c.Kind==Hull.Heavy))
+                        throw new Exception("Raid memory differed from report order");
+                }
+            }
+
+            internal static void CheckWatch(DuelView view,Contact site,Contact[] enemies)
+            {
+                var ai=new RidgeOpponent();
+                int duration=view.Config.AIMemory;
+                if(duration<=0 || enemies.Length<CandidateGrid.MinRoster) throw new Exception("Missing raid control");
+                void Observe(int elapsed,int first,int second,bool siege,int max)
+                {
+                    view.Tick+=elapsed;
+                    view.Units=enemies.Append(site).ToArray();
+                    using var plan=new Decision(view,(_,_)=>false);
+                    alertSurfaces=0;
+                    var alarm=ai.Threatened(plan);
+                    bool pending=ai.watches.TryGetValue(site.Id,out var watch);
+                    if(alarm!=(second==0 ? null : site) || pending!=(first!=0) || watch.First!=first ||
+                        watch.Second!=second || watch.Heavy!=siege || first!=0 && watch.Last!=view.Tick ||
+                        alertSurfaces>max)
+                        throw new Exception($"Raid at {view.Tick} remembered {watch.First}/{watch.Second}/" +
+                            $"{watch.Heavy}/{watch.Last} from {alertSurfaces} surfaces");
+                }
+                // All intruders enter together. The only heavy is in the
+                // middle. The last row must win even with reversed IDs.
+                foreach(var c in enemies) { c.Kind=Hull.Patrol; c.X=site.X; c.Y=site.Y; }
+                enemies[enemies.Length/2].Kind=Hull.Heavy;
+                Array.Reverse(enemies);
+                int first=enemies[0].Id,last=enemies[^1].Id;
+                Observe(0,first,last,true,3);
+                Array.Reverse(enemies);
+                foreach(var c in enemies) c.Kind=Hull.Patrol;
+                Observe(duration,first,enemies[^2].Id,true,3);
+                Observe(duration+1,last,first,false,2);
+                foreach(var c in enemies) c.X+=3*AlertRange+RidgeBody.Bound(site.Kind,site.Scale);
+                Observe(duration,0,0,false,0);
+            }
+
             [ThreadStatic] private static int aimed,guns;
             static partial void IndexedSurface(bool gun)
             {
@@ -129,6 +232,7 @@ namespace Crossing
             enemies[^1]=Place(Hull.Scout,rival);
             actors[0].JammerId=enemies[^1].Id;
             view.Units=enemies.Concat(actors).ToArray();
+            Duel.CheckAlertReport(view);
             Duel.VerifyFireSearch(view,actors);
             // A newly disclosed report on the same tick has a different
             // shooter set, different order and a different jammer.
@@ -136,7 +240,15 @@ namespace Crossing
             actors[0].JammerId=0;
             enemies[1].BuildTicks=1;
             view.Units=actors.Concat(enemies).ToArray();
+            Duel.CheckAlertReport(view);
             Duel.VerifyFireSearch(view,actors);
+
+            var producer=Place(Hull.Base,seat);
+            producer.X=RidgeLayout.OriginX;
+            producer.Y=board.MainY;
+            var raiders=Enumerable.Range(0,n).Select(_=>Place(Hull.Patrol,rival)).ToArray();
+            Duel.CheckWatch(view,producer,raiders);
+            Duel.CheckRoundedAlerts(view,producer,Place(Hull.Base,rival));
 
             // A working bay outranks a closed bay on the same design.
             // A third design instead breaks a tie by ID. With these IDs the
@@ -217,6 +329,7 @@ namespace Crossing
                 int rival=Own(d,other,Hull.Base).Id;
                 FireSearchChecks(cfg,seat);
                 var report=d.View(seat);
+                Duel.CheckAlertReport(report);
                 var packet=SeatPacket(report);
                 var workers=report.Units.Where(c=>c.Seat==seat && c.Kind==Hull.Worker).Select(c=>c.Id).ToHashSet();
                 Require(!report.Units.Any(c=>c.Id==rival) && workers.Count!=0,"Opening needs hidden opponent and local workers");

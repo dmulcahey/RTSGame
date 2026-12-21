@@ -75,6 +75,9 @@ namespace Crossing
                 {
                     var b=ScalePiece(other,2*RidgeStats.Range(Hull.Cutter),RidgeStats.Range(Hull.Patrol),437,1);
                     var expected=body.To(RidgeBody.From(b));
+                    long limit=RidgeBody.Bound(b.Kind,b.Scale);
+                    long dx=expected.TX-b.X,dy=expected.TY-b.Y;
+                    Require(dx*dx+dy*dy<=limit*limit,$"Shot escaped {other} search radius");
                     var point=body.To(RidgeBody.Point(b.X,b.Y));
                     var direct=RidgeTargeting.PointLine(a,b.X,b.Y);
                     Require(RidgeTargeting.Shot(a,b)==(expected.X,expected.Y,expected.TX,expected.TY) &&

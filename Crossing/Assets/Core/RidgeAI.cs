@@ -43,13 +43,14 @@ namespace Crossing
 
             // Two distinct reported intruders per producer suffice. Never use
             // a remembered enemy as a target or a reason to keep chasing.
-            private struct Watch
+            internal struct Watch
             {
                 internal int First, Second, Last;
                 internal bool Heavy;
             }
             private readonly Dictionary<int, Watch> watches = new Dictionary<int, Watch>();
             private const int AlertRange=16000;
+            static partial void AlertSurface();
             private Contact? Threatened(Decision plan)
             {
                 var view=plan.View;
@@ -60,23 +61,13 @@ namespace Crossing
                 if (watches.Count != 0)
                     foreach (var id in watches.Keys.ToArray())
                         if (plan.Own(id)==null) watches.Remove(id);
-                foreach(var baseUnit in plan.Producers)
+                for(int i=0;i<plan.Producers.Length;i++)
                 {
+                    var baseUnit=plan.Producers[i];
                     if(baseUnit.BuildTicks!=0) continue;
                     watches.TryGetValue(baseUnit.Id, out var watch);
-                    if(view.Tick<watch.Last) watch=default;
-                    bool present=false;
-                    foreach(var enemy in plan.Seen)
-                    {
-                        if(enemy.Health<=0 || !RidgeStanding.Armed(enemy.Kind) || !RidgeStats.Mobile(enemy.Kind) ||
-                           CombatGap(enemy,baseUnit)>Squared(AlertRange)) continue;
-                        if(!present && view.Tick-watch.Last>view.Config.AIMemory) watch=default;
-                        present=true;
-                        watch.Last=view.Tick;
-                        if(watch.First==0) watch.First=enemy.Id;
-                        else if(watch.First!=enemy.Id) watch.Second=enemy.Id;
-                        if(enemy.Kind==Hull.Heavy) watch.Heavy=true;
-                    }
+                    if(view.Tick<watch.Last || view.Tick-watch.Last>view.Config.AIMemory) watch=default;
+                    bool present=plan.Observe(i,ref watch);
                     if(!present && view.Tick-watch.Last>=view.Config.AIMemory) watch=default;
                     if (watch.First != 0) watches[baseUnit.Id] = watch;
                     else watches.Remove(baseUnit.Id);
@@ -150,8 +141,7 @@ namespace Crossing
                 bool severed = view.Layout.OpenMask == 0;
                 bool Across(Contact c, int x) => severed &&
                     (c.X < RidgeLayout.OriginX) != (x < RidgeLayout.OriginX);
-                bool raid = plan.Guns.Any(c => OnBank(c) && !RidgeStats.Marine(c.Kind) || free &&
-                    plan.Producers.Any(u => CombatGap(c,u)<=Squared(AlertRange)));
+                bool raid = plan.Raid();
                 bool Exposed(int x,int y,int buffer=0)=>plan.UnderFire(x,y,buffer);
                 bool ReadyWorks(Contact c) => c.BuildTicks == 0 && RidgeStanding.Producer(c.Kind);
                 void Prioritise(int category)
@@ -822,9 +812,7 @@ namespace Crossing
 
                 // Switch a paid job's allocation without stopping its queue.
                 // Defence is useful only with a live target in a tower's arc.
-                bool towerContact = canPowerTower && ours.Any(t => t.Kind == Hull.Tower && t.BuildTicks == 0 &&
-                    seen.Any(e => free && view.Layout.WorldScale ? RidgeTargeting.Within(view.Layout,t,e,t.Reach) :
-                        Distance(t, e.X, e.Y) <= Squared(t.Reach) && view.Layout.FireLine(t.X, t.Y, e.X, e.Y)));
+                bool towerContact = canPowerTower && plan.TowerContact();
                 Prioritise(workforce == 0 && working > 0 ? RidgeGrid.Production :
                     towerContact ? RidgeGrid.Defence :
                     studying > 0 && canPowerStudy ? RidgeGrid.Research : RidgeGrid.Production);

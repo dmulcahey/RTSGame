@@ -412,7 +412,7 @@ namespace Crossing
                 if (!focus && danger && !armed) continue;
                 if(layout.WorldScale)
                 {
-                    int limit=search+RidgeBody.Bound(other.Kind,Scale);
+                    long limit=(long)search+RidgeBody.Bound(other.Kind,Scale);
                     if(Math.Abs(x-other.MapX)>limit || Math.Abs(y-other.MapY)>limit) continue;
                 }
                 var shot=layout.WorldScale ? gun.To(CombatBody(other)) : FiringLine(u,other);

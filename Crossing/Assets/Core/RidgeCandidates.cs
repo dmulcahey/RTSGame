@@ -469,7 +469,7 @@ namespace Crossing
                     }
                     int group=travel ? (RidgeStats.Marine(actor.Kind) ? 0 : 1) : actor.Seat;
                     Exclude(group,i);
-                    int r = travel ? Pad(game.Scale,actor.Kind) : RidgeBody.Bound(actor.Kind,game.Scale)+1;
+                    int r = travel ? Pad(game.Scale,actor.Kind) : RidgeBody.Bound(actor.Kind,game.Scale);
                     if(travel && marchCount!=0)
                     {
                         ref var box=ref routes[i];
@@ -705,7 +705,7 @@ namespace Crossing
             SensorBounds(target.MapX,target.MapY,target.Kind);
 
         private (int X,int Y,int Rim) SensorBounds(int x,int y,Hull kind) =>
-            (x,y,RidgeBody.Bound(kind,Scale)+1);
+            (x,y,RidgeBody.Bound(kind,Scale));
 
         // A map observation has a single immutable set of origins for both
         // seats. Each exact sight test still checks the observer's owner.
