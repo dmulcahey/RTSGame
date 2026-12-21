@@ -6,37 +6,6 @@ namespace Crossing
 {
     public static partial class Battlefield
     {
-        public const int RidgeMinX = RidgeLayout.MinX, RidgeMaxX = RidgeLayout.MaxX,
-            RidgeMinY = RidgeLayout.MinY, RidgeMaxY = RidgeLayout.MaxY;
-
-        // Symmetric starts. Narrows offers three crossings, Divide two staggered ridges.
-        private static readonly (int L, int T, int R, int B)[][] Walls =
-        {
-            new[] { (430,100,570,245), (430,355,570,500) },
-            new[] { (300,0,370,210), (630,390,700,600), (300,340,370,510), (630,90,700,260) },
-            Array.Empty<(int,int,int,int)>()
-        };
-
-        public static (int X, int Y)[] Sites(Arena map) => map switch
-        {
-            Arena.Ridge => Array.Empty<(int X, int Y)>(),
-            Arena.Narrows => new[] { (210,300), (500,52), (500,300), (500,548), (790,300) },
-            Arena.Divide => new[] { (185,165), (495,115), (500,300), (505,485), (815,435) },
-            _ => throw new ArgumentOutOfRangeException(nameof(map))
-        };
-
-        public static bool Blocked(Arena map, int x, int y)
-        {
-            if (map == Arena.Ridge)
-            {
-                return RidgeMap.Reference.Blocked(x,y);
-            }
-            else if ((uint)x > 1000 || (uint)y > 600) return true;
-            foreach (var w in Walls[(int)map])
-                if (x >= w.L && x <= w.R && y >= w.T && y <= w.B) return true;
-            return false;
-        }
-
         // Clip a segment against both axes of each closed wall. One predicate for
         // movement, line of fire and vision, including shots parallel to a wall.
         internal static bool Clip(double a, double d, double low, double high, ref double enter, ref double leave)
@@ -48,15 +17,6 @@ namespace Crossing
             leave = Math.Min(leave, Math.Max(t, u));
             return enter <= leave;
         }
-
-        internal static bool Clear(Arena map, double x, double y, double tx, double ty) =>
-            map == Arena.Ridge ? RidgeMap.Reference.Clear(x,y,tx,ty) : Clear(Walls[(int)map], x, y, tx, ty);
-
-        // A gun or a target can be at the centre of its own foundation.
-        // Exempt only that footprint, never a terrain wall or third site.
-        public static bool Visible(Arena map, int x, int y, int tx, int ty) =>
-            map != Arena.Ridge ? Clear(map, x, y, tx, ty) :
-                RidgeMap.Reference.Visible(x,y,tx,ty);
 
         internal static bool Clear((int L, int T, int R, int B)[] walls, double x, double y, double tx, double ty,
             bool siteSight = false, RidgeSite[]? structures = null, RidgeMap? survey=null,
@@ -193,17 +153,17 @@ namespace Crossing
 
         // The rescue's two-aperture lane planner cannot route around several
         // independent obstacles. Search just their corners when a new order arrives.
-        internal static Stack<(int X, int Y)>? Route(Arena map, double x, double y, int tx, int ty,
-            List<(int L, int T, int R, int B)>? parked = null, RidgeMap? survey = null,
-            (int L,int T,int R,int B)[]? geometry = null, RidgeCoast? sea = null,
+        internal static Stack<(int X, int Y)>? Route(double x, double y, int tx, int ty,
+            List<(int L, int T, int R, int B)>? parked, RidgeMap? survey,
+            (int L,int T,int R,int B)[] geometry, RidgeCoast? sea = null,
             int halfX=-1,int halfY=-1,RidgeSite[]? piers=null)
         {
-            if (map == Arena.Ridge && survey == null && sea == null) return RidgeMap.Reference.Route(x,y,tx,ty,parked);
+            if (survey == null && sea == null) throw new ArgumentNullException(nameof(survey));
             var oriented=halfX>=0 && halfY>=0 && survey?.WorldScale==true && sea==null ? survey : null;
             bool Forbidden(int px,int py)=>sea!=null ? !sea.Navigable(px,py) :
-                oriented!=null ? !oriented.Contains(px,py) : survey?.Blocked(px,py) ?? Blocked(map,px,py);
-            if ((sea!=null || survey!=null) && Forbidden(tx,ty)) return null;
-            var walls = geometry ?? Walls[(int)map];
+                oriented!=null ? !oriented.Contains(px,py) : survey!.Blocked(px,py);
+            if (Forbidden(tx,ty)) return null;
+            var walls = geometry;
             if (parked != null && parked.Count > 0)
             {
                 var combined = new (int L, int T, int R, int B)[walls.Length + parked.Count];
@@ -228,9 +188,9 @@ namespace Crossing
             // Only static tests between known map corners are cacheable.
             // Dynamic boxes follow the static walls, with the same indexes
             // and clipping rules as the ordinary combined scan.
-            var cache=oriented!=null && geometry!=null && piers==null
+            var cache=oriented!=null && piers==null
                 ? CornerRows.Get(oriented,geometry,halfX,halfY) : null;
-            int fixedWalls=geometry?.Length??walls.Length, trafficStart=0;
+            int fixedWalls=geometry.Length, trafficStart=0;
             bool Edge(int a,int b,double ax,double ay,int bx,int by)
             {
                 if(a<0 || b<0) return Free(ax,ay,bx,by);

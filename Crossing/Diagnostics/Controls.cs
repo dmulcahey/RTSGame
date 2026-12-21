@@ -52,7 +52,10 @@ namespace Crossing
             }
         }
 
-        private static readonly Dictionary<int,(int job,int remaining,int last,int age,bool powered)> diagnosticJobs=new();
+        private static readonly Dictionary<int,(int job,int remaining,int last,int age,string? wait)> diagnosticJobs=new();
+
+        partial void ProductionWait(Unit producer,string reason) =>
+            Probe.Wait(this,producer.Id,producer.Training.Peek().Id,reason);
 
         internal string? CheckActors()
         {
@@ -64,16 +67,16 @@ namespace Crossing
                     return $"actor {u.Id} health {u.Health} exceeds maximum {u.Maximum}";
                 }
                 if(u.Training.Count==0 || u.QueueTicks<=0) continue;
-                bool powered=GridRuns(u);
                 int job=u.Training.Peek().Id;
+                string? wait=GridRuns(u) ? Probe.WaitFor(this,u.Id,job) : "power";
                 diagnosticJobs.TryGetValue(u.Id,out var prior);
                 int age=prior.job==job && prior.remaining==u.QueueTicks && prior.last==Tick-1 &&
-                    prior.powered==powered ? prior.age+1 : 0;
-                diagnosticJobs[u.Id]=(job,u.QueueTicks,Tick,age,powered);
+                    prior.wait==wait ? prior.age+1 : 0;
+                diagnosticJobs[u.Id]=(job,u.QueueTicks,Tick,age,wait);
                 if(age!=Rate) continue;
-                if(!powered)
+                if(wait!=null)
                 {
-                    Probe.Denied.Add(new {actor=u.Id,job,seat=u.Seat,tick=Tick,since=Tick-age,remaining=u.QueueTicks});
+                    Probe.Denied.Add(new {actor=u.Id,job,seat=u.Seat,tick=Tick,since=Tick-age,remaining=u.QueueTicks,reason=wait});
                     continue;
                 }
                 Probe.Signal=new {kind="production-stall",actor=u.Id,job,seat=u.Seat,age};

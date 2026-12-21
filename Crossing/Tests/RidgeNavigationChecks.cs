@@ -32,7 +32,7 @@ namespace Crossing
             const int x=OriginX-92000;
             var map=RidgeMap.Reference.AtScale().WithSites(Array.Empty<RidgeSite>());
             var walls=new[] { (x-40,-15,x+40,15), (x-150,-65,x-145,65) };
-            Stack<(int,int)>? Route()=>Battlefield.Route(Arena.Ridge,x-100,0,x+100,0,
+            Stack<(int,int)>? Route()=>Battlefield.Route(x-100,0,x+100,0,
                 null,map,walls,halfX:0,halfY:0);
             var cold=Route();
             var filled=Route();
@@ -60,14 +60,14 @@ namespace Crossing
             var expected=new[] { (x-128,-18), (x-98,-28), (x-12,-18), (x-8,8), (x+130,0) };
             for(int repeat=0;repeat<3;repeat++)
             {
-                var path=Battlefield.Route(Arena.Ridge,x-130,0,x+130,0,null,map,tie,halfX:0,halfY:0);
+                var path=Battlefield.Route(x-130,0,x+130,0,null,map,tie,halfX:0,halfY:0);
                 Require(path!=null && path.SequenceEqual(expected),"Equal-cost corner changed predecessor");
             }
 
             // Beyond the precision envelope, distinct positive edges can
             // round to zero. Preserve even the original first arrival there.
             var tiny=new[] { (-8,-3,-1,7), (12,-11,31,7) };
-            var distant=Battlefield.Route(Arena.Ridge,-(double)(1L<<55),0,100,0,
+            var distant=Battlefield.Route(-(double)(1L<<55),0,100,0,
                 null,map,tiny,halfX:0,halfY:0);
             Require(distant!=null && distant.SequenceEqual(new[] { (4,-19),(100,0) }),
                 "Zero-estimate search changed first arrival");
@@ -81,7 +81,7 @@ namespace Crossing
             void Check(RidgeMap owner,(int,int,int,int)[] boxes,int size,int y,
                 List<(int,int,int,int)>? traffic=null,int axis=x)
             {
-                var path=Battlefield.Route(Arena.Ridge,axis-100,0,axis+100,0,traffic,owner,boxes,
+                var path=Battlefield.Route(axis-100,0,axis+100,0,traffic,owner,boxes,
                     halfX:size,halfY:size);
                 Require(path!=null && path.SequenceEqual(new[] { (axis-28,y), (axis+28,y), (axis+100,0) }),
                     $"Stale corner clearance at {size} mm, expected y={y}");
@@ -130,7 +130,7 @@ namespace Crossing
                 .AtScale().WithSites(Array.Empty<RidgeSite>());
             int top=open.MainY;
             var barrier=new[] { (OriginX-Bank,top+8,OriginX+Bank,top+5000) };
-            Stack<(int,int)>? Across(RidgeMap ground)=>Battlefield.Route(Arena.Ridge,
+            Stack<(int,int)>? Across(RidgeMap ground)=>Battlefield.Route(
                 OriginX-Bank-5000,top+1000,OriginX+Bank+5000,top+1000,
                 null,ground,barrier,halfX:0,halfY:0);
             var first=Across(open);

@@ -196,6 +196,7 @@ class PositionTests(unittest.TestCase):
 
     def test_issue_flight_keeps_per_command_maxima_and_distinct_pressure_reads(self):
         first = dict(frame=9, tick=1, applied=-1, viewer=0, wall=3.5, gapMs=130, pressureFrame=7,
+                     liveWatch=False, requestedX=0, achievedX=0,
                      pressureSampled=True, thermalState=0, lowPower=True, memoryWarning=False,
                      metalAllocated=4350, metalRecommended=8000, march=3, submitted=3, decided=2,
                      previewMs=13, decisionMs=-1, acceptanceMs=-1, movementMs=-1)
@@ -213,8 +214,15 @@ class PositionTests(unittest.TestCase):
                      dict(gapMs=float('nan')), dict(decisionMs=float('inf'))):
             with self.subTest(edit=edit), self.assertRaises(ValueError):
                 p.issue_flight(dict(note, flight=[first, dict(second, **edit), last]))
-        replay = dict(first, applied=2, submitted=0, decided=0, march=0)
+        replay = dict(first, applied=2, submitted=0, decided=0, march=0, requestedX=1)
         self.assertEqual(p.issue_flight(dict(note, replay=True, flight=[replay]))['frames'], 1)
+        live = dict(replay, liveWatch=True, requestedX=8, achievedX=4.5)
+        changed = dict(live, frame=10, requestedX=2, achievedX=0)
+        speeds = p.issue_flight(dict(note, replay=True, flight=[live, changed]))
+        self.assertEqual((speeds['liveWatch'], speeds['requestedX'], speeds['lowestAchievedX']), (True, [2, 8], 4.5))
+        for invalid in (dict(liveWatch=False), dict(achievedX=float('inf')), dict(requestedX=0)):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                p.issue_flight(dict(note, replay=True, flight=[live, dict(changed, **invalid)]))
         for bad in (dict(note, hitchFrame=10, flight=[first]), dict(note, replay=True, flight=[dict(replay, march=1)])):
             with self.assertRaises(ValueError):
                 p.issue_flight(bad)

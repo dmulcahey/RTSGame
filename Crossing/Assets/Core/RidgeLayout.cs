@@ -411,7 +411,7 @@ namespace Crossing
             Battlefield.Clear(walls,x,y,tx,ty,survey:WorldScale ? this : null);
         internal Stack<(int X,int Y)>? Route(double x,double y,int tx,int ty,
             List<(int L,int T,int R,int B)>? parked = null) =>
-            Battlefield.Route(Arena.Ridge,x,y,tx,ty,parked,this,walls,halfX:Clearance,halfY:Clearance);
+            Battlefield.Route(x,y,tx,ty,parked,this,walls,halfX:Clearance,halfY:Clearance);
 
         private static int BankSign(int seat) => seat switch
         {

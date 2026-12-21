@@ -78,6 +78,15 @@ namespace Crossing
                 watchReadMs = (Time.realtimeSinceStartupAsDouble-advanced)*1000;
 #endif
                 if(watch.Playback) return true;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                // A measured live cycle keeps the ordinary issue history. The
+                // runner owns the archive and checks it at the pinned tick.
+                if (watch.LiveStop != int.MaxValue)
+                {
+                    if (audienceCapture?.Error != null) throw new InvalidOperationException(audienceCapture.Error);
+                    return true;
+                }
+#endif
             }
             catch(Exception e) when (watch.Playback) { ReplayFault(e); return false; }
             if(audienceCapture?.Error!=null)

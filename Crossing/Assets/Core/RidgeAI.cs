@@ -50,22 +50,23 @@ namespace Crossing
             }
             private readonly Dictionary<int, Watch> watches = new Dictionary<int, Watch>();
             private const int AlertRange=16000;
-            private Contact? Threatened(DuelView view,Contact[] ours,Contact[] seen)
+            private Contact? Threatened(Decision plan)
             {
+                var view=plan.View;
                 Contact? candidate=null;
                 int newest=-1;
                 if(view.Config.AIMemory==0) { watches.Clear(); return null; }
                 // A replacement on the same ground has no inherited sightings.
                 if (watches.Count != 0)
                     foreach (var id in watches.Keys.ToArray())
-                        if (!ours.Any(c => c.Id == id)) watches.Remove(id);
-                foreach(var baseUnit in ours)
+                        if (plan.Own(id)==null) watches.Remove(id);
+                foreach(var baseUnit in plan.Producers)
                 {
-                    if(baseUnit.BuildTicks!=0 || !RidgeStanding.Producer(baseUnit.Kind)) continue;
+                    if(baseUnit.BuildTicks!=0) continue;
                     watches.TryGetValue(baseUnit.Id, out var watch);
                     if(view.Tick<watch.Last) watch=default;
                     bool present=false;
-                    foreach(var enemy in seen)
+                    foreach(var enemy in plan.Seen)
                     {
                         if(enemy.Health<=0 || !RidgeStanding.Armed(enemy.Kind) || !RidgeStats.Mobile(enemy.Kind) ||
                            CombatGap(enemy,baseUnit)>Squared(AlertRange)) continue;
@@ -119,10 +120,11 @@ namespace Crossing
                 var intruders = Array.FindAll(view.Units, c => c.Seat == rival && HomeBank(seat, c.X) &&
                     RidgeStats.Mobile(c.Kind) && RidgeStanding.Armed(c.Kind) && !RidgeStats.Marine(c.Kind));
                 if (intruders.Length == 0) return;
+                HashSet<int>? jammers=null;
                 foreach (var unit in view.Units)
                 {
                     if (!HomePatrol(seat, unit)) continue;
-                    var foe = Target(unit, intruders, true, view);
+                    var foe = Target(unit, intruders, true, view, ref jammers);
                     if (foe != null && unit.AttackId != foe.Id)
                         apply(seat, new Directive(Maneuver.Attack, unit.Id, foe.Id));
                 }
@@ -134,7 +136,7 @@ namespace Crossing
                 var plan=new Decision(view,apply);
                 apply=plan.Issue;
                 Contact[] ours=plan.Team, seen=plan.Seen;
-                var threatened=Threatened(view,ours,seen);
+                var threatened=Threatened(plan);
                 bool free = view.Layout.FreePlacement;
                 if (free) ObservePickups(ours);
                 if (free) apply = ClearBlockedBays(plan,ours,apply);
@@ -145,7 +147,7 @@ namespace Crossing
                 bool Across(Contact c, int x) => severed &&
                     (c.X < RidgeLayout.OriginX) != (x < RidgeLayout.OriginX);
                 bool raid = plan.Guns.Any(c => OnBank(c) && !RidgeStats.Marine(c.Kind) || free &&
-                    ours.Any(u => RidgeStanding.Producer(u.Kind) && CombatGap(c,u)<=Squared(AlertRange)));
+                    plan.Producers.Any(u => CombatGap(c,u)<=Squared(AlertRange)));
                 bool Exposed(int x,int y,int buffer=0)=>plan.UnderFire(x,y,buffer);
                 bool ReadyWorks(Contact c) => c.BuildTicks == 0 && RidgeStanding.Producer(c.Kind);
                 void Prioritise(int category)
@@ -426,7 +428,7 @@ namespace Crossing
                 {
                     // One treasury and population ledger. A hired hand or
                     // boarding guard must not get a second order this pass.
-                    var embarked=FleetOrders(plan,coast,ours,seen,army,apply);
+                    var embarked=FleetOrders(plan,coast,army,apply);
                     if (embarked!=null) army=Array.FindAll(army,c=>c!=embarked);
                     if (plan.Works!=0 && workforce>=3 && !raid)
                     {
@@ -880,7 +882,7 @@ namespace Crossing
                     // It cannot retarget or cancel its current engagement.
                     bool wait = waitForPatrol && HomePatrol(seat, unit);
                     if (wait && unit.AttackId > 0) continue;
-                    var foe = wait ? null : Target(unit, seen, defend, view);
+                    var foe = wait ? null : plan.Target(unit,defend);
                     if (foe != null)
                     {
                         if (unit.Kind==Hull.Eccentric && TrySweep(view,unit,foe,apply)) continue;
@@ -995,7 +997,20 @@ namespace Crossing
                 return (unit.X,unit.Y);
             }
 
-            private static Contact? Target(Contact unit, Contact[] seen, bool defend, DuelView view)
+            // Test assemblies count report classifications separately from
+            // the range and firing-line checks that depend on the attacker.
+            static partial void ClassifiedTarget();
+
+            private static HashSet<int> Jammers(DuelView view)
+            {
+                var ids=new HashSet<int>();
+                foreach(var c in view.Units)
+                    if(c.Seat==view.Seat && c.JammerId>0) ids.Add(c.JammerId);
+                return ids;
+            }
+
+            private static Contact? Target(Contact unit, Contact[] seen, bool defend, DuelView view,
+                ref HashSet<int>? jammers)
             {
                 int reach = unit.Reach;
                 Contact? best = null;
@@ -1003,10 +1018,6 @@ namespace Crossing
                 long nearest = long.MaxValue;
                 foreach (var enemy in seen)
                 {
-                    bool local = HomeBank(view.Seat, enemy.X);
-                    if (defend && !local && (!view.Layout.FreePlacement ||
-                        !view.Units.Any(c=>c.Seat==view.Seat && RidgeStanding.Producer(c.Kind) &&
-                            CombatGap(c,enemy)<=Squared(AlertRange)))) continue;
                     bool building = !RidgeStats.Mobile(enemy.Kind);
                     var shot=RidgeTargeting.Line(unit,enemy);
                     long distance = shot.Square;
@@ -1022,7 +1033,7 @@ namespace Crossing
                     // Guards can suppress an identified jammer instead of
                     // firing on a closer decoy. Never chase a lost signal.
                     if(unit.Kind==Hull.Patrol && enemy.Kind==Hull.Scout &&
-                        view.Units.Any(c=>c.Seat==view.Seat && c.JammerId==enemy.Id)) priority=2;
+                        (jammers??=Jammers(view)).Contains(enemy.Id)) priority=2;
                     bool canFire = shot.Within(view.Layout,reach);
                     if (canFire) priority -= 4;
                     if (priority > bestPriority || (priority == bestPriority &&

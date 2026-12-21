@@ -93,8 +93,16 @@ namespace Crossing
 
             // Both the direct path and a partition use this numeric query.
             // Only the owner gathers bounds and interprets the returned rows.
-            private void EvaluateSensor((int X,int Y,int Rim) target,Span<uint> row) =>
+            internal void EvaluateSensor((int X,int Y,int Rim) target,Span<uint> row) =>
                 Targets(row,target.X,target.Y,sight+target.Rim);
+
+            // A district can be seen from either facade. Both rotated
+            // boxes include the rounding of their nearest world point.
+            internal void WorksObservers(in RidgeSite main,in RidgeSite wing,Span<uint> row) =>
+                Query(row,Math.Min(main.X-main.HalfX,wing.X-wing.HalfX)-sight,
+                    Math.Min(main.Y-main.HalfY,wing.Y-wing.HalfY)-sight,
+                    Math.Max(main.X+main.HalfX,wing.X+wing.HalfX)+sight,
+                    Math.Max(main.Y+main.HalfY,wing.Y+wing.HalfY)+sight);
 
             // Only the checks supply a partition. Production has no buffer,
             // selector or worker to initialize, schedule or join.
@@ -359,15 +367,21 @@ namespace Crossing
 
         // A rotated hull, dock or foundation can be seen at its near edge.
         private (int X,int Y,int Rim) SensorBounds(Unit target) =>
-            (Round(target.X),Round(target.Y),RidgeBody.Bound(target.Kind,Scale)+1);
+            SensorBounds(Round(target.X),Round(target.Y),target.Kind);
+
+        private (int X,int Y,int Rim) SensorBounds(int x,int y,Hull kind) =>
+            (x,y,RidgeBody.Bound(kind,Scale)+1);
 
         // The scratch is borrowed for just this filtered report. A fresh
         // build also covers staged edits made at the same tick and revision.
-        private CandidateGrid? PrepareSensors(int seat)
+        private CandidateGrid? PrepareSensors(int seat,bool buildings=false)
         {
-            if (!Config.Fog || !layout.WorldScale || Phase!=RidgePhase.Idle ||
-                units.Count<CandidateGrid.MinRoster || units.Count>RidgeCapacity.Contacts ||
-                candidates?.Sensors==false) return null;
+            // Buildings test an actual face and its elevation for every
+            // observer. This pays for the grid even in the opening roster.
+            bool eligible=buildings ? Phase is RidgePhase.Observation or RidgePhase.FinalObservation :
+                Phase==RidgePhase.Idle && units.Count>=CandidateGrid.MinRoster;
+            if (!Config.Fog || !layout.WorldScale || !eligible ||
+                units.Count>RidgeCapacity.Contacts || candidates?.Sensors==false) return null;
             var grid=candidates??=new CandidateGrid();
             grid.BuildSensors(this,seat);
             return grid;

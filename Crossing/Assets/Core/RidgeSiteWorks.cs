@@ -216,7 +216,7 @@ namespace Crossing
             Add(left-1,top,left-1,bottom);Add(right+1,top,right+1,bottom);
             Add(left,top-1,right,top-1);Add(left,bottom+1,right,bottom+1);
             if(n!=walls.Length) Array.Resize(ref walls,n);
-            return Battlefield.Route(Arena.Ridge,x,y,target.X,target.Y,null,map,walls,
+            return Battlefield.Route(x,y,target.X,target.Y,null,map,walls,
                 halfX:target.HalfX,halfY:target.HalfY);
         }
 

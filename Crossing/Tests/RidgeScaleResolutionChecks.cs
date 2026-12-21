@@ -221,7 +221,7 @@ namespace Crossing
                 bytes.SequenceEqual(SeatPacket(Read(stream.ToArray(),null,prior))),
                 "Rejected report changed the prior state or prevented recovery");
             Require(missed.Count==0,"Explicit profile admitted "+string.Join(", ",missed));
-            Console.WriteLine($"PASS DL29 explicit profile {profile.Mobile}/{profile.Sites}, paid occupancy, lower live rules and unchanged recovery");
+            Console.WriteLine($"PASS DL30 explicit profile {profile.Mobile}/{profile.Sites}, paid occupancy, lower live rules and unchanged recovery");
         }
 
         private static void CapacityIdentity(RidgeScaleSnapshot basis)

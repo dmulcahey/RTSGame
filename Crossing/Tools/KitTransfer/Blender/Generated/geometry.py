@@ -32,21 +32,18 @@ def attributes(m):
     # Blender's color management and preserve arbitrary signed values.
     yield 'rest normal','FLOAT_VECTOR','Normal',slice(None)
     stride=m['strides'][0]
-    if stride==48:
-        yield 'tangent','FLOAT_VECTOR','Tangent',slice(0,3)
-        yield 'handedness','FLOAT','Tangent',3
-    if stride in (44,88):
-        yield 'paint','FLOAT_COLOR','Color',slice(None)
-        for i,name in enumerate(('edges',) if stride==44 else ('joint','response','detail')):
-            yield name,'FLOAT_VECTOR','TexCoord'+str(i),slice(0,3)
-            yield name+' W','FLOAT','TexCoord'+str(i),3
+    need(stride in (44,88),m['key']+' unsupported vertex layout')
+    yield 'paint','FLOAT_COLOR','Color',slice(None)
+    for i,name in enumerate(('edges',) if stride==44 else ('joint','response','detail')):
+        yield name,'FLOAT_VECTOR','TexCoord'+str(i),slice(0,3)
+        yield name+' W','FLOAT','TexCoord'+str(i),3
 
 
 def field(kind):
     return {'FLOAT_COLOR':('color',4),'FLOAT_VECTOR':('vector',3),'FLOAT':('value',1)}[kind]
 
 
-def material(spec, colored):
+def material(spec):
     label=spec['name']
     key=encoded(spec)
     paint=bpy.data.materials.get(label)
@@ -61,11 +58,10 @@ def material(spec, colored):
     surface.inputs['Base Color'].default_value=spec['color']
     surface.inputs['Metallic'].default_value=spec['metal']
     surface.inputs['Roughness'].default_value=1-spec['gloss']
-    if colored:
-        attr=nodes.new('ShaderNodeAttribute')
-        attr.attribute_name='paint'
-        attr.location=(-500,200)
-        paint.node_tree.links.new(attr.outputs['Color'],surface.inputs['Base Color'])
+    attr=nodes.new('ShaderNodeAttribute')
+    attr.attribute_name='paint'
+    attr.location=(-500,200)
+    paint.node_tree.links.new(attr.outputs['Color'],surface.inputs['Base Color'])
     return paint
 
 
@@ -90,16 +86,13 @@ def create_mesh(m,part,points,faces):
         attr=mesh.attributes.new(name,kind,'POINT')
         need(attr.name==name,'Reserved field '+name)
         a=points[key][:,col]
-        if key in ('Normal','Tangent') and kind=='FLOAT_VECTOR':
+        if key=='Normal':
             a=swizzle(a)
         if key=='Color' and a.dtype==np.uint8:
             a=a.astype(np.float32)/255
         attr.data.foreach_set(field(kind)[0],np.ascontiguousarray(a).ravel())
-    if 'Tangent' in points.dtype.names:
-        layer=mesh.uv_layers.new(name='Deck UV')
-        layer.uv.foreach_set('vector',points['TexCoord0'][loops].ravel())
     for row in m['materials']:
-        mesh.materials.append(material(row,'Color' in points.dtype.names))
+        mesh.materials.append(material(row))
     if len(m['counts'])>1:
         mesh.polygons.foreach_set('material_index',slots(m))
     # Preview normals can be quantized by Blender. Always export the exact
@@ -126,7 +119,7 @@ def branch(group,node,i,collections,base):
         return base
     label=None
     hidden=False
-    if group in ('Lab','Walkers','Fixtures') and parent==0:
+    if group in ('Walkers','Fixtures') and parent==0:
         label=node['label']
         hidden=i!=1
     elif group=='Bridge' and key:
@@ -224,11 +217,11 @@ def build(folder,output,book):
         for area in screen.areas:
             for space in area.spaces:
                 if space.type=='VIEW_3D':
-                    space.shading.color_type='VERTEX' if book!='Lab' else 'MATERIAL'
+                    space.shading.color_type='VERTEX'
                     space.overlay.show_extras=False
                     space.clip_start=.005
                     space.clip_end=3000
-                    space.region_3d.view_distance={'Lab':4,'Walkers':3,'Sections':32,'Bridge':48,
+                    space.region_3d.view_distance={'Walkers':3,'Sections':32,'Bridge':48,
                         'Verge':45,'Relay':12,'Access':45,'Wards':50,'East':85,'West':85}.get(book,6)
                     space.region_3d.view_location={'Relay':(-32,7,2),'Sections':(0,-12,0),
                         'Verge':(0,-13,0),'Access':(0,-13,0),'West':(32,-83,8),'East':(-20,74,8)}.get(book,(0,0,0))
@@ -258,7 +251,7 @@ def write_block(mesh,m,part,points):
         need(attr is not None and attr.data_type==kind and attr.domain=='POINT',label+' '+name)
         field_name,width=field(kind)
         v=take(attr.data,field_name,width)
-        if key in ('Normal','Tangent') and kind=='FLOAT_VECTOR':
+        if key=='Normal':
             v=native(v)
         if width==1:
             v=v.ravel()
@@ -266,13 +259,7 @@ def write_block(mesh,m,part,points):
             need(v.min()>=0 and v.max()<=1,label+' paint range')
             v=np.rint(v*255)
         points[key][:,col]=v
-    if 'Tangent' in points.dtype.names:
-        need(list(mesh.uv_layers.keys())==['Deck UV'],label+' UV inventory')
-        uv=take(mesh.uv_layers['Deck UV'].uv,'vector',2)
-        points['TexCoord0'][faces.ravel()]=uv
-        need(np.array_equal(points['TexCoord0'][faces.ravel()],uv),label+' unwelded UV seam')
-    else:
-        need(not mesh.uv_layers,label+' unsupported texture layer')
+    need(not mesh.uv_layers,label+' unsupported texture layer')
     rejoin(part,points)
     for name in points.dtype.names:
         need(np.isfinite(points[name]).all(),label+' non-finite '+name)

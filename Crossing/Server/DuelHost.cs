@@ -21,10 +21,9 @@ namespace Crossing
             IPAddress? address = args[1] == "0.0.0.0" && !bot ? IPAddress.Any : DuelWire.Address(args[1]);
             if (address == null || (bot && !IPAddress.IsLoopback(address)) ||
                 !int.TryParse(args[2], out int port) || (uint)port > 65535 ||
-                !DuelWire.ValidToken(args[3]) || (args[4] != "0" && args[4] != "1" && args[4] != "2")) return 2;
-            var map = (Arena)(args[4][0] - '0');
-            var config = map == Arena.Ridge ? RidgeConfig.Standard : RidgeConfig.Default;
-            if (args.Length >= 6 && (map != Arena.Ridge || !RidgeConfig.TryParse(args[5], out config))) return 2;
+                !DuelWire.ValidToken(args[3]) || args[4] != DuelSession.RidgeArgument) return 2;
+            var config = RidgeConfig.Standard;
+            if (args.Length >= 6 && !RidgeConfig.TryParse(args[5], out config)) return 2;
 
             RidgeMap? board=null;
             if(args.Length==7)
@@ -36,7 +35,7 @@ namespace Crossing
             var players = new List<Peer>(2);
             try
             {
-                using var owner = HostLibrary.Open(map, bot);
+                using var owner = HostLibrary.Open(bot);
                 listener.Start(8);
                 Console.WriteLine("READY " + ((IPEndPoint)listener.LocalEndpoint).Port);
                 Console.Out.Flush();
@@ -55,10 +54,11 @@ namespace Crossing
                 {
                     // Public geometry and the independent occupancy draws never share a stream.
                     // No invite, readiness order or public rules value predicts either draw.
-                    var survey = map == Arena.Ridge ? board ?? RidgeMap.Generate(RandomNumberGenerator.GetInt32(int.MaxValue),false,config?.CoverCount ?? RidgeMap.Breaks) : null;
-                    int Draw(int bank) => survey!.StartBasin(bank,RandomNumberGenerator.GetInt32(survey.Slots(bank)),RandomNumberGenerator.GetInt32(RidgeMap.StartsPerBank*2));
-                    int starts = survey == null ? 0 : Draw(0) + RidgeMap.StartsPerBank*Draw(1);
-                    game = new Duel(map, first, other, config, bot, survey, starts, worldScale:map==Arena.Ridge);
+                    var survey = board ?? RidgeMap.Generate(RandomNumberGenerator.GetInt32(int.MaxValue), false, config.CoverCount);
+                    int Draw(int bank) => survey.StartBasin(bank, RandomNumberGenerator.GetInt32(survey.Slots(bank)),
+                        RandomNumberGenerator.GetInt32(RidgeMap.StartsPerBank * 2));
+                    int starts = Draw(0) + RidgeMap.StartsPerBank * Draw(1);
+                    game = new Duel(Arena.Ridge, first, other, config, bot, survey, starts, worldScale:true);
                 }
                 using var recording = HostRecordings.Start(game, owner);
                 void Changed(RidgeOrderResult result)
@@ -210,19 +210,17 @@ namespace Crossing
                 changed = false;
                 RidgeOrderResult Refused() => new RidgeOrderResult(game.Tick, seat, order.Unit,
                     RidgeOrderStage.Refused, RidgeReason.Unavailable);
-                if (!DirectiveCodec.ValidExtension(order, game.ScaledMatch)) return Refused();
                 if (game.Tick == 0 && order.Action is not (Maneuver.Commit or Maneuver.Concede or Maneuver.FoundHome))
                     return Refused();
-                if (game.Map == Arena.Ridge && order.Action == Maneuver.Commit)
+                if (order.Action == Maneuver.Commit)
                 {
-                    if (order.Unit != 1 || order.X != game.BoardAgreement || order.Y != game.ConfigRevision)
+                    if (!DirectiveCodec.ValidExtension(order, game.ScaledMatch) || order.Unit != 1 ||
+                        order.X != game.BoardAgreement || order.Y != game.ConfigRevision)
                         return Refused();
                     changed = game.Submit(seat, new Directive(Maneuver.Commit, 1), InputOrigin.Host);
                     return changed ? new RidgeOrderResult(game.Tick, seat, order.Unit, RidgeOrderStage.Accepted) : Refused();
                 }
-                if (game.Map == Arena.Ridge
-                    ? !DirectiveCodec.RidgeFrame(order, game.Solo && seat == 0, game.ScaledMatch)
-                    : order.Action > Maneuver.Concede || (uint)order.X > 1000 || (uint)order.Y > 600)
+                if (!DirectiveCodec.RidgeFrame(order, game.Solo && seat == 0, game.ScaledMatch))
                     return Refused();
                 changed = game.Apply(seat, order, out var decision);
                 return decision;
@@ -352,7 +350,7 @@ namespace Crossing
                             (epoch, sequence, order, next) = DuelTransport.ReadCommand(input);
                             if (next is { } second)
                             {
-                                if (duel == null || duel.Map != Arena.Ridge || !duel.ScaledMatch || epoch != views.Epoch)
+                                if (duel == null || !duel.ScaledMatch || epoch != views.Epoch)
                                     return Stop("bad formation");
                                 pairTail = (sequence + 1, second);
                             }
@@ -494,7 +492,7 @@ namespace Crossing
                 lock (pending)
                 {
                     if (failed != 0) return false;
-                    if (view != null && view.Map == Arena.Ridge && !Append(view, now))
+                    if (view != null && !Append(view, now))
                         return Fail(DuelWire.EventFailure);
                     return views.Writer.TryWrite((view, queuedOrders, now));
                 }

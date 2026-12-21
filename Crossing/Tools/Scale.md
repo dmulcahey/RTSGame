@@ -94,7 +94,7 @@ In `capacity`, `mobile` and `sites` set the simulation limits. The `save`, `wire
 
 The 100-actor reference is a workload. Classic presets keep their 50-unit policy and five-job queue. The plan budget is twice the per-seat mobile capacity, shared across up to eight rows. A compact extended row uses a zero count for 256 orders. A plan with any row above 256 uses 16-bit counts throughout. The one-byte pending-order count and one-byte remembered-site count have separate 255 ceilings. Battle history follows contact storage. The event backlog holds at least one contact-sized burst. The render batch stays independent. Main, shadow and reflection submissions split dense groups at the configured draw limit.
 
-DL29 checks the physical revision, profile version, mobile and site capacities and wire order limit at admission. Rebuild both peers and the helper after applying a physical change. A presentation-only fit leaves this identity unchanged. Keep live storage and wire widths unchanged during a session. Use compatible peers and a disposable history for profile tests. Reject incompatible identities before adoption. Verify both seats at the boundary before widening any limit.
+DL30 checks the physical revision, profile version, mobile and site capacities and wire order limit at admission. Rebuild both peers and the helper after applying a physical change. A presentation-only fit leaves this identity unchanged. Keep live storage and wire widths unchanged during a session. Use compatible peers and a disposable history for profile tests. Reject incompatible identities before adoption. Verify both seats at the boundary before widening any limit.
 
 ### Verify capacity across systems
 

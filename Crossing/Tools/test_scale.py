@@ -34,6 +34,19 @@ KITS = {
 
 
 class RosterStorage(unittest.TestCase):
+    def test_ridge_is_the_only_match_path(self):
+        project = scale.ROOT / "Crossing"
+        retired = re.compile(r"\b(?:DuelMap|DuelStage|DuelModels|CROSSING_FULL_DUEL)\b|"
+                             r"\bArena\s*\.\s*(?:Narrows|Divide)\b|-duel-lab\b")
+        self.assertRegex('HasFlag("-duel-lab")', retired)
+        self.assertRegex("Arena.Divide", retired)
+        self.assertNotRegex("RidgeStudy Lab; Arena.Ridge", retired)
+        for root in ("Assets/Core", "Assets/Link", "Assets/Client", "Assets/Editor", "Server", "Tests"):
+            for path in (project / root).glob("*.cs"):
+                self.assertIsNone(retired.search(path.read_text()), path)
+        for asset in ("DuelMap", "DuelStage", "DuelModels"):
+            self.assertFalse(list((project / "Assets/Client").glob(asset + ".cs*")), asset)
+
     def test_report_targets_never_rescan_the_contact_list(self):
         # One such predicate per reported unit makes a volley quadratic.
         # Check the references, not unrelated searches by gameplay conditions.
@@ -46,7 +59,7 @@ class RosterStorage(unittest.TestCase):
             self.assertRegex(bad, rescans)
         self.assertNotRegex("if (!index.Contains(c.RepairId)) Clear(c);", rescans)
         assets = scale.ROOT / "Crossing/Assets"
-        for path in ("Core/Duel.cs", "Core/RidgeRules.cs", "Core/DuelTypes.cs", "Client/DuelMap.cs"):
+        for path in ("Core/Duel.cs", "Core/RidgeRules.cs", "Core/DuelTypes.cs", "Client/RidgeSelection.cs"):
             with self.subTest(path=path):
                 self.assertIsNone(rescans.search((assets/path).read_text()), "Use the report's authorized contact index")
 
@@ -238,7 +251,7 @@ class ScaleEdits(unittest.TestCase):
         original = json.loads(self.invoke("atlas"))
         storage = self.root / scale.STORAGE
         # Change each input alone. Account for every byte in the C# projection,
-        # including the saved state, command budget and DL29 storage.
+        # including the saved state, command budget and seat report storage.
         for group, key, field, delta in ((None, "initialMobile", "InitialMobile", -1),
                                          (None, "mobile", "Mobile", -1),
                                          ("render", "drawBatch", "RenderDrawBatch", -1),

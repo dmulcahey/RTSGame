@@ -129,6 +129,9 @@ namespace Crossing
             var angle=ridge.Lens.transform.eulerAngles;
             var sample=new MatchIssue.FlightFrame {
                 frame=Time.frameCount, wall=Time.realtimeSinceStartupAsDouble, collections=GC.CollectionCount(0),
+                liveWatch=watch is { Playback:false },
+                requestedX=(watch?.SpeedTenths ?? 0)/(double)RidgeWatch.Scale,
+                achievedX=watch is { PlaybackPaused:false } ? achieved : 0,
                 pendingOrders=watch==null ? issued.Count : -1, x=c.x, y=c.y, z=c.z,
                 distance=camera.Distance, pitch=angle.x, yaw=angle.y };
             ridge.RecordPressure(ref sample);
@@ -303,7 +306,11 @@ namespace Crossing
                     local.FinishIssue(id,issue,item=>JsonUtility.ToJson(item));
                     return $"Saved privately in {MatchLibrary.IssueFolder}/{id}";
                 }
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                catch (Exception error) { throw new IOException("Could not save the private capture.",error); }
+#else
                 catch (Exception) { return "Could not save this capture. Check private storage and try again."; }
+#endif
             });
             Retire(draft.Writing);
             painted=Sheet.None;
@@ -367,7 +374,7 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
         // Exercise the painted controls on an ordinary recorded AI opening.
         // This runs outside the measured cycles, in a disposable Watch profile.
-        private IEnumerable VerifyLiveIssues(string folder, RidgeMap board, int starts, Action render)
+        private IEnumerable VerifyLiveIssues(string folder, RidgeMap board, int starts, int speed, Action render)
         {
             string home=Path.Combine(folder,"live-issues");
             if (!Application.isBatchMode || library?.Folder!=Path.Combine(folder,"home","RidgeMatches") ||
@@ -399,6 +406,8 @@ namespace Crossing
                 var recorder=audienceCapture=player.StartRecording();
                 player.Advance(step);
                 SwitchReport(RidgeWatch.All);
+                SetWatchSpeed(speed);
+                if (player.SpeedTenths!=speed) throw new InvalidDataException("Live control speed changed.");
                 Paint();
                 WatchUpdate(OpenPoint(true));
                 if (issueDraft!=null || player.PlaybackPaused)
@@ -406,6 +415,20 @@ namespace Crossing
                 foreach (var (viewer,test) in new[]{(RidgeWatch.All,false),(0,false),(1,false),(1,true)})
                 {
                     SwitchReport(viewer);
+                    // Include a real rate sample from the desk, then exercise
+                    // pause and resume while the requested rate is in effect.
+                    if (viewer==RidgeWatch.All)
+                    {
+                        double limit=Time.realtimeSinceStartupAsDouble+10;
+                        while (achieved<=0)
+                        {
+                            if (Time.realtimeSinceStartupAsDouble>limit)
+                                throw new TimeoutException("Watch reported no live rate.");
+                            WatchUpdate();
+                            render();
+                            yield return null;
+                        }
+                    }
                     render();
                     yield return null;
                     if (!AdvanceWatch(step)) throw new InvalidDataException("Live Watch stopped.");
@@ -450,10 +473,13 @@ namespace Crossing
                         !note.contacts.Select(c=>c.id).SequenceEqual(report.Units.Select(c=>c.Id)) ||
                         File.Exists(Path.Combine(path,"steps.json"))!=test || (note.flight.Length==0)!=test ||
                         note.flight.Length>localSettings[RidgeLocalSettings.History]+localSettings[RidgeLocalSettings.Recovery] ||
-                        note.flight.Any(f=>f.viewer!=viewer || f.tick>tick || f.applied>applied || f.applied<0))
+                        note.flight.Any(f=>f.viewer!=viewer || f.tick>tick || f.applied>applied || f.applied<0 ||
+                            !f.liveWatch || f.requestedX!=speed/(double)RidgeWatch.Scale) ||
+                        viewer==RidgeWatch.All && !note.flight.Any(f=>f.achievedX>0))
                         throw new InvalidDataException($"Wrong live issue report or archive at {path}.");
                     Footer();
-                    if (issueDraft!=null || player.PlaybackPaused || lastFrame!=0 || audienceCapture!=recorder)
+                    if (issueDraft!=null || player.PlaybackPaused || player.SpeedTenths!=speed ||
+                        lastFrame!=0 || audienceCapture!=recorder)
                         throw new InvalidDataException("Live issue retained the clock or detached its recorder.");
                     WatchUpdate();
                     if (player.Tick!=tick || player.Applied!=applied || view!=report || Directory.Exists(library.Folder))
@@ -470,6 +496,23 @@ namespace Crossing
                 WatchUpdate(OpenPoint(false));
                 if (CanOpenIssue || issueDraft!=null || player.PlaybackPaused)
                     throw new InvalidDataException("Lost recording retained live capture access.");
+                // The native player and the managed host use the same archive
+                // format. Exercise the menu writer independently of a capture.
+                var solo=new Duel(Arena.Ridge,side,player.PrivateReport(0).Rival,RidgeConfig.Standard,
+                    solo:true,survey:board,deployments:starts);
+                using var history=solo.Record(watch:true);
+                var ready=new Directive(Maneuver.Commit,1);
+                if(!solo.Apply(0,ready) || !solo.Apply(1,ready)) throw new InvalidDataException("Solo deployment failed.");
+                solo.Step();
+                var saved=history.Capture();
+                var entry=library.Store("Ridge · private save",saved);
+                var loaded=library.Read(entry.Id);
+                loaded.Verify();
+                var row=library.List().Single();
+                if(!row.CanResume || row.Id!=entry.Id || row.Title!=entry.Title ||
+                    loaded.FinalFingerprint!=saved.FinalFingerprint)
+                    throw new InvalidDataException("Private library round trip changed the solo position.");
+                Debug.Log($"Private solo save verified id={entry.Id} tick={loaded.EndTick}");
             }
             finally
             {

@@ -88,9 +88,7 @@ namespace Crossing
             {
                 int seed = int.Parse(Setting("SEED"));
                 bool compact = Setting("COMPACT") == "1";
-                if (!lobby) board = RidgeMap.Generate(seed, compact);
-                else if (!RidgeMap.TryRollBoard(seed, compact, RidgeConfig.Standard.CoverCount, null, out board))
-                    throw new InvalidDataException("The lobby could not roll a playable board.");
+                board = RidgeWatch.LiveBoard(seed, compact, lobby);
             }
             int starts = int.Parse(Setting("STARTS"));
             side = Setting("WEST") == "FarShore" ? Side.FarShore : Side.Custodians;
@@ -150,9 +148,15 @@ namespace Crossing
                     throw new ArgumentOutOfRangeException("SPEED");
                 int warmup = int.Parse(Setting("WARMUP_TICKS"));
                 if (Setting("VERIFY_LIVE_ISSUES") == "1")
-                    foreach (var frame in VerifyLiveIssues(folder, board, starts, Render)) yield return frame;
+                    foreach (var frame in VerifyLiveIssues(folder, board, starts, speed, Render)) yield return frame;
                 var timing = new FrameTiming[1];
-                var samples = new FrameSample[32768];
+                // Reserve the entire cycle at the requested frame rate, with
+                // one second for startup. Formatting during play stalls the
+                // observer and distorts the next update's catch-up work.
+                int framesPerSecond = Math.Max(Application.targetFrameRate, Duel.Rate);
+                int capacity = checked((int)((long)ticks * framesPerSecond * RidgeWatch.Scale /
+                    (Duel.Rate * speed)) + framesPerSecond);
+                var samples = new FrameSample[Math.Max(32768, capacity)];
                 using var draws = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Draw Calls Count");
                 using var triangles = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Triangles Count");
                 using (var states = new StreamWriter(Path.Combine(folder, "seats.csv")))
@@ -185,7 +189,7 @@ namespace Crossing
                             });
                         }
                         if (Environment.GetEnvironmentVariable("CROSSING_WATCH_RECORD") == "1")
-                            liveDiagnostic = watch.StartRecording();
+                            audienceCapture = watch.StartRecording();
                         watch.Advance((1000000L + Duel.Rate - 1) / Duel.Rate);
                         SwitchReport(pov);
                         SetWatchSpeed(speed);
@@ -216,12 +220,8 @@ namespace Crossing
                                 Debug.Log(FormattableString.Invariant($"Watch cycle={cycle} tick={watch.Tick} applied={watch.Applied} contacts={view.Units.Length} stepMs={watchStepMs:F2} wall={submittedAt:F3}"));
                                 nextProgress += Duel.Rate * 60;
                             }
-                            // Short timing runs do all string formatting outside the measured interval.
-                            if (used == samples.Length)
-                            {
-                                for (int i = 0; i < used; i++) samples[i].Write(frames, cycle);
-                                used = 0;
-                            }
+                            if (used == samples.Length && watch.Tick < target && watch.Winner < 0)
+                                throw new InvalidDataException("Watch exceeded its frame budget. Check the target frame rate.");
                             yield return null;
                         }
                         MemoryPoint(memory, cycle, "active", watch.Tick);

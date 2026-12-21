@@ -36,7 +36,7 @@ namespace Crossing
                     foreach (var worker in v.Units.Where(c => c.Kind == Hull.Worker))
                     {
                         Require(worker.Cargo >= 0 && worker.Cargo <= load &&
-                            !Battlefield.Blocked(Arena.Ridge, worker.X, worker.Y), "Invalid ore carrier");
+                            !RidgeMap.Reference.Blocked(worker.X, worker.Y), "Invalid ore carrier");
                         if (worker.Cargo == 0) continue;
                         Require(worker.CargoKind == 0 && worker.State == Work.Return, "Invalid return load");
                         cargo += worker.Cargo;
@@ -193,7 +193,7 @@ namespace Crossing
                 "Missing, duplicate or recycled IDs at full muster");
             foreach (var u in roster)
             {
-                Require(!Battlefield.Blocked(Arena.Ridge, u.X, u.Y), $"Spawned inside terrain {u.Id}");
+                Require(!RidgeMap.Reference.Blocked(u.X, u.Y), $"Spawned inside terrain {u.Id}");
                 foreach (var other in roster.Where(o => o.Id < u.Id)) CheckGap(u, other);
                 Order(d, u.Seat, Maneuver.Stop, u.Id);
             }

@@ -38,10 +38,10 @@ namespace Crossing
             else if (!warned && capture.NearLimit) { warned = true; Warn(DuelSession.RecordingLow); }
         }
 
-        internal static HostLibrary? Open(Arena map, bool solo)
+        internal static HostLibrary? Open(bool solo)
         {
             if (Environment.GetEnvironmentVariable(DuelSession.LibraryPipe) != "1") return null;
-            if (map != Arena.Ridge || !Console.IsInputRedirected || !Console.IsOutputRedirected)
+            if (!Console.IsInputRedirected || !Console.IsOutputRedirected)
                 throw new InvalidDataException();
             try { return new HostLibrary(solo, new BinaryReader(Console.OpenStandardInput()), Console.Out, Console.Error); }
             catch (Exception e) when (HostRecordings.OptionalCaptureError(e))

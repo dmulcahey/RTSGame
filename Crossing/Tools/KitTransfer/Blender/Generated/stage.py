@@ -118,7 +118,9 @@ def stage(base, destination):
     """Only the disposable copy receives the probe and batch instrumentation."""
     kit_editor.copy_project(base,destination)
     project=destination/'Crossing'
-    for name in ('Tools/projections.py','Tools/scale.py','Rules/RidgeScale.json','Tests/Checks.csproj'):
+    # The scale preflight also validates the capacity readers outside Assets.
+    for name in ('Tools/projections.py','Tools/scale.py','Tools/capacity_contract.py',
+                 'Rules/RidgeScale.json','Tests/Checks.csproj','Diagnostics/Probe.cs'):
         (project/name).parent.mkdir(exist_ok=True)
         shutil.copyfile(base/'Crossing'/name,project/name)
     instrument(project)

@@ -9,7 +9,7 @@ namespace Crossing
     // Coordinates are signed wire mm. An actor ID is never an index in a view.
     public static partial class DuelChecks
     {
-        private const int Rate = 30;
+        private const int Rate = Duel.Rate;
         private static readonly Directive Ready = new Directive(Maneuver.Commit, 1);
 
         private static void SaveRuleReference()
@@ -147,7 +147,7 @@ namespace Crossing
 
         private static void DefaultOpening()
         {
-            var d = Create(Arena.Ridge);
+            var d = Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore);
             for (int seat = 0; seat < RidgeMap.Players; seat++)
             {
                 var view = d.View(seat);
@@ -183,7 +183,7 @@ namespace Crossing
             Require(v.Own == Side.Custodians && v.Rival == Side.FarShore &&
                 At(lead, RidgeLayout.Start(0, 0)) && At(hq, RidgeLayout.Home(0)) &&
                 v.Units.All(u => u.Seat == 0 && u.Health == u.Maximum && u.Health > 0) &&
-                v.Units.Count(u => u.Kind == Hull.Worker) == 5 && v.Owners.Length == 0 &&
+                v.Units.Count(u => u.Kind == Hull.Worker) == v.Config.StartingWorkers &&
                 v.Remaining.Length == RidgeLayout.SiteCount && v.Remaining[3] == -1,
                 "Ridge starting contact, health or economy leak");
             v.Units[0].Health = 0;
@@ -213,7 +213,7 @@ namespace Crossing
             March(d, 0, lead.Id, (6000, 4000));
             Until(d, TravelTicks(d, 0, lead.Id, (6000, 4000)) + 4800, () => At(Actor(d, 0, lead.Id), (6000, 4000)), "Lead failed to reach south deck");
             Advance(d, Rate * 65);
-            Require(d.Winner < 0 && d.View(0).Stock == v.Stock && d.View(0).Owners.Length == 0,
+            Require(d.Winner < 0 && d.View(0).Stock == v.Stock && d.View(0).Rare == v.Rare,
                 "Standing at the old centre relay generated income or a result");
             Order(d, 1, Maneuver.Concede, 0);
             int end = d.Tick;

@@ -67,7 +67,8 @@ def grade(mode, report, rows, receipt, rate=30, think=60, timeout=2):
         if rows or report["status"] != "passed":
             return dict(verdict, result="false-positive")
         for sample in report.get("denied", []):
-            if (matches(sample, target) and sample["remaining"] > 0 and tick <= sample["since"]
+            if (matches(sample, target) and sample.get("reason") == "power"
+                    and sample["remaining"] > 0 and tick <= sample["since"]
                     and sample["since"] + rate <= sample["tick"] <= report["tick"]):
                 return dict(verdict, result="clean", denial=sample)
         return dict(verdict, result="not-exercised")

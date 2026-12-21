@@ -105,7 +105,7 @@ namespace Crossing
             List<(int L,int T,int R,int B)>? traffic)
         {
             int r=Scale.Wall(kind);
-            return Battlefield.Route(Arena.Ridge,x,y,tx,ty,traffic,this,ConvoyWalls(kind),halfX:r,halfY:r);
+            return Battlefield.Route(x,y,tx,ty,traffic,this,ConvoyWalls(kind),halfX:r,halfY:r);
         }
 
         // A rotated rectangle needs both sets of axes. The siting checks

@@ -62,6 +62,11 @@ class ProofTests(unittest.TestCase):
         report = dict(status="passed", kind="window", tick=600)
         receipt = dict(fault="hold", tick=1, target=dict(actor=3, job=1, seat=0))
         self.assertEqual(scorecard.grade("hold", report, [], receipt)["result"], "not-exercised")
+        sample = dict(receipt["target"], since=1, tick=31, remaining=1, reason="project")
+        report["denied"] = [sample]
+        self.assertEqual(scorecard.grade("hold", report, [], receipt)["result"], "not-exercised")
+        sample["reason"] = "power"
+        self.assertEqual(scorecard.grade("hold", report, [], receipt)["result"], "clean")
 
     def test_two_bad_ledgers(self):
         report = dict(status="incident", kind="invariant", tick=8,

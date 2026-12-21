@@ -65,7 +65,7 @@ static RidgeScaleEdit Edit(JsonElement row)
 static object Resolve(JsonElement input)
 {
     // Validate the proposed values, including when the adapter was built
-    // from an earlier catalogue. Check the widest row and DL29 backlog.
+    // from an earlier catalogue. Check the widest row and DL30 backlog.
     var profile = input.GetProperty("capacity");
     int mobile = profile.GetProperty("mobile").GetInt32();
     int initial = profile.GetProperty("initialMobile").GetInt32();
@@ -79,7 +79,7 @@ static object Resolve(JsonElement input)
         orders > saved || saved > PlanRow.EncodedOrders)
         throw new ArgumentException("The settings, command budget and saved plan codec are incompatible.");
     if (pending < orders + 1)
-        throw new ArgumentException("DL29 must hold the whole plan and its resume command.");
+        throw new ArgumentException("DL30 must hold the whole plan and its resume command.");
     foreach (string group in new[]{"save","wire","render"})
         if (profile.GetProperty(group).GetProperty("remembered").GetInt32() < RidgeCapacity.Remembered)
             throw new ArgumentException(group + " storage must cover remembered sites.");

@@ -25,6 +25,13 @@ namespace Crossing
         private static bool active, lite, fields;
         internal static object? Signal;
         internal static readonly List<object> Denied=new();
+        private static readonly Dictionary<(Duel game,int actor,int job),string> waits=new();
+        internal static void Wait(Duel game,int actor,int job,string reason)
+        {
+            if(active) waits[(game,actor,job)]=reason;
+        }
+        internal static string? WaitFor(Duel game,int actor,int job)=>
+            waits.TryGetValue((game,actor,job),out var reason) ? reason : null;
         private static MatchAudit? monitor;
         internal static MatchAudit? Audit => active ? monitor : null;
         private static ProbeHistory? recording;
@@ -84,6 +91,7 @@ namespace Crossing
         internal static void Before(Duel game)
         {
             if(!active) return;
+            waits.Clear();
             if(game.Tick==2 && scenario!="live") game.StageProbe(scenario);
             injector.Before(game);
             if (Hold) game.Recording?.BeforeFixture();
@@ -265,10 +273,12 @@ namespace Crossing
             int starts=Number("starts",0,0,RidgeMap.StartsPerBank*RidgeMap.StartsPerBank-1);
             var west=Number("west",1,0,1)==1?Side.FarShore:Side.Custodians;
             bool compact=Number("compact",0,0,1)==1, pace=Number("pace",1,0,1)==1;
+            bool lobby=Number("lobby",0,0,1)==1;
             fields=Number("fields",0,0,1)==1;
             lite=Number("lite",0,0,1)==1;
             int interval=Number("interval",300,1,1800);
             scenario=Read("scenario","live");
+            if (lobby && scenario!="live") throw new ArgumentException("Lobby generation requires a live case.");
             string fault=Read("fault","none");
             int trigger=Number("trigger",Injection.DefaultTrigger(fault),1,216000);
             injector=new Injection(fault,trigger,Write,() =>
@@ -287,12 +297,12 @@ namespace Crossing
                 !Injection.MeasurementFixture(fault) && fault is not ("none" or "freeze" or "crash" or "exception" or "diverge" or "blocked" or "hold" or "map" or "credit" or "loop"))
                 throw new ArgumentException("Unknown option or fixture");
             Beat(0,"setup");
-            var map=RidgeMap.Generate(seed,compact);
+            var map=RidgeWatch.LiveBoard(seed,compact,lobby);
             var watch = scenario == "live" ? RidgeWatch.LiveControl(west, map, starts) :
                 new RidgeWatch(west, DuelChecks.StrikeRules(), map, starts);
             var game=watch.Match;
             recording = new ProbeHistory(game, scenario + "/" + fault, args, folder);
-            Write("case.json",new {seed,compact,starts,west=west.ToString(),board=map.Blueprint(),code=map.Code,
+            Write("case.json",new {seed,compact,lobby,starts,west=west.ToString(),board=map.Blueprint(),code=map.Code,
                 rules=game.Config.Encode(),rulesDigest=game.Config.Digest,scenario,fault,trigger,ticks,speed,pace,interval,fields,lite,audit,rate=Duel.Rate,thinkTicks=game.Config.ThinkTicks,
                 runtime=Environment.Version.ToString(),freePlacement=true,measurementVersion=1});
             using var trace=new StreamWriter(PathOf("checkpoints.jsonl"));

@@ -17,12 +17,13 @@ def check():
          not bpy.context.preferences.filepaths.use_scripts_auto_execute,'Use the project background launcher')
     with tempfile.TemporaryDirectory() as td:
         folder=Path(td)
+        need({p.stem for p in HERE.glob('*.blend')}==set(BOOKS),'Unexpected or missing master')
         changed=[]
         for book in (*[b for b in BOOKS if b!='Verge'],'Verge'):
             export(HERE,folder,book,changed)
         keys={name+'-'+part for name,parts in KEYS.items() for part in parts}
         need(not changed and {p.stem for p in folder.glob('*.mesh')}==keys,'Unexpected or missing output')
-        need(sum(len(KEYS[g]) for g in ACTIVE)==71 and len(keys)==125,'Review generated workload')
+        need(sum(len(KEYS[g]) for g in ACTIVE)==64 and len(keys)==118,'Review generated workload')
         print('GENERATED PASS',len(keys),'reopened Unity outputs')
 
     def inspect():
@@ -52,6 +53,9 @@ def check():
     reject('split shared master')
     ob.data=shared
     bpy.data.meshes.remove(extra)
+    layer=shared.uv_layers.new(name='Unexpected')
+    reject('unsupported texture layer')
+    shared.uv_layers.remove(layer)
     shared.attributes['edges W'].name='absent'
     reject('edges W')
     shared.attributes['absent'].name='edges W'
@@ -72,7 +76,7 @@ def check():
     for v,p in zip(points,before):
         v.co=p
     need(not inspect(),'Exact restoration')
-    print('GENERATED PASS pivot, split link, missing shader field, duplicate output, shared edit and exact restore')
+    print('GENERATED PASS pivot, split link, UV layer, missing shader field, duplicate output, shared edit and exact restore')
 
 
 if __name__=='__main__':

@@ -321,7 +321,7 @@ namespace Crossing
                 Require(library.Read(row.Id).Encode().SequenceEqual(solo.Encode()),"Resume rewrote the original");
             }
             finally { folder.Delete(true); }
-            Console.WriteLine("PASS DL29 owner intent and public orientation, v3 history, private draft, isolated resume and v2 stability");
+            Console.WriteLine("PASS DL30 owner intent and public orientation, v3 history, private draft, isolated resume and v2 stability");
         }
     }
 }

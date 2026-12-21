@@ -121,13 +121,13 @@ Use **Map** in the lobby to roll a board, choose Compact or Standard, adjust the
 
 For solo play, choose a strategy and a raid memory interval in **Admin → Solo opponent**. **Home patrol reaction** sets how often free patrols can respond to visible raiders on their bank. Zero follows the planning interval under **Opening**. Changing this setting leaves automatic fire and the Watch playback speed alone. Each new battle starts with fresh AI memory.
 
-For a human match, both players need the same build and native helper. DL29 checks that both players and the helper use matching physical dimensions and capacity limits. Select **This Mac only** or a private LAN address, **Host 1v1**, then **Copy private link**. The other player copies the invitation and clicks **Join copied link**. The guest gets the other faction. Both players can position their HQ before committing. Choose **Review rules & ready**, review the shared settings, then choose **Accept rules & ready**. Anyone holding the invitation can claim the guest seat. Use only a trusted network. Traffic is unencrypted and reconnect is unavailable. **Rescue exercise** opens the original scenario.
+For a human match, both players need the same build and native helper. DL30 checks that both players and the helper use matching physical dimensions and capacity limits. Select **This Mac only** or a private LAN address, **Host 1v1**, then **Copy private link**. The other player copies the invitation and clicks **Join copied link**. The guest gets the other faction. Both players can position their HQ before committing. Choose **Review rules & ready**, review the shared settings, then choose **Accept rules & ready**. Anyone holding the invitation can claim the guest seat. Use only a trusted network. Traffic is unencrypted and reconnect is unavailable. **Rescue exercise** opens the original scenario.
 
 ### Watch a simulation
 
 Choose the board and western faction, then **Watch AI vs AI**. Press **1** for the unrestricted view, **2** for AI A or **3** for AI B. Each opponent has to discover the enemy for itself. Previously observed ground does not tell you whether an enemy is still there. Switch to full vision to compare the two armies. Switching views preserves the same patch of ground, even in fog. Click a base button or press **4** for the western base and **5** for the eastern base. Each AI view permits only its own base shortcut.
 
-Drag the speed slider or click its minus and plus controls for tenths from 1.0× through 8.0×. Actual playback speed depends on the machine. Only the rate of advancing fixed simulation ticks changes. Press Home to frame the battlefield or Esc to return to setup.
+Drag the speed slider or click its minus and plus controls for tenths from 1.0× through 8.0×. Actual playback speed depends on the machine. Only the rate of advancing fixed simulation ticks changes. Press Home to frame the battlefield or Esc to return to setup. To report a slowdown or an unexpected move, [capture the current view](#capture-a-problem-or-make-a-test) while the match is running.
 
 ### Save and replay a match
 
@@ -143,7 +143,11 @@ Older compatible matches keep their original map, rules and placement model. New
 
 #### Capture a problem or make a test
 
-In solo play press **F2**. The panel requests a pause. Wait for **Paused** and for your last order to settle. Choose **Pause** if the match stays running. In a saved replay, pause at the exact order you want to inspect. Choose **Capture issue**, describe the problem and select **Save private issue**. Wait for the saved folder name before quitting. Live multiplayer has no capture control.
+During **Watch AI vs AI**, choose **Full map** for the whole battlefield or **AI A** or **AI B** for one seat. Select **Capture issue** below the left header. The match pauses at the current view. Switching views clears the previous view’s frame history. Close the panel to resume at the same speed. Capture requires an active local recording.
+
+In solo play press **F2**. The panel requests a pause. Wait for **Paused** and for your last order to settle. Choose **Pause** if the match stays running. In a saved replay, pause at the exact order you want to inspect. Choose **Capture issue**. Live multiplayer has no capture control.
+
+Describe the problem and select **Save private issue**. Wait for the saved folder name before quitting.
 
 To check a result, choose a player seat and **Create test from here**. Pick the visible subject and an available expectation, then **Save private test**. The game saves the recording and cursor alongside the test. An exported expectation still needs to be [run in the simulator](Tests/SCENARIOS.md#investigate-a-captured-position).
 
@@ -168,31 +172,6 @@ Before launch, use **Admin** to browse categories, type a value or use its step 
 In solo play **F2** opens the inspector paused. Click a visible unit or structure. **Step 1 tick** advances one simulation step. **Run & inspect** lets you make live edits while play continues. **Close & resume** returns to orders. Global rules apply to both sides. For a supported stat, check the selected scope before applying a change. Health keeps its fraction when maximum HP changes. Paid queues keep their quoted terms. An active harvest keeps its duration and load, limited by ore left. Processing applies on delivery. **Setup only** changes require a new match. Competitive rules lock at launch. Effects detail adjusts particles and moving mist on this device. Turning it off preserves fog and scouting.
 
 For focused smoke checks use `./Tools/scenario.sh suite RIDGE_FOCUS` from `Crossing` after building the local helper. This runs economy, tuning, repair and transport fixtures without a full match.
-
-## Internal tactical lab
-
-This prototype is for interactive play with explicit foreground permission. Each player must launch the built app with `-duel-lab`. The rules below apply to that mode. Use [offscreen Watch](Tools/Watch.md) for unattended Ridge checks.
-
-Select a faction and a map, then choose **Skirmish vs AI**. The AI plays the other faction and follows the same income, vision and order rules. The Narrows has three approaches through a central barrier. The Divide has staggered ridges. Both boards cover 1,000 by 600 metres.
-
-For two people, use the same build on two Macs on a trusted private network. Traffic is unencrypted. Avoid public networks and port forwarding.
-
-1. The host chooses a faction and map. Click **This Mac only** to cycle to the Mac’s private LAN address. Choose **Host human match**, then **Copy private link**. Send it privately. Anyone holding the invite on that network can claim the second seat.
-2. The guest chooses a faction, copies the complete link and clicks **Join from clipboard**. The host sets the map. Choose a permanent opening on the board. Both players start with 100 alloy. The clock, movement and production wait for both choices. No AI fills an empty human seat.
-
-For two people on one Mac, launch two instances of `Crossing/Builds/Stage/The Crossing.app` from the same built copy, both with `-duel-lab`. Keep **This Mac only** on the host. Choose **Host human match** and **Copy private link** in the first instance, then **Join from clipboard** in the second.
-
-The first prototype has no reconnect or pause on disconnect. A departing player forfeits if the server stays up. Closing the hosting app stops its helper. Use **Concede** for a result on both sides. Each new lobby creates a fresh invite.
-
-### Win the match
-
-Use the three buttons under the rotating model in the lobby to inspect each faction’s base, patrol and heavy. On the board, mint marks your force and coral marks enemy contacts. Base health appears above the board while in view. Destroy the other base to win. A mobile Far Shore foundry may have left its starting position.
-
-- Click or drag to select, Shift to add, **A** for all combat units. Right-click open ground to move. Units automatically engage in range. Right-click a base to spread attackers around it once they have sight. You can redirect them at any time. Select the mobile base separately. Striped areas block movement, gunfire and sight.
-- Capture a lettered relay by getting within 45 metres while the opponent is outside the circle. It stays yours until captured. Ownership is public. Enemy units need a clear sightline within 190 metres.
-- Choose one permanent opening before training. Everyone gains four alloy per second plus three per held relay. A Custodian district adds two more per relay. Isolated works add two per second regardless of territory. Far Shore can anchor for three extra per second or keep a moving base.
-- A patrol costs 40 alloy, a heavy 80. This rules test fields up to twelve combat units per seat. Balance, map scale and the 3D models are provisional. After a result, wait one second before returning to the lobby.
-- **F11** toggles window mode, **M** toggles sound and **Esc** opens or cancels the concede prompt.
 
 ## Rescue exercise
 
@@ -259,7 +238,7 @@ Profiles submit independent checks and simulation suites together by default. Us
 
 To execute a profile, remove `--plan` and choose a new absolute `--out` directory. Review its providers first. For trusted native suites, build or verify the matching helper with `Tools/host.sh` and add `--allow-native 1` to the dispatcher or batch. A direct `suite` call uses that helper without a batch flag. Full execution also needs the [Atlas and Blender tools](Tools/dependencies/README.md#resolve-one-operation) and diagnostic resources. For `targeted compare` alone supply `--pair LEFT RIGHT` with two absolute diagnostic case paths. Selecting `scorecard compare` together supplies a pair from the scorecard.
 
-**Traditional build checks.** `Tools/check.sh` with no arguments uses the build's own test path. After `Tools/host.sh`, it runs managed and loopback checks, measurement and scale tests, figure checks and spelling. For the extra real-time duel use `CROSSING_FULL_DUEL=1 Tools/check.sh`. `Tools/build.sh` includes the host and traditional checks and signs the normal Stage player. Keep the installed game separate.
+**Traditional build checks.** `Tools/check.sh` with no arguments uses the build's own test path. After `Tools/host.sh`, it runs managed and loopback checks, measurement and scale tests, figure checks and spelling. For the extended Ridge siege, set `CROSSING_FULL_RIDGE=1` when running the `NETWORK` suite with the matching helper. `Tools/build.sh` includes the host and traditional checks and signs the normal Stage player. Keep the installed game separate.
 
 Use [phase-specific scheduling](Tools/Scheduling.md). Let the launchers request resources. Keep projects and output paths independent. If a required process query or host counter is unavailable, preserve the diagnostic and use an authorized environment with that access. Never bypass admission. For exclusive timings, use `../benchmark/run-comparison.sh --crossing` and check [diagnostic evidence](Diagnostics/README.md#investigate-a-case) on failure.
 

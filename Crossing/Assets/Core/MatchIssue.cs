@@ -147,6 +147,10 @@ namespace Crossing
             public bool pressureSampled, memoryWarning, lowPower;
             public ulong metalAllocated, metalRecommended;
             public double wall;
+            // Zero means no Watch clock, or no completed rate sample yet.
+            // The requested rate can change within a retained stall window.
+            public double requestedX, achievedX;
+            public bool liveWatch;
             public float gapMs, x, y, z, distance, pitch, yaw;
             public bool paused;
         }

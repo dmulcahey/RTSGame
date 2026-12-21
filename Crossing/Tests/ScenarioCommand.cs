@@ -281,7 +281,7 @@ All artifacts are private. Exports require new files. Successful migrations and 
 
         internal static bool Native(string key) => Checks.Resolve(key).NeedsHost;
 
-        private static readonly string[] Switches = { "CROSSING_FULL_RIDGE", "CROSSING_FULL_DUEL",
+        private static readonly string[] Switches = { "CROSSING_FULL_RIDGE",
             "CROSSING_RIDGE_FOCUS", "CROSSING_COAST_SWEEP", "CROSSING_WILD_SWEEP" };
 
         internal static object Controls() => new {
@@ -435,7 +435,7 @@ All artifacts are private. Exports require new files. Successful migrations and 
             for (int i = 0; i < ticks; i++)
             {
                 int before = game.Tick;
-                if (policy == "both" && game.Map == Arena.Ridge) game.WatchTick();
+                if (policy == "both") game.WatchTick();
                 else
                 {
                     if (policy is "west" or "both") game.Think(0);

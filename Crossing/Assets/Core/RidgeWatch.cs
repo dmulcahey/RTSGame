@@ -18,6 +18,14 @@ namespace Crossing
         private Duel game => live ?? cursor!.Game;
 #if CROSSING_PROBE || CROSSING_DIAGNOSTICS
         // The headless worker and offscreen player exercise one ordinary match.
+        public static RidgeMap LiveBoard(int seed, bool compact, bool lobby)
+        {
+            if (!lobby) return RidgeMap.Generate(seed, compact);
+            if (RidgeMap.TryRollBoard(seed, compact, RidgeConfig.Standard.CoverCount, null, out var map))
+                return map;
+            throw new InvalidDataException("The lobby could not roll a playable board.");
+        }
+
         public static RidgeWatch LiveControl(Side west, RidgeMap map, int starts) =>
             new RidgeWatch(west, RidgeConfig.Standard, map, starts);
 #endif

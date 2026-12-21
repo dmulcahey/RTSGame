@@ -206,6 +206,25 @@ namespace Crossing
             finally { grid.Sensors=true; grid.Probes=-1; }
         }
 
+        internal int BuildingProbes(RidgePhase phase,bool scan)
+        {
+            var grid=candidates??=new CandidateGrid();
+            grid.Sensors=!scan;
+            grid.Probes=0;
+            try
+            {
+                EnterPhase(phase);
+                ObserveBuildings();
+                return grid.Probes;
+            }
+            finally
+            {
+                grid.Sensors=true;
+                grid.Probes=-1;
+                EnterPhase(RidgePhase.Idle);
+            }
+        }
+
         // Isolated deployments away from the sensor under test.
         internal void StageSensorReserve()
         {
@@ -724,8 +743,58 @@ namespace Crossing
             return CapacityGame(host,solo:false,survey:board);
         }
 
+        private static void BuildingSensorChecks()
+        {
+            var rules=CapacityRules(("fog",1),("sightPercent",50),("highSight",0));
+            var setup=ScaleBattle(rules,map:RidgeMap.Generate(68231));
+            setup.StageSensorReserve();
+            int reach=rules.Sight(Hull.Heavy);
+            var lot=ScaleLot(setup,Hull.Base,reach+1);
+            var wing=CampusReport.Service(1,setup.View(1).Layout);
+            (int X,int Y) Position(int gap)=>lot.ToWorld(-lot.LocalHalfX-gap,0);
+            int house=setup.StageScaleActor(1,Hull.Base,(lot.X,lot.Y),hold:true);
+            int eye=setup.StageScaleActor(0,Hull.Heavy,Position(reach+1),hold:true);
+            var snapshot=setup.SaveState();
+            var grid=Duel.RestoreState(snapshot);
+            var scan=Duel.RestoreState(snapshot);
+            long serial=0;
+            void Sample(RidgePhase phase,int gap,bool service=false)
+            {
+                var point=service ? wing.ToWorld(wing.LocalHalfX+gap,0) : Position(gap);
+                foreach(var d in new[]{grid,scan}) d.SetObserverFixture(eye,point);
+                int full=scan.BuildingProbes(phase,true), tested=grid.BuildingProbes(phase,false);
+                Require(tested<full,$"Building observers scanned the full reserve at {phase}: {tested}/{full}");
+                Require(grid.SaveState().SequenceEqual(scan.SaveState()),"Building memory changed the simulation");
+                for(int seat=0;seat<RidgeMap.Players;seat++)
+                {
+                    var v=grid.View(seat);
+                    Require(SeatPacket(v).SequenceEqual(SeatPacket(scan.View(seat))),"Building observation changed a packet");
+                    if(seat!=0) continue;
+                    var live=v.Units.SingleOrDefault(c=>c.Id==house);
+                    bool known=v.Layout.Structures.Any(s=>s.Id==house);
+                    Require((live!=null)==(!service && gap<=reach) && known==(live!=null || serial!=0),
+                        "A building face, hidden lot or remembered wall changed");
+                    bool visible=service && gap<=reach;
+                    Require((v.AwayWorks.Phase!=SitePhase.None)==visible &&
+                        v.Layout.Supports.Any(s=>s.Seat==1)==visible,"Service wing lost or leaked the district");
+                    if(live==null) continue;
+                    Require(live.Sighting>serial,"Reacquisition kept the previous sighting");
+                    serial=live.Sighting;
+                }
+            }
+            // One tick, same roster. Each pass must rebuild from the current
+            // rounded origins and keep memory separate from live contacts.
+            Sample(RidgePhase.Observation,reach+1);
+            Sample(RidgePhase.FinalObservation,reach);
+            Sample(RidgePhase.Observation,reach+1);
+            Sample(RidgePhase.FinalObservation,reach);
+            Sample(RidgePhase.Observation,reach,service:true);
+            Sample(RidgePhase.FinalObservation,reach+1,service:true);
+        }
+
         private static void SensorChecks()
         {
+            BuildingSensorChecks();
             var cfg=CapacityRules(("fog",1),("weatherTicks",300),("nightSight",50),("highSight",50));
             var field=MarchingField(cfg,false);
             CapacityStart(field);

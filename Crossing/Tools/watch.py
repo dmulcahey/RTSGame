@@ -7,6 +7,7 @@ from math import isclose, isfinite
 import os
 from pathlib import Path
 import re
+import stat
 import struct
 import subprocess
 import sys
@@ -154,6 +155,13 @@ def digest(path):
     return sha.hexdigest()
 
 
+def private_file(path):
+    for item, mode in ((path.parent, stat.S_IFDIR | 0o700), (path, stat.S_IFREG | 0o600)):
+        status = item.lstat()
+        require(status.st_uid == os.getuid() and status.st_mode == mode,
+                "Expected owner-only private storage")
+
+
 def live_result(folder, args, player):
     lines = (folder / "player.txt").read_text().splitlines()
     fields = dict(re.findall(r"\b(\w+)=(\S+)", "\n".join(lines)))
@@ -184,11 +192,20 @@ def live_result(folder, args, player):
             steps = root / "steps.json"
             require((data["tick"], data["applied"], data["viewer"], len(data["flight"])) ==
                     tuple(map(int, (tick, applied, viewer, count))) and data["replay"] and
+                    all(f["liveWatch"] and f["requestedX"] == args.speed / 10 for f in data["flight"]) and
+                    (int(viewer) != -1 or any(f["achievedX"] > 0 for f in data["flight"])) and
                     data["sourceSha256"].lower() == digest(folder / root / "match.rcm") and
                     (folder / steps).is_file() == (test == "True"), "Live issue cursor or source mismatch")
             raw.extend([root / "issue.json", root / "match.rcm"])
             if test == "True":
                 raw.append(steps)
+        saves = re.findall(r"^Private solo save verified id=([a-f0-9]{32}) tick=1$",
+                           (folder / "unity.log").read_text(errors="replace"), re.M)
+        require(len(saves) == 1, "Missing private solo save control")
+        raw.append(Path("live-issues/RidgeMatches") / (saves[0] + ".crossing-match"))
+        for item in raw:
+            if Path(item).parts[0] == "live-issues":
+                private_file(folder / item)
         result["notes"].append("Functional issue verification ran before warmup. Exclude this run from comparisons.")
     result["files"] = {str(path): digest(folder / path) for path in raw}
     return result

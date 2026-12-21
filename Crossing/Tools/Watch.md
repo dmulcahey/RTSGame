@@ -4,7 +4,7 @@ On macOS, use a [verified disposable workspace](dependencies/README.md#use-a-dis
 
 ## Build the diagnostic player
 
-For `--sequence`, [stage and verify the overlay](#compare-a-sequence-of-settled-stops) before this build. Use the workspace's fresh private `evidence` directory outside the copy. The seal excludes the generated native plug-in. The Editor build alone leaves it out on a fresh copy. Build it in this workspace and verify the packaged bytes before launch.
+For `--sequence`, [stage and verify the overlay](#compare-a-sequence-of-settled-stops) before this build. Use the workspace's fresh private `evidence` directory outside the copy. The seal excludes the generated native plug-in. The Editor launcher prepares it when missing or stale. These explicit steps also retain an independent digest for playback and import reuse.
 
 ```sh
 cd "${copy:?Set the verified workspace root}" || exit 1
@@ -17,7 +17,7 @@ shasum -a 256 -c "$evidence/pointer.sha" || exit 1
 cmp "$plugin" "$packaged" || exit 1
 ```
 
-Keep `pointer.sha` with the player identity. A missing or different bundle blocks Metal workload experiments using adaptive quality or memory pressure. For a sequence, continue with its plan. The following runs are separate live measurements.
+Keep `pointer.sha` with the player identity. Stop before any Watch run if the packaged bundle is missing or differs. Both private storage and Metal workload controls depend on it. For a sequence, continue with its plan. The following runs are separate live measurements.
 
 ```sh
 benchmark/run-comparison.sh --watch --output /private/tmp/watch-overview-01 --cycles 3 --ticks 150
@@ -216,7 +216,18 @@ Recording is enabled by default. It adds work to the simulation and verification
 
 The defaults select seed 68231, wide map, start pair 0, west FarShore, standard rules, free placement and both bots under fog. To repeat a case use its `--seed`, combined `--starts`, `--west` and optional `--compact`. The views are `all` for the overview and `west` or `east` for an individual command camera. Confirm the board code, starts, effective rules and player build in player.txt before comparing. A matched scenario is not proof of identical state across .NET and Unity runtimes.
 
-The real observer updates at requested 1× and feeds a 1440 × 900 camera texture with Metal and audio off. The runner leaves the match, waits 30 lobby frames and reopens in one process. It discards one warm-up cycle from summary.json. The ceiling defaults to 600 seconds, adjustable via `--timeout`. Measure short windows first. After 32,768 frames per cycle the bounded frame buffer must flush midrun, so use longer runs only for soak investigation. An early winner invalidates the requested window. The tool checks actual camera completions.
+Use `--lobby` to roll the coastal survey as **Watch AI vs AI** does. This pins the seed and start pair for comparison. Without it the runner generates the original diagnostic board. Select `--speed` from 1.0 to 8.0 in tenths. The default is 1×. Set `--warmup-ticks` to shorten only cycle zero. Otherwise it uses `--ticks`. Each window requires at least 60 ticks. From the verified workspace root, use fresh output paths under the private evidence directory.
+
+```sh
+benchmark/run-comparison.sh --watch --lobby --speed 8 --warmup-ticks 300 --cycles 1 --ticks 27000 --timeout 1200 --output "$evidence/live-8x"
+benchmark/run-comparison.sh --watch --lobby --speed 8 --warmup-ticks 120 --cycles 1 --ticks 300 --timeout 400 --verify-live-issues --output "$evidence/live-controls"
+```
+
+The first run covers 15 game minutes at 30 ticks per second. Compare `cycles[].windows` in `summary.json` against the same game minutes and check `achievedX`, `pollsPerSecond`, `pollIntervalMs` and `ticksPerPoll` together. The first window begins after eight transition polls and the last may be partial. Compare recording digests before interpreting timing. Compare seat packet digests only within the same wire format.
+
+The second run checks the actual controls at the requested speed before warm-up in a fresh profile. It checks the selected rate after closing each panel and requires a measured speed sample for Full map. Keep it out of timing comparisons. It requires recording and saves three issues (Full, AI A, AI B) and one AI B test under `live-issues/RidgeIssues`. Match the verified cursor lines in `unity.log` to the folders. After the capture checks, a separate solo game saves and reloads under `live-issues/RidgeMatches`. The runner requires owner-only directories and files for both kinds of evidence. [Import a seat capture and run the test](../Tests/SCENARIOS.md#investigate-a-captured-position) separately. Full can save a private issue only. For a saved replay use the [sequence check](#compare-player-settings).
+
+The real observer feeds a 1440 × 900 camera texture using Metal with audio disabled. The runner leaves the match, waits 30 lobby frames and reopens in one process. In `summary.json`, `cycles` and `memory` exclude warm-up. The `seats` and optional `recordings` lists retain cycle zero, as does the raw `memory.csv` file. The ceiling defaults to 600 seconds, adjustable via `--timeout`. Measure short windows first. Frame samples are buffered for the cycle and written outside its timing window. An early winner invalidates the requested window. The tool checks actual camera completions.
 
 Read frames.csv alongside summary.json. Native CPU, main thread, render thread and GPU samples are deduplicated by engine timestamp. Missing or sparse readings are unknown. Rendering counters can be unavailable in release builds. Poll frames are later than the original measured frames, so use windows rather than attributing a spike to an individual tick. Tick throughput is independent of presentation rate. No displayed FPS or player input latency is measured.
 
@@ -224,7 +235,7 @@ memory.csv records Unity allocated and reserved bytes, used Mono memory and coll
 
 The first eight polls of each measured cycle are reported under `transitionCpuHitches`. This keeps expensive load and camera setup visible separately from the stable sample window. Native timings arrive late and can include the preceding lobby. Repeated spikes in this window warrant a targeted Unity Profiler capture. They do not by themselves identify the cause. A missing frame breaks a measured hitch streak.
 
-Use [the diagnostic comparison command](../Diagnostics/README.md#normal-speed-verification) to check seats.csv against a worker run with matching starts, tick and rules. Failed or incomplete player runs keep their raw evidence and cannot pass that comparison.
+Use [the diagnostic comparison command](../Diagnostics/README.md#normal-speed-verification) to check seats.csv against a worker run with matching survey generation, starts, tick and rules. Pair Watch’s `--lobby` with the worker’s `--lobby 1`. Omit both for the original diagnostic board. Failed or incomplete player runs keep their raw evidence and cannot pass that comparison.
 
 ## Use a stop as a scale fixture
 

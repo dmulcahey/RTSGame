@@ -5,11 +5,10 @@ import json
 
 # The two ward contexts share actual meshes. The other collections have
 # independent owners. Keep historical scenery out of the match scene.
-BOOKS = {k:(k,) for k in ('Lab','Walkers','Bridge','Sections','Relay','Fixtures','Verge','Access','East','West')}
+BOOKS = {k:(k,) for k in ('Walkers','Bridge','Sections','Relay','Fixtures','Verge','Access','East','West')}
 BOOKS['Wards'] = ('Homes','Quays')
-ACTIVE = ('Lab','Walkers','Bridge','Sections','Relay','Fixtures','Verge','Access','Homes')
+ACTIVE = ('Walkers','Bridge','Sections','Relay','Fixtures','Verge','Access','Homes')
 KEYS = {
-    'Lab': [side+'-'+kind for side in ('Custodians','FarShore') for kind in ('Base','Patrol','Heavy')]+['Deck'],
     'Walkers': ['Lark-LOD0','Lark-LOD1','Lark-LOD2','Carrier'],
     'Bridge': ['Rescue','Ridge-Primary','Ridge-Bypass','Free-Primary','Free-Bypass','Sills'],
     'Sections': [mode+'-'+str(i) for i in range(5) for mode in ('Flush','Rescue','North')]+[
@@ -19,9 +18,7 @@ KEYS = {
     **{k:[f'{i:02}' for i in range(n)] for k,n in (
         ('Verge',6),('Access',11),('Homes',10),('Quays',20),('East',16),('West',18))}}
 LAYOUTS = {
-    24:(('Position',3),('Normal',3)),
     44:(('Position',3),('Normal',3),('Color',4),('TexCoord0',4)),
-    48:(('Position',3),('Normal',3),('Tangent',4),('TexCoord0',2)),
     88:(('Position',3),('Normal',3),('Color',4),('TexCoord0',4),('TexCoord1',4),('TexCoord2',4))}
 BINDINGS = 'Unity bindings.json'
 
@@ -52,7 +49,7 @@ def read_group(folder, group):
         need((-1==n['parent'] if i==0 else 0<=n['parent']<i),group+' hierarchy')
     for m in doc['shapes']:
         key=m['key']
-        stride=88 if group=='Walkers' else 48 if key=='Lab-Deck' else 24 if group=='Lab' else 44
+        stride=88 if group=='Walkers' else 44
         offset=0
         need(m['strides']==[stride] and m['indexSize'] in (2,4), key+' stride')
         need(len(m['materials'])==len(m['counts'])>0 and all(c>0 and c%3==0 for c in m['counts']),key+' slots')

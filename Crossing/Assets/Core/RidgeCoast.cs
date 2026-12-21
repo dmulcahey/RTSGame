@@ -630,7 +630,7 @@ namespace Crossing
         // obstacles according to the stage of validation.
         public Stack<(int X,int Y)>? Route(double x,double y,int tx,int ty,
             List<(int L,int T,int R,int B)>? parked=null,RidgeSite[]? piers=null)=>
-            Clear(x,y,x,y) ? Battlefield.Route(Arena.Ridge,x,y,tx,ty,parked,null,sailing,this,piers:piers) : null;
+            Clear(x,y,x,y) ? Battlefield.Route(x,y,tx,ty,parked,null,sailing,this,piers:piers) : null;
 
         public bool TryDock(int x,int y,out ShoreSite site,int reach=0,int? heading=null)=>
             Contact(x,y,false,reach,out site,heading);

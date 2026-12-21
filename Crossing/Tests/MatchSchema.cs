@@ -85,7 +85,9 @@ namespace Crossing
             // queued commands, labs and the private deployment outcome. Site
             // trigonometry and preset version derive from those inputs. The
             // legacy byte sequence is checked independently in ScaleWire.
-            const string expected = "78DC8D84FB8405B02DB48CEE731D83E072DD0A807A00A3D5FFEE5CC73A9CD143";
+            // Ridge retains arena 2 and its reserved zero actor flag. The
+            // retired site/owner arrays never contributed bytes on Ridge.
+            const string expected = "00D666A67A1AC35500B542DEC054B82B3FE75032559A2EA84B2C6F596A39FD49";
             if (actual != expected)
                 throw new InvalidOperationException($"Match schema {actual} has {schema.Count} entries. Review new fields, compatibility and state coverage.");
             Console.WriteLine($"PASS match schema {schema.Count} entries, state v{Duel.StateFormat}, simulation v{Duel.SimulationVersion}");

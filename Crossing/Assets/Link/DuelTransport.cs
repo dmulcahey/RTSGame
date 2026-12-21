@@ -103,15 +103,14 @@ namespace Crossing
             DuelWire.WriteView(w, view, -1, events);
             // The filtered roster defines the order and length. No hidden
             // actor or index from the authoritative roster crosses this link.
-            if (view.Map == Arena.Ridge)
-                foreach (var actor in view.Units)
-                    if (!view.Reports(actor))
-                    {
-                        ValidateSighting(view,actor);
-                        w.Write(actor.Sighting);
-                        w.Write(actor.SeenFrom);
-                        w.Write(actor.SeenAfter);
-                    }
+            foreach (var actor in view.Units)
+                if (!view.Reports(actor))
+                {
+                    ValidateSighting(view,actor);
+                    w.Write(actor.Sighting);
+                    w.Write(actor.SeenFrom);
+                    w.Write(actor.SeenAfter);
+                }
             foreach (var (sequence, result) in outcomes)
             {
                 if (result.Seat != view.Seat) throw new InvalidDataException();
@@ -218,15 +217,14 @@ namespace Crossing
                     throw new InvalidDataException();
                 if (r.ReadByte() != DuelWire.Playing) throw new InvalidDataException();
                 DuelView view = DuelWire.ReadView(r, previous);
-                if (view.Map == Arena.Ridge)
-                    foreach (var actor in view.Units)
-                        if (!view.Reports(actor))
-                        {
-                            actor.Sighting = r.ReadInt64();
-                            actor.SeenFrom = r.ReadInt32();
-                            actor.SeenAfter = r.ReadInt32();
-                            ValidateSighting(view,actor);
-                        }
+                foreach (var actor in view.Units)
+                    if (!view.Reports(actor))
+                    {
+                        actor.Sighting = r.ReadInt64();
+                        actor.SeenFrom = r.ReadInt32();
+                        actor.SeenAfter = r.ReadInt32();
+                        ValidateSighting(view,actor);
+                    }
                 outcomes = count == 0 ? Array.Empty<(long, RidgeOrderResult)>() :
                     new (long, RidgeOrderResult)[count];
                 for (int i = 0; i < count; ++i)

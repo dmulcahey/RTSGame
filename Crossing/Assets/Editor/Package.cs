@@ -46,6 +46,17 @@ namespace Crossing.Editor
 
         private static void BuildPlayer(bool diagnostics)
         {
+            // Direct Editor invocations must meet the same native contract as
+            // Tools/editor.sh. In particular, the private save writer is required.
+            using (var verify = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = Path.GetFullPath("Tools/pointer.sh"), Arguments = "--check",
+                UseShellExecute = false
+            }))
+            {
+                verify.WaitForExit();
+                if (verify.ExitCode != 0) throw new BuildFailedException("Rebuild the Mac plug-in with Tools/pointer.sh.");
+            }
             Prepare();
             ValleyProfiles.Prepare();
             WaterDetail.Prepare();
@@ -62,6 +73,10 @@ namespace Crossing.Editor
             });
             if (report.summary.result != BuildResult.Succeeded)
                 throw new InvalidOperationException(report.summary.result.ToString());
+            const string bundle = "CrossingWindow.bundle";
+            string packaged = Path.Combine(report.summary.outputPath, "Contents/PlugIns", bundle);
+            if (!File.ReadAllBytes(packaged).AsSpan().SequenceEqual(File.ReadAllBytes("Assets/Plugins/" + bundle)))
+                throw new BuildFailedException("The packaged Mac plug-in did not match the verified source.");
             Debug.Log($"Crossing built with {report.summary.totalErrors} errors, {report.summary.totalWarnings} warnings");
         }
     }

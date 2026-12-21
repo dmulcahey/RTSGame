@@ -100,7 +100,7 @@ namespace Crossing
                     Load=123, Deployed=true, Returning=true, Mode=FieldOp.Recover };
                 Require(before.SequenceEqual(SeatPacket(view)),"Reserve or private assignment disclosed");
             }
-            Console.WriteLine("PASS DL23 Full Watch, both resident lists, two filtered reports, malformed assignments and foreign builds");
+            Console.WriteLine("PASS DL30 Full Watch, both resident lists, two filtered reports, malformed assignments and foreign builds");
         }
     }
 }

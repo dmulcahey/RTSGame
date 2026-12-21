@@ -11,14 +11,12 @@ namespace Crossing
 {
     internal sealed partial class DuelDesk
     {
-        private MatchRecording? liveDiagnostic;
-
         // Preserve the bytes before verification so a divergence remains reproducible.
         private void PreserveWatch(string file)
         {
-            var recording = liveDiagnostic;
+            var recording = audienceCapture;
             if (recording == null) return;
-            liveDiagnostic = null;
+            audienceCapture = null;
             using (recording)
             {
                 var path = Path.Combine(Setting("OUTPUT"), file);

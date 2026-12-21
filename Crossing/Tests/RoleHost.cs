@@ -298,7 +298,7 @@ internal static partial class NetworkChecks
         var resume=recorded.Fork(32);
         Scenario.Advance(resume,game.Tick-32);
         Require(game.SaveState().AsSpan().SequenceEqual(resume.SaveState()),"Workshop restore drift");
-        Console.WriteLine($"PASS DL29 occupied workshop approach, original patrol and payment, tick {game.Tick}");
+        Console.WriteLine($"PASS DL30 occupied workshop approach, original patrol and payment, tick {game.Tick}");
     }
 
     // Every private start pair must support the same script before handing
@@ -345,7 +345,7 @@ internal static partial class NetworkChecks
                 RoleOrders(map,rules,west,View,Send,WaitFor);
                 last=Math.Max(last,d.Tick);
             }
-            Console.WriteLine($"PASS DL29 paired survey {map.Code}, scaled {scaled}, {west} west, fog {fog}, every draw through tick {last}");
+            Console.WriteLine($"PASS DL30 paired survey {map.Code}, scaled {scaled}, {west} west, fog {fog}, every draw through tick {last}");
         }
     }
 
@@ -366,7 +366,7 @@ internal static partial class NetworkChecks
                 (test,why)=>Wait(test,why,20));
             Require(!links[1].Send(new Directive(Maneuver.Operate,1,(int)FieldOp.Deploy)),
                 "new assignment accepted after the final result");
-            Console.WriteLine($"PASS DL29 workshop pair {map.Code}, {west} west, fog {fog}, paid Cradle and Thimble actions");
+            Console.WriteLine($"PASS DL30 workshop pair {map.Code}, {west} west, fog {fog}, paid Cradle and Thimble actions");
         }
     }
 }

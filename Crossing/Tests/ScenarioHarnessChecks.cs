@@ -188,9 +188,9 @@ namespace Crossing
             Require(doc.RootElement.GetProperty("suite").GetString() == "BOARD_LIBRARY" &&
                 doc.RootElement.GetProperty("name").GetString() == "BoardLibraryChecks" &&
                 doc.RootElement.GetProperty("controls").GetProperty("flags").EnumerateArray().Select(flag => flag.GetString())
-                    .Take(2).SequenceEqual(new[] { "CROSSING_FULL_RIDGE", "CROSSING_FULL_DUEL" }), "Lost suite or launch flags.");
+                    .Take(2).SequenceEqual(new[] { "CROSSING_FULL_RIDGE", "CROSSING_COAST_SWEEP" }), "Lost suite or launch flags.");
             Environment.SetEnvironmentVariable("CROSSING_RECORD_SNAPSHOT", "7");
-            Environment.SetEnvironmentVariable("CROSSING_FULL_DUEL", null);
+            Environment.SetEnvironmentVariable("CROSSING_COAST_SWEEP", null);
             Environment.SetEnvironmentVariable("CROSSING_FULL_RIDGE", null);
             int Run(string input, string destination) =>
                 ScenarioCommand.Run(new[] { "regress", input, "--output", destination });
@@ -259,7 +259,7 @@ namespace Crossing
         {
             var temp = Directory.CreateTempSubdirectory("crossing-harness-");
             var values = new[] { "CROSSING_RECORD_DIR", "CROSSING_RECORD_KEEP", "CROSSING_RECORD_SNAPSHOT",
-                "CROSSING_RECORD_FINGERPRINT", "CROSSING_FULL_RIDGE", "CROSSING_FULL_DUEL", "CROSSING_RIDGE_FOCUS" };
+                "CROSSING_RECORD_FINGERPRINT", "CROSSING_FULL_RIDGE", "CROSSING_COAST_SWEEP", "CROSSING_RIDGE_FOCUS" };
             var prior = values.Select(Environment.GetEnvironmentVariable).ToArray();
             try
             {

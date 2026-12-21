@@ -434,27 +434,6 @@ namespace Crossing
             Debug.Log($"GENERATED {id} {group.shapes.Count} meshes {group.nodes.Count} nodes");
         }
 
-        static void Lab()
-        {
-            var template=Resources.Load<Material>("RiverLit");
-            var lab=new DuelModels(template);
-            foreach (Side side in new[]{Side.Custodians,Side.FarShore})
-            foreach (Hull kind in new[]{Hull.Base,Hull.Patrol,Hull.Heavy})
-            {
-                var go=lab.Create(root,side,kind);
-                var mesh=go.GetComponent<MeshFilter>().sharedMesh;
-                Save(mesh,go.GetComponent<MeshRenderer>().sharedMaterials,side+"-"+kind);
-            }
-            var quad=GameObject.CreatePrimitive(PrimitiveType.Quad);
-            quad.transform.SetParent(root,false);
-            quad.transform.rotation=Quaternion.Euler(90,0,0);
-            var deck=new Material(template){name="Command surface"};
-            deck.SetFloat("_Metallic",.04f);
-            deck.SetFloat("_Smoothness",.15f);
-            quad.GetComponent<MeshRenderer>().sharedMaterial=deck;
-            Save(quad.GetComponent<MeshFilter>().sharedMesh,new[]{deck},"Deck");
-        }
-
         static void Rescue()
         {
             var paint=WalkerFactory.Paint(false);
@@ -524,7 +503,6 @@ namespace Crossing
             works=Surface("Field works",2);
             leaf=Surface("Wind breaks",3);
             stone=Surface("Basalt",1);
-            Collect("Lab",Lab);
             Collect("Walkers",Rescue);
             Collect("Bridge",Bridge);
             Collect("Sections",Sections);

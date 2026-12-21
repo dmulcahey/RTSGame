@@ -116,7 +116,7 @@ namespace Crossing
                 MatchStream.Check((uint)seat < RidgeMap.Players, "Invalid actor seat.");
                 Hull kind = u?.Kind ?? default;
                 s.Field(ref kind);
-                if (s.Reading) u = new Unit(id, seat, kind, 0, 0);
+                if (s.Reading) u = new Unit(id, seat, kind, 0, 0, banks[seat]);
                 seen.Add(id, u!);
                 Fields(u!);
                 // The only nested unit edge is a ticket's donor. A donor
@@ -157,7 +157,10 @@ namespace Crossing
                 s.Field(ref u.Maximum); s.Field(ref u.Damage); s.Field(ref u.Speed); s.Field(ref u.Range); s.Field(ref u.Period);
                 s.Field(ref u.BasisHealth); s.Field(ref u.BasisMax); s.Field(ref u.LastScaledHealth); s.Field(ref u.LastScaledMax);
                 s.Field(ref u.Health); s.Field(ref u.Pending); s.Field(ref u.Cooldown); s.Field(ref u.TargetX); s.Field(ref u.TargetY);
-                s.Field(ref u.FiringAt); s.Field(ref u.Approaching); s.Field(ref u.X); s.Field(ref u.Y);
+                s.Field(ref u.FiringAt);
+                // Ridge actor records have one reserved zero flag byte.
+                MatchStream.Check(!s.Flag(), "Unknown actor movement flag.");
+                s.Field(ref u.X); s.Field(ref u.Y);
                 var path = s.Path(u.Path);
                 if (s.Reading) u.Path = path;
 

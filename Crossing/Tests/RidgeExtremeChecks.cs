@@ -105,7 +105,7 @@ namespace Crossing
             // Rounding both coordinates contributes under 1.42 mm to a delta.
             long dx = current.X - old.X, dy = current.Y - old.Y;
             Require(dx * dx + dy * dy <= (speed + 2) * (speed + 2) &&
-                !Battlefield.Blocked(Arena.Ridge, current.X, current.Y), "Extreme motion crossed terrain or teleported");
+                !RidgeMap.Reference.Blocked(current.X, current.Y), "Extreme motion crossed terrain or teleported");
         }
     }
 }

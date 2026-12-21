@@ -192,6 +192,7 @@ namespace Crossing
             if (selected.Count==0) Notice("No matching units on the field.");
         }
 
+        private void SelectAll()=>SelectMobile(false,false);
         private void SelectArmy()=>SelectMobile(false,true);
         private void SelectWorkers()=>SelectMobile(true,false);
         private void SelectScouts()=>SelectMobile(false,false,true);
@@ -586,7 +587,7 @@ namespace Crossing
             if (!chord && keys.Down(RidgeKey.Orders)) { ToggleOrders(); return; }
             if (keys.Down(RidgeKey.Clean) && !planning) { CloseOperations(); CancelBuild(); clean=!clean; return; }
             if (keys.Down(RidgeKey.Focus)) { FocusSelection(v); return; }
-            if (chord && keys.Down(RidgeKey.All)) { SelectAll(v); return; }
+            if (chord && keys.Down(RidgeKey.All)) { SelectAll(); return; }
             for (int n=1;n<=9;n++)
                 if (Input.GetKeyDown((KeyCode)((int)KeyCode.Alpha0+n))) { Group(v,n,chord); return; }
             if (!chord && keys.Down(RidgeKey.Army)) { SelectArmy(); return; }

@@ -26,10 +26,10 @@ namespace Crossing
             return ProfileStateFormat;
         }
 
-        private static int Header(MatchStream io, bool scaled, RidgeScaleSnapshot scale)
+        private static int Header(MatchStream io, Duel? source, RidgeScaleSnapshot scale, out Arena arena)
         {
             MatchStream.Check(io.Number(0x31545352) == 0x31545352, "Unknown simulation checkpoint.");
-            int version = io.Number(io.Reading ? 0 : StateFor(scaled, scale));
+            int version = io.Number(io.Reading ? 0 : StateFor(source!.ScaledMatch, scale));
             MatchStream.Check(version is UnscaledStateFormat or StateFormat or ProfileStateFormat &&
                 io.Number(SimulationVersion) == SimulationVersion && io.Number(RidgeConfig.Version) == RidgeConfig.Version &&
                 io.Number(RidgeMap.Version) == RidgeMap.Version, "Incompatible simulation checkpoint.");
@@ -37,6 +37,10 @@ namespace Crossing
             io.Scale = scale;
             MatchStream.Check(version == StateFor(io.WorldRules, scale), "Incompatible checkpoint physical profile.");
             if (version == ProfileStateFormat) io.Physical(scale);
+            // Check every checkpoint, even when seeking from a later mark.
+            // The arena keeps its original position ahead of the seat data.
+            arena = source?.map ?? default;
+            io.Field(ref arena);
             return version;
         }
 
@@ -46,10 +50,10 @@ namespace Crossing
         {
             using var input = new BinaryReader(new MemoryStream(checkpoint, false));
             var io = new MatchStream(input);
-            int version = Header(io, false, scale);
+            int version = Header(io, null, scale, out _);
             if (version == ProfileStateFormat || expectedRules != null)
             {
-                var rules = Setup(io, null, version, out _, out _, out _, out _);
+                var rules = Setup(io, null, version, out _, out _, out _);
                 MatchStream.Check(expectedRules == null || rules.Equals(expectedRules), "Incompatible opening rule digest.");
             }
             return version;
@@ -84,27 +88,24 @@ namespace Crossing
             return game;
         }
 
-        private static RidgeConfig Setup(MatchStream io, Duel? source, int version, out Arena arena,
+        private static RidgeConfig Setup(MatchStream io, Duel? source, int version,
             out Side west, out Side east, out bool solo)
         {
-            arena = source?.map ?? default;
             west = source?.sides[0] ?? default;
             east = source?.sides[1] ?? default;
-            io.Field(ref arena);
             io.Field(ref west);
             io.Field(ref east);
             solo = io.Flag(source?.Solo ?? false);
             var rules = io.Rules(source?.Config) ?? throw new InvalidDataException("Missing match rules.");
             if (version == ProfileStateFormat)
                 MatchStream.Check(io.Number(rules.Hash) == rules.Hash, "Incompatible checkpoint rule digest.");
-            MatchStream.Check(!io.WorldRules || arena == Arena.Ridge, "Invalid scale for arena.");
             return rules;
         }
 
         private static Duel Transfer(MatchStream io, Duel? source, RidgeScaleSnapshot scale)
         {
-            int version = Header(io, source?.ScaledMatch ?? false, scale);
-            var rules = Setup(io, source, version, out var arena, out var west, out var east, out bool solo);
+            int version = Header(io, source, scale, out var arena);
+            var rules = Setup(io, source, version, out var west, out var east, out bool solo);
             bool scaled = io.WorldRules;
             var layers = new RidgeMap.Layers(io, source?.layout, scaled, scale);
             var board = layers.Transfer(source?.layout) ?? throw new InvalidDataException("Missing match layout.");
@@ -131,7 +132,7 @@ namespace Crossing
             io.Field(ref deadPosition);
             io.Field(ref RidgeWillStep);
             io.Field(ref searches);
-            io.Fixed(plans); io.Fixed(homePads); io.Fixed(owners); io.Fixed(nextId); io.Fixed(lastJobId);
+            io.Fixed(plans); io.Fixed(homePads); io.Fixed(nextId); io.Fixed(lastJobId);
             if (ScaledMatch)
             {
                 io.Field(ref deploymentConflict);

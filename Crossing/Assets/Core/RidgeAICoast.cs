@@ -184,40 +184,66 @@ namespace Crossing
                 return false;
             }
 
-            private Contact? FleetOrders(Decision plan,RidgeCoast sea,Contact[] ours,Contact[] seen,
-                Contact[] army,Func<int,Directive,bool> apply)
+            // Only the range to a target depends on the Cutter. Keep the
+            // highest priority group in report order, including equal ranges.
+            private enum FleetPriority { LoadedTraffic, Cutter, Shipping }
+
+            private static List<Contact> FleetTargets(Decision plan)
+            {
+                var targets=new List<Contact>();
+                var best=FleetPriority.Shipping;
+                foreach(var foe in plan.Seen)
+                {
+                    ClassifiedTarget();
+                    var victim=foe.FiringAt>0 ? plan.Own(foe.FiringAt) : null;
+                    FleetPriority rank;
+                    if(victim is { Kind: Hull.Skimmer, Cargo: >0 } ||
+                        victim is { Kind: Hull.Ferry } && plan.Occupants.Contains(victim.Id))
+                        rank=FleetPriority.LoadedTraffic;
+                    else if(foe.Kind==Hull.Cutter) rank=FleetPriority.Cutter;
+                    else if(RidgeStats.Marine(foe.Kind) || foe.Kind==Hull.Dock) rank=FleetPriority.Shipping;
+                    else continue;
+                    if(rank>best) continue;
+                    if(rank<best) { targets.Clear(); best=rank; }
+                    targets.Add(foe);
+                }
+                return targets;
+            }
+
+            private Contact? FleetOrders(Decision plan,RidgeCoast sea,Contact[] army,Func<int,Directive,bool> apply)
             {
                 var v=plan.View;
                 Contact? passenger=null;
-                // Follow an observed shot back to its source. A closer
-                // patrol cannot draw the escort away from loaded traffic.
-                // Do not infer the attacker's private pursuit order.
-                bool ThreatensLoad(Contact foe)=>foe.FiringAt>0 && ours.Any(c=>c.Id==foe.FiringAt &&
-                    (c.Kind==Hull.Skimmer && c.Cargo>0 ||
-                     c.Kind==Hull.Ferry && v.Residents.Any(r=>r.Host==c.Id)));
-                foreach(var boat in ours)
+                List<Contact>? targets=null;
+                foreach(var boat in plan.Team)
                 {
                     if(boat.Kind==Hull.Ferry)
                     {
                         if(passenger==null && (boat.State==Work.Idle || boat.State==Work.Land &&
                             RidgeFleet.TryRamp(v.Layout,boat.TargetX,boat.TargetY,out var target) &&
                             LandingDenied(plan,boat,target)))
-                            passenger=Transfer(plan,sea,boat,ours,army,apply);
+                            passenger=Transfer(plan,sea,boat,army,apply);
                         continue;
                     }
                     if(boat.Kind is not (Hull.Cutter or Hull.Skimmer)) continue;
                     bool patrol=boat.Kind==Hull.Cutter;
                     if(patrol)
                     {
-                        var foe=seen.Where(ThreatensLoad).OrderBy(c=>Distance(boat,c.X,c.Y)).FirstOrDefault()
-                            ?? seen.Where(c=>RidgeStats.Marine(c.Kind) || c.Kind==Hull.Dock)
-                            .OrderBy(c=>c.Kind!=Hull.Cutter).ThenBy(c=>Distance(boat,c.X,c.Y)).FirstOrDefault();
+                        Contact? foe=null;
+                        long nearest=long.MaxValue;
+                        foreach(var candidate in targets??=FleetTargets(plan))
+                        {
+                            long distance=Distance(boat,candidate.X,candidate.Y);
+                            if(foe!=null && distance>=nearest) continue;
+                            foe=candidate;
+                            nearest=distance;
+                        }
                         if(foe!=null && (boat.AttackId==foe.Id ||
                             apply(v.Seat,new Directive(Maneuver.Attack,boat.Id,foe.Id)))) continue;
                         if(YieldBerth(v,boat,apply)) continue;
                     }
                     else if(boat.Cargo>0 || boat.State is Work.Return or Work.Gather ||
-                        !ours.Any(c=>c.Kind==Hull.Dock && c.BuildTicks==0)) continue;
+                        !plan.Dock) continue;
                     if(boat.State is not (Work.Move or Work.Idle)) continue;
 
                     // March to survey. Only the actual observed balance can
@@ -237,7 +263,7 @@ namespace Crossing
                         }
                         if(boat.State==Work.Move) break;
                         if(Distance(boat,p.X,p.Y)<=Squared(sea.Marine.HullRadius)) continue;
-                        if(patrol && (ours.Any(u=>u.Kind==Hull.Skimmer && u.NodeId==id) ||
+                        if(patrol && (plan.Harvesting(id) ||
                             !OpenStation(v,boat,(p.X,p.Y),patrol:true))) continue;
                         if(apply(v.Seat,new Directive(Maneuver.March,boat.Id,p.X,p.Y))) break;
                     }
@@ -265,8 +291,8 @@ namespace Crossing
                     {
                         long d=Distance(other,exit.X,exit.Y);
                         if(other.Seat!=v.Seat && d<Squared(Gap(Hull.Patrol,other.Kind,v.Layout.Scale))) return true;
-                        foreach(var r in v.Residents)
-                            if(r.Host==ferry.Id && d<Squared(Gap(r.Kind,other.Kind,v.Layout.Scale))) return true;
+                        foreach(var kind in plan.Occupants[ferry.Id])
+                            if(d<Squared(Gap(kind,other.Kind,v.Layout.Scale))) return true;
                     }
                 }
                 return false;
@@ -275,12 +301,12 @@ namespace Crossing
             // Sail only after the passenger has actually boarded. A landing
             // is a raid on public geography. Only current sightings can turn
             // it into an attack on a particular actor.
-            private static Contact? Transfer(Decision plan,RidgeCoast sea,Contact ferry,Contact[] ours,
+            private static Contact? Transfer(Decision plan,RidgeCoast sea,Contact ferry,
                 Contact[] army,Func<int,Directive,bool> apply)
             {
                 var v=plan.View;
-                if(ours.Any(c=>c.BoardingId==ferry.Id)) return null;
-                bool loaded=v.Residents.Any(r=>r.Host==ferry.Id);
+                if(plan.Boarding(ferry.Id)) return null;
+                bool loaded=plan.Occupants.Contains(ferry.Id);
                 if(!loaded && YieldBerth(v,ferry,apply)) return null;
                 bool moored=RidgeFleet.TryRamp(v.Layout,ferry.X,ferry.Y,out var here);
                 int bank=loaded ? RidgeSeats.Rival(v.Seat) : v.Seat;

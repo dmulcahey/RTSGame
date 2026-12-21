@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Crossing
 {
@@ -14,20 +15,24 @@ namespace Crossing
             internal sealed class Decision
             {
                 internal readonly DuelView View;
-                internal readonly Contact[] Team, Seen, Workers, Scouts, Army, Guns;
+                internal readonly Contact[] Team, Seen, Workers, Scouts, Army, Guns, Producers;
                 internal readonly Contact? Base, Depot, Unfinished;
                 internal readonly int Works;
+                internal readonly bool Dock;
+                private readonly HashSet<int>? boarding, harvesting;
                 internal RidgeRecruitment Roster;
                 internal int Alloy, Rare;
                 private readonly Func<int,Directive,bool> submit;
-                private Dictionary<int,Contact>? actors;
+                private Contact[]? defended;
+                private HashSet<int>? jammers;
+                private ILookup<int,Hull>? occupants;
                 private int quotedAlloy, quotedRare, quotedLab;
                 internal bool Priced { get; private set; }
 
                 [Flags]
                 private enum Group : byte
                 {
-                    Team=1, Worker=2, Scout=4, Army=8, Gun=16
+                    Team=1, Worker=2, Scout=4, Army=8, Gun=16, Producer=32
                 }
 
                 private static Contact[] Slots(int n) => n==0 ? Array.Empty<Contact>() : new Contact[n];
@@ -37,7 +42,7 @@ namespace Crossing
                     View=view;
                     this.submit=submit;
                     int rival=RidgeSeats.Rival(view.Seat);
-                    int team=0,workers=0,scouts=0,army=0,guns=0;
+                    int team=0,workers=0,scouts=0,army=0,guns=0,producers=0;
                     var contacts=view.Units;
                     using var membership = new RidgeCapacity.Scratch<Group>(contacts.Length);
                     var groups = membership.Items;
@@ -54,7 +59,15 @@ namespace Crossing
                         if(c.Seat!=view.Seat) throw new ArgumentException("Invalid seat in an opponent report.");
                         team++;
                         Group group=Group.Team;
-                        if(c.BuildTicks==0 && RidgeStanding.Producer(c.Kind)) Works++;
+                        if(RidgeStanding.Producer(c.Kind))
+                        {
+                            group|=Group.Producer;
+                            producers++;
+                            if(c.BuildTicks==0) Works++;
+                        }
+                        if(c.Kind==Hull.Dock && c.BuildTicks==0) Dock=true;
+                        if(c.BoardingId>0) (boarding??=new HashSet<int>()).Add(c.BoardingId);
+                        if(c.Kind==Hull.Skimmer && c.NodeId>=0) (harvesting??=new HashSet<int>()).Add(c.NodeId);
                         if(c.Kind==Hull.Base) Base??=c;
                         if(c.Kind==Hull.Depot) Depot??=c;
                         if(c.BuildTicks>0 && !RidgeStats.Mobile(c.Kind)) Unfinished??=c;
@@ -71,7 +84,7 @@ namespace Crossing
                         }
                         groups[i]=group;
                     }
-                    Team=Slots(team);
+                    Team=Slots(team); Producers=Slots(producers);
                     int seen=contacts.Length-team;
                     Seen=Slots(seen);
                     Workers=Slots(workers); Scouts=Slots(scouts); Army=Slots(army); Guns=Slots(guns);
@@ -82,6 +95,7 @@ namespace Crossing
                         if((group&Group.Team)!=0) Team[--team]=c;
                         else Seen[--seen]=c;
                         if((group&Group.Gun)!=0) Guns[--guns]=c;
+                        if((group&Group.Producer)!=0) Producers[--producers]=c;
                         if((group&Group.Worker)!=0) Workers[--workers]=c;
                         if((group&Group.Scout)!=0) Scouts[--scouts]=c;
                         if((group&Group.Army)!=0) Army[--army]=c;
@@ -91,20 +105,26 @@ namespace Crossing
                     Rare=view.Rare;
                 }
 
-                internal Contact? Own(int id)
+                internal Contact? Own(int id) =>
+                    View.ReportedContact(id) is Contact c && c.Seat==View.Seat ? c : null;
+
+                internal bool Boarding(int host) => boarding?.Contains(host)==true;
+                internal bool Harvesting(int node) => harvesting?.Contains(node)==true;
+
+                // These lookups live only for this decision. A second report on
+                // the same tick can change visibility, cargo or passengers.
+                internal ILookup<int,Hull> Occupants =>
+                    occupants??=View.Residents.ToLookup(r=>r.Host,r=>r.Kind);
+
+                private Contact[] Defended => defended??=Array.FindAll(Seen,enemy=>
                 {
-                    if(Team.Length<ActorRoster.IndexFrom)
-                    {
-                        foreach(var c in Team) if(c.Id==id) return c;
-                        return null;
-                    }
-                    if(actors==null)
-                    {
-                        actors=new Dictionary<int,Contact>(Team.Length);
-                        foreach(var c in Team) actors.Add(c.Id,c);
-                    }
-                    return actors.TryGetValue(id,out var result) ? result : null;
-                }
+                    ClassifiedTarget();
+                    return HomeBank(View.Seat,enemy.X) || View.Layout.FreePlacement &&
+                        Producers.Any(c=>CombatGap(c,enemy)<=Squared(AlertRange));
+                });
+
+                internal Contact? Target(Contact unit,bool defend) =>
+                    RidgeOpponent.Target(unit,defend ? Defended : Seen,defend,View,ref jammers);
 
                 internal bool UnderFire(int x,int y,int buffer=0)
                 {

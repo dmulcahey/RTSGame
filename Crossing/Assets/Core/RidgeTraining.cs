@@ -218,14 +218,28 @@ namespace Crossing
             return clear;
         }
 
+        // Observe deliberate waits at the actual decision. Cooling reserves a
+        // slot, so a monitor cannot safely call FarProduction a second time.
+        partial void ProductionWait(Unit producer,string reason);
+
         // Called only after casualty removal and the normal grid allocation.
         // A zero-delay job may leave on its final production tick. Otherwise
         // the first tick of deployment is the following simulation step.
         private void RidgeProduce(Unit producer)
         {
             var job = producer.Training.Peek();
-            if (producer.Detail.Offline || producer.Kind==Hull.Workshop && producer.Detail.Mode==FieldOp.Service ||
-                RidgeDesigns.Added(job.Kind) && !ProjectReady(producer.Seat,job.Kind) || !FarProduction(producer)) return;
+            if (producer.Detail.Offline) { ProductionWait(producer,"offline"); return; }
+            if (producer.Kind==Hull.Workshop && producer.Detail.Mode==FieldOp.Service)
+            {
+                ProductionWait(producer,"service");
+                return;
+            }
+            if (RidgeDesigns.Added(job.Kind) && !ProjectReady(producer.Seat,job.Kind))
+            {
+                ProductionWait(producer,"project");
+                return;
+            }
+            if (!FarProduction(producer)) { ProductionWait(producer,"cooling"); return; }
             bool assembly = layout.WorldScale && job.Bay!=0;
             RidgeSite area=default;
             if (assembly)
@@ -233,6 +247,7 @@ namespace Crossing
                 if (!AssemblyLot(producer,out area) || !AssemblyClear(producer))
                 {
                     producer.State=Work.Blocked;
+                    ProductionWait(producer,"assembly");
                     return;
                 }
                 producer.State=Work.Train;

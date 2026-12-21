@@ -7,6 +7,30 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        internal static (int[] Targets,int Work) EstuaryTargets(DuelView view) => RidgeOpponent.Classify(view);
+
+        private sealed partial class RidgeOpponent
+        {
+            [ThreadStatic] private static int classified;
+            static partial void ClassifiedTarget() => classified++;
+
+            internal static (int[],int) Classify(DuelView view)
+            {
+                classified=0;
+                var targets=new List<int>();
+                bool Issue(int seat,Directive order)
+                {
+                    if(seat!=view.Seat || order.Action!=Maneuver.Attack) throw new Exception("Unexpected fleet order");
+                    targets.Add(order.X);
+                    return true;
+                }
+                var plan=new Decision(view,Issue);
+                new RidgeOpponent().FleetOrders(plan,view.Layout.Coast!,plan.Army,plan.Issue);
+                foreach(var guard in plan.Army) targets.Add(plan.Target(guard,true)?.Id ?? -1);
+                return (targets.ToArray(),classified);
+            }
+        }
+
         // Fixtures isolate decisions. The construction and sailing checks
         // elsewhere follow production and transit from intervening orders.
         internal int StageEstuary(int owner,Hull hull,(int X,int Y) p)
@@ -26,6 +50,56 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        // Every observation here is at the same tick. Classification depends
+        // on this report, while distance and firing lines depend on the actor.
+        private static void EstuaryPriorities(int seat,RidgeMap chart,RidgeConfig setup)
+        {
+            int rival=RidgeSeats.Rival(seat),sign=seat==0 ? 1 : -1,next=0;
+            var v=new DuelView{Seat=seat,Config=setup,Layout=chart.WithSites(Array.Empty<RidgeSite>())};
+            Contact Row(int owner,Hull kind,int offset) => new Contact
+            {
+                Id=++next,Seat=owner,Kind=kind,Health=1,State=Work.Move,Reach=setup.Reach(kind),
+                X=RidgeLayout.OriginX+sign*offset,Y=chart.MainY
+            };
+            void Expect(Contact? first,Contact? second)
+            {
+                var result=Duel.EstuaryTargets(v);
+                Require(result.Targets.SequenceEqual(new[]{first?.Id ?? -1,second?.Id ?? -1}),
+                    "Target priority, distance, seat or report order changed");
+                Require(result.Work==v.Units.Count(c=>c.Seat==rival),"Repeated or missing target classification");
+            }
+            var a=Row(seat,Hull.Cutter,0);
+            var b=Row(seat,Hull.Cutter,10);
+            var ferry=Row(seat,Hull.Ferry,12);
+            var skimmer=Row(seat,Hull.Skimmer,1); skimmer.Cargo=1;
+            var near=Row(rival,Hull.Skimmer,0); near.Cargo=1;
+            var cutter=Row(rival,Hull.Cutter,4);
+            var decoy=Row(rival,Hull.Patrol,0); decoy.FiringAt=near.Id;
+            var right=Row(rival,Hull.Patrol,10); right.FiringAt=skimmer.Id;
+            var left=Row(rival,Hull.Patrol,-10); left.FiringAt=ferry.Id;
+            v.Units=new[]{a,near,b,cutter,decoy,left,ferry,right,skimmer};
+            v.Residents=new[]{new Resident{Id=++next,Host=ferry.Id,Kind=Hull.Patrol}};
+            Expect(left,right); // Left was reported first despite its higher ID.
+            v.Residents=Array.Empty<Resident>();
+            Expect(right,right);
+            v.Units=v.Units.Where(c=>c!=skimmer).ToArray();
+            Expect(cutter,cutter);
+            v.Units=v.Units.Where(c=>c!=cutter).ToArray();
+            Expect(near,near);
+
+            var guard=Row(seat,Hull.Patrol,-1);
+            var partner=Row(seat,Hull.Patrol,-2);
+            var scout=Row(rival,Hull.Scout,100);
+            var jammer=Row(rival,Hull.Scout,200); jammer.JammerId=scout.Id;
+            var works=Row(seat,Hull.Base,500); works.BuildTicks=1; works.JammerId=jammer.Id;
+            v.Units=new[]{guard,scout,partner,jammer,works};
+            Expect(jammer,jammer);
+            v.Units=new[]{guard,scout,partner,jammer,Row(seat,Hull.Base,500)};
+            Expect(scout,scout);
+            v.Units=new[]{guard,scout,partner,jammer};
+            Expect(null,null);
+        }
+
         internal static void EstuaryAI()
         {
             foreach(int seat in new[]{0,1})
@@ -33,6 +107,7 @@ namespace Crossing
                 var setup=Preset((GridField("startAlloy"),1500),(GridField("weatherTicks"),0));
                 var chart=RidgeMap.Generate(68231,seat==1).WithFrontier(true,true).WithWilds().WithCoast();
                 var sea=chart.Coast!;
+                EstuaryPriorities(seat,chart,setup);
                 Duel Start(int pair=0)
                 {
                     var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,setup,false,chart,pair);

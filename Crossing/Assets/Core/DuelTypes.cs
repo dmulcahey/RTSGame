@@ -6,7 +6,8 @@ using System.Runtime.CompilerServices;
 namespace Crossing
 {
     public enum Side : byte { Custodians, FarShore }
-    public enum Arena : byte { Narrows, Divide, Ridge }
+    // Stable map discriminator in Ridge checkpoints and replay fingerprints.
+    public enum Arena : byte { Ridge = 2 }
     public enum Maneuver : byte { Commit, Train, March, Concede, Gather, Build, Attack, Rally, Stop, Tune, Pause, Step, Repair, Research, CancelResearch, Stance, Duty, Maintain, Reserve, RallyNode, Shelter, Evacuate, HoldPost, Grid, Recover, CancelJob, Breach, Engineer, Escort, TuneActor, TuneFuture, Face, Signal, Resupply, ClearSite, Found, SiteBridge, PlaceBase, PlaceDepot, PlaceTower, ResumeSite, SiteWorks, FoundHome, PlaceDock, Land,
         PlaceHall, PlaceClinic, PlaceSubstation, PlaceRadiator, PlaceWorkshop, PlaceCrane, Operate }
     public enum Hull : byte { Base, Patrol, Heavy, Lead, Worker, Depot, Tower, Scout, Dock, Skimmer, Cutter, Ferry,
@@ -199,7 +200,6 @@ namespace Crossing
         public Side Own, Rival;
         public Arena Map;
         public Contact[] Units = System.Array.Empty<Contact>();
-        public int[] Owners = System.Array.Empty<int>();
         // Known home-bank geology permits a scouting or work order. The
         // published survey is a site budget, not a live reading outside sight.
         public ulong ObservedSeams;

@@ -7,6 +7,28 @@ namespace Crossing
 {
     internal sealed partial class DuelDesk
     {
+        private static readonly Color Coral = new Color(.99f,.49f,.36f);
+
+        private static Rect Center(Vector2 p, float size) =>
+            new Rect(p.x-size/2,p.y-size/2,size,size);
+
+        private void Line(Vector2 p, Vector2 q, Color color, float width = 1)
+        {
+            var old = GUI.matrix;
+            Vector2 d = q-p;
+            GUIUtility.RotateAroundPivot(Mathf.Atan2(d.y,d.x)*Mathf.Rad2Deg, p*Scale);
+            ui.Fill(new Rect(p.x,p.y-width*.5f,d.magnitude,width),color);
+            GUI.matrix = old;
+        }
+
+        private readonly List<Rect> healthBars = new List<Rect>();
+        private void Meter(Rect bar,Contact u,Color color)
+        {
+            ui.Fill(new Rect(bar.x-1,bar.y-1,bar.width+2,bar.height+2),Ink);
+            bar.width *= u.Health/(float)u.Maximum;
+            ui.Fill(bar,color);
+        }
+
         // The panel reads one seat's snapshot. Cargo, queued orders and paid
         // stock are different things. Nothing here advances a simulation clock.
         private struct RidgeTotals
@@ -425,7 +447,7 @@ namespace Crossing
             CommandKey(Key(206,110),$"Army {t.Army}",Shortcut(RidgeKey.Army),SelectArmy,t.Army>0);
             var scouts=Key(316,110);
             CommandKey(scouts,$"Scouts {t.Scouts}",Shortcut(RidgeKey.Scouts),SelectScouts,t.Scouts>0);
-            CommandKey(Key(426,99),"All units","",()=>SelectAll(v),t.Mobile>0);
+            CommandKey(Key(426,99),"All units","",SelectAll,t.Mobile>0);
             int id=t.Lab?.Id ?? -1;
             string status=v.Research>0 ? $"Tech {StudyPercent(v)}%" :
                 v.NetworkBuilt && !v.NetworkActive ? "Link down" : "Tech";

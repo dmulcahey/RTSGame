@@ -109,10 +109,13 @@ namespace Crossing
                 var early = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore);
                 using var dropped = early.Record();
                 Require(early.Apply(0, Ready) && early.Apply(1, new Directive(Maneuver.Concede)), "Early departure");
-                var other = Create(Arena.Narrows);
-                using var foreign = other.Record();
-                Require(other.Apply(0, Ready) && other.Apply(1, Ready) && other.Apply(0, new Directive(Maneuver.Concede)),
-                    "Non-Ridge admission control");
+                // Keep the envelope and checkpoint fingerprint valid so it
+                // is the retired arena that disqualifies this recording.
+                var foreign = RecordedMatch.Decode(saved.Encode());
+                var opening = foreign.Marks[0];
+                Duel.ReplaceArena(opening.State!, 1);
+                foreign.Marks[0] = new MatchMark(opening.Tick, opening.Applied,
+                    MatchRecording.Fingerprint(opening.State!), opening.State);
 
                 string unrelated = Path.Combine(folder, "prior.sav");
                 File.WriteAllBytes(unrelated, initial);
@@ -156,7 +159,7 @@ namespace Crossing
                 var divergent = RecordedMatch.Decode(saved.Encode());
                 divergent.Marks[^1].Hash[0] ^= 1;
                 foreach (var denied in new[]{waiting, unfinished, dropped.Capture(), fixture, inherited.Capture(),
-                    foreign.Capture(), divergent})
+                    foreign, divergent})
                 {
                     Reject<InvalidDataException>(() => library.Store("Invalid", denied), "ineligible match");
                     Replace(denied);

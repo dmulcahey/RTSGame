@@ -126,11 +126,15 @@ namespace Crossing
 
         // The sensor remains at its own origin. Seeing from a wall instead
         // would leak a unit beyond the sensor or behind another building.
-        private bool BodyVisible(int seat,RidgeSite site)
+        private bool BodyVisible(int seat,RidgeSite site,CandidateGrid? sensors,Span<uint> observers)
         {
-            if(site.Kind==Hull.Dock && RidgeSiting.TryShore(layout,site,out var shore))
-                return BodyVisible(seat,RidgeBody.From(site.Kind,shore.X,shore.Y,site.Heading,shore.DX,shore.DY,sides[site.Seat],Scale));
-            return BodyVisible(seat,RidgeBody.From(site.Kind,site.X,site.Y,site.Heading,0,0,sides[site.Seat],Scale));
+            // The dock's reach is measured from the shore anchor, which
+            // need not coincide with the centre of its occupied lot.
+            var body=site.Kind==Hull.Dock && RidgeSiting.TryShore(layout,site,out var shore)
+                ? RidgeBody.From(site.Kind,shore.X,shore.Y,site.Heading,shore.DX,shore.DY,sides[site.Seat],Scale)
+                : RidgeBody.From(site.Kind,site.X,site.Y,site.Heading,0,0,sides[site.Seat],Scale);
+            sensors?.EvaluateSensor(SensorBounds(body.X,body.Y,site.Kind),observers);
+            return BodyVisible(seat,body,observers:observers);
         }
 
         private bool BodyVisible(int seat,RidgeBody body,bool fullDay=false,ReadOnlySpan<uint> observers=default)

@@ -36,6 +36,7 @@ namespace Crossing
         public bool CanSave => !disposed && !Saving && localLibrary && solo && Link?.Closed == false &&
             Link.Latest is { Solo: true, Seat: 0, Tick: > 0, Winner: -1 };
 
+        internal static readonly string RidgeArgument = ((int)Arena.Ridge).ToString(System.Globalization.CultureInfo.InvariantCulture);
         private readonly ReportPolicy? reports;
 
         private DuelSession(Side side, string address, string token, ReportPolicy? reports)
@@ -52,8 +53,8 @@ namespace Crossing
             : this(side, solo ? "127.0.0.1" : address, Guid.NewGuid().ToString("N"), reports)
         {
             if (!Allowed(this.address)) throw new ArgumentException("Choose a private IPv4 address.");
+            if (map != Arena.Ridge) throw new ArgumentOutOfRangeException(nameof(map));
             this.solo = solo;
-            if (map != Arena.Ridge) library = null;
             localLibrary = library != null;
             restoring = resumeId != null;
             if (practiceTick < -1 || practiceApplied < -1 || (practiceApplied >= 0 && practiceTick < 0) ||
@@ -63,10 +64,10 @@ namespace Crossing
             string mode = solo ? "--bot" : "--duel";
             // Only the process owner supplies a versioned list of validated integers.
             // An invitation contains neither settings nor administrative privileges.
-            string rules = map == Arena.Ridge && config != null ? " " + config.Encode() : "";
+            string rules = config != null ? " " + config.Encode() : "";
             if(board!=null)
             {
-                if(map!=Arena.Ridge || config==null || board.CoverCount!=config.CoverCount || !board.Playable())
+                if(config==null || board.CoverCount!=config.CoverCount || !board.Playable())
                     throw new ArgumentException("Choose a valid board with matching cover.");
                 rules+=" "+board.Blueprint();
             }
@@ -74,7 +75,7 @@ namespace Crossing
             {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
                 RedirectStandardInput = localLibrary, RedirectStandardError = localLibrary,
-                FileName = Path.GetFullPath(path), Arguments = $"{mode} {this.address} 0 {token} {(int)map}{rules}"
+                FileName = Path.GetFullPath(path), Arguments = $"{mode} {this.address} 0 {token} {RidgeArgument}{rules}"
             };
             if (localLibrary) info.EnvironmentVariables[LibraryPipe] = "1";
             else info.EnvironmentVariables.Remove(LibraryPipe);

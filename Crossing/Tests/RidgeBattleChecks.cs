@@ -34,7 +34,7 @@ namespace Crossing
                 d.Step();
                 var mover = Actor(d, 0, guard);
                 CheckGap(mover, Actor(d, 0, lead));
-                Require(!Battlefield.Blocked(Arena.Ridge, mover.X, mover.Y), "South deck grounding");
+                Require(!RidgeMap.Reference.Blocked(mover.X, mover.Y), "South deck grounding");
             }
             Require(At(Actor(d, 0, guard), (11000, 4000)), "Could not pass parked lead");
             March(d, 0, guard, centre);
@@ -61,8 +61,8 @@ namespace Crossing
                 var a = Actor(d, 0, left);
                 var b = Actor(d, 1, right);
                 CheckGap(a, b);
-                Require(!Battlefield.Blocked(Arena.Ridge, a.X, a.Y) &&
-                    !Battlefield.Blocked(Arena.Ridge, b.X, b.Y), "North deck grounding");
+                Require(!RidgeMap.Reference.Blocked(a.X, a.Y) &&
+                    !RidgeMap.Reference.Blocked(b.X, b.Y), "North deck grounding");
                 if (Math.Abs(a.X - RidgeLayout.OriginX) < 100 && Math.Abs(a.Y - RidgeLayout.NorthY) <=
                     RidgeLayout.LaneHalfWidth) crossed = true;
                 var seen = d.View(0).Units.SingleOrDefault(u => u.Id == right);
@@ -78,7 +78,8 @@ namespace Crossing
             March(d, 1, right, east);
             Advance(d, 1200);
             Require(At(Actor(d, 0, left), west) && At(Actor(d, 1, right), east) &&
-                d.View(0).Units.All(u => u.Seat == 0) && d.View(1).Units.All(u => u.Seat == 1) &&
+                d.View(0).Units.All(u => u.Seat == 0 && u.FiringAt < 0) &&
+                d.View(1).Units.All(u => u.Seat == 1 && u.FiringAt < 0) &&
                 !d.Apply(0, new Directive(Maneuver.Attack, guard, right)), "Hidden contact lingered");
             Console.WriteLine("PASS Ridge both spans, opposing traffic, occupied goal release and loss of sight");
         }
@@ -276,6 +277,11 @@ namespace Crossing
                 Require(loaded && deposited && recruited && fought && d.Winner == seat &&
                     !d.View(1 - seat).Units.Any(u => u.Seat != seat && !RidgeStats.Mobile(u.Kind) && u.BuildTicks == 0),
                     $"Ridge AI {seat} tick {d.Tick}, result {d.Winner}, cargo {loaded}, paid {deposited}, recruit {recruited}, combat {fought}");
+                int end = d.Tick;
+                d.Think(1 - seat);
+                d.Step();
+                Require(d.Tick == end && !d.Apply(seat, new Directive(Maneuver.Concede)) && d.Winner == seat,
+                    "AI victory changed after the final volley");
                 Console.WriteLine($"PASS Ridge AI bank {seat} harvested, delivered, produced and won at simulation tick {d.Tick}");
             }
         }

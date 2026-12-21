@@ -15,13 +15,13 @@ namespace Crossing
         public static void Write(BinaryWriter writer, DuelView report) => DuelWire.WriteView(writer, report);
     }
 #endif
-    // DL29 negotiates a bounded reference window and binds each patch to a private base.
+    // DL30 carries Ridge seat reports. Each patch names its private base.
     // Reject older peers at the hello, before they occupy a seat.
     // Private, unencrypted protocol for loopback and trusted LANs only.
     // No general-purpose object deserialization, client-supplied sizes or seat IDs.
     internal static class DuelWire
     {
-        public const uint Version = 0x39324C44;
+        public const uint Version = 0x30334C44;
         public const int HelloBytes = 37, OrderBytes = DirectiveCodec.Size;
         private const byte ScaledArena = 0x80;
         public const byte Waiting = 1, Playing = 2, Denied = 3, EventFailure = 4, Pulse = 255;
@@ -51,13 +51,11 @@ namespace Crossing
         public static void WriteView(BinaryWriter w, DuelView v, int sentRevision = -1, BattleEvent[]? batch = null)
         {
             if(v.PublicAudience) throw new InvalidDataException("A local spectator report is not a player packet");
-            bool ridge = v.Map == Arena.Ridge;
+            if (v.Map != Arena.Ridge) throw new InvalidDataException("Unknown match map.");
             w.Write(Playing);
             w.Write(v.Tick); w.Write(v.Seat); w.Write(v.Winner); w.Write(v.Stock); w.Write(v.Plan);
             w.Write((byte)v.Own); w.Write((byte)v.Rival);
-            w.Write((byte)((byte)v.Map | (ridge && v.Layout.WorldScale ? ScaledArena : 0)));
-            w.Write(v.Owners.Length);
-            foreach (int owner in v.Owners) w.Write(owner);
+            w.Write((byte)((byte)v.Map | (v.Layout.WorldScale ? ScaledArena : 0)));
             w.Write(v.Units.Length);
             foreach (Contact c in v.Units)
             {
@@ -66,9 +64,8 @@ namespace Crossing
                 // Never serialize the rival's intent or economic state. Visible
                 // foundations and the current public firing cue remain observable.
                 bool own = c.Seat == v.Seat;
-                if (!ridge || own) { w.Write(c.TargetX); w.Write(c.TargetY); }
+                if (own) { w.Write(c.TargetX); w.Write(c.TargetY); }
                 w.Write(c.FiringAt);
-                if (!ridge) continue;
                 w.Write(own || !RidgeStats.Mobile(c.Kind) ? c.Pad : -1);
                 w.Write(c.BuildTicks); w.Write((byte)c.FieldStage);
                 bool assembly=false;
@@ -102,7 +99,6 @@ namespace Crossing
                     }
                 }
             }
-            if (!ridge) return;
             w.Write(v.Rare);
             w.Write(v.KeepAlloy); w.Write(v.KeepRare);
             // A new or resynchronizing peer receives the fixed-size public survey.
@@ -757,25 +753,15 @@ namespace Crossing
             };
             bool scaled = ((byte)v.Map & ScaledArena) != 0;
             v.Map = (Arena)((byte)v.Map & ~ScaledArena);
-            if (scaled && v.Map != Arena.Ridge || v.Tick < 0 || (uint)v.Seat > 1 || v.Winner < -1 || v.Winner > 2 ||
-                v.Own > Side.FarShore || v.Rival > Side.FarShore || v.Map > Arena.Ridge)
+            if (v.Map != Arena.Ridge || v.Tick < 0 || (uint)v.Seat > 1 || v.Winner < -1 || v.Winner > 2 ||
+                v.Own > Side.FarShore || v.Rival > Side.FarShore)
                 throw new InvalidDataException();
             if (previous != null && (v.Map != previous.Map || scaled != previous.Layout.WorldScale ||
                 v.Seat != previous.Seat || v.Tick < previous.Tick ||
                 v.Own != previous.Own || v.Rival != previous.Rival)) throw new InvalidDataException();
-            int sites = r.ReadInt32();
-            if (sites != Battlefield.Sites(v.Map).Length) throw new InvalidDataException();
-            v.Owners = new int[sites];
-            for (int i = 0; i < sites; i++)
-            {
-                int owner = r.ReadInt32();
-                if (owner < -1 || owner > 1) throw new InvalidDataException();
-                v.Owners[i] = owner;
-            }
             int count = r.ReadInt32();
-            bool ridge = v.Map == Arena.Ridge;
-            int limit = scaled ? Math.Min(RidgeCapacity.Wire.Contacts,scale.Profile.Contacts) : ridge ?
-                RidgeMap.Players*(RidgeConfig.MaxBuildingsPerSide + RidgeEconomy.Capacity) : 2 * (Duel.Cap + 1);
+            int limit = scaled ? Math.Min(RidgeCapacity.Wire.Contacts,scale.Profile.Contacts) :
+                RidgeMap.Players*(RidgeConfig.MaxBuildingsPerSide + RidgeEconomy.Capacity);
             if ((uint)count > limit) throw new InvalidDataException();
             v.Units = new Contact[count];
             var ids = new HashSet<int>();
@@ -790,33 +776,30 @@ namespace Crossing
                     Id = r.ReadInt32(), Seat = r.ReadInt32(), Kind = (Hull)r.ReadByte(),
                     X = r.ReadInt32(), Y = r.ReadInt32(), Health = r.ReadInt32(), Maximum = r.ReadInt32()
                 };
-                if ((uint)c.Seat > 1 || c.Kind > (ridge ? RidgeDesigns.Last : Hull.Heavy) ||
-                    ridge && !RidgeDesigns.Supports(c.Seat==v.Seat ? v.Own : v.Rival,c.Kind) ||
+                if ((uint)c.Seat > 1 || c.Kind > RidgeDesigns.Last ||
+                    !RidgeDesigns.Supports(c.Seat==v.Seat ? v.Own : v.Rival,c.Kind) ||
                     c.Id <= 0 || !ids.Add(c.Id)) throw new InvalidDataException();
                 bool own = c.Seat == v.Seat;
                 c.Faction = own ? v.Own : v.Rival;
-                c.TargetX = ridge && !own ? c.X : r.ReadInt32();
-                c.TargetY = ridge && !own ? c.Y : r.ReadInt32();
+                c.TargetX = own ? r.ReadInt32() : c.X;
+                c.TargetY = own ? r.ReadInt32() : c.Y;
                 c.FiringAt = r.ReadInt32();
-                if (ridge)
-                {
-                    // The hard profile bounds both seats. Lower live quotas
-                    // never invalidate existing actors or paid reservations.
-                    c.WorldScale=scaled;
-                    bool over = scaled ? RidgeStats.Mobile(c.Kind) ? ++occupied[c.Seat] > scale.Profile.Mobile :
-                        ++buildings[c.Seat] > scale.Profile.Sites :
-                        c.Kind == Hull.Dock ? ++docks[c.Seat] > RidgeConfig.MaxDocks :
-                        RidgeStats.Mobile(c.Kind) ? ++occupied[c.Seat] > RidgeEconomy.Capacity :
-                        ++buildings[c.Seat] > RidgeConfig.MaxLandBuildingsPerSide;
-                    if (over) throw new InvalidDataException();
-                    ReadRidgeContact(r, c, own);
-                    // Check combined occupancy before allocating any job arrays.
-                    if (scaled && own && (occupied[c.Seat] += c.Queued) > scale.Profile.Mobile)
-                        throw new InvalidDataException("Paid roster exceeds the capacity profile.");
-                }
+                // The hard profile bounds both seats. Lower live quotas
+                // never invalidate existing actors or paid reservations.
+                c.WorldScale=scaled;
+                bool over = scaled ? RidgeStats.Mobile(c.Kind) ? ++occupied[c.Seat] > scale.Profile.Mobile :
+                    ++buildings[c.Seat] > scale.Profile.Sites :
+                    c.Kind == Hull.Dock ? ++docks[c.Seat] > RidgeConfig.MaxDocks :
+                    RidgeStats.Mobile(c.Kind) ? ++occupied[c.Seat] > RidgeEconomy.Capacity :
+                    ++buildings[c.Seat] > RidgeConfig.MaxLandBuildingsPerSide;
+                if (over) throw new InvalidDataException();
+                ReadRidgeContact(r, c, own);
+                // Check combined occupancy before allocating any job arrays.
+                if (scaled && own && (occupied[c.Seat] += c.Queued) > scale.Profile.Mobile)
+                    throw new InvalidDataException("Paid roster exceeds the capacity profile.");
                 v.Units[i] = c;
             }
-            if (ridge) ReadRidgeState(r, v, previous, scaled, scale, occupied[v.Seat]);
+            ReadRidgeState(r, v, previous, scaled, scale, occupied[v.Seat]);
             return v;
         }
 
@@ -1206,7 +1189,7 @@ namespace Crossing
             lock(pending)
             {
                 var v=latest;
-                if(orders==null || tick==submittedAt || closed || !localBot || v==null || !v.Solo || v.Map!=Arena.Ridge ||
+                if(orders==null || tick==submittedAt || closed || !localBot || v==null || !v.Solo ||
                     v.Seat!=0 || v.Tick!=tick || !v.Paused || v.Winner>=0 ||
                     !pending.Fits(orders.Length + 1)) return false;
                 foreach(var d in orders)
@@ -1234,7 +1217,7 @@ namespace Crossing
             {
                 firstSequence = 0;
                 var view = latest;
-                if (closed || view == null || view.Winner != -1 || view.Map != Arena.Ridge || !view.Layout.WorldScale)
+                if (closed || view == null || view.Winner != -1 || !view.Layout.WorldScale)
                     return 0;
                 int sent = pending.EnqueueFormation(orders, out firstSequence);
                 if (sent > 0) Monitor.Pulse(pending);
@@ -1252,11 +1235,11 @@ namespace Crossing
                 var view = latest;
                 bool admin = order.Action is Maneuver.Tune or Maneuver.TuneActor or Maneuver.TuneFuture or Maneuver.Pause or Maneuver.Step;
                 if (closed || view == null || view.Winner != -1 || !pending.Fits(1) ||
-                    order.Action > (view.Map == Arena.Ridge ? RidgeStanding.Last : Maneuver.Concede) ||
+                    order.Action > RidgeStanding.Last ||
                     (admin && (!localBot || !view.Solo || view.Seat != 0)) ||
-                    !DirectiveCodec.ValidExtension(order,view.Map==Arena.Ridge && view.Layout.WorldScale))
+                    !DirectiveCodec.ValidExtension(order,view.Layout.WorldScale))
                     return false;
-                if (order.Action == Maneuver.Commit && view.Map == Arena.Ridge)
+                if (order.Action == Maneuver.Commit)
                 {
                     if (order.Unit != 1 || order.X != 0 || order.Y != 0) return false;
                     // Bind Ready to this displayed preset before queuing. This
@@ -1338,8 +1321,8 @@ namespace Crossing
                             view = message == DuelTransport.Gzip
                                 ? reports.Unpack(reader, latest, out outcomes)
                                 : reports.Read(reader, latest, out outcomes);
-                        if (view.Own != side && !(view.Map == Arena.Ridge && view.Seat == 1)) throw new InvalidDataException();
-                        if (view.Map == Arena.Ridge && view.Solo != localBot) throw new InvalidDataException();
+                        if (view.Own != side && view.Seat != 1) throw new InvalidDataException();
+                        if (view.Solo != localBot) throw new InvalidDataException();
                         Publish(view, outcomes);
                         if (view.Winner != -1) return;
                     }

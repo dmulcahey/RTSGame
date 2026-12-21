@@ -36,7 +36,8 @@ namespace Crossing
         public int RecoveryCost(RidgeConfig cfg)=>Committed?cfg.WorksRecovery:0;
         public static bool EmptyWorker(Hull kind,int cargo,int scrap,int ammoPack)=>
             kind==Hull.Worker && cargo==0 && scrap==0 && ammoPack==0;
-        private bool HasCentre=>X!=0 || Y!=0;
+        internal bool HasCentre=>X!=0 || Y!=0;
+        internal bool HasWing(Side side)=>side!=Side.FarShore && !Independent;
         private RidgeSize Size(Side side)=>Scale.Get(side==Side.FarShore ?
             Committed || Phase==SitePhase.Seating ? "FS-Anchored" : "FS-Travelling" :
             Independent ? "CU-Plant" : "CU-District");
@@ -52,7 +53,7 @@ namespace Crossing
             if(m.WorldScale && HasCentre)
             {
                 var body=Footprint(seat,side);
-                if(side==Side.FarShore || Independent) return body.Nearest(x,y);
+                if(!HasWing(side)) return body.Nearest(x,y);
                 var annex=Service(seat,m);
                 return (annex.Distance(x,y)<body.Distance(x,y)?annex:body).Nearest(x,y);
             }
@@ -163,11 +164,30 @@ namespace Crossing
             var p=works[s].Face(layout,s,sides[s],Round(u.X),Round(u.Y));
             return RidgeSees(u,p.X,p.Y,gun?LiveReach(u):ObserverSight(u,p.X,p.Y));
         }
-        private CampusReport ReportWorks(int observer,int s)
+        private CampusReport ReportWorks(int observer,int s,CandidateGrid? sensors=null,Span<uint> observers=default)
         {
             var k=works[s];
             if(observer==s || k.Phase==SitePhase.None) return k;
-            if(Config.Fog && !units.Exists(u=>u.Seat==observer && u.Health>0 && u.BuildTicks==0 && SeesWorks(u,s,false))) return default;
+            if(Config.Fog)
+            {
+                if(sensors!=null && k.HasCentre)
+                {
+                    var main=k.Footprint(s,sides[s]);
+                    var wing=k.HasWing(sides[s]) ? CampusReport.Service(s,layout) : main;
+                    sensors.WorksObservers(main,wing,observers);
+                }
+                else observers=default;
+                var scan=new CandidateRows(observers,units.Count);
+                bool seen=false;
+                for(int i=scan.Next();i>=0;i=scan.Next())
+                {
+                    var u=units[i];
+                    if(u.Seat!=observer || u.Health<=0 || u.BuildTicks!=0 || !SeesWorks(u,s,false)) continue;
+                    seen=true;
+                    break;
+                }
+                if(!seen) return default;
+            }
             return new CampusReport {Phase=k.Pending?SitePhase.Cold:k.Phase,Radial=k.Radial,Max=k.Max,Health=k.Health,X=k.X,Y=k.Y,
                 Committed=k.Committed,Independent=k.Independent,Heading=k.Heading,WorldScale=k.WorldScale,Scale=k.Scale};
         }

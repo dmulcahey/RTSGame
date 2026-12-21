@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.Serialization;
 using Local = Crossing.RidgeLocalSettings;
 using UnityEngine;
 using Object = UnityEngine.Object;
@@ -25,31 +26,58 @@ namespace Crossing.Editor
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
-        public void LabStartsBothModesAndJoinsByInvitation()
+        public void RidgeStartsBothModesAndJoinsByInvitation()
         {
             string path = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Builds", "Host", "CrossingServer"));
             Check(File.Exists(path), "Build the local helper first with Tools/host.sh");
-            var go = new GameObject("Local lab session test");
+            string profile = Path.Combine(Path.GetTempPath(), "Crossing-session-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(profile);
+            var go = new GameObject("Local Ridge session test");
             go.SetActive(false);
             try
             {
                 var desk = go.AddComponent<DuelDesk>();
-                Check(!desk.ConfigureMatch(path, new[] { "-batchmode", "-duel-lab" }), "Lab chose Ridge setup");
+                desk.ConfigureMatch(path, new[] { "-batchmode" }, profile);
                 try
                 {
                     using var invalid = desk.CreateSession(false, "bad-invitation");
                     Check(false, "Bad invitation accepted");
                 }
                 catch (FormatException) { }
-                using (var bot = desk.CreateSession(true))
-                    Wait(bot, () => bot.Link?.Latest?.Map == Arena.Narrows);
+                using (var bot = desk.CreateSession(true)) Opening(bot, true);
                 using var host = desk.CreateSession(false);
                 Wait(host, () => host.Link?.Status == "Waiting for opponent");
                 using var guest = desk.CreateSession(false, host.Invite);
-                Wait(guest, () => guest.Link?.Latest?.Map == Arena.Narrows && host.Link?.Latest?.Map == Arena.Narrows);
-                Check(host.Link!.Latest!.Seat != guest.Link!.Latest!.Seat, "Lab seats coincide");
+                var east = Opening(guest, false);
+                var west = Opening(host, false);
+                Check(west.Seat != east.Seat, "Ridge seats coincide");
+                Check(west.Layout.Blueprint() == east.Layout.Blueprint(), "Ridge guests saw different terrain");
             }
-            finally { Object.DestroyImmediate(go); }
+            finally
+            {
+                Object.DestroyImmediate(go);
+                Directory.Delete(profile, true);
+            }
+
+            static DuelView Opening(DuelSession session, bool solo)
+            {
+                Wait(session, () => session.Link?.Latest != null);
+                var view = session.Link!.Consume()!;
+                Check(view.Map == Arena.Ridge && view.Layout.WorldScale && view.Solo == solo, "Wrong Ridge session");
+                // The opening crew is on its own bank. Use level ground as in the aperture
+                // tests to exercise real 3D poses without changing the Editor's scene.
+                var valley = (ValleyScene)FormatterServices.GetUninitializedObject(typeof(ValleyScene));
+                var motion = new RidgeMotion();
+                motion.Advance(view, valley, 0, 0, true);
+                var lead = Array.Find(view.Units, u => u.Seat == view.Seat && u.Kind == Hull.Lead);
+                Check(lead != null && motion.Visible(lead) && motion.Lead(view.Seat) == lead.Id,
+                    "Missing command unit in Ridge presentation");
+                ref readonly var pose = ref motion[lead!.Id];
+                var point = RidgeField.World(lead.X, lead.Y, view.Layout.Station);
+                Check(pose.Faction == view.Own && pose.Position.x == point.x && pose.Position.z == point.z &&
+                    pose.Height > 0 && pose.Radius > 0, "Incorrect command unit pose");
+                return view;
+            }
 
             static void Wait(DuelSession session, Func<bool> ready)
             {
@@ -58,7 +86,7 @@ namespace Crossing.Editor
                 {
                     session.Poll();
                     if (session.Link?.Closed == true || clock.Elapsed.TotalSeconds > 15)
-                        throw new InvalidOperationException("Lab session failed. " + session.Link?.Status);
+                        throw new InvalidOperationException("Ridge session failed. " + session.Link?.Status);
                     System.Threading.Thread.Sleep(5);
                 }
             }

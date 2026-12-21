@@ -32,7 +32,7 @@ namespace Crossing
             game = source;
             this.owner = owner;
             recording = owner?.ContinueFrom != null ? game.Continue(owner.ContinueFrom) :
-                game.Record(SnapshotEvery, FingerprintEvery, watch:game.Map == Arena.Ridge);
+                game.Record(SnapshotEvery, FingerprintEvery, watch:true);
             owner?.Observe(recording);
         }
 

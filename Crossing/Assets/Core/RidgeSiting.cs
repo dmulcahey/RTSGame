@@ -278,9 +278,9 @@ namespace Crossing
     {
         private RidgeSite SiteOf(Unit u) => RidgeSiting.Site(layout,u.Id,u.Seat,u.Kind,Round(u.X),Round(u.Y),u.Heading);
 
-        private bool SiteVisible(int seat,RidgeSite site)
+        private bool SiteVisible(int seat,RidgeSite site,CandidateGrid? sensors,Span<uint> observers)
         {
-            if(layout.WorldScale) return BodyVisible(seat,site);
+            if(layout.WorldScale) return BodyVisible(seat,site,sensors,observers);
             if(RidgeSiting.TryShore(layout,site,out var shore))
                 return RidgeVisible(seat,shore.X,shore.Y);
             if(RidgeDesigns.Added(site.Kind)) return BodyVisible(seat,site.Kind,site.X,site.Y);
@@ -321,13 +321,19 @@ namespace Crossing
         private void ObserveBuildings()
         {
             if(!layout.FreePlacement) return;
-            for(int seat=0;seat<RidgeMap.Players;seat++)
+            for(int seat=0;seat<RidgeMap.Players;seat++) Observe(seat);
+
+            void Observe(int seat)
             {
+                // Work and research can change the eyes between these two
+                // passes. Rebuild per seat, even within the same tick.
+                var sensors=BothReady ? PrepareSensors(seat,buildings:true) : null;
+                Span<uint> observers=stackalloc uint[sensors?.Words ?? 0];
                 var known=TravelFor(seat);
                 siteBuffer.Clear();
                 foreach(var site in CurrentPassages.Structures)
                 {
-                    if(site.Seat!=seat && (!BothReady || !SiteVisible(seat,site))) continue;
+                    if(site.Seat!=seat && (!BothReady || !SiteVisible(seat,site,sensors,observers))) continue;
                     siteBuffer.Add(site);
                     if(site.Seat!=seat && Config.Fog && site.Id==RidgeHomestead.OpeningId(site.Seat,0)+RidgeMap.Players)
                         discovered[seat]=homePads[site.Seat];
@@ -344,10 +350,10 @@ namespace Crossing
                         bool replaced=false;
                         foreach(var current in siteBuffer)
                             if(current.Id==prior.Id) { replaced=true; break; }
-                        if(replaced || SiteVisible(seat,prior)) continue;
+                        if(replaced || SiteVisible(seat,prior,sensors,observers)) continue;
                         siteBuffer.Add(prior);
                     }
-                var rival=BothReady ? ReportWorks(seat,RidgeSeats.Rival(seat)) : default;
+                var rival=BothReady ? ReportWorks(seat,RidgeSeats.Rival(seat),sensors,observers) : default;
                 var next=known.WithObservedSites(siteBuffer,seat,sides[seat],works[seat],rival);
                 reports[seat]=next;
                 if(next!=known && BothReady && Tick>0) ReplanSites(seat,known,next);

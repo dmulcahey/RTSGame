@@ -123,6 +123,14 @@ def verify(worker, root, ticks):
     if runner.read(bad / "report.json")["status"] != "invalid":
         raise ValueError("Bad configuration treated as gameplay failure")
     route_controls(run)
+    # The standard lobby opens a paid job before its project is ready.
+    # The watchdog must recognize this wait while still catching an
+    # injected powered stall in the independent scorecard.
+    lobby = run("lobby-wait", "--", "--lobby", 1, "--pace", 0, "--speed", 8, "--ticks", 12600)
+    report = runner.read(lobby / "report.json")
+    if report["status"] != "passed" or not any(row["reason"] == "project" and row["remaining"] > 0
+                                                for row in report["denied"]):
+        raise ValueError("Expected a legal powered project wait on the lobby opening")
     results = []
     for name, scenario, west, compact, starts, winner in [
             ("wide", "live", 1, 0, 0, None), ("compact", "live", 0, 1, 8, None),

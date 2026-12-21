@@ -279,6 +279,7 @@ def issue_flight(note, start=0):
     before = tick = applied = -1
     wall = -1
     samples, peaks = {}, {}
+    observer = None
     hitch = note.get('hitchFrame', -1)
     require(type(hitch) is int and (hitch == -1 or hitch >= 0 and any(
         f['frame'] == hitch for f in frames)), 'Missing flight trigger')
@@ -291,6 +292,13 @@ def issue_flight(note, start=0):
                 and all(type(row[k]) in (int, float) and math.isfinite(row[k]) and row[k] >= 0
                         for k in ('wall','gapMs')) and row['wall'] >= wall, 'Invalid flight timeline')
         before, wall, tick, applied = row['frame'], row['wall'], row['tick'], row['applied']
+        require(type(row['liveWatch']) is bool and all(
+                type(row[k]) in (int, float) and math.isfinite(row[k]) and row[k] >= 0
+                for k in ('requestedX', 'achievedX')) and
+                (row['requestedX'] > 0 if note['replay'] else
+                 not row['liveWatch'] and row['requestedX'] == row['achievedX'] == 0) and
+                (observer is None or observer == row['liveWatch']), 'Invalid observer clock')
+        observer = row['liveWatch']
         if row['pressureSampled']:
             poll = row['pressureFrame']
             reading = tuple(row[k] for k in ('thermalState','lowPower','memoryWarning','metalAllocated','metalRecommended'))
@@ -309,6 +317,9 @@ def issue_flight(note, start=0):
                     peaks[key] = dict(ms=ms, sequence=row['march'], frame=before)
     return dict(frames=len(frames), hitchFrame=hitch, pressurePolls=len(samples),
                 longestGapMs=max((row['gapMs'] for row in frames), default=None),
+                liveWatch=observer,
+                requestedX=sorted({row['requestedX'] for row in frames if row['requestedX']}),
+                lowestAchievedX=min((row['achievedX'] for row in frames if row['achievedX']), default=None),
                 localMaxima={k:peaks.get(k) for k in clocks})
 
 

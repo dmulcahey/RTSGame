@@ -36,7 +36,7 @@ namespace Crossing
             if (units.Indexed != units.Count || !RosterMatches()) return false;
             var original = units[0];
             int size = units.Count, next = nextId[0];
-            var duplicate = new Unit(original.Id,original.Seat,original.Kind,0,0);
+            var duplicate = new Unit(original.Id,original.Seat,original.Kind,0,0,sides[original.Seat]);
             try { units.Add(duplicate); return false; }
             catch (InvalidOperationException) { }
             if (units.Remove(duplicate) || Find(original.Id) != original) return false;
@@ -58,7 +58,8 @@ namespace Crossing
     {
         private static void ReportMembership()
         {
-            // Compare all three reference fields to the old independent scan.
+            // This fixture contains exactly the positive multiples of stride.
+            // Membership is independent of both report indexes, even at capacity.
             // Use the same tick for all cuts, with holes and non-monotone IDs.
             foreach (int stride in new[] { 1, 1009 })
             {
@@ -72,7 +73,7 @@ namespace Crossing
                     c.AttackId=i%3==0 ? rows[0].Id : 0;
                     c.RepairId=i%5==0 ? c.Id : int.MaxValue;
                 }
-                bool Present(int id) => Array.Exists(rows,c=>c.Id==id);
+                bool Present(int id) => id>0 && id%stride==0 && id/stride<=rows.Length;
                 var expected=rows.Select(c=>(fire:Present(c.FiringAt) ? c.FiringAt : -1,
                     attack:Present(c.AttackId) ? c.AttackId : -1, repair:Present(c.RepairId))).ToArray();
                 var report=new DuelView { Units=DuelView.RedactTargets(rows) };

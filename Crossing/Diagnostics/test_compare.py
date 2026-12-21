@@ -35,7 +35,7 @@ class ParityTests(unittest.TestCase):
     def test_live_control_requires_actual_rules_and_both_seats(self):
         self.write([30, 60, 85])
         core, player = self.paths
-        settings = dict(seed=68231, compact=False, west="FarShore", starts=0, ticks=85)
+        settings = dict(seed=68231, compact=False, lobby=True, west="FarShore", starts=0, ticks=85)
         case = dict(runner.read(core / "case.json"), **settings, code="B", scenario="live", fault="none")
         runner.save(player / "case.json", dict(settings, view="all", cycles=1))
         runner.save(player / "summary.json", dict(cycles=[{}]))
@@ -49,6 +49,11 @@ class ParityTests(unittest.TestCase):
                 rendered(core, player)
         runner.save(core / "case.json", dict(case, rulesDigest="ABCD1234"))
         self.assertEqual(rendered(core, player), 1)
+        for lobby in (False, 1, None):
+            runner.save(player / "case.json", dict(settings, lobby=lobby, view="all", cycles=1))
+            with self.assertRaisesRegex(ValueError, "lobby"):
+                rendered(core, player)
+        runner.save(player / "case.json", dict(settings, view="all", cycles=1))
         for change in ("west=Custodians", "starts=1"):
             (player / "player.txt").write_text(metadata + " " + change)
             with self.assertRaisesRegex(ValueError, "faction"):

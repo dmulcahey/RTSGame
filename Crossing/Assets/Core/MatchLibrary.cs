@@ -1,3 +1,6 @@
+#if UNITY_STANDALONE_OSX && !UNITY_EDITOR
+#define CROSSING_MAC_FILE
+#endif
 #nullable enable
 using System;
 using System.Collections.Generic;
@@ -168,8 +171,10 @@ namespace Crossing
 #if UNITY_STANDALONE_OSX || UNITY_EDITOR_OSX
         [System.Runtime.InteropServices.DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "mkdir")]
         private static extern int MakePrivateDirectory(string path, ushort mode);
+#if UNITY_EDITOR_OSX
         [System.Runtime.InteropServices.DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "fchmod")]
         private static extern int RestrictFile(int descriptor, ushort mode);
+#endif
 #endif
         private void CreateFolder()
         {
@@ -190,6 +195,58 @@ namespace Crossing
 #endif
         }
 
+#if CROSSING_MAC_FILE
+        // A Unity player handle can be an opaque runtime object, not a POSIX
+        // descriptor. Create and protect the file in the same exclusive open.
+        private sealed class PrivateFile : Stream
+        {
+            [System.Runtime.InteropServices.DllImport("CrossingWindow")]
+            private static extern int CrossingPrivateOpen(string path);
+            [System.Runtime.InteropServices.DllImport("CrossingWindow")]
+            private static extern int CrossingPrivateWrite(int fd,byte[] data,int offset,int count);
+            [System.Runtime.InteropServices.DllImport("CrossingWindow")]
+            private static extern int CrossingPrivateClose(int fd,long expected);
+            private int fd;
+            private long written;
+
+            internal PrivateFile(string path)
+            {
+                fd=CrossingPrivateOpen(path);
+                if(fd<0) throw new IOException("Cannot create a private recording.");
+            }
+
+            public override void Write(byte[] buffer,int offset,int count)
+            {
+                if(fd<0) throw new ObjectDisposedException(nameof(PrivateFile));
+                if(buffer==null) throw new ArgumentNullException(nameof(buffer));
+                if(offset<0 || count<0 || offset>buffer.Length-count) throw new ArgumentOutOfRangeException();
+                if(count!=0 && CrossingPrivateWrite(fd,buffer,offset,count)!=0)
+                    throw new IOException("Cannot write the private recording.");
+                written+=count;
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                int file=fd;
+                fd=-1;
+                base.Dispose(disposing);
+                if(file>=0 && CrossingPrivateClose(file,written)!=0)
+                    throw new IOException("Cannot finish the private recording.");
+            }
+
+            public override bool CanRead=>false;
+            public override bool CanSeek=>false;
+            public override bool CanWrite=>fd>=0;
+            public override long Length=>written;
+            public override long Position { get=>written; set=>throw new NotSupportedException(); }
+            public override void Flush() { } // Unbuffered. The native close verifies length and syncs before publication.
+            public override int Read(byte[] buffer,int offset,int count)=>throw new NotSupportedException();
+            public override long Seek(long offset,SeekOrigin origin)=>throw new NotSupportedException();
+            public override void SetLength(long value)=>throw new NotSupportedException();
+        }
+
+        private static PrivateFile CreateFile(string path)=>new PrivateFile(path);
+#else
         private static FileStream CreateFile(string path)
         {
 #if NET7_0_OR_GREATER
@@ -198,7 +255,7 @@ namespace Crossing
             return new FileStream(path, options);
 #else
             var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-#if UNITY_STANDALONE_OSX || UNITY_EDITOR_OSX
+#if UNITY_EDITOR_OSX
             if (RestrictFile(stream.SafeFileHandle.DangerousGetHandle().ToInt32(), 0x180) != 0)
             {
                 stream.Dispose();
@@ -209,6 +266,7 @@ namespace Crossing
             return stream;
 #endif
         }
+#endif
 
         internal sealed class InsufficientSpace : IOException
         {
@@ -242,9 +300,15 @@ namespace Crossing
                     write(writer);
                     writer.Flush();
                     if (stream.Length != expected) throw new IOException("Incomplete match write.");
+#if !CROSSING_MAC_FILE
                     stream.Flush(true);
+#endif
                 }
+#if CROSSING_MAC_FILE
+                if(CrossingPrivatePublish(pending,path)!=0) throw new IOException("Cannot publish the private recording.");
+#else
                 File.Move(pending, path);
+#endif
             }
             catch
             {
@@ -255,11 +319,22 @@ namespace Crossing
             }
         }
 
+#if CROSSING_MAC_FILE
+        [System.Runtime.InteropServices.DllImport("CrossingWindow")]
+        private static extern int CrossingPrivatePublish(string pending,string path);
+#endif
+
         public MatchEntry Store(string title, RecordedMatch match, IReadOnlyList<PlanRow>? draft = null)
         {
             if (match == null) throw new ArgumentNullException(nameof(match));
             MatchStream.Check(match.Scale.PhysicalRevision == scale.PhysicalRevision, "Incompatible library physical profile.");
             if (!ValidTitle(title)) throw new ArgumentException("Choose a short, single-line match title.", nameof(title));
+            // Describe seeks from the last checkpoint. Check the same headers
+            // the file reader will require before writing an in-memory match.
+            foreach (var mark in match.Marks)
+                if (mark.State != null)
+                    MatchStream.Check(Duel.CheckpointFormat(mark.State, scale) == match.StateVersion,
+                        "Incompatible checkpoint in match.");
             var entry = Describe(Guid.NewGuid().ToString("N"), title, DateTime.UtcNow, match, draft);
             byte[] body = match.Encode(), header = Header(entry, body, match);
             var directory = new DirectoryInfo(Folder);

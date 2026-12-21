@@ -1,4 +1,4 @@
-"""Compare a recorded worker case with another case or an offscreen 1x run."""
+"""Compare a recorded worker case with another case or an offscreen live run."""
 import argparse
 import csv
 import json
@@ -12,6 +12,8 @@ def rendered(core, player):
     actual = runner.read(player / "case.json")
     if expected["fault"] != "none" or expected["scenario"] != "live":
         raise ValueError("Only natural matches can be compared with the player")
+    if type(expected.get("lobby")) is not bool or expected["lobby"] is not actual.get("lobby"):
+        raise ValueError("Missing or different lobby generation mode")
     for key in ("seed", "compact", "west", "starts", "ticks"):
         if expected[key] != actual[key]:
             raise ValueError("Input differs at " + key)

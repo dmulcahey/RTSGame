@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import compile as preflight
+import player_native
 import projections
 import capacity_contract as limits
 
@@ -32,6 +33,34 @@ class Catalogue(unittest.TestCase):
         for path, data in scale.projections(scale.decode(source.read_bytes())).items():
             (root/path).parent.mkdir(parents=True, exist_ok=True)
             (root/path).write_bytes(data)
+
+    def test_native_writer_required_before_package(self):
+        root = self.project
+        for item in ("Tools/pointer.sh", "Tools/player_native.py", "Native/PrivateMatch.c",
+                     "Assets/Core/MatchLibrary.cs", "Assets/Client/WindowPointer.cs"):
+            (root/item).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(preflight.PROJECT/item, root/item)
+        (root/player_native.RECEIPT).parent.mkdir(parents=True)
+        plugin = root/player_native.BUNDLE
+        plugin.parent.mkdir(parents=True, exist_ok=True)
+        with self.assertRaisesRegex(ValueError, "Missing native"):
+            player_native.check(root)
+        plugin.write_bytes(b"old pointer")
+        symbols = "\n".join("_"+name for src in (root/"Assets").rglob("*.cs")
+                            for name in re.findall(r"extern \w+ (Crossing\w+)\(", src.read_text()))
+        with patch.object(player_native.subprocess, "check_output", return_value=symbols) as exports:
+            exports.return_value = symbols.replace("_CrossingPrivateOpen", "")
+            with self.assertRaisesRegex(ValueError, "CrossingPrivateOpen"):
+                player_native.check(root, record=True)
+            exports.return_value = symbols
+            player_native.check(root, record=True)
+            player_native.check(root)
+            for item in (root/"Native/PrivateMatch.c", plugin):
+                saved = item.read_bytes()
+                item.write_bytes(saved+b"changed")
+                with self.assertRaisesRegex(ValueError, "Stale native"):
+                    player_native.check(root)
+                item.write_bytes(saved)
 
     def test_deprecated_unity_build_condition_fails_before_import(self):
         path = self.project/'Example.cs'
@@ -167,7 +196,7 @@ class Catalogue(unittest.TestCase):
         for field, reader in (("c.Maintain", "c.Maintain=r.ReadInt32()"),
                               ("c.Queued", "c.Queued = r.ReadInt32()"),
                               ("v.Residents.Length", "int count=r.ReadInt32();\n            if(count<0"),
-                              ("v.Units.Length", "int count = r.ReadInt32();\n            bool ridge"),
+                              ("v.Units.Length", "int count = r.ReadInt32();\n            int limit = scaled"),
                               ("events.Length", "int count = r.ReadInt32();\n            if ((uint)count > BattleEvent.Backlog")):
             path = self.project/"Assets/Link/DuelLink.cs"
             original = path.read_text()

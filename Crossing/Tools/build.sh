@@ -28,7 +28,6 @@ with open('Builds/Tools/stage.lock', 'a') as lock:
     script = """set -euo pipefail
 ./Tools/host.sh >Logs/server-build.log
 ./Tools/check.sh | tee Logs/checks.log
-./Tools/pointer.sh
 ./Tools/editor.sh build
 ./Tools/python.sh ../benchmark/isolation.py --resource light --wait 600 ./Tools/sign.sh
 """

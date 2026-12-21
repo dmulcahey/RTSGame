@@ -30,6 +30,22 @@ class ReplayTests(unittest.TestCase):
                          first=6, applied=6, last=13, rate=30, rendered=3, seconds=23/30, distance=40,
                          centre=dict(x=1, y=2, z=3), pitch=45, yaw=336, frameSha256=watch.digest(self.frame))
 
+    def test_private_match_permissions(self):
+        self.source.chmod(0o600)
+        watch.private_file(self.source)
+        for mode in (0o640, 0o604):
+            self.source.chmod(mode)
+            with self.assertRaisesRegex(ValueError, "owner-only"):
+                watch.private_file(self.source)
+        self.source.chmod(0o600)
+        other = self.folder / "alias"
+        other.symlink_to(self.source)
+        with self.assertRaisesRegex(ValueError, "owner-only"):
+            watch.private_file(other)
+        self.folder.chmod(0o750)
+        with self.assertRaisesRegex(ValueError, "owner-only"):
+            watch.private_file(self.source)
+
     def test_measurements_never_share_an_offscreen_slot(self):
         live = ["--output", str(self.folder / "measure")]
         self.assertEqual(watch.resource_for(watch.parse_case(live)), "measure")

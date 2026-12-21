@@ -100,7 +100,7 @@ namespace Crossing
             if (turning)
             {
                 var route = map.WorldScale ? map.TurnRoute(kind,x,y,tx,ty,traffic) :
-                    Battlefield.Route(Arena.Ridge,x,y,tx,ty,traffic,map,walls);
+                    Battlefield.Route(x,y,tx,ty,traffic,map,walls);
                 if (route != null) return route;
             }
             if (!map.Extended || !RidgeDesigns.Landmark(kind) || Math.Sign(x-OriginX)!=Math.Sign(tx-OriginX))
@@ -119,10 +119,10 @@ namespace Crossing
                         Battlefield.Clear(map.ConvoyWalls(kind,true),at,from,at,leave)) ||
                     parked != null && !Battlefield.Clear(parked,at,from,at,leave)) return;
                 var approach = !turning ? null : map.WorldScale ? map.TurnRoute(kind,x,y,at,enter,traffic) :
-                    Battlefield.Route(Arena.Ridge,x,y,at,enter,traffic,map,walls);
+                    Battlefield.Route(x,y,at,enter,traffic,map,walls);
                 if (turning && approach == null) return;
                 var route = map.WorldScale ? map.TurnRoute(kind,at,leave,tx,ty,traffic) :
-                    Battlefield.Route(Arena.Ridge,at,leave,tx,ty,traffic,map,walls);
+                    Battlefield.Route(at,leave,tx,ty,traffic,map,walls);
                 if (route == null) return;
                 if (at!=tx || leave!=ty) route.Push((at,leave));
                 if (approach != null)
