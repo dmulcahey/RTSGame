@@ -119,6 +119,8 @@ def player_settings(project):
     # Match the serialized Unity 6000.7 Standalone enums and reject duplicate
     # selections before an Editor import or an expensive player build.
     folder = project / "ProjectSettings"
+    require(not os.getenv("IL2CPP_ADDITIONAL_ARGS", "").strip(),
+            "Unset IL2CPP_ADDITIONAL_ARGS. Configure player compiler flags in the project.")
     settings = (folder / "ProjectSettings.asset").read_text()
     for key, expected in (("scriptingBackend", "1"), ("platformArchitecture", "1"),
                           ("il2cppCompilerConfiguration", "1"), ("il2cppCodeGeneration", "0")):
@@ -145,6 +147,25 @@ def mac_player_module(contents, version, paths):
     paths["il2cpp_core"] = file(support / "il2cpp/unityaot/arm64/lib/System.Private.CoreLib.dll", remedy)
 
 
+def package_pins(project):
+    """Validate the resolved graph without second-guessing Unity's version selection."""
+    folder = project / "Packages"
+    manifest = read(folder / "manifest.json")["dependencies"]
+    lock = read(folder / "packages-lock.json")["dependencies"]
+    require(isinstance(manifest, dict) and isinstance(lock, dict) and "com.unity.pipeline" in manifest,
+            "Restore the Unity package dependencies, including com.unity.pipeline.")
+    for package, pin in manifest.items():
+        require(isinstance(pin, str) and pin and isinstance(lock.get(package), dict) and
+                lock[package].get("version") == pin and lock[package].get("depth") == 0,
+                f"Resolve {package} {pin} in an isolated import and restore its lock.")
+    for package, entry in lock.items():
+        require(isinstance(entry, dict) and isinstance(entry.get("dependencies"), dict)
+                and entry.get("version") and entry.get("source"), f"Invalid lock entry for {package}")
+        missing = entry["dependencies"].keys() - lock.keys()
+        require(not missing, f"Missing locked dependencies for {package}: {sorted(missing)}")
+    return manifest, lock
+
+
 def editor(project, paths, versions, operation, assemblies):
     source = (project / "ProjectSettings/ProjectVersion.txt").read_text()
     match = re.fullmatch(r"m_EditorVersion: (\d+\.\d+\.\d+f\d+)\s+m_EditorVersionWithRevision: \1 \(([a-f0-9]{12})\)\s*", source)
@@ -161,10 +182,7 @@ def editor(project, paths, versions, operation, assemblies):
     versions.update(editor=version, revision=revision)
     paths["editor"] = engine
     player_settings(project)
-    manifest = read(project / "Packages/manifest.json")["dependencies"]
-    lock = read(project / "Packages/packages-lock.json")["dependencies"]
-    for package, pin in manifest.items():
-        require(lock.get(package, {}).get("version") == pin, f"Resolve {package} {pin} in an isolated import and restore its lock.")
+    manifest, lock = package_pins(project)
     resources = contents / "Resources"
     for package, details in lock.items():
         if details["source"] == "builtin":

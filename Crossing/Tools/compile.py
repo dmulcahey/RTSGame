@@ -105,7 +105,7 @@ def include_watch(project, product):
 def plant_commands(assets):
     # Only the callback copying native BRG results can use unsafe code.
     path = assets/PLANTS
-    definition = json.loads(path.read_bytes())
+    definition = toolchain.read(path)
     if (definition.get('name') != path.stem or definition.get('allowUnsafeCode') is not True or
             definition.get('autoReferenced') is not True or definition.get('references') != ['Unity.Collections']):
         raise ValueError(f'Incorrect BRG output assembly: {path}')
@@ -177,7 +177,7 @@ def unity(project, target, output, extra, references, defines, env, profile):
         receipt = output/(assembly+'.json')
         previous = {}
         try:
-            previous = json.loads(receipt.read_bytes())
+            previous = toolchain.read(receipt)
         except (FileNotFoundError, ValueError):
             pass
         reasons = differences(previous.get('inputs', {}), before) if previous else ['cold']
@@ -233,7 +233,7 @@ def managed(project, target, output, env, profile):
     before = state()
     previous = {}
     try:
-        record = json.loads(stamp.read_bytes())
+        record = toolchain.read(stamp)
         if isinstance(record, dict) and isinstance(record.get('source'), dict):
             previous = record
     except (FileNotFoundError, ValueError):

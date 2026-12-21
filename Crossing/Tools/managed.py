@@ -8,6 +8,17 @@ import projections
 import toolchain
 
 
+# Query the SDK's evaluated values. Environment variables can supply MSBuild
+# defaults without changing a single project file or the Release label.
+BUILD_PROPERTIES = (
+    "TargetPath", "Configuration", "TargetFramework", "NETCoreSdkVersion", "DefineConstants",
+    "LangVersion", "RuntimeIdentifier", "PlatformTarget", "Optimize", "CheckForOverflowUnderflow",
+    "Deterministic", "DebugType", "DebugSymbols", "ContinuousIntegrationBuild", "Features",
+    "Nullable", "UseAppHost", "PublishAot", "OptimizationPreference", "IlcOptimizationPreference",
+    "InvariantGlobalization", "StripSymbols", "StackTraceSupport",
+)
+
+
 def sdk(project):
     tools = toolchain.resolve("scenario", project)
     # Descendants include the managed suite registry and native apphosts.
@@ -23,7 +34,7 @@ def inputs(project, spec, profile, tools, env=None, artifacts=None):
     """Expand globs, imports and defines the same way that compilation does."""
     command = [tools["paths"]["dotnet"], "msbuild", spec, "-nologo",
                "-p:Configuration=" + profile,
-               "-getProperty:TargetPath,Configuration,TargetFramework,NETCoreSdkVersion,DefineConstants,LangVersion,RuntimeIdentifier,PlatformTarget",
+               "-getProperty:" + ",".join(BUILD_PROPERTIES),
                "-getItem:Compile,EmbeddedResource,AdditionalFiles,Analyzer,ProjectReference,PackageReference"]
     if artifacts:
         command.append("-p:ArtifactsPath=" + str(artifacts))
@@ -31,6 +42,13 @@ def inputs(project, spec, profile, tools, env=None, artifacts=None):
     if result.returncode:
         raise ValueError((result.stderr or result.stdout or "MSBuild evaluation failed").strip()[:1024])
     data = json.loads(result.stdout)
+    actual = data["Properties"]
+    expected = {"Deterministic": "true", "CheckForOverflowUnderflow": "false"}
+    if profile == "Release":
+        expected["Optimize"] = "true"
+    for key, value in expected.items():
+        if actual.get(key, "").lower() != value:
+            raise ValueError(f"Unexpected {profile} {key} for {spec.name}. Check MSBuild environment and project overrides.")
     items = data["Items"]
     if items.pop("ProjectReference") or items.pop("PackageReference"):
         raise ValueError(f"{spec} has external dependencies. Extend validation before reusing this build.")
@@ -47,7 +65,7 @@ def inputs(project, spec, profile, tools, env=None, artifacts=None):
             raise ValueError(f"{spec.stem} is missing its projected dependency {output}")
     for key in ("dotnet", "csc"):
         files.add(Path(tools["paths"][key]))
-    return dict(profile=data["Properties"],
+    return dict(profile=actual,
                 files={os.path.relpath(p, project): projections.digest(p) for p in sorted(files)})
 
 
@@ -70,7 +88,7 @@ def host_inputs(project):
 def host_matches(project, source):
     binary = project/"Builds/Host/CrossingServer"
     try:
-        record = json.loads((project/"Builds/Tools/native-host.json").read_bytes())
+        record = toolchain.read(project/"Builds/Tools/native-host.json")
         return (os.access(binary, os.X_OK) and record["source"] == source
                 and record["binary"] == projections.digest(binary))
     except (KeyError, ValueError, TypeError, OSError):

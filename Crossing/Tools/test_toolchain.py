@@ -15,6 +15,19 @@ import toolchain
 
 
 class ProjectLaunch(unittest.TestCase):
+    def test_transitive_pins_before_import(self):
+        manifest, locked = toolchain.package_pins(toolchain.PROJECT)
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)/"Packages"
+            folder.mkdir()
+            (folder/"manifest.json").write_text(json.dumps(dict(dependencies=manifest)))
+            indirect = next(name for item in locked.values() for name in item["dependencies"]
+                            if name not in manifest)
+            del locked[indirect]
+            (folder/"packages-lock.json").write_text(json.dumps(dict(dependencies=locked)))
+            with self.assertRaisesRegex(ValueError, "Missing locked dependencies"):
+                toolchain.package_pins(Path(root))
+
     def test_rejects_repeated_pins_before_editor(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/"manifest.json"
@@ -133,6 +146,9 @@ class Discovery(unittest.TestCase):
         for name in ("ProjectSettings.asset", "GraphicsSettings.asset"):
             shutil.copyfile(toolchain.PROJECT / "ProjectSettings" / name, folder / name)
         toolchain.player_settings(self.project)
+        with patch.dict(os.environ, IL2CPP_ADDITIONAL_ARGS="--compiler-flags=-ffast-math"), \
+                self.assertRaisesRegex(ValueError, "IL2CPP_ADDITIONAL_ARGS"):
+            toolchain.player_settings(self.project)
         settings = folder / "ProjectSettings.asset"
         original = settings.read_text()
         for key, wrong in (("scriptingBackend", "0"), ("platformArchitecture", "2"),

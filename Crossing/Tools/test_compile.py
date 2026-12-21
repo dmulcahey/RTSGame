@@ -124,12 +124,36 @@ class ServerProcess {{
                         '#elif OUR_DEVELOPMENT_BUILD\n#endif\n')
         preflight.check_variants([path])
 
+    def test_evaluated_compiler_settings_belong_to_the_build(self):
+        # An ambient MSBuild property used to change Release behavior with the
+        # same source, defines and cache key. Use a real SDK evaluation.
+        tools = preflight.toolchain.resolve("scenario")
+        spec = self.project / "Tests/Checks.csproj"
+        spec.parent.mkdir(exist_ok=True)
+        spec.write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+                        '<TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>')
+        env = dict(os.environ, DOTNET_CLI_HOME=str(self.project), DOTNET_NOLOGO="1",
+                   DOTNET_ROOT=tools["paths"]["dotnet_root"])
+        def evaluate(**overrides):
+            with patch.object(projections, "check", return_value=({"outputs": {}}, None)):
+                return preflight.dotnet.inputs(self.project, spec, "Release", tools, env | overrides)
+        clean = evaluate()
+        self.assertEqual(clean, evaluate())
+        self.assertNotEqual(clean["profile"], evaluate(DebugType="none")["profile"])
+        for key, value in (("Optimize", "false"), ("CheckForOverflowUnderflow", "true"),
+                           ("Deterministic", "false")):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                evaluate(**{key: value})
+
     def test_only_dedicated_plant_output_assembly_uses_unsafe(self):
         original = preflight.plant_commands(preflight.PROJECT/'Assets')
         assets = self.project/'Assets'
         target = assets/preflight.PLANTS
         target.parent.mkdir(parents=True, exist_ok=True)
         spec = json.loads(original.read_bytes())
+        target.write_text('{"allowUnsafeCode": false,' + json.dumps(spec)[1:])
+        with self.assertRaisesRegex(ValueError, 'Duplicate JSON key'):
+            preflight.plant_commands(assets)
         for bad in (dict(allowUnsafeCode=False), dict(autoReferenced=False),
                     dict(name='Assembly-CSharp'), dict(references=['Crossing.Core'])):
             target.write_text(json.dumps(spec | bad))

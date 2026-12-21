@@ -4,6 +4,8 @@
     <TargetFramework>net11.0</TargetFramework>
     <RuntimeIdentifier>osx-arm64</RuntimeIdentifier>
     <PublishAot>true</PublishAot>
+    <!-- Pin the native SDK default before restore so cold and warm receipts agree. -->
+    <StripSymbols>true</StripSymbols>
     <InvariantGlobalization>true</InvariantGlobalization>
     <Nullable>enable</Nullable>
     <LangVersion>9.0</LangVersion>

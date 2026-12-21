@@ -22,6 +22,7 @@ if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
   # supplies these references, so it cannot depend on a previous one.
   if [[ "$1" != import && -d Library/ScriptAssemblies ]]; then
     targets=(--target editor)
+    if [[ "$1" == build ]]; then targets+=(--target client); fi
     if [[ "$1" == diagnostics ]]; then targets+=(--target diagnostic-client); fi
     ./Tools/check.sh preflight "${targets[@]}" >&2
   fi
