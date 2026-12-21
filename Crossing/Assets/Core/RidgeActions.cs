@@ -106,23 +106,30 @@ namespace Crossing
         }
     }
 
-    // All orders pass through this filtered report, whether issued directly,
-    // stored while paused or chosen by the opponent. Targets are never guessed.
+    // Operations use only what the issuing seat can see. A local posture
+    // change needs just the crew's own state, even while paused.
     public static partial class RidgeActions
     {
         private static readonly FieldOp[] plant={ FieldOp.Deploy }, pack={ FieldOp.Pack },
             watch={ FieldOp.Service }, leave={ FieldOp.StandDown };
 
         private static bool CanOperate(int seat,Side own,Contact actor) =>
-            actor.Seat==seat && actor.Health>0 && actor.BuildTicks==0 && RidgeDesigns.Supports(own,actor.Kind);
+            actor.Seat==seat && CanOperate(own,actor.Kind,actor.Health,actor.BuildTicks);
+
+        internal static bool CanOperate(Side own,Hull kind,int health,int buildTicks) =>
+            health>0 && buildTicks==0 && RidgeDesigns.Supports(own,kind);
+
+        internal static bool FieldCrew(Hull kind) => kind is Hull.Patrol or Hull.Heavy or Hull.Scout;
+
+        private static FieldOp[] CrewOptions(Hull kind,bool deployed) =>
+            kind==Hull.Scout ? (deployed ? leave : watch) : (deployed ? pack : plant);
 
         public static FieldOp[] Options(DuelView v,Contact actor)
         {
             if(!CanOperate(v.Seat,v.Own,actor)) return Array.Empty<FieldOp>();
+            if(FieldCrew(actor.Kind)) return CrewOptions(actor.Kind,actor.Detail.Deployed);
             switch(actor.Kind)
             {
-                case Hull.Patrol: case Hull.Heavy: return actor.Detail.Deployed ? pack : plant;
-                case Hull.Scout: return actor.Detail.Deployed ? leave : watch;
                 case Hull.Clinic: case Hull.Ward: case Hull.Cradle: case Hull.Bailiff: return CivicOptions(v,actor);
                 case Hull.Procession: case Hull.Mover: return LandmarkOptions(v,actor);
                 case Hull.Sluice: case Hull.Sifter: return HarvestOptions(v,actor);
@@ -175,8 +182,21 @@ namespace Crossing
             return (Targeted(op,kind) ? target<=0 : target!=0) ? "Choose a valid target." : "";
         }
 
+        internal static string CrewNeed(bool eligible,Hull kind,bool deployed,Work state,FieldOp op,int target)
+        {
+            bool offered=eligible && Array.IndexOf(CrewOptions(kind,deployed),op)>=0;
+            string shape=OperationShape(offered,kind,op,target);
+            if(shape.Length!=0) return shape;
+            return deployed || state==Work.Idle ? "" : "Stop before deploying.";
+        }
+
+        internal static bool InvalidExact(Hull kind,FieldOp op,OrderFlags flags) =>
+            (flags&OrderFlags.Exact)!=0 && (kind!=Hull.Mover || op is not (FieldOp.Relocate or FieldOp.Unload));
+
         public static string Need(DuelView v,Contact actor,FieldOp op,int target)
         {
+            if(FieldCrew(actor.Kind)) return CrewNeed(CanOperate(v.Seat,v.Own,actor),actor.Kind,
+                actor.Detail.Deployed,actor.State,op,target);
             if(Handling(actor.Kind,op)) return CargoOperation(new RidgeHarvestFacts(v),actor,op,target,out _);
             string shape=OperationShape(Array.IndexOf(Options(v,actor),op)>=0,actor.Kind,op,target);
             if(shape.Length!=0) return shape;
@@ -184,8 +204,6 @@ namespace Crossing
             {
                 Hull.Clinic or Hull.Ward or Hull.Cradle or Hull.Bailiff => CivicNeed(v,actor,op,target),
                 Hull.Procession or Hull.Mover => LandmarkNeed(v,actor,op,target),
-                Hull.Patrol or Hull.Heavy or Hull.Scout =>
-                    actor.Detail.Deployed || actor.State==Work.Idle ? "" : "Stop before deploying.",
                 _ => FarNeed(v,actor,op,target)
             };
         }
@@ -208,10 +226,8 @@ namespace Crossing
                 };
                 if(crane>0 && !FreeCrane(v,crane,true)) return "The selected crane is exposed.";
             }
-            if((order.Flags&OrderFlags.Exact)==0) return "";
-            if(actor.Kind!=Hull.Mover || op is not (FieldOp.Relocate or FieldOp.Unload))
-                return "Choose a freight operation.";
-            return DropNeed(v,actor,order);
+            if(InvalidExact(actor.Kind,op,order.Flags)) return "Choose a freight operation.";
+            return (order.Flags&OrderFlags.Exact)==0 ? "" : DropNeed(v,actor,order);
         }
 
         public static Contact[] Targets(DuelView v,Contact actor,FieldOp op)
@@ -251,28 +267,40 @@ namespace Crossing
             FieldOp op=(FieldOp)order.X;
             int target=order.Y;
             if(RidgeActions.Handling(u.Kind,op)) return HarvestOrder(u,order);
+            if(RidgeActions.FieldCrew(u.Kind))
+            {
+                bool eligible=RidgeActions.CanOperate(sides[u.Seat],u.Kind,u.Health,u.BuildTicks);
+                if(RidgeActions.CrewNeed(eligible,u.Kind,u.Detail.Deployed,u.State,op,target)!="" ||
+                    layout.WorldScale && RidgeActions.InvalidExact(u.Kind,op,order.Flags)) return false;
+                // Only a scout changes its optics. Keep confirmed contacts
+                // across unrelated posture orders issued at the same tick.
+                if(u.Kind!=Hull.Scout)
+                {
+                    if(u.Detail.Deployed) decision.LocalSight=true;
+                    else RedirectSight(u,ref decision);
+                }
+                if(u.Detail.Deployed) u.Detail=default;
+                else
+                {
+                    RidgeStop(u);
+                    ReleaseTask(u);
+                    u.Duty=Duty.Off;
+                    u.Detail=new FieldDetail { Mode=op, Deployed=true };
+                    // A field report extends sight before the next order,
+                    // even when the simulation clock is paused.
+                    if(u.Kind==Hull.Scout && layout.WorldScale && Config.Fog)
+                    {
+                        ObservePassages();
+                        ObserveBuildings();
+                    }
+                }
+                return true;
+            }
             var view=RidgeView(u.Seat);
             var actor=Array.Find(view.Units,c=>c.Id==u.Id);
             if(actor==null || RidgeActions.Need(view,actor,order)!="") return false;
             switch(u.Kind)
             {
-                case Hull.Patrol: case Hull.Heavy: case Hull.Scout:
-                    if(u.Detail.Deployed) u.Detail=default;
-                    else
-                    {
-                        RidgeStop(u);
-                        ReleaseTask(u);
-                        u.Duty=Duty.Off;
-                        u.Detail=new FieldDetail { Mode=op, Deployed=true };
-                        // A field report extends sight before the next order,
-                        // even when the simulation clock is paused.
-                        if(u.Kind==Hull.Scout && layout.WorldScale && Config.Fog)
-                        {
-                            ObservePassages();
-                            ObserveBuildings();
-                        }
-                    }
-                    return true;
                 case Hull.Clinic: case Hull.Ward: case Hull.Cradle: case Hull.Bailiff:
                     return CivicOrder(u,op,target);
                 case Hull.Mover: case Hull.Procession: return LandmarkOrder(u,op,target,order);

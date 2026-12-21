@@ -8,6 +8,47 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        // A full report must exercise sight. Only starting a scout's
+        // service can legitimately need new observations during the order.
+        internal void CheckCrewOperations(int seat,Hull kind)
+        {
+            var u=Find(AtScreen(seat,seat,kind,Config.EdgeDepth,0))!;
+            var start=kind==Hull.Scout ? FieldOp.Service : FieldOp.Deploy;
+            var end=kind==Hull.Scout ? FieldOp.StandDown : FieldOp.Pack;
+            var grid=candidates??=new CandidateGrid();
+            void Check(FieldOp op,bool legal,int target=0,OrderFlags flags=OrderFlags.None)
+            {
+                var order=new Directive(Maneuver.Operate,u.Id,(int)op,target,flags:flags);
+                grid.Probes=0;
+                var view=RidgeView(seat);
+                var actor=view.Units.Single(c=>c.Id==u.Id);
+                bool offered=RidgeActions.Need(view,actor,order)=="";
+                if(grid.Probes==0) throw new InvalidOperationException("Missing report sight control");
+                grid.Probes=0;
+                bool accepted=Apply(seat,order);
+                if(grid.Probes!=0 && !(legal && op==FieldOp.Service))
+                    throw new InvalidOperationException($"{kind} {op} surveyed the field in {grid.Probes} probes");
+                var expected=legal ? (op==start ? start : FieldOp.None) : actor.Detail.Mode;
+                if(offered!=legal || accepted!=legal || u.Detail.Mode!=expected || u.Detail.Deployed!=(expected==start))
+                    throw new InvalidOperationException($"{kind} {op} target={target} flags={flags} " +
+                        $"state={actor.State} expected={legal} preview={offered} accepted={accepted}");
+            }
+            try
+            {
+                u.State=Work.Move;
+                Check(start,false);
+                u.State=Work.Idle;
+                Check(end,false);
+                Check(start,false,u.Id);
+                Check(start,false,flags:OrderFlags.Exact);
+                Check(start,true,flags:OrderFlags.Cautious);
+                Check(start,false);
+                Check(end,false,flags:OrderFlags.Exact);
+                Check(end,true);
+            }
+            finally { grid.Probes=-1; }
+        }
+
         // The last of three regular bridge volleys lands one turn before rain.
         internal void StageBreachWeather()
         {
@@ -33,8 +74,12 @@ namespace Crossing
         public static void TacticalIntegration()
         {
             TacticalTargets();
+            var field=CapacityGame(CapacityRules(("fog",1)),false);
+            CapacityStart(field);
+            field.StageScaleDuel();
             for(int bank=0;bank<2;bank++)
             {
+                foreach(var kind in new[]{Hull.Patrol,Hull.Heavy,Hull.Scout}) field.CheckCrewOperations(bank,kind);
                 TacticalSignal(bank);
                 ScoutReport(bank);
                 TacticalAngles(bank);

@@ -459,6 +459,8 @@ namespace Crossing
                     Scenario.Order(this,u.Seat,leg);
                     Scenario.Order(this,u.Seat,new Directive(Maneuver.March,u.Id,u.MapX,u.MapY,flags:OrderFlags.Append));
                     Scenario.Order(this,u.Seat,new Directive(Maneuver.Stop,u.Id));
+                    Scenario.Order(this,u.Seat,new Directive(Maneuver.Operate,u.Id,(int)FieldOp.Deploy));
+                    Scenario.Order(this,u.Seat,new Directive(Maneuver.Operate,u.Id,(int)FieldOp.Pack));
                     ++sent;
                 }
                 Scenario.Order(this,0,new Directive(Maneuver.Reserve));
