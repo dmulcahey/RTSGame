@@ -163,7 +163,12 @@ namespace Crossing.Editor
             }
             if (primary.orthographic && Environment.GetEnvironmentVariable("CROSSING_PROJECTION_CHECK") != "managed")
                 Check(edges[0] >= 2 && edges[1] >= 2,"Tangent controls missed the Unity boundary path.");
-            Debug.Log($"PROJECTION rows={boxes.Count} distinct={different} direct={colors[0]} shadow={shadows[0]} " +
+            var work=jobs.NativeWork;
+            Check(!work.Pending,"Completed camera retained a stream.");
+            if(Environment.GetEnvironmentVariable("CROSSING_PROJECTION_CHECK") != "managed")
+                Check(work.Partitions>=2 && work.Merged>=edges[0]+edges[1] &&
+                    (work.Merged>0 || actualOrder.Count==0),"Missing partition events or unmerged boundary.");
+            Debug.Log($"PROJECTION rows={boxes.Count} partitions={work.Partitions} merged={work.Merged} distinct={different} direct={colors[0]} shadow={shadows[0]} " +
                       $"reflected={colors[1]} riverShadow={shadows[1]} directBurst={burst[0]} riverBurst={burst[1]} directBoundary={edges[0]} riverBoundary={edges[1]}");
         }
 
@@ -272,7 +277,7 @@ namespace Crossing.Editor
             Prepare(Sample(1));
             jobs.BeforeMirrorSchedule = FailMirror;
             Reject<ApplicationException>(jobs.Schedule);
-            Check(failures == 1 && jobs.Count == 0,"Failed mirror left a primary reader or partial sample.");
+            Check(failures == 1 && jobs.Count == 0 && !jobs.NativeWork.Pending,"Failed mirror left a primary reader or partial sample.");
             Reject<InvalidOperationException>(jobs.Complete);
             jobs.BeforeMirrorSchedule = null;
             var recovered = Sample(2);

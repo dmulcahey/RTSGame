@@ -13,7 +13,7 @@ namespace Crossing
     internal sealed class RidgeWalkerCompute
     {
         private const int Bits = sizeof(uint) * 8;
-        private const int MaxLevels = Bits / 2;
+        internal const int MaxLevels = Bits / 2;
         private const string Resource = "RidgeWalkerVisibility";
 
         // Matches WalkerSweep. The only eligible role is a free worker.

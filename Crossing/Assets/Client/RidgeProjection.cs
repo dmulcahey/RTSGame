@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Jobs;
+using Unity.Collections.LowLevel.Unsafe;
 using UnityEngine;
 
 namespace Crossing
@@ -84,13 +85,19 @@ namespace Crossing
             internal Policy Policy;
         }
 
+        // Each producer owns an entire disjoint interval of the decision
+        // column and one event stream. Only unresolved rows cross the join.
+        private const int Partition=128;
+
         [BurstCompile(FloatMode=FloatMode.Strict)]
         private struct Project : IJobParallelFor
         {
             [ReadOnly] public NativeArray<Sweep> Rows;
             [ReadOnly] public NativeArray<Cut> Cuts;
             [ReadOnly] public NativeArray<Plane> Planes;
-            [WriteOnly] public NativeArray<Decision> Output;
+            [WriteOnly,NativeDisableParallelForRestriction] public NativeArray<Decision> Output;
+            public NativeStream.Writer Deferred;
+            public int Count;
             public RidgeProjection View;
 
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
@@ -98,14 +105,23 @@ namespace Crossing
             // this invocation ran through Burst. The managed path clears it.
             [BurstDiscard] private static void Managed(ref bool burst) => burst = false;
 #endif
-            public void Execute(int index)
+            public void Execute(int partition)
             {
-                var decision = Select(Rows[index]);
+                int start=partition*Partition;
+                int end=Mathf.Min(start+Partition,Count);
+                Deferred.BeginForEachIndex(partition);
+                for(int index=start;index<end;index++)
+                {
+                    var decision=Select(Rows[index]);
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-                decision.Burst = true;
-                Managed(ref decision.Burst);
+                    decision.Burst=true;
+                    Managed(ref decision.Burst);
 #endif
-                Output[index] = decision;
+                    Output[index]=decision;
+                    if(decision.Pass is Pass.Boundary or Pass.Candidate)
+                        Deferred.Write(index);
+                }
+                Deferred.EndForEachIndex();
             }
 
             private Decision Select(in Sweep row)
@@ -188,6 +204,11 @@ namespace Crossing
             private readonly Plane[] planes = new Plane[6];
             private NativeArray<Plane> frustum;
             internal NativeArray<Decision> Output;
+            private NativeStream deferred;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            internal int Streams, Merged;
+            internal bool HasWriter => deferred.IsCreated;
+#endif
             internal RidgeProjection View { get; private set; }
             private Camera? lens;
             internal bool Continuous { get; private set; }
@@ -213,9 +234,53 @@ namespace Crossing
             }
             internal JobHandle Schedule(NativeArray<Sweep> rows,NativeArray<Cut> cuts,int count)
             {
-                // Retain the prototype's work granularity until measured.
-                const int Batch = 128;
-                return new Project { Rows=rows,Cuts=cuts,Planes=frustum,View=View,Output=Output }.Schedule(count,Batch);
+                int partitions=(count+Partition-1)/Partition;
+                if(deferred.IsCreated) throw new InvalidOperationException("Undrained projection stream.");
+                deferred=new NativeStream(partitions,Allocator.TempJob);
+                return new Project { Rows=rows,Cuts=cuts,Planes=frustum,View=View,Output=Output,
+                    Count=count,Deferred=deferred.AsWriter() }.Schedule(partitions,1);
+            }
+
+            // Begin/end every partition, even empty ones. The producer
+            // emits ascending row indices. Reader order is independent of
+            // job completion and identical to the inspection tie-break.
+            internal void Merge(NativeArray<Sweep> rows,NativeArray<Cut> cuts)
+            {
+                if(!deferred.IsCreated) return;
+                var reader=deferred.AsReader();
+                for(int part=0;part<reader.ForEachCount;part++)
+                {
+                    int left=reader.BeginForEachIndex(part);
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                    Streams++;
+#endif
+                    while(left-->0)
+                    {
+                        int i=reader.Read<int>();
+                        var result=Output[i];
+                        var row=rows[i];
+                        if(result.Pass==Pass.Boundary)
+                        {
+                            var resolved=ResolveBoundary(row,cuts);
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                            resolved.Burst=result.Burst;
+#endif
+                            resolved.Boundary=true;
+                            result=resolved;
+                        }
+                        Output[i]=Rank(result,row,View);
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                        Merged++;
+#endif
+                    }
+                    reader.EndForEachIndex();
+                }
+            }
+
+            internal void Retire()
+            {
+                if(deferred.IsCreated) deferred.Dispose();
+                deferred=default;
             }
             private bool InView(Bounds bounds,out bool visible)
             {
@@ -252,7 +317,11 @@ namespace Crossing
 
         private readonly Reader direct = new(), mirror = new();
         private readonly Dictionary<RidgeLod.Profile,Policy> policies = new();
-        private readonly RidgeActorKey[] actors;
+        private NativeArray<RidgeActorKey> actors;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+        internal (int Partitions,int Merged,bool Pending) NativeWork =>
+            (direct.Streams+mirror.Streams,direct.Merged+mirror.Merged,direct.HasWriter || mirror.HasWriter);
+#endif
         internal RidgeProjection Primary => direct.View;
         internal RidgeProjection Reflection => mirror.View;
         internal int Count => count;
@@ -277,13 +346,21 @@ namespace Crossing
         internal RidgeProjectionJobs(int capacity)
         {
             if (capacity <= 0) throw new ArgumentOutOfRangeException(nameof(capacity));
-            actors = new RidgeActorKey[capacity];
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             if (Control == "1" || Control == "managed") references = new RidgeLod.Profile[capacity];
 #endif
-            rows = new NativeArray<Sweep>(capacity,Allocator.Persistent);
-            try { cuts = new NativeList<Cut>(Allocator.Persistent); }
-            catch { rows.Dispose(); throw; }
+            try
+            {
+                actors=new NativeArray<RidgeActorKey>(capacity,Allocator.Persistent);
+                rows=new NativeArray<Sweep>(capacity,Allocator.Persistent);
+                cuts=new NativeList<Cut>(RidgeWalkerCompute.MaxLevels,Allocator.Persistent);
+            }
+            catch
+            {
+                if(rows.IsCreated) rows.Dispose();
+                if(actors.IsCreated) actors.Dispose();
+                throw;
+            }
         }
 
         internal void Begin(in RidgePresentationFrame sample,Camera primary,Camera? reflection)
@@ -372,8 +449,18 @@ namespace Crossing
         internal void Complete()
         {
             if (stage != Stage.Scheduled) throw new InvalidOperationException("Projection already completed or not scheduled.");
-            readers.Complete();
-            readers = default;
+            try
+            {
+                readers.Complete();
+                readers=default;
+                if(count>0)
+                {
+                    var thresholds=cuts.AsArray();
+                    direct.Merge(rows,thresholds);
+                    if(reflecting) mirror.Merge(rows,thresholds);
+                }
+            }
+            finally { direct.Retire(); mirror.Retire(); }
             stage = Stage.Ready;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             if (references != null && count > 0)
@@ -414,20 +501,11 @@ namespace Crossing
                 !actors[index].Equals(actor) || (reflected && !reflecting))
                 throw new InvalidOperationException("Stale projection or unavailable lens.");
             var reader = reflected ? mirror : direct;
-            var result = reader.Output[index];
-            if (result.Pass != Pass.Boundary && result.Pass != Pass.Candidate) return result;
-            var row = rows[index];
-            if (result.Pass == Pass.Boundary)
-            {
-                var resolved = reader.ResolveBoundary(row,cuts.AsArray());
+            var result=reader.Output[index];
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-                resolved.Burst = result.Burst;
+            if(result.Pass is Pass.Boundary or Pass.Candidate)
+                throw new InvalidOperationException("Projection stream missed a deferred decision.");
 #endif
-                resolved.Boundary = true;
-                result = resolved;
-            }
-            result = Rank(result,row,reader.View);
-            reader.Output[index] = result;
             return result;
         }
 
@@ -470,8 +548,8 @@ namespace Crossing
             // a partial sample, even when the second schedule failed.
             if (stage == Stage.Scheduled)
             {
-                readers.Complete();
-                readers = default;
+                try { readers.Complete(); }
+                finally { readers=default; direct.Retire(); mirror.Retire(); }
             }
             frame = default;
             count = 0;
@@ -485,6 +563,7 @@ namespace Crossing
             direct.Dispose();
             mirror.Dispose();
             rows.Dispose();
+            actors.Dispose();
             cuts.Dispose();
             stage = Stage.Disposed;
         }
