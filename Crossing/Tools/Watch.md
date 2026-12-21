@@ -173,7 +173,7 @@ The final command needs the plan, original recordings and retained capture direc
 
 Only for serial reproduction, rerun with `benchmark/run-comparison.sh --watch --batch "$batch" --jobs 1 --compare "$captures" --output "$private/serial"`. A comparison also verifies the earlier images, camera, authority, visibility, effects, submitted geometry and exact pixel hashes.
 
-Check the exit status and `receipt.json`. A successful batch has `complete: true`, zero failures, a matching `receipt.sha256` and one result per requested key in plan order. Player and analysis reservations record separate queue and execution times. Use the controlled comparison wrapper for any speed claim. Read the affected key's `failure.json`, `progress.jsonl` and `unity.log` after a refusal. Keep the evidence. An interrupted batch cannot serve as a control. Recheck completed cases with `--verify-sequence` or rerun the inventory in a fresh directory.
+Check the exit status and `receipt.json`. A successful batch has `complete: true`, zero failures, a matching `receipt.sha256` and one result per requested key in plan order. Player and analysis reservations record separate queue and execution times. Use the controlled comparison wrapper for any speed claim. Read the affected key’s `failure.json` first. A refusal before launch can leave no player logs. If the player started, inspect `progress.jsonl` and `unity.log` when present. Keep the evidence. An interrupted batch cannot serve as a control. Recheck completed cases with `--verify-sequence` or rerun the inventory in a fresh directory.
 
 ### Retry failed sequences
 
@@ -186,7 +186,7 @@ benchmark/run-comparison.sh --watch --batch "$private/retry-plan/retry.json" \
   --output "$private/retried"
 ```
 
-The first command checks inputs and writes a plan. The second launches each failed **sequence** with all its original transitions. A retry keeps its own results and cannot replace the parent receipt. Use it for reproduction on unchanged dependencies. After a correction, select every sequence affected by that change in a fresh batch. Use the entire inventory when scope is uncertain or at integration. A partial run, altered evidence or a retry of a retry needs the original batch. If a failed launch never produced verified effective settings, capture the full experimental batch again.
+The first command checks inputs and writes a plan. The second launches each failed **sequence** with all its original transitions. A retry keeps its own results and cannot replace the parent receipt. Use it for reproduction on unchanged dependencies. If the harness changes, including `benchmark/isolation.py`, run a fresh batch. After a correction, select every sequence affected by that change in a fresh batch. Use the entire inventory when scope is uncertain or at integration. A partial run, altered evidence or a retry of a retry needs the original batch. If a failed launch never produced verified effective settings, capture the full experimental batch again.
 
 ### Compare player settings
 

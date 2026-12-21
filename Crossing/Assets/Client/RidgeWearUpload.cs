@@ -169,20 +169,22 @@ namespace Crossing
             Clear();
         }
 
+        internal static void Release(Texture2D? texture)
+        {
+            if (texture==null) return;
+#if UNITY_EDITOR
+            if (!Application.isPlaying) { Object.DestroyImmediate(texture); return; }
+#endif
+            Object.Destroy(texture);
+        }
+
         public void Dispose()
         {
             Clear();
             allocated=0;
             for (int i=0;i<stages.Length;i++)
             {
-                if (stages[i]!=null)
-                {
-#if UNITY_EDITOR
-                    if (!Application.isPlaying) Object.DestroyImmediate(stages[i]);
-                    else
-#endif
-                    Object.Destroy(stages[i]);
-                }
+                Release(stages[i]);
                 stages[i]=null;
             }
         }

@@ -114,6 +114,58 @@ namespace Crossing.Editor
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
+        public void GroundMarksRespectSightingAndFinalContact()
+        {
+            const int x=RidgeLayout.OriginX-50000, y=RidgeLayout.SouthY;
+            const int tick=10, through=5;
+            var observer=new Contact { Id=1, Kind=Hull.Worker, Seat=0, Health=1, X=x, Y=y };
+            var earlier=new Contact { Id=2, Kind=Hull.Worker, Seat=1, Health=1, X=x, Y=y, Sighting=1 };
+            var returned=new Contact { Id=earlier.Id, Kind=earlier.Kind, Seat=1, Health=1, X=x, Y=y,
+                                       Sighting=2, SeenFrom=tick, SeenAfter=through };
+            void Verify(string label, Contact? before, Contact? now, int when, int serial, bool lethal,
+                        bool visible, bool expected)
+            {
+                DuelView View(int time, Contact? unit, int last)
+                {
+                    var units=new List<Contact>();
+                    if (visible) units.Add(observer);
+                    if (unit!=null) units.Add(unit);
+                    return new DuelView { Map=Arena.Ridge, Tick=time, Seat=0, Units=units.ToArray(), EventSerial=last };
+                }
+                var prior=View(tick-1,before,serial-1);
+                var current=View(tick,now,serial);
+                current.Events=new[] { new BattleEvent { Tick=when, Serial=serial, Target=earlier.Id,
+                    Damage=1, Lethal=lethal, TX=x, TY=y } };
+                Check(RidgeVision.Current(current,x,y)==visible,label+" has the wrong visibility.");
+                bool bound=false;
+                using var wear=new RidgeSurfaceWear((cells,patches,grid)=>
+                {
+                    bound=cells!=null && patches!=null;
+                    if (bound) Check(Array.Exists(cells!.GetPixelData<byte>(0).ToArray(), value=>value!=0),label+" bound an empty lookup.");
+                });
+                wear.Present(prior);
+                wear.Present(current);
+                Check(bound==expected,label+" incorrectly "+(bound ? "published" : "dropped")+" a mark.");
+                wear.Cut();
+                Check(!bound,label+" survived a cut.");
+                wear.Present(current);
+                Check(!bound,label+" repainted a past event after reset.");
+            }
+
+            Verify("Earlier tick",earlier,returned,tick-1,through,false,true,false);
+            Verify("Earlier tick with later serial",earlier,returned,tick-1,through+1,false,true,false);
+            Verify("Same-tick retired hit",earlier,returned,tick,through,false,true,false);
+            Verify("First fresh hit",earlier,returned,tick,through+1,false,true,true);
+            Verify("Survivor lost",earlier,null,tick,through,false,true,false);
+            Verify("Visible final hit",earlier,null,tick,through,true,true,true);
+            Verify("Hidden final hit",earlier,null,tick,through,true,false,false);
+            Verify("No authorized body",null,null,tick,through,true,true,false);
+            Verify("Newer contact cannot locate an old lethal hit",earlier,returned,tick,through,true,true,false);
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
         public void CoverageMatchesTheOriginalPaletteAcrossContactLoss()
         {
             var seen=new byte[]{0,255,0,255};
@@ -195,6 +247,55 @@ namespace Crossing.Editor
         private static void Check(bool valid,string reason)
         {
             if (!valid) throw new InvalidOperationException(reason);
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void LethalGroundWearOnlyMarksTheVisiblePartsOfASite()
+        {
+            Check(SystemInfo.supportsAsyncGPUReadback,"Requires GPU readback.");
+            const int x=RidgeLayout.OriginX-50000, y=RidgeLayout.SouthY;
+            var site=new Contact { Id=2, Kind=Hull.Base, Seat=1, Health=1, X=x+4000, Y=y, Sighting=1 };
+            var near=new Contact { Id=1, Kind=Hull.Worker, Seat=0, Health=1, X=x, Y=y };
+            var far=new Contact { Id=3, Kind=Hull.Worker, Seat=0, Health=1, X=x, Y=y };
+            var prior=new DuelView { Map=Arena.Ridge, Tick=9, Seat=0, Units=new[] { near,far,site } };
+            // Sight along the clear approach road puts the near face just inside range.
+            far.X-=RidgeTactics.Sight(prior,far,x,y)-1000;
+            foreach (bool centreVisible in new[] { false,true })
+            {
+                var view=new DuelView { Map=Arena.Ridge, Tick=10, Seat=0, EventSerial=1,
+                    Units=centreVisible ? new[] { near,far } : new[] { far },
+                    Events=new[] { new BattleEvent { Tick=10, Serial=1, Target=site.Id,
+                        Damage=1, Lethal=true, TX=x, TY=y } } };
+                Check(RidgeVision.Current(view,x,y) && RidgeVision.Current(view,site.X,site.Y)==centreVisible,
+                    $"Visibility of face {RidgeVision.Current(view,x,y)} and centre {RidgeVision.Current(view,site.X,site.Y)} expected true and {centreVisible}.");
+                bool checkedMarks=false;
+                using var wear=new RidgeSurfaceWear((cells,atlas,grid)=>
+                {
+                    if (cells==null || atlas==null) return;
+                    var read=AsyncGPUReadback.Request(atlas,0);
+                    read.WaitForCompletion();
+                    Check(!read.hasError,"Ground mark readback failed.");
+                    bool Charred(int worldX,int worldY)
+                    {
+                        var p=RidgeField.World(worldX,worldY,view.Layout.Station);
+                        float u=(p.x-grid.x)*grid.z, v=(p.z-grid.y)*grid.z;
+                        int i=Mathf.FloorToInt(u), j=Mathf.FloorToInt(v);
+                        int slot=cells.GetPixelData<byte>(0)[j*cells.width+i];
+                        if (slot==0) return false;
+                        int col=1+Mathf.FloorToInt((u-i)*RidgeSurfaceWear.Span);
+                        int row=1+Mathf.FloorToInt((v-j)*RidgeSurfaceWear.Span);
+                        return read.GetData<byte>()[Offset(slot)+(row*Size+col)*2+1]!=0;
+                    }
+                    Check(Charred(x,y),"Lost the visible impact.");
+                    Check(Charred(site.X,site.Y)==centreVisible,"Ground wear disclosed or lost the site centre.");
+                    checkedMarks=true;
+                });
+                wear.Present(prior);
+                wear.Present(view);
+                Check(checkedMarks,"No ground marks were published.");
+            }
         }
 
 #if UNITY_INCLUDE_TESTS

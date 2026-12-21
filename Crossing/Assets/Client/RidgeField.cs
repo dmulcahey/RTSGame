@@ -77,7 +77,7 @@ namespace Crossing
             RiverMirror.Configure();
             scenery = root.gameObject.AddComponent<RidgeSceneClock>();
             valley = new ValleyScene(root,flushDeck:true);
-            wear = new RidgeSurfaceWear(valley);
+            wear = new RidgeSurfaceWear(valley.BindSurfaceWear);
             // A separate URP volume keeps board conditions on the active field
             // and never edits the shared rescue lighting or camera assets.
             skyVolume = new GameObject("Ridge conditions").AddComponent<Volume>();

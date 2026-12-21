@@ -645,9 +645,10 @@ namespace Crossing
                 var actor=Shooter(view,shot);
                 if (actor==null) continue;
                 var prior=RidgeSelection.Find(old,shot.Source);
-                var target=RidgeSelection.Find(old,shot.Target);
+                var target=RidgeSelection.ImpactTarget(view,old,shot);
                 if (prior==null || !actor.SameSighting(prior) ||
-                    target==null || !target.WorldScale || target.BuildTicks!=0 || !RidgeDesigns.Building(target.Kind) ||
+                    target==null || !target.SameSighting(RidgeSelection.Find(old,shot.Target)) ||
+                    !target.WorldScale || target.BuildTicks!=0 || !RidgeDesigns.Building(target.Kind) ||
                     RidgeFleetView.Afloat(target.Kind)) continue;
                 var start=At(old,prior,shot.X,shot.Y)+Vector3.up*RidgeField.Height(old,prior);
                 var face=At(old,target,shot.TX,shot.TY);
@@ -707,10 +708,7 @@ namespace Crossing
             // A packet can combine a hit with loss of sight. Consume the
             // serial, but never start a new cue towards a vanished survivor.
             // Only an authorized lethal report can outlive the struck body.
-            var victim = RidgeSelection.Find(view, shot.Target);
-            if (victim == null && shot.Lethal && previous != null)
-                victim = RidgeSelection.Find(previous, shot.Target);
-            if (victim != null && !victim.InSighting(shot)) victim = null;
+            var victim = RidgeSelection.ImpactTarget(view, previous, shot);
             if (victim == null && !shot.Lethal) return;
             float height = victim == null ? .5f : RidgeField.Height(view, victim);
             Vector3 target = At(view,victim,shot.TX,shot.TY);

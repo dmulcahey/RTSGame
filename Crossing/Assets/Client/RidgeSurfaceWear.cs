@@ -2,7 +2,6 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
-using Object = UnityEngine.Object;
 using static Crossing.RidgeWearUpload;
 
 namespace Crossing
@@ -17,7 +16,7 @@ namespace Crossing
         internal const int Span=Metres*Samples;
         private readonly RidgeWearUpload upload=new();
         private Dictionary<int,(Contact Unit,float Next)> before=new(), incoming=new();
-        private readonly ValleyScene valley;
+        private readonly Action<Texture2D?,Texture2D?,Vector4> bind;
         private DuelView? previous;
         private Texture2D? grid, patches;
         private byte[] lookup=Array.Empty<byte>(), pixels=Array.Empty<byte>();
@@ -25,21 +24,21 @@ namespace Crossing
         private Vector2 origin;
         private bool regions,bound;
 
-        internal RidgeSurfaceWear(ValleyScene valley) => this.valley=valley;
+        internal RidgeSurfaceWear(Action<Texture2D?,Texture2D?,Vector4> bind) => this.bind=bind;
 
         internal void Cut()
         {
             previous=null;
             before.Clear();
             incoming.Clear();
-            if (bound) valley.BindSurfaceWear(null,null,Vector4.zero);
+            if (bound) bind(null,null,Vector4.zero);
             if (grid!=null)
             {
-                Object.Destroy(grid);
+                Release(grid);
                 Array.Clear(lookup,0,lookup.Length);
                 Array.Clear(pixels,0,pixels.Length);
             }
-            if (patches!=null) Object.Destroy(patches);
+            Release(patches);
             grid=patches=null;
             upload.Dispose();
             bound=false;
@@ -161,14 +160,14 @@ namespace Crossing
                 if (hit.Serial<=through || hit.Serial>view.EventSerial) continue;
                 through=hit.Serial;
                 if (hit.Tick<prior.Tick || hit.Tick>view.Tick || hit.Damage<=0 || hit.Repaired!=0 || hit.Target<=0) continue;
-                var victim=RidgeSelection.Find(view,hit.Target);
-                if (victim==null && hit.Lethal && before.TryGetValue(hit.Target,out var gone)) victim=gone.Unit;
+                var victim=RidgeSelection.ImpactTarget(view,prior,hit);
                 if (victim==null || RidgeFleetView.Afloat(victim.Kind)) continue;
                 // Even a lethal report must not light up a now-unseen enemy
                 // position. A redacted shot supplies no bearing or launch site.
                 if (!view.Reports(victim) && !RidgeVision.Current(view,hit.TX,hit.TY)) continue;
                 var p=Point(view.Layout,hit.TX,hit.TY);
-                if (hit.Lethal && RidgeDesigns.Building(victim.Kind))
+                if (hit.Lethal && RidgeDesigns.Building(victim.Kind) &&
+                    (view.Reports(victim) || RidgeVision.Current(view,victim.X,victim.Y)))
                     Stamp(view,Point(view.Layout,victim.X,victim.Y),3,235,1);
                 Stamp(view,p,hit.Lethal ? 1.34f : .63f,hit.Lethal ? 255 : 94,1);
                 lethal|=hit.Lethal;
@@ -203,7 +202,7 @@ namespace Crossing
                 // Never join enemy sightings or infer jobs in fog.
                 if (prior!=null && view.Reports(u) && elapsed<=Duel.Rate/3 &&
                     before.TryGetValue(u.Id,out var previousUnit) &&
-                    previousUnit.Unit.Seat==u.Seat && previousUnit.Unit.Kind==u.Kind)
+                    u.SameSighting(previousUnit.Unit))
                 {
                     var old=previousUnit.Unit;
                     if (u.Kind is Hull.Worker or Hull.Scout or Hull.Patrol or Hull.Heavy)
@@ -236,7 +235,7 @@ namespace Crossing
                 grid.Apply(false,false);
             }
             upload.Publish(patches!,pixels,regions);
-            if (!bound) valley.BindSurfaceWear(grid,patches,new Vector4(origin.x,origin.y,1f/Metres,Row));
+            if (!bound) bind(grid,patches,new Vector4(origin.x,origin.y,1f/Metres,Row));
             bound=true;
         }
     }

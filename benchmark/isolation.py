@@ -796,9 +796,12 @@ def _check(label, functional):
             busy = _other_blockers()
         else:
             busy = blockers(subprocess.check_output(['/bin/ps', '-axo', 'comm='], text=True))
-        # A helper can outlive its editor by a few seconds. Never dismiss an
-        # unrelated editor or player, including during this drain.
-        if busy and (set(busy) == {'zenserver'} or
+        # The last Editor can release its lease while its processes are still
+        # exiting. Recheck before a functional Watch launch only. A blocker
+        # during capture or an isolated measurement still invalidates the run.
+        draining = (functional and label == 'watch-start' and attempt < 2 and
+                    set(busy) <= {'Unity', 'UnityShaderCompiler', 'UnityPackageManager'})
+        if busy and (draining or set(busy) == {'zenserver'} or
                      (attempt < 10 and set(busy) == {'UnityPackageManager'})):
             time.sleep(2)
             continue

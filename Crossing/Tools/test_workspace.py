@@ -694,6 +694,27 @@ class Isolation(unittest.TestCase):
         self.assertFalse(self.jobs())
         self.assertEqual(self.invoke('--resource', 'measure', 'true').returncode, 0)
 
+    def test_watch_start_rechecks_transient_editor_exit_only_before_functional_capture(self):
+        # A failed Editor can briefly leave Unity and its shader workers visible
+        # after their lease ends. No Watch process may start until both are gone.
+        exiting = ['Unity', 'UnityShaderCompiler']
+        with mock.patch.object(isolation, '_other_blockers', side_effect=[exiting, exiting[1:], []]) as scan, \
+                mock.patch.object(isolation.time, 'sleep') as wait:
+            isolation._check('watch-start', True)
+            self.assertEqual((scan.call_count, wait.call_count), (3, 2))
+        for phase, busy, delay in [('watch-start', exiting, 2), ('watch-start', ['Blender'], 0),
+                                   ('watch-start', ['Unity', 'The Crossing'], 0), ('watch-exit', exiting, 0)]:
+            with self.subTest(phase=phase, busy=busy), mock.patch.object(isolation, '_other_blockers', return_value=busy), \
+                    mock.patch.object(isolation.time, 'sleep') as wait:
+                with self.assertRaisesRegex(SystemExit, 'blocked by'):
+                    isolation._check(phase, True)
+                self.assertEqual(wait.call_count, delay)
+        with mock.patch.object(isolation.subprocess, 'check_output', return_value='/engine/Unity'), \
+                mock.patch.object(isolation.time, 'sleep') as wait:
+            with self.assertRaisesRegex(SystemExit, 'blocked by Unity'):
+                isolation._check('watch-start', False)
+            wait.assert_not_called()
+
     def test_preview_waits_only_for_the_package_manager_to_exit(self):
         package='/engine/UnityPackageManager'
         with mock.patch.object(isolation,'owned'), mock.patch.object(isolation.time,'sleep') as wait, \

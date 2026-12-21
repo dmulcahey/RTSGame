@@ -72,6 +72,18 @@ namespace Crossing
             return index>=0 && units[index].Health>0 ? units[index] : null;
         }
 
+        // Coalesced reports can contain a hit from a retired sighting even on
+        // the tick of reacquisition. Only a lethal hit may use a vanished body.
+        internal static Contact? ImpactTarget(DuelView view,DuelView? prior,in BattleEvent hit)
+        {
+            var victim=Find(view,hit.Target);
+            if (victim==null && hit.Lethal && prior!=null && prior.Seat==view.Seat &&
+                prior.PublicAudience==view.PublicAudience && prior.Own==view.Own && prior.Rival==view.Rival &&
+                prior.Tick<=hit.Tick && hit.Tick<=view.Tick)
+                victim=Find(prior,hit.Target);
+            return victim!=null && victim.InSighting(hit) ? victim : null;
+        }
+
         internal static void Prune(DuelView view,HashSet<int> selected) =>
             selected.RemoveWhere(id=>Find(view,id)?.Seat!=view.Seat);
 

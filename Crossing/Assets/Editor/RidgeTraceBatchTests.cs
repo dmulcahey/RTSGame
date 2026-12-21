@@ -178,6 +178,11 @@ namespace Crossing.Editor
                     var victim = RidgeSelection.Find(view, shot.Target)!;
                     Assert.IsTrue(actor.InSighting(shot) && victim.InSighting(shot));
                     Assert.IsFalse(rival.InSighting(shot));
+                    if (shot.Target==east)
+                    {
+                        Assert.AreSame(victim,RidgeSelection.ImpactTarget(view,null,shot));
+                        Assert.IsNull(RidgeSelection.ImpactTarget(again,view,shot));
+                    }
                     var gun = new Gun(actor.Seat == 0, actor.Kind);
                     int slot = pool.Add(shot, RidgeField.World(shot.X, shot.Y),
                         RidgeField.World(shot.TX, shot.TY), 20, 0, gun);
