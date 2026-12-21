@@ -222,7 +222,7 @@ namespace Crossing
             }
             wrecks.Add(new Wreck
             {
-                Id = target.Id, Kind = target.Kind, X = Round(target.X), Y = Round(target.Y),
+                Id = target.Id, Kind = target.Kind, X = target.MapX, Y = target.MapY,
                 Amount = target.SalvageBasis * Config.SalvagePercent / 100, Reusable = true
             });
         }
@@ -245,7 +245,7 @@ namespace Crossing
             double d = Distance2(u, w.X, w.Y);
             int reach = capture ? AssemblyStand + 1 : RepairStand;
             return (!capture || d >= WalkerGap * WalkerGap) && d <= reach * reach &&
-                CurrentPassages.Visible(Round(u.X), Round(u.Y), w.X, w.Y);
+                CurrentPassages.Visible(u.MapX, u.MapY, w.X, w.Y);
         }
 
         private Standby CaptureCheck(Unit worker, Hull kind, RidgeConfig terms) =>

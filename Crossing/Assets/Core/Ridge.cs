@@ -42,8 +42,8 @@ namespace Crossing
         private static void RidgeStop(Unit u)
         {
             u.Path?.Clear();
-            u.TargetX = Round(u.X);
-            u.TargetY = Round(u.Y);
+            u.TargetX = u.MapX;
+            u.TargetY = u.MapY;
             u.Retry = u.Stalled = u.AvoidId = u.Turn = 0;
         }
 
@@ -213,7 +213,7 @@ namespace Crossing
             ReadOnlySpan<(double X,double Y)> before,CandidateGrid? grid)
         {
             bool sea=RidgeStats.Marine(u.Kind);
-            Span<uint> rows = stackalloc uint[grid?.Words ?? 0];
+            Span<uint> rows=grid==null ? default : grid.Selection();
             grid?.Obstructions(rows,this,u,x,y,sweep);
             var scan = new CandidateRows(rows,units.Count,grid==null ? default : grid.OtherMedium(sea));
             for (int i=scan.Next();i>=0;i=scan.Next())
@@ -236,8 +236,8 @@ namespace Crossing
                     if (ax>r+1 && bx>r+1 || ax< -r-1 && bx< -r-1 ||
                         ay>r+1 && by>r+1 || ay< -r-1 && by< -r-1) continue;
                     if ((RidgeFleet.Obstructs(0,0,ax,ay,bx,by,r) ||
-                        RidgeFleet.Obstructs(0,0,Round(u.X)-Round(from.X),Round(u.Y)-Round(from.Y),
-                            Round(x)-Round(v.X),Round(y)-Round(v.Y),r)) &&
+                        RidgeFleet.Obstructs(0,0,u.MapX-Round(from.X),u.MapY-Round(from.Y),
+                            Round(x)-v.MapX,Round(y)-v.MapY,r)) &&
                         !AlignedTrafficClear(u,x,y,v,from)) return v;
                     continue;
                 }
@@ -289,8 +289,8 @@ namespace Crossing
             {
                 bool across = (Math.Abs(dx) >= Math.Abs(dy)) == (i == 0);
                 if ((across ? dx : dy) == 0) continue;
-                int x = across ? Round(v.X) + Math.Sign(dx) * (gap + 12) : Round(u.X);
-                int y = across ? Round(u.Y) : Round(v.Y) + Math.Sign(dy) * (gap + 12);
+                int x = across ? v.MapX + Math.Sign(dx) * (gap + 12) : u.MapX;
+                int y = across ? u.MapY : v.MapY + Math.Sign(dy) * (gap + 12);
                 if (Walkable(u, x, y) && Conflict(u, x, y) == null) return (x, y);
             }
             return null;
@@ -304,14 +304,14 @@ namespace Crossing
             bool sea=RidgeStats.Marine(u.Kind);
             int dx=sea ? layout.Marine.Separation*2 : 8000;
             int dy=sea ? dx : 13000;
-            Span<uint> rows=stackalloc uint[grid?.Words ?? 0];
+            Span<uint> rows=grid==null ? default : grid.Selection();
             grid?.Detours(rows,this,u,dx,dy);
             var scan=new CandidateRows(rows,units.Count,grid==null ? default : grid.OtherMedium(sea));
             for(int i=scan.Next();i>=0;i=scan.Next())
             {
                 var v=units[i];
                 if (v == u || v.Health <= 0 || v.Speed <= 0 || sea!=RidgeStats.Marine(v.Kind) || !Waiting(v)) continue;
-                int r = Gap(u, v) + 2, x = Round(v.X), y = Round(v.Y);
+                int r = Gap(u, v) + 2, x = v.MapX, y = v.MapY;
                 int extra = sea ? 0 : Math.Max(0, r - MixedGap - 2);
                 if (Math.Abs(v.X-u.X)>dx+extra || Math.Abs(v.Y-u.Y)>dy+extra ||
                     (v.Seat != u.Seat && !RidgeVisible(u.Seat, v))) continue;

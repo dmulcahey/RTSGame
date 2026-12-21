@@ -279,7 +279,7 @@ namespace Crossing
             if(!active.Leaving) return;
             if(!Ramp(ship,out var landing)) { active.Manual=false; return; }
             var lip=landing.Landing;
-            if(Conflict(crew,Round(crew.X),Round(crew.Y),false)!=null ||
+            if(Conflict(crew,crew.MapX,crew.MapY,false)!=null ||
                crew.WorkTicks==length && !RidgeOpen(crew,lip.X,lip.Y))
             {
                 crew.WorkTicks=prior;

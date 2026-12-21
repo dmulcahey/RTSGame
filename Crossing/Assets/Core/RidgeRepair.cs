@@ -55,7 +55,7 @@ namespace Crossing
                 if (!danger.TryGetValue(target.Id, out bool value))
                 {
                     game.CountServiceRow(false);
-                    value = game.Threat(target.Seat, Round(target.X), Round(target.Y));
+                    value = game.Threat(target.Seat, target.MapX, target.MapY);
                     danger.Add(target.Id, value);
                 }
                 return value;
@@ -241,8 +241,8 @@ namespace Crossing
             }
             var stop = site ?? target;
             if (!RepairReach(worker, stop)) { End(Standby.NoLane); return; }
-            if (automatic && (Threat(worker.Seat, Round(worker.X), Round(worker.Y)) ||
-                Threat(worker.Seat, Round(target.X), Round(target.Y))))
+            if (automatic && (Threat(worker.Seat, worker.MapX, worker.MapY) ||
+                Threat(worker.Seat, target.MapX, target.MapY)))
             { End(Standby.Unsafe); return; }
             if (site != null)
             {
@@ -285,11 +285,11 @@ namespace Crossing
             site=default;
             var coast=layout.Coast;
             if(coast==null) return false;
-            int x=Round(target.X),y=Round(target.Y);
+            int x=target.MapX,y=target.MapY;
             if(target.Kind==Hull.Dock) return coast.TryDock(x,y,out site,heading:layout.WorldScale ? target.Heading : null);
             foreach(var dock in units)
                 if(dock.Kind==Hull.Dock && dock.Seat==target.Seat && dock.Health>0 && dock.BuildTicks==0 &&
-                    coast.TryDock(Round(dock.X),Round(dock.Y),out site,heading:layout.WorldScale ? dock.Heading : null) && site.Berth==(x,y)) return true;
+                    coast.TryDock(dock.MapX,dock.MapY,out site,heading:layout.WorldScale ? dock.Heading : null) && site.Berth==(x,y)) return true;
             return false;
         }
 
@@ -297,8 +297,8 @@ namespace Crossing
         {
             if(target.Kind==Hull.Dock || RidgeStats.Marine(target.Kind))
                 return PierService(target,out var shore) && Distance2(worker,shore.Service.X,shore.Service.Y)<=1;
-            int x = Round(worker.X), y = Round(worker.Y);
-            int tx = Round(target.X), ty = Round(target.Y);
+            int x = worker.MapX, y = worker.MapY;
+            int tx = target.MapX, ty = target.MapY;
             var map = planning ? TravelFor(worker.Seat) : CurrentPassages;
             if (!map.Visible(x, y, tx, ty)) return false;
             if (RidgeStats.Mobile(target.Kind))
@@ -321,7 +321,7 @@ namespace Crossing
             }
             // As for RidgeApproach, choose using public walls and our own
             // reserved positions only. Hidden occupancy cannot affect acceptance.
-            int tx = Round(target.X), ty = Round(target.Y);
+            int tx = target.MapX, ty = target.MapY;
             var known = TravelFor(worker.Seat);
             if(target.Kind==Hull.Dock || RidgeStats.Marine(target.Kind))
             {

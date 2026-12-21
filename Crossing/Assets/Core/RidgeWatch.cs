@@ -287,10 +287,10 @@ namespace Crossing
         private void AudienceEvent(Unit source,Unit target,int damage,bool lethal,int repair)
         {
             if(audience==null)return;
-            var hit=damage>0 ? AimCentre(source,target) : (X:Round(target.X),Y:Round(target.Y));
+            var hit=damage>0 ? AimCentre(source,target) : (X:target.MapX,Y:target.MapY);
             WatchRecord(-1,new BattleEvent {
                 Tick=Tick, Serial=++audienceSerial, Source=source.Id, Target=target.Id,
-                X=Round(source.X), Y=Round(source.Y), TX=hit.X, TY=hit.Y,
+                X=source.MapX, Y=source.MapY, TX=hit.X, TY=hit.Y,
                 Damage=damage, Lethal=lethal, Repaired=repair
             });
         }

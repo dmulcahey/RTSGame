@@ -158,31 +158,31 @@ namespace Crossing
             bool peak=RidgeActions.HouseholdDemand(Config,Tick)>HouseholdSupply(seat);
             works[seat].Arrears=Math.Clamp(works[seat].Arrears+(peak?1:-1),0,Config.WorksSeat);
         }
-        private bool SeesWorks(Unit u,int s,bool gun)
+        private bool CoversWorks(Unit u,int s)
         {
-            if(layout.WorldScale && gun) return InWorksRange(u,s);
-            var p=works[s].Face(layout,s,sides[s],Round(u.X),Round(u.Y));
-            return gun ? RidgeSees(u,p.X,p.Y,LiveReach(u)) : GroundSight(u,p.X,p.Y);
+            if(layout.WorldScale) return InWorksRange(u,s);
+            var p=works[s].Face(layout,s,sides[s],u.MapX,u.MapY);
+            return RidgeSees(u,p.X,p.Y,LiveReach(u));
         }
-        private CampusReport ReportWorks(int observer,int s,CandidateGrid? sensors=null,Span<uint> observers=default)
+        private CampusReport ReportWorks(int observer,int s,MapSight sight=default)
         {
             var k=works[s];
             if(observer==s || k.Phase==SitePhase.None) return k;
             if(Config.Fog)
             {
-                if(sensors!=null && k.HasCentre)
+                if(sight.Grid!=null && k.HasCentre)
                 {
                     var main=k.Footprint(s,sides[s]);
                     var wing=k.HasWing(sides[s]) ? CampusReport.Service(s,layout) : main;
-                    sensors.WorksObservers(main,wing,observers);
+                    sight.Grid.WorksObservers(main,wing,sight.Rows);
                 }
-                else observers=default;
-                var scan=new CandidateRows(observers,units.Count);
+                else sight=default;
+                var scan=new ObserverScan(this,observer,sight);
                 bool seen=false;
-                for(int i=scan.Next();i>=0;i=scan.Next())
+                while(scan.Next(out var u,out _))
                 {
-                    var u=units[i];
-                    if(u.Seat!=observer || u.Health<=0 || u.BuildTicks!=0 || !SeesWorks(u,s,false)) continue;
+                    var p=k.Face(layout,s,sides[s],u.X,u.Y);
+                    if(!GroundSight(u,p.X,p.Y)) continue;
                     seen=true;
                     break;
                 }
@@ -195,7 +195,7 @@ namespace Crossing
         {
             if(!u.AimWorks) return false;
             int s=1-u.Seat;
-            if(works[s].Health<=0 || !Stationary(u) || !SeesWorks(u,s,true))
+            if(works[s].Health<=0 || !Stationary(u) || !CoversWorks(u,s))
             { u.AimWorks=false;return false; }
             if(u.Cooldown==0)
             {
@@ -218,7 +218,7 @@ namespace Crossing
             if(action==WorksAction.Attack)
             {
                 if(a==null || !Stationary(a) || !RidgeStats.Mobile(a.Kind) || a.Damage<=0 || !HasRound(a) ||
-                    works[1-seat].Health<=0 || !SeesWorks(a,1-seat,true) || ReportWorks(seat,1-seat).Phase==SitePhase.None) return false;
+                    works[1-seat].Health<=0 || !CoversWorks(a,1-seat) || ReportWorks(seat,1-seat).Phase==SitePhase.None) return false;
                 ReleaseTask(a);RidgeStop(a);a.Duty=Duty.Off;a.AimWorks=true;
                 return true;
             }

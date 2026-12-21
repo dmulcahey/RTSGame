@@ -173,7 +173,7 @@ namespace Crossing
             {
                 if(!(u.Returning || u.RouteHeld) || u.Cargo<=0 || u.Kind is not (Hull.Worker or Hull.Skimmer)) continue;
                 bool held=u.RouteHeld || u.Receiver<0 || ColdShop(u.Seat);
-                audit.Carrier(Tick,u.Id,u.Seat,Round(u.X),Round(u.Y),u.LoadNode,u.Receiver,u.Cargo,held,
+                audit.Carrier(Tick,u.Id,u.Seat,u.MapX,u.MapY,u.LoadNode,u.Receiver,u.Cargo,held,
                     u.RouteHeld?"route":u.Receiver<0?"no receiver":held?"cold shop":null,
                     Math.Max(Config.GatherTicks,4*Config.ThinkTicks));
             }

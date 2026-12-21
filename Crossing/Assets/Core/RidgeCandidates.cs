@@ -51,6 +51,17 @@ namespace Crossing
             private bool hasCoarse;
             private Link[] links = Array.Empty<Link>();
             private uint[] excluded = Array.Empty<uint>();
+
+            // Only one obstruction, detour or aim query is active in a pass.
+            // A nested jammer query uses its seat's separate signal grid.
+            // Observation keeps caller-owned rows for concurrent readers.
+            // Query clears the root. Include overwrites stale descendant words.
+            private uint[] selected=Array.Empty<uint>();
+            internal Span<uint> Selection()
+            {
+                if(selected.Length<Words) selected=new uint[Math.Max(Words,selected.Length*2)];
+                return selected.AsSpan(0,Words);
+            }
             private int width, height, left, top, used, summary, roots, sight;
             private readonly List<(int Index,int Left,int Top,int Right,int Bottom)> wide = new();
             // Borrowing the storage for a report invalidates physical rows,
@@ -118,7 +129,7 @@ namespace Crossing
                 for(int i=0;i<emitters.Count;i++)
                 {
                     var u=emitters[i];
-                    int x=Round(u.X),y=Round(u.Y);
+                    int x=u.MapX,y=u.MapY;
                     lowX=Math.Min(lowX,x); lowY=Math.Min(lowY,y);
                     highX=Math.Max(highX,x); highY=Math.Max(highY,y);
                     int a=Column(x),b=Row(y);
@@ -130,20 +141,45 @@ namespace Crossing
                 (long)x+reach<lowX || (long)x-reach>highX ||
                 (long)y+reach<lowY || (long)y-reach>highY;
 
+            // Dense columns live as long as this observation. A report
+            // indexes one seat. A map scan also needs the seat exclusion.
+            private int[] sensorX=Array.Empty<int>(),sensorY=Array.Empty<int>(),ranges=Array.Empty<int>();
+            private int? audience;
+            internal SensorOrigin Origin(int i) => new SensorOrigin(sensorX[i],sensorY[i],ranges[i]);
+
+            internal ReadOnlySpan<uint> ExcludeObservers(int seat)
+            {
+                if(!audience.HasValue) return Friendly(RidgeSeats.Rival(seat));
+                if(audience!=seat) throw new InvalidOperationException("Wrong sensor audience.");
+                return default;
+            }
+
             // Index only observer origins. A large detector should enlarge
             // the search, never turn into a sensor at its nearest wall.
             internal void BuildSensors(Duel game,int? seat)
             {
                 Reset(game);
+                audience=seat;
                 if(seat.HasValue) BeginSensorRows(seat.Value);
+                else ResetMasks(RidgeMap.Players);
+                int count=game.units.Count;
+                if(sensorX.Length<count)
+                {
+                    int length=Math.Max(count,Math.Max(sensorX.Length*2,MinRoster));
+                    sensorX=new int[length];
+                    sensorY=new int[length];
+                    ranges=new int[length];
+                }
                 sight=0;
                 for (int i=0;i<game.units.Count;++i)
                 {
                     var o=game.units[i];
                     if (seat.HasValue && o.Seat!=seat.Value || o.Health<=0 || o.BuildTicks!=0) continue;
-                    int x=Column(Round(o.X)), y=Row(Round(o.Y));
+                    if(!seat.HasValue) Exclude(o.Seat,i);
+                    int x=Column(sensorX[i]=o.MapX),y=Row(sensorY[i]=o.MapY);
                     Mark(i,x,y,x,y);
-                    sight=Math.Max(sight,game.FieldSight(o));
+                    ranges[i]=game.FieldSight(o);
+                    sight=Math.Max(sight,ranges[i]);
                 }
                 sight=RidgeTactics.MaximumSight(game.Config,sight);
                 sensorRevision=game.Revision;
@@ -220,7 +256,7 @@ namespace Crossing
             private void ObserveMotion(Unit actor,int index)
             {
                 ref var w=ref windows[index];
-                int x=Round(actor.X),y=Round(actor.Y);
+                int x=actor.MapX,y=actor.MapY;
                 if (w.Id!=actor.Id || w.Seat!=actor.Seat || w.Kind!=actor.Kind ||
                     w.Speed!=actor.Speed || w.Range!=actor.Range ||
                     Math.Abs(x-w.X)>step || Math.Abs(y-w.Y)>step) generation++;
@@ -260,6 +296,16 @@ namespace Crossing
                 w.Wake=(int)Math.Min(int.MaxValue,(long)observedTick+(margin-1)/(2*step)+1);
             }
 
+            private void ResetMasks(int groups)
+            {
+                int length=groups*(Words-summary);
+                if(excluded.Length<length) excluded=new uint[Math.Max(length,excluded.Length*2)];
+                else Array.Clear(excluded,0,length);
+            }
+
+            private void Exclude(int group,int index) =>
+                excluded[group*(Words-summary)+(index>>5)]|=1u<<(index&31);
+
             partial void CountBuild(RidgePhase phase);
 
             internal void Build(Duel game,RidgePhase phase)
@@ -271,12 +317,9 @@ namespace Crossing
                 bool travel = phase == RidgePhase.Travel;
                 bool observe=!travel && BeginExpiry(game);
                 int fastest=0;
-                int words=Words-summary;
-                // The two kinds of pass never overlap. Travel excludes the
-                // other medium. Combat excludes the shooter's own seat.
-                int length=(travel ? 2 : RidgeMap.Players)*words;
-                if (excluded.Length<length) excluded=new uint[Math.Max(length,excluded.Length*2)];
-                else Array.Clear(excluded,0,length);
+                // Travel excludes the other medium. Combat excludes the
+                // shooter's own seat. Observation borrows the masks later.
+                ResetMasks(travel ? 2 : RidgeMap.Players);
                 for (int i=0; i<game.units.Count; ++i)
                 {
                     var actor = game.units[i];
@@ -287,7 +330,7 @@ namespace Crossing
                         fastest=Math.Max(fastest,actor.Speed);
                     }
                     int group=travel ? (RidgeStats.Marine(actor.Kind) ? 0 : 1) : actor.Seat;
-                    excluded[group*words+(i>>5)]|=1u<<(i&31);
+                    Exclude(group,i);
                     int r = travel ? Pad(game.Scale,actor.Kind) : RidgeBody.Bound(actor.Kind,game.Scale)+1;
                     Mark(i,Column(actor.X-r),Row(actor.Y-r),Column(actor.X+r),Row(actor.Y+r));
                 }
@@ -499,7 +542,7 @@ namespace Crossing
 
         // A rotated hull, dock or foundation can be seen at its near edge.
         private (int X,int Y,int Rim) SensorBounds(Unit target) =>
-            SensorBounds(Round(target.X),Round(target.Y),target.Kind);
+            SensorBounds(target.MapX,target.MapY,target.Kind);
 
         private (int X,int Y,int Rim) SensorBounds(int x,int y,Hull kind) =>
             (x,y,RidgeBody.Bound(kind,Scale)+1);
@@ -524,17 +567,71 @@ namespace Crossing
         // Empty rows select the ordered scan for a short or unindexed field.
         private readonly ref struct MapSight
         {
-            private readonly CandidateGrid? grid;
-            private readonly Span<uint> rows;
+            internal readonly CandidateGrid? Grid;
+            internal readonly Span<uint> Rows;
             internal MapSight(CandidateGrid? grid,Span<uint> rows)
             {
-                this.grid=grid;
-                this.rows=rows;
+                Grid=grid;
+                Rows=rows;
             }
-            internal ReadOnlySpan<uint> Near((int X,int Y,int Rim) point)
+            internal MapSight Near((int X,int Y,int Rim) point)
             {
-                grid?.EvaluateSensor(point,rows);
-                return rows;
+                Grid?.EvaluateSensor(point,Rows);
+                return this;
+            }
+        }
+
+        private readonly struct SensorOrigin
+        {
+            internal readonly int X,Y,Sight;
+            internal SensorOrigin(int x,int y,int sight) { X=x; Y=y; Sight=sight; }
+        }
+
+        private ref struct ObserverScan
+        {
+            private readonly Duel game;
+            private readonly CandidateGrid? grid;
+            private readonly int seat;
+            private readonly List<Unit>? team;
+            private readonly bool fullDay;
+            private CandidateRows scan;
+
+            internal ObserverScan(Duel game,int seat,MapSight sight,bool fullDay=false)
+            {
+                this.game=game;
+                this.seat=seat;
+                this.fullDay=fullDay;
+                // A live daylight test must not inherit the shorter night horizon.
+                grid=fullDay ? null : sight.Grid;
+                team=grid==null ? game.units.ForSeat(seat).Actors : null;
+                scan=grid==null ? new CandidateRows(default,team!.Count) :
+                    new CandidateRows(sight.Rows,game.units.Count,grid.ExcludeObservers(seat));
+            }
+
+            internal Unit Observer(int index) => team==null ? game.units[index] : team[index];
+
+            internal bool Next(out SensorOrigin point,out int index)
+            {
+                while((index=scan.Next())>=0)
+                {
+                    if(grid!=null)
+                    {
+                        point=grid.Origin(index);
+#if CROSSING_SPATIAL_SHADOW
+                        var live=game.units[index];
+                        if(live.Seat!=seat || live.Health<=0 || live.BuildTicks!=0 ||
+                           point.X!=Round(live.X) || point.Y!=Round(live.Y) || point.Sight!=game.FieldSight(live,fullDay))
+                            throw new InvalidOperationException($"Stale observer {live.Id} at {game.Tick}.");
+#endif
+                        return true;
+                    }
+                    var o=team![index];
+                    if(o.Health<=0 || o.BuildTicks!=0) continue;
+                    point=new SensorOrigin(o.MapX,o.MapY,game.FieldSight(o,fullDay));
+                    return true;
+                }
+                point=default;
+                return false;
             }
         }
 

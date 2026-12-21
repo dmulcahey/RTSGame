@@ -256,7 +256,7 @@ namespace Crossing
             {
                 if(u==target || u.Health<=0 || !RidgeActions.CoveringCrew(u.Kind,u.Detail) ||
                     !Stationary(u)) continue;
-                if(RidgeSees(u,Round(target.X),Round(target.Y),Config.CanopyRadius)) return true;
+                if(RidgeSees(u,target.MapX,target.MapY,Config.CanopyRadius)) return true;
             }
             return false;
         }
@@ -277,7 +277,7 @@ namespace Crossing
                 freeCooling[seat]=1;
                 foreach(var u in units.ForSeat(seat).Actors)
                     if(u.Health>0 && u.BuildTicks==0 && RidgeActions.ExtraCooling(CurrentPassages,seat,
-                        works[seat],Config,u.Kind,Round(u.X),Round(u.Y),u.Detail)) freeCooling[seat]++;
+                        works[seat],Config,u.Kind,u.MapX,u.MapY,u.Detail)) freeCooling[seat]++;
             }
             if(freeCooling[seat]==0) return false;
             freeCooling[seat]--;
@@ -316,7 +316,7 @@ namespace Crossing
             {
                 var other=Find(target);
                 if(other==null) return false;
-                int ox=Round(other.X),oy=Round(other.Y);
+                int ox=other.MapX,oy=other.MapY;
                 int direction=StartChord(u,ox,oy,1) ? 1 : StartChord(u,ox,oy,-1) ? -1 : 0;
                 if(direction==0) return false;
                 u.Detail.OriginX=ox; u.Detail.OriginY=oy;
@@ -327,7 +327,7 @@ namespace Crossing
             if(op==FieldOp.Recover) duration=Config.WorksSeat;
             if(op==FieldOp.Survey)
             {
-                int x=Round(u.X),y=Round(u.Y),r=Scale.Radius(u.Kind);
+                int x=u.MapX,y=u.MapY,r=Scale.Radius(u.Kind);
                 bool sloping=layout.Grade(x-r,y)!=layout.Grade(x+r,y) || layout.Grade(x,y-r)!=layout.Grade(x,y+r);
                 if(sloping && u.Veteran==0) duration*=2;
             }
@@ -366,7 +366,7 @@ namespace Crossing
 
         private bool StartChord(Unit u,int ox,int oy,int direction)
         {
-            return RidgeActions.SweepPoint(TravelFor(u.Seat),Round(u.X),Round(u.Y),ox,oy,u.Speed,u.Period,direction,out var p) &&
+            return RidgeActions.SweepPoint(TravelFor(u.Seat),u.MapX,u.MapY,ox,oy,u.Speed,u.Period,direction,out var p) &&
                 RidgeRoute(u,p.X,p.Y);
         }
 
@@ -415,7 +415,7 @@ namespace Crossing
         {
             foreach(var other in units)
                 if(other.Seat!=crew.Seat && other.Health>0 && RidgeStats.Mobile(other.Kind) &&
-                   RidgeSees(crew,Round(other.X),Round(other.Y),Config.CloseDetect)) return true;
+                   RidgeSees(crew,other.MapX,other.MapY,Config.CloseDetect)) return true;
             return false;
         }
 
@@ -437,9 +437,9 @@ namespace Crossing
             var shop=works[seat];
             bool valid=self ? (shop.Phase is SitePhase.Cold or SitePhase.Moving ||
                     shop.Phase==SitePhase.Disabled && shop.Committed) &&
-                    RidgeActions.AtColdWorkshop(CurrentPassages,seat,shop,Round(u.X),Round(u.Y)) :
+                    RidgeActions.AtColdWorkshop(CurrentPassages,seat,shop,u.MapX,u.MapY) :
                 target!=null && target.Detail.Mode==FieldOp.None && stock[seat]>=terms.RepairCost &&
-                    RidgeActions.AtFarSite(CurrentPassages,u.Kind,Round(u.X),Round(u.Y),target.Kind,Round(target.X),Round(target.Y));
+                    RidgeActions.AtFarSite(CurrentPassages,u.Kind,u.MapX,u.MapY,target.Kind,target.MapX,target.MapY);
             if(valid && target!=null && target.Health>0 && target.Health<target.Maximum && Stationary(target))
             {
                 if(--u.Detail.Left>0) return;
@@ -490,7 +490,7 @@ namespace Crossing
                 {
                     var yard=Find(d.Target);
                     if(yard==null || yard.Health<=0 || yard.Detail.Offline || yard.Kind!=Hull.Radiator ||
-                        !RidgeActions.AtFarSite(CurrentPassages,yard.Kind,Round(yard.X),Round(yard.Y),u.Kind,Round(u.X),Round(u.Y)))
+                        !RidgeActions.AtFarSite(CurrentPassages,yard.Kind,yard.MapX,yard.MapY,u.Kind,u.MapX,u.MapY))
                     { CancelFarAction(u); continue; }
                 }
                 if(--d.Left>0) continue;
@@ -507,18 +507,18 @@ namespace Crossing
                         d.Deployed=true;
                         break;
                     case FieldOp.Survey:
-                        if(CurrentPassages.Blocked(Round(u.X),Round(u.Y))) break;
-                        if(!d.Deployed || !RidgeActions.FarNear(d.SurveyX,d.SurveyY,Round(u.X),Round(u.Y),Config.ScanRadius))
+                        if(CurrentPassages.Blocked(u.MapX,u.MapY)) break;
+                        if(!d.Deployed || !RidgeActions.FarNear(d.SurveyX,d.SurveyY,u.MapX,u.MapY,Config.ScanRadius))
                             RidgeCredit(u);
-                        d.SurveyX=Round(u.X);
-                        d.SurveyY=Round(u.Y);
+                        d.SurveyX=u.MapX;
+                        d.SurveyY=u.MapY;
                         d.Deployed=true;
                         break;
                     case FieldOp.Recover:
                         ref var kiln=ref works[seat];
                         if(!kiln.Committed || kiln.Phase!=SitePhase.Disabled || u.CargoKind!=0 || u.Scrap!=0 ||
                             u.Cargo<Config.Load(false) || !RidgeActions.AtColdWorkshop(CurrentPassages,seat,kiln,
-                                Round(u.X),Round(u.Y))) break;
+                                u.MapX,u.MapY)) break;
                         // The raw load goes into the original drum. No
                         // refining, new ore reserve, replacement site or kit.
                         u.Cargo=u.CargoKind=0;

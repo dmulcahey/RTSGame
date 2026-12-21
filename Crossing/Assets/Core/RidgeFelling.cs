@@ -161,7 +161,7 @@ namespace Crossing
                     continue;
                 }
                 int id=u.AimSite;
-                int x=Round(u.X),y=Round(u.Y);
+                int x=u.MapX,y=u.MapY;
                 var lip=RidgeFeature.Point(layout,id,x,y);
                 if (Distance2(u,u.TargetX,u.TargetY)>1 ||
                     Distance2(u,lip.X,lip.Y)>(long)RidgeSite.Access*RidgeSite.Access ||

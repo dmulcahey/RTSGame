@@ -693,7 +693,7 @@ namespace Crossing
             if(layout.FreePlacement)
             {
                 int slot=worker.Slot<0 ? RidgeLayout.SlotCount/2 : worker.Slot;
-                bool ready=TryReceiver(worker,worker.NodeId,slot,Round(worker.X),Round(worker.Y),
+                bool ready=TryReceiver(worker,worker.NodeId,slot,worker.MapX,worker.MapY,
                     out int id,out var destination,out var path,out _,skipTerminal);
                 if(id>0)
                 {
@@ -815,7 +815,7 @@ namespace Crossing
                 if (receiver == null || receiver.BuildTicks > 0) { RidgeReturn(worker); return; }
                 var point = layout.FreePlacement ? (X:worker.DeliveryX,Y:worker.DeliveryY) :
                     layout.DeliveryAt(receiver.Pad,worker.Slot,site.Type!=0);
-                if(layout.FreePlacement && !CurrentPassages.Visible(point.X,point.Y,Round(receiver.X),Round(receiver.Y)))
+                if(layout.FreePlacement && !CurrentPassages.Visible(point.X,point.Y,receiver.MapX,receiver.MapY))
                 { RidgeReturn(worker,true); return; }
                 if (Distance2(worker, point.X, point.Y) > 1) { RidgeReturn(worker); return; }
                 if(worker.Scrap>0) { GridDeposit(worker); return; }
@@ -879,14 +879,14 @@ namespace Crossing
             bool opening=layout.FreePlacement && !BothReady && !all;
             var visible = new List<Contact>(units.Count);
             var sensors=all || opening ? null : PrepareSensors(seat);
-            Span<uint> observers=stackalloc uint[sensors?.Words ?? 0];
+            var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
             for (int i=0;i<units.Count;++i)
             {
                 var u=units[i];
                 if (opening && u.Seat!=seat) continue;
-                if (sensors!=null && u.Seat!=seat) sensors.Observers(this,i,observers);
-                if (!all && !RidgeVisible(seat,u,observers)) continue;
-                int x = Round(u.X), y = Round(u.Y);
+                if (sensors!=null && u.Seat!=seat) sensors.Observers(this,i,sight.Rows);
+                if (!all && !RidgeVisible(seat,u,sight)) continue;
+                int x = u.MapX, y = u.MapY;
                 var c = new Contact
                 {
                     Id = u.Id, Seat = u.Seat, Kind = u.Kind, X = x, Y = y,
@@ -954,7 +954,6 @@ namespace Crossing
                 visible.Add(c);
             }
             ulong observed=0;
-            var sight=new MapSight(sensors,observers);
             var amounts = new int[remaining.Length];
             for (int i = 0; i < amounts.Length; i++)
             {
@@ -976,7 +975,7 @@ namespace Crossing
                 ResearchTicks = study[seat].Left, ResearchTotal = study[seat].Total,
                 Own = sides[seat], Rival = sides[1 - seat], Stock = stock[seat], Rare = rare[seat],
                 Units = visible.ToArray(), Remaining = amounts, ObservedSeams=observed, Events = all ? Array.Empty<BattleEvent>() : RidgeEvents(seat),
-                HomeWorks=ReportWorks(seat,seat),AwayWorks=opening ? default : all ? works[1-seat] : ReportWorks(seat,1-seat,sensors,observers),
+                HomeWorks=ReportWorks(seat,seat),AwayWorks=opening ? default : all ? works[1-seat] : ReportWorks(seat,1-seat,sight),
                 Features=SurveyFeatures(seat,all,sight), EventSerial = shotSerial[seat], EffectsThrough = retiredEffects[seat],
                 Config = Config, FutureStats=futureStats??Config, Solo = Solo, Paused = Paused, DeadPosition = deadPosition, ConfigRevision = ConfigRevision
             };

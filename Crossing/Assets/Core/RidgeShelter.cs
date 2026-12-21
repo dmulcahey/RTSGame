@@ -94,7 +94,7 @@ namespace Crossing
         {
             shore=default;
             return host.Kind==Hull.Ferry && Stationary(host) &&
-                RidgeFleet.TryRamp(TravelFor(host.Seat),Round(host.X),Round(host.Y),out shore);
+                RidgeFleet.TryRamp(TravelFor(host.Seat),host.MapX,host.MapY,out shore);
         }
 
         // Incoming passengers reserve weight, not a place on the map.

@@ -31,7 +31,11 @@ namespace Crossing
             internal int BasisHealth, BasisMax, LastScaledHealth, LastScaledMax;
             internal int Health, Pending, Cooldown, TargetX, TargetY;
             internal int FiringAt = -1;
+            // Travel and the archive retain continuous millimetres. Every
+            // integer query reads the same centre, including between moves.
             internal double X, Y;
+            internal int MapX => Round(X);
+            internal int MapY => Round(Y);
             internal Stack<(int X, int Y)>? Path;
 
             // Keep movement and combat state with its owner, even after deaths
@@ -170,7 +174,7 @@ namespace Crossing
                     if(!suspended) u.RouteHeld=false;
                     if(u.Duty==Duty.ReturnOnContact && order.Action==Maneuver.March)
                     {
-                        u.PostX=Round(u.X);u.PostY=Round(u.Y);
+                        u.PostX=u.MapX;u.PostY=u.MapY;
                     }
                     else u.Duty=Duty.Off;
                     if(!suspended) u.Standby=Standby.Ready;

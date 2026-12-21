@@ -108,7 +108,7 @@ namespace Crossing
         private Contact HarvestContact(Unit u) => new Contact
         {
             Id=u.Id, Seat=u.Seat, Kind=u.Kind, Health=u.Health, BuildTicks=u.BuildTicks,
-            X=Round(u.X), Y=Round(u.Y), Heading=u.Heading, WorldScale=layout.WorldScale, Scale=Scale,
+            X=u.MapX, Y=u.MapY, Heading=u.Heading, WorldScale=layout.WorldScale, Scale=Scale,
             Detail=u.Detail, State=u.State, Speed=u.Speed, Cargo=u.Cargo,
             NodeId=u.DropOnly ? -1 : u.NodeId, Flags=layout.WorldScale ? u.Flags : OrderFlags.None
         };
@@ -131,7 +131,7 @@ namespace Crossing
                     if(!opening && roads.Frontier && u.BuildTicks==0 && Config.Damage(u.Kind)>0 && RidgeVisible(seat,u))
                         (threats??=new List<Contact>()).Add(new Contact
                         {
-                            Seat=u.Seat, Kind=u.Kind, X=Round(u.X), Y=Round(u.Y), Health=u.Health,
+                            Seat=u.Seat, Kind=u.Kind, X=u.MapX, Y=u.MapY, Health=u.Health,
                             WorldScale=layout.WorldScale, Scale=Scale, Heading=u.Heading, Faction=sides[u.Seat],
                             FaceX=u.FaceX, FaceY=u.FaceY
                         });
@@ -139,7 +139,7 @@ namespace Crossing
                 }
                 if(u.Id==carrier && u.Kind==Hull.Thimble) target=HarvestContact(u);
                 if(RidgeHarvestFacts.Stand.Receiver(u.Kind,u.BuildTicks,u.Health))
-                    stands[count++]=new RidgeHarvestFacts.Stand(u.Id,u.Kind,Round(u.X),Round(u.Y),u.Heading);
+                    stands[count++]=new RidgeHarvestFacts.Stand(u.Id,u.Kind,u.MapX,u.MapY,u.Heading);
                 else if(RidgeHarvestFacts.Stand.Reserves(u.Kind))
                 {
                     // A hidden repair target or wreck clears the destination
@@ -148,7 +148,7 @@ namespace Crossing
                             opening && repair.Seat!=seat || !RidgeVisible(seat,repair)) ||
                         u.State==Work.Salvage && VisibleWreck(u.Seat,u.WreckId)<0;
                     stands[count++]=new RidgeHarvestFacts.Stand(u.Id,u.Kind,
-                        idle ? Round(u.X) : u.TargetX,idle ? Round(u.Y) : u.TargetY);
+                        idle ? u.MapX : u.TargetX,idle ? u.MapY : u.TargetY);
                 }
             }
             return new RidgeHarvestFacts(seat,sides[seat],roads,Config,homePads[seat],

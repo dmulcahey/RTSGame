@@ -95,14 +95,14 @@ namespace Crossing
                 var guard=units.Guard(ref link);
                 if (guard.EscortId != worker.Id || guard.Health <= 0 || guard.Standby != Standby.Ready ||
                     guard.Stalled > 0) continue;
-                int x = Round(worker.X), y = Round(worker.Y), gap = Config.EscortGap;
+                int x = worker.MapX, y = worker.MapY, gap = Config.EscortGap;
                 long reach = gap + (worker.Speed + guard.Speed) * EscortInterval / Rate;
                 double distance = Distance2(guard, x, y);
                 if (distance > reach*reach || !RidgeSees(guard, x, y, FieldSight(guard))) continue;
                 var step = EscortPreview(worker, 1);
                 bool closing = Distance2(guard, step.X, step.Y) < distance;
                 if ((closing || distance <= (long)gap*gap) &&
-                    TravelFor(guard.Seat).FireLine(Round(guard.X), Round(guard.Y), step.X, step.Y))
+                    TravelFor(guard.Seat).FireLine(guard.MapX, guard.MapY, step.X, step.Y))
                     continue;
                 // Wake steering immediately. Keep the carrier's existing
                 // path, load, job and reservations through this movement tick.
@@ -114,7 +114,7 @@ namespace Crossing
 
         private void FollowEscort(Unit guard, Unit target)
         {
-            int x = Round(target.X), y = Round(target.Y);
+            int x = target.MapX, y = target.MapY;
             int sight = FieldSight(guard);
             // A committed guard can use the friendly roster to catch up.
             // The delegated screen stays within its own sight.
@@ -127,7 +127,7 @@ namespace Crossing
             if (guard.CheckAt > Tick) return;
             int interval = EscortInterval;
             guard.CheckAt = Tick + interval;
-            if (!direct && (Threat(guard.Seat, Round(guard.X), Round(guard.Y)) || Threat(guard.Seat, x, y)))
+            if (!direct && (Threat(guard.Seat, guard.MapX, guard.MapY) || Threat(guard.Seat, x, y)))
             {
                 EscortHold(guard, Standby.Unsafe);
                 return;
@@ -163,7 +163,7 @@ namespace Crossing
             }
             var plan = PassagePlan(guard, guard.X, guard.Y);
             var preview = convoy ? EscortPreview(target, interval) : (X:x, Y:y);
-            bool blind = convoy && !plan.FireLine(Round(guard.X), Round(guard.Y), preview.X, preview.Y);
+            bool blind = convoy && !plan.FireLine(guard.MapX, guard.MapY, preview.X, preview.Y);
             if (!ahead && !blind && Distance2(guard, x, y) <= (long)leash * leash &&
                 plan.Clear(guard.X, guard.Y, x, y))
             {

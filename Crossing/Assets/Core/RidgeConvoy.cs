@@ -221,10 +221,10 @@ namespace Crossing
                 if (!layout.WorldScale && other.Seat==host.Seat &&
                     TargetOverlap(kind,door.X,door.Y,other.Kind,other.TargetX,other.TargetY,Scale)) return false;
                 if (Distance2(other,door.X,door.Y)>=(long)gap*gap &&
-                    (!layout.WorldScale || RidgeSpan(door.X,door.Y,Round(other.X),Round(other.Y))>=(long)gap*gap))
+                    (!layout.WorldScale || RidgeSpan(door.X,door.Y,other.MapX,other.MapY)>=(long)gap*gap))
                     continue;
                 if (!layout.WorldScale || !RidgeConvoy.Large(other.Kind)) return false;
-                var body=new RidgeSite(true,other.Id,other.Seat,other.Kind,Round(other.X),Round(other.Y),TravelHeading(other),Scale);
+                var body=new RidgeSite(true,other.Id,other.Seat,other.Kind,other.MapX,other.MapY,TravelHeading(other),Scale);
                 if (body.Blocks(door.X,door.Y,Scale.Wall(kind))) return false;
             }
             return true;

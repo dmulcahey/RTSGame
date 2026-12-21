@@ -276,11 +276,11 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        private RidgeSite SiteOf(Unit u) => RidgeSiting.Site(layout,u.Id,u.Seat,u.Kind,Round(u.X),Round(u.Y),u.Heading);
+        private RidgeSite SiteOf(Unit u) => RidgeSiting.Site(layout,u.Id,u.Seat,u.Kind,u.MapX,u.MapY,u.Heading);
 
-        private bool SiteVisible(int seat,RidgeSite site,CandidateGrid? sensors,Span<uint> observers)
+        private bool SiteVisible(int seat,RidgeSite site,MapSight sight)
         {
-            if(layout.WorldScale) return BodyVisible(seat,site,sensors,observers);
+            if(layout.WorldScale) return BodyVisible(seat,site,sight);
             if(RidgeSiting.TryShore(layout,site,out var shore))
                 return RidgeVisible(seat,shore.X,shore.Y);
             if(RidgeDesigns.Added(site.Kind)) return BodyVisible(seat,site.Kind,site.X,site.Y);
@@ -306,7 +306,7 @@ namespace Crossing
                 {
                     ref readonly var previous=ref physical.Structures[i];
                     if(previous.Id==u.Id && previous.Seat==u.Seat && previous.Kind==u.Kind &&
-                        previous.X==Round(u.X) && previous.Y==Round(u.Y) &&
+                        previous.X==u.MapX && previous.Y==u.MapY &&
                         previous.Heading==u.Heading && previous.Scale==Scale)
                     {
                         siteBuffer.Add(previous);
@@ -327,12 +327,12 @@ namespace Crossing
 
             void Observe(int seat)
             {
-                Span<uint> observers=stackalloc uint[sensors?.Words ?? 0];
+                var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
                 var known=TravelFor(seat);
                 siteBuffer.Clear();
                 foreach(var site in CurrentPassages.Structures)
                 {
-                    if(site.Seat!=seat && (!BothReady || !SiteVisible(seat,site,sensors,observers))) continue;
+                    if(site.Seat!=seat && (!BothReady || !SiteVisible(seat,site,sight))) continue;
                     siteBuffer.Add(site);
                     if(site.Seat!=seat && Config.Fog && site.Id==RidgeHomestead.OpeningId(site.Seat,0)+RidgeMap.Players)
                         discovered[seat]=homePads[site.Seat];
@@ -356,12 +356,12 @@ namespace Crossing
                         }
                         // A transported shop keeps its ID. Seeing it at a new
                         // address supersedes even an unseen memory of its pad.
-                        if(observedIds.Contains(prior.Id) || SiteVisible(seat,prior,sensors,observers)) continue;
+                        if(observedIds.Contains(prior.Id) || SiteVisible(seat,prior,sight)) continue;
                         siteBuffer.Add(prior);
                         observedIds.Add(prior.Id);
                     }
                 }
-                var rival=BothReady ? ReportWorks(seat,RidgeSeats.Rival(seat),sensors,observers) : default;
+                var rival=BothReady ? ReportWorks(seat,RidgeSeats.Rival(seat),sight) : default;
                 var next=known.WithObservedSites(siteBuffer,seat,sides[seat],works[seat],rival);
                 reports[seat]=next;
                 if(next!=known && BothReady && Tick>0) ReplanSites(seat,known,next);
@@ -466,8 +466,8 @@ namespace Crossing
             worker.ConstructionTicks=foundation?.ConstructionTicks ?? Config.Duration(site.Kind);
             worker.State=Work.Build;
             worker.PlannedKind=site.Kind;
-            worker.PlannedX=foundation==null ? order.X : Round(foundation.X);
-            worker.PlannedY=foundation==null ? order.Y : Round(foundation.Y);
+            worker.PlannedX=foundation==null ? order.X : foundation.MapX;
+            worker.PlannedY=foundation==null ? order.Y : foundation.MapY;
             worker.PlannedHeading=site.Heading;
             worker.Foundation=foundation?.Id ?? -1;
             if(!routed)
@@ -548,7 +548,7 @@ namespace Crossing
             if(!CurrentPassages.Fits(site) || MeetsActiveBridge(site) || PadReserved(site)) return false;
             foreach(var actor in units)
                 if(actor.Health>0 && (layout.WorldScale ?
-                    OnFootprint(layout,site,sides[actor.Seat],actor.Kind,Round(actor.X),Round(actor.Y),
+                    OnFootprint(layout,site,sides[actor.Seat],actor.Kind,actor.MapX,actor.MapY,
                         actor.Heading,actor.FaceX,actor.FaceY) : OccupiesSite(site,actor.Kind,actor.X,actor.Y))) return false;
             foreach(var wreck in wrecks) if(site.Contains(wreck.X,wreck.Y)) return false;
             return true;

@@ -76,7 +76,7 @@ namespace Crossing
             var trace = new List<object>();
             var monitor = new MatchAudit();
             void Mark(string stage) => trace.Add(new {
-                stage, tick = Tick, x = Round(worker.X), y = Round(worker.Y), cargo = worker.Cargo,
+                stage, tick = Tick, x = worker.MapX, y = worker.MapY, cargo = worker.Cargo,
                 stock = stock[seat], held = worker.RouteHeld, standby = worker.Standby.ToString(),
                 openMask = CurrentPassages.OpenMask, knownMask = TravelFor(seat).OpenMask,
                 receiver = worker.Receiver, path = OrderedNorth(worker.Id).Select(p => new { p.X, p.Y }).ToArray()
@@ -140,7 +140,7 @@ namespace Crossing
                 Step();
                 AuditCarriers(monitor);
                 if (Tick % (Rate * 5) == 0) beat(Tick);
-                if (worker.Health <= 0 || CurrentPassages.Blocked(Round(worker.X), Round(worker.Y)))
+                if (worker.Health <= 0 || CurrentPassages.Blocked(worker.MapX, worker.MapY))
                     return Finish("invalid-crossing", true, "Carrier lost or entered a closed deck");
                 if (Math.Abs(worker.X - OriginX) < 1000)
                 {

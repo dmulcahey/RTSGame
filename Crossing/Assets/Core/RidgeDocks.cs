@@ -112,7 +112,7 @@ namespace Crossing
         private bool LaunchDoor(Unit dock,out (int X,int Y) exit)
         {
             exit=default;
-            if(layout.Coast==null || !layout.Coast.TryDock(Round(dock.X),Round(dock.Y),out var shore,heading:dock.Heading) ||
+            if(layout.Coast==null || !layout.Coast.TryDock(dock.MapX,dock.MapY,out var shore,heading:dock.Heading) ||
                 (!layout.WorldScale && SkimmerInbound(dock,shore)) || !SeaLaunch(dock,shore) ||
                 !Departure(dock,shore,out _)) return false;
             exit=shore.Berth;
@@ -193,7 +193,7 @@ namespace Crossing
         {
             // LaunchDoor checked this departure immediately before RidgeAdd.
             // The ship leaves via the mouth before turning toward the goal.
-            if(layout.Coast==null || !layout.Coast.TryDock(Round(dock.X),Round(dock.Y),out var shore,heading:dock.Heading)) return;
+            if(layout.Coast==null || !layout.Coast.TryDock(dock.MapX,dock.MapY,out var shore,heading:dock.Heading)) return;
             FaceOffshore(ship,shore);
             if(Departure(dock,shore,out var p,ship) && SeaRoute(ship,p.X,p.Y)) ship.State=Work.Move;
         }

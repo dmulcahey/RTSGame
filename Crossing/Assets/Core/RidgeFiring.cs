@@ -234,7 +234,7 @@ namespace Crossing
     public sealed partial class Duel
     {
         private RidgeBody CombatBody(Unit u) =>
-            RidgeBody.From(u.Kind,Round(u.X),Round(u.Y),u.Heading,u.FaceX,u.FaceY,sides[u.Seat],Scale);
+            RidgeBody.From(u.Kind,u.MapX,u.MapY,u.Heading,u.FaceX,u.FaceY,sides[u.Seat],Scale);
 
         private bool InWorksRange(Unit u,int seat) =>
             RidgeTargeting.WorksLine(layout,CombatBody(u),works[seat],seat,sides[seat])
@@ -243,8 +243,8 @@ namespace Crossing
         private bool CoversFrom(Unit u,in RidgeBody target,int x,int y,int reach,RidgeMap known)
         {
             int dx=u.FaceX,dy=u.FaceY;
-            if(RidgeStats.Marine(u.Kind) && (x!=Round(u.X) || y!=Round(u.Y)))
-                (dx,dy)=(x-Round(u.X),y-Round(u.Y));
+            if(RidgeStats.Marine(u.Kind) && (x!=u.MapX || y!=u.MapY))
+                (dx,dy)=(x-u.MapX,y-u.MapY);
             var origin=RidgeBody.From(u.Kind,x,y,u.Heading,dx,dy,sides[u.Seat],Scale);
             return origin.To(target).Within(known,reach);
         }
@@ -258,7 +258,7 @@ namespace Crossing
             var rows=scratch.Items;
             var known=TravelFor(u.Seat);
             var body=CombatBody(target);
-            int sx=Round(u.X),sy=Round(u.Y);
+            int sx=u.MapX,sy=u.MapY;
             var near=body.Nearest(sx,sy);
             double bearing=Math.Atan2(sy-near.Y,sx-near.X);
             bool ship=RidgeStats.Marine(u.Kind);

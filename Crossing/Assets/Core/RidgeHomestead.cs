@@ -298,7 +298,7 @@ namespace Crossing
                     {
                         var hq=west.Kind==Hull.Base ? west : east;
                         var other=hq==west ? east : west;
-                        if(IndustryOverlap(SiteOf(hq),sides[other.Seat],other.Kind,Round(other.X),Round(other.Y),other.Heading)) return true;
+                        if(IndustryOverlap(SiteOf(hq),sides[other.Seat],other.Kind,other.MapX,other.MapY,other.Heading)) return true;
                         continue;
                     }
                     long gap=Scale.Gap(west.Kind,east.Kind);

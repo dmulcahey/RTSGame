@@ -180,14 +180,18 @@ namespace Crossing
                 if(all!=0) throw new InvalidOperationException("Bit iteration did not terminate");
                 // Cross summary boundaries and a partial tail. Poison every
                 // borrowed word, then mix duplicate, out-of-order and masked rows.
-                foreach(int n in new[]{1,31,32,33,1024,1025,4096,4097,32768,32769,50000,65537})
+                foreach(int n in new[]{1,31,32,33,1024,1025,4096,4097,32768,32769,50000,65537,33,1})
                 {
                     int data=CandidateWords(n);
                     summary=CandidateHeader(data,out roots);
                     if(n==50000 && roots!=2)
                         throw new InvalidOperationException("A sparse query still scans every group");
                     Words=summary+data;
-                    var rows=Enumerable.Repeat(uint.MaxValue,Words).ToArray();
+                    var borrowed=Selection();
+                    borrowed.Fill(uint.MaxValue);
+                    if(!Selection().Overlaps(borrowed) || borrowed.Length!=Words || Selection()[^1]!=uint.MaxValue)
+                        throw new InvalidOperationException("Candidate query failed to reuse its active words");
+                    var rows=selected;
                     var excluded=new uint[data];
                     var seen=new bool[n];
                     void Fill(int i,bool omit)
@@ -225,7 +229,7 @@ namespace Crossing
             internal void CheckStorage(string label,int rectangles=0,int cornerCells=0)
             {
                 int cells=width*height, words=Words-summary;
-                int retained=(heads.Length+coarse.Length)*sizeof(int)+excluded.Length*sizeof(uint)+
+                int retained=(heads.Length+coarse.Length+sensorX.Length+sensorY.Length+ranges.Length)*sizeof(int)+(excluded.Length+selected.Length)*sizeof(uint)+
                     links.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<Link>()+
                     wide.Capacity*5*sizeof(int);
                 int prior=2*((width*Pitch+defaultPitch-1)/defaultPitch)*
@@ -345,6 +349,48 @@ namespace Crossing
                 grid.Probes=-1;
                 EnterPhase(RidgePhase.Idle);
             }
+        }
+
+        internal void CheckObserverOrigins()
+        {
+            var grid=new CandidateGrid();
+            // Use one bank and both banks at the same tick. The owner
+            // always reads the rows in the authoritative roster order.
+            void Compare(int? filter,int seat,bool fullDay=false)
+            {
+                grid.BuildSensors(this,filter);
+                var mask=new uint[grid.Words];
+                grid.Targets(mask,0,0,int.MaxValue);
+                var sight=new MapSight(grid,mask);
+                var scan=new ObserverScan(this,seat,sight,fullDay);
+                foreach(var actor in units)
+                {
+                    if(actor.Seat!=seat || actor.Health<=0 || actor.BuildTicks!=0) continue;
+                    if(!scan.Next(out var source,out int index) || scan.Observer(index)!=actor ||
+                       source.X!=Round(actor.X) || source.Y!=Round(actor.Y) ||
+                       source.Sight!=FieldSight(actor,fullDay))
+                        throw new InvalidOperationException("Observer columns escaped the current ordered survey");
+                }
+                if(scan.Next(out _,out _)) throw new InvalidOperationException("Stale observer row");
+            }
+            for(int seat=0;seat<RidgeMap.Players;seat++)
+            {
+                Compare(null,seat);
+                Compare(seat,seat);
+                bool refused=false;
+                try { _=new ObserverScan(this,RidgeSeats.Rival(seat),new MapSight(grid,new uint[grid.Words])); }
+                catch(InvalidOperationException) { refused=true; }
+                if(!refused) throw new InvalidOperationException("Private observer rows crossed banks");
+            }
+            var prior=units[0];
+            prior.X+=1.75;
+            units[1].Health=0;
+            units[units.Count-1].BuildTicks=1;
+            StageSensorNight();
+            Compare(null,0);
+            Compare(null,1);
+            Compare(0,0,true);
+            Compare(1,1,true);
         }
 
         // Isolated deployments away from the sensor under test.
@@ -1038,6 +1084,7 @@ namespace Crossing
             CapacityStart(field);
             field.StageScaleDuel();
             Require(field.StageMarchingLines(Limit.Walkers,false)==Limit.Walkers,"Sensor formation truncated");
+            Duel.RestoreState(field.SaveState()).CheckObserverOrigins();
             var reference=Duel.RestoreState(field.SaveState());
             int baseline=reference.MapProbes(RidgePhase.Engineering,true);
             int indexed=field.MapProbes(RidgePhase.Engineering,false);

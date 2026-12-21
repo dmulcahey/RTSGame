@@ -144,7 +144,7 @@ namespace Crossing
             foreach (var actor in units)
             {
                 if (actor.Health <= 0 || !RidgeStats.Mobile(actor.Kind) || RidgeStats.Marine(actor.Kind) ||
-                    !CurrentPassages.OnFailedSection(span,Round(actor.X),Round(actor.Y))) continue;
+                    !CurrentPassages.OnFailedSection(span,actor.MapX,actor.MapY)) continue;
                 sawBreak[actor.Seat] |= bit;
                 actor.Health = 0;
             }
@@ -321,14 +321,14 @@ namespace Crossing
                         Math.Abs(rival.Y-u.SpanSite)>Math.Abs(u.SpanFarY-u.SpanSite)+
                             RidgeMap.BridgeHalfWidth+Scale.Sweep(rival.Kind)) continue;
                     var size=Scale.For(sides[rival.Seat],rival.Kind);
-                    var body=new RidgeSite(rival.Id,rival.Seat,rival.Kind,Round(rival.X),Round(rival.Y),
+                    var body=new RidgeSite(rival.Id,rival.Seat,rival.Kind,rival.MapX,rival.MapY,
                         size.HalfX,size.HalfY,rival.Heading,true,Scale);
                     if(RidgeMap.MeetsLanding(u.SpanSite,u.SpanFarY,body)) return true;
                     continue;
                 }
                 if (rival.Seat==u.Seat) continue;
                 int radius=Scale.Radius(rival.Kind);
-                var footprint=new RidgeSite(rival.Id,rival.Seat,rival.Kind,Round(rival.X),Round(rival.Y),radius,radius);
+                var footprint=new RidgeSite(rival.Id,rival.Seat,rival.Kind,rival.MapX,rival.MapY,radius,radius);
                 if (RidgeMap.MeetsLanding(u.SpanSite,footprint)) return true;
             }
             return false;

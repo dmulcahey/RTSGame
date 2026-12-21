@@ -272,7 +272,7 @@ namespace Crossing
             int reach = Scale.Radius(u.Kind) + RidgeLayout.LaneHalfWidth + RidgeSite.Access;
             bool InBay(Unit c) => c.Seat == u.Seat && c != u && c.Health > 0 && c.Health < c.Maximum &&
                 RidgeStats.Mobile(c.Kind) && !RidgeStats.Marine(c.Kind) && !(c.Path?.Count > 0) &&
-                RidgeSees(u, Round(c.X), Round(c.Y), reach);
+                RidgeSees(u, c.MapX, c.MapY, reach);
             var patient = Find(d.Target);
             if (patient == null || !InBay(patient))
             {
@@ -371,7 +371,7 @@ namespace Crossing
         }
 
         private static bool AtHook(Unit mover, Unit crane) =>
-            RidgeActions.LiftReach(Round(crane.X), Round(crane.Y), Round(mover.X), Round(mover.Y));
+            RidgeActions.LiftReach(crane.MapX, crane.MapY, mover.MapX, mover.MapY);
 
         private Unit? LiftCrane(int seat, int id)
         {
@@ -482,13 +482,13 @@ namespace Crossing
             if (op == FieldOp.MoveShop)
             {
                 var lot = Find(target)!;
-                var pair = RidgeActions.CranePair(RidgeView(u.Seat), Round(lot.X), Round(lot.Y));
+                var pair = RidgeActions.CranePair(RidgeView(u.Seat), lot.MapX, lot.MapY);
                 var origin = LiftCrane(u.Seat, pair.Origin);
                 var away = LiftCrane(u.Seat, pair.Away);
                 if (origin == null || !layout.WorldScale && (away == null || Denied(away)) ||
                     !ApproachCrane(u, origin)) return false;
                 d = new FieldDetail { Mode = op, Target = target, Partner = origin.Id, Destination = away?.Id ?? origin.Id,
-                    OriginX = Round(lot.X), OriginY = Round(lot.Y) };
+                    OriginX = lot.MapX, OriginY = lot.MapY };
                 u.RouteHeld = false;
                 u.Standby = Standby.Ready;
                 return true;
@@ -621,7 +621,7 @@ namespace Crossing
                 RidgeActions.DropSites(SiteOf(receiver), d.Payload, d.Load);
             foreach (var lot in pads)
             {
-                if (!RidgeActions.LiftReach(Round(receiver.X), Round(receiver.Y), lot.X, lot.Y)) continue;
+                if (!RidgeActions.LiftReach(receiver.MapX, receiver.MapY, lot.X, lot.Y)) continue;
                 if (!d.Returning && RidgeActions.CoversReturnPad(d, lot)) continue;
                 if (!exact.HasValue && !FreeApron(u, lot)) continue;
                 bool resume=layout.WorldScale && d.Mode==FieldOp.Unload && d.SurveyX==lot.X &&
@@ -756,7 +756,7 @@ namespace Crossing
             var pad = new RidgeSite(layout.WorldScale,d.Load,u.Seat,d.Payload,d.SurveyX,d.SurveyY,
                 layout.WorldScale ? u.PlannedHeading : 0,Scale);
             if (!FreeApron(u, pad) || layout.WorldScale &&
-                !RidgeActions.LiftReach(Round(receiver.X),Round(receiver.Y),pad.X,pad.Y))
+                !RidgeActions.LiftReach(receiver.MapX,receiver.MapY,pad.X,pad.Y))
             {
                 if(layout.WorldScale) SuspendUnload(u,Standby.NoLane);
                 else HoldFreight(u, Standby.NoLane);

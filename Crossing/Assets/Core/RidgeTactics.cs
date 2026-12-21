@@ -277,8 +277,8 @@ namespace Crossing
             if(order.Action==Maneuver.Face)
             {
                 if(u.Kind!=Hull.Heavy || !Stationary(u) ||
-                    !RidgeTactics.CanFace(TravelFor(u.Seat),Round(u.X),Round(u.Y),order.X,order.Y)) return false;
-                SetHull(u,order.X-Round(u.X),order.Y-Round(u.Y));
+                    !RidgeTactics.CanFace(TravelFor(u.Seat),u.MapX,u.MapY,order.X,order.Y)) return false;
+                SetHull(u,order.X-u.MapX,order.Y-u.MapY);
                 return true;
             }
             if(order.Action==Maneuver.Signal)
@@ -300,7 +300,7 @@ namespace Crossing
 
         private Func<int,bool>? intactEdge;
         private int Fringe(Unit u) => RidgeTactics.Fringe(layout,Config.EdgeDepth,
-            u.Kind,Round(u.X),Round(u.Y),intactEdge??=id=>FeatureHealth(id)>0);
+            u.Kind,u.MapX,u.MapY,intactEdge??=id=>FeatureHealth(id)>0);
         private bool Concealed(Unit u)=>u.Kind==Hull.Scout && !u.Emitting && Stationary(u) && Fringe(u)>=0;
         // Only acknowledge interference from an emitter already detected by
         // this side. A warning must never become a sensor through night fog.
@@ -311,7 +311,7 @@ namespace Crossing
             var sources=units.ForSeat(RidgeSeats.Rival(observer.Seat));
             var emitters=sources.Emitters();
             if(emitters.Count==0) return 0;
-            int x=Round(observer.X),y=Round(observer.Y),reach=Config.JamRadius;
+            int x=observer.MapX,y=observer.MapY,reach=Config.JamRadius;
             bool Heard(Unit e) => e.Health>0 && RidgeSees(e,x,y,reach) &&
                 (!knownOnly || RidgeVisible(observer.Seat,e));
 
@@ -320,29 +320,28 @@ namespace Crossing
             if(emitters.Count==1) return 0;
             var grid=sources.Signals(this);
             if(grid!=null && grid.Distant(x,y,reach)) return 0;
-            Span<uint> rows=stackalloc uint[grid?.Words??0];
+            Span<uint> rows=grid==null ? default : grid.Selection();
             grid?.Targets(rows,x,y,reach);
             var scan=new CandidateRows(rows,emitters.Count);
             for(int i=scan.Next();i>=0;i=scan.Next())
                 if(i>0 && Heard(emitters[i])) return emitters[i].Id;
             return 0;
         }
-        private bool Detect(int seat,Unit u,ReadOnlySpan<uint> observers=default)
+        private bool Detect(int seat,Unit u,MapSight observers=default)
         {
-            int x=Round(u.X),y=Round(u.Y);
+            int x=u.MapX,y=u.MapY;
             if(!Config.Fog) return true;
             if(layout.WorldScale && (!RidgeStats.Mobile(u.Kind) || RidgeDesigns.Added(u.Kind) || RidgeStats.Marine(u.Kind)))
                 return BodyVisible(seat,CombatBody(u),observers:observers);
             if(RidgeDesigns.Added(u.Kind)) return BodyVisible(seat,u.Kind,x,y,u.FaceX,u.FaceY);
             if(!Concealed(u)) return RidgeVisible(seat,x,y,observers);
-            var eyes=new CandidateRows(observers,units.Count);
-            for (int i=eyes.Next();i>=0;i=eyes.Next())
+            var eyes=new ObserverScan(this,seat,observers);
+            while(eyes.Next(out var eye,out int i))
             {
-                var o=units[i];
-                if(o.Seat!=seat||o.Health<=0||o.BuildTicks!=0) continue;
+                var o=eyes.Observer(i);
                 int scan=o.Kind==Hull.Scout && Stationary(o) && !o.Emitting && Jammer(o)==0
                     ? Config.ScanRadius:Config.CloseDetect;
-                if(GroundSight(o,x,y,scan)) return true;
+                if(GroundSight(eye,x,y,scan)) return true;
             }
             return false;
         }
@@ -351,7 +350,7 @@ namespace Crossing
         // is already rejected. A shot from the exposed side has no reduction.
         private int Protection(Unit source,Unit target,int raw)
         {
-            int x=Round(target.X),y=Round(target.Y),dx=Round(source.X)-x,dy=Round(source.Y)-y;
+            int x=target.MapX,y=target.MapY,dx=source.MapX-x,dy=source.MapY-y;
             if(layout.WorldScale)
             {
                 var shot=FiringLine(source,target);
@@ -366,7 +365,7 @@ namespace Crossing
         }
         private bool SiteReach(Unit u,int id,int range)
         {
-            var p=RidgeFeature.Point(layout,id,Round(u.X),Round(u.Y));
+            var p=RidgeFeature.Point(layout,id,u.MapX,u.MapY);
             if(layout.WorldScale) return CombatBody(u).To(RidgeBody.Point(p.X,p.Y)).Within(CurrentPassages,range);
             return RidgeSees(u,p.X,p.Y,range);
         }
@@ -395,12 +394,10 @@ namespace Crossing
         private bool SeesFeature(int seat,int id,MapSight sight=default)
         {
             if(!Config.Fog || id==RidgeFeature.Service(seat)) return true;
-            var scan=new CandidateRows(sight.Near(RidgeFeature.Bounds(layout,id)),units.Count);
-            for(int i=scan.Next();i>=0;i=scan.Next())
+            var scan=new ObserverScan(this,seat,sight.Near(RidgeFeature.Bounds(layout,id)));
+            while(scan.Next(out var u,out _))
             {
-                var u=units[i];
-                if(u.Seat!=seat||u.Health<=0||u.BuildTicks>0) continue;
-                var p=RidgeFeature.Point(layout,id,Round(u.X),Round(u.Y));
+                var p=RidgeFeature.Point(layout,id,u.X,u.Y);
                 if(GroundSight(u,p.X,p.Y)) return true;
             }
             return false;

@@ -112,14 +112,14 @@ namespace Crossing
             boat.Receiver=-1;
             boat.ServiceAt=Tick+Rate;
             var map=TravelFor(boat.Seat);
-            int x=Round(boat.X),y=Round(boat.Y);
+            int x=boat.MapX,y=boat.MapY;
             Stack<(int X,int Y)>? best=null;
             double length=double.PositiveInfinity;
             bool hasDock=false;
             foreach(var dock in units)
             {
                 if(dock.Seat!=boat.Seat || dock.Kind!=Hull.Dock || dock.Health<=0 || dock.BuildTicks>0 ||
-                   !map.Coast!.TryDock(Round(dock.X),Round(dock.Y),out var site,heading:dock.Heading)) continue;
+                   !map.Coast!.TryDock(dock.MapX,dock.MapY,out var site,heading:dock.Heading)) continue;
                 hasDock=true;
                 var berth=site.Berth;
                 if(dock.Id==avoid || OccupiedBerth(boat,dock.Id,site)) continue;
@@ -166,7 +166,7 @@ namespace Crossing
                     // A ticket may have launched since this boat set out.
                     // Yield in open water, before either hull is pinned in
                     // the narrow slip. The regular retry can use another dock.
-                    if(boat.Path.Count>1 && layout.Coast!.TryDock(Round(dock.X),Round(dock.Y),out var approach,heading:dock.Heading) &&
+                    if(boat.Path.Count>1 && layout.Coast!.TryDock(dock.MapX,dock.MapY,out var approach,heading:dock.Heading) &&
                        NearMouth(boat,approach) && !RidgeFleet.InApproach(approach,boat.X,boat.Y) &&
                        OccupiedBerth(boat,dock.Id,approach))
                     {
@@ -176,7 +176,7 @@ namespace Crossing
                     if(boat.Stalled>=2*Rate && Tick>=boat.ServiceAt) SkimReturn(boat,dock.Id);
                     return;
                 }
-                if(!layout.Coast!.TryDock(Round(dock.X),Round(dock.Y),out var site,heading:dock.Heading) ||
+                if(!layout.Coast!.TryDock(dock.MapX,dock.MapY,out var site,heading:dock.Heading) ||
                    Distance2(boat,site.Berth.X,site.Berth.Y)>1)
                 {
                     SkimReturn(boat);

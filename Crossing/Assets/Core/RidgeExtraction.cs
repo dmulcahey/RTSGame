@@ -335,7 +335,7 @@ namespace Crossing
                 return;
             }
             var door=RidgeConvoy.Door(SiteOf(host),u.Kind,u.Slot);
-            if(Distance2(u,door.X,door.Y)>1 || !CurrentPassages.Visible(door.X,door.Y,Round(host.X),Round(host.Y)))
+            if(Distance2(u,door.X,door.Y)>1 || !CurrentPassages.Visible(door.X,door.Y,host.MapX,host.MapY))
             { HarvestReturn(u,true); return; }
             if(!AlignCollector(u,host.X-u.X,host.Y-u.Y)) return;
             DeliverSeam(u);
@@ -435,7 +435,7 @@ namespace Crossing
             }
             var rear=RidgeConvoy.Door(SiteOf(u),carrier.Kind,carrier.Slot);
             if(carrier.Cargo!=0 || Distance2(carrier,rear.X,rear.Y)>1 ||
-                !CurrentPassages.Visible(rear.X,rear.Y,Round(u.X),Round(u.Y)))
+                !CurrentPassages.Visible(rear.X,rear.Y,u.MapX,u.MapY))
             { BreakTransfer(u); return; }
             if(!layout.WorldScale) SetHull(u,u.X-carrier.X,u.Y-carrier.Y);
             if(!AlignCollector(carrier,u.X-carrier.X,u.Y-carrier.Y)) return;

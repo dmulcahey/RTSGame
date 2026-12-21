@@ -54,7 +54,7 @@ namespace Crossing
                 {
                     // Even an unarmed boat could still enter a shore gun's arc.
                     if ((fleets & (1 << (1 - u.Seat))) != 0 &&
-                        SeaWithinReach(Round(u.X), Round(u.Y), reach)) return false;
+                        SeaWithinReach(u.MapX, u.MapY, reach)) return false;
                     continue;
                 }
                 foreach (var target in units)
@@ -78,7 +78,7 @@ namespace Crossing
                         var site = SiteOf(target);
                         if (SeaWithinReach(site.X, site.Y, reach, site.HalfX, site.HalfY)) return false;
                     }
-                    else if (SeaWithinReach(Round(target.X), Round(target.Y), reach)) return false;
+                    else if (SeaWithinReach(target.MapX, target.MapY, reach)) return false;
                 }
                 foreach (var site in CurrentPassages.Supports)
                     if (site.Seat != u.Seat && works[site.Seat].Health > 0 &&

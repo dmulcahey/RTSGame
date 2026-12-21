@@ -43,6 +43,28 @@ namespace Crossing
             return true;
         }
 
+        // A continuous move can cross an integer boundary without crossing
+        // a grid cell. Check ties in both directions, including after restore.
+        internal bool PublishedCentres()
+        {
+            var actor=units.First(u=>u.Kind==Hull.Worker);
+            double x=actor.X,y=actor.Y;
+            foreach(double fraction in new[]{0.5,1.5,-0.5,-1.5,0.501,-0.499})
+            {
+                actor.X=x+fraction;
+                actor.Y=y-fraction;
+                int px=(int)Math.Round(actor.X,MidpointRounding.ToEven);
+                int py=(int)Math.Round(actor.Y,MidpointRounding.ToEven);
+                if((actor.MapX,actor.MapY)!=(px,py)) return false;
+                var restored=RestoreState(SaveState(),Scale);
+                var copy=restored.Find(actor.Id);
+                if(copy==null || (copy.X,copy.Y)!=(actor.X,actor.Y) || (copy.MapX,copy.MapY)!=(px,py)) return false;
+                var published=restored.View(actor.Seat).ReportedContact(actor.Id);
+                if(published==null || (published.X,published.Y)!=(px,py)) return false;
+            }
+            return true;
+        }
+
         internal bool MembershipChanges()
         {
             units.Clear();
@@ -225,6 +247,7 @@ namespace Crossing
         internal static void RosterChecks()
         {
             Scenario.Isolated(ReportMembership);
+            Scenario.Isolated(() => Require(Match().PublishedCentres(),"Stale centre after movement or checkpoint"));
             Scenario.Isolated(() => Require(Match().MembershipChanges(),"Seat, role or signal membership drifted"));
             Scenario.Isolated(() => Require(Match().SignalCells(),"Stale signal grid or changed first emitter"));
             Scenario.Isolated(() => Require(Match().EscortRows(),"Escort index changed guard order or retained a lost assignment"));

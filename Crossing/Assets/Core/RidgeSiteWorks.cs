@@ -25,7 +25,7 @@ namespace Crossing
         {
             foreach(var u in units)
                 if(u.Id!=skip && u.Health>0 && RidgeStats.Mobile(u.Kind) &&
-                    (lot.WorldScale ? IndustryOverlap(lot,sides[u.Seat],u.Kind,Round(u.X),Round(u.Y),u.Heading) :
+                    (lot.WorldScale ? IndustryOverlap(lot,sides[u.Seat],u.Kind,u.MapX,u.MapY,u.Heading) :
                         RidgeConvoy.Blocks(lot,u.Kind,u.X,u.Y)) && (!knownOnly || RidgeVisible(lot.Seat,u))) return false;
             foreach(var w in wrecks)
                 if(lot.Contains(w.X,w.Y) && (!knownOnly || RidgeVisible(lot.Seat,w.X,w.Y))) return false;

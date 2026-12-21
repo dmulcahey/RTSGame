@@ -103,7 +103,7 @@ namespace Crossing
             CountSensorProbe();
             if (Math.Abs(observer.X - x) > reach + 1 || Math.Abs(observer.Y - y) > reach + 1)
                 return false;
-            int ox = Round(observer.X), oy = Round(observer.Y);
+            int ox = observer.MapX, oy = observer.MapY;
             return RidgeSpan(ox, oy, x, y) <= (long)reach * reach &&
                 CurrentPassages.FireLine(ox, oy, x, y);
         }
@@ -112,13 +112,16 @@ namespace Crossing
 
         // The grade bonus is nonnegative and capped at one full rise.
         // Only points between the two radii need the terrain profile.
-        private bool GroundSight(Unit o,int x,int y,int cap=int.MaxValue,bool fullDay=false)
+        private bool GroundSight(Unit o,int x,int y,int cap=int.MaxValue) =>
+            GroundSight(new SensorOrigin(o.MapX,o.MapY,FieldSight(o)),x,y,cap);
+
+        private bool GroundSight(SensorOrigin o,int x,int y,int cap=int.MaxValue)
         {
             CountSensorProbe();
-            int ox=Round(o.X), oy=Round(o.Y);
+            int ox=o.X,oy=o.Y;
             long distance=RidgeSpan(ox,oy,x,y);
             if(distance>(long)cap*cap) return false;
-            int sight=FieldSight(o,fullDay);
+            int sight=o.Sight;
             if(distance>(long)sight*sight)
             {
                 int maximum=RidgeTactics.MaximumSight(Config,sight);
@@ -133,45 +136,38 @@ namespace Crossing
         private bool SeesPoint(int seat,int x,int y,MapSight sight) =>
             RidgeVisible(seat,x,y,sight.Near((x,y,0)));
 
-        private bool RidgeVisible(int seat,int x,int y,ReadOnlySpan<uint> observers=default)
+        private bool RidgeVisible(int seat,int x,int y,MapSight observers=default)
         {
             if (!Config.Fog) return true;
-            var scan=new CandidateRows(observers,units.Count);
-            for (int i=scan.Next();i>=0;i=scan.Next())
-            {
-                var observer=units[i];
-                if (observer.Seat == seat && observer.Health > 0 && observer.BuildTicks == 0 &&
-                    GroundSight(observer,x,y)) return true;
-            }
+            var scan=new ObserverScan(this,seat,observers);
+            while(scan.Next(out var observer,out _))
+                if(GroundSight(observer,x,y)) return true;
             return ServiceSight(seat,x,y) || ShopSight(seat,x,y);
         }
 
-        private bool RidgeVisible(int seat,Unit u,ReadOnlySpan<uint> observers=default) =>
+        private bool RidgeVisible(int seat,Unit u,MapSight observers=default) =>
             u.Health > 0 && (u.Seat == seat || Detect(seat,u,observers));
 
         // The sensor remains at its own origin. Seeing from a wall instead
         // would leak a unit beyond the sensor or behind another building.
-        private bool BodyVisible(int seat,RidgeSite site,CandidateGrid? sensors,Span<uint> observers)
+        private bool BodyVisible(int seat,RidgeSite site,MapSight sight)
         {
             // The dock's reach is measured from the shore anchor, which
             // need not coincide with the centre of its occupied lot.
             var body=site.Kind==Hull.Dock && RidgeSiting.TryShore(layout,site,out var shore)
                 ? RidgeBody.From(site.Kind,shore.X,shore.Y,site.Heading,shore.DX,shore.DY,sides[site.Seat],Scale)
                 : RidgeBody.From(site.Kind,site.X,site.Y,site.Heading,0,0,sides[site.Seat],Scale);
-            sensors?.EvaluateSensor(SensorBounds(body.X,body.Y,site.Kind),observers);
-            return BodyVisible(seat,body,observers:observers);
+            return BodyVisible(seat,body,observers:sight.Near(SensorBounds(body.X,body.Y,site.Kind)));
         }
 
-        private bool BodyVisible(int seat,RidgeBody body,bool fullDay=false,ReadOnlySpan<uint> observers=default)
+        private bool BodyVisible(int seat,RidgeBody body,bool fullDay=false,MapSight observers=default)
         {
             if(!Config.Fog) return true;
-            var scan=new CandidateRows(observers,units.Count);
-            for (int i=scan.Next();i>=0;i=scan.Next())
+            var scan=new ObserverScan(this,seat,observers,fullDay);
+            while(scan.Next(out var o,out _))
             {
-                var o=units[i];
-                if(o.Seat!=seat || o.Health<=0 || o.BuildTicks!=0) continue;
-                var p=body.Nearest(Round(o.X),Round(o.Y));
-                if(GroundSight(o,p.X,p.Y,fullDay:fullDay)) return true;
+                var p=body.Nearest(o.X,o.Y);
+                if(GroundSight(o,p.X,p.Y)) return true;
             }
             var relay=layout.ServicePoint(seat);
             var edge=body.Nearest(relay.X,relay.Y);
@@ -187,10 +183,10 @@ namespace Crossing
         private bool BodyVisible(int seat,Hull kind,int x,int y,int fx=0,int fy=0)
         {
             if(!Config.Fog) return true;
-            foreach(var o in units)
+            foreach(var o in units.ForSeat(seat).Actors)
             {
-                if(o.Seat!=seat || o.Health<=0 || o.BuildTicks!=0) continue;
-                var p=RidgeTargeting.Point(kind,x,y,fx,fy,Round(o.X),Round(o.Y),Scale);
+                if(o.Health<=0 || o.BuildTicks!=0) continue;
+                var p=RidgeTargeting.Point(kind,x,y,fx,fy,o.MapX,o.MapY,Scale);
                 if(GroundSight(o,p.X,p.Y)) return true;
             }
             var relay=layout.ServicePoint(seat);
@@ -211,7 +207,7 @@ namespace Crossing
         private RidgeShotLine FiringLine(Unit source,Unit other)
         {
             if(layout.WorldScale) return CombatBody(source).To(CombatBody(other));
-            int x=Round(source.X),y=Round(source.Y);
+            int x=source.MapX,y=source.MapY;
             // Old recordings use the pier centre for boats and the shore
             // anchor for field weapons.
             if(other.Kind==Hull.Dock && RidgeStats.Marine(source.Kind))
@@ -219,7 +215,7 @@ namespace Crossing
                 var pier=SiteOf(other);
                 return new RidgeShotLine(x,y,pier.X,pier.Y);
             }
-            var p=RidgeTargeting.Point(other.Kind,Round(other.X),Round(other.Y),other.FaceX,other.FaceY,x,y,Scale);
+            var p=RidgeTargeting.Point(other.Kind,other.MapX,other.MapY,other.FaceX,other.FaceY,x,y,Scale);
             return new RidgeShotLine(x,y,p.X,p.Y);
         }
 
@@ -330,7 +326,7 @@ namespace Crossing
             {
                 var (tx,ty)=AimCentre(u,target);
                 if(RidgeDesigns.Added(target.Kind))
-                    (tx,ty)=RidgeTargeting.Point(target.Kind,Round(target.X),Round(target.Y),
+                    (tx,ty)=RidgeTargeting.Point(target.Kind,target.MapX,target.MapY,
                         target.FaceX,target.FaceY,u.TargetX,u.TargetY,Scale);
                 if(RidgeSpan(u.TargetX,u.TargetY,tx,ty)<=(long)reach*reach &&
                     CurrentPassages.FireLine(u.TargetX,u.TargetY,tx,ty)) return;
@@ -344,7 +340,7 @@ namespace Crossing
         {
             var (tx,ty)=AimCentre(u,target);
             bool body=RidgeDesigns.Added(target.Kind);
-            if(body) (tx,ty)=(Round(target.X),Round(target.Y));
+            if(body) (tx,ty)=(target.MapX,target.MapY);
             int clearance=Gap(u,target), gap=body?Scale.Radius(u.Kind):clearance;
             double bearing = Math.Atan2(u.Y - ty, u.X - tx);
             // At the shortest setting a half-metre inset would put the
@@ -398,14 +394,14 @@ namespace Crossing
             Unit? best = null;
             long nearest = long.MaxValue;
             bool danger = false;
-            int x = Round(u.X), y = Round(u.Y), reach = potential && Config.WeatherTicks>0 && Config.Fog
+            int x = u.MapX, y = u.MapY, reach = potential && Config.WeatherTicks>0 && Config.Fog
                 ? Math.Min(u.Range,FieldSight(u,true)) : LiveReach(u);
             int search=layout.WorldScale ? reach+RidgeBody.Bound(u.Kind,Scale) : reach;
             if (grid!=null && grid.Deferred(slot,search)) return null;
             var gun=layout.WorldScale ? CombatBody(u) : default;
             bool strict=layout.WorldScale && !potential && u.AttackId>0 &&
                 (u.Speed==0 || (u.Flags&OrderFlags.Direct)!=0);
-            Span<uint> rows = stackalloc uint[grid?.Words ?? 0];
+            Span<uint> rows=grid==null ? default : grid.Selection();
             grid?.Targets(rows,x,y,search);
             var scan = new CandidateRows(rows,units.Count,grid==null ? default : grid.Friendly(u.Seat));
             int first=scan.Next();
@@ -423,7 +419,7 @@ namespace Crossing
                 if(layout.WorldScale)
                 {
                     int limit=search+RidgeBody.Bound(other.Kind,Scale);
-                    if(Math.Abs(x-Round(other.X))>limit || Math.Abs(y-Round(other.Y))>limit) continue;
+                    if(Math.Abs(x-other.MapX)>limit || Math.Abs(y-other.MapY)>limit) continue;
                 }
                 var shot=layout.WorldScale ? gun.To(CombatBody(other)) : FiringLine(u,other);
                 long d = shot.Square;
@@ -529,8 +525,8 @@ namespace Crossing
             RidgeRecord(worker.Seat, new BattleEvent
             {
                 Source = worker.Id, Target = target.Id,
-                X = Round(worker.X), Y = Round(worker.Y),
-                TX = Round(target.X), TY = Round(target.Y), Repaired = restored
+                X = worker.MapX, Y = worker.MapY,
+                TX = target.MapX, TY = target.MapY, Repaired = restored
             });
         }
 
@@ -557,11 +553,11 @@ namespace Crossing
                 // A nearest-face hit encodes the attacker's bearing. A
                 // redacted impact must remain neutral even on a long hull.
                 if(!seen && (layout.WorldScale || RidgeDesigns.Added(target.Kind)))
-                    (tx,ty)=(Round(target.X),Round(target.Y));
+                    (tx,ty)=(target.MapX,target.MapY);
                 RidgeRecord(seat, new BattleEvent
                 {
                     Source = seen ? source.Id : -1, Target = target.Id,
-                    X = seen ? Round(source.X) : tx, Y = seen ? Round(source.Y) : ty,
+                    X = seen ? source.MapX : tx, Y = seen ? source.MapY : ty,
                     TX = tx, TY = ty, Damage = damage, Lethal = lethal
                 });
             }

@@ -147,8 +147,8 @@ namespace Crossing
         }
 
         private bool CivicClose(Unit a, Unit b, int reach) =>
-            RidgeActions.CivicReach(CurrentPassages, a.Kind, Round(a.X), Round(a.Y),
-                b.Kind, Round(b.X), Round(b.Y), reach);
+            RidgeActions.CivicReach(CurrentPassages, a.Kind, a.MapX, a.MapY,
+                b.Kind, b.MapX, b.MapY, reach);
 
         private bool CivicOrder(Unit u, FieldOp op, int target)
         {
@@ -190,8 +190,8 @@ namespace Crossing
             {
                 action.Deployed = true;
                 u.RepairTerms = Config;
-                action.OriginX = Round(subject!.X);
-                action.OriginY = Round(subject.Y);
+                action.OriginX = subject!.MapX;
+                action.OriginY = subject.MapY;
             }
             return true;
         }
@@ -567,8 +567,8 @@ namespace Crossing
         {
             foreach (var site in units)
                 if (site.Seat == seat && site.BuildTicks == 0 && site.Health > 0 &&
-                    RidgeActions.CivicExit(CurrentPassages, site.Kind, Round(site.X), Round(site.Y),
-                        vehicle.Kind, Round(vehicle.X), Round(vehicle.Y), CivicDispatch(site),site.Heading)) return site;
+                    RidgeActions.CivicExit(CurrentPassages, site.Kind, site.MapX, site.MapY,
+                        vehicle.Kind, vehicle.MapX, vehicle.MapY, CivicDispatch(site),site.Heading)) return site;
             return null;
         }
 
@@ -590,7 +590,7 @@ namespace Crossing
             ReleaseTask(other);
             EscortLost(other.Id);
             units.Remove(other);
-            var replacement = RidgeAdd(u.Seat, other.Kind, (Round(other.X), Round(other.Y)), other.Stats);
+            var replacement = RidgeAdd(u.Seat, other.Kind, (other.MapX, other.MapY), other.Stats);
             replacement.Health = Math.Clamp((int)((long)replacement.Maximum * other.Health / other.Maximum), 1, replacement.Maximum);
             replacement.Cooldown = other.Cooldown;
             replacement.SalvageBasis = other.SalvageBasis;
@@ -604,7 +604,7 @@ namespace Crossing
             ref var d = ref u.Detail;
             var other = Find(d.Target);
             if (other != null && other.Health > 0 &&
-                Round(other.X) == d.OriginX && Round(other.Y) == d.OriginY &&
+                other.MapX == d.OriginX && other.MapY == d.OriginY &&
                 CivicClose(u, other, RidgeActions.RampReach) &&
                 (d.Mode != FieldOp.Dislodge || RidgeVisible(u.Seat, other) && BlockedBy(u.Seat, other) != null))
             {

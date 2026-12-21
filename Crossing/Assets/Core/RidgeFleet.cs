@@ -251,21 +251,21 @@ namespace Crossing
             {
                 u.State=Work.Idle;
                 if(Distance2(u,u.TargetX,u.TargetY)>1 ||
-                    !RidgeFleet.TryRamp(CurrentPassages,Round(u.X),Round(u.Y),out var land)) return;
+                    !RidgeFleet.TryRamp(CurrentPassages,u.MapX,u.MapY,out var land)) return;
                 SetHull(u,-land.DX,-land.DY);
                 if(layout.WorldScale) u.ServiceAt=Tick+RidgeGangway.OpenTicks;
                 var q=Post(u);
                 if(q!=null) foreach(var g in q.Guests) g.Manual=true;
             }
             else if(layout.WorldScale && u.Kind==Hull.Ferry &&
-                RidgeFleet.TryRamp(CurrentPassages,Round(u.X),Round(u.Y),out var parked))
+                RidgeFleet.TryRamp(CurrentPassages,u.MapX,u.MapY,out var parked))
             {
                 // An ordinary move to the same physical anchorage opens
                 // the gate too, without issuing an evacuation order.
                 SetHull(u,-parked.DX,-parked.DY);
                 u.ServiceAt=Tick+RidgeGangway.OpenTicks;
             }
-            else if(RidgeFleet.TryBerth(CurrentPassages,Round(u.X),Round(u.Y),out var berth))
+            else if(RidgeFleet.TryBerth(CurrentPassages,u.MapX,u.MapY,out var berth))
             {
                 var axis=berth.At(1000000);
                 SetHull(u,berth.X-axis.X,berth.Y-axis.Y);

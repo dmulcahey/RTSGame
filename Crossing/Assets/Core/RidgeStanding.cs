@@ -203,7 +203,7 @@ namespace Crossing
                         }
                     }
                     u.Duty=job;
-                    u.PostX=Round(u.X); u.PostY=Round(u.Y);
+                    u.PostX=u.MapX; u.PostY=u.MapY;
                     break;
                 default: return false;
             }
@@ -247,7 +247,7 @@ namespace Crossing
                 if(Config.Damage(enemy.Kind)<=0) continue;
                 int reach=Config.Reach(enemy.Kind);
                 int bound=reach+RidgeBody.Bound(enemy.Kind,Scale);
-                if(Math.Abs(Round(enemy.X)-x)>bound || Math.Abs(Round(enemy.Y)-y)>bound ||
+                if(Math.Abs(enemy.MapX-x)>bound || Math.Abs(enemy.MapY-y)>bound ||
                     !RidgeVisible(seat,enemy)) continue;
                 if(CombatBody(enemy).To(RidgeBody.Point(x,y)).Within(TravelFor(seat),reach)) return true;
             }
@@ -256,7 +256,7 @@ namespace Crossing
 
         // Knowledge is current seat sight, never another player's targets,
         // the private opening draw or an omniscient traffic graph.
-        private bool SafeTrip(Unit u,Stack<(int X,int Y)>? path) => SafeTrip(u,path,Round(u.X),Round(u.Y));
+        private bool SafeTrip(Unit u,Stack<(int X,int Y)>? path) => SafeTrip(u,path,u.MapX,u.MapY);
         private bool SafeTrip(Unit u,Stack<(int X,int Y)>? path,int x,int y)
         {
             if(path==null) return false;
@@ -387,7 +387,7 @@ namespace Crossing
                 if(u.Duty==Duty.ReturnOnContact)
                 {
                     if(u.Standby==Standby.Returning && u.Path?.Count>0) continue;
-                    if(Threat(u.Seat,Round(u.X),Round(u.Y)))
+                    if(Threat(u.Seat,u.MapX,u.MapY))
                     {
                         if(RidgeRoute(u,u.PostX,u.PostY))
                         {
