@@ -7,7 +7,8 @@ crossing_spelling() {
   local spelling
   spelling="$(./Tools/python.sh -B Tools/toolchain.py check --path codespell)"
   # The library checks preserve unrelated .sav files and reject IDs with that suffix.
-  "$spelling" -q 2 -L lod,inout,tread,ore,retuned,standy,firs --ignore-regex '(?<=\.)sav(?=")' \
+  # The Metal pose layout shares these Y rows with the shader. Keep lowercase prose checked.
+  "$spelling" -q 2 -L lod,inout,tread,ore,retuned,standy,firs --ignore-regex '(?<=\.)sav(?=")|\b(?:NormalY|PreviousY)\b' \
     -S '*.meta,*.png,*.jpg' Assets/{Core,Link,Client,Sound,Walkers,Valley,Editor} Tests/*.cs Server/*.cs
 }
 case "${1:-}" in
@@ -44,6 +45,7 @@ if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
   exec ./Tools/python.sh ../benchmark/isolation.py --resource native --wait 600 ./Tools/check.sh "$@"
 fi
 ./Tools/python.sh ../benchmark/isolation.py owned native
+crossing_spelling
 sdk="$(./Tools/python.sh -B Tools/toolchain.py check --path dotnet)"
 export DOTNET_ROOT="$(dirname "$sdk")"
 export PATH="$DOTNET_ROOT:$PATH"
@@ -53,4 +55,3 @@ export PATH="$DOTNET_ROOT:$PATH"
 ./Tools/python.sh -B Tools/test_scale.py
 ./Tools/python.sh -B Tools/check_figures.py
 ./Tools/python.sh -B Tools/test_figures.py
-crossing_spelling
