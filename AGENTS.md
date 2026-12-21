@@ -14,6 +14,12 @@ Define tunable game values once with a key, units, default, validated range, sco
 
 The game is unreleased. Evolve contracts, callers, data and tests together in place. Do not add compatibility bridges or shims.
 
+## Engineering policy
+
+- Adopt applicable industry-proven techniques by default. Settle shared architecture first, implement it in the real game path and verify correctness early. Parallelize independent work safely, minimize coordination overhead and stay within the approved quota.
+- Before abandoning a proven technique, identify the cause of failure. Check the implementation and test harness, control unrelated configuration changes and verify the technique actually ran under a representative workload. Correct defects and retest. Require strong evidence that the remaining disadvantage outweighs the benefits.
+- Use focused experiments for unresolved decisions, especially costly or workload-dependent changes. Before expensive hill climbing, finish the architecture, independently verify the integrated production paths and establish one reproducible baseline on representative workloads. Tune measured bottlenecks, then qualify the result. Preserve gameplay, privacy, replay and visual quality. Investigate visual differences and judge their demonstrated effects.
+
 ## Token efficiency and coordination
 
 - Maintain project tooling proactively during authorized work. When repeated setup, waiting, retries or manual checks waste time, check existing work and extend the smallest suitable tool without waiting for a separate request. Bound the effort by likely savings. Compare equivalent outcomes before and after, separating queue time, execution time and team token cost. Keep the existing safety and acceptance checks.
