@@ -6,6 +6,10 @@
 #import "IUnityGraphicsMetal.h"
 #include <atomic>
 #include <memory>
+#include <cmath>
+#include <pthread.h>
+#include <time.h>
+#include <cstdint>
 
 struct Request {
     void *color, *depth, *motion, *output;
@@ -13,7 +17,7 @@ struct Request {
     float nearZ, farZ, fov, aspect, dt, jx, jy;
 };
 static_assert(sizeof(Request)==72);
-static IUnityGraphicsMetalV2 *metal;
+static std::atomic<IUnityGraphicsMetalV2*> metal{nullptr};
 static int token;
 static std::atomic<int> reply{0};
 static id<MTLFXFrameInterpolator> effect API_AVAILABLE(macos(26.0));
@@ -84,10 +88,11 @@ public:
     }
 };
 static int encode(const Request &r) API_AVAILABLE(macos(26.0)) {
-    if(!metal || !metal->MetalDevice) return -1;
-    id<MTLDevice> d=metal->MetalDevice();
+    auto *api=metal.load();
+    if(!api || !api->MetalDevice) return -1;
+    id<MTLDevice> d=api->MetalDevice();
     Encoding frame;
-    int handoff=frame.begin(metal);
+    int handoff=frame.begin(api);
     if(handoff) return handoff;
     if(!d || frame.device()!=d) return -2;
     if(![MTLFXFrameInterpolatorDescriptor supportsDevice:d]) return -3;
@@ -189,24 +194,110 @@ static void UNITY_INTERFACE_API record(int code,void *pointer) {
         }
     }
 }
+// Non-owning command-buffer boundary tags for the diagnostic player. No encoder
+// transition, texture, command buffer, queue submission or wait belongs to us.
+namespace GpuClock {
+static double hostSeconds() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)*1.e-9; }
+// Immutable serial is also the opaque plugin-event payload. A generation cannot
+// be recycled while queued, executing or awaiting a completion. Single consumer.
+struct Reply {
+    uint64_t serial, buffer, registry, thread;
+    double eventHost, gpuStart, gpuEnd, completeHost;
+    int32_t result, status, error, unityQueue, mainThread, encoder;
+};
+static_assert(sizeof(Reply)==88 && sizeof(void*)==8);
+static constexpr uint64_t capacity=4096;
+enum Phase:uint64_t { queued=1, attaching, submitted, ready };
+struct Slot { std::atomic<uint64_t> state{0}; Reply row{}; };
+static Slot slots[capacity];
+static_assert(std::atomic<uint64_t>::is_always_lock_free);
+static uint64_t salt;
+static bool reserve(uint64_t serial) {
+    if (!serial || serial>UINT64_MAX/8) return false;
+    uint64_t expected=0;
+    return slots[serial%capacity].state.compare_exchange_strong(expected,serial*8+queued);
+}
+static bool attach(uint64_t serial) {
+    uint64_t expected=serial*8+queued;
+    return slots[serial%capacity].state.compare_exchange_strong(expected,serial*8+attaching);
+}
+static void publish(const Reply& value) {
+    auto& slot=slots[value.serial%capacity];
+    slot.row=value;
+    slot.state.store(value.serial*8+ready,std::memory_order_release);
+}
+static int take(uint64_t serial,Reply *value) {
+    auto& slot=slots[serial%capacity];
+    const auto state=slot.state.load(std::memory_order_acquire);
+    if(!serial || (state>>3)!=serial) return -1;
+    if((state&7)!=ready) return int(state&7);
+    *value=slot.row;
+    slot.state.store(0,std::memory_order_release);
+    return ready;
+}
+static void UNITY_INTERFACE_API tag(int code,void *payload) {
+    const auto serial=reinterpret_cast<uintptr_t>(payload);
+    if(!serial || !attach(serial)) return;
+    Reply row{};
+    row.serial=serial;
+    row.eventHost=hostSeconds();
+    row.status=-1;
+    pthread_threadid_np(nullptr,&row.thread);
+    row.mainThread=pthread_main_np();
+    @autoreleasepool {
+        @try {
+            auto *api=metal.load();
+            if(code!=token+1 || !api) {row.result=-1;publish(row);return;}
+            id<MTLCommandBuffer> cb=api->CurrentCommandBuffer();
+            if(!cb) {row.result=-2;publish(row);return;}
+            if(cb.device!=api->MetalDevice()) {row.result=-3;publish(row);return;}
+            row.registry=cb.device.registryID;
+            row.unityQueue=(cb.commandQueue==api->CommandQueue());
+            row.encoder=(api->CurrentCommandEncoder()!=nil);
+            // Process-local opaque token; match with the exact execution interval
+            // because Metal may reuse the address after retirement.
+            row.buffer=reinterpret_cast<uintptr_t>((__bridge void *)cb)^salt;
+            row.status=int(cb.status);
+            if(row.status>=int(MTLCommandBufferStatusCommitted)) {row.result=-4;publish(row);return;}
+            slots[serial%capacity].state.store(serial*8+submitted);
+            [cb addCompletedHandler:^(id<MTLCommandBuffer> finished) {
+                Reply done=row;
+                done.completeHost=hostSeconds();
+                done.status=int(finished.status);
+                done.error=int(finished.error.code);
+                done.gpuStart=finished.GPUStartTime;
+                done.gpuEnd=finished.GPUEndTime;
+                if(finished.status!=MTLCommandBufferStatusCompleted || finished.error) done.result=-6;
+                else if(!(done.gpuStart>0 && done.gpuEnd>done.gpuStart && std::isfinite(done.gpuEnd))) done.result=-7;
+                else done.result=1;
+                publish(done);
+            }];
+        } @catch(NSException *) {
+            row.result=-5;
+            publish(row);
+        }
+    }
+}
+}
 extern "C" {
 void UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API UnityPluginLoad(IUnityInterfaces *u) {
     auto *g=u->Get<IUnityGraphics>();
     if(g && g->GetRenderer()==kUnityGfxRendererMetal) {
-        metal=u->Get<IUnityGraphicsMetalV2>();
-        token=g->ReserveEventIDRange(1);
+        arc4random_buf(&GpuClock::salt,sizeof(GpuClock::salt));
+        token=g->ReserveEventIDRange(2);
+        metal.store(u->Get<IUnityGraphicsMetalV2>());
     }
 }
 void UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API UnityPluginUnload() {
     accepted=0;
     previous=nil;
     if (@available(macOS 26.0, *)) effect=nil;
-    metal=nullptr;
+    metal.store(nullptr);
     for(int i=0;i<4;i++) scratch[i]=nil;
 }
 UnityRenderingEventAndData UNITY_INTERFACE_EXPORT CrossingMetalEvent(int *eventID, int size) {
     *eventID=token;
-    if (@available(macOS 26.0, *)) return metal && size==int(sizeof(Request)) ? record : nullptr;
+    if (@available(macOS 26.0, *)) return metal.load() && size==int(sizeof(Request)) ? record : nullptr;
     return nullptr;
 }
 Request *UNITY_INTERFACE_EXPORT CrossingMetalCopy(const Request *r) {
@@ -214,4 +305,16 @@ Request *UNITY_INTERFACE_EXPORT CrossingMetalCopy(const Request *r) {
     return new Request(*r);
 }
 int UNITY_INTERFACE_EXPORT CrossingMetalReply() { return reply.load(); }
+UnityRenderingEventAndData UNITY_INTERFACE_EXPORT CrossingGpuEvent(int *eventID,int size,int *limit) {
+    *eventID=token+1;
+    *limit=int(GpuClock::capacity);
+    return metal.load() && size==int(sizeof(GpuClock::Reply)) ? GpuClock::tag : nullptr;
+}
+int UNITY_INTERFACE_EXPORT CrossingGpuReserve(uint64_t serial,double *host) {
+    *host=GpuClock::hostSeconds();
+    return GpuClock::reserve(serial);
+}
+int UNITY_INTERFACE_EXPORT CrossingGpuRead(uint64_t serial,GpuClock::Reply *value) {
+    return GpuClock::take(serial,value);
+}
 }

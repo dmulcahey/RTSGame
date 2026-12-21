@@ -9,6 +9,35 @@ namespace Crossing
     {
         private readonly RidgeOpponent?[] opponents;
 
+        partial void PreparedController(DuelView view);
+
+        private DuelView ControllerView(int seat)
+        {
+            var view = View(seat);
+            PreparedController(view);
+            return view;
+        }
+
+        // Capture every eligible seat's private observations before any
+        // controller changes the position. Commands still settle in roster
+        // order. Only paired Watch drives both seats regardless of role.
+        internal void ThinkControllers(bool watch = false, bool reversed = false)
+        {
+            if (Winner >= 0 || Paused && !StepPending || Tick != 0 && !Config.AIDue(Tick)) return;
+            bool both = watch && Participants.Paired;
+            var inputs = Array.Empty<DuelView>();
+            int count = 0;
+            for (int i = 0; i < SeatCount; i++)
+            {
+                int seat = reversed ? SeatCount - 1 - i : i;
+                if (!InPlay(seat) || !both && Participants[seat].Controller != RidgeController.Computer) continue;
+                if (Tick == 0) { Think(seat); continue; }
+                if (count == 0) inputs = new DuelView[SeatCount];
+                inputs[count++] = ControllerView(seat);
+            }
+            for (int i = 0; i < count; i++) RidgeThink(inputs[i]);
+        }
+
         private void RidgeThink(DuelView view)
         {
             if (!view.Player(view.Seat)) throw new ArgumentOutOfRangeException(nameof(view));

@@ -33,7 +33,7 @@ def command(player, args, log):
 # Only copy known simulation/graphics controls into private receipts. Never
 # serialize arbitrary shell variables, credentials or a user's actual home.
 EXTRA = set(watch_experiment.ENV.values()) | {
-    "CROSSING_OCCLUSION_PROBE",
+    "CROSSING_OCCLUSION_PROBE", "CROSSING_GPU_TAGS",
     "CROSSING_PROJECTION_CHECK", "CROSSING_RESIDENT_PROBE", "CROSSING_CANDIDATE_SERIAL",
     "CROSSING_CANDIDATE_TRACE", "CROSSING_DRAW_AUDIT", "MTL_DEBUG_LAYER", "MTL_SHADER_VALIDATION"}
 HOME = {"HOME", "CFFIXED_USER_HOME", "TMPDIR", "DOTNET_CLI_HOME"}

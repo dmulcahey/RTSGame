@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Threading;
 
 namespace Crossing
 {
@@ -11,6 +12,38 @@ namespace Crossing
         partial void SerialEngagements(ref bool serial)
         {
             if(candidates?.AimStats!=null) serial=true;
+            else if(engagements?.AfterWrite!=null) serial=false;
+        }
+
+        private sealed partial class Engagements
+        {
+            internal Action<int>? AfterWrite;
+            internal bool Retired => count==0 && terrain==null && grid==null &&
+                work.Count==0 && surfaces.Count==0;
+
+            partial void PreparedBlock(int block) => AfterWrite?.Invoke(block);
+        }
+
+        internal void CheckedVolley(Action<int> afterWrite,bool advance)
+        {
+            var batch=engagements??=new Engagements();
+            batch.AfterWrite=afterWrite;
+            try
+            {
+                if(advance) Step();
+                else
+                {
+                    // Isolate preparation from clock, pursuit and travel.
+                    EnterPhase(RidgePhase.Combat);
+                    try { RidgeCombat(); }
+                    finally { EnterPhase(RidgePhase.Idle); }
+                }
+            }
+            finally
+            {
+                batch.AfterWrite=null;
+                if(!batch.Retired) throw new InvalidOperationException("Failed volley retained its inputs");
+            }
         }
 
         internal void CheckEngagementPreparation()
@@ -147,6 +180,34 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        // Exercise the real parallel dispatch. A persistent failure belongs
+        // to the serial caller. A fatal cause anywhere in the worker group
+        // must propagate without starting another preparation.
+        private static void RejectPreparation(Action<Action<int>> run,bool fatal)
+        {
+            int attempts=0, writer=Environment.CurrentManagedThreadId;
+            var persistent=new InvalidOperationException("persistent preparation fault");
+            var exhausted=new OutOfMemoryException("injected fatal preparation fault");
+            bool propagated=false;
+            try
+            {
+                run(i=>
+                {
+                    if(i!=0) return;
+                    int attempt=Interlocked.Increment(ref attempts);
+                    if(fatal) throw new AggregateException(persistent,new AggregateException(exhausted));
+                    if(attempt==2 && Environment.CurrentManagedThreadId!=writer)
+                        throw new Exception("Retry escaped the writer");
+                    throw persistent;
+                });
+            }
+            catch(AggregateException e) when(fatal && e.Flatten().InnerExceptions.Contains(exhausted))
+            { propagated=true; }
+            catch(InvalidOperationException e) when(!fatal && ReferenceEquals(e,persistent))
+            { propagated=true; }
+            Require(propagated && attempts==(fatal ? 1 : 2),$"Improper retry count {attempts}, fatal={fatal}");
+        }
+
         internal static void EngagementComparison()
         {
             static Duel Start()
@@ -167,20 +228,49 @@ namespace Crossing
 
             var game=Start();
             var baseline=Start();
+            var recovered=Start();
             var shot=game.StageEngagementComparison(false);
             baseline.StageEngagementComparison(true);
+            recovered.StageEngagementComparison(false);
+            var saved=recovered.SaveState();
+            var packets=Enumerable.Range(0,recovered.SeatCount).Select(i=>SeatPacket(recovered.View(i))).ToArray();
+            foreach(bool fatal in new[]{false,true})
+            {
+                RejectPreparation(fault=>recovered.CheckedVolley(fault,false),fatal);
+                Require(saved.SequenceEqual(recovered.SaveState()),"Rejected preparation committed a volley");
+                for(int seat=0;seat<recovered.SeatCount;seat++)
+                    Require(packets[seat].SequenceEqual(SeatPacket(recovered.View(seat))),
+                        $"Rejected preparation changed private seat {seat}");
+            }
+            int writes=0;
             for(int tick=0;tick<2;tick++)
             {
                 game.Step();
                 baseline.Step();
-                Require(game.SaveState().SequenceEqual(baseline.SaveState()),"Prepared volley changed state or death order");
+                if(tick==0)
+                {
+                    recovered.CheckedVolley(block=>
+                    {
+                        if(block==0 && Interlocked.Increment(ref writes)==1)
+                            throw new InvalidOperationException("fault after writing first engagement block");
+                    },true);
+                    Require(writes==2,"Missing full engagement retry");
+                }
+                else recovered.Step();
+                var expected=baseline.SaveState();
+                Require(game.SaveState().SequenceEqual(expected) && recovered.SaveState().SequenceEqual(expected),
+                    "Prepared or recovered volley changed state or death order");
                 for(int seat=0;seat<game.SeatCount;seat++)
-                    Require(SeatPacket(game.View(seat)).SequenceEqual(SeatPacket(baseline.View(seat))),
+                {
+                    var packet=SeatPacket(baseline.View(seat));
+                    Require(SeatPacket(game.View(seat)).SequenceEqual(packet) &&
+                        SeatPacket(recovered.View(seat)).SequenceEqual(packet),
                         $"Prepared shots changed seat {seat} disclosure");
+                }
             }
             Require(game.View(0).Events.Count(e=>e.Lethal && e.Source==shot.Gun && e.Target==shot.Target)==1,
                 "The prepared volley must credit exactly one lethal hit");
-            Console.WriteLine("PASS Prepared engagement ranks, stale cuts, pursuit reservations, deaths and private impacts");
+            Console.WriteLine("PASS Prepared engagement ranks, stale cuts, fatal and persistent release, single retry, scalar state and private impacts");
         }
     }
 }

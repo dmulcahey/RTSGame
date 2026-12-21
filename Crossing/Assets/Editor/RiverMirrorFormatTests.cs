@@ -105,10 +105,31 @@ namespace Crossing.Editor
             finally { RenderTexture.active = previous; RenderTexture.ReleaseTemporary(sample); }
         }
 
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public static void VerifyProjectedView()
+        {
+            // Basin reflection, oblique row 2 and view column 1. The products
+            // rounded separately yield the adjacent lower float on ARM64.
+            var projection = Matrix4x4.identity;
+            projection.SetRow(2, new Vector4(0, -1.94651389f, -.692078829f, -1906.66797f));
+            var view = Matrix4x4.identity;
+            view.SetColumn(1, new Vector4(0, -.754709601f, -.656059086f, 0));
+            static float Round(double n) => BitConverter.Int32BitsToSingle(BitConverter.SingleToInt32Bits((float)n));
+            float early = Round((double)projection.m21 * view.m11) + Round((double)projection.m22 * view.m21);
+            Require(BitConverter.SingleToInt32Bits(early) == 0x3ff6280d, "Lost projection rounding control.");
+            Matrix4x4 result = RiverMirror.ProjectedView(projection, view);
+            Require(BitConverter.SingleToInt32Bits(result.m21) == 0x3ff6280e &&
+                result.m11 == view.m11 && result.m22 == projection.m22 && result.m23 == projection.m23 &&
+                result.m33 == 1, "Reflected view lost precision or changed composition order.");
+        }
+
         // One isolated -batchmode -force-metal -executeMethod for the joined
         // revision. Leave packed HDR and the live Rescue collapse to their controls.
         public static void VerifyTargetLifetimes()
         {
+            VerifyProjectedView();
             VerifyDeferredTargets();
             VerifyPrecreatedTarget();
             ValleyCompositeTests.VerifyGraphics();
@@ -178,6 +199,11 @@ namespace Crossing.Editor
                     var target = mirror.Lens.targetTexture ?? throw new InvalidOperationException("No mirror target at first use.");
                     Require(mirror.Lens.enabled && target.IsCreated() && Shader.GetGlobalTexture(view) == target,
                         "First use failed to bind the reflected target.");
+                    Matrix4x4 published = Shader.GetGlobalMatrix(projection);
+                    Matrix4x4 expected = RiverMirror.ProjectedView(mirror.Lens.projectionMatrix, mirror.Lens.worldToCameraMatrix);
+                    for (int i = 0; i < 16; ++i)
+                        Require(BitConverter.SingleToInt32Bits(published[i]) == BitConverter.SingleToInt32Bits(expected[i]),
+                            $"Published river projection differs from the reflected lens at index {i}.");
                     Require(mirror.Lens.GetUniversalAdditionalCameraData().renderShadows &&
                         (mirror.Lens.cullingMask & (1 << RiverMirror.Return)) != 0 &&
                         (mirror.Lens.cullingMask & ((1 << RiverMirror.Landscape) | (1 << 4) | (1 << 5))) == 0,

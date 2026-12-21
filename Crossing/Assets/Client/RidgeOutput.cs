@@ -17,6 +17,7 @@ namespace Crossing
         private readonly ViewRig rig;
         private readonly Local settings;
         private readonly UniversalRenderPipelineAsset pipeline;
+        private readonly RidgeUpscaling upscaling;
         private readonly int originalRate, originalSync;
         private readonly float originalScale;
         private uint generation;
@@ -29,6 +30,7 @@ namespace Crossing
         internal static bool Observed => current != null && !current.inspect;
         internal static int Width { get; private set; }
         internal static int Height { get; private set; }
+        internal static string Filter => current?.upscaling.Description ?? "Native";
 
         internal RidgeOutput(ViewRig view, Local local)
         {
@@ -37,6 +39,7 @@ namespace Crossing
                 throw new InvalidOperationException("Ridge requires the active desktop URP asset.");
             settings = local;
             rig = view;
+            upscaling = new RidgeUpscaling(rig.Tactical);
             originalRate = Application.targetFrameRate;
             originalSync = QualitySettings.vSyncCount;
             originalScale = pipeline.renderScale;
@@ -44,7 +47,8 @@ namespace Crossing
             current = this;
             settings.OutputChanged += Invalidate;
             RenderPipelineManager.beginCameraRendering += BeginCamera;
-            Update(1);
+            RenderPipelineManager.endCameraRendering += EndCamera;
+            Update(1, null);
         }
 
         internal static void Pace(Local settings, double refresh)
@@ -54,8 +58,11 @@ namespace Crossing
         }
 
         private void Invalidate() => changed = true;
-        internal void Update(float scale)
+        internal void Update(float scale, DuelView? report)
         {
+            // A lobby or closed match has no authorized history to reuse.
+            if (report == null) scale = 1;
+            upscaling.Update(report, scale);
             bool display = generation != RidgeDisplay.Generation;
             if (!changed && !display && scale == requested) return;
             generation = RidgeDisplay.Generation;
@@ -63,7 +70,6 @@ namespace Crossing
             if (changed || display) Pace(settings, RidgeDisplay.RefreshHz);
             if (rig.Quality != quality) rig.SetQuality(quality);
             requested = scale;
-            pipeline.renderScale = scale;
             rig.CutHistory();
             inspect = true;
             changed = false;
@@ -71,8 +77,17 @@ namespace Crossing
 
         private void BeginCamera(ScriptableRenderContext context, Camera camera)
         {
-            if (inspect && camera == rig.Tactical)
+            if (camera != rig.Tactical) return;
+            // The reflection has its own target and pressure control. Leaving
+            // a reduced pipeline scale on it would apply that reduction twice.
+            if (requested < 1) upscaling.Begin(pipeline, requested);
+            if (inspect)
                 camera.GetUniversalAdditionalCameraData().scriptableRenderer.EnqueuePass(this);
+        }
+
+        private void EndCamera(ScriptableRenderContext context, Camera camera)
+        {
+            if (camera == rig.Tactical) upscaling.End();
         }
 
         public override void RecordRenderGraph(RenderGraph graph, ContextContainer frame)
@@ -94,6 +109,8 @@ namespace Crossing
             if (current != this) return;
             settings.OutputChanged -= Invalidate;
             RenderPipelineManager.beginCameraRendering -= BeginCamera;
+            RenderPipelineManager.endCameraRendering -= EndCamera;
+            upscaling.Dispose();
             if (pipeline) pipeline.renderScale = originalScale;
             QualitySettings.vSyncCount = originalSync;
             Application.targetFrameRate = originalRate;

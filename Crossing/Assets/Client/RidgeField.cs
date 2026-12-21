@@ -681,7 +681,7 @@ namespace Crossing
             CameraPath.Observe(match);
             Atmosphere(match);
             workload.Present(rig);
-            output.Update(workload.Resolution);
+            output.Update(workload.Resolution, match);
             if(workload.Trim && workload.Reclaim>=RidgeWorkload.Stage.Uploads) Company.ReclaimMetal();
             valley.Budget(workload);
             specialists.Budget(workload);

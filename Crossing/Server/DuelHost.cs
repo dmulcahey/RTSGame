@@ -197,8 +197,7 @@ namespace Crossing
             internal void Advance(bool changed)
             {
                 if (game.Winner != RidgeOutcome.Playing || game.Paused && !changed && !game.StepPending) return;
-                for (int seat = 0; seat < game.SeatCount; seat++)
-                    if (game.Participants[seat].Controller == RidgeController.Computer) game.Think(seat);
+                game.ThinkControllers();
                 if (game.BothReady) game.Step();
             }
 

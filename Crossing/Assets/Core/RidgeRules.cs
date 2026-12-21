@@ -47,7 +47,9 @@ namespace Crossing
 
         private Unit RidgeAdd(int seat, Hull kind, (int X, int Y) point, RidgeConfig? stats=null,int heading=0)
         {
-            var u = new Unit(AllocateId(seat), seat, kind, point.X, point.Y, sides[seat]) { Stats=stats, Heading=heading };
+            // Only a successful insertion advances the saved identity stream.
+            ref int pending = ref PendingId(seat);
+            var u = new Unit(pending, seat, kind, point.X, point.Y, sides[seat]) { Stats=stats, Heading=heading };
             RidgeApplyStats(u);
             u.FaceX=BankOf(seat)==0?1000:-1000;
             if(kind==Hull.Dock)
@@ -59,6 +61,7 @@ namespace Crossing
             if(kind==Hull.Heavy) u.Rounds=Config.Magazine;
             if(RidgeStats.Mobile(kind)) u.SalvageBasis=Config.Price(kind);
             units.Add(u);
+            CommitId(ref pending);
             return u;
         }
 

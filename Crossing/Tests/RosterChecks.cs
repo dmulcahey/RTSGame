@@ -175,6 +175,55 @@ namespace Crossing
             return units.Screen(carrier.Id)==0 && b!=0 && units.TravelActor(ref b)==third && b==0;
         }
 
+        // Compare a fresh creation after rejection with a branch that never
+        // attempted the invalid insert. Exercise both ID layouts and indexes.
+        internal void RejectedCreation()
+        {
+            int seat=SeatCount-1, stream=Participants.Paired ? seat : 0;
+            int next=nextId[stream], count=units.Count;
+            var original=units.First(u=>u.Kind==Hull.Worker && u.Seat==seat);
+            var before=SaveState();
+            void Reject(Hull kind)
+            {
+                int pending=nextId[stream];
+                try { RidgeAdd(seat,kind,(RidgeLayout.OriginX,layout.MainY)); }
+                catch(InvalidOperationException)
+                {
+                    if(nextId[stream]!=pending || units.Count!=count || Find(original.Id)!=original)
+                        throw new InvalidOperationException(
+                            $"Rejected {kind} on seat {seat} changed next ID {pending} to {nextId[stream]} " +
+                            $"or roster size {count} to {units.Count}.");
+                    return;
+                }
+                throw new InvalidOperationException($"Admitted invalid {kind} on seat {seat}.");
+            }
+            Reject(Hull.Dock);
+            nextId[stream]=original.Id;
+            Reject(Hull.Worker);
+            nextId[stream]=next;
+            if(!SaveState().SequenceEqual(before)) throw new InvalidOperationException("Rejected creation changed state.");
+
+            var branch=RestoreState(before,Scale);
+            foreach(var game in new[]{this,branch})
+            {
+                var old=game.Find(original.Id)!;
+                if(!game.units.Remove(old) || game.RidgeAdd(seat,old.Kind,(old.MapX,old.MapY)).Id!=next)
+                    throw new InvalidOperationException("Failed creation skipped the next identity.");
+            }
+            if(!SaveState().SequenceEqual(branch.SaveState()))
+                throw new InvalidOperationException("A rejected creation changed the next successful insertion.");
+
+            // The last valid slot must leave room for the exhausted cursor.
+            int last=int.MaxValue-nextId.Length;
+            last-=(last-next)%nextId.Length;
+            nextId[stream]=last;
+            if(RidgeAdd(seat,Hull.Worker,(RidgeLayout.OriginX,layout.MainY)).Id!=last)
+                throw new InvalidOperationException("Last usable actor identity rejected.");
+            count=units.Count;
+            original=units.First(u=>u.Kind==Hull.Worker && u.Seat==seat);
+            Reject(Hull.Worker);
+        }
+
         internal bool RosterEdges()
         {
             // Isolated malformed input and failed construction must leave
@@ -263,6 +312,8 @@ namespace Crossing
             Scenario.Isolated(() => Require(Match().MembershipChanges(),"Seat, role or signal membership drifted"));
             Scenario.Isolated(() => Require(Match().SignalCells(),"Stale signal grid or changed first emitter"));
             Scenario.Isolated(() => Require(Match().EscortRows(),"Escort index changed guard order or retained a lost assignment"));
+            Scenario.Isolated(() => Match().RejectedCreation());
+            Scenario.Isolated(() => MatchFixtures.Create(RidgeCapacity.Participants).RejectedCreation());
             Scenario.Isolated(() => Require(Match().RosterEdges(),"Invalid, duplicate, gap, casualty or teardown lookup"));
             var game = CapacityGame(CapacityRules(("fog",0)),solo:false);
             using var history = Scenario.Record(game,2,1,seed:68231);

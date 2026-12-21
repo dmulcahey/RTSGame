@@ -8,6 +8,19 @@ using static Crossing.MatchStream;
 
 namespace Crossing
 {
+    public sealed partial class Duel
+    {
+        // Diagnostic only. A restored opening starts a new interval, even
+        // if its audience already contains damage from the deployment tick.
+        internal long WatchDamage { get; private set; }
+    }
+
+    public sealed partial class RidgeWatch
+    {
+        public long WorkloadDamage => !Playback && advancing==null ? game.WatchDamage :
+            throw new InvalidOperationException("Wait for the final live Watch publication.");
+    }
+
     public sealed partial class RecordedMatch
     {
         // Compare the same canonical archive across runtimes, independent of
@@ -27,6 +40,7 @@ namespace Crossing
         public int StartTick => source.StartTick;
         public int EndTick => source.EndTick;
         public int InputCount => source.InputCount;
+        public long Damage { get; }
         public int Decisions { get; }
         public int Controllers => InputCount-Decisions;
         public int Seed { get; }
@@ -108,7 +122,9 @@ namespace Crossing
             end=cursor.Game;
             Winner=end.Winner;
             var last=end.WatchReport(RidgeWatch.All);
-            Check(Moved(last)>0 && EventDelta(last)>0,"The workload must include movement and combat.");
+            Damage=end.WatchDamage;
+            Check(Moved(last)>0 && EventDelta(last)>0 && Damage>0,
+                "The workload must include movement and positive combat damage.");
             SourceSha256=RecordedMatch.Hex(MatchRecording.Fingerprint(bytes)).ToLowerInvariant();
             CanonicalHash=source.WorkloadHash();
         }
@@ -129,6 +145,7 @@ namespace Crossing
             Check(!live.Playback && live.SeatCount==SeatCount && live.Tick==EndTick &&
                 live.Applied==InputCount && live.Winner==Winner,"Wrong workload publication or input position.");
             var result=live.CaptureAfterBatch(journal);
+            Check(live.WorkloadDamage==Damage,"Live combat damage differs from the reference.");
             Check(result.FinalFingerprint==FinalFingerprint && result.WorkloadHash()==CanonicalHash,
                 "Live AI inputs or checkpoints differ from the reference.");
             return result;

@@ -166,6 +166,24 @@ namespace Crossing
             GeometryUtility.CalculateFrustumPlanes(projection*source.worldToCameraMatrix,mirror);
         }
 
+        // Compose Unity's oblique projection and view with one float rounding per
+        // component. Matrix4x4.operator * can round each product on IL2CPP while
+        // Mono keeps wider intermediates, even for identical camera inputs.
+        internal static Matrix4x4 ProjectedView(in Matrix4x4 projection, in Matrix4x4 view)
+        {
+            static float Dot(Vector4 row, Vector4 column) =>
+                (float)((double)row.x * column.x + (double)row.y * column.y +
+                        (double)row.z * column.z + (double)row.w * column.w);
+            Vector4 x = view.GetColumn(0), y = view.GetColumn(1), z = view.GetColumn(2), w = view.GetColumn(3);
+            var result = new Matrix4x4();
+            for (int i = 0; i < 4; ++i)
+            {
+                Vector4 row = projection.GetRow(i);
+                result.SetRow(i, new Vector4(Dot(row, x), Dot(row, y), Dot(row, z), Dot(row, w)));
+            }
+            return result;
+        }
+
         internal void Prepare(Bounds? sea = null)
         {
             reflected.enabled = false;
@@ -206,7 +224,7 @@ namespace Crossing
             reflected.projectionMatrix = reflected.CalculateObliqueMatrix(plane);
             // Sample the rendered texture in Unity's normalized texture space.
             // The graphics-device orientation is part of the target's projection.
-            Shader.SetGlobalMatrix(clipMatrix, reflected.projectionMatrix * camera);
+            Shader.SetGlobalMatrix(clipMatrix, ProjectedView(reflected.projectionMatrix, camera));
             Shader.SetGlobalVector(eye, new Vector4(origin.x,origin.y,origin.z,1));
             Shader.SetGlobalTexture(texture, view);
             reflected.enabled = true;

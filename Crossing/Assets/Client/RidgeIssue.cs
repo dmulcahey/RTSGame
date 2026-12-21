@@ -5,7 +5,6 @@ using System.Linq;
 using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.Rendering;
-using UnityEngine.Rendering.Universal;
 using static Crossing.FieldHud;
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
 using System.Collections;
@@ -280,7 +279,6 @@ namespace Crossing
             var lens=ridge.Lens;
             var c=camera.SurveyCentre;
             var t=lens.transform;
-            var pipeline=GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
             var issue=new MatchIssue(v,draft.Viewer,watch==null ? selected.ToArray() : Array.Empty<int>(),
                 draft.Subject,draft.Test,draft.Applied)
             {
@@ -290,7 +288,7 @@ namespace Crossing
                 width=lens.pixelWidth, height=lens.pixelHeight, effects=ridge.EffectsDetail,
                 localSettings=localSettings.EffectiveRows(),
                 vSync=QualitySettings.vSyncCount, targetFrameRate=Application.targetFrameRate,
-                renderScale=pipeline!=null ? pipeline.renderScale : 1, lodBias=QualitySettings.lodBias,
+                renderScale=RidgeOutput.Scale, lodBias=QualitySettings.lodBias,
                 pose=new[]{c.x,c.y,c.z,camera.Distance,t.eulerAngles.x,t.eulerAngles.y}, fov=lens.fieldOfView,
                 eye=new[]{t.position.x,t.position.y,t.position.z}
             };

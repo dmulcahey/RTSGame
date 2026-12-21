@@ -1,5 +1,8 @@
 """Validate the real offscreen player after Unity exits."""
+import csv
+from itertools import groupby, islice, zip_longest
 import json
+from math import isfinite
 import re
 
 import feature_evidence
@@ -87,3 +90,99 @@ def confirm(folder, args, text, backend, workers):
             path = folder / f"walkers-{label}.json"
             witness(json.loads(path.read_bytes(), object_pairs_hook=unique), args.metal_walkers)
     return observed
+
+
+CLOCK_COLUMNS = ("serial,name,stage,i,frame,camera,edge,width,height,phase,result,issued,event,"
+                 "buffer,registry,thread,mainThread,unityQueue,encoder,status,error,gpuStart,gpuEnd,complete").split(",")
+CLOCK_TIMES = ("issued", "event", "gpuStart", "gpuEnd", "complete")
+
+
+def _markers(reader):
+    require(reader.fieldnames == CLOCK_COLUMNS, "Unexpected Metal clock columns")
+    for serial, row in enumerate(reader, 1):
+        require(None not in row and all(row.values()), "Incomplete Metal marker")
+        r = {k: v if k in ("name", "stage", "camera", "edge") else float(v) if k in CLOCK_TIMES else int(v)
+             for k, v in row.items()}
+        require(r["serial"] == serial, "Stale or missing Metal ticket")
+        require(r["phase"] == 4 and r["result"] == 1 and r["status"] == 4 and r["error"] == 0 and
+                r["unityQueue"] == 1 and min(r["thread"], r["registry"], r["width"], r["height"]) > 0,
+                f"Missing or failed Unity Metal completion at ticket {serial}")
+        require(all(isfinite(r[k]) for k in CLOCK_TIMES) and
+                0 < r["issued"] <= r["event"] <= r["gpuStart"] < r["gpuEnd"] <= r["complete"],
+                f"Invalid Metal execution interval at ticket {serial}")
+        # A buffer address can be recycled. Merge only the same device, token
+        # and exact execution interval, even across camera or poll boundaries.
+        r["uid"] = (r["registry"], r["buffer"], r["gpuStart"], r["gpuEnd"])
+        yield r
+
+
+def clock(folder, player, cycles):
+    """Match each live Watch poll to its submitted camera pairs in bounded space."""
+    info = json.loads(read(folder / "gpu-info.json"), object_pairs_hook=unique)
+    counters = ("events", "polls", "mirrors", "failed", "pending", "ring", "renderWidth", "renderHeight")
+    require(all(type(info.get(k)) is int and info[k] >= 0 for k in counters) and info["ring"] > 0 and
+            info.get("requested") is True and info.get("sealedTrace") is True and info["failed"] == info["pending"] == 0,
+            "Unrequested, interrupted or failed Metal trace")
+    require(info.get("plugin") == "IUnityGraphicsMetalV2" and info.get("api") == "Metal" and
+            info.get("target") == "Watch RenderTexture" and info.get("presentation") == "unobserved" and
+            info.get("coverage") == "camera request boundaries only", "Unverified Metal boundary")
+    size = [info["renderWidth"], info["renderHeight"]]
+    require(len(player) > 9 and [info.get(k) for k in ("unity", "build", "device", "driver")] ==
+            [player[i] for i in (0, 1, 3, 4)] and player[6].endswith(f"size={size[0]}x{size[1]}") and
+            player[9].startswith(f"graphics={info.get('mode')} "), "Stale Metal player or dimensions")
+    paths = (folder / "frames.csv", folder / "metal.csv")
+    require(all(p.is_file() and not p.is_symlink() for p in paths), "Missing Metal trace or polls")
+    events = polls = mirrors = paired = split = distinct = shared = 0
+    last_cycle = last_frame = poll = -1
+    previous = set()
+    registry = uid = None
+    ordered = True
+    union = last_start = last_finish = last_end = 0.
+    with (paths[0].open(encoding="utf-8-sig", newline="") as frames,
+          paths[1].open(encoding="utf-8-sig", newline="") as markers):
+        groups = groupby(_markers(csv.DictReader(markers)), lambda r: (r["name"], r["stage"], r["i"], r["frame"]))
+        for row, group in zip_longest(csv.DictReader(frames), groups):
+            require(row is not None and group is not None, "Missing or unexpected Metal poll")
+            cycle, frame = int(row["cycle"]), int(row["pollFrame"])
+            require(cycle >= 0 and last_cycle <= cycle <= last_cycle + 1 and frame > last_frame, "Reordered Watch poll")
+            poll = poll + 1 if cycle == last_cycle else 0
+            key, values = group
+            require(key == (f"cycle{cycle}", "sample" if cycle else "settle", poll, frame), "Stale Metal poll")
+            pair = list(islice(values, 5))
+            views = [r["camera"] for r in pair[::2]]
+            require(len(pair) in (2, 4) and views.count("primary") == 1 and views.count("mirror") == len(views)-1,
+                    "Incomplete or repeated camera pair")
+            events += len(pair)
+            polls += 1
+            mirrors += len(views)-1
+            for r in pair:
+                require(registry in (None, r["registry"]), "Metal device changed")
+                registry = r["registry"]
+                require(r["camera"] != "primary" or [r["width"], r["height"]] == size, "Changed primary dimensions")
+                if r["uid"] != uid:
+                    start, end = r["gpuStart"], r["gpuEnd"]
+                    # Count observed intervals only. Unordered starts or ambiguous
+                    # duplicate times cannot establish a streaming union.
+                    ordered &= start >= last_start and (start, end) != (last_start, last_finish)
+                    union += max(0., end - max(start, last_end))
+                    last_start, last_finish, last_end = start, end, max(end, last_end)
+                    distinct += 1
+                    uid = r["uid"]
+            for a, b in zip(pair[::2], pair[1::2], strict=True):
+                require((a["edge"], b["edge"]) == ("before", "after") and
+                        all(a[k] == b[k] for k in ("camera", "width", "height")), "Unmatched Metal camera edges")
+                if a["uid"] == b["uid"]:
+                    paired += 1
+                else:
+                    split += 1
+            current = {r["uid"] for r in pair}
+            shared += bool(previous & current)
+            previous = current
+            last_cycle, last_frame = cycle, frame
+    require(last_cycle == cycles and events > 0 and (events, polls, mirrors) ==
+            (info["events"], info["polls"], info["mirrors"]), "Incomplete Metal trace counts")
+    return dict(events=events, polls=polls, cyclesIncludingWarmup=last_cycle+1, mirrors=mirrors,
+                sameBufferPairs=paired, splitBufferPairs=split, adjacentPollsSharingBuffers=shared,
+                uniqueTaggedBuffers=distinct if ordered else None, observedUnionMs=union*1000 if ordered else None,
+                fullFrameGpuMs=None, passCoverage=None, presentation="untested", mode=info["mode"],
+                target=size, device=info["device"])

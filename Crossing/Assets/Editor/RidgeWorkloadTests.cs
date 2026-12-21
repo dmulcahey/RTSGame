@@ -45,6 +45,8 @@ namespace Crossing.Editor
             tests.ResolutionFollowsConfirmedGpuPressure();
             tests.ReceiptsCountRealSamplesOnly();
             tests.ASlowPollCannotBackdatePressure();
+            tests.OneTimingReadPerFrame();
+            tests.SparseTimingsRequireAgreeingEndpoints();
             Debug.Log("Ridge workload verified ordinary defaults, fixed controls, independent clocks, native pressure, floors and recovery with injected samples.");
         }
 
@@ -347,6 +349,79 @@ namespace Crossing.Editor
             Check(!c.Timing(frame,out cpu,out gpu) && cpu==0 && gpu==0,"Duplicate sample accepted.");
             frame.frameStartTimestamp=41;
             Check(!c.Timing(frame,out _,out _),"Out-of-order sample accepted.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void OneTimingReadPerFrame()
+        {
+            var cache=new RidgeWorkload.TimingCache();
+            var live=new FrameTiming[1];
+            var watch=new FrameTiming[1];
+            int captures=0;
+            bool Capture(FrameTiming[] result)
+            {
+                captures++;
+                if (captures==2) return false;
+                result[0]=Timing((ulong)captures,1,2);
+                return true;
+            }
+            Check(cache.Read(0,live,Capture),"First timing read failed.");
+            live[0]=default;
+            Check(cache.Read(0,watch,Capture) && watch[0].frameStartTimestamp==1 && captures==1,
+                "Watch fetched another snapshot or reused a modified array.");
+            Check(!cache.Read(1,watch,Capture) && !cache.Read(1,live,Capture) &&
+                watch[0].frameStartTimestamp==0 && live[0].frameStartTimestamp==0 && captures==2,
+                "A failed capture leaked its predecessor or retried within a frame.");
+            Check(cache.Read(2,live,Capture) && live[0].frameStartTimestamp==3 && captures==3,
+                "The next frame failed to recover.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void SparseTimingsRequireAgreeingEndpoints()
+        {
+            // Reproduce two Watch sample densities with deliberately controlled
+            // endpoints. The counts alone say nothing about the measured load.
+            const double dt=1d/Target, busy=2000d/Target, idle=500d/Target;
+            foreach (var profile in new[]{(frames:294,cpu:54,gpu:9),(frames:66,cpu:3,gpu:2)})
+            {
+                using var c=new RidgeWorkload(new Local(Array.Empty<string>()));
+                bool Due(int i,int count) => (i+1)*count/profile.frames!=i*count/profile.frames;
+                void Window(double cpu,double gpu)
+                {
+                    for (int i=0;i<profile.frames;i++)
+                        c.Observe(dt,Timing(c.TimingStamp+1,Due(i,profile.cpu) ? cpu : 0,
+                            Due(i,profile.gpu) ? gpu : 0),Target,null);
+                }
+                Window(idle,busy);
+                Check(c.SampleLog().Contains($" cpu={profile.cpu} gpu={profile.gpu} ") &&
+                    (c.Gpu>0)==((profile.gpu-1)*Local.SampleCap.Default>=Local.Reduce.Default),
+                    "Sparse readings were counted as continuous or erased before the next poll.");
+                int samples=1+Steps(Local.Reduce);
+                for (int i=profile.gpu;i<samples;i+=profile.gpu) Window(idle,busy);
+                Check(c.Gpu>0 && c.Cpu==0 && c.Resolution<1,"Sustained sparse GPU pressure never reached the controller.");
+                int relief=1+c.Gpu*Steps(Local.Restore);
+                for (int i=0;i<relief;i+=profile.gpu) Window(0,idle);
+                Check(c.Gpu==0 && c.Resolution==1,"Confirmed sparse GPU relief never restored resolution.");
+                for (int i=0;i<samples;i+=profile.cpu) Window(busy,0);
+                Check(c.Cpu>0 && c.Gpu==0,"Missing GPU erased sustained sparse CPU pressure.");
+            }
+
+            using var spikes=new RidgeWorkload(new Local(Array.Empty<string>()));
+            // A retained Metal trace returned GPU work longer than each
+            // 32-frame gap. These endpoints cannot prove distinct intervals.
+            const int period=32;
+            for (int i=0;i<period*(Steps(Local.Reduce)+1);i++)
+                spikes.Observe(dt,Timing(spikes.TimingStamp+1,idle,i%period==0 ? period*busy : 0),Target,null);
+            Check(spikes.Gpu==0 && spikes.Resolution==1,"Overlapping outliers forced a resolution change.");
+            Frames(spikes,Steps(Local.Reduce)-1,0,busy);
+            Check(spikes.Gpu==0,"An outlier advanced an unrelated level.");
+            spikes.Observe(Local.Restore.Default/1000d,default,Target,null);
+            Frames(spikes,1,0,busy);
+            Check(spikes.Gpu==0,"A stale interval carried a partial reduction.");
         }
 
 #if UNITY_INCLUDE_TESTS

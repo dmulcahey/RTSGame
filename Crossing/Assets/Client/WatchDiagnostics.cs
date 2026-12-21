@@ -63,7 +63,7 @@ namespace Crossing
 
             internal void Write(StreamWriter file, int cycle)
             {
-                file.WriteLine(FormattableString.Invariant($"{cycle},{Frame},{Tick},{Wall:R},{Rendered},{(ulong)Native.frameStartTimestamp},{Native.cpuFrameTime:R},{Native.cpuMainThreadFrameTime:R},{Native.cpuRenderThreadFrameTime:R},{Native.gpuFrameTime:R},{Collections},{Draws},{Triangles},{Step:F5},{Read:F5},{Update:F5},{Present:F5},{Submit:F5},{Contacts},{Events},{WorkerStep:F5},{WorkerReport:F5},{Publish:F5},{WorkerQueue:F5},{ReadyToPoll:F5},{ReportAge:F5}"));
+                file.WriteLine(FormattableString.Invariant($"{cycle},{Frame},{Tick},{Wall:R},{Rendered},{(ulong)Native.frameStartTimestamp},{Native.cpuFrameTime:R},{Native.cpuMainThreadFrameTime:R},{Native.cpuRenderThreadFrameTime:R},{Native.gpuFrameTime:R},{Collections},{Draws},{Triangles},{Step:F5},{Read:F5},{Update:F5},{Present:F5},{Submit:F5},{Contacts},{Events},{WorkerStep:F5},{WorkerReport:F5},{Publish:F5},{WorkerQueue:F5},{ReadyToPoll:F5},{ReportAge:F5},{Native.cpuMainThreadPresentWaitTime:R},{(ulong)Native.cpuTimePresentCalled},{(ulong)Native.cpuTimeFrameComplete}"));
             }
         }
 
@@ -115,7 +115,7 @@ namespace Crossing
             var bytes = history.Encode();
             File.WriteAllBytes(Path.Combine(Setting("OUTPUT"), $"cycle-{cycle}.rcm"), bytes);
             receipts.WriteLine(FormattableString.Invariant(
-                $"{cycle},{history.StartTick},{history.EndTick},{live.Applied},{live.Winner},{watchPov},{live.SpeedTenths},{history.Staged},{workload.Controller},{workload.Decisions},{workload.Controllers},{workload.Moved(full)},{workload.EventDelta(full)},{workload.Mobile(full)},{history.FinalFingerprint},{workload.FullDigest(full)},{workload.CanonicalHash},{WatchDigest(bytes)}"));
+                $"{cycle},{history.StartTick},{history.EndTick},{live.Applied},{live.Winner},{watchPov},{live.SpeedTenths},{history.Staged},{workload.Controller},{workload.Decisions},{workload.Controllers},{workload.Moved(full)},{workload.EventDelta(full)},{live.WorkloadDamage},{workload.Mobile(full)},{history.FinalFingerprint},{workload.FullDigest(full)},{workload.CanonicalHash},{WatchDigest(bytes)}"));
             receipts.Flush();
             audienceCapture = null;
             journal.Dispose();
@@ -156,7 +156,8 @@ namespace Crossing
                     Setting("VIEW") is "west" or "east" || int.Parse(Setting("WARMUP_TICKS")) != ticks)
                     throw new InvalidDataException("A staged workload needs dedicated live cycles.");
                 workload = RidgeWatchWorkload.Read(source, int.Parse(Setting("ACTIVE")), int.Parse(Setting("SEATS")), ticks);
-                if (workload.SourceSha256 != Setting("SOURCE_SHA256") || workload.CanonicalHash != Setting("CANONICAL_HASH"))
+                if (workload.SourceSha256 != Setting("SOURCE_SHA256") || workload.CanonicalHash != Setting("CANONICAL_HASH") ||
+                    workload.Damage != long.Parse(Setting("EXPECTED_DAMAGE")))
                     throw new InvalidDataException("The staged input changed.");
             }
             else
@@ -190,13 +191,16 @@ namespace Crossing
             var cameras = GetComponentsInChildren<Camera>(true).OrderBy(c => c.depth).ToArray();
             var request = new RenderPipeline.StandardRequest();
             // Batch players need explicit URP submissions, including reflection cameras.
-            void Submit()
+            void Submit() => SubmitCameras(null);
+            void SubmitCameras(GpuClock? clock)
             {
                 foreach(var camera in cameras)
                 {
                     if(!camera.enabled || !camera.targetTexture) continue;
                     request.destination = camera.targetTexture;
+                    clock?.Mark(camera, false);
                     RenderPipeline.SubmitRenderRequest(camera, request);
+                    clock?.Mark(camera, true);
                 }
             }
             void Render() { LateUpdate(); Submit(); }
@@ -235,6 +239,7 @@ namespace Crossing
                 int warmup = int.Parse(Setting("WARMUP_TICKS"));
                 if (Setting("VERIFY_LIVE_ISSUES") == "1")
                     foreach (var frame in VerifyLiveIssues(folder, board, starts, speed, Render)) yield return frame;
+                using var clock = GpuClock.Open(folder, lens, ridge!.EffectMirror);
                 var timing = new FrameTiming[1];
                 // Reserve the entire cycle at the requested frame rate, with
                 // one second for startup. Formatting during play stalls the
@@ -246,14 +251,14 @@ namespace Crossing
                 using var draws = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Draw Calls Count");
                 using var triangles = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Triangles Count");
                 using var receipts = workload == null ? null : new StreamWriter(Path.Combine(folder, "workload.csv"));
-                receipts?.WriteLine("cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,moved,events,mobile,finalFingerprint,fullHash,canonicalHash,recordingSha256");
+                receipts?.WriteLine("cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,moved,events,damage,mobile,finalFingerprint,fullHash,canonicalHash,recordingSha256");
                 using (var states = new StreamWriter(Path.Combine(folder, "seats.csv")))
                 using (var memory = new StreamWriter(Path.Combine(folder, "memory.csv")))
                 using (var frames = new StreamWriter(Path.Combine(folder, "frames.csv")))
                 {
                     states.WriteLine("cycle,tick,winner,seat,hash");
                     memory.WriteLine("cycle,stage,tick,allocated,reserved,monoUsed,collections");
-                    frames.WriteLine("cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,draws,triangles,stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs,workerQueueMs,readyToPollMs,reportAgeMs");
+                    frames.WriteLine("cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,draws,triangles,stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs,workerQueueMs,readyToPollMs,reportAgeMs,presentWaitMs,presentCalledStamp,completeStamp");
                     // Cycle zero warms shaders and caches. No forced collections.
                     for (int cycle = 0; cycle <= cycles; cycle++)
                     {
@@ -303,15 +308,15 @@ namespace Crossing
                         MemoryPoint(memory, cycle, "open", watch.Tick);
                         while (watch.Tick < target && watch.Winner < 0)
                         {
+                            clock?.Begin(cycle, used);
                             double begin = Time.realtimeSinceStartupAsDouble;
                             WatchUpdate();
                             double updated = Time.realtimeSinceStartupAsDouble;
                             LateUpdate();
                             double prepared = Time.realtimeSinceStartupAsDouble;
-                            Submit();
+                            SubmitCameras(clock);
                             double submittedAt = Time.realtimeSinceStartupAsDouble;
-                            FrameTimingManager.CaptureFrameTimings();
-                            bool valid = FrameTimingManager.GetLatestTimings(1, timing) == 1;
+                            bool valid = RidgeWorkload.ReadTiming(timing);
                             samples[used++] = new FrameSample
                             {
                                 Frame = Time.frameCount, Tick = watch.Tick, Wall = Time.realtimeSinceStartupAsDouble,
@@ -353,6 +358,8 @@ namespace Crossing
                         frames.Flush();
                     }
                 }
+                if (clock != null)
+                    foreach (var wait in clock.Finish(int.Parse(Setting("TIMEOUT")))) yield return wait;
                 if (!RidgeOutput.Observed) throw new InvalidOperationException("No observed Watch scene dimensions.");
                 DescribeDevice("end", texture);
             }

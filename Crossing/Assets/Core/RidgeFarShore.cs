@@ -236,7 +236,8 @@ namespace Crossing
             int radius=RidgeActions.ShopVision(sides[seat],works[seat],Config,fullDay?0:Tick);
             if(radius==0) return false;
             var p=works[seat].Point(layout,BankOf(seat));
-            return RidgeActions.FarNear(x,y,p.X,p.Y,radius) && CurrentPassages.FireLine(p.X,p.Y,x,y);
+            return RidgeActions.FarNear(x,y,p.X,p.Y,radius) &&
+                (ProposalTerrain(seat) ?? CurrentPassages).FireLine(p.X,p.Y,x,y);
         }
 
         private bool Surveyed(int seat,int x,int y)

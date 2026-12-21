@@ -14,13 +14,13 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        private static readonly ConditionalWeakTable<Duel,Action<int>> observers = new();
-        partial void PreparedViewer(int seat)
+        private static readonly ConditionalWeakTable<Duel,Action<int,DuelView>> observers = new();
+        partial void PreparedViewer(int seat,DuelView report)
         {
-            if(observers.TryGetValue(this,out var prepared)) prepared(seat);
+            if(observers.TryGetValue(this,out var prepared)) prepared(seat,report);
         }
 
-        internal DuelView[] CheckedCut(Action<int> prepared)
+        internal DuelView[] CheckedCut(Action<int,DuelView> prepared)
         {
             observers.Add(this,prepared);
             try { return WatchReports(true); }
@@ -78,17 +78,27 @@ namespace Crossing
             Scenario.Audience(game);
             int writer=Environment.CurrentManagedThreadId;
             int workers=0;
-            DuelView[] Compare(string label)
+            DuelView[] Compare(string label,bool fault=false)
             {
                 var saved=game.SaveState();
-                var serial=game.WatchReports(false);
                 var seen=new int[count];
-                var prepared=game.CheckedCut(seat=>
+                DuelView? failed=null;
+                var prepared=game.CheckedCut((seat,report)=>
                 {
-                    Interlocked.Increment(ref seen[seat]);
+                    int attempt=Interlocked.Increment(ref seen[seat]);
                     if(Environment.CurrentManagedThreadId!=writer) Interlocked.Increment(ref workers);
+                    if(fault && seat==0 && attempt==1)
+                    {
+                        failed=report;
+                        report.Stock=int.MinValue;
+                        throw new InvalidOperationException("fault after writing a private report");
+                    }
                 });
-                Require(seen.All(x=>x==1) && prepared.Length==count+1 &&
+                if(fault)
+                    Require(seen[0]==2 && failed!=null && failed!=prepared[1] &&
+                        failed.Units.All(c=>c.Sighting==0),"Failed viewer was reused or published");
+                var serial=game.WatchReports(false);
+                Require(seen.All(x=>x==1 || fault && x==2) && prepared.Length==count+1 &&
                     prepared[0].PublicAudience && !prepared.Skip(1).Any(r=>r.PublicAudience),
                     $"Wrong audience set at {label}");
                 for(int i=0;i<prepared.Length;++i)
@@ -142,18 +152,21 @@ namespace Crossing
             Require(!PrivateRows(leak) && PrivateRows(reader),"Missed a private row alias");
 
             game.StageObservedTransfer(newOwner,id);
-            bool rejected=false;
-            try
+            var savedAfterTransfer=game.SaveState();
+            foreach(bool fatal in new[]{false,true})
             {
-                game.CheckedCut(seat=>
+                var failed=new System.Collections.Concurrent.ConcurrentBag<DuelView>();
+                RejectPreparation(fault=>game.CheckedCut((seat,report)=>
                 {
-                    if(seat==count-1) throw new InvalidOperationException("publication control");
-                });
+                    failed.Add(report);
+                    fault(seat);
+                }),fatal);
+                Require(savedAfterTransfer.SequenceEqual(game.SaveState()) &&
+                    failed.All(v=>v.Units.All(c=>c.Sighting==0)) &&
+                    before.SequenceEqual(SeatPacket(reader)) && oldOwnerPacket.SequenceEqual(SeatPacket(held[oldOwner+1])),
+                    "Rejected preparation changed authority, published a sighting or rewrote a held view");
             }
-            catch(AggregateException e) when(e.Flatten().InnerExceptions.All(x=>x.Message=="publication control"))
-            { rejected=true; }
-            Require(rejected,"A failed worker published a partial cut");
-            var next=Compare("same-tick transfer");
+            var next=Compare("same-tick transfer",fault:true);
             var changed=next[1].ReportedContact(id)!;
             Require(next[1].Tick==reader.Tick && changed.Seat==newOwner && changed.Sighting!=oldRow.Sighting &&
                 next[newOwner+1].ReportedContact(id)!.Crew.Lineage==id &&
@@ -162,7 +175,7 @@ namespace Crossing
                 oldOwnerPacket.SequenceEqual(SeatPacket(held[oldOwner+1])),
                 "Ownership, sighting or retention crossed the cut");
             Require(workers!=0 || Environment.ProcessorCount==1,"Parallel control never left writer");
-            Console.WriteLine($"PASS {count} viewers, {workers} off-thread projections, serial, direct, withheld, fault, transfer and held packets");
+            Console.WriteLine($"PASS {count} viewers, {workers} off-thread projections, serial, direct, withheld, persistent and fatal faults, single retry, transfer and held packets");
         }
 
         // Two starting workers, continuous fog and no fixture inputs. Shorten

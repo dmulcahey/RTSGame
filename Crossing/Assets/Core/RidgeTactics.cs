@@ -461,7 +461,7 @@ namespace Crossing
             var p=layout.ServicePoint(bank);
             int reach=RidgeTactics.Ambient(Config,fullDay?0:Tick,Config.RelaySight);
             return RidgeSpan(p.X,p.Y,x,y)<=(long)reach*reach &&
-                CurrentPassages.FireLine(p.X,p.Y,x,y);
+                (ProposalTerrain(seat) ?? CurrentPassages).FireLine(p.X,p.Y,x,y);
         }
         private bool SeesFeature(int seat,int id,MapSight sight=default)
         {
@@ -470,11 +470,12 @@ namespace Crossing
             if(RidgeFeature.Relay(id))
                 for(int owner=0;owner<SeatCount;owner++)
                     if(CanSeeThrough(seat,owner) && id==RidgeFeature.Service(BankOf(owner))) return true;
-            var scan=new ObserverScan(this,seat,sight.Near(RidgeFeature.Bounds(layout,id)));
+            var proposal=ProposalTerrain(seat);
+            var scan=new ObserverScan(this,seat,sight.Near(RidgeFeature.Bounds(layout,id)),personal:proposal!=null);
             while(scan.Next(out var u,out _))
             {
                 var p=RidgeFeature.Point(layout,id,u.X,u.Y);
-                if(GroundSight(u,p.X,p.Y)) return true;
+                if(GroundSight(u,p.X,p.Y,proposal:proposal)) return true;
             }
             return false;
         }

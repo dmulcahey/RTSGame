@@ -203,15 +203,23 @@ namespace Crossing
         // Paired recordings specify two interleaved creation streams. The
         // stream never answers an ownership query or changes on transfer.
         // All simultaneous deployments have one monotone sequence.
-        private int AllocateId(int creator)
+        private ref int PendingId(int creator)
         {
-            int stream=Participants.Paired ? creator : 0;
-            int id=nextId[stream];
+            ref int id=ref nextId[Participants.Paired ? creator : 0];
             if(id<=0 || id>int.MaxValue-nextId.Length)
                 throw new InvalidOperationException("Actor identity exhausted.");
-            nextId[stream]=id+nextId.Length;
+            return ref id;
+        }
+
+        private int CommitId(ref int pending)
+        {
+            int id=pending;
+            pending=id+nextId.Length;
             return id;
         }
+
+        // Deliberately reserved opening slots consume an ID without an actor.
+        private int AllocateId(int creator) => CommitId(ref PendingId(creator));
 
         internal int FoundingId(int seat) => RidgeHomestead.InitialHQ(seat,Participants.Paired);
 
@@ -352,7 +360,7 @@ namespace Crossing
             // The host admits only readiness or surrender at tick zero.
             // The AI's first economic orders use the same live tick.
             if (Tick == 0) BotOrder(seat, new Directive(Maneuver.Commit, 1));
-            else if (Config.AIDue(Tick)) RidgeThink(View(seat));
+            else if (Config.AIDue(Tick)) RidgeThink(ControllerView(seat));
         }
     }
 }

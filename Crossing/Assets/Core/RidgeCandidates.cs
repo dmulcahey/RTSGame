@@ -1100,16 +1100,18 @@ namespace Crossing
             private readonly bool fullDay;
             private CandidateRows scan;
 
-            internal ObserverScan(Duel game,int seat,MapSight sight,bool fullDay=false)
+            internal ObserverScan(Duel game,int seat,MapSight sight,bool fullDay=false,bool personal=false)
             {
                 this.game=game;
                 this.seat=seat;
                 this.fullDay=fullDay;
                 // A live daylight test must not inherit the shorter night horizon.
-                grid=fullDay ? null : sight.Grid;
+                // A personal rehearsal must not borrow the team's observers.
+                grid=fullDay || personal ? null : sight.Grid;
                 // A single source owner can use the ordered seat list. A union
                 // must visit the global roster once to preserve exact order.
-                team=grid==null && game.SightMask(seat)==(1<<seat) ? game.units.ForSeat(seat).Actors : null;
+                team=grid==null && (personal || game.SightMask(seat)==(1<<seat))
+                    ? game.units.ForSeat(seat).Actors : null;
                 scan=grid==null ? new CandidateRows(default,team?.Count ?? game.units.Count) :
                     new CandidateRows(sight.Rows,game.units.Count,grid.ExcludeObservers(seat),sight.Window);
             }

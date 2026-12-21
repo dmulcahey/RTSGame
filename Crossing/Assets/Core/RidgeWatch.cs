@@ -428,23 +428,7 @@ namespace Crossing
         internal void WatchTick(bool reversed=false)
         {
             if(Winner>=0)return;
-            if(Tick==0 || Config.AIDue(Tick))
-            {
-                // Opening deployments use the usual Think path. Later,
-                // take every eligible decision input before applying any
-                // orders. Paired Watch has always driven both opponents.
-                var inputs=Tick==0 ? Array.Empty<DuelView>() : new DuelView[SeatCount];
-                int count=0;
-                for(int i=0;i<SeatCount;++i)
-                {
-                    int seat=reversed ? SeatCount-1-i : i;
-                    if(!InPlay(seat) || !Participants.Paired && Participants[seat].Controller!=RidgeController.Computer)
-                        continue;
-                    if(Tick==0) Think(seat);
-                    else inputs[count++]=View(seat);
-                }
-                for(int i=0;i<count;++i) RidgeThink(inputs[i]);
-            }
+            ThinkControllers(watch:true,reversed:reversed);
 #if CROSSING_PROBE
             Probe.StepBoundary(Tick);
 #endif
@@ -466,6 +450,11 @@ namespace Crossing
         private void AudienceEvent(Unit source,Unit target,int damage,bool lethal,int repair)
         {
             if(audience==null)return;
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+            // One post-protection impact before seat redaction and history
+            // expiry. The same channel carries repairs with zero damage.
+            if(damage>0) WatchDamage+=damage;
+#endif
             var hit=damage>0 ? AimCentre(source,target) : (X:target.MapX,Y:target.MapY);
             WatchRecord(RidgeWatch.All,new BattleEvent {
                 Tick=Tick, Serial=++audienceSerial, Source=source.Id, Target=target.Id,
@@ -491,12 +480,12 @@ namespace Crossing
             {
                 var eyes=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
                 reports[seat+1]=PrepareView(seat,false,opening,true,eyes,cut);
-                PreparedViewer(seat);
+                PreparedViewer(seat,reports[seat+1]);
             }
 
             // Without a shared index small games keep the direct path.
             if(parallel ?? (sensors!=null && Environment.ProcessorCount>1))
-                System.Threading.Tasks.Parallel.For(0,SeatCount,Prepare);
+                RidgePreparation.Run(SeatCount,Prepare,()=>Array.Clear(reports,1,SeatCount));
             else for(int seat=0;seat<SeatCount;++seat) Prepare(seat);
             reports[0]=PrepareView(0,true,false,true,default,cut);
             for(int i=0;i<reports.Length;++i)
@@ -506,7 +495,7 @@ namespace Crossing
             return reports;
         }
 
-        partial void PreparedViewer(int seat);
+        partial void PreparedViewer(int seat,DuelView report);
 
         internal DuelView WatchReport(int pov)
         {

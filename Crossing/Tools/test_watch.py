@@ -370,10 +370,10 @@ class WorkloadTests(unittest.TestCase):
         self.reference(self.maximum)
 
     def reference(self, seats, ticks=2):
-        self.ref = dict(version=1, active=100, seats=seats, paired=False, staged=True, controller="Computer",
+        self.ref = dict(version=2, active=100, seats=seats, paired=False, staged=True, controller="Computer",
                         startTick=1, endTick=ticks+1, firstApplied=0, applied=seats+1, decisions=seats, controllers=1,
                         seed=68231, survey=1, rate=30, board="1111BBBB", rules="2222CCCC",
-                        winner=-1, draw=self.maximum+1, moved=80, events=seats, mobile=99,
+                        winner=-1, draw=self.maximum+1, moved=80, events=seats, damage=2**31, mobile=99,
                         sourceSha256=watch.digest(self.source), canonicalHash="A"*64, fullHash="B"*64,
                         openingFingerprint="C"*64, finalFingerprint="D"*64,
                         seatsHash=[f"{i:064X}" for i in range(seats)])
@@ -404,6 +404,7 @@ class WorkloadTests(unittest.TestCase):
         for key, value in (("version", True), ("paired", True), ("staged", 1), ("startTick", 0),
                            ("firstApplied", 1), ("endTick", 1), ("applied", 0), ("controller", "Human"),
                            ("decisions", 0), ("controllers", -1), ("sourceSha256", "0"*64), ("events", 0),
+                           ("version", 1), ("damage", True), ("damage", -1), ("damage", 2**31*self.maximum),
                            ("moved", 0), ("mobile", 1), ("fullHash", "b"*64), ("seats", self.maximum+1),
                            ("seatsHash", self.ref["seatsHash"][:-1]), ("seatsHash", ["A"*64]*self.maximum),
                            ("rate", False), ("draw", self.maximum-1), ("winner", self.maximum)):
@@ -418,6 +419,14 @@ class WorkloadTests(unittest.TestCase):
         self.manifest.unlink()
         self.reject()
 
+    def test_workload_rejects_repairs_alone_and_missing_damage(self):
+        self.assertGreater(self.ref["events"], 0)
+        self.manifest.write_text(json.dumps(dict(self.ref, damage=0)))
+        self.assertIn("positive combat damage", self.reject())
+        del self.ref["damage"]
+        self.manifest.write_text(json.dumps(self.ref))
+        self.assertIn("schema", self.reject())
+
     def test_workload_dry_run_pins_source_and_reference_without_a_player(self):
         with patch("sys.argv", ["watch.py", *self.command, "--dry-run"]), patch.object(watch, "capture") as run, \
                 patch.object(watch, "check_player") as player, redirect_stdout(io.StringIO()):
@@ -430,6 +439,7 @@ class WorkloadTests(unittest.TestCase):
         self.assertEqual(env["CROSSING_WATCH_WORKLOAD"], str(self.source.resolve()))
         self.assertEqual(env["CROSSING_WATCH_SOURCE_SHA256"], watch.digest(self.source))
         self.assertEqual(env["CROSSING_WATCH_CANONICAL_HASH"], self.ref["canonicalHash"])
+        self.assertEqual(env["CROSSING_WATCH_EXPECTED_DAMAGE"], str(self.ref["damage"]))
         self.assertNotIn("CROSSING_WATCH_SEED", env)
         self.assertEqual(watch.bind_workload(args, self.folder), self.ref)
         for item in (self.source, self.manifest, self.folder / "workload.json"):
@@ -451,7 +461,7 @@ class WorkloadTests(unittest.TestCase):
         self.features = live_capture(folder, args, " ".join(f"{k}={v}" for k, v in fields.items()))
         states = ["cycle,tick,winner,seat,hash"]
         receipts = ["cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,"
-                    "moved,events,mobile,finalFingerprint,fullHash,canonicalHash,recordingSha256"]
+                    "moved,events,damage,mobile,finalFingerprint,fullHash,canonicalHash,recordingSha256"]
         memory = ["cycle,stage,tick,allocated,reserved,monoUsed,collections"]
         frames = ["cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,"
                   "stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs,workerQueueMs,readyToPollMs,reportAgeMs"]
@@ -460,7 +470,7 @@ class WorkloadTests(unittest.TestCase):
             path = folder / f"cycle-{cycle}.rcm"
             path.write_bytes(b"synthetic archive compressed by another runtime")
             states.extend(f"{cycle},{end},-1,{seat},{packet}" for seat, packet in enumerate(ref["seatsHash"]))
-            receipts.append(f"{cycle},1,{end},{ref['applied']},-1,{pov},10,True,Computer,{args.seats},1,80,{args.seats},99,"
+            receipts.append(f"{cycle},1,{end},{ref['applied']},-1,{pov},10,True,Computer,{args.seats},1,80,{args.seats},{ref['damage']},99,"
                             f"{ref['finalFingerprint']},{ref['fullHash']},{ref['canonicalHash']},{watch.digest(path)}")
             memory.extend(f"{cycle},{stage},{tick},100,200,20,0"
                           for stage, tick in (("open", 1), ("active", end), ("idle", 0)))
@@ -548,6 +558,29 @@ class WorkloadTests(unittest.TestCase):
         path.write_text(path.read_text().replace("peak=0.13", "peak=0.25"))
         with self.assertRaisesRegex(ValueError, "raw inputs"):
             watch_defaults.compare(fixed, defaults)
+
+    def test_metal_tag_request_requires_matching_complete_raw_pair(self):
+        args = self.stage("all")
+        def check():
+            return watch.live_result(self.folder, args, "player")
+        trace = self.folder / "metal.csv"
+        info = self.folder / "gpu-info.json"
+        trace.write_text("unrequested")
+        with self.assertRaisesRegex(ValueError, "unexpected Metal trace"):
+            check()
+        invocation = self.folder / "invocation.json"
+        request = json.loads(invocation.read_bytes())
+        request["environment"]["CROSSING_GPU_TAGS"] = "1"
+        invocation.write_text(json.dumps(request))
+        with self.assertRaisesRegex(ValueError, "Missing .*gpu-info.json"):
+            check()
+        info.write_text("{}")
+        with patch.object(watch.watch_graphics, "clock", return_value={"events": 4}) as verify:
+            result = check()
+            verify.assert_called_once_with(self.folder, result["player"], args.cycles)
+            self.assertEqual(result["taggedBuffers"], {"events": 4})
+            for path in (info, trace):
+                self.assertEqual(result["files"][path.name], watch.digest(path))
 
     def test_recorded_defaults_need_complete_matching_device_evidence(self):
         args = self.stage("all", "--configuration", "defaults")

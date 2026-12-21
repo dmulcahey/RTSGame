@@ -1,7 +1,6 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
-using System.Threading.Tasks;
 
 namespace Crossing
 {
@@ -116,12 +115,18 @@ namespace Crossing
 
         partial void CountGradeProbe();
 
+        // A private rehearsal has just one set of eyes and one proposed
+        // terrain layer. The physical map still checks simultaneous conflicts.
+        // The last commit activates physical sight before the first step.
+        private RidgeMap? ProposalTerrain(int seat) =>
+            Tick==0 && layout.FreePlacement && !BothReady ? TravelFor(seat) : null;
+
         // The grade bonus is nonnegative and capped at one full rise.
         // Only points between the two radii need the terrain profile.
         private bool GroundSight(Unit o,int x,int y,int cap=int.MaxValue) =>
             GroundSight(new SensorOrigin(o.MapX,o.MapY,FieldSight(o)),x,y,cap);
 
-        private bool GroundSight(SensorOrigin o,int x,int y,int cap=int.MaxValue)
+        private bool GroundSight(SensorOrigin o,int x,int y,int cap=int.MaxValue,RidgeMap? proposal=null)
         {
             CountSensorProbe();
             int ox=o.X,oy=o.Y;
@@ -130,7 +135,7 @@ namespace Crossing
             var range=new RidgeTactics.SightRange(Config,o.Sight);
             bool within=range.Contains(layout,ox,oy,x,y,distance,out bool sampled);
             if(sampled) CountGradeProbe();
-            return within && CurrentPassages.FireLine(ox,oy,x,y);
+            return within && (proposal ?? CurrentPassages).FireLine(ox,oy,x,y);
         }
 
         private bool SeesPoint(int seat,int x,int y,MapSight sight) =>
@@ -140,9 +145,10 @@ namespace Crossing
         {
             if(!InPlay(seat)) return false;
             if (!Config.Fog) return true;
-            var scan=new ObserverScan(this,seat,observers);
+            var proposal=ProposalTerrain(seat);
+            var scan=new ObserverScan(this,seat,observers,personal:proposal!=null);
             while(scan.Next(out var observer,out int i))
-                if(GroundSight(observer,x,y))
+                if(GroundSight(observer,x,y,proposal:proposal))
                 {
                     if(target>0) observers.Grid?.Suggest(target,i);
                     return true;
@@ -547,7 +553,7 @@ namespace Crossing
         // receive only numeric requests, precomputed surfaces and the
         // read-only spatial index. They never see orders, private reports,
         // visibility hints, hit points or the mutable roster.
-        private sealed class Engagements
+        private sealed partial class Engagements
         {
             private readonly struct Pose
             {
@@ -661,7 +667,7 @@ namespace Crossing
                 }
                 work.RemoveRange(ready,work.Count-ready);
                 int blocks=(ready+CandidateGrid.MinRoster-1)/CandidateGrid.MinRoster;
-                if(blocks>1 && !serial) Parallel.For(0,blocks,Evaluate);
+                if(blocks>1 && !serial) RidgePreparation.Run(blocks,Evaluate,Discard);
                 else for(int i=0;i<blocks;i++) Evaluate(i);
 
                 if(!Current(game)) throw new InvalidOperationException("The firing roster changed during preparation.");
@@ -673,6 +679,15 @@ namespace Crossing
                 }
                 return true;
             }
+
+            private void Discard()
+            {
+                // Deferred picks are writer decisions. Only jobs in work
+                // belong to the workers. Keep the same poses and deadlines.
+                foreach(var job in work) picks[job.Slot]=default;
+            }
+
+            partial void PreparedBlock(int block);
 
             private void Evaluate(int block)
             {
@@ -707,6 +722,7 @@ namespace Crossing
                     }
                     picks[job.Slot]=new Pick(best,hit,empty && job.Search==job.Reach);
                 }
+                PreparedBlock(block);
             }
 
             internal bool Current(Duel game)
@@ -729,6 +745,8 @@ namespace Crossing
             {
                 count=0;
                 terrain=null;
+                grid=null!;
+                work.Clear();
                 surfaces.Clear();
             }
         }
@@ -748,10 +766,12 @@ namespace Crossing
 
         private void RidgeCombat()
         {
-            PrepareCandidates(RidgePhase.Combat);
-            var prepared=PrepareEngagements();
-            try { ResolveVolley(prepared); }
-            finally { prepared?.Release(); }
+            try
+            {
+                PrepareCandidates(RidgePhase.Combat);
+                ResolveVolley(PrepareEngagements());
+            }
+            finally { engagements?.Release(); }
         }
 
         private void ResolveVolley(Engagements? prepared)

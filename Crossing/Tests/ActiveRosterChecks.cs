@@ -8,6 +8,32 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        // Stage one paid repair and, optionally, one ready patrol. Every
+        // other weapon starts cooling down for the duration of the control.
+        // After this cut only Watch drives the decisions, service and volley.
+        internal void StageWatchDamageControl(bool fire,int duration)
+        {
+            using var edit=new Scenario.Edit(this);
+            foreach(var actor in units)
+                if(actor.Damage>0) actor.Cooldown=actor.Period=duration+1;
+            if(fire) units.Where(u=>u.Kind==Hull.Patrol)
+                .OrderBy(u=>Math.Abs(u.MapX-RidgeLayout.OriginX)).First().Cooldown=0;
+            var site=units.First(u=>u.Kind==Hull.Base);
+            var worker=units.Where(u=>u.Seat==site.Seat && u.Kind==Hull.Worker)
+                .OrderBy(u=>Distance2(u,site.X,site.Y)).First();
+            var point=SiteOf(site).WorkFrontage(CurrentPassages).First(p=>
+                RidgeConvoy.Fits(CurrentPassages,worker.Kind,p.X,p.Y) &&
+                !Assigned(worker,p.X,p.Y) && units.All(u=>u==worker || !RidgeStats.Mobile(u.Kind) ||
+                    Distance2(u,p.X,p.Y)>=(long)Gap(worker,u)*Gap(worker,u)));
+            worker.X=point.X;
+            worker.Y=point.Y;
+            RidgeStop(worker);
+            site.Health--;
+            InvalidateDerived();
+            if(!RepairReach(worker,site) || !Apply(site.Seat,new Directive(Maneuver.Repair,worker.Id,site.Id)))
+                throw new InvalidDataException("Could not stage a real repair order.");
+        }
+
         // A staged cut begins after the real simultaneous deployment. Keep the
         // headquarters, leads, guards and harvesters. No actor or order is
         // injected once the recording starts.
@@ -165,13 +191,13 @@ namespace Crossing
             // audience before the first step so their event streams agree.
             game.OpenAudience();
             game.WatchTick();
-            int openingShots=game.WatchSerial(RidgeWatch.All);
+            long openingDamage=game.WatchDamage;
             game.StageWatchRoster(active);
             using var recording=Scenario.Record(game,watch:true);
             for(int i=0;i<ticks && game.Winner<0;i++) game.WatchTick();
             var match=recording.Capture();
             Require(match.StagedAtStart && match.StartTick==1 && match.EndTick-match.StartTick==ticks &&
-                game.WatchSerial(RidgeWatch.All)>openingShots && match.Inputs.All(i=>
+                game.WatchDamage>openingDamage && match.Inputs.All(i=>
                     i.Origin is InputOrigin.Controller or InputOrigin.Decision),
                 "Staged Watch stopped early, had no combat or accepted a non-AI input.");
             return match;
@@ -181,12 +207,12 @@ namespace Crossing
         {
             var full=end.WatchReport(RidgeWatch.All);
             return new {
-                version=1,active=workload.Active,seats=workload.SeatCount,rate=Duel.Rate,
+                version=2,active=workload.Active,seats=workload.SeatCount,rate=Duel.Rate,
                 startTick=workload.StartTick,endTick=workload.EndTick,firstApplied=0,applied=workload.InputCount,
                 decisions=workload.Decisions,controllers=workload.Controllers,seed=workload.Seed,survey=workload.Survey,
                 board=workload.Board,rules=workload.Rules,staged=workload.Staged,paired=workload.Paired,
                 controller=workload.Controller,winner=workload.Winner,draw=RidgeOutcome.Draw,
-                moved=workload.Moved(full),events=workload.EventDelta(full),mobile=workload.Mobile(full),
+                moved=workload.Moved(full),events=workload.EventDelta(full),damage=workload.Damage,mobile=workload.Mobile(full),
                 sourceSha256=workload.SourceSha256,canonicalHash=workload.CanonicalHash,
                 openingFingerprint=workload.OpeningFingerprint,finalFingerprint=workload.FinalFingerprint,
                 fullHash=workload.FullDigest(full),seatsHash=Enumerable.Range(0,workload.SeatCount)
@@ -214,6 +240,52 @@ namespace Crossing
             return true;
         }
 
+        private static void WatchDamageWindow(RecordedMatch original,int active,int seats)
+        {
+            int ticks=BattleEvent.Lifetime+1;
+            foreach(bool fire in new[]{false,true})
+            {
+                var game=original.Fork(original.StartTick,0);
+                game.StageWatchDamageControl(fire,ticks);
+                var opening=game.WatchReport(RidgeWatch.All);
+                using var recording=Scenario.Record(game,watch:true);
+                game.WatchTick();
+                var first=game.WatchReport(RidgeWatch.All);
+                long hit=first.Events.Where(e=>e.Tick>opening.Tick).Sum(e=>(long)e.Damage);
+                Require((hit>0)==fire,"Unexpected opening volley.");
+                for(int i=1;i<ticks;i++) game.WatchTick();
+                var final=game.WatchReport(RidgeWatch.All);
+                Require(final.Tick==opening.Tick+ticks && final.Events.All(e=>e.Damage==0) &&
+                    final.Events.Any(e=>e.Repaired>0) && game.WatchDamage==hit &&
+                    final.EventSerial>opening.EventSerial &&
+                    final.Units.Any(u=>opening.Units.Any(v=>u.Id==v.Id && (u.X!=v.X || u.Y!=v.Y))),
+                    $"Expected a moving roster, a paid repair and no surviving combat cue at {final.Tick}, " +
+                    $"recorded {final.EventSerial-opening.EventSerial} events, {game.WatchDamage} damage and " +
+                    $"{final.Events.Sum(e=>e.Repaired)} repaired.");
+                var bytes=recording.Capture().Encode();
+                if(!fire)
+                {
+                    RejectRecording(()=>RidgeWatchWorkload.Read(bytes,active,seats,ticks),
+                        "a moving repair-only roster as combat");
+                    continue;
+                }
+                var control=RidgeWatchWorkload.Read(bytes,active,seats,ticks);
+                var live=control.Open(out var journal);
+                using var owner=journal;
+                live.PollLive((ticks*1_000_000L+Duel.Rate-1)/Duel.Rate);
+                while(live.Tick<control.EndTick)
+                {
+                    live.DrainLive();
+                    Require(live.PollLive(1)>0,"Stalled long workload control.");
+                }
+                control.Validate(live,journal);
+                Require(control.Damage==hit && live.WorkloadDamage==hit &&
+                    live.Observe(RidgeWatch.All).Events.All(e=>e.Damage==0),
+                    "A combat hit expired from workload evidence.");
+                Console.WriteLine($"PASS positive damage {hit} after {ticks} ticks and repair-only rejection.");
+            }
+        }
+
         internal static void ActiveRosterChecks()
         {
             const int active=100,ticks=2;
@@ -232,6 +304,7 @@ namespace Crossing
                 var bytes=ActiveRoster(active,participants,ticks).Encode();
                 var history=RecordedMatch.Read(bytes);
                 history.Verify();
+                if(participants==RidgeCapacity.PairedSeats) WatchDamageWindow(history,active,participants);
                 RejectRecording(()=>RecordedMatch.Decode(bytes),"staged Watch player import");
                 RejectRecording(()=>new RidgeWatch(history),"staged ordinary Watch");
                 var opening=history.Window(history.StartTick,history.StartTick,0,0);
@@ -307,7 +380,9 @@ namespace Crossing
                 var full=end.WatchReport(RidgeWatch.All);
                 string observed=workload.FullDigest(after);
                 Require(observed==workload.FullDigest(full) && workload.Moved(after)>0 &&
-                    workload.EventDelta(after)>0 && workload.Mobile(after)>=workload.Moved(after),
+                    workload.EventDelta(after)>0 && workload.Mobile(after)>=workload.Moved(after) &&
+                    workload.Damage==after.Events.Where(e=>e.Tick>initial.Tick).Sum(e=>(long)e.Damage) &&
+                    watch.WorkloadDamage==workload.Damage,
                     "Full worker observation diverged or is idle.");
                 RejectRecording(()=>workload.FullDigest(watch.Observe(0)),"private seat as Full");
                 var incomplete=full.WithEvents(full.Events);

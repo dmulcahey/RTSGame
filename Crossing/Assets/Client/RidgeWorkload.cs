@@ -34,11 +34,37 @@ namespace Crossing
             internal int Level;
             private double held;
             private int priorSignal;
+            private double missing,previousMs;
             internal void Configure(int maximum)
             {
                 Level=Math.Min(Level,maximum);
                 held=0;
                 priorSignal=0;
+                missing=previousMs=0;
+            }
+            internal void Timed(Local settings,double elapsed,double ms,bool high,bool low,int maximum)
+            {
+                // Missing and repeated timestamps carry no vote. Preserve a
+                // partial streak for less than one recovery window, but never
+                // give one endpoint more than the ordinary sample cap.
+                double interval=missing+elapsed;
+                if (elapsed<=0 || interval>=settings[Local.Restore]/1000d)
+                {
+                    Configure(maximum);
+                    interval=elapsed;
+                }
+                if (ms<=0)
+                {
+                    missing=interval;
+                    return;
+                }
+                // Sparse work longer than the gap cannot establish distinct
+                // non-overlapping intervals. Do not bridge such observations.
+                if (missing>0 && Math.Max(previousMs,ms)>interval*1000d) Configure(maximum);
+                double cap=settings[Local.SampleCap]/1000d;
+                Poll(settings,Math.Min(elapsed,cap),Math.Min(interval,cap),high,low,maximum);
+                previousMs=ms;
+                missing=0;
             }
             internal void Poll(Local settings,double dt,double interval,bool high,bool low,int maximum)
             {
@@ -62,6 +88,38 @@ namespace Crossing
                 }
                 else held=0;
             }
+        }
+
+        // Watch and the live controller may inspect the same Unity frame.
+        // Capture once on the main thread, sharing even a missing result.
+        internal struct TimingCache
+        {
+            private int frame;
+            private bool read,available;
+            private FrameTiming value;
+            internal bool Read(int current,FrameTiming[] result,Func<FrameTiming[],bool> capture)
+            {
+                if (!read || frame!=current)
+                {
+                    available=capture(result);
+                    value=available ? result[0] : default;
+                    frame=current;
+                    read=true;
+                }
+                result[0]=value;
+                return available;
+            }
+        }
+        private static TimingCache timings;
+        private static readonly Func<FrameTiming[],bool> captureTiming=CaptureTiming;
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetTimings() => timings=default;
+        internal static bool ReadTiming(FrameTiming[] destination) =>
+            timings.Read(Time.frameCount,destination,captureTiming);
+        private static bool CaptureTiming(FrameTiming[] destination)
+        {
+            FrameTimingManager.CaptureFrameTimings();
+            return FrameTimingManager.GetLatestTimings(1,destination)==1;
         }
 
         private readonly Local settings;
@@ -128,6 +186,25 @@ namespace Crossing
         // request line separate so a zero count cannot imply incompatibility.
         private int frames,polls,cpuCount,gpuCount,heatCount,memoryCount,warningCount,powerCount,lowPowerCount,trims;
         private int maxCpu,maxGpu,maxThermal,maxReclaim;
+        private int missingStamp,repeatedStamp,oldStamp,freshStamp,mainRead,renderRead,waitRead,waitExceedsMain,gpuRead,overrun;
+        private void CountTiming(in FrameTiming t)
+        {
+            if (t.frameStartTimestamp==0) { missingStamp++; return; }
+            if (t.frameStartTimestamp==TimingStamp) { repeatedStamp++; return; }
+            if (t.frameStartTimestamp<TimingStamp) { oldStamp++; return; }
+            freshStamp++;
+            if (t.cpuMainThreadFrameTime>0) mainRead++;
+            if (t.cpuRenderThreadFrameTime>0) renderRead++;
+            if (t.cpuMainThreadPresentWaitTime>0) waitRead++;
+            if (t.cpuMainThreadPresentWaitTime>t.cpuMainThreadFrameTime) waitExceedsMain++;
+            if (t.gpuFrameTime>0) gpuRead++;
+            if (t.gpuFrameTime>settings[Local.Reduce]) overrun++;
+        }
+        internal string TimingLog() =>
+            $"Ridge timing fresh={freshStamp} missing={missingStamp} repeated={repeatedStamp} older={oldStamp} "+
+            $"main={mainRead} render={renderRead} wait={waitRead} waitExceedsMain={waitExceedsMain} "+
+            $"gpu={gpuRead} gpuLongerThanReduction={overrun}";
+
         private void CountSamples(bool polled)
         {
             frames++;
@@ -163,6 +240,7 @@ namespace Crossing
             flushed=true;
             Application.quitting-=FlushSamples;
             Debug.Log(SampleLog());
+            Debug.Log(TimingLog());
         }
 #endif
 
@@ -244,6 +322,9 @@ namespace Crossing
             double dt=Math.Min(settings[Local.SampleCap]/1000d,elapsed);
             if (adaptive)
             {
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                CountTiming(timing);
+#endif
                 Timing(timing,out double cpuMs,out double gpuMs);
                 CpuValid=dt>0 && cpuMs>0;
                 GpuValid=dt>0 && gpuMs>0;
@@ -253,8 +334,9 @@ namespace Crossing
                 // A missing channel can neither veto its peer nor recover itself.
                 bool cpuLimited=CpuValid && budget>0 && cpuMs>highMs && (!GpuValid || cpuMs>gpuMs);
                 bool gpuLimited=GpuValid && budget>0 && gpuMs>highMs && (!CpuValid || gpuMs>=cpuMs);
-                cpu.Update(settings,dt,cpuLimited,CpuValid && cpuMs<lowMs,settings[Local.CpuSteps]);
-                gpu.Update(settings,dt,gpuLimited,GpuValid && gpuMs<lowMs,settings[Local.GpuSteps]);
+                double window=budget>0 ? elapsed : 0;
+                cpu.Timed(settings,window,cpuMs,cpuLimited,CpuValid && cpuMs<lowMs,settings[Local.CpuSteps]);
+                gpu.Timed(settings,window,gpuMs,gpuLimited,GpuValid && gpuMs<lowMs,settings[Local.GpuSteps]);
             }
 
             // Poll states last until the next scheduled read. Credit bounded
@@ -321,11 +403,7 @@ namespace Crossing
             if (!adaptive && !memory) return;
             float dt=Time.unscaledDeltaTime;
             FrameTiming timing=default;
-            if (samples!=null)
-            {
-                FrameTimingManager.CaptureFrameTimings();
-                if (FrameTimingManager.GetLatestTimings(1,samples)==1) timing=samples[0];
-            }
+            if (samples!=null && ReadTiming(samples)) timing=samples[0];
             Pressure? read=null;
 #if UNITY_STANDALONE_OSX && !UNITY_EDITOR
             if (monitor!=IntPtr.Zero && (!current || age+dt>=PollInterval))

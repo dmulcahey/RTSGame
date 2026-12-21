@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
+using UnityEngine.Rendering;
 using Local=Crossing.RidgeLocalSettings;
 using Preference=Crossing.RidgeLocalSettings.HdrPreference;
 
@@ -96,6 +97,15 @@ namespace Crossing.Editor
 
         private static void Output(string root)
         {
+            var lo = new Vector2Int(640, 360);
+            var hi = lo * 2;
+            var limits = UpscalerResolutionInfo.Range(lo, hi);
+            Check(RidgeUpscaling.Fits(limits, lo) && RidgeUpscaling.Fits(limits, hi) &&
+                !RidgeUpscaling.Fits(limits, lo - Vector2Int.right) &&
+                !RidgeUpscaling.Fits(limits, hi + Vector2Int.up) &&
+                !RidgeUpscaling.Fits(default, Vector2Int.zero), "temporal size range");
+            Check(RidgeUpscaling.Fits(UpscalerResolutionInfo.Fixed(hi), hi) &&
+                !RidgeUpscaling.Fits(UpscalerResolutionInfo.Fixed(hi), lo), "fixed temporal size");
             var empty=Array.Empty<string>();
             var live=new Local(empty,root);
             var rate=Local.Pacing;

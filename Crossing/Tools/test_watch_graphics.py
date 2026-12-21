@@ -1,3 +1,7 @@
+import csv
+import json
+from pathlib import Path
+import tempfile
 import unittest
 
 import watch_graphics as graphics
@@ -51,3 +55,67 @@ class GraphicsReceipt(unittest.TestCase):
                 graphics.witness(changed, "omit")
         with self.assertRaises(ValueError):
             graphics.witness(dict(data, Mode="reference"), "reference")
+
+
+class MetalClock(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name)
+        self.player = ["unity", "build", "model", "device", "driver", "quality", "size=40x20",
+                       "board", "lobby", "graphics=NativeGraphicsJobs workers=3"]
+        self.info = dict(unity="unity", build="build", device="device", driver="driver", mode="NativeGraphicsJobs",
+                         api="Metal", plugin="IUnityGraphicsMetalV2", renderWidth=40, renderHeight=20, ring=8,
+                         target="Watch RenderTexture", coverage="camera request boundaries only", presentation="unobserved",
+                         requested=True, sealedTrace=True, events=8, polls=3, mirrors=1, pending=0, failed=0)
+        (self.folder / "frames.csv").write_text("cycle,pollFrame\n0,30\n1,61\n1,62\n")
+        self.rows = []
+        for cycle, poll, frame, camera in ((0, 0, 30, "primary"), (1, 0, 61, "mirror"),
+                                           (1, 0, 61, "primary"), (1, 1, 62, "primary")):
+            for edge in ("before", "after"):
+                sample = len(self.rows)
+                # Both cameras and the next poll share a command buffer.
+                # The last edge alone observes a new interval at the same address.
+                start = 10 if sample < 2 else 20 if sample < 7 else 21
+                self.rows.append(dict(serial=sample+1, name=f"cycle{cycle}", stage="sample" if cycle else "settle",
+                                      i=poll, frame=frame, camera=camera, edge=edge, width=40, height=20, phase=4,
+                                      result=1, issued=2, event=3, buffer=3, registry=4, thread=8, mainThread=0,
+                                      unityQueue=1, encoder=1, status=4, error=0, gpuStart=start, gpuEnd=start+0.25,
+                                      complete=start+1))
+
+    def verify(self):
+        (self.folder / "gpu-info.json").write_text(json.dumps(self.info))
+        with (self.folder / "metal.csv").open("w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=graphics.CLOCK_COLUMNS)
+            writer.writeheader()
+            writer.writerows(self.rows)
+        return graphics.clock(self.folder, self.player, 1)
+
+    def test_reused_buffers_and_split_edges(self):
+        result = self.verify()
+        self.assertEqual((3, 1, 1), (result["sameBufferPairs"], result["splitBufferPairs"],
+                                     result["adjacentPollsSharingBuffers"]))
+        self.assertEqual((3, 750.), (result["uniqueTaggedBuffers"], result["observedUnionMs"]))
+        self.assertIsNone(result["fullFrameGpuMs"])
+        self.assertIsNone(result["passCoverage"])
+        self.assertEqual("untested", result["presentation"])
+        self.rows[-1].update(gpuStart=19, gpuEnd=19.25)
+        self.assertIsNone(self.verify()["observedUnionMs"])
+
+    def test_invalid_evidence(self):
+        for obj, changes in ((self.info, dict(requested=False, sealedTrace=False, failed=1, pending=1, mirrors=0,
+                                              polls=True, events=6, mode="Direct", build="old", presentation="verified")),
+                             (self.rows[-1], dict(phase=3, serial=1, i=0, result=-6, registry=10, status=1, unityQueue=0,
+                                                  edge="before", camera="mirror", frame=61, width=2, gpuEnd=1e20,
+                                                  gpuStart="nan", complete="inf"))):
+            for key, value in changes.items():
+                old, obj[key] = obj[key], value
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    self.verify()
+                obj[key] = old
+        self.rows.pop()
+        with self.assertRaisesRegex(ValueError, "camera pair"):
+            self.verify()
+        self.rows.pop()
+        with self.assertRaisesRegex(ValueError, "poll"):
+            self.verify()

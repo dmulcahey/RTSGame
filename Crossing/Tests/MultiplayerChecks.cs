@@ -146,8 +146,88 @@ namespace Crossing
             Console.WriteLine("PASS Three-player FFA, private orders, terminal seat 2, checkpoint, replay and wire");
         }
 
+        // A viewer may hold a committed choice while another participant
+        // still changes a private proposal. Compare both publication paths.
+        private static void ProposalPrivacy()
+        {
+            const int viewer=0, other=1;
+            static void Same(DuelView a,DuelView b,string label)
+            {
+                var x=a.Layout;
+                var y=b.Layout;
+                bool terrain=x.SameSurvey(y) && x.OpenMask==y.OpenMask && x.BuiltMask==y.BuiltMask &&
+                    x.CableMask==y.CableMask && x.ClearedMask==y.ClearedMask &&
+                    x.Structures.SequenceEqual(y.Structures) && x.Supports.SequenceEqual(y.Supports) &&
+                    a.ObservedSeams==b.ObservedSeams && a.Remaining.SequenceEqual(b.Remaining) &&
+                    a.Features.SequenceEqual(b.Features) && a.Passages.SequenceEqual(b.Passages);
+                bool packet=SeatPacket(a).SequenceEqual(SeatPacket(b));
+                Require(terrain && packet,$"{label} changed private survey (terrain={terrain}, packet={packet})");
+            }
+            static DuelView Preview(Duel d)
+            {
+                var direct=d.View(viewer);
+                d.CheckViewerRows(direct);
+                var batch=d.WatchReports()[RidgeWatch.Index(viewer,d.SeatCount)];
+                Same(direct,batch,"Batch publication");
+                return direct;
+            }
+
+            // The lead alone can see the west reserve. A legal rival HQ
+            // straddles its only clear ray and should block it at commit.
+            const int reserve=1;
+            var pair=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,RidgeConfig.Standard);
+            pair.OpenAudience();
+            var start=pair.View(viewer);
+            var lead=start.Units.Single(c=>c.Kind==Hull.Lead);
+            var seam=start.Layout.Site(reserve);
+            int range=RidgeAdvance.Sight(start,lead);
+            int x=seam.X, y=seam.Y+range;
+            var proposal=RidgeHomestead.Survey(pair.View(other),x,seam.Y+range/2);
+            Require(!start.Observed(reserve) && proposal.Allowed && start.Layout.FireLine(x,y,seam.X,seam.Y) &&
+                !start.Layout.WithSites(new[]{start.Layout.Structures.Single(),proposal.Site}).FireLine(x,y,seam.X,seam.Y) &&
+                pair.Apply(viewer,new Directive(Maneuver.FoundHome,lead.Id,x,y,flags:OrderFlags.Exact)) &&
+                pair.Apply(viewer,Ready),"Missing sole sight line across the proposed HQ");
+            var clear=Preview(pair);
+            Require(clear.Observed(reserve) &&
+                pair.Apply(other,new Directive(Maneuver.FoundHome,0,proposal.Site.X,proposal.Site.Y)),
+                "Rival HQ proposal rejected");
+            Same(clear,Preview(pair),"Rival proposal");
+            Require(pair.Apply(other,Ready) && pair.BothReady && !pair.View(viewer).Observed(reserve),
+                "Committed rival HQ did not obstruct the reserve");
+
+            // A multiplayer deployment is fixed before rehearsal. Validate
+            // both simultaneous assignments, moving just the ally near cover.
+            const int count=4, offsetMm=14000;
+            var roster=new RidgeRoster(MatchFixtures.People(count,teamSize:2,sight:true));
+            var deployment=new RidgeDeployment(roster,RidgeMap.Reference,MatchFixtures.Rules(count));
+            var distant=new Duel(deployment);
+            distant.OpenAudience();
+            var starts=Enumerable.Range(0,count).Select(i=>deployment[i]).ToArray();
+            var prior=starts[other];
+            int cover=prior.Bank*RidgeFeature.PerBank;
+            var grove=RidgeFeature.Bounds(deployment.Map,cover);
+            var near=RidgeHomestead.Survey(distant.View(other),grove.X,grove.Y+offsetMm);
+            Require(near.Allowed,"Missing legal allied observation post");
+            starts[other]=new RidgeStart(prior.Bank,prior.Basin,near.Site.X,near.Site.Y,near.Site.Heading);
+            var adjacent=new Duel(RidgeDeployment.Restore(roster,deployment.Map,deployment.Config,starts));
+            adjacent.OpenAudience();
+            Require(!distant.View(other).Features[cover].Seen && adjacent.View(other).Features[cover].Seen &&
+                distant.Apply(viewer,Ready) && adjacent.Apply(viewer,Ready),"Ally lacks independent sight");
+            var hidden=Preview(distant);
+            Require(!hidden.Features[cover].Seen,"Viewer can see distant cover without an ally");
+            Same(hidden,Preview(adjacent),"Shared-sight ally proposal");
+            foreach(var game in new[]{distant,adjacent})
+            {
+                for(int i=1;i<count;i++) Require(game.Apply(i,Ready),"Rejected legal allied deployment");
+                Require(game.BothReady,"Allied deployment conflict");
+            }
+            Require(!distant.View(viewer).Features[cover].Seen && adjacent.View(viewer).Features[cover].Seen,
+                "Shared sight did not activate on commitment");
+        }
+
         internal static void DeploymentLimits()
         {
+            ProposalPrivacy();
             const int count=RidgeCapacity.Participants;
             var people=MatchFixtures.People(count);
             var roster=new RidgeRoster(people);

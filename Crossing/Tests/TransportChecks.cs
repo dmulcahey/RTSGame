@@ -1,10 +1,12 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using Crossing;
@@ -207,6 +209,40 @@ internal static partial class NetworkChecks
         Require(!history.Decide(game, 0, 1, reserve, out _, out _) &&
             history.Decide(game, last, 1, reserve, out bool spent, out _) && spent &&
             !history.Decide(game, other, 1, reserve, out _, out _), "forged command or retry");
+
+        // Retire one controller after commitment. The survivors see the
+        // applied human orders and the departure before any new AI orders.
+        int retired = Array.FindLastIndex(roles, p => p.Controller == RidgeController.Computer);
+        Require(game.Submit(retired, new Directive(Maneuver.Concede), InputOrigin.Host) && !game.InPlay(retired),
+            "lost controller still active");
+        int start = log.InputCount;
+        var watch = Duel.RestoreState(game.SaveState());
+        var inputs = game.CheckControllerCut(() => peers.Advance(true));
+        var expected = Enumerable.Range(0, count)
+            .Where(i => i != retired && roles[i].Controller == RidgeController.Computer).ToArray();
+        var issued = Enumerable.Range(start, log.InputCount - start).Select(log.Input).ToArray();
+        Require(game.Tick == watch.Tick + 1 && inputs.Select(v => v.Seat).SequenceEqual(expected) &&
+            issued.All(i => i.Tick == watch.Tick && expected.Contains(i.Seat) &&
+                i.Origin is InputOrigin.Controller or InputOrigin.Decision) &&
+            issued.Select(i => i.Seat).SequenceEqual(issued.Select(i => i.Seat).OrderBy(i => i)) &&
+            issued.Where(i => i.Origin == InputOrigin.Decision).Select(i => i.Seat).SequenceEqual(expected) &&
+            issued.Where(i => i.Origin == InputOrigin.Controller && i.Accepted && i.Order.Action != Maneuver.Commit)
+                .Select(i => i.Seat).Distinct().SequenceEqual(expected), "mixed host lost ordered controller work");
+        Require(inputs.SelectMany(v => v.Units).Any(c =>
+            inputs.Any(v => v.Seat != c.Seat && v.ReportedContact(c.Id) != null) &&
+            inputs.Any(v => v.ReportedContact(c.Id) == null)), "mixed AI lacked selective disclosure");
+        var attacks = issued.Where(i => i.Origin == InputOrigin.Controller && i.Order.Action == Maneuver.Attack).ToArray();
+        Require(attacks.Any(i => i.Accepted), "mixed AI failed to engage a visible enemy");
+        foreach (var item in attacks)
+        {
+            var input = inputs.Single(v => v.Seat == item.Seat);
+            Require(input.ReportedContact(item.Order.X) is Contact target && input.Hostile(target.Seat),
+                $"controller {item.Seat} attacked an undisclosed or protected contact");
+        }
+        var watched = watch.CheckControllerCut(() => watch.WatchTick());
+        Require(watched.Select(v => v.Seat).SequenceEqual(expected) &&
+            watch.SaveState().SequenceEqual(game.SaveState()), "mixed Watch and host AI diverged");
+
         high.HangUp();
         Require(peers.Receive() && !game.InPlay(last) && game.InPlay(other) && game.Winner == RidgeOutcome.Playing &&
             !history.Decide(game, last, 1, reserve, out _, out _) &&
@@ -238,7 +274,17 @@ internal static partial class NetworkChecks
             control.InPlay(last) && routes.Receive() && !control.InPlay(last) &&
             control.Winner == RidgeOutcome.Playing && control.Operation == 2 && !routes.Receive(),
             "forged assignment delivered a private report, issued an order or released the wrong seat");
-        Console.WriteLine($"PASS roster peers {last}, {other}, AI, retries, private decisions, delta recovery, departure and terminal replay");
+        // A paused host may receive orders while the controller clock is
+        // frozen. Exactly one explicit step admits the solo opponent.
+        var paused = FrozenGame();
+        int tick = paused.Tick;
+        using var solo = new DuelHost.MatchPeers(paused);
+        Require(paused.CheckControllerCut(() => solo.Advance(true)).Length == 0 && paused.Tick == tick &&
+            paused.Apply(0, new Directive(Maneuver.Step)), "paused host admitted a controller or refused a step");
+        var step = paused.CheckControllerCut(() => solo.Advance(false));
+        Require(step.Length == 1 && paused.Participants[step[0].Seat].Controller == RidgeController.Computer &&
+            paused.Paused && !paused.StepPending && paused.Tick == tick + 1, "wrong controller or repeated solo step");
+        Console.WriteLine($"PASS roster peers {last}, {other}, AI cut, ordered commands, retries, private decisions, delta recovery, departure and terminal replay");
     }
 
     // Exercise the real peer and link, including a retry crossing the original
@@ -718,6 +764,36 @@ internal static partial class NetworkChecks
 
 namespace Crossing
 {
+    public sealed partial class Duel
+    {
+        // Operation advances on accepted orders even when an observer cannot
+        // see their effects. Comparing just the tick or resulting packets can
+        // therefore miss a controller reading after an earlier bot submitted.
+        private static readonly ConditionalWeakTable<Duel,Action<DuelView>> controllerChecks = new();
+
+        partial void PreparedController(DuelView view)
+        {
+            if (controllerChecks.TryGetValue(this, out var check)) check(view);
+        }
+
+        internal DuelView[] CheckControllerCut(Action advance)
+        {
+            int tick = Tick;
+            long cut = Operation;
+            var inputs = new List<DuelView>();
+            controllerChecks.Add(this, view =>
+            {
+                if (view.Tick != tick || Operation != cut)
+                    throw new InvalidOperationException($"Controller {view.Seat} read tick {view.Tick}, operation {Operation}, expected {tick}/{cut}");
+                CheckViewerRows(view);
+                inputs.Add(view);
+            });
+            try { advance(); }
+            finally { controllerChecks.Remove(this); }
+            return inputs.ToArray();
+        }
+    }
+
     public static partial class DuelChecks
     {
         // The first shot can precede the first published contact. Replay

@@ -649,7 +649,7 @@ namespace Crossing
             string render=scale>0 && float.IsFinite(scale) ? $"Render scale {scale*100:0.#}%" : "Render scale unknown";
             string limit=cap>0 ? $"App target {cap} fps" : "App target automatic";
             ui.Fit(new Rect(x+684,y+598,660,25),
-                render+"    /    "+limit+"    /    Auto scaling requires adaptive workload",16,Quiet);
+                render+"    /    "+limit+"    /    "+RidgeOutput.Filter,16,Quiet);
         }
 
         // The Controls route is available in multiplayer, Watch and replays.

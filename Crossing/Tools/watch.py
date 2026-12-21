@@ -227,8 +227,8 @@ def workload_reference(source):
                "seed", "survey", "winner", "draw", "moved", "events", "mobile", "decisions", "controllers", "rate"}
     hashes = {"openingFingerprint", "finalFingerprint", "canonicalHash", "fullHash"}
     require(isinstance(ref, dict) and ref.keys() == numbers | hashes | {
-        "controller", "paired", "staged", "sourceSha256", "board", "rules", "seatsHash"}
-        and stops.integers(ref, numbers) and ref["version"] == 1, "Invalid active-roster reference schema")
+        "controller", "paired", "staged", "sourceSha256", "board", "rules", "seatsHash", "damage"}
+        and stops.integers(ref, numbers) and ref["version"] == 2, "Invalid active-roster reference schema")
     count, draw = stops.case_roster(ref)
     stops.outcome(ref["winner"], count, draw)
     stops.check_packets(ref["seatsHash"], count)
@@ -237,8 +237,10 @@ def workload_reference(source):
             and ref["startTick"] == 1 and ref["firstApplied"] == 0 and ref["endTick"] > ref["startTick"]
             and ref["decisions"] >= count and ref["controllers"] >= 0
             and ref["applied"] == ref["controllers"] + ref["decisions"]
-            and 0 < ref["moved"] <= min(ref["active"], ref["mobile"]) and ref["events"] > 0,
-            "Expected a live staged computer roster with movement, decisions and combat")
+            and 0 < ref["moved"] <= min(ref["active"], ref["mobile"]) and ref["events"] > 0
+            # A 64-bit sum of nonnegative Int32 impacts. Repairs contribute zero.
+            and type(ref["damage"]) is int and 0 < ref["damage"] <= ref["events"] * (2**31 - 1),
+            "Expected a live staged computer roster with movement, decisions and positive combat damage")
     require(all(stops.valid_hash(value) and value.upper() == value
                 for value in [*(ref[key] for key in hashes), *ref["seatsHash"]])
             and all(isinstance(ref[key], str) and re.fullmatch("[0-9A-F]{8}", ref[key]) for key in ("board", "rules"))
@@ -261,7 +263,7 @@ def bind_workload(args, folder, *, prepare=False):
 
 def check_workload(folder, args, reference, seats, recordings):
     names = ("cycle", "startTick", "endTick", "applied", "winner", "pov", "speedTenths", "staged", "controller",
-             "decisions", "controllers", "moved", "events", "mobile", "finalFingerprint", "fullHash", "canonicalHash",
+             "decisions", "controllers", "moved", "events", "damage", "mobile", "finalFingerprint", "fullHash", "canonicalHash",
              "recordingSha256")
     with (folder / "workload.csv").open(newline="") as stream:
         rows = csv.DictReader(stream, strict=True)
@@ -301,6 +303,17 @@ def live_result(folder, args, player):
     seats = stops.seat_rows(folder / "seats.csv", stops.live_roster(fields), args.cycles, ticks, warmup)
     raw = ["case.json", "invocation.json", "player.txt", "seats.csv", "memory.csv", "frames.csv", "unity.log"]
     result["device"] = watch_defaults.observe(folder, args, fields)
+    trace = result["device"]["overrides"].get("CROSSING_GPU_TAGS")
+    require(trace in (None, "0", "1"), "Invalid Metal trace request")
+    files = ("gpu-info.json", "metal.csv")
+    for name in files:
+        evidence = folder / name
+        require(not evidence.is_symlink() and
+                (evidence.is_file() if trace == "1" else not evidence.exists()),
+                f"Missing or unexpected Metal trace file {name}")
+    if trace == "1":
+        result["taggedBuffers"] = watch_graphics.clock(folder, lines, args.cycles)
+        raw.extend(files)
     result.update(player=lines, seats=seats, playerSha256=player, harness=harness())
     if args.record:
         recordings = [f"cycle-{i}.rcm" for i in range(args.cycles + 1)]
@@ -458,6 +471,7 @@ def parse_case(argv=None):
             args.active, args.seats = reference["active"], reference["seats"]
             args.source_sha256, args.reference_sha256 = reference["sourceSha256"], stops.sha(data)
             args.canonical_hash = reference["canonicalHash"]
+            args.expected_damage = reference["damage"]
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
     else:
