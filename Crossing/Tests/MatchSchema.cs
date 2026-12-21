@@ -29,7 +29,7 @@ namespace Crossing
             // version already encodes the deployed shoreline profile.
             if (owner == typeof(RidgeMap)) return field is "sourceSeed" or "restoreCoast" or "coast" or "estuaryLots" or "bridgeRuns" or
                 "shores" or "convoyWalls" or "valleyCuts" or "terrain" or "footprints" or "walls" or
-                "terrainIndex" or "footprintIndex" or "movementIndex";
+                "terrainIndex" or "footprintIndex" or "movementIndex" or "lanes";
             // The controller clears and repopulates this list from the seat
             // report before it reads it, including after a cold restore.
             return owner.DeclaringType == typeof(Duel) && owner.Name == "RidgeOpponent" && field == "waitingCarriers";

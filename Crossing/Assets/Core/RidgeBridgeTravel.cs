@@ -7,6 +7,33 @@ namespace Crossing
 {
     public sealed partial class RidgeMap
     {
+        // An immutable map layer owns only its disclosed traffic surfaces.
+        // Closing a fixed bridge leaves a short approach on either bank.
+        private readonly struct RiverLane
+        {
+            internal readonly BridgeBody Deck;
+            internal readonly int Id,Width;
+            internal readonly bool Broken;
+            internal RiverLane(RidgeMap map,int id)
+            {
+                Id=id;
+                Deck=new BridgeBody(map.SpanNearY(id),map.SpanFarY(id));
+                Width=map.LaneClearance(id);
+                Broken=!map.Open(id);
+            }
+        }
+
+        private readonly RiverLane[] lanes=Array.Empty<RiverLane>();
+        private RiverLane[] TravelLanes()
+        {
+            uint active=(uint)(BuiltMask&(OriginalPassages|OpenMask));
+            int count=0;
+            for(uint bits=active;bits!=0;bits&=bits-1) count++;
+            var result=new RiverLane[count];
+            for(int i=0;i<count;i++) result[i]=new RiverLane(this,RidgeBits.TakeBit(ref active));
+            return result;
+        }
+
         // Clip the swept centre line to the water interval, then test it
         // against one continuous corridor. Two neighbouring or crossing
         // projections must never combine to form a wider road.
@@ -55,18 +82,12 @@ namespace Crossing
                 !WaterClip(y,dy,ShelfTop-ey,Bottom+ey,ref a,ref b)) return true;
             double x0=x-OriginX+dx*a,x1=x-OriginX+dx*b;
             double y0=y+dy*a,y1=y+dy*b;
-            for(int i=0;i<SpanCount;i++)
+            foreach(var lane in lanes)
             {
-                if((BuiltMask&(1<<i))==0) continue;
-                if(!Open(i))
-                {
-                    // The fixed bridges keep their bank-side leaves. Field
-                    // crossings lose the complete traffic surface on collapse.
-                    if(i>=2 || Math.Min(x0,x1)<=BreakHalf+ex && Math.Max(x0,x1)>=-BreakHalf-ex)
-                        continue;
-                }
-                var deck=new BridgeBody(SpanNearY(i),SpanFarY(i));
-                double allowance=LaneClearance(i)-(turning ? halfX :
+                if(lane.Broken && Math.Min(x0,x1)<=BreakHalf+ex && Math.Max(x0,x1)>=-BreakHalf-ex)
+                    continue;
+                var deck=lane.Deck;
+                double allowance=lane.Width-(turning ? halfX :
                     Math.Abs(s*deck.Cos-c*deck.Sin)*halfX+Math.Abs(c*deck.Cos+s*deck.Sin)*halfY);
                 if(allowance>=0 &&
                     Math.Abs((y0-deck.Centre)*deck.Cos-x0*deck.Sin)<=allowance+.00001 &&
@@ -79,11 +100,11 @@ namespace Crossing
         {
             if(!FreeSpans) yield break;
             const int margin=8; // same offset as Battlefield's other graph corners
-            for(int i=0;i<SpanCount;i++)
+            foreach(var lane in lanes)
             {
-                if((BuiltMask&(1<<i))==0 || i>=2 && !Open(i)) continue;
-                var deck=new BridgeBody(SpanNearY(i),SpanFarY(i));
-                double allowance=LaneClearance(i)-(halfX==halfY ? halfX :
+                int i=lane.Id;
+                var deck=lane.Deck;
+                double allowance=lane.Width-(halfX==halfY ? halfX :
                     Math.Abs(deck.Sin)*halfX+deck.Cos*halfY);
                 if(allowance<0) continue;
                 int shift=(int)Math.Floor(allowance/deck.Cos)-margin;

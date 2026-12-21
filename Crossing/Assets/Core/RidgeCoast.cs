@@ -632,8 +632,39 @@ namespace Crossing
             List<(int L,int T,int R,int B)>? parked=null,RidgeSite[]? piers=null)=>
             Clear(x,y,x,y) ? Battlefield.Route(x,y,tx,ty,parked,null,sailing,this,piers:piers) : null;
 
-        public bool TryDock(int x,int y,out ShoreSite site,int reach=0,int? heading=null)=>
-            Contact(x,y,false,reach,out site,heading);
+        // A survey fixes the shoreline, bearings and local dimensions. Remember
+        // exact anchors only. Occupants and seat knowledge remain caller checks.
+        // A full bucket falls back to the survey without allocating or evicting.
+        private sealed class DockSample
+        {
+            public readonly ShoreSite Site;
+            public DockSample(ShoreSite site) => Site=site;
+        }
+        private const int DockBuckets=8,DockWays=4;
+        private readonly DockSample?[] docks=new DockSample?[DockBuckets*DockWays];
+
+        public bool TryDock(int x,int y,out ShoreSite site,int reach=0,int? heading=null)
+        {
+            if(!worldScale || reach!=0 || !heading.HasValue)
+                return Contact(x,y,false,reach,out site,heading);
+            uint hash=unchecked((uint)x*73856093u ^ (uint)y*19349663u ^ (uint)heading.Value*83492791u);
+            int slot=(int)((hash^(hash>>16))&(DockBuckets-1))*DockWays;
+            int end=slot+DockWays;
+            for(;slot<end;slot++)
+            {
+                var entry=System.Threading.Volatile.Read(ref docks[slot]);
+                if(entry==null) break;
+                ref readonly var p=ref entry.Site;
+                if(p.X==x && p.Y==y && p.Heading==heading.Value)
+                {
+                    site=p;
+                    return true;
+                }
+            }
+            if(!Contact(x,y,false,0,out site,heading)) return false;
+            if(slot<end) System.Threading.Interlocked.CompareExchange(ref docks[slot],new DockSample(site),null);
+            return true;
+        }
         public bool TryLanding(int x,int y,out ShoreSite site,int reach=0)=>
             Contact(x,y,true,reach,out site);
 

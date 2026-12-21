@@ -170,6 +170,23 @@ namespace Crossing
             report.Units=new[]{new Contact { Seat=seat,Id=penetrating.Id,Health=1,Kind=Hull.Tower }};
             Require(memory.BridgeIssue(id,west,east,report).Length!=0,"A disclosed obstruction was ignored");
             var straight=ground.WithGround(3|bit,id,west,0);
+            var narrow=straight.WithGround(3|bit,id,west,0,cable:true);
+            var closed=straight.WithPassages(0);
+            int edge=OriginX+RidgeMap.BreakHalf;
+            Require(closed.RiverClear(right,ground.MainY,edge+1,ground.MainY) &&
+                !closed.RiverClear(right,ground.MainY,edge,ground.MainY) &&
+                !closed.RiverClear(right,west,edge+1,west) &&
+                closed.RiverCorners().SequenceEqual(ground.RiverCorners()) &&
+                closed.WithPassages(3|bit).RiverCorners().SequenceEqual(straight.RiverCorners()),
+                "Broken fixed and field spans retained the wrong approaches");
+            int wide=RidgeMap.CableHalfWidth+1;
+            Require(straight.RiverClear(left,west,right,west,wide,wide) &&
+                !narrow.RiverClear(left,west,right,west,wide,wide) &&
+                narrow.RiverClear(left,west,right,west,RidgeMap.CableHalfWidth,RidgeMap.CableHalfWidth) &&
+                !narrow.RiverCorners(wide,wide).Any(c=>c.Y==west) &&
+                straight.RiverCorners(wide,wide).Any(c=>c.Y==west) &&
+                !ground.WithPassages(3|bit).RiverClear(left,west,right,west),
+                "A passage reused another report's rating, alignment or build state");
             var tower=new RidgeSite(true,97,seat,Hull.Tower,
                 OriginX+sign*(Bank+RidgeScale.Site(Hull.Tower).HalfX),west);
             var wall=survey.WithSites(new[]{tower});

@@ -225,6 +225,22 @@ namespace Crossing
                 throw new InvalidOperationException("No common bearing for the pier comparison");
             }
             var anchor = Harbor();
+            // Exact queries share immutable survey geometry. A pointer projection
+            // still checks the shoreline, even for a previously seen location.
+            var sea=first.Coast!;
+            for(int turn=0;turn<2;turn++)
+            for(int h=0;h<=3600;h+=5)
+            {
+                bool exact=sea.TryDock(anchor.X,anchor.Y,out var dock,heading:h);
+                bool preview=sea.TryDock(anchor.X,anchor.Y,out var projected,1,h);
+                Require(exact==preview && (!exact || dock.Heading==h && dock.X==anchor.X &&
+                    dock.Y==anchor.Y && dock.Berth==projected.Berth && dock.Scale==anchor.Scale),
+                    "A dock bearing inherited a different heading or survey");
+            }
+            Require(!sea.TryDock(anchor.X,anchor.Y+1,out _,heading:anchor.Heading) &&
+                sea.TryDock(anchor.X,anchor.Y+1,out var snap,1,anchor.Heading) &&
+                snap.Berth==anchor.Berth && !sea.TryDock(anchor.X,anchor.Y,out _,-1,anchor.Heading),
+                "A dock bearing confused pointer reach and committed coordinates");
             Duel Rematch() => new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:changed.Survey);
             var host=Rematch();
             var rematch=Rematch();

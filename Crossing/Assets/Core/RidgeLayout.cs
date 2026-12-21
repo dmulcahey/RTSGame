@@ -354,6 +354,10 @@ namespace Crossing
             CableMask=cables??(survey.CableMask&built);
             OpenMask=mask;
             FreePlacement=survey.FreePlacement || structures!=null;
+            if(FreeSpans)
+                lanes=survey.FreeSpans && ReferenceEquals(deckSites,survey.deckSites) &&
+                    OpenMask==survey.OpenMask && BuiltMask==survey.BuiltMask && CableMask==survey.CableMask
+                    ? survey.lanes : TravelLanes();
             Structures=structures??survey.Structures;
             Supports=supports??survey.Supports;
             terrain=FreePlacement==survey.FreePlacement && survey.ClearedMask==cleared
