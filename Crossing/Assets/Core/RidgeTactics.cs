@@ -308,10 +308,23 @@ namespace Crossing
             Stationary(scout) && !scout.Emitting ? Jammer(scout,knownOnly:true) : 0;
         private int Jammer(Unit observer,bool knownOnly=false)
         {
-            foreach(var emitter in units.ForSeat(RidgeSeats.Rival(observer.Seat)).Emitters())
-                if(emitter.Health>0 &&
-                    RidgeSees(emitter,Round(observer.X),Round(observer.Y),Config.JamRadius) &&
-                    (!knownOnly || RidgeVisible(observer.Seat,emitter))) return emitter.Id;
+            var sources=units.ForSeat(RidgeSeats.Rival(observer.Seat));
+            var emitters=sources.Emitters();
+            if(emitters.Count==0) return 0;
+            int x=Round(observer.X),y=Round(observer.Y),reach=Config.JamRadius;
+            bool Heard(Unit e) => e.Health>0 && RidgeSees(e,x,y,reach) &&
+                (!knownOnly || RidgeVisible(observer.Seat,e));
+
+            // A nearby group often hears its first source immediately.
+            if(Heard(emitters[0])) return emitters[0].Id;
+            if(emitters.Count==1) return 0;
+            var grid=sources.Signals(this);
+            if(grid!=null && grid.Distant(x,y,reach)) return 0;
+            Span<uint> rows=stackalloc uint[grid?.Words??0];
+            grid?.Targets(rows,x,y,reach);
+            var scan=new CandidateRows(rows,emitters.Count);
+            for(int i=scan.Next();i>=0;i=scan.Next())
+                if(i>0 && Heard(emitters[i])) return emitters[i].Id;
             return 0;
         }
         private bool Detect(int seat,Unit u,ReadOnlySpan<uint> observers=default)

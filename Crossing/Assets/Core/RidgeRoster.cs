@@ -40,17 +40,31 @@ namespace Crossing
                 private readonly List<Unit> emitters=new();
                 private bool changed;
 
-                internal void Signal(Unit u,bool on)
+                private CandidateGrid? signals;
+                private bool placed;
+                private long signalRevision;
+
+                // A single invalidation covers an entire batch of starts or stops.
+                internal void Signal() => changed=true;
+
+                internal CandidateGrid? Signals(Duel game)
                 {
-                    if(on) changed=true; // Enabling out of order must preserve the first emitter.
-                    else if(!changed) emitters.Remove(u);
+                    if(emitters.Count<CandidateGrid.MinRoster || !FitsCandidateGrid(emitters.Count)) return null;
+                    signals??=new CandidateGrid();
+                    if(!placed || signalRevision!=game.Revision)
+                    {
+                        signals.BuildSignals(game,emitters);
+                        signalRevision=game.Revision;
+                        placed=true;
+                    }
+                    return signals;
                 }
 
                 internal List<Unit> Emitters()
                 {
                     if(changed)
                     {
-                        emitters.Clear();
+                        emitters.Clear(); placed=false;
                         foreach(var actor in Actors) if(actor.Emitting) emitters.Add(actor);
                         changed=false;
                     }
@@ -60,7 +74,7 @@ namespace Crossing
                 internal void Include(Unit u)
                 {
                     Actors.Add(u);
-                    if(u.Emitting) emitters.Add(u);
+                    if(u.Emitting) { emitters.Add(u); placed=false; }
                     switch(u.Kind)
                     {
                         case Hull.Depot: Depots.Add(u); break;
@@ -76,7 +90,7 @@ namespace Crossing
 
                 internal void Clear()
                 {
-                    emitters.Clear(); changed=false;
+                    emitters.Clear(); changed=placed=false;
                     Actors.Clear(); Depots.Clear(); Clinics.Clear(); Wards.Clear();
                     Parasols.Clear(); Thimbles.Clear(); Industrial.Clear(); Landmarks.Clear(); Civic.Clear();
                 }
@@ -98,7 +112,7 @@ namespace Crossing
 
             internal void SignalChanged(Unit actor)
             {
-                if(grouped) teams[actor.Seat].Signal(actor,actor.Emitting);
+                if(grouped) teams[actor.Seat].Signal();
             }
 
             // A batch of removals needs one new pass, even when many

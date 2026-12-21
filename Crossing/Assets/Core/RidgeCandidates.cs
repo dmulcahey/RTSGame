@@ -73,7 +73,7 @@ namespace Crossing
             private int Column(double x) => Math.Clamp((int)((x-left)/Pitch),0,width-1);
             private int Row(double y) => Math.Clamp((int)((y-top)/Pitch),0,height-1);
 
-            private void Reset(Duel game,bool travel=false)
+            private void Reset(Duel game,bool travel=false,int? count=null)
             {
                 revision = sensorRevision = -1;
                 var map = game.layout;
@@ -95,7 +95,7 @@ namespace Crossing
                 }
                 width = 2*map.Margin/Pitch+1;
                 height = (map.Bottom-top)/Pitch+1;
-                int words=CandidateWords(game.units.Count);
+                int words=CandidateWords(count??game.units.Count);
                 summary=CandidateHeader(words,out roots);
                 Words=summary+words;
                 int length=width*height;
@@ -105,6 +105,30 @@ namespace Crossing
                 wide.Clear();
                 hasCoarse=false;
             }
+
+            // A broadcasting scout is stationary. Turning off, moving or
+            // leaving the field invalidates this ordered slice. Re-evaluate
+            // life, range, obstruction and disclosure on every access.
+            private int lowX,lowY,highX,highY;
+            internal void BuildSignals(Duel game,List<Unit> emitters)
+            {
+                Reset(game,count:emitters.Count);
+                lowX=lowY=int.MaxValue;
+                highX=highY=int.MinValue;
+                for(int i=0;i<emitters.Count;i++)
+                {
+                    var u=emitters[i];
+                    int x=Round(u.X),y=Round(u.Y);
+                    lowX=Math.Min(lowX,x); lowY=Math.Min(lowY,y);
+                    highX=Math.Max(highX,x); highY=Math.Max(highY,y);
+                    int a=Column(x),b=Row(y);
+                    Mark(i,a,b,a,b);
+                }
+            }
+
+            internal bool Distant(int x,int y,int reach) =>
+                (long)x+reach<lowX || (long)x-reach>highX ||
+                (long)y+reach<lowY || (long)y-reach>highY;
 
             // Index only observer origins. A large detector should enlarge
             // the search, never turn into a sensor at its nearest wall.

@@ -69,6 +69,53 @@ namespace Crossing
             return GroupsMatch();
         }
 
+        internal bool SignalCells()
+        {
+            units.Clear();
+            var cover=layout.Cover(0,0);
+            int x=cover.X-cover.Width-Config.EdgeDepth/2,y=cover.Y;
+            int rival=RidgeSeats.Rival(0);
+            var listener=new Unit(1,0,Hull.Scout,x,y,sides[0]);
+            units.Add(listener);
+            Unit Add(int offset)
+            {
+                var u=new Unit(units.Count+1,rival,Hull.Scout,x,y+offset,sides[rival]);
+                units.Add(u);
+                return u;
+            }
+            int outside=Config.JamRadius+1;
+            for(int i=0;i<CandidateGrid.MinRoster;i++) Add(outside);
+            var early=Add(1);
+            var late=Add(2);
+            var team=units.ForSeat(rival);
+            foreach(var scout in team.Actors.AsEnumerable().Reverse()) scout.SetJamming(units,true);
+            if(Jammer(listener)!=early.Id || team.Signals(this)==null) return false;
+            early.Health=0;
+            if(Jammer(listener)!=late.Id) return false;
+            early.Health=early.Maximum;
+            early.SetJamming(units,false);
+            late.SetJamming(units,false);
+            if(Jammer(listener)!=0) return false;
+            // Same tick, unchanged count, new origin and first eligible ID.
+            early.Y=y+outside;
+            early.SetJamming(units,true);
+            if(Jammer(listener)!=0) return false;
+            SetHull(early,0,-1);
+            early.Y=y+1;
+            early.SetJamming(units,true);
+            if(Jammer(listener)!=early.Id) return false;
+            late.SetJamming(units,true);
+            units.Remove(early);
+            if(Jammer(listener)!=late.Id) return false;
+            units.Add(early);
+            if(Jammer(listener)!=late.Id) return false;
+            units.Remove(late);
+            if(Jammer(listener)!=early.Id || !GroupsMatch()) return false;
+            early.Y=y+outside;
+            InvalidateDerived();
+            return Jammer(listener)==0;
+        }
+
         internal bool EscortRows()
         {
             units.Clear();
@@ -179,6 +226,7 @@ namespace Crossing
         {
             Scenario.Isolated(ReportMembership);
             Scenario.Isolated(() => Require(Match().MembershipChanges(),"Seat, role or signal membership drifted"));
+            Scenario.Isolated(() => Require(Match().SignalCells(),"Stale signal grid or changed first emitter"));
             Scenario.Isolated(() => Require(Match().EscortRows(),"Escort index changed guard order or retained a lost assignment"));
             Scenario.Isolated(() => Require(Match().RosterEdges(),"Invalid, duplicate, gap, casualty or teardown lookup"));
             var game = CapacityGame(CapacityRules(("fog",0)),solo:false);
