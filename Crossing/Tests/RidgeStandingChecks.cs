@@ -8,6 +8,134 @@ namespace Crossing
     // routing, payment and casualty paths without playing a complete match.
     public sealed partial class Duel
     {
+        [ThreadStatic] private static int serviceRows, serviceWarnings;
+        partial void CountServiceRow(bool roster)
+        {
+            if (roster) serviceRows++; else serviceWarnings++;
+        }
+
+        internal void ServiceCompetition(int seat, bool ammunition)
+        {
+            using var edit = new Scenario.Edit(this);
+            var yard=units.First(u=>u.Seat==seat && u.Kind==Hull.Base);
+            var p=layout.BuildAt(homePads[seat]);
+            Unit Post()
+            {
+                var u=RidgeAdd(seat,Hull.Worker,p);
+                u.PostX=p.X;
+                u.PostY=p.Y;
+                u.Duty=Duty.Service;
+                return u;
+            }
+            var first=Post();
+            var second=Post();
+            var last=Post();
+            Unit Target()
+            {
+                var t=RidgeAdd(seat,ammunition ? Hull.Heavy : Hull.Patrol,p);
+                if(ammunition) t.Rounds=0;
+                else t.Health--;
+                return t;
+            }
+            var a=Target();
+            var b=Target();
+            yard.AmmoPack=Config.Magazine;
+            stock[seat]=ammunition ? 0 : Config.RepairCost;
+            serviceRows=serviceWarnings=0;
+            StandingStep();
+            if(serviceRows!=units.Count || first.Standby!=Standby.Ready)
+                throw new Exception("Service did not share its roster in one pass");
+            if(ammunition)
+            {
+                if(first.ResupplyId!=a.Id || first.Receiver!=yard.Id || first.Escrow!=0 ||
+                   second.Standby!=Standby.Budget || last.Standby!=Standby.Budget ||
+                   second.ResupplyId!=0 || last.ResupplyId!=0 || yard.AmmoPack!=Config.Magazine)
+                    throw new Exception("Service reused a paid pack, skipped the first gun or charged twice");
+            }
+            else if(first.RepairId!=a.Id || second.RepairId!=b.Id || last.RepairId>=0 ||
+                    last.Standby!=Standby.NoWork)
+                throw new Exception("Service lost roster tie order or assigned the same repair twice");
+
+            // Cancellation between passes must release the target and the pack.
+            ReleaseTask(first);
+            first.Duty=Duty.Off;
+            last.CheckAt=0;
+            StandingStep();
+            if((ammunition ? last.ResupplyId : last.RepairId)!=a.Id ||
+               ammunition && last.Receiver!=yard.Id)
+                throw new Exception("Cancellation left a stale service claim");
+
+            // Start a poll with a claim, then cancel it between two idle
+            // workers. Only the later worker can use the released job.
+            ReleaseTask(last);
+            ReleaseTask(second);
+            b.Health=b.Maximum;
+            b.Rounds=Config.Magazine;
+            first.Duty=Duty.Service;
+            if(!(ammunition ? RidgeResupply(second,a.Id) : RidgeRepair(second,a.Id)))
+                throw new Exception("Could not prepare a claimed service trip");
+            second.Path=new();
+            second.Path.Push(layout.BuildAt(homePads[1-seat]));
+            first.CheckAt=second.CheckAt=last.CheckAt=0;
+            StandingStep();
+            if(first.Standby!=Standby.NoWork || second.Standby!=Standby.Unsafe ||
+               last.Standby!=Standby.Ready || (ammunition ? last.ResupplyId : last.RepairId)!=a.Id ||
+               ammunition && last.Receiver!=yard.Id)
+                throw new Exception("A service claim survived an unsafe trip in the same poll");
+        }
+
+        internal void ServiceSight(int seat)
+        {
+            using var edit=new Scenario.Edit(this);
+            var p=layout.BuildAt(homePads[seat]);
+            void Post()
+            {
+                var worker=RidgeAdd(seat,Hull.Worker,p);
+                worker.PostX=p.X;
+                worker.PostY=p.Y;
+                worker.Duty=Duty.Service;
+            }
+            Post();
+            var away=layout.BuildAt(homePads[1-seat]);
+            var scout=RidgeAdd(seat,Hull.Scout,away);
+            scout.Duty=Duty.ReturnOnContact;
+            scout.PostX=away.X;
+            scout.PostY=away.Y;
+            scout.X+=3000;
+            RidgeAdd(1-seat,Hull.Patrol,away);
+            Post();
+            RidgeAdd(seat,Hull.Patrol,p).Health--;
+            stock[seat]=0;
+            serviceWarnings=0;
+            StandingStep();
+            if(scout.Standby!=Standby.Returning || serviceWarnings!=2)
+                throw new Exception("Service reused a warning across a scout's return");
+        }
+
+        internal void ServiceDemand(int seat, bool ammunition)
+        {
+            using var edit = new Scenario.Edit(this);
+            var p=layout.BuildAt(homePads[seat]);
+            const int width=16;
+            for(int i=0;i<width;i++)
+            {
+                var worker=RidgeAdd(seat,Hull.Worker,p);
+                worker.PostX=p.X;
+                worker.PostY=p.Y;
+                worker.Duty=Duty.Service;
+                // Descending distances force every nearer target to be examined.
+                var target=RidgeAdd(seat,ammunition ? Hull.Heavy : Hull.Patrol,(p.X+width-i,p.Y));
+                if(ammunition) target.Rounds=0;
+                else target.Health--;
+            }
+            stock[seat]=0;
+            serviceRows=serviceWarnings=0;
+            StandingStep();
+            if(serviceRows!=units.Count || serviceWarnings!=width ||
+               units.Count(u=>u.Duty==Duty.Service && u.Standby==Standby.Budget)!=width)
+                throw new Exception($"Service expansion or budget changed: {serviceRows}/{units.Count}, {serviceWarnings}/{width}");
+        }
+
         internal int ExtraWorks(int seat)
         {
             using var edit = new Scenario.Edit(this);
@@ -108,6 +236,15 @@ namespace Crossing
     {
         private static void StandingChecks()
         {
+            for(int seat=0;seat<RidgeMap.Players;seat++)
+            {
+                Match().ServiceSight(seat);
+                foreach(bool ammunition in new[]{false,true})
+                {
+                    Match().ServiceCompetition(seat,ammunition);
+                    Match().ServiceDemand(seat,ammunition);
+                }
+            }
             var d=Match(Preset((0,1000),(1,100),(10,0)));
             int home=Own(d,0,Hull.Base).Id, yard=d.ExtraWorks(0), worker=Own(d,0,Hull.Worker).Id;
             int guard=Own(d,0,Hull.Patrol).Id, count=d.Config.StartingGuards+1;

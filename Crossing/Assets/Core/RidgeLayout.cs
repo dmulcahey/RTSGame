@@ -125,6 +125,7 @@ namespace Crossing
         public static readonly RidgeMap Reference = new RidgeMap(new int[Fields]);
         private readonly int[] plan;
         private readonly (int L,int T,int R,int B)[] terrain, footprints, walls;
+        private readonly Battlefield.WallIndex? terrainIndex, footprintIndex, movementIndex;
         public int this[int i] => plan[i];
         private int D(int seat, int i) => plan[2 + 30 * seat + i];
         // Geographic stations are wire millimetres. Unity anchors the local
@@ -336,6 +337,9 @@ namespace Crossing
             footprints = Footprints(0);
             OpenMask = OriginalPassages;
             walls = MovementWalls();
+            terrainIndex=Battlefield.WallIndex.Build(terrain);
+            footprintIndex=Battlefield.WallIndex.Build(footprints);
+            movementIndex=Battlefield.WallIndex.Build(walls);
         }
         private RidgeMap(RidgeMap survey,int mask,int[]? sites,int built,ulong cleared,
             RidgeSite[]? structures=null,RidgeSite[]? supports=null,int? cables=null)
@@ -357,6 +361,9 @@ namespace Crossing
             footprints=FreePlacement==survey.FreePlacement && ReferenceEquals(Structures,survey.Structures)
                 ? survey.footprints : Footprints(0);
             walls=MovementWalls();
+            terrainIndex=ReferenceEquals(terrain,survey.terrain) ? survey.terrainIndex : Battlefield.WallIndex.Build(terrain);
+            footprintIndex=ReferenceEquals(footprints,survey.footprints) ? survey.footprintIndex : Battlefield.WallIndex.Build(footprints);
+            movementIndex=Battlefield.WallIndex.Build(walls);
         }
         // Missing deck blocks travel, never rays. Use the same closed interval
         // as the physical collapse, leaving access to each bank's work site.
@@ -397,21 +404,23 @@ namespace Crossing
         {
             if (!Contains(x,y)) return true;
             if (WorldScale && !RiverClear(x,y,x,y,Clearance,Clearance)) return true;
-            for (int i=0;i<walls.Length;i++)
+            var rows=movementIndex==null ? default : new Battlefield.WallIndex.Rows(movementIndex,x,y,x,y);
+            for(int i=0;i<walls.Length;i++)
             {
+                if(movementIndex!=null && (i=rows.Next())==walls.Length) break;
                 var w=walls[i];
                 if (x<w.L || x>w.R || y<w.T || y>w.B) continue;
                 if (!WorldScale || !SiteWall(i,out var site) || site.Blocks(x,y)) return true;
             }
             return false;
         }
-        public bool Visible(int x,int y,int tx,int ty) => Battlefield.Clear(terrain,x,y,tx,ty) &&
-            Battlefield.Clear(footprints,x,y,tx,ty,true,Structures);
+        public bool Visible(int x,int y,int tx,int ty) => Battlefield.Clear(terrain,x,y,tx,ty,index:terrainIndex) &&
+            Battlefield.Clear(footprints,x,y,tx,ty,true,Structures,index:footprintIndex);
         internal bool Clear(double x,double y,double tx,double ty) =>
-            Battlefield.Clear(walls,x,y,tx,ty,survey:WorldScale ? this : null);
+            Battlefield.Clear(walls,x,y,tx,ty,survey:WorldScale ? this : null,index:movementIndex);
         internal Stack<(int X,int Y)>? Route(double x,double y,int tx,int ty,
             List<(int L,int T,int R,int B)>? parked = null) =>
-            Battlefield.Route(x,y,tx,ty,parked,this,walls,halfX:Clearance,halfY:Clearance);
+            Battlefield.Route(x,y,tx,ty,parked,this,walls,halfX:Clearance,halfY:Clearance,index:movementIndex);
 
         private static int BankSign(int seat) => seat switch
         {

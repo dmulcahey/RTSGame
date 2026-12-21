@@ -352,35 +352,37 @@ namespace Crossing
             return SafeTrip(u,path,here.X,here.Y);
         }
 
-        private Standby SeekService(Unit worker)
+        private Standby SeekService(Unit worker, ServiceJobs jobs)
         {
             int radius=FieldSight(worker);
             int bestId=-1;
             double best=double.MaxValue;
-            var supply=SeekResupply(worker);
+            var supply=SeekResupply(worker,jobs);
             if(supply==Standby.Ready) return Standby.Ready;
             Standby held=supply??Standby.NoWork;
-            foreach(var target in units)
+            foreach(var target in jobs.Damaged)
             {
                 if(!Repairable(worker,target) || Distance2(target,worker.PostX,worker.PostY)>(long)radius*radius) continue;
-                if(units.Exists(other=>other.Seat==worker.Seat && other.RepairId==target.Id)) continue;
+                if(jobs.Repairs.Contains(target.Id)) continue;
                 double d=Distance2(worker,target.X,target.Y);
                 if(d>=best) continue;
-                if(Threat(worker.Seat,Round(target.X),Round(target.Y))) { held=Standby.Unsafe;continue; }
+                if(jobs.Unsafe(this,target)) { held=Standby.Unsafe;continue; }
                 best=d; bestId=target.Id;
             }
             if(bestId<0) return held;
             if(stock[worker.Seat]-Config.RepairCost<keepAlloy[worker.Seat]) return Standby.Budget;
-            if(!RidgeRepair(worker,bestId,true)) return Standby.NoLane;
+            if(!RidgeRepair(worker,bestId,jobs)) return Standby.NoLane;
             return Standby.Ready;
         }
 
         private void StandingStep()
         {
+            ServiceJobs? jobs=null;
             foreach(var u in units)
             {
                 if(u.BuildTicks>0 || u.Health<=0 || (u.Duty==Duty.Off && u.Maintain==0) || Tick<u.CheckAt) continue;
                 u.CheckAt=Tick+Math.Max(1,Rate/2);
+                if(u.Duty!=Duty.Service || u.Maintain>0) jobs?.ForgetDanger();
                 if(u.Maintain>0) { u.Standby=MaintainStrength(u); continue; }
                 if(u.Duty==Duty.ReturnOnContact)
                 {
@@ -403,6 +405,9 @@ namespace Crossing
                     if(u.Returning && u.Cargo>0) RidgeReturn(u);
                     else
                     {
+                        // A released claim is immediately available to later
+                        // workers. Rebuild lazily, including prior assignments.
+                        if(u.RepairId>=0 || u.ResupplyId>0) jobs=null;
                         ReleaseTask(u);
                         u.Standby=Standby.Unsafe;
                     }
@@ -414,7 +419,10 @@ namespace Crossing
                         u.Standby=u.Stalled>Rate*2 ? Standby.Stalled : Standby.Ready;
                     continue;
                 }
-                u.Standby=u.Duty==Duty.Service ? SeekService(u) : SeekSupply(u);
+                if(u.Duty!=Duty.Service) { u.Standby=SeekSupply(u); continue; }
+                jobs??=new ServiceJobs(this);
+                u.Standby=SeekService(u,jobs);
+                jobs.Claim(u);
             }
         }
     }

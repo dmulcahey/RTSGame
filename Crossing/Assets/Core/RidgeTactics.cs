@@ -122,11 +122,19 @@ namespace Crossing
                 map=layout;
                 x=ox; y=oy; bound=radius;
                 candidates.Clear();
-                for(int i=0;i<layout.terrain.Length+layout.footprints.Length;i++)
+                Include(layout.terrain,layout.terrainIndex,0);
+                Include(layout.footprints,layout.footprintIndex,layout.terrain.Length);
+            }
+
+            private void Include((int L,int T,int R,int B)[] boxes,Battlefield.WallIndex? index,int offset)
+            {
+                var rows=index==null ? default : new Battlefield.WallIndex.Rows(index,x-bound,y-bound,x+bound,y+bound);
+                for(int i=0;i<boxes.Length;i++)
                 {
-                    var w=i<layout.terrain.Length ? layout.terrain[i] : layout.footprints[i-layout.terrain.Length];
+                    if(index!=null && (i=rows.Next())==boxes.Length) break;
+                    var w=boxes[i];
                     if(w.L<=x+bound && w.R>=x-bound && w.T<=y+bound && w.B>=y-bound)
-                        candidates.Add(i);
+                        candidates.Add(offset+i);
                 }
             }
 

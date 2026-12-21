@@ -298,6 +298,30 @@ namespace Crossing
 
         // Reuse Battlefield.Route for bounded local detours. Keep the
         // intended endpoint even when an approach waypoint must change.
+        private List<(int L,int T,int R,int B)> Parked(Unit u,double sx,double sy,CandidateGrid? grid)
+        {
+            var boxes=new List<(int,int,int,int)>();
+            bool sea=RidgeStats.Marine(u.Kind);
+            int dx=sea ? layout.Marine.Separation*2 : 8000;
+            int dy=sea ? dx : 13000;
+            Span<uint> rows=stackalloc uint[grid?.Words ?? 0];
+            grid?.Detours(rows,this,u,dx,dy);
+            var scan=new CandidateRows(rows,units.Count);
+            for(int i=scan.Next();i>=0;i=scan.Next())
+            {
+                var v=units[i];
+                if (v == u || v.Health <= 0 || v.Speed <= 0 || sea!=RidgeStats.Marine(v.Kind) || !Waiting(v)) continue;
+                int r = Gap(u, v) + 2, x = Round(v.X), y = Round(v.Y);
+                int extra = sea ? 0 : Math.Max(0, r - MixedGap - 2);
+                if (Math.Abs(v.X-u.X)>dx+extra || Math.Abs(v.Y-u.Y)>dy+extra ||
+                    (v.Seat != u.Seat && !RidgeVisible(u.Seat, v))) continue;
+                if (Math.Abs(x - sx) <= r + 1 && Math.Abs(y - sy) <= r + 1) continue;
+                if (Math.Abs(x - u.TargetX) <= r && Math.Abs(y - u.TargetY) <= r) continue;
+                boxes.Add((x - r, y - r, x + r, y + r));
+            }
+            return boxes;
+        }
+
         private bool Detour(Unit u, Unit? trappedBy = null)
         {
             if (u.Retry > Tick) return false;
@@ -310,20 +334,13 @@ namespace Crossing
                 exit = LeaveSquare(u, trappedBy);
             double sx = exit.HasValue ? exit.Value.X : u.X;
             double sy = exit.HasValue ? exit.Value.Y : u.Y;
-            var boxes = new List<(int L, int T, int R, int B)>();
+            var grid=candidates?.Ready(this,RidgePhase.Travel)==true ? candidates : null;
+            var boxes=Parked(u,sx,sy,grid);
+#if CROSSING_SPATIAL_SHADOW
+            if(grid!=null && !System.Linq.Enumerable.SequenceEqual(boxes,Parked(u,sx,sy,null)))
+                throw new InvalidOperationException($"Detour mismatch for {u.Id} at {Tick}.");
+#endif
             bool sea=RidgeStats.Marine(u.Kind);
-            int nearby=layout.Marine.Separation*2;
-            foreach (var v in units)
-            {
-                if (v == u || v.Health <= 0 || v.Speed <= 0 || sea!=RidgeStats.Marine(v.Kind) || !Waiting(v)) continue;
-                int r = Gap(u, v) + 2, x = Round(v.X), y = Round(v.Y);
-                int extra = Math.Max(0, r - MixedGap - 2);
-                if (Math.Abs(v.X - u.X) > (sea?nearby:8000+extra) || Math.Abs(v.Y - u.Y) > (sea?nearby:13000+extra) ||
-                    (v.Seat != u.Seat && !RidgeVisible(u.Seat, v))) continue;
-                if (Math.Abs(x - sx) <= r + 1 && Math.Abs(y - sy) <= r + 1) continue;
-                if (Math.Abs(x - u.TargetX) <= r && Math.Abs(y - u.TargetY) <= r) continue;
-                boxes.Add((x - r, y - r, x + r, y + r));
-            }
             var path = sea ? RidgeFleet.Plan(TravelFor(u.Seat),sx,sy,u.TargetX,u.TargetY,u.Seat,boxes) :
                 layout.WorldScale && u.Kind==Hull.Thimble && u.Detail.Mode==FieldOp.Transfer && !u.Returning &&
                     Find(u.Detail.Partner) is { Kind: Hull.Sifter } rig ?

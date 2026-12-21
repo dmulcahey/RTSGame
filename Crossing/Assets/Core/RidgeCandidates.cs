@@ -286,6 +286,15 @@ namespace Crossing
                     sweep ? Math.Max(x,u.X)+r : x+r,sweep ? Math.Max(y,u.Y)+r : y+r);
             }
 
+            // Each waiting body already covers its own pad. Adding the
+            // mover's pad covers the extra clearance of every large or
+            // resized pair. The live test still decides visibility and gap.
+            internal void Detours(Span<uint> rows,Duel game,Unit u,int dx,int dy)
+            {
+                int pad=Pad(game.Scale,u.Kind);
+                Query(rows,u.X-dx-pad,u.Y-dy-pad,u.X+dx+pad,u.Y+dy+pad);
+            }
+
             internal void Targets(Span<uint> rows,int x,int y,int search) =>
                 Query(rows,(double)x-search,(double)y-search,(double)x+search,(double)y+search);
 
@@ -345,23 +354,11 @@ namespace Crossing
                         if (++offset>=summary) return -1;
                         present=rows[offset];
                     }
-                    word=(offset<<5)+TakeBit(ref present);
+                    word=(offset<<5)+RidgeBits.TakeBit(ref present);
                     bits=rows[summary+word];
                     if (!excluded.IsEmpty) bits&=~excluded[word];
                 }
-                return (word<<5)+TakeBit(ref bits);
-            }
-
-            private static int TakeBit(ref uint bits)
-            {
-                uint value=bits;
-                bits&=bits-1;
-                int n=0;
-                if ((value&65535)==0) { n+=16; value>>=16; }
-                if ((value&255)==0) { n+=8; value>>=8; }
-                if ((value&15)==0) { n+=4; value>>=4; }
-                if ((value&3)==0) { n+=2; value>>=2; }
-                return (value&1)==0 ? n+1 : n;
+                return (word<<5)+RidgeBits.TakeBit(ref bits);
             }
         }
 
@@ -408,6 +405,21 @@ namespace Crossing
                 if (guns<minActive) return;
             }
             (candidates ??= new CandidateGrid()).Build(this,phase);
+        }
+    }
+
+    internal static class RidgeBits
+    {
+        internal static int TakeBit(ref uint bits)
+        {
+            uint value=bits;
+            bits&=bits-1;
+            int n=0;
+            if ((value&65535)==0) { n+=16; value>>=16; }
+            if ((value&255)==0) { n+=8; value>>=8; }
+            if ((value&15)==0) { n+=4; value>>=4; }
+            if ((value&3)==0) { n+=2; value>>=2; }
+            return (value&1)==0 ? n+1 : n;
         }
     }
 }

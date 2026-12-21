@@ -98,14 +98,16 @@ namespace Crossing
         internal bool TurnClear(Hull kind,double x,double y,double tx,double ty)
         {
             int r=Scale.Wall(kind);
-            return Battlefield.Clear(ConvoyWalls(kind),x,y,tx,ty,survey:this,halfX:r,halfY:r);
+            var layer=ConvoyWalls(kind);
+            return Battlefield.Clear(layer.Boxes,x,y,tx,ty,survey:this,halfX:r,halfY:r,index:layer.Index);
         }
 
         internal Stack<(int X,int Y)>? TurnRoute(Hull kind,double x,double y,int tx,int ty,
             List<(int L,int T,int R,int B)>? traffic)
         {
             int r=Scale.Wall(kind);
-            return Battlefield.Route(x,y,tx,ty,traffic,this,ConvoyWalls(kind),halfX:r,halfY:r);
+            var layer=ConvoyWalls(kind);
+            return Battlefield.Route(x,y,tx,ty,traffic,this,layer.Boxes,halfX:r,halfY:r,index:layer.Index);
         }
 
         // A rotated rectangle needs both sets of axes. The siting checks

@@ -11,6 +11,8 @@ namespace Crossing
     {
         [ThreadStatic] internal static Action<bool>? RoutingSample;
         static partial void RouteWork(bool reusedEdge)=>RoutingSample?.Invoke(reusedEdge);
+        [ThreadStatic] internal static Action<bool,int>? PassSample;
+        static partial void RoutePass(bool limited,int candidates)=>PassSample?.Invoke(limited,candidates);
     }
 
     public static partial class DuelChecks
@@ -19,10 +21,92 @@ namespace Crossing
         {
             CornerPaths();
             CornerWork();
+            LongerDetour();
+            WallQueries();
             RouteClearance();
             RouteWithdrawal();
             RouteQueue();
             HiddenWithdrawal();
+        }
+
+        private static void LongerDetour()
+        {
+            const int x=OriginX-92000;
+            var map=RidgeMap.Reference.AtScale().WithSites(Array.Empty<RidgeSite>());
+            var barrier=(x-8,-240,x+8,240);
+            var distant=Enumerable.Range(1,32).Select(i=>(x-400-i*40,300,x-390-i*40,310));
+            var walls=distant.Prepend(barrier).ToArray();
+            var expected=Battlefield.Route(x-100,0,x+100,0,null,map,new[]{barrier},halfX:0,halfY:0);
+            var passes=new List<(bool Local,int Count)>();
+            Battlefield.PassSample=(local,count)=>passes.Add((local,count));
+            try
+            {
+                var actual=Battlefield.Route(x-100,0,x+100,0,null,map,walls,halfX:0,halfY:0,
+                    index:Battlefield.WallIndex.Build(walls));
+                Require(expected!=null && actual!=null && actual.SequenceEqual(expected) &&
+                        passes.Count==2 && passes[0].Local && !passes[1].Local && passes[0].Count<passes[1].Count,
+                    "A long detour lost the unrestricted search or changed tie order");
+            }
+            finally { Battlefield.PassSample=null; }
+        }
+
+        private static void WallQueries()
+        {
+            // A point on a bin boundary, exact half-mm grazes, reversed rays,
+            // out-of-board starts and a partial last word all use the same
+            // closed interval as an unindexed movement or visibility test.
+            const int count=67;
+            var walls=new (int L,int T,int R,int B)[count];
+            for(int i=0;i<count;i++)
+                walls[i]=(i*32,2*i,i*32+7,2*i+8);
+            var index=Battlefield.WallIndex.Build(walls) ?? throw new Exception("Missing wall index");
+            if(Battlefield.WallIndex.Build(Array.Empty<(int,int,int,int)>())!=null)
+                throw new Exception("Unexpected index on empty terrain");
+            void Compare(double x,double y,double tx,double ty)
+            {
+                bool expected=Battlefield.Clear(walls,x,y,tx,ty);
+                Require(expected==Battlefield.Clear(walls,x,y,tx,ty,index:index),"Indexed wall mismatch");
+                var rows=new Battlefield.WallIndex.Rows(index,x,y,tx,ty);
+                int last=-1;
+                for(int next=rows.Next();next<count;next=rows.Next())
+                {
+                    Require(next>last,"Repeated or unordered wall");
+                    last=next;
+                }
+            }
+            foreach(var w in walls)
+            {
+                Compare(w.L-.5,w.T-.5,w.L-.5,w.T-.5);
+                Compare(w.R+.5,w.B+.5,w.L-.5,w.B+.5);
+                Compare(w.R+.5,w.T-.51,w.L-.5,w.T-.51);
+                Compare(w.R+.5,w.B+32,w.R+.5,w.T-32);
+            }
+            Compare(1L<<55,0,-(double)(1L<<55),0);
+            // Clip can round the ratio to exactly one when a fractional
+            // endpoint falls just short of a closed face. Match that verdict.
+            void Ratio(double start,double finish,int face,int far)
+            {
+                var boxes=Enumerable.Repeat((0,10,far,11),count).ToArray();
+                boxes[0]=(face,-1,face+2,1);
+                var selection=Battlefield.WallIndex.Build(boxes);
+                Require(!Battlefield.Clear(boxes,start,0,finish,0) &&
+                    !Battlefield.Clear(boxes,start,0,finish,0,index:selection),
+                    "Indexed clipping lost the closed endpoint after ratio rounding");
+            }
+            Ratio(-12,500.49999999999994,501,16015);
+            Ratio(-(double)(1L<<55),0,1,15);
+            var local=new Battlefield.WallIndex.Rows(index,0,0,1,1);
+            int visits=0;
+            while(local.Next()<count) visits++;
+            Require(visits>0 && visits<count/4,"Local movement scanned distant walls");
+            // Parked actors change on every retry, beyond the static prefix.
+            var traffic=walls.Append((-80,-30,-60,30)).ToArray();
+            Require(Battlefield.Clear(walls,-100,0,-50,0,index:index) &&
+                !Battlefield.Clear(traffic,-100,0,-50,0,index:index),"Traffic omitted by spatial query");
+            var random=new Random(68231);
+            for(int i=0;i<512;i++)
+                Compare(random.Next(-50,2200)+.25,random.Next(-40,175)-.5,
+                    random.Next(-50,2200),random.Next(-40,175));
         }
 
         // The second box is behind the start. Dijkstra would visit those

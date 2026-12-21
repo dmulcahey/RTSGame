@@ -308,6 +308,14 @@ namespace Crossing
             if (ConflictRows(probe,x,y,false,default,grid)!=units[2] ||
                 ConflictRows(probe,x,y,false,default,null)!=units[2])
                 throw new InvalidOperationException("First crowded blocker changed");
+            var parked=units[3];
+            double startX=parked.X;
+            parked.X=probe.X+Gap(probe,parked)+WalkerGap;
+            grid.Moved(this,3,parked,startX,parked.Y);
+            var boxes=Parked(probe,probe.X,probe.Y,grid);
+            if(boxes.Count!=1 || !boxes.SequenceEqual(Parked(probe,probe.X,probe.Y,null)))
+                throw new InvalidOperationException("Detour missed or duplicated a parked mover");
+            parked.X=startX;
             // Extending an older word must not duplicate the starting cell's
             // rows, even though newer words are now at the head of its list.
             var local=units[33];

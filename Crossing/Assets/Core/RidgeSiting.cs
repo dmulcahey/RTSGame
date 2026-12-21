@@ -290,6 +290,7 @@ namespace Crossing
         // Physical and remembered walls are immutable map layers. Do not
         // mutate the survey or attach the opponent’s plans to a travel map.
         private readonly List<RidgeSite> siteBuffer=new List<RidgeSite>(RidgeCapacity.Remembered);
+        private readonly HashSet<int> observedIds=new();
         private void RefreshBuildings()
         {
             if(!layout.FreePlacement) return;
@@ -341,18 +342,27 @@ namespace Crossing
                 // A previously spotted building out of sight persists at
                 // its last reported position, even if destroyed remotely.
                 if(BothReady && Config.Fog)
+                {
+                    // The list owns report order. Membership is local to this
+                    // seat and observation, even for two passes in one tick.
+                    observedIds.Clear();
+                    bool indexed=false;
                     foreach(var prior in known.Structures)
                     {
                         if(siteBuffer.Count==(layout.WorldScale ? RidgeCapacity.Remembered : 4*RidgeConfig.MaxBuildingsPerSide)) break;
                         if(prior.Seat==seat) continue;
+                        if(!indexed)
+                        {
+                            foreach(var current in siteBuffer) observedIds.Add(current.Id);
+                            indexed=true;
+                        }
                         // A transported shop keeps its ID. Seeing it at a new
                         // address supersedes even an unseen memory of its pad.
-                        bool replaced=false;
-                        foreach(var current in siteBuffer)
-                            if(current.Id==prior.Id) { replaced=true; break; }
-                        if(replaced || SiteVisible(seat,prior,sensors,observers)) continue;
+                        if(observedIds.Contains(prior.Id) || SiteVisible(seat,prior,sensors,observers)) continue;
                         siteBuffer.Add(prior);
+                        observedIds.Add(prior.Id);
                     }
+                }
                 var rival=BothReady ? ReportWorks(seat,RidgeSeats.Rival(seat),sensors,observers) : default;
                 var next=known.WithObservedSites(siteBuffer,seat,sides[seat],works[seat],rival);
                 reports[seat]=next;

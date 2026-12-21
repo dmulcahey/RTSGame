@@ -50,7 +50,7 @@ namespace Crossing
 
         public static bool Fits(RidgeMap map, Hull kind, int x, int y) =>
             map.WorldScale ? map.Contains(x,y) && map.TurnClear(kind,x,y,x,y) :
-            !map.Blocked(x,y) && (!Large(kind) || Battlefield.Clear(map.ConvoyWalls(kind),x,y,x,y));
+            !map.Blocked(x,y) && (!Large(kind) || Battlefield.Clear(map.ConvoyWalls(kind).Boxes,x,y,x,y));
 
         // The two feeder roads are straight but too narrow to turn a long
         // chassis around. Enter and leave in line. An interrupted trip can
@@ -70,8 +70,8 @@ namespace Crossing
         internal static bool Clear(RidgeMap map,Hull kind,double x,double y,double tx,double ty,int heading=-1) =>
             map.WorldScale ? map.TurnClear(kind,x,y,tx,ty) || Large(kind) && Aligned(map,kind,x,y,tx,ty,heading) :
             !Large(kind) ? map.Clear(x,y,tx,ty) :
-            Battlefield.Clear(map.ConvoyWalls(kind),x,y,tx,ty) ||
-            x==tx && InGate(map,kind,x,y,ty) && Battlefield.Clear(map.ConvoyWalls(kind,true),x,y,tx,ty);
+            Battlefield.Clear(map.ConvoyWalls(kind).Boxes,x,y,tx,ty) ||
+            x==tx && InGate(map,kind,x,y,ty) && Battlefield.Clear(map.ConvoyWalls(kind,true).Boxes,x,y,tx,ty);
 
         // The caller supplies the same map it uses for ordinary orders.
         // Optional known traffic boxes already include both vehicles' radii.
@@ -96,11 +96,11 @@ namespace Crossing
             if (!Large(kind)) return map.Route(x,y,tx,ty,traffic);
             if (!Fits(map,kind,tx,ty)) return null;
             var walls = map.ConvoyWalls(kind);
-            bool turning = map.WorldScale ? map.TurnClear(kind,x,y,x,y) : Battlefield.Clear(walls,x,y,x,y);
+            bool turning = map.WorldScale ? map.TurnClear(kind,x,y,x,y) : Battlefield.Clear(walls.Boxes,x,y,x,y,index:walls.Index);
             if (turning)
             {
                 var route = map.WorldScale ? map.TurnRoute(kind,x,y,tx,ty,traffic) :
-                    Battlefield.Route(x,y,tx,ty,traffic,map,walls);
+                    Battlefield.Route(x,y,tx,ty,traffic,map,walls.Boxes,index:walls.Index);
                 if (route != null) return route;
             }
             if (!map.Extended || !RidgeDesigns.Landmark(kind) || Math.Sign(x-OriginX)!=Math.Sign(tx-OriginX))
@@ -116,13 +116,13 @@ namespace Crossing
                 double from = turning ? enter : y;
                 if (!InGate(map,kind,at,from,leave) || !Fits(map,kind,at,leave) ||
                     !(map.WorldScale ? Aligned(map,kind,at,from,at,leave,turning ? -1 : heading) :
-                        Battlefield.Clear(map.ConvoyWalls(kind,true),at,from,at,leave)) ||
+                        Battlefield.Clear(map.ConvoyWalls(kind,true).Boxes,at,from,at,leave)) ||
                     parked != null && !Battlefield.Clear(parked,at,from,at,leave)) return;
                 var approach = !turning ? null : map.WorldScale ? map.TurnRoute(kind,x,y,at,enter,traffic) :
-                    Battlefield.Route(x,y,at,enter,traffic,map,walls);
+                    Battlefield.Route(x,y,at,enter,traffic,map,walls.Boxes,index:walls.Index);
                 if (turning && approach == null) return;
                 var route = map.WorldScale ? map.TurnRoute(kind,at,leave,tx,ty,traffic) :
-                    Battlefield.Route(at,leave,tx,ty,traffic,map,walls);
+                    Battlefield.Route(at,leave,tx,ty,traffic,map,walls.Boxes,index:walls.Index);
                 if (route == null) return;
                 if (at!=tx || leave!=ty) route.Push((at,leave));
                 if (approach != null)
@@ -155,11 +155,24 @@ namespace Crossing
     {
         // The map snapshot is immutable. Never share the geometry cache
         // across a clearance change, sight change or new bridge alignment.
-        private (int L,int T,int R,int B)[][]? convoyWalls;
-        internal (int L,int T,int R,int B)[] ConvoyWalls(Hull kind,bool aligned=false)
+        internal sealed class ClearanceLayer
+        {
+            internal readonly int HalfX,HalfY;
+            internal readonly (int L,int T,int R,int B)[] Boxes;
+            internal readonly Battlefield.WallIndex? Index;
+            internal ClearanceLayer(int hx,int hy,(int,int,int,int)[] boxes)
+            {
+                HalfX=hx; HalfY=hy;
+                Boxes=boxes;
+                Index=Battlefield.WallIndex.Build(boxes);
+            }
+        }
+
+        private ClearanceLayer[]? convoyWalls;
+        internal ClearanceLayer ConvoyWalls(Hull kind,bool aligned=false)
         {
             int index = (int)kind*2 + (aligned ? 1 : 0);
-            var cache = convoyWalls ??= new (int,int,int,int)[((int)RidgeDesigns.Last + 1)*2][];
+            var cache = convoyWalls ??= new ClearanceLayer[((int)RidgeDesigns.Last + 1)*2];
             if (cache[index] is { } prior) return prior;
             int hx = WorldScale ? Scale.Wall(kind) : Scale.Radius(kind), hy = hx;
             if (aligned)
@@ -168,6 +181,10 @@ namespace Crossing
                 hx=RidgeConvoy.Half(design.Width);
                 hy=RidgeConvoy.Half(design.Depth);
             }
+            // Hulls with the same resolved clearance share an immutable
+            // layer of this map. A new survey, site or deck gets a new cache.
+            foreach(var layer in cache)
+                if(layer!=null && layer.HalfX==hx && layer.HalfY==hy) return cache[index]=layer;
             var result = new (int,int,int,int)[walls.Length + 4];
             // MovementWalls places already inflated foundations, deposits
             // and supports between bare terrain and water/deck closures.
@@ -185,8 +202,7 @@ namespace Crossing
             result[i++] = (right - hx + 1,Top,right,Bottom);
             result[i++] = (left,Top,right,Top + hy - 1);
             result[i] = (left,Bottom - hy + 1,right,Bottom);
-            cache[index] = result;
-            return result;
+            return cache[index]=new ClearanceLayer(hx,hy,result);
         }
     }
 

@@ -14,7 +14,57 @@ namespace Crossing
             (!RidgeStats.Mobile(target.Kind) ||
                 (target.State == Work.Idle && !(target.Path?.Count > 0)));
 
-        private bool RidgeRepair(Unit worker, int id, bool automatic=false)
+        // Standing orders run in roster order. Work, movement, combat and
+        // production have separate phases. During this pass health, rounds,
+        // positions and membership are fixed, but paths and claims can change.
+        // Keep the cheap, stable filters here and test live eligibility below.
+        private sealed class ServiceJobs
+        {
+            internal readonly List<Unit> Damaged = new(), Guns = new(), Producers = new();
+            internal readonly HashSet<int> Repairs = new(), Deliveries = new(), Pickups = new();
+            private readonly Dictionary<int, bool> danger = new();
+
+            internal ServiceJobs(Duel game)
+            {
+                foreach (var u in game.units)
+                {
+                    game.CountServiceRow(true);
+                    Claim(u);
+                    if (u.Health <= 0) continue;
+                    if (u.BuildTicks == 0 && u.Health < u.Maximum) Damaged.Add(u);
+                    if (u.Kind == Hull.Heavy && u.Rounds * 2 <= game.Config.Magazine) Guns.Add(u);
+                    if (RidgeStanding.Producer(u.Kind)) Producers.Add(u);
+                }
+            }
+
+            internal void Claim(Unit u)
+            {
+                if (u.RepairId >= 0) Repairs.Add(u.RepairId);
+                if (u.ResupplyId <= 0) return;
+                Deliveries.Add(u.ResupplyId);
+                if (u.Receiver > 0 && u.Escrow == 0) Pickups.Add(u.Receiver);
+            }
+
+            // A worker's own target and source have the worker's seat. Only
+            // share checks between service dispatches. A scout starting a
+            // return trip, for example, can change detection without moving.
+            internal void ForgetDanger() => danger.Clear();
+
+            internal bool Unsafe(Duel game, Unit target)
+            {
+                if (!danger.TryGetValue(target.Id, out bool value))
+                {
+                    game.CountServiceRow(false);
+                    value = game.Threat(target.Seat, Round(target.X), Round(target.Y));
+                    danger.Add(target.Id, value);
+                }
+                return value;
+            }
+        }
+
+        partial void CountServiceRow(bool roster);
+
+        private bool RidgeRepair(Unit worker, int id, ServiceJobs? jobs = null)
         {
             var target = Find(id);
             if (target == null || !Repairable(worker, target)) return false;
@@ -22,10 +72,15 @@ namespace Crossing
             if (stock[worker.Seat] + worker.Escrow < Config.RepairCost) return false;
             // One job per target, including workers still approaching. No
             // separate reservation survives cancellation or a worker death.
-            foreach (var other in units)
-                if (other.Seat == worker.Seat && other.RepairId == id) return false;
+            if (jobs != null)
+            {
+                if (jobs.Repairs.Contains(id)) return false;
+            }
+            else
+                foreach (var other in units)
+                    if (other.Seat == worker.Seat && other.RepairId == id) return false;
 
-            if (!RepairApproach(worker, target, automatic)) return false;
+            if (!RepairApproach(worker, target, jobs != null)) return false;
             ReleaseTask(worker);
             worker.State = Work.Repair;
             worker.RepairId = id;
@@ -53,37 +108,40 @@ namespace Crossing
 
         // The worker owns the claim. Cancellation releases the order and
         // uncollected escrow, never a pack that already left the producer.
-        private bool ClaimedGun(Unit worker, int id)
+        private bool ClaimedGun(Unit worker, int id, ServiceJobs? jobs)
         {
+            if (jobs != null) return jobs.Deliveries.Contains(id);
             foreach (var other in units)
                 if (other != worker && other.Seat == worker.Seat && other.ResupplyId == id)
                     return true;
             return false;
         }
 
-        private bool StoredPack(Unit worker, Unit site)
+        private bool StoredPack(Unit worker, Unit site, ServiceJobs? jobs)
         {
             if (site.AmmoPack == 0) return false;
+            if (jobs != null) return !jobs.Pickups.Contains(site.Id);
             foreach (var other in units)
                 if (other != worker && other.Seat == worker.Seat && other.ResupplyId > 0 &&
                     other.Receiver == site.Id && other.Escrow == 0) return false;
             return true;
         }
 
-        private bool RidgeResupply(Unit worker, int id, bool automatic = false) =>
-            DispatchPack(worker, id, automatic) == Standby.Ready;
+        private bool RidgeResupply(Unit worker, int id) =>
+            DispatchPack(worker, id, null) == Standby.Ready;
 
-        private Standby DispatchPack(Unit worker, int id, bool automatic)
+        private Standby DispatchPack(Unit worker, int id, ServiceJobs? jobs)
         {
+            bool automatic = jobs != null;
             var target = Find(id);
             if (worker.Kind != Hull.Worker || worker.Cargo != 0 || target == null ||
                 target.Seat != worker.Seat || worker.Health <= 0) return Standby.NoWork;
             bool deposit = worker.AmmoPack > 0 && SupplyPoint(worker, target) &&
                 target.AmmoPack < RidgeConfig.MagazineLimit;
-            if (!deposit && (!NeedsRounds(worker, target) || ClaimedGun(worker, id)))
+            if (!deposit && (!NeedsRounds(worker, target) || ClaimedGun(worker, id, jobs)))
                 return Standby.NoWork;
             if (worker.ResupplyId == id) return Standby.Ready;
-            if (automatic && Threat(worker.Seat, Round(target.X), Round(target.Y)))
+            if (jobs != null && jobs.Unsafe(this, target))
                 return Standby.Unsafe;
 
             // A returned partial pack changes hands without a second bill.
@@ -95,16 +153,20 @@ namespace Crossing
                 bool affordable = stock[worker.Seat] + worker.Escrow - Config.PackCost >=
                     (automatic ? keepAlloy[worker.Seat] : 0);
                 var missing = Standby.NoReceiver;
-                var choices = new List<(Unit Site, int Fee, double Distance)>();
-                foreach (var site in units)
+                List<(Unit Site, int Fee, double Distance)>? choices = null;
+                IReadOnlyList<Unit> sites = jobs != null ? jobs.Producers : units;
+                for (int i = 0; i < sites.Count; i++)
                 {
+                    var site = sites[i];
                     if (!SupplyPoint(worker, site)) continue;
-                    bool stored = StoredPack(worker, site);
+                    bool stored = StoredPack(worker, site, jobs);
                     if (!stored && !affordable) { missing = Standby.Budget; continue; }
-                    if (automatic && Threat(worker.Seat, Round(site.X), Round(site.Y)))
+                    if (jobs != null && jobs.Unsafe(this, site))
                     { missing = Standby.Unsafe; continue; }
+                    choices ??= new();
                     choices.Add((site, stored ? 0 : Config.PackCost, Distance2(worker, site.X, site.Y)));
                 }
+                if (choices == null) return missing;
                 // Prefer already-paid stores, then the nearest reachable
                 // producer. A blocked pickup must not mask another clear yard.
                 choices.Sort((a,b) => a.Fee != b.Fee ? a.Fee.CompareTo(b.Fee) :
@@ -133,26 +195,26 @@ namespace Crossing
 
         // Only an explicitly posted Service worker can initiate a standing
         // delivery. Keep the same post and safety limits as field repairs.
-        private Standby? SeekResupply(Unit worker)
+        private Standby? SeekResupply(Unit worker, ServiceJobs jobs)
         {
             Unit? choice = null;
             Standby? held = null;
             int radius = FieldSight(worker);
             double best = double.PositiveInfinity;
-            foreach (var gun in units)
+            foreach (var gun in jobs.Guns)
             {
-                if (!NeedsRounds(worker, gun) || gun.Rounds * 2 > Config.Magazine ||
+                if (!NeedsRounds(worker, gun) ||
                     Distance2(gun, worker.PostX, worker.PostY) > (long)radius * radius ||
-                    ClaimedGun(worker, gun.Id)) continue;
+                    jobs.Deliveries.Contains(gun.Id)) continue;
                 double distance = Distance2(worker, gun.X, gun.Y);
                 if (choice != null && (choice.Rounds < gun.Rounds ||
                     choice.Rounds == gun.Rounds && distance >= best)) continue;
-                if (Threat(worker.Seat, Round(gun.X), Round(gun.Y)))
+                if (jobs.Unsafe(this, gun))
                 { held = Standby.Unsafe; continue; }
                 best = distance;
                 choice = gun;
             }
-            return choice == null ? held : DispatchPack(worker, choice.Id, true);
+            return choice == null ? held : DispatchPack(worker, choice.Id, jobs);
         }
 
         private void ResupplyStep(Unit worker)
