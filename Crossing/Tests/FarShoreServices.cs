@@ -27,12 +27,90 @@ namespace Crossing
             units.Remove(u);
             if(RidgeDesigns.Building(u.Kind)) RefreshBuildings();
         }
+
+        // Put a concealed scout before the reserve and the next legal
+        // targets in a later word. A detection query must not erase them.
+        internal void CheckSweepAim()
+        {
+            int edge=Config.EdgeDepth, start=edge+Config.CloseDetect+1;
+            var gun=Find(AtScreen(0,1,Hull.Eccentric,start,0))!;
+            var scout=Find(AtScreen(0,0,Hull.Scout,edge,0))!;
+            StageSensorReserve();
+            int reach=LiveReach(gun), rim=CombatBody(gun).Radius;
+            Unit Target(Hull kind,int gap) => RidgeAdd(0,kind,(gun.MapX-gap,gun.MapY));
+            var first=Target(Hull.Worker,reach);
+            Target(Hull.Worker,reach);
+            units.Remove(first);
+            units.Add(first); // Reverse the ID tie.
+            var armed=Target(Hull.Patrol,reach+rim-1);
+            var focus=Target(Hull.Worker,reach+rim);
+            var beyond=Target(Hull.Worker,reach+rim+1);
+            gun.Detail.Mode=FieldOp.Sweep;
+            gun.Detail.Target=focus.Id;
+            gun.Fire=FirePolicy.Hold;
+            gun.Cooldown=0;
+            EnterPhase(RidgePhase.Combat);
+            try
+            {
+                // Force a missed boundary shot by indexing the focus on the
+                // opposite bank. Rebuilding must restore exactly that shot.
+                double x=focus.X;
+                focus.X=OriginX+layout.Margin;
+                PrepareCandidates(Phase);
+                focus.X=x;
+                var grid=candidates!;
+                if(!grid.Ready(this,Phase) || SweepAim(gun,default)!=null)
+                    throw new InvalidOperationException("Stale sweep selection escaped detection");
+                PrepareCandidates(Phase);
+                var sight=Config.Fog ? new uint[grid.Words] : null;
+                void Compare(FirePolicy fire,int partner,Unit? expected,int cooldown=0)
+                {
+                    gun.Fire=fire;
+                    gun.Cooldown=cooldown;
+                    gun.Detail.Partner=partner;
+                    candidates=null;
+                    var full=SweepAim(gun,default);
+                    int next=gun.Detail.Partner;
+                    gun.Detail.Partner=partner;
+                    candidates=grid;
+                    var indexed=SweepAim(gun,sight==null ? default : new MapSight(grid,sight));
+                    if(full!=expected || indexed!=full || gun.Detail.Partner!=next ||
+                        next!=(cooldown==0 && full!=null ? full.Id : partner))
+                        throw new InvalidOperationException($"Sweep fog={Config.Fog} fire={fire} last={partner} " +
+                            $"expected={expected?.Id} full={full?.Id} indexed={indexed?.Id} next={gun.Detail.Partner}");
+                }
+                Compare(FirePolicy.Hold,0,focus);
+                Compare(FirePolicy.Hold,focus.Id,null);
+                Compare(FirePolicy.ArmedOnly,focus.Id,armed);
+                Compare(FirePolicy.Free,scout.Id,first,gun.Period);
+                gun.Detail.Target=beyond.Id;
+                Compare(FirePolicy.Hold,0,null);
+                gun.Detail.Target=scout.Id;
+                Compare(FirePolicy.Free,0,Config.Fog ? first : scout);
+
+                // With the focus spent the entire selection is exhausted.
+                Compare(FirePolicy.Free,scout.Id,first);
+                var scan=new CandidateRows(grid.Selection(),units.Count,grid.Friendly(gun.Seat));
+                int visits=0;
+                while(scan.Next()>=0) ++visits;
+                if(visits==0 || visits>=units.Count) throw new InvalidOperationException("Sweep did not prune the roster");
+                Console.WriteLine($"Sweep candidate visits fog={Config.Fog} full={units.Count} indexed={visits}");
+            }
+            finally { EnterPhase(RidgePhase.Idle); }
+        }
     }
 
     public static partial class DuelChecks
     {
         public static void FarShoreServices()
         {
+            foreach(int fog in new[]{0,1})
+            {
+                var field=CapacityGame(CapacityRules(("fog",fog)),false);
+                CapacityStart(field);
+                field.StageScaleDuel();
+                field.CheckSweepAim();
+            }
             var cfg=Preset((GridField("startAlloy"),1000),(GridField("startRare"),100),
                 (GridField("worksSeat"),30),(GridField("worksSpeed"),4500),(GridField("worksHP"),50),
                 (GridField("Heavy.damage"),48),(GridField("siege"),200),(GridField("repairTicks"),6),

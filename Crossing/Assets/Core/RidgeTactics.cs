@@ -84,18 +84,7 @@ namespace Crossing
         // report. Only the authority can consult the live health of a screen.
         internal static int Fringe(RidgeMap map,int edge,Hull kind,int x,int y,Func<int,bool> intact)
         {
-            if(!RidgeStats.Mobile(kind)) return -1;
-            for(int seat=0;seat<RidgeMap.Players;seat++)
-            for(int i=0;i<map.CoverCount+(map.Wilds?map.GroveCount:0);i++)
-            {
-                int g=i-map.CoverCount;
-                int id=g<0?seat*RidgeFeature.PerBank+i:RidgeFeature.Grove(seat,g);
-                var p=g<0?map.Cover(seat,i):map.Grove(seat,g);
-                int dx=Math.Max(0,Math.Abs(x-p.X)-p.Width);
-                int dy=Math.Max(0,Math.Abs(y-p.Y)-p.Depth);
-                if(dx<=edge && dy<=edge && dx*dx+dy*dy<=edge*edge && intact(id)) return id;
-            }
-            return -1;
+            return RidgeStats.Mobile(kind) ? map.WoodedEdge(edge,x,y,intact) : -1;
         }
         // A shot from the exposed side, or from the same edge, has no
         // woodland reduction. Solid obstacles have already stopped the ray.

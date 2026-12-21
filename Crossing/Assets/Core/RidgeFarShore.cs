@@ -378,14 +378,22 @@ namespace Crossing
             if(u.Stalled>0) return null;
             Unit? best=null;
             long distance=long.MaxValue;
-            foreach(var other in units)
+            // The rim fires from its surface. The combat grid already
+            // covers each target's body, even without a fog query.
+            int reach=LiveReach(u);
+            var grid=candidates?.Ready(this,RidgePhase.Combat)==true ? candidates : null;
+            Span<uint> rows=grid==null ? default : grid.Selection();
+            grid?.Targets(rows,u.MapX,u.MapY,reach+RidgeBody.Bound(u.Kind,Scale));
+            var scan=new CandidateRows(rows,units.Count,grid==null ? default : grid.Friendly(u.Seat));
+            for(int i=scan.Next();i>=0;i=scan.Next())
             {
+                var other=units[i];
                 if(other.Seat==u.Seat || other.Health<=0 || other.Id==d.Partner) continue;
                 bool focus=other.Id==d.Target;
                 if(!focus && (u.Fire==FirePolicy.Hold ||
                     u.Fire==FirePolicy.ArmedOnly && (other.Damage==0 || other.BuildTicks!=0))) continue;
                 var shot=FiringLine(u,other);
-                if(!shot.Within(CurrentPassages,LiveReach(u)) || !Disclosed(u.Seat,other,eyes)) continue;
+                if(!shot.Within(CurrentPassages,reach) || !Disclosed(u.Seat,other,eyes)) continue;
                 long range=shot.Square;
                 if(focus && d.Partner==0) { best=other; break; }
                 if(range>distance || range==distance && best!=null && best.Id<other.Id) continue;

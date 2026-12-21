@@ -6,6 +6,29 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        private static void CheckWoodEdges(RidgeMap map)
+        {
+            var depth=RidgeConfig.Setting(RidgeConfig.IndexOf("edgeDepth"));
+            int n=map.CoverCount+(map.Wilds?map.GroveCount:0);
+            for(int bank=0;bank<RidgeMap.Players;++bank)
+            for(int i=0;i<n;++i)
+            {
+                int g=i-map.CoverCount;
+                int id=g<0 ? bank*RidgeFeature.PerBank+i : RidgeFeature.Grove(bank,g);
+                var p=g<0 ? map.Cover(bank,i) : map.Grove(bank,g);
+                foreach(int d in new[]{depth.Min,depth.Max})
+                {
+                    int x=p.X+p.Width+d,y=p.Y+p.Depth;
+                    bool Only(int candidate)=>candidate==id;
+                    if(RidgeTactics.Fringe(map,d,Hull.Scout,x,y,Only)!=id ||
+                       RidgeTactics.Fringe(map,d,Hull.Scout,x,y+1,Only)!=-1 ||
+                       RidgeTactics.Fringe(map,d,Hull.Scout,x,y,_=>false)!=-1 ||
+                       RidgeTactics.Fringe(map,d,Hull.Base,x,y,Only)!=-1)
+                        throw new InvalidOperationException($"Woodland edge, visibility or mobile filter failed for {id} on {map.Code}");
+                }
+            }
+        }
+
         // Geometry only. Worker, volley and recipient packet checks use the
         // normal order path in the felling and supply fixtures.
         public static void WoodlandChecks()
@@ -13,6 +36,7 @@ namespace Crossing
             Require(RidgeFeature.Grove(0,0)==10 && RidgeFeature.Grove(1,0)==18 &&
                 RidgeFeature.Grove(1,7)==25 && RidgeFeature.Grove(1,26)==63,
                 "grove identities outside the old and extended reports");
+            CheckWoodEdges(RidgeMap.Reference);
             int placements=0,min=int.MaxValue,max=0,boards=0;
             long area=0;
             foreach(int seed in new[]{68231,615})
@@ -23,6 +47,8 @@ namespace Crossing
                 var old=RidgeMap.Generate(seed,compact).WithFrontier(expanded,rich).WithWilds();
                 var roll=old.WithCoast();
                 var map=roll.WithSites(Array.Empty<RidgeSite>());
+                CheckWoodEdges(old);
+                CheckWoodEdges(map);
                 var sea=map.Coast??throw new InvalidOperationException("missing wooded coast");
                 Require(RidgeMap.TryBlueprint(roll.Blueprint(),out var saved) &&
                     saved.GroveCount==roll.GroveCount && saved.Code==roll.Code,"reloaded woodland");
@@ -62,6 +88,9 @@ namespace Crossing
                         !map.Blocked(shore.Service.X,shore.Service.Y),"forested shore lost work face");
                     var rear=shore.At(-9000);
                     var open=map.WithClearings(1UL<<head);
+                    bool Known(int id)=>id==head && !open.Cleared(id);
+                    if(RidgeTactics.Fringe(open,RidgeConfig.Default.EdgeDepth,Hull.Scout,rear.X,rear.Y,Known)!=-1)
+                        throw new InvalidOperationException("Felled cape retained its woodland bonus");
                     Require(map.Blocked(rear.X,rear.Y) && !open.Blocked(rear.X,rear.Y) &&
                         open.Cleared(head) && !roll.Cleared(head) && open.Survey==roll,
                         "opening did not free the dock apron independently");

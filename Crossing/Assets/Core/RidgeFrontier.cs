@@ -58,7 +58,7 @@ namespace Crossing
         public bool CoastNode(int id)=>Coastal && id>=InlandSites && id<SiteTotal;
         public bool WetNode(int id)=>Coastal && id>=DrySites && id<SiteTotal;
         private int InlandGroves=>(Wilds?BaseGroves:0)+Pairs*2;
-        public int GroveCount=>InlandGroves+(Coastal?EstuaryGroves.Length:0);
+        public int GroveCount { get; }
         private int Region(int i)=>i+(Rich?0:2);
         // Jitter comes from the frozen public roll, paired across banks.
         private int Nudge(int i,int axis)
@@ -97,8 +97,12 @@ namespace Crossing
         }
         public (int X,int Y,int Width,int Depth) Grove(int seat,int id)
         {
+            if((uint)seat>=Players)throw new ArgumentOutOfRangeException(nameof(seat));
             if((uint)id>=GroveCount)throw new ArgumentOutOfRangeException(nameof(id));
-            if(id>=InlandGroves)return EstuaryGroves[id-InlandGroves].At(seat);
+            return woodland[RidgeFeature.Grove(seat,id)];
+        }
+        private (int X,int Y,int Width,int Depth) SurveyGrove(int seat,int id)
+        {
             if(Wilds) return WildGrove(seat,id);
             int i=Region(id);
             var (r,n)=i switch { 0=>(37000,126000),1=>(84000,168000),

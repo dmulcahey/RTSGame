@@ -1,6 +1,5 @@
 #nullable enable
 using System;
-using System.Threading;
 using System.Collections.Generic;
 using static Crossing.RidgeLayout;
 
@@ -8,11 +7,58 @@ namespace Crossing
 {
     public sealed partial class RidgeMap
     {
-        // One public roll per survey. Match and observer overlays can remove
-        // these rectangles, never move them or resample the other bank.
-        private WoodPair[]? estuaryLots;
-        private WoodPair[] EstuaryGroves=>Volatile.Read(ref Survey.estuaryLots) ??
-            PublishGeometry(ref Survey.estuaryLots,Survey.PlantWoods());
+        // One immutable row per public screen, shared with occupied and
+        // cleared maps. A row describes geometry only. The authority and
+        // each seat still supply their own current knowledge of damage.
+        private readonly (int X,int Y,int Width,int Depth)[] woodland;
+        private readonly int[] woodOrder;
+        private readonly Battlefield.WallIndex? woodIndex;
+
+        private int SurveyWoods()
+        {
+            // Grove placement tests both banks' screens and inland lots.
+            for(int seat=0;seat<Players;++seat)
+            for(int i=0;i<Breaks;++i)
+                woodland[seat*RidgeFeature.PerBank+i]=SurveyCover(seat,i);
+            int inland=InlandGroves;
+            for(int seat=0;seat<Players;++seat)
+            for(int i=0;i<inland;++i)
+                woodland[RidgeFeature.Grove(seat,i)]=SurveyGrove(seat,i);
+            if(!Coastal) return inland;
+            var belts=PlantWoods();
+            for(int seat=0;seat<Players;++seat)
+            for(int i=0;i<belts.Length;++i)
+                woodland[RidgeFeature.Grove(seat,inland+i)]=belts[i].At(seat);
+            return inland+belts.Length;
+        }
+
+        private int[] WoodOrder()
+        {
+            // Earlier frontiers have solid groves without woodland cover.
+            // The first intact edge wins in bank order, including the
+            // interleaved estuary IDs appended after the inland lots.
+            int count=CoverCount+(Wilds?GroveCount:0);
+            var ids=new int[Players*count];
+            for(int seat=0;seat<Players;++seat)
+            for(int i=0;i<count;++i)
+                ids[seat*count+i]=i<CoverCount ? seat*RidgeFeature.PerBank+i : RidgeFeature.Grove(seat,i-CoverCount);
+            return ids;
+        }
+
+        internal int WoodedEdge(int edge,int x,int y,Func<int,bool> intact)
+        {
+            var rows=woodIndex==null ? default : new Battlefield.WallIndex.Rows(woodIndex,x-edge,y-edge,x+edge,y+edge);
+            for(int i=0;i<woodOrder.Length;++i)
+            {
+                if(woodIndex!=null && (i=rows.Next())==woodOrder.Length) break;
+                int id=woodOrder[i];
+                ref readonly var p=ref woodland[id];
+                int dx=Math.Max(0,Math.Abs(x-p.X)-p.Width);
+                int dy=Math.Max(0,Math.Abs(y-p.Y)-p.Depth);
+                if(dx<=edge && dy<=edge && dx*dx+dy*dy<=edge*edge && intact(id)) return id;
+            }
+            return -1;
+        }
 
         private readonly struct WoodPair
         {
@@ -71,7 +117,7 @@ namespace Crossing
             var obstacles=new List<(int X,int Y,int W,int D)>();
             for(int seat=0;seat<Players;seat++)
             {
-                for(int i=0;i<InlandGroves;i++) obstacles.Add(WildGrove(seat,i));
+                for(int i=0;i<InlandGroves;i++) obstacles.Add(woodland[RidgeFeature.Grove(seat,i)]);
                 for(int i=0;i<CoverCount;i++) obstacles.Add(Cover(seat,i));
                 for(int i=0;i<WorkyardCount;i++)
                 {

@@ -29,7 +29,8 @@ namespace Crossing
                 "gridPreview" or "civicTeams" or "clinicForecast";
             // restoreCoast remembers an unsaved editor toggle. The board
             // version already encodes the deployed shoreline profile.
-            if (owner == typeof(RidgeMap)) return field is "sourceSeed" or "restoreCoast" or "coast" or "estuaryLots" or "bridgeRuns" or
+            if (owner == typeof(RidgeMap)) return field is "sourceSeed" or "restoreCoast" or "coast" or "bridgeRuns" or
+                "woodland" or "woodIndex" or "woodOrder" or "<GroveCount>k__BackingField" or
                 "shores" or "convoyWalls" or "valleyCuts" or "terrain" or "footprints" or "walls" or
                 "terrainIndex" or "footprintIndex" or "movementIndex" or "lanes";
             // The controller clears and repopulates this list from the seat

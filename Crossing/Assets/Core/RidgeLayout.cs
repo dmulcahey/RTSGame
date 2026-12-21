@@ -155,6 +155,12 @@ namespace Crossing
         public const int Breaks = 4;
         public (int X,int Y,int Width,int Depth) Cover(int seat,int i)
         {
+            if((uint)seat>=Players) throw new ArgumentOutOfRangeException(nameof(seat));
+            if((uint)i>=Breaks) throw new ArgumentOutOfRangeException(nameof(i));
+            return woodland[seat*RidgeFeature.PerBank+i];
+        }
+        private (int X,int Y,int Width,int Depth) SurveyCover(int seat,int i)
+        {
             bool flip = D(seat,15)>0;
             int x= i switch
             {
@@ -345,6 +351,14 @@ namespace Crossing
                 throw new ArgumentException(nameof(parameters));
             plan = (int[])parameters.Clone();
             Fingerprint=GeometryHash();
+            woodland=new (int,int,int,int)[RidgeFeature.Limit];
+            GroveCount=SurveyWoods();
+            woodOrder=WoodOrder();
+            woodIndex=Battlefield.WallIndex.Build(Array.ConvertAll(woodOrder,id=>
+            {
+                var p=woodland[id];
+                return (p.X-p.Width,p.Y-p.Depth,p.X+p.Width,p.Y+p.Depth);
+            }));
             terrain = Terrain();
             footprints = Footprints(0);
             OpenMask = OriginalPassages;
@@ -360,6 +374,10 @@ namespace Crossing
             Scale=survey.Scale;
             WorldScale=survey.WorldScale;
             plan=survey.plan;
+            woodland=survey.woodland;
+            GroveCount=survey.GroveCount;
+            woodOrder=survey.woodOrder;
+            woodIndex=survey.woodIndex;
             Fingerprint=survey.Fingerprint;
             deckSites=sites;
             BuiltMask=built; ClearedMask=cleared;
