@@ -392,7 +392,7 @@ namespace Crossing
             if(layout.WorldScale && !RidgeBody.IsPoint(u.Kind))
                 return BodyVisible(seat,CombatBody(u),observers:observers);
             if(RidgeDesigns.Added(u.Kind)) return BodyVisible(seat,u.Kind,x,y,u.FaceX,u.FaceY);
-            if(!Concealed(u)) return RidgeVisible(seat,x,y,observers);
+            if(!Concealed(u)) return RidgeVisible(seat,x,y,observers,u.Id);
             var eyes=new ObserverScan(this,seat,observers);
             while(eyes.Next(out var eye,out int i))
             {

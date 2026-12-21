@@ -152,6 +152,11 @@ namespace Crossing
             // indexes one seat. A map scan also needs the seat exclusion.
             private int[] sensorX=Array.Empty<int>(),sensorY=Array.Empty<int>(),ranges=Array.Empty<int>();
             private int? audience;
+            // Store a roster slot plus one. Compaction, ID collisions or
+            // a different seat can change the slot's occupant. Confirm the
+            // owner and the full sight line every time before accepting it.
+            private int[] hints=Array.Empty<int>();
+            internal void Suggest(int id,int slot) => hints[id%hints.Length]=slot+1;
             internal SensorOrigin Origin(int i) => new SensorOrigin(sensorX[i],sensorY[i],ranges[i]);
 
             internal ReadOnlySpan<uint> ExcludeObservers(int seat)
@@ -171,6 +176,16 @@ namespace Crossing
                 FillOrigins(game,seat,true);
             }
 
+            // Only the origin columns survive a redirect. Concealment,
+            // interference and every detection decision still read live state.
+            internal void CarryOrigins(long previous,long current)
+            {
+                if(sensorRevision==previous && !audience.HasValue) sensorRevision=current;
+            }
+
+            internal bool SharedOrigins(Duel game) =>
+                sensorRevision==game.Revision && !audience.HasValue;
+
             // The combat index covers every actor's centre as well as its
             // body. Reuse its cell rows and seat masks through the volley.
             // Only a real disclosure needs the sensor columns.
@@ -189,6 +204,7 @@ namespace Crossing
                     sensorX=new int[length];
                     sensorY=new int[length];
                     ranges=new int[length];
+                    hints=new int[length];
                 }
                 sight=0;
                 for (int i=0;i<game.units.Count;++i)
@@ -234,6 +250,17 @@ namespace Crossing
             partial void BeginSensorRows(int seat);
             partial void Partition(Duel game,int index,Span<uint> rows,ref bool completed);
 
+            private bool ConfirmsSight(Duel game,int slot,Unit target,int x,int y)
+            {
+                var eye=Origin(slot);
+                if(!game.GroundSight(eye,x,y)) return false;
+                if(target.Kind!=Hull.Scout) return true;
+                // Both scan modes include this inner radius. Concealed
+                // contacts outside it need the full jammer-aware check.
+                long close=Math.Min(game.Config.CloseDetect,game.Config.ScanRadius);
+                return RidgeSpan(eye.X,eye.Y,x,y)<=close*close || !game.Concealed(target);
+            }
+
             // One current observer can prove sight. Try the target cell
             // first. A miss always runs the full ordered query, including
             // larger bodies, concealed scouts and non-roster sensors.
@@ -245,6 +272,9 @@ namespace Crossing
                 {
                     int x=target.MapX,y=target.MapY;
                     var exclude=ExcludeObservers(seat);
+                    int hint=hints[target.Id%hints.Length]-1;
+                    if((uint)hint<(uint)game.units.Count && ranges[hint]>=0 && game.units[hint].Seat==seat &&
+                        ConfirmsSight(game,hint,target,x,y)) return true;
                     for(int link=heads[Row(y)*width+Column(x)];link!=0;)
                     {
                         ref readonly var entry=ref links[link-1];
@@ -252,11 +282,12 @@ namespace Crossing
                         uint bits=entry.Bits;
                         if(!exclude.IsEmpty) bits&=~exclude[entry.Word];
                         if(bits==0) continue;
-                        var eye=Origin((entry.Word<<5)+RidgeBits.TakeBit(ref bits));
-                        // Even a stationary concealed scout is detectable
-                        // inside both limits, independently of interference.
-                        int cap=target.Kind==Hull.Scout ? Math.Min(game.Config.CloseDetect,game.Config.ScanRadius) : int.MaxValue;
-                        if(eye.Sight>=0 && game.GroundSight(eye,x,y,cap)) return true;
+                        int slot=(entry.Word<<5)+RidgeBits.TakeBit(ref bits);
+                        if(slot!=hint && ranges[slot]>=0 && ConfirmsSight(game,slot,target,x,y))
+                        {
+                            Suggest(target.Id,slot);
+                            return true;
+                        }
                         break;
                     }
                 }
@@ -758,14 +789,20 @@ namespace Crossing
         // seats. Each exact sight test still checks the observer's owner.
         // Reports borrow just the issuing seat's origins. Rebuild on every
         // pass, including after same-tick edits, deployment and research.
-        private CandidateGrid? PrepareSensors(int? seat=null)
+        private bool SeenAfterRedirect(int seat,Unit scout)
+        {
+            var grid=PrepareSensors(redirect:true);
+            return Disclosed(seat,scout,new MapSight(grid,stackalloc uint[grid?.Words ?? 0]));
+        }
+
+        private CandidateGrid? PrepareSensors(int? seat=null,bool redirect=false)
         {
             bool eligible=Phase is RidgePhase.Observation or RidgePhase.FinalObservation ||
-                (Phase is RidgePhase.Idle or RidgePhase.Engineering) && units.Count>=CandidateGrid.MinRoster;
+                (redirect || Phase is RidgePhase.Idle or RidgePhase.Engineering) && units.Count>=CandidateGrid.MinRoster;
             if (!Config.Fog || !layout.WorldScale || !eligible ||
                 !FitsCandidateGrid(units.Count) || candidates?.Sensors==false) return null;
             var grid=candidates??=new CandidateGrid();
-            grid.BuildSensors(this,seat);
+            if(!redirect || !grid.SharedOrigins(this)) grid.BuildSensors(this,seat);
             return grid;
         }
 

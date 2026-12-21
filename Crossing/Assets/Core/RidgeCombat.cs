@@ -130,12 +130,16 @@ namespace Crossing
         private bool SeesPoint(int seat,int x,int y,MapSight sight) =>
             RidgeVisible(seat,x,y,sight.Near((x,y,0)));
 
-        private bool RidgeVisible(int seat,int x,int y,MapSight observers=default)
+        private bool RidgeVisible(int seat,int x,int y,MapSight observers=default,int target=0)
         {
             if (!Config.Fog) return true;
             var scan=new ObserverScan(this,seat,observers);
-            while(scan.Next(out var observer,out _))
-                if(GroundSight(observer,x,y)) return true;
+            while(scan.Next(out var observer,out int i))
+                if(GroundSight(observer,x,y))
+                {
+                    if(target>0) observers.Grid?.Suggest(target,i);
+                    return true;
+                }
             return ServiceSight(seat,x,y) || ShopSight(seat,x,y);
         }
 

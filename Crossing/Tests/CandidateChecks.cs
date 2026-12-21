@@ -70,6 +70,7 @@ namespace Crossing
             }
             internal RidgePhase LastBuild => pass;
             internal int Probes=-1, CombatProbes;
+            internal void ForgetObservers() => Array.Clear(hints,0,hints.Length);
 
             private sealed class SensorBlock
             {
@@ -275,9 +276,10 @@ namespace Crossing
             if (candidates?.Run is SensorRun run) { run.CheckOwner(); ++run.Probes; }
         }
 
-        internal (DuelView View,int Probes) SensorReport(int seat,bool scan,bool partitions=false)
+        internal (DuelView View,int Probes) SensorReport(int seat,bool scan,bool partitions=false,bool cold=false)
         {
             var grid=candidates??=new CandidateGrid();
+            if(cold) grid.ForgetObservers();
             using var run=partitions ? new SensorRun(this) : null;
             grid.Sensors=!scan;
             grid.Probes=0;
@@ -371,6 +373,22 @@ namespace Crossing
                 grid.Sensors=true;
                 grid.Probes=-1;
                 EnterPhase(RidgePhase.Idle);
+            }
+        }
+
+        internal void CheckStaleObserver(int seat,int id)
+        {
+            var actor=Find(id) ?? throw new InvalidOperationException("Missing scout");
+            var grid=PrepareSensors() ?? throw new InvalidOperationException("Missing sensor grid");
+            if(RidgeVisible(seat,actor)) throw new InvalidOperationException("Scout should be hidden");
+            var eyes=new MapSight(grid,new uint[grid.Words]);
+            int slot=Enumerable.Range(0,units.Count).Single(i=>units[i]==actor);
+            // A stale hint can now point at the rival itself, or beyond
+            // the compacted roster. Neither may grant this seat sight.
+            foreach(int stale in new[]{slot,units.Count})
+            {
+                grid.Suggest(actor.Id,stale);
+                if(Disclosed(seat,actor,eyes)) throw new InvalidOperationException("Stale observer disclosed a rival");
             }
         }
 
@@ -1040,18 +1058,25 @@ namespace Crossing
             long revision=game.Revision;
             var before=game.SaveState();
             var reference=game.SensorReport(seat,true);
-            var local=game.SensorReport(seat,false);
+            var local=game.SensorReport(seat,false,cold:partitions);
             var packet=SeatPacket(local.View);
             Require(SeatPacket(reference.View).SequenceEqual(packet) && revision==game.Revision &&
                 before.SequenceEqual(game.SaveState()),$"Sensor report changed seat {seat} at {game.Tick}");
             Require(local.Probes<=reference.Probes,"Local sensors added sight tests");
             if (partitions)
             {
-                var two=game.SensorReport(seat,false,true);
-                Require(SeatPacket(two.View).SequenceEqual(packet) && two.Probes==local.Probes &&
-                    !game.HasSensorRun && before.SequenceEqual(game.SaveState()),"Partitioned sensor report changed");
+                // Give each schedule the same initial hints and the same
+                // chance to reuse the last successful observer.
+                var warm=game.SensorReport(seat,false);
+                var two=game.SensorReport(seat,false,true,cold:true);
+                var again=game.SensorReport(seat,false,true);
+                Require(SeatPacket(two.View).SequenceEqual(packet) && SeatPacket(warm.View).SequenceEqual(packet) &&
+                    SeatPacket(again.View).SequenceEqual(packet) && !game.HasSensorRun &&
+                    before.SequenceEqual(game.SaveState()),"Partitioned sensor report changed");
+                Require(two.Probes==local.Probes && again.Probes==warm.Probes,
+                    $"Unequal cold or warm sight tests {local.Probes}/{warm.Probes} vs {two.Probes}/{again.Probes}");
                 Require(local.Probes<reference.Probes,"Full formation did not remove sight tests");
-                Console.WriteLine($"Sensor seat={seat} tick={game.Tick} probes={reference.Probes}->{local.Probes} " +
+                Console.WriteLine($"Sensor seat={seat} tick={game.Tick} probes={reference.Probes}->{local.Probes}->{warm.Probes} " +
                     $"workers=1/2 packet={ScenarioFiles.Hash(packet)}");
             }
             return local.View;
@@ -1430,6 +1455,7 @@ namespace Crossing
             void Depart(int seat,Contact c) => March(edge,seat,c.Id,(c.X,c.Y));
             Depart(0,observer);
             Order(edge,0,Maneuver.Stop,scout);
+            Require(edge.SensorsCurrent,"Unchanged observer origins were rebuilt or discarded");
             var rescan=Actor(edge,0,hidden);
             Require(!rescan.SameSighting(initial),"March bridged an unpublished scan loss");
             Depart(1,rescan);
@@ -1456,6 +1482,7 @@ namespace Crossing
             Require(jammed.Units.All(c=>c.Id!=hidden) && jammed.Units.Single(c=>c.Id==scout).JammerId==emitter,
                 "Hidden scout or jammer changed");
 
+            edge.CheckStaleObserver(0,hidden);
             Duel.RestoreState(edge.SaveState()).CheckConcealedFocus(hidden);
 
             var blind=CapacityGame(CapacityRules(("fog",1),("jamRadius",30000),("Scout.sightMm",10000)),false);

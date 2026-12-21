@@ -41,7 +41,7 @@ namespace Crossing
             layout.FreePlacement == other.layout.FreePlacement && StartDraw == other.StartDraw &&
             sides[0] == other.sides[0] && Solo == other.Solo && Tick == other.Tick &&
             Paused == other.Paused && BothReady == other.BothReady;
-        private void EnterPhase(RidgePhase phase)
+        private void EnterPhase(RidgePhase phase,bool sameOrigins=false)
         {
             // A publisher can skip an entire committed position, including
             // one between two commands while the clock is stopped.
@@ -49,8 +49,10 @@ namespace Crossing
                 CheckSkippedSightings();
             // A quiet field may skip the next grid build entirely.
             if(Phase==RidgePhase.Travel) candidates?.ReleasePassengers();
+            long previous=Revision;
             Phase = phase;
             InvalidateDerived();
+            if (phase==RidgePhase.Command || sameOrigins) candidates?.CarryOrigins(previous,Revision);
             PhaseChanged?.Invoke(phase);
         }
 
@@ -112,7 +114,7 @@ namespace Crossing
                     {
                         // A rival coming to rest can hide, or remain just
                         // visible to another stationary scan.
-                        if (!game.Detect(seat,scanner)) current.Remove(scanner.Id);
+                        if (!game.SeenAfterRedirect(seat,scanner)) current.Remove(scanner.Id);
                         checkedScouts=false;
                     }
                 }
@@ -139,7 +141,7 @@ namespace Crossing
                     if (game.Find(id) is Unit scout)
                     {
                         long distance=RidgeSpan(eye.MapX,eye.MapY,scout.MapX,scout.MapY);
-                        if (distance<=close*close || distance>scan*scan || game.RidgeVisible(seat,scout)) continue;
+                        if (distance<=close*close || distance>scan*scan || game.SeenAfterRedirect(seat,scout)) continue;
                     }
                     current.Remove(id);
                     screened[i]=screened[screened.Count-1];

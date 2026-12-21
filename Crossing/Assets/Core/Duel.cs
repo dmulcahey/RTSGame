@@ -135,6 +135,7 @@ namespace Crossing
 
         private bool Submit(int seat, Directive order, InputOrigin origin, out RidgeOrderResult result)
         {
+            bool sameOrigins=false;
             EnterPhase(RidgePhase.Command);
             try
             {
@@ -144,7 +145,8 @@ namespace Crossing
                 if (accepted)
                 {
                     Operation++;
-                    if (sightings!=null && (decision.Queued || decision.LocalSight))
+                    sameOrigins=decision.Queued || decision.LocalSight;
+                    if (sightings!=null && sameOrigins)
                         foreach (var observer in sightings) observer?.Retain(this,decision.Scanner);
                 }
                 recording?.Order(Tick, seat, order, origin, accepted);
@@ -152,7 +154,7 @@ namespace Crossing
             }
             finally
             {
-                EnterPhase(RidgePhase.Idle);
+                EnterPhase(RidgePhase.Idle,sameOrigins);
             }
         }
 
