@@ -195,7 +195,7 @@ class Comparisons(unittest.TestCase):
         self._pin(path.name, dict(request, question="Does the arm run?", objective="Find first executed frame"))
         self.assertFalse(pairs.decide(path, result)["promotable"])
 
-    def live_case(self, index, *, lobby=False, profile="fixed"):
+    def live_case(self, index, *, lobby=False, profile="fixed", opening=None):
         # Reuse Watch's synthetic process boundary, all raw checks and the actual
         # invocation/analysis writers. Each entry is a separate measured launch.
         import test_watch
@@ -231,13 +231,51 @@ class Comparisons(unittest.TestCase):
         card.write_text(card.read_text().replace("Build", build*32))
         frames = root/"frames.csv"
         ms = (10, 11, 5, 6)[index]
-        frames.write_text(frames.read_text().replace(",10,6,3,2,0,", f",{ms},6,3,2,0,"))
+        rows = list(csv.DictReader(frames.read_text().splitlines()))
+        for row in rows:
+            row["cpuMs"] = ms
+            i = int(row["tick"])-1
+            if i == 0 or opening and i <= 10:
+                # Publish the same costly ten-tick batch before or after poll eight.
+                row["tick"] = 11 if opening and i >= opening else 1
+                if i == opening:
+                    row.update(workerStepMs=100, publishMs=102.6)
+                else:
+                    row.update(workerStepMs=0, workerReportMs=0, publishMs=0, workerQueueMs=0, readyToPollMs=0)
+                    row.update(dict.fromkeys(watch.ALLOCATION_FIELDS, -1))
+        with frames.open("w") as stream:
+            writer = csv.DictWriter(stream, rows[0])
+            writer.writeheader()
+            writer.writerows(rows)
         path = watch.save_summary(root, watch.live_result(root, args, build*64))
         job = dict(resource="measure", result=0, limit=1, workers=None, started_s=10*index, ended_s=10*index+6,
                    run_s=6, reason="admitted")
         (root.parent/"run.log").write_text("watch-start no blockers\nwatch-exit no blockers\nMERIDIAN_JOB " +
                                           json.dumps(job) + "\n" + str(path) + "\n")
         return path
+
+    def test_worker_and_publication_costs_include_the_first_batch_on_either_side_of_load(self):
+        early, late = [pairs.load(self.live_case(i, opening=cut)) for i,cut in ((0,7), (2,10))]
+        for row in (early, late):
+            self.assertAlmostEqual(row.metrics["workerMsPerTick.mean"], (100+50*.4)/60)
+            self.assertAlmostEqual(row.metrics["msPerView.mean"], 2000/51)
+            self.assertEqual(row.coverage["cpuMs"], [53,53])
+            self.assertEqual(row.coverage["workerMsPerTick"], [60,60])
+            sample, = row.observations["pacing"]
+            self.assertAlmostEqual(sample["observed"]["achievedX"], 1)
+            self.assertEqual(sample["firstPublication"]["ticks"], 10)
+        self.assertNotEqual(early.observations["pacing"][0]["postLoad"]["achievedX"],
+                            late.observations["pacing"][0]["postLoad"]["achievedX"])
+
+    def test_startup_clock_tick_and_publication_integrity(self):
+        path = self.live_case(0, opening=7)
+        rows = list(csv.DictReader((path.parent/"frames.csv").read_text().splitlines()))
+        cycle = [r for r in rows if r["cycle"]=="1"]
+        for i, key, value in ((0,"tick",0),(0,"workerStepMs",1),(2,"workerStepMs",1),(2,"tick",0),
+                              (7,"workerStepMs",-1),(7,"publishMs",0),(3,"wallSeconds","nan"),
+                              (3,"wallSeconds",cycle[2]["wallSeconds"]),(5,"rendered",0)):
+            with self.subTest(i=i,key=key), patch.dict(cycle[i], {key:value}), self.assertRaises(ValueError):
+                pairs.live_metrics(rows, json.loads(path.read_bytes())["cycles"], 30)
 
     def test_live_workload_decision_rereads_actual_profiles_and_intervals(self):
         paths = [self.live_case(i, profile="defaults") for i in range(4)]

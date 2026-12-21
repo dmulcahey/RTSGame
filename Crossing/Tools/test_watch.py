@@ -273,7 +273,9 @@ class ReplayTests(unittest.TestCase):
                 watch_defaults.preflight({key: "1"}, timed)
 
     def test_single_stop_keeps_the_exact_record_and_separate_activation_evidence(self):
-        binary = self.folder / "TestPlayer"
+        project = self.folder.resolve() / "project"
+        project.mkdir()
+        binary = project / "TestPlayer"
         binary.write_text("fixture")
         binary.chmod(0o700)
         def capture(args, folder, config, plan, available):
@@ -284,7 +286,7 @@ class ReplayTests(unittest.TestCase):
             return watch.watch_graphics.confirm(folder, args, text, "IL2CPP", None)["features"]
         output = self.folder / "captured"
         command = ["watch.py", "--output", str(output), *self.command[2:]]
-        with patch("sys.argv", command), patch.object(watch, "PLAYER", binary), \
+        with patch("sys.argv", command), patch.multiple(watch, ROOT=project, PLAYER=binary), \
                 patch.object(watch, "capture", capture), patch.object(watch, "check_player"), \
                 patch.object(watch.toolchain, "scratch"), redirect_stdout(io.StringIO()):
             watch.main()
@@ -526,6 +528,16 @@ class WorkloadTests(unittest.TestCase):
         self.assertIn("schema", self.reject())
 
     def test_workload_dry_run_pins_source_and_reference_without_a_player(self):
+        # The dispatcher may keep its per-test TMPDIR under the real checkout.
+        # Exercise the same boundary between a fixture project and its outputs.
+        project = self.folder.parent.resolve() / "project"
+        project.mkdir()
+        self.enterContext(patch.object(watch, "ROOT", project))
+        inside = project / self.folder.name
+        with patch("sys.argv", ["watch.py", *self.command[:-1], str(inside), "--dry-run"]), \
+                self.assertRaisesRegex(SystemExit, "outside the checkout"):
+            watch.main()
+        self.assertFalse(inside.exists())
         with patch("sys.argv", ["watch.py", *self.command, "--dry-run"]), patch.object(watch, "capture") as run, \
                 patch.object(watch, "check_player") as player, redirect_stdout(io.StringIO()):
             watch.main()

@@ -398,8 +398,8 @@ def admission(folder, case, seconds, worker_limit):
     return captures[0]
 
 
-def live_metrics(rows, cycles):
-    """Pool complete post-load intervals. Repeated views spend time but do not publish a frame."""
+def live_metrics(rows, cycles, rate):
+    """Pool observed cycles for publication and worker cost. Only native CPU discards the load prefix."""
     from collections import Counter
     from itertools import groupby
     groups = groupby(rows, lambda r: int(r["cycle"]))
@@ -407,6 +407,7 @@ def live_metrics(rows, cycles):
     require(warmup == 0, "Missing Watch warmup")
     latest = max(int(row["stamp"]) for row in first)
     clocks = Counter()
+    pacing = []
     seconds = ticks = views = steps = stepped = 0
     cpu, eligible, covered = [], 0, True
     for cycle, (index, group) in zip(cycles, groups, strict=True):
@@ -419,27 +420,55 @@ def live_metrics(rows, cycles):
                 int(rows[-1]["tick"]) == windows[-1]["throughTick"] and
                 native["cpuMs"]["eligiblePolls"] == polls+1, "Incomplete live measurement window")
         clocks.update(native["gpuMs"]["evidence"])
-        seconds += sum(w["seconds"] for w in windows)
-        fresh = publications = 0
+        require(int(rows[0]["tick"]) == 1 and rate > 0, "Missing initial live state")
+        wall = [float(r["wallSeconds"]) for r in rows]
+        require(all(math.isfinite(t) and t >= 0 for t in wall) and all(a < b for a,b in zip(wall, wall[1:])),
+                "Invalid live submission clock")
+        fresh = publications = prefix = 0
+        first_publication = None
         for i, (row, stamp, valid) in enumerate(measure.fresh_stamps(rows, latest)):
             if valid:
                 latest = stamp
             if i >= start and valid and 0 < float(row["cpuMs"]) < math.inf:
                 cpu.append(float(row["cpuMs"]))
                 fresh += 1
-            if i <= start:
-                continue
-            delta = int(row["tick"])-int(rows[i-1]["tick"])
-            require(int(row["rendered"]) == int(rows[i-1]["rendered"])+1,
+            delta = int(row["tick"])-int(rows[i-1]["tick"]) if i else 0
+            require(delta >= 0, "Reversed live tick")
+            require(not i or int(row["rendered"]) == int(rows[i-1]["rendered"])+1,
                     "Missing offscreen camera in measured interval")
+            # Watch already checks phase accounting after the load cut. The
+            # first row is only a time origin, never a completed worker batch.
+            cost = float(row["workerStepMs"])
+            if i <= start or not delta:
+                phases = [float(row[key]) for key in ("workerStepMs", "workerReportMs", "workerQueueMs", "readyToPollMs")]
+                elapsed = float(row["publishMs"])
+                require(all(math.isfinite(t) and t >= 0 for t in phases) and
+                        (elapsed > 0 and abs(sum(phases)-elapsed) <= .0000251 if delta else not any(phases) and elapsed == 0),
+                        "Invalid initial or repeated worker timing")
             if delta:
-                cost = float(row["workerStepMs"])
+                first_publication = first_publication or i
                 steps += cost
                 stepped += delta if cost > 0 else 0
                 ticks += delta
                 publications += 1
-        require(publications and publications == sum(w["publications"] for w in windows)
+                prefix += i <= start
+        require(publications and publications-prefix == sum(w["publications"] for w in windows)
                 and fresh == native["cpuMs"]["valid"], "Missing live publication or CPU evidence")
+
+        def span(begin, end, count):
+            duration = wall[end]-wall[begin]
+            advances = int(rows[end]["tick"])-int(rows[begin]["tick"])
+            return dict(seconds=duration, ticks=advances, publications=count,
+                        achievedX=advances/(rate*duration) if duration else None,
+                        msPerView=1000*duration/count if count else None)
+
+        observed = span(0, -1, publications)
+        pacing.append(dict(cycle=index, observed=observed, prefix=span(0, start, prefix),
+                           firstPublication=dict(span(0, first_publication, 1),
+                                                 workerMs=float(rows[first_publication]["workerStepMs"])),
+                           afterFirst=span(first_publication, -1, publications-1),
+                           postLoad=span(start, -1, publications-prefix)))
+        seconds += observed["seconds"]
         views += publications
         eligible += polls+1
         covered &= native["cpuMs"]["timing"] is not None
@@ -447,7 +476,7 @@ def live_metrics(rows, cycles):
     metrics = {"cpuMs.mean": sum(cpu)/len(cpu) if covered else None,
                "msPerView.mean": 1000*seconds/views, "workerMsPerTick.mean": steps/ticks if stepped == ticks else None}
     coverage = dict(cpuMs=[len(cpu), eligible], msPerView=[views, views], workerMsPerTick=[stepped, ticks])
-    return metrics, coverage, dict(clocks), seconds
+    return metrics, coverage, dict(clocks), pacing
 
 
 def live(path):
@@ -477,9 +506,11 @@ def live(path):
     outcomes = pick(result, ("seats", "recordings", "workload" if case["workload"] else "ordinary"))
     raw = read(folder / "frames.csv")
     require(sha(raw) == result["files"]["frames.csv"], "Changed live Watch samples")
-    metrics, coverage, timing, seconds = live_metrics(csv.DictReader(raw.decode().splitlines()), result["cycles"])
+    metrics, coverage, timing, pacing = live_metrics(csv.DictReader(raw.decode().splitlines()), result["cycles"],
+                                                     config["inputs"]["rate"])
+    seconds = sum(row["observed"]["seconds"] for row in pacing)
     receipt = admission(folder, case, seconds, device["requestedWorkers"])
-    receipt.update(summary=sha(read(path)), executions=counts)
+    receipt.update(summary=sha(read(path)), executions=counts, pacing=pacing)
     return Evidence(result["files"]["frames.csv"], identity, dict(player=result["playerSha256"], build=lines[1]), outcomes,
                     metrics, coverage, executed=dict(player=coverage["msPerView"][0]), timing=timing,
                     observations=receipt)
@@ -625,8 +656,9 @@ def compare(left, right, factor, approval=None):
                   gpu=[gpu_status(r.timing) for r in runs] if any(r.timing for r in runs) else [])
     if result["scope"] == "live":
         result.update(profile=left[0].identity["profile"], presentation="untested",
-                      basis="Post-load native CPU ms per fresh sample, elapsed ms per fresh offscreen view, "
-                            "worker step ms per simulated tick. Results apply only to this profile and workload.")
+                      basis="Post-load native CPU ms per fresh sample. From the first recorded submission to the last, "
+                            "elapsed ms per fresh offscreen view and worker step ms per tick advanced. "
+                            "No time before the first sample. Results apply only to this profile and workload.")
     result["comparison"] = fingerprint([result, [vars(r) for r in runs]])
     return result
 
