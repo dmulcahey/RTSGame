@@ -874,84 +874,128 @@ namespace Crossing
                 node==RidgeLayout.HomeNode(homePads[seat])) ? layout.Deposit(Config,node) : 0;
         }
 
-        private DuelView RidgeView(int seat, bool all=false)
+        // Contact fields before applying viewer-specific target, grid and
+        // passage rules. An opponent only gets the observed projection.
+        private Contact DescribeActor(Unit u,int seat)
         {
-            bool opening=layout.FreePlacement && !BothReady && !all;
-            var visible = new List<Contact>(units.Count);
-            var sensors=all || opening ? null : PrepareSensors(seat);
-            var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
-            for (int i=0;i<units.Count;++i)
+            bool owner=u.Seat==seat;
+            int x = u.MapX, y = u.MapY;
+            var c = new Contact
+            {
+                Id = u.Id, Seat = u.Seat, Kind = u.Kind, X = x, Y = y,
+                WorldScale=layout.WorldScale, Scale=Scale, Faction=sides[u.Seat], Heading=u.Heading,
+                Detail = owner ? u.Detail : u.Detail.Observed(u.Kind),
+                FaceX=u.FaceX, FaceY=u.FaceY,
+                Health = u.Health, Maximum = u.Maximum, TargetX = x, TargetY = y,
+                FiringAt = u.FiringAt, BuildTicks = u.BuildTicks,
+                FieldStage=FieldStatus(u),
+                Pad = RidgeStats.Mobile(u.Kind) ? -1 : u.Pad
+            };
+            if(RidgeFabrication.Product(u.Kind)!=default) ObserveAssembly(u,c,seat);
+            if (owner)
+            {
+                if(layout.WorldScale)
+                {
+                    c.Flags=u.Flags;
+                    c.Orders=u.Orders?.ToArray() ?? Array.Empty<Directive>();
+                    c.GridMode=u.GridMode;
+                    c.Lab=u.Lab;
+                    c.PlannedHeading=u.PlannedHeading;
+                }
+                c.AimSite=u.AimSite;
+                c.Concealed=Concealed(u); c.Jamming=u.Emitting; c.JammerId=KnownJammer(u);
+                c.Rounds=u.Rounds; c.AmmoPack=u.AmmoPack; c.ResupplyId=u.ResupplyId;
+                c.Speed=u.Speed; c.Reach=LiveReach(u); c.Damage=u.Damage; c.Period=u.Period;
+                c.ActorStats=u.Stats;
+                c.Fire=u.Fire;
+                c.Duty=u.Duty;
+                c.Standby=u.Standby;
+                c.Product=u.Product;
+                c.Maintain=u.Maintain;
+                c.HasRally=u.HasRally;
+                c.RallyNode=u.RallyNode;
+                c.Veteran = u.Veteran;
+                c.TargetX = u.TargetX;
+                c.TargetY = u.TargetY;
+                c.State = u.State;
+                c.AttackId = u.AttackId;
+                c.RepairId = u.RepairId;
+                // Stopping releases the lane, not the ore. The owner can
+                // still order a delivery after this shoal leaves sight.
+                c.NodeId = u.Kind==Hull.Skimmer && u.Cargo>0
+                    ? (u.NodeId>=0 ? u.NodeId : u.LoadNode) : u.DropOnly ? -1 : u.NodeId;
+                if(layout.FreePlacement && u.Kind==Hull.Worker && u.State==Work.Build)
+                {
+                    c.Placement=true;
+                    c.PlannedKind=u.PlannedKind;
+                    c.PlannedX=u.PlannedX;
+                    c.PlannedY=u.PlannedY;
+                    c.FoundationId=Math.Max(0,u.Foundation);
+                }
+                c.Pad = u.Pad;
+                c.RouteHeld=u.RouteHeld;
+                c.EscortId=u.EscortId;
+                c.Scrap=u.Scrap;
+                c.Cargo = u.Cargo;
+                c.CargoKind = u.CargoKind;
+                TrainingView(u,c);
+                if(RidgeStats.Mobile(u.Kind)) c.Crew=CrewStatus(u);
+                c.RallyX = u.RallyX;
+                c.RallyY = u.RallyY;
+                c.WorkTicks = u.WorkTicks;
+            }
+            return c;
+        }
+
+        private Contact[] DescribeOwners()
+        {
+            var rows=new Contact[units.Count];
+            for(int i=0;i<rows.Length;i++)
             {
                 var u=units[i];
-                if (opening && u.Seat!=seat) continue;
-                if (sensors!=null && u.Seat!=seat) sensors.Observers(this,i,sight.Rows);
-                if (!all && !RidgeVisible(seat,u,sight)) continue;
-                int x = u.MapX, y = u.MapY;
-                var c = new Contact
+                rows[i]=DescribeActor(u,u.Seat);
+            }
+            return rows;
+        }
+
+        private DuelView RidgeView(int seat,bool all=false,ReadOnlySpan<Contact> owners=default)
+        {
+            bool opening=layout.FreePlacement && !BothReady && !all;
+            bool shared=!owners.IsEmpty;
+            var sensors=all || opening ? null : PrepareSensors(seat);
+            var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
+            Contact[] contacts;
+            if(all) contacts=shared ? owners.ToArray() : DescribeOwners();
+            else
+            {
+                // Compact only the visible indices. The same low-bit walk
+                // as the spatial grid keeps roster order and avoids a second
+                // roster-sized buffer of references for each private seat.
+                using var visible=new RidgeCapacity.Scratch<uint>(CandidateWords(units.Count));
+                var active=visible.Items;
+                active.Clear();
+                int count=0;
+                for(int i=0;i<units.Count;i++)
                 {
-                    Id = u.Id, Seat = u.Seat, Kind = u.Kind, X = x, Y = y,
-                    WorldScale=layout.WorldScale, Scale=Scale, Faction=sides[u.Seat], Heading=u.Heading,
-                    Detail = all || u.Seat == seat ? u.Detail : u.Detail.Observed(u.Kind),
-                    FaceX=u.FaceX, FaceY=u.FaceY,
-                    Health = u.Health, Maximum = u.Maximum, TargetX = x, TargetY = y,
-                    FiringAt = u.FiringAt, BuildTicks = u.BuildTicks,
-                    FieldStage=FieldStatus(u),
-                    Pad = RidgeStats.Mobile(u.Kind) ? -1 : u.Pad
-                };
-                if(RidgeFabrication.Product(u.Kind)!=default) ObserveAssembly(u,c,seat,all);
-                if (all || u.Seat == seat)
-                {
-                    if(layout.WorldScale)
-                    {
-                        c.Flags=u.Flags;
-                        c.Orders=u.Orders?.ToArray() ?? Array.Empty<Directive>();
-                        c.GridMode=u.GridMode;
-                        c.Lab=u.Lab;
-                        c.PlannedHeading=u.PlannedHeading;
-                    }
-                    c.AimSite=u.AimSite;
-                    c.Concealed=Concealed(u); c.Jamming=u.Emitting; c.JammerId=KnownJammer(u);
-                    c.Rounds=u.Rounds; c.AmmoPack=u.AmmoPack; c.ResupplyId=u.ResupplyId;
-                    c.Speed=u.Speed; c.Reach=LiveReach(u); c.Damage=u.Damage; c.Period=u.Period;
-                    c.ActorStats=u.Stats;
-                    c.Fire=u.Fire;
-                    c.Duty=u.Duty;
-                    c.Standby=u.Standby;
-                    c.Product=u.Product;
-                    c.Maintain=u.Maintain;
-                    c.HasRally=u.HasRally;
-                    c.RallyNode=u.RallyNode;
-                    c.Veteran = u.Veteran;
-                    c.TargetX = u.TargetX;
-                    c.TargetY = u.TargetY;
-                    c.State = u.State;
-                    c.AttackId = u.AttackId;
-                    c.RepairId = u.RepairId;
-                    // Stopping releases the lane, not the ore. The owner can
-                    // still order a delivery after this shoal leaves sight.
-                    c.NodeId = u.Kind==Hull.Skimmer && u.Cargo>0
-                        ? (u.NodeId>=0 ? u.NodeId : u.LoadNode) : u.DropOnly ? -1 : u.NodeId;
-                    if(layout.FreePlacement && u.Kind==Hull.Worker && u.State==Work.Build)
-                    {
-                        c.Placement=true;
-                        c.PlannedKind=u.PlannedKind;
-                        c.PlannedX=u.PlannedX;
-                        c.PlannedY=u.PlannedY;
-                        c.FoundationId=Math.Max(0,u.Foundation);
-                    }
-                    c.Pad = u.Pad;
-                    c.RouteHeld=u.RouteHeld;
-                    c.EscortId=u.EscortId;
-                    c.Scrap=u.Scrap;
-                    c.Cargo = u.Cargo;
-                    c.CargoKind = u.CargoKind;
-                    TrainingView(u,c);
-                    if(RidgeStats.Mobile(u.Kind)) c.Crew=CrewStatus(u);
-                    c.RallyX = u.RallyX;
-                    c.RallyY = u.RallyY;
-                    c.WorkTicks = u.WorkTicks;
+                    var u=units[i];
+                    if(opening && u.Seat!=seat) continue;
+                    if(sensors!=null && u.Seat!=seat) sensors.Observers(this,i,sight.Rows);
+                    if(!RidgeVisible(seat,u,sight)) continue;
+                    active[i>>5]|=1u<<(i&31);
+                    count++;
                 }
-                visible.Add(c);
+                contacts=count==0 ? Array.Empty<Contact>() : new Contact[count];
+                int dst=0;
+                for(int k=0;k<active.Length;k++)
+                {
+                    uint bits=active[k];
+                    while(bits!=0)
+                    {
+                        int i=(k<<5)+RidgeBits.TakeBit(ref bits);
+                        var u=units[i];
+                        contacts[dst++]=shared && u.Seat==seat ? owners[i] : DescribeActor(u,seat);
+                    }
+                }
             }
             ulong observed=0;
             var amounts = new int[remaining.Length];
@@ -974,17 +1018,17 @@ namespace Crossing
                 Research = study[seat].Id, ResearchSite = study[seat].Site,
                 ResearchTicks = study[seat].Left, ResearchTotal = study[seat].Total,
                 Own = sides[seat], Rival = sides[1 - seat], Stock = stock[seat], Rare = rare[seat],
-                Units = visible.ToArray(), Remaining = amounts, ObservedSeams=observed, Events = all ? Array.Empty<BattleEvent>() : RidgeEvents(seat),
+                Units = contacts, Remaining = amounts, ObservedSeams=observed, Events = all ? Array.Empty<BattleEvent>() : RidgeEvents(seat),
                 HomeWorks=ReportWorks(seat,seat),AwayWorks=opening ? default : all ? works[1-seat] : ReportWorks(seat,1-seat,sight),
                 Features=SurveyFeatures(seat,all,sight), EventSerial = shotSerial[seat], EffectsThrough = retiredEffects[seat],
                 Config = Config, FutureStats=futureStats??Config, Solo = Solo, Paused = Paused, DeadPosition = deadPosition, ConfigRevision = ConfigRevision
             };
-            result.RedactTargets();
+            result.RedactTargets(shared);
             result.Cancelled=cancelledJobs[seat];
             CrewHistory(result);
-            ShelterView(result);
-            GridView(result,all);
-            EngineeringView(result,all,sight);
+            ShelterView(result,shared);
+            GridView(result,all,shared);
+            EngineeringView(result,all,sight,shared);
             return result;
         }
     }

@@ -197,14 +197,14 @@ namespace Crossing
             return true;
         }
 
-        private void ObserveAssembly(Unit producer,Contact c,int seat,bool all)
+        private void ObserveAssembly(Unit producer,Contact c,int seat)
         {
             if(!AssemblyLot(producer,out var area) ||
-                !all && producer.Seat!=seat && !RidgeVisible(seat,area.X,area.Y)) return;
+                producer.Seat!=seat && !RidgeVisible(seat,area.X,area.Y)) return;
             var job=producer.Training.Peek();
             if(layout.WorldScale)
             {
-                if(!all && producer.Seat!=seat && producer.QueueTicks>=job.Duration) return;
+                if(producer.Seat!=seat && producer.QueueTicks>=job.Duration) return;
                 c.PlannedX=area.X;c.PlannedY=area.Y;c.PlannedHeading=area.Heading;
             }
             c.Bay=job.Bay;

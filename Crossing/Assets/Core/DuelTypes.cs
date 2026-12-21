@@ -66,6 +66,10 @@ namespace Crossing
     }
     public sealed class Contact
     {
+        // Jobs and orders have already been captured for this owner and
+        // remain read-only through the entire lifetime of the publication.
+        internal Contact Fork() => (Contact)MemberwiseClone();
+
         public FieldDetail Detail;
         public int Id, Seat, X, Y, Health, Maximum, TargetX, TargetY, FiringAt;
         // These identify a continuous observation in one viewing session.
@@ -286,14 +290,27 @@ namespace Crossing
 
         // Check only this report's authorized set, never the simulation roster.
         // A quiet report with no outgoing references needs no membership table.
-        internal void RedactTargets()
+        // Only while constructing a report. Never change a shared owner
+        // row on behalf of one viewer. The ID index points to array slots.
+        internal Contact EditContact(int index,bool shared)
+        {
+            var rows=Units;
+            if(shared && Reports(rows[index])) rows[index]=rows[index].Fork();
+            return rows[index];
+        }
+
+        internal void RedactTargets(bool shared=false)
         {
             bool Missing(int id) => id>=0 && ReportedContact(id)==null;
-            foreach (var c in Units)
+            for(int i=0;i<Units.Length;i++)
             {
-                if (Missing(c.FiringAt)) c.FiringAt=-1;
-                if (Missing(c.AttackId)) c.AttackId=-1;
-                if (!Missing(c.RepairId)) continue;
+                var c=Units[i];
+                bool firing=Missing(c.FiringAt), attack=Missing(c.AttackId), repair=Missing(c.RepairId);
+                if(!firing && !attack && !repair) continue;
+                c=EditContact(i,shared);
+                if(firing) c.FiringAt=-1;
+                if(attack) c.AttackId=-1;
+                if(!repair) continue;
                 c.RepairId=-1;
                 c.State=Work.Idle;
                 c.WorkTicks=0;

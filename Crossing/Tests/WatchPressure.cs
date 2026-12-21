@@ -51,8 +51,56 @@ namespace Crossing
                 Console.WriteLine($"PASS first contact {west} both AI evaluation orders, reciprocal fire and both reports through tick {ab.Tick}");
             }
 
+            SharedWatchRows();
             HeldVolleys(false);
             HeldVolleys(true);
+        }
+
+        private static void SharedWatchRows()
+        {
+            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,
+                RidgeConfig.Standard,worldScale:true);
+            Scenario.Audience(game);
+            game.WatchTick();
+            var patrol=Own(game,0,Hull.Patrol);
+            var enemy=Own(game,1,Hull.Patrol);
+            var home=Own(game,1,Hull.Base);
+            var worker=Own(game,0,Hull.Worker);
+            int y=game.View(0).Layout.MainY;
+            int gap=game.Scale.Gap(Hull.Patrol,Hull.Patrol);
+            game.SetObserverFixture(patrol.Id,(RidgeLayout.OriginX-gap,y));
+            game.SetObserverFixture(enemy.Id,(RidgeLayout.OriginX+gap,y));
+            Scenario.Order(game,0,new Directive(Maneuver.Attack,patrol.Id,enemy.Id));
+            Scenario.Order(game,1,new Directive(Maneuver.Train,home.Id,(int)Hull.Worker));
+            Scenario.Order(game,1,new Directive(Maneuver.Grid,home.Id,RidgeGrid.Suspended));
+            var first=game.WatchReports();
+            Contact Row(DuelView view,int id) => view.ReportedContact(id) ??
+                throw new InvalidOperationException($"Missing contact {id} on Watch seat {view.Seat}");
+            void CheckSeat(DuelView view)
+            {
+                Require(SeatPacket(view).SequenceEqual(SeatPacket(game.WatchReport(view.Seat))),
+                    $"Shared rows changed the seat {view.Seat} packet");
+            }
+            CheckSeat(first.West);
+            CheckSeat(first.East);
+            Require(Row(first.All,worker.Id)==Row(first.West,worker.Id) &&
+                Row(first.All,enemy.Id)!=Row(first.West,enemy.Id) &&
+                Row(first.West,enemy.Id).Sighting!=0 && Row(first.All,enemy.Id).Sighting==0,
+                "Watch shared an opponent or duplicated an unchanged owner");
+            Require(Row(first.East,home.Id).GridHeld!=0 && Row(first.All,home.Id).GridHeld==0 &&
+                Row(first.West,patrol.Id).AttackId==enemy.Id,"Grid preview leaked or target missing");
+            var prior=SeatPacket(first.West);
+            // A different sighting and grid budget can be published at the
+            // same tick. Neither may alter a previously returned report.
+            game.SetObserverFixture(enemy.Id,(enemy.X,enemy.Y));
+            Scenario.Order(game,1,new Directive(Maneuver.Grid,home.Id,RidgeGrid.Normal));
+            var next=game.WatchReports();
+            CheckSeat(next.West);
+            CheckSeat(next.East);
+            Require(next.All.Tick==first.All.Tick && next.West.ReportedContact(enemy.Id)==null &&
+                Row(next.West,patrol.Id).AttackId==-1 && Row(next.All,patrol.Id).AttackId==enemy.Id &&
+                Row(next.East,home.Id).GridHeld==0 && Row(first.East,home.Id).GridHeld!=0 &&
+                prior.SequenceEqual(SeatPacket(first.West)),"Target or grid edits crossed a Watch publication");
         }
 
         private static void HeldVolleys(bool scaled)
@@ -112,10 +160,11 @@ namespace Crossing
                     active = bank;
                     cut = switched.EffectsThrough;
                 }
+                var views=skipped.WatchReports();
                 foreach (int bank in new[] { 1, -1, 0 })
                 {
                     int k = bank + 1;
-                    var v = skipped.WatchReport(bank);
+                    var v=bank<0 ? views.All : bank==0 ? views.West : views.East;
                     var events = v.Events.Where(e => e.Serial > seen[k]).ToArray();
                     Require(events.SequenceEqual(expected[k]), $"Lost or duplicated event in view {bank} at {v.Tick}");
                     foreach (var e in events)

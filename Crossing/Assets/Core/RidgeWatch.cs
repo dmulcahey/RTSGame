@@ -191,9 +191,7 @@ namespace Crossing
             internal Publication(RidgeWatch watch, MatchRecording? journal)
             {
                 var match=watch.game;
-                AllView=match.WatchReport(All);
-                West=match.WatchReport(0);
-                East=match.WatchReport(1);
+                (AllView,West,East)=match.WatchReports();
                 Applied=journal?.InputCount??0;
                 Error=journal?.Error;
 #if CROSSING_DIAGNOSTICS
@@ -440,13 +438,26 @@ namespace Crossing
 
         internal DuelView AudienceView()=>WatchReport(-1);
 
-        internal DuelView WatchReport(int pov)
+        // One synchronous cut on the sole writer. The unfiltered rows
+        // are valid only for Full and for the unit's own seat. Keep the
+        // ordinary single-view path for players, replay and issue capture.
+        internal (DuelView All,DuelView West,DuelView East) WatchReports()
+        {
+            if(audience==null) throw new InvalidOperationException();
+            var owners=DescribeOwners();
+            return (WatchReport(RidgeWatch.All,owners),WatchReport(0,owners),WatchReport(1,owners));
+        }
+
+        internal DuelView WatchReport(int pov) => WatchReport(pov,default);
+
+        private DuelView WatchReport(int pov,ReadOnlySpan<Contact> owners)
         {
             if(audience==null)throw new InvalidOperationException();
             RidgeSeats.CheckPerspective(pov);
             var log=audience[pov+1];
             while(log.Count!=0 && Tick-log.Peek().Tick>=BattleEvent.Lifetime)log.Dequeue();
-            var v=pov==RidgeWatch.All ? PublishedRidgeView(0,true) : View(pov);
+            bool all=pov==RidgeWatch.All;
+            var v=PublishedRidgeView(all ? 0 : pov,all,owners);
             v.Events=log.ToArray();
             if(pov<0)
             {

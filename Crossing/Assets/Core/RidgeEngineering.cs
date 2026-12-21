@@ -469,16 +469,17 @@ namespace Crossing
             return map.WithReportedWorks(mask,sites,built,cleared,cables,farSites);
         }
 
-        private void EngineeringView(DuelView v,bool all,MapSight sight)
+        private void EngineeringView(DuelView v,bool all,MapSight sight,bool shared)
         {
             v.Passages = new RidgePassage[layout.SpanCount];
             v.Layout=ReportedPassages(v.Seat,all,v.Passages,v.Features,out _,sight);
-            foreach (var c in v.Units)
+            for(int i=0;i<v.Units.Length;i++)
             {
+                var c=v.Units[i];
                 if (!RidgeBridgePermit.Builder(c.Kind) && c.State != Work.Breach) continue;
                 var u = Find(c.Id);
                 if (u == null || u.Span < 0) continue;
-                if (all || c.Seat == v.Seat) c.Span = u.Span;
+                if (v.Reports(c)) v.EditContact(i,shared).Span=u.Span;
                 if (u.State != Work.Engineer) continue;
                 // Opposing crews can work on different unseen strips in
                 // the same tick. Seeing a worker does not let its proposal

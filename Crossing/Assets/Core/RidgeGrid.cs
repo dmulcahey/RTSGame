@@ -418,7 +418,7 @@ namespace Crossing
             ReleaseTask(worker);
         }
 
-        private void GridView(DuelView v,bool all)
+        private void GridView(DuelView v,bool all,bool shared)
         {
             // A preview also reflects a paused edit or a just-issued order.
             // Reading it must not change the budget used by simulation.
@@ -435,10 +435,13 @@ namespace Crossing
             foreach (var w in wrecks)
                 if (all || RidgeVisible(v.Seat, w.X, w.Y)) (visible ??= new List<Wreck>()).Add(w);
             v.Wrecks = visible?.ToArray() ?? Array.Empty<Wreck>();
-            foreach (var c in v.Units)
+            for(int i=0;i<v.Units.Length;i++)
             {
+                var c=v.Units[i];
                 if (c.Seat != v.Seat) continue;
-                if (gridPreview.Held.TryGetValue(c.Id, out var held)) c.GridHeld = held;
+                if(!gridPreview.Held.TryGetValue(c.Id,out var held) && c.Kind!=Hull.Clinic && c.State!=Work.Salvage) continue;
+                c=v.EditContact(i,shared);
+                c.GridHeld=held;
                 if (c.Kind == Hull.Clinic) CivicPreview(c);
                 if (c.State != Work.Salvage) continue;
                 var worker = Find(c.Id)!;

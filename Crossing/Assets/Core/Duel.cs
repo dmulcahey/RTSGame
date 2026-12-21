@@ -209,9 +209,9 @@ namespace Crossing
             }
         }
 
-        private DuelView PublishedRidgeView(int seat,bool all=false)
+        private DuelView PublishedRidgeView(int seat,bool all=false,ReadOnlySpan<Contact> owners=default)
         {
-            var report=RidgeView(seat,all);
+            var report=RidgeView(seat,all,owners);
             report.Layout=report.Layout.DetachedSites();
             if (!all)
             {

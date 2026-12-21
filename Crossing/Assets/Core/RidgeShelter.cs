@@ -379,21 +379,23 @@ namespace Crossing
             }
         }
 
-        private void ShelterView(DuelView v)
+        private void ShelterView(DuelView v,bool shared)
         {
             v.Evacuated = evacuated[v.Seat];
             v.LostCrew = lostCrew[v.Seat];
             int count = HousedCount(v.Seat) + (v.PublicAudience ? HousedCount(1-v.Seat) : 0);
             if (count > 0) v.Residents = new Resident[count];
             int index = 0;
-            foreach (var c in v.Units)
+            for(int i=0;i<v.Units.Length;i++)
             {
+                var c=v.Units[i];
                 if (!v.Reports(c)) continue;
-                if (c.State == Work.Board) c.BoardingId = Find(c.Id)?.Receiver ?? 0;
+                if (c.State == Work.Board) v.EditContact(i,shared).BoardingId=Find(c.Id)?.Receiver ?? 0;
                 if (!RidgeShelter.Post(c.Kind) && c.Kind!=Hull.Ferry) continue;
                 foreach (var q in quarters)
                 {
                     if (q.Host.Id != c.Id) continue;
+                    c=v.EditContact(i,shared);
                     c.HoldPost = q.Hold;
                     c.Evacuating = Tick < q.NoticeUntil;
                     foreach (var g in q.Guests)
