@@ -481,6 +481,7 @@ namespace Crossing
         private void RidgeCombat()
         {
             PrepareCandidates(RidgePhase.Combat);
+            int oldestWreck=0;
             // A sensor query can run inside the ordered target scan. Keep
             // its selection separate so a failed detection cannot lose a hit.
             var grid = Config.Fog && candidates?.Sensors==true && candidates.Ready(this,RidgePhase.Combat)
@@ -504,7 +505,7 @@ namespace Crossing
                 int damage = PostDamage(target, Protection(u,target,Config.Shot(u.Kind, target.Kind, VeteranBonus(u, u.Damage))));
                 bool lethal = target.Pending < target.Health && target.Pending + damage >= target.Health;
                 target.Pending += damage;
-                if (lethal) GridSalvage(u,target);
+                if (lethal) GridSalvage(u,target,eyes,ref oldestWreck);
                 if (lethal && RidgeStats.Mobile(u.Kind)) RidgeCredit(u);
                 u.Cooldown = u.Period;
                 RidgeShot(u, target, damage, lethal, eyes);

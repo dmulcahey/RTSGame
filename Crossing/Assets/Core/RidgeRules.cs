@@ -1045,7 +1045,7 @@ namespace Crossing
             result.Cancelled=cancelledJobs[seat];
             CrewHistory(result);
             ShelterView(result);
-            GridView(result,all,shared);
+            GridView(result,all,shared,sight);
             EngineeringView(result,all,sight,shared);
             return result;
         }

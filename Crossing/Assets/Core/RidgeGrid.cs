@@ -208,7 +208,7 @@ namespace Crossing
         // Called only at the first lethal crossing in the simultaneous volley.
         // A sold, retrained or evacuated unit cannot create a payout. The basis
         // is the actual alloy quote, unaffected by subsequent price changes.
-        private void GridSalvage(Unit attacker, Unit target)
+        private void GridSalvage(Unit attacker, Unit target,MapSight eyes,ref int oldest)
         {
             if (attacker.Seat == target.Seat ||
                 (target.Kind != Hull.Patrol && target.Kind != Hull.Heavy)) return;
@@ -216,9 +216,18 @@ namespace Crossing
             {
                 // An unseen kill must not retire a visible worksite. Recycle
                 // only unobserved equipment, oldest first, or forgo this drop.
-                int slot = wrecks.FindIndex(w => !RidgeVisible(0, w.X, w.Y) && !RidgeVisible(1, w.X, w.Y));
-                if (slot < 0) return;
-                wrecks.RemoveAt(slot);
+                // Ground observers, terrain and relay sight are fixed until
+                // damage lands. A prefix visible to either seat stays so for
+                // this volley. Test a replacement again at the same index.
+                eyes.Grid?.VolleyOrigins(this);
+                while(oldest<wrecks.Count)
+                {
+                    var w=wrecks[oldest];
+                    if(!SeesPoint(0,w.X,w.Y,eyes) && !SeesPoint(1,w.X,w.Y,eyes)) break;
+                    ++oldest;
+                }
+                if(oldest==wrecks.Count) return;
+                wrecks.RemoveAt(oldest);
             }
             wrecks.Add(new Wreck
             {
@@ -418,7 +427,7 @@ namespace Crossing
             ReleaseTask(worker);
         }
 
-        private void GridView(DuelView v,bool all,bool shared)
+        private void GridView(DuelView v,bool all,bool shared,MapSight eyes)
         {
             // A preview also reflects a paused edit or a just-issued order.
             // Reading it must not change the budget used by simulation.
@@ -433,7 +442,7 @@ namespace Crossing
             v.ComputeUsed = gridPreview.ComputeUsed;
             List<Wreck>? visible = null;
             foreach (var w in wrecks)
-                if (all || RidgeVisible(v.Seat, w.X, w.Y)) (visible ??= new List<Wreck>()).Add(w);
+                if (all || SeesPoint(v.Seat,w.X,w.Y,eyes)) (visible ??= new List<Wreck>()).Add(w);
             v.Wrecks = visible?.ToArray() ?? Array.Empty<Wreck>();
             for(int i=0;i<v.Units.Length;i++)
             {
