@@ -168,10 +168,11 @@ namespace Crossing
             internal void CheckStorage(string label,int rectangles=0,int cornerCells=0)
             {
                 int cells=width*height, words=Words-summary;
-                int retained=heads.Length*sizeof(int)+friendly.Length*sizeof(uint)+
+                int retained=(heads.Length+coarse.Length)*sizeof(int)+excluded.Length*sizeof(uint)+
                     links.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<Link>()+
                     wide.Capacity*5*sizeof(int);
-                int prior=2*cells*words*sizeof(uint);
+                int prior=2*((width*Pitch+defaultPitch-1)/defaultPitch)*
+                    ((height*Pitch+defaultPitch-1)/defaultPitch)*words*sizeof(uint);
                 Console.WriteLine($"Candidate storage {label} pitch={Pitch} cells={cells} words={words} " +
                     $"links={used}/{links.Length} rectangles={wide.Count} payload={retained} prior={prior}");
                 if (wide.Count!=rectangles || retained>=prior || cornerCells!=0 && used>cornerCells*(words+2))
@@ -320,7 +321,10 @@ namespace Crossing
             // Extending an older word must not duplicate the starting cell's
             // rows, even though newer words are now at the head of its list.
             var local=units[33];
-            local.X=x+2*grid.Pitch;
+            // Leave a whole empty cell between the earlier parked sweep
+            // and this endpoint, including on the adaptive fine grid.
+            int span=Gap(probe,parked)+WalkerGap+2*(Scale.Wall(probe.Kind)+1);
+            local.X=x+(1+(span+grid.Pitch-1)/grid.Pitch)*grid.Pitch;
             grid.Moved(this,33,local,x,y);
             grid.CheckStorage("local");
             grid.Obstructions(rows,this,probe,local.X,local.Y,false);
@@ -347,6 +351,47 @@ namespace Crossing
             grid.CheckStorage("rebuilt");
             grid.Obstructions(rows,this,probe,west,layout.Top,false);
             Expect(0,0);
+            CheckMixedCells();
+        }
+
+        // An origin can lie outside the fine query while its padded hull
+        // reaches across a coarse boundary. Verify both directions, live
+        // movement, a repeated mark, layer exclusion and a smaller rebuild.
+        private void CheckMixedCells()
+        {
+            units.Clear();
+            var grid=new CandidateGrid(Scale.Gap(Hull.Worker,Hull.Worker));
+            int x=RidgeLayout.OriginX, y=(layout.Top+layout.Bottom)/2;
+            int radius=Scale.Marine.Separation/2;
+            var ship=RidgeAdd(1,Hull.Ferry,(x-radius,y));
+            var walker=RidgeAdd(0,Hull.Worker,(x,y));
+            var other=RidgeAdd(0,Hull.Cutter,(x+radius,y));
+            grid.Build(this,RidgePhase.Travel);
+            var rows=new uint[grid.Words];
+            void At(int px,bool sea,params int[] expected)
+            {
+                grid.Targets(rows,px,y,0);
+                var scan=new CandidateRows(rows,units.Count,grid.OtherMedium(sea));
+                foreach(int id in expected)
+                {
+                    int i=scan.Next();
+                    if(i<0 || units[i].Id!=id) throw new InvalidOperationException("Lost a mixed-size cell or its roster order");
+                }
+                if(scan.Next()!=-1) throw new InvalidOperationException("Duplicate or wrong travel medium");
+            }
+            At(x,true,ship.Id,other.Id);
+            At(x,false,walker.Id);
+            int end=x+3*radius;
+            ship.X=end;
+            grid.Moved(this,0,ship,x-radius,y);
+            grid.Moved(this,0,ship,x-radius,y);
+            At(x-radius,true,ship.Id);
+            At(end,true,ship.Id);
+            units.Remove(ship);
+            units.Remove(other);
+            grid.Build(this,RidgePhase.Travel);
+            At(x,true);
+            At(x,false,walker.Id);
         }
 
         internal bool CheckTargetTie(int heavy,int post)

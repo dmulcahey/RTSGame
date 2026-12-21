@@ -20,7 +20,8 @@ namespace Crossing
         {
             internal const int MinRoster=64;
             internal bool Blockers = true, Shooters = true, Sensors = true;
-            internal readonly int Pitch;
+            private readonly int defaultPitch;
+            internal int Pitch { get; private set; }
             // One head per cell, one initial link per occupied word. Building
             // in roster order coalesces even a whole crowd in one cell
             // without looking up actors or allocating per-cell collections.
@@ -30,8 +31,14 @@ namespace Crossing
                 internal uint Bits;
             }
             private int[] heads = Array.Empty<int>();
+            // Wide bodies use cells eight times as wide. Both tiers share
+            // the same ordered word pool and return one deduplicated set.
+            private const int TierShift=3;
+            private int[] coarse=Array.Empty<int>();
+            private int coarseWidth;
+            private bool hasCoarse;
             private Link[] links = Array.Empty<Link>();
-            private uint[] friendly = Array.Empty<uint>();
+            private uint[] excluded = Array.Empty<uint>();
             private int width, height, left, top, used, summary, sight;
             private readonly List<(int Index,int Left,int Top,int Right,int Bottom)> wide = new();
             // Borrowing the storage for a report invalidates physical rows,
@@ -39,7 +46,7 @@ namespace Crossing
             private long revision = -1, sensorRevision = -1;
             private RidgePhase pass;
 
-            internal CandidateGrid(int pitch=16000) { Pitch=pitch; }
+            internal CandidateGrid(int pitch=16000) { defaultPitch=Pitch=pitch; }
             internal int Words { get; private set; }
             internal bool Ready(Duel game,RidgePhase phase) =>
                 game.Phase==phase && (phase==RidgePhase.Idle ? sensorRevision==game.Revision :
@@ -54,12 +61,26 @@ namespace Crossing
             private int Column(double x) => Math.Clamp((int)((x-left)/Pitch),0,width-1);
             private int Row(double y) => Math.Clamp((int)((y-top)/Pitch),0,height-1);
 
-            private void Reset(Duel game)
+            private void Reset(Duel game,bool travel=false)
             {
                 revision = sensorRevision = -1;
                 var map = game.layout;
                 left = RidgeLayout.OriginX-map.Margin;
                 top = map.Top;
+                Pitch=defaultPitch;
+                if(travel)
+                {
+                    // Subdivide only where the roster amortizes the cell
+                    // heads. Even at scale, four fine heads per actor suffice.
+                    int gap=game.Scale.Gap(Hull.Worker,Hull.Worker);
+                    while(Pitch/2>=gap)
+                    {
+                        int next=Pitch/2;
+                        long cells=(2L*map.Margin/next+1)*((map.Bottom-top)/next+1);
+                        if(cells>4L*game.units.Count) break;
+                        Pitch=next;
+                    }
+                }
                 width = 2*map.Margin/Pitch+1;
                 height = (map.Bottom-top)/Pitch+1;
                 int words=CandidateWords(game.units.Count);
@@ -70,6 +91,7 @@ namespace Crossing
                 else Array.Clear(heads,0,length);
                 used=0;
                 wide.Clear();
+                hasCoarse=false;
             }
 
             // Index only observer origins. A large detector should enlarge
@@ -204,19 +226,18 @@ namespace Crossing
 
             internal void Build(Duel game,RidgePhase phase)
             {
-                Reset(game);
+                Reset(game,phase==RidgePhase.Travel);
                 // Obstructions read only the travel pass. Combat rebuilds
                 // for all targets, including fixed structures, in this pool.
                 bool travel = phase == RidgePhase.Travel;
                 bool observe=!travel && BeginExpiry(game);
                 int fastest=0;
                 int words=Words-summary;
-                if (!travel)
-                {
-                    int length=RidgeMap.Players*words;
-                    if (friendly.Length<length) friendly=new uint[Math.Max(length,friendly.Length*2)];
-                    else Array.Clear(friendly,0,length);
-                }
+                // The two kinds of pass never overlap. Travel excludes the
+                // other medium. Combat excludes the shooter's own seat.
+                int length=(travel ? 2 : RidgeMap.Players)*words;
+                if (excluded.Length<length) excluded=new uint[Math.Max(length,excluded.Length*2)];
+                else Array.Clear(excluded,0,length);
                 for (int i=0; i<game.units.Count; ++i)
                 {
                     var actor = game.units[i];
@@ -226,7 +247,8 @@ namespace Crossing
                         ObserveMotion(actor,i);
                         fastest=Math.Max(fastest,actor.Speed);
                     }
-                    if (!travel) friendly[actor.Seat*words+(i>>5)]|=1u<<(i&31);
+                    int group=travel ? (RidgeStats.Marine(actor.Kind) ? 0 : 1) : actor.Seat;
+                    excluded[group*words+(i>>5)]|=1u<<(i&31);
                     int r = travel ? Pad(game.Scale,actor.Kind) : RidgeBody.Bound(actor.Kind,game.Scale)+1;
                     Mark(i,Column(actor.X-r),Row(actor.Y-r),Column(actor.X+r),Row(actor.Y+r));
                 }
@@ -239,24 +261,47 @@ namespace Crossing
             // casualties. Rebuild with the combat grid even at the same count.
             // Reach, detection and damage eligibility remain live per shot.
             internal ReadOnlySpan<uint> Friendly(int seat) =>
-                friendly.AsSpan(seat*(Words-summary),Words-summary);
+                excluded.AsSpan(seat*(Words-summary),Words-summary);
+
+            internal ReadOnlySpan<uint> OtherMedium(bool sea) =>
+                excluded.AsSpan(sea ? Words-summary : 0,Words-summary);
 
             private void Mark(int index,int a,int first,int b,int last)
             {
-                // Cap even an exceptional full-map sweep at one rectangle
-                // instead of inserting an actor into every cell it crosses.
+                // A tier covers the whole padded rectangle, including at
+                // coarse boundaries. Only exceptional long sweeps spill.
                 const int maxCells=16;
+                var cells=heads;
+                int stride=width;
                 if ((b-a+1)*(last-first+1)>maxCells)
                 {
-                    wide.Add((index,a,first,b,last));
-                    return;
+                    int ca=a>>TierShift,cf=first>>TierShift,cb=b>>TierShift,cl=last>>TierShift;
+                    // A map-spanning sweep has no locality along that axis.
+                    // Keep the exact rows instead of widening a narrow strip.
+                    if((cb-ca+1)*(cl-cf+1)>maxCells || b-a==width-1 || last-first==height-1)
+                    {
+                        wide.Add((index,a,first,b,last));
+                        return;
+                    }
+                    if(!hasCoarse)
+                    {
+                        coarseWidth=((width-1)>>TierShift)+1;
+                        int coarseHeight=((height-1)>>TierShift)+1;
+                        int length=coarseWidth*coarseHeight;
+                        if(coarse.Length<length) coarse=new int[length];
+                        else Array.Clear(coarse,0,length);
+                        hasCoarse=true;
+                    }
+                    cells=coarse;
+                    stride=coarseWidth;
+                    a=ca;first=cf;b=cb;last=cl;
                 }
                 int word=index>>5;
                 uint bit=1u<<(index&31);
                 for (int y=first;y<=last;++y)
                 for (int x=a;x<=b;++x)
                 {
-                    ref int head=ref heads[y*width+x];
+                    ref int head=ref cells[y*stride+x];
                     if (head!=0 && links[head-1].Word==word)
                         links[head-1].Bits|=bit;
                     else
@@ -313,20 +358,27 @@ namespace Crossing
             {
                 rows.Slice(0,summary).Clear();
                 int a=Column(x0), b=Column(x1), first=Row(y0), last=Row(y1);
+                ReadCells(rows,heads,width,a,first,b,last);
+                if(hasCoarse)
+                    ReadCells(rows,coarse,coarseWidth,a>>TierShift,first>>TierShift,b>>TierShift,last>>TierShift);
+                if (wide.Count==0) return;
+                foreach (var box in wide)
+                    if (box.Left<=b && box.Right>=a && box.Top<=last && box.Bottom>=first)
+                        Include(rows,box.Index>>5,1u<<(box.Index&31));
+            }
+
+            private void ReadCells(Span<uint> rows,int[] cells,int stride,int a,int first,int b,int last)
+            {
                 CountTargetWork((b-a+1)*(last-first+1),0);
                 for (int y=first;y<=last;++y)
                 for (int x=a;x<=b;++x)
-                    for (int p=heads[y*width+x];p!=0;)
+                    for (int p=cells[y*stride+x];p!=0;)
                     {
                         CountTargetWork(0,1);
                         ref var link=ref links[p-1];
                         Include(rows,link.Word,link.Bits);
                         p=link.Next;
                     }
-                if (wide.Count==0) return;
-                foreach (var box in wide)
-                    if (box.Left<=b && box.Right>=a && box.Top<=last && box.Bottom>=first)
-                        Include(rows,box.Index>>5,1u<<(box.Index&31));
             }
         }
 

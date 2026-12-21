@@ -215,7 +215,7 @@ namespace Crossing
             bool sea=RidgeStats.Marine(u.Kind);
             Span<uint> rows = stackalloc uint[grid?.Words ?? 0];
             grid?.Obstructions(rows,this,u,x,y,sweep);
-            var scan = new CandidateRows(rows,units.Count);
+            var scan = new CandidateRows(rows,units.Count,grid==null ? default : grid.OtherMedium(sea));
             for (int i=scan.Next();i>=0;i=scan.Next())
             {
                 var v=units[i];
@@ -306,7 +306,7 @@ namespace Crossing
             int dy=sea ? dx : 13000;
             Span<uint> rows=stackalloc uint[grid?.Words ?? 0];
             grid?.Detours(rows,this,u,dx,dy);
-            var scan=new CandidateRows(rows,units.Count);
+            var scan=new CandidateRows(rows,units.Count,grid==null ? default : grid.OtherMedium(sea));
             for(int i=scan.Next();i>=0;i=scan.Next())
             {
                 var v=units[i];

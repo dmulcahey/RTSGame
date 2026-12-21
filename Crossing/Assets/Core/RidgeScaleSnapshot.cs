@@ -81,6 +81,7 @@ namespace Crossing
         private readonly Dictionary<string,RidgeScaleFit> components = new(StringComparer.Ordinal);
         private readonly RidgeSize[,] roles = new RidgeSize[RidgeMap.Players,(int)Hull.Mover+1];
         private readonly int[] sweeps = new int[(int)Hull.Mover+1];
+        private readonly Lazy<int[][]> gaps;
         private readonly int[] turning = new int[(int)Hull.Mover+1];
         public IReadOnlyList<RidgeSize> All { get; }
         public IReadOnlyList<RidgeScaleFit> Fits { get; }
@@ -122,6 +123,10 @@ namespace Crossing
                 }
             }
             Marine = new RidgeMarine(radius,beam,length);
+            // The installed design catalogue reads the default scale while
+            // initializing. Resolve the small symmetric table only after a
+            // caller first requests clearance, and keep it with this scale.
+            gaps = new Lazy<int[][]>(BuildGaps);
             for (int k=0; k<sweeps.Length; ++k)
             {
                 if (!RidgeScaleData.Shared((Hull)k)) continue;
@@ -264,11 +269,25 @@ namespace Crossing
         public int Wall(Hull kind) => RidgeConvoy.Large(kind) ? Radius(kind) :
             kind == Hull.Lead ? RidgeLayout.Clearance : Math.Max(RidgeLayout.Clearance,Sweep(kind)+100);
         public int Service(Hull kind) => Wall(kind) + (RidgeSite.Access - RidgeLayout.Clearance);
-        public int Gap(Hull a,Hull b)
+        public int Gap(Hull a,Hull b) => gaps.Value[(int)a][(int)b];
+
+        private int[][] BuildGaps()
+        {
+            var table=new int[sweeps.Length][];
+            for(int i=0;i<table.Length;i++)
+            {
+                table[i]=new int[table.Length];
+                for(int j=0;j<=i;j++)
+                    table[i][j]=table[j][i]=ResolveGap((Hull)i,(Hull)j);
+            }
+            return table;
+        }
+
+        private int ResolveGap(Hull a,Hull b)
         {
             if (RidgeStats.Marine(a) && RidgeStats.Marine(b)) return Marine.Separation;
             bool large = RidgeConvoy.Large(a) || RidgeConvoy.Large(b);
-            int minimum = large ? Radius(a)+Radius(b) : Duel.Gap(a,b);
+            int minimum = large ? Radius(a)+Radius(b) : Duel.Gap(a,b,this);
             if (RidgeStats.Marine(a) || RidgeStats.Marine(b)) return minimum;
             if (large) return Math.Max(minimum,Wall(a)+Wall(b));
             if (a == Hull.Lead && b == Hull.Lead) return minimum;
