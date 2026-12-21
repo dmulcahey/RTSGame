@@ -506,26 +506,23 @@ namespace Crossing
                 foreach(var r in prior.Residents)
                 {
                     if(r.Id!=id || r.Host!=ship.Id) continue;
-                    foreach(var unit in v.Units)
-                    {
-                        if(unit.Id!=id || unit.Kind!=r.Kind || unit.Seat!=ship.Seat || unit.Health!=r.Health) continue;
-                        var p=shore.Landing;
-                        int dx=unit.TargetX-p.X,dy=unit.TargetY-p.Y;
-                        // Accept the short automatic clearance, never follow
-                        // a new march order as if it were part of the ramp.
-                        int clearance=Duel.Gap(Hull.Lead,r.Kind)+2;
-                        if(dx*shore.DX+dy*shore.DY>0 || (long)dx*dx+(long)dy*dy>(long)clearance*clearance) return;
-                        var exit=exits[slot];
-                        exit.Id=id;
-                        exit.Tick=v.Tick;
-                        exit.Kind=r.Kind;
-                        exit.Health=r.Health;
-                        exit.TargetX=unit.TargetX;
-                        exit.TargetY=unit.TargetY;
-                        exit.Step=crossing[slot];
-                        if(!exit.Step.Ready && exit.Step.Speed==0) exit.Step.Position=seats[slot].localPosition;
-                        return;
-                    }
+                    if(v.ReportedContact(id) is not { } unit || unit.Kind!=r.Kind || unit.Seat!=ship.Seat || unit.Health!=r.Health) continue;
+                    var p=shore.Landing;
+                    int dx=unit.TargetX-p.X,dy=unit.TargetY-p.Y;
+                    // Accept the short automatic clearance, never follow
+                    // a new march order as if it were part of the ramp.
+                    int clearance=Duel.Gap(Hull.Lead,r.Kind)+2;
+                    if(dx*shore.DX+dy*shore.DY>0 || (long)dx*dx+(long)dy*dy>(long)clearance*clearance) return;
+                    var exit=exits[slot];
+                    exit.Id=id;
+                    exit.Tick=v.Tick;
+                    exit.Kind=r.Kind;
+                    exit.Health=r.Health;
+                    exit.TargetX=unit.TargetX;
+                    exit.TargetY=unit.TargetY;
+                    exit.Step=crossing[slot];
+                    if(!exit.Step.Ready && exit.Step.Speed==0) exit.Step.Position=seats[slot].localPosition;
+                    return;
                 }
             }
 
@@ -540,45 +537,40 @@ namespace Crossing
                     // departure hands control straight back to field motion.
                     exit.Id=0;
                     if(!RidgeOrders.AtRamp(v,ship) || !motion.Visible(id)) continue;
-                    foreach(var unit in v.Units)
-                    {
-                        if(unit.Id!=id) continue;
-                        if(unit.Health!=exit.Health || unit.Health<=0 || unit.Kind!=exit.Kind || unit.Seat!=ship.Seat ||
-                           unit.State is not (Work.Move or Work.Idle) || unit.FiringAt>0 || unit.AttackId>0 ||
-                           unit.TargetX!=exit.TargetX || unit.TargetY!=exit.TargetY) break;
-                        ref var step=ref exit.Step;
-                        ref var pose=ref exit.Passenger.Pose;
-                        pose=motion[id];
-                        var ground=shell.InverseTransformPoint(pose.Position);
-                        // The actor starts at its real station. It can approach
-                        // the hinge while it lowers, never cross it in the air.
-                        float end=Deployed ? Landing : hinge!.parent.localPosition.z-1;
-                        float stride=dt*Mathf.Max(4.5f,unit.Speed*.001f);
-                        var next=step.Position.z<end
-                            ? OnRamp(slot,Mathf.Min(end,step.Position.z+stride))
-                            : Deployed ? Vector3.MoveTowards(step.Position,ground,stride) : step.Position;
-                        // Both files converge on the same shore point. The
-                        // later release cannot use time the first rider spent
-                        // waiting on the heel to overtake it at the bevel.
-                        if(step.Position.z<Landing)
-                            foreach(var lead in exits)
-                            {
-                                if(lead.Id==0 || lead.Tick>=exit.Tick) continue;
-                                float limit=lead.Step.Position.z-(Duel.Gap(lead.Kind,unit.Kind)+2)*.001f;
-                                if(next.z>limit) next=limit<=step.Position.z ? step.Position : OnRamp(slot,limit);
-                            }
-                        if(Deployed && (next-ground).sqrMagnitude<.000001f) break;
-                        Walk(ref step,next,dt,unit.Kind,id);
-                        pose.Position=shell.TransformPoint(step.Position);
-                        pose.Heading=shell.eulerAngles.y+step.Yaw;
-                        pose.Travel=step.Distance;
-                        pose.Weight=step.Weight;
-                        pose.ContactPlane=step.Contact;
-                        pose.Flight=step.Flight;
-                        exit.Id=id;
-                        motion.Disembark(id,exit.Passenger);
-                        break;
-                    }
+                    if(v.ReportedContact(id) is not { } unit || unit.Health!=exit.Health || unit.Health<=0 || unit.Kind!=exit.Kind || unit.Seat!=ship.Seat ||
+                       unit.State is not (Work.Move or Work.Idle) || unit.FiringAt>0 || unit.AttackId>0 ||
+                       unit.TargetX!=exit.TargetX || unit.TargetY!=exit.TargetY) continue;
+                    ref var step=ref exit.Step;
+                    ref var pose=ref exit.Passenger.Pose;
+                    pose=motion[id];
+                    var ground=shell.InverseTransformPoint(pose.Position);
+                    // The actor starts at its real station. It can approach
+                    // the hinge while it lowers, never cross it in the air.
+                    float end=Deployed ? Landing : hinge!.parent.localPosition.z-1;
+                    float stride=dt*Mathf.Max(4.5f,unit.Speed*.001f);
+                    var next=step.Position.z<end
+                        ? OnRamp(slot,Mathf.Min(end,step.Position.z+stride))
+                        : Deployed ? Vector3.MoveTowards(step.Position,ground,stride) : step.Position;
+                    // Both files converge on the same shore point. The
+                    // later release cannot use time the first rider spent
+                    // waiting on the heel to overtake it at the bevel.
+                    if(step.Position.z<Landing)
+                        foreach(var lead in exits)
+                        {
+                            if(lead.Id==0 || lead.Tick>=exit.Tick) continue;
+                            float limit=lead.Step.Position.z-(Duel.Gap(lead.Kind,unit.Kind)+2)*.001f;
+                            if(next.z>limit) next=limit<=step.Position.z ? step.Position : OnRamp(slot,limit);
+                        }
+                    if(Deployed && (next-ground).sqrMagnitude<.000001f) continue;
+                    Walk(ref step,next,dt,unit.Kind,id);
+                    pose.Position=shell.TransformPoint(step.Position);
+                    pose.Heading=shell.eulerAngles.y+step.Yaw;
+                    pose.Travel=step.Distance;
+                    pose.Weight=step.Weight;
+                    pose.ContactPlane=step.Contact;
+                    pose.Flight=step.Flight;
+                    exit.Id=id;
+                    motion.Disembark(id,exit.Passenger);
                 }
             }
 
@@ -615,18 +607,14 @@ namespace Crossing
                         aboard[slot]=r.Id;
                         if(!Deployed || prior==null || prior.Seat!=v.Seat || prior.PublicAudience!=v.PublicAudience || clock<0 ||
                            slot<2 && aboard[slot+2]!=0) continue;
-                        foreach(var c in prior.Units)
-                        {
-                            if(c.Id!=r.Id || c.Seat!=ship.Seat || c.BoardingId!=host || c.State!=Work.Board) continue;
-                            // A single narrow entry feeds both files. Coalesced
-                            // admissions cannot start in the same doorway.
-                            for(int i=0;i<crossing.Length;i++)
-                                if(crossing[i].Speed>0 && (crossing[i].Distance<2 || i%2==slot%2))
-                                    crossing[i]=default;
-                            crossing[slot]=new CrossingStep { Speed=c.Speed*.001f, Weight=1,
-                                Position=new Vector3(0,Deck,Landing), Yaw=180 };
-                            break;
-                        }
+                        if(prior.ReportedContact(r.Id) is not { } c || c.Seat!=ship.Seat || c.BoardingId!=host || c.State!=Work.Board) continue;
+                        // A single narrow entry feeds both files. Coalesced
+                        // admissions cannot start in the same doorway.
+                        for(int i=0;i<crossing.Length;i++)
+                            if(crossing[i].Speed>0 && (crossing[i].Distance<2 || i%2==slot%2))
+                                crossing[i]=default;
+                        crossing[slot]=new CrossingStep { Speed=c.Speed*.001f, Weight=1,
+                            Position=new Vector3(0,Deck,Landing), Yaw=180 };
                         continue;
                     }
                     ref var step=ref crossing[slot];

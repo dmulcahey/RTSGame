@@ -18,6 +18,61 @@ namespace Crossing.Editor
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
+        public void DisplayGroupsKeepReportOrderAndPrivateLifts()
+        {
+            var rows=new RidgeMotion.ReportGroups();
+            var view=new DuelView { Seat=0 };
+            var dock=new Contact { Id=17,Seat=0,Kind=Hull.Dock,Health=1 };
+            var ferry=new Contact { Id=11,Seat=0,Kind=Hull.Ferry,Health=1 };
+            var site=new Contact { Id=33,Seat=0,Kind=Hull.Depot,Health=1,WorldScale=true };
+            site.Detail=new FieldDetail { Mode=FieldOp.Pack,Partner=23 };
+            var crane=new Contact { Id=41,Seat=0,Kind=Hull.Crane,Health=1,WorldScale=true };
+            var early=new Contact { Id=23,Seat=0,Kind=Hull.Mover,Health=1,WorldScale=true };
+            early.Detail=new FieldDetail { Mode=FieldOp.Pack,Total=1,Partner=crane.Id,Target=site.Id };
+            var late=new Contact { Id=21,Seat=0,Kind=Hull.Mover,Health=1,WorldScale=true };
+            late.Detail=new FieldDetail { Mode=FieldOp.Unload,Total=1,Destination=crane.Id };
+            var soldier=new Contact { Id=13,Seat=1,Kind=Hull.Patrol,Health=1 };
+            var lead=new Contact { Id=1,Seat=0,Kind=Hull.Lead,Health=1 };
+            var dead=new Contact { Id=12,Kind=Hull.Mover,Health=0,Detail=early.Detail };
+            view.Units=new[]{dock,dead,early,late,site,crane,ferry,soldier,lead};
+            void Group()
+            {
+                rows.Clear();
+                foreach(var u in view.Units) rows.Add(view,u,RidgeStats.Mobile(u.Kind));
+            }
+            Group();
+            Check(rows.Company.Count==1 && rows.Company[0]==soldier &&
+                rows.Fleet.Count==2 && rows.Fleet[0]==dock && rows.Fleet[1]==ferry &&
+                rows.Industry.Count==1 && rows.Industry[0]==site &&
+                rows.Specialists.Count==3 && rows.Specialists[0]==early &&
+                rows.Specialists[1]==late && rows.Specialists[2]==crane,"Report classification or order");
+            Check(rows.Lift(crane,out bool hook)==early && hook &&
+                rows.Lift(site,out hook)==early && !hook,"First reported pickup");
+            early.RouteHeld=true;
+            Group();
+            Check(rows.Lift(crane,out hook)==late && hook && rows.Lift(site,out hook)==early && !hook,
+                "Held pickup moved the crane or lost the fold");
+            site.WorldScale=false;
+            Group();
+            Check(rows.Lift(site,out _)==null,"Held pickup animated a legacy site");
+            view.Seat=1;
+            Group();
+            Check(rows.Lift(crane,out _)==null && rows.Lift(site,out _)==null,"Private mover leaked across seats");
+            var watch=new RidgeWatch(Side.FarShore,RidgeConfig.Standard,RidgeMap.Generate(68231),0);
+            var members=view.Units;
+            view=watch.Observe(RidgeWatch.All);
+            view.Units=members;
+            Group();
+            Check(rows.Lift(crane,out _)==late,"Public view lost a current transfer");
+            view.Units=new[]{crane};
+            Group();
+            Check(rows.Lift(crane,out _)==null && rows.Industry.Count+rows.Company.Count+rows.Fleet.Count==0,
+                "Same-tick replacement kept prior members");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
         public void PackedRegionsMatchEveryByteOfTheFullAtlas()
         {
             var upload=new RidgeWearUpload();

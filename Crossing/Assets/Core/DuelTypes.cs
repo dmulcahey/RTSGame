@@ -1,7 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
-using System.Runtime.CompilerServices;
+using System.Threading;
 
 namespace Crossing
 {
@@ -199,7 +199,12 @@ namespace Crossing
         public int ConfigRevision;
         public Side Own, Rival;
         public Arena Map;
-        public Contact[] Units = System.Array.Empty<Contact>();
+        private ContactRows contacts=ContactRows.Empty;
+        public Contact[] Units
+        {
+            get => contacts.Rows;
+            set => contacts=value.Length==0 ? ContactRows.Empty : new ContactRows(value);
+        }
         // Known home-bank geology permits a scouting or work order. The
         // published survey is a site budget, not a live reading outside sight.
         public ulong ObservedSeams;
@@ -213,12 +218,29 @@ namespace Crossing
         public RidgeFeature[] Features = System.Array.Empty<RidgeFeature>();
         public BattleEvent[] Events = System.Array.Empty<BattleEvent>();
 
-        // WithEvents shares the published, viewer-filtered array. A replacement,
-        // even on the same tick, has its own index. Neither the index nor its
-        // weak key keeps an old frame or a previous sighting alive.
-        private static readonly ConditionalWeakTable<Contact[],ContactIndex> contacts = new();
-        private static readonly ConditionalWeakTable<Contact[],ContactIndex>.CreateValueCallback buildIndex =
-            units => new ContactIndex(units);
+        // WithEvents shares these viewer-filtered rows and their lazy index,
+        // even if the first lookup happens after cloning. Replacing the array
+        // starts a new membership lifetime, including on a same-tick cut.
+        private sealed class ContactRows
+        {
+            internal static readonly ContactRows Empty=new(System.Array.Empty<Contact>());
+            internal readonly Contact[] Rows;
+            private ContactIndex? index;
+            internal ContactRows(Contact[] rows) => Rows=rows;
+
+            internal Contact? Find(int id)
+            {
+                if(id<=0 || Rows.Length==0) return null;
+                var lookup=Volatile.Read(ref index);
+                if(lookup==null)
+                {
+                    var built=new ContactIndex(Rows);
+                    lookup=Interlocked.CompareExchange(ref index,built,null) ?? built;
+                }
+                int i=lookup.Position(id);
+                return i>=0 ? Rows[i] : null;
+            }
+        }
 
         private sealed class ContactIndex
         {
@@ -260,21 +282,14 @@ namespace Crossing
 
         // Membership includes reported casualties until the casualty pass.
         // Presentation applies its own health policy after this lookup.
-        public Contact? ReportedContact(int id)
-        {
-            var rows=Units;
-            if (id<=0 || rows.Length==0) return null;
-            int i=contacts.GetValue(rows,buildIndex).Position(id);
-            return i>=0 ? rows[i] : null;
-        }
+        public Contact? ReportedContact(int id) => contacts.Find(id);
 
         // Check only this report's authorized set, never the simulation roster.
         // A quiet report with no outgoing references needs no membership table.
-        internal static Contact[] RedactTargets(Contact[] rows)
+        internal void RedactTargets()
         {
-            ContactIndex? index=null;
-            bool Missing(int id) => id>=0 && (id==0 || (index ??= contacts.GetValue(rows,buildIndex)).Position(id)<0);
-            foreach (var c in rows)
+            bool Missing(int id) => id>=0 && ReportedContact(id)==null;
+            foreach (var c in Units)
             {
                 if (Missing(c.FiringAt)) c.FiringAt=-1;
                 if (Missing(c.AttackId)) c.AttackId=-1;
@@ -285,7 +300,6 @@ namespace Crossing
                 c.TargetX=c.X;
                 c.TargetY=c.Y;
             }
-            return rows;
         }
 
         // Published contact arrays are read-only snapshots. Attach a consumer's

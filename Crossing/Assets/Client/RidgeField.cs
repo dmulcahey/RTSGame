@@ -538,7 +538,7 @@ namespace Crossing
             presented = null;
             shroud.CutDisplay();
             wear.Cut();
-            industry.Present(null);
+            industry.Present(null,motion.Groups);
             specialists.Clear();
             fleet.Clear();
             effects.CutView(through);
@@ -668,7 +668,7 @@ namespace Crossing
             // Capture before enabling any destructible site or combat light.
             PresentReflections();
             wear.Present(match);
-            industry.Present(match);
+            industry.Present(match,motion.Groups);
             specialists.Present(match,motion);
             shroud.Present(match,Lens,fullMap,EffectsDetail,motion,specialists);
             campuses.Present(match);
@@ -680,10 +680,8 @@ namespace Crossing
             if (match != null)
             {
                 Company.Begin(Lens,rig.DeckMirror,UnitTime,poseDelta);
-                foreach (var c in match.Units)
+                foreach (var c in motion.Groups.Company)
                 {
-                    if (c.Kind == Hull.Lead || !RidgeStats.Mobile(c.Kind) || RidgeStats.Marine(c.Kind) ||
-                        RidgeDesigns.Added(c.Kind)) continue;
                     ref readonly var pose = ref motion[c.Id];
                     Quaternion rotation = pose.Rotation;
                     // The head may traverse independently of a Heavy's armoured

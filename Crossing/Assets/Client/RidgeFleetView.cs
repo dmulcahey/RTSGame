@@ -163,9 +163,8 @@ namespace Crossing
             if(previous!=null && (motion.NewSession || previous.Layout.Survey!=v.Layout.Survey ||
                                   previous.PublicAudience!=v.PublicAudience || previous.Seat!=v.Seat ||
                                   previous.EffectsThrough!=v.EffectsThrough)) Clear();
-            foreach(var c in v.Units)
+            foreach(var c in motion.Groups.Fleet)
             {
-                if(!Afloat(c.Kind) || c.Health<=0) continue;
                 var faction=c.Seat==v.Seat ? v.Own : v.Rival;
                 DuelView? prior=null;
                 if(live.TryGetValue(c.Id,out var item))

@@ -61,7 +61,6 @@ namespace Crossing
         private readonly LineRenderer[] lines;
         private readonly TracePool shots;
         private readonly TraceBatch? batch;
-        private readonly Dictionary<int,Contact> priorContacts = new(RidgeCapacity.Render.Contacts);
         private readonly HashSet<int> continuous = new(), emitters = new(), struck = new();
         private ParticleSystem.Particle[]? cueSamples;
         private float lastTrace;
@@ -347,11 +346,6 @@ namespace Crossing
             float now = Advance(view,playbackPaused);
             bool advancing = !paused || view.Tick != previous?.Tick;
             bool checkSight = view != previous && (now < lastTrace || emitters.Count != 0 || struck.Count != 0);
-            // Reuse the work comparison index for every active cue, even on
-            // a paused replacement or when only a detail-off beam survives.
-            if (previous != null && view != previous && (level > 0 || checkSight))
-                foreach (var unit in previous.Units)
-                    if (unit.Health > 0) priorContacts[unit.Id] = unit;
             if (checkSight) CullContacts(view);
             for (int i = 0; i < shots.Allocated; i++)
             {
@@ -379,7 +373,6 @@ namespace Crossing
             }
             if (level > 0) InfrastructureView(view);
             if (refresh) Maintenance(view);
-            priorContacts.Clear();
             if (view == previous)
             {
                 if (refresh) HoldBursts();
@@ -423,7 +416,7 @@ namespace Crossing
             foreach (var unit in next.Units)
             {
                 if (unit.Kind != Hull.Worker || !next.Reports(unit) || unit.Health <= 0) continue;
-                if (!priorContacts.TryGetValue(unit.Id,out var previousCrew) || !unit.SameSighting(previousCrew)) continue;
+                if (RidgeSelection.Find(old,unit.Id) is not { } previousCrew || !unit.SameSighting(previousCrew)) continue;
                 if(previousCrew.ResupplyId>0 && unit.AmmoPack!=previousCrew.AmmoPack)
                 {
                     bool load=unit.AmmoPack>previousCrew.AmmoPack;
@@ -433,7 +426,7 @@ namespace Crossing
                         // A redirect between samples must not mark the old
                         // recipient. Suppress ambiguous transfers, including
                         // an entire pack fired between two observations.
-                        if (load || priorContacts.TryGetValue(receiver.Id, out var before) && receiver.SameSighting(before) &&
+                        if (load || RidgeSelection.Find(old,receiver.Id) is { } before && receiver.SameSighting(before) &&
                             (receiver.Kind == Hull.Heavy ? receiver.Rounds > before.Rounds :
                                 receiver.AmmoPack > before.AmmoPack))
                             Couple(next, unit, receiver, load);
@@ -495,7 +488,7 @@ namespace Crossing
             foreach (var current in smoke.Keys)
             {
                 var body = RidgeSelection.Find(view,current);
-                if (body == null || !Smoking(body) || !Continuing(body)) expired.Add(current);
+                if (body == null || !Smoking(body) || !Continuing(view,body)) expired.Add(current);
             }
             foreach (int id in expired)
             {
@@ -851,8 +844,8 @@ namespace Crossing
             if (level > 0) Flash(i, start, gun);
         }
 
-        private bool Continuing(Contact unit) =>
-            priorContacts.TryGetValue(unit.Id, out var old) && unit.SameSighting(old);
+        private bool Continuing(DuelView view,Contact unit) =>
+            previous!=null && previous!=view && unit.SameSighting(RidgeSelection.Find(previous,unit.Id));
 
         // A shooter and receiver can leave sight independently. A terminal
         // hit has no surviving receiver and keeps its authorized debris.
@@ -860,7 +853,7 @@ namespace Crossing
         {
             continuous.Clear();
             foreach (var unit in view.Units)
-                if (unit.Health > 0 && Continuing(unit)) continuous.Add(unit.Id);
+                if (unit.Health > 0 && Continuing(view,unit)) continuous.Add(unit.Id);
             CullContacts(muzzle, emitters);
             CullContacts(impact, struck);
         }
@@ -997,7 +990,6 @@ namespace Crossing
             ClearParticles();
             elapsed = lastTrace = 0;
             continuous.Clear();
-            priorContacts.Clear();
             Silence();
         }
 

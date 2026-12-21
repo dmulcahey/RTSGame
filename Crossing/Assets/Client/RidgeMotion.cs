@@ -347,6 +347,66 @@ namespace Crossing
             return false;
         }
         private readonly Stack<Track> spare = new(Capacity);
+        private readonly List<(Contact Unit,Track Actor)> movingActors=new();
+        private readonly List<(Contact Unit,Track Actor)> boarding=new();
+
+        // All renderers consume the same authorized report in publication
+        // order. A classification is independent of camera, detail and pose.
+        internal sealed class ReportGroups
+        {
+            internal readonly List<Contact> Company=new(),Fleet=new(),Industry=new(),Specialists=new();
+            private readonly Dictionary<int,(Contact Mover,bool Crane)> lifts=new();
+
+            internal void Clear()
+            {
+                Company.Clear();
+                Fleet.Clear();
+                Industry.Clear();
+                Specialists.Clear();
+                lifts.Clear();
+            }
+
+            internal void Add(DuelView view,Contact unit,bool mobile)
+            {
+                bool specialist=RidgeDesigns.Added(unit.Kind);
+                bool afloat=RidgeFleetView.Afloat(unit.Kind);
+                if(mobile && !afloat && !specialist && unit.Kind!=Hull.Lead) Company.Add(unit);
+                if(unit.Health<=0) return;
+                if(afloat) Fleet.Add(unit);
+                if(!mobile && unit.Kind!=Hull.Dock && !specialist) Industry.Add(unit);
+                if(!specialist) return;
+                Specialists.Add(unit);
+                if(unit.Kind!=Hull.Mover || !view.Reports(unit)) return;
+
+                // Keep the first eligible mover for each reported site. A
+                // paused pickup can keep folding at its original world-scale
+                // site, but never drives an absent or held receiving crane.
+                var d=unit.Detail;
+                if(d.Total<=0 || d.Mode is not (FieldOp.Pack or FieldOp.Unload)) return;
+                bool held=d.Offline || unit.RouteHeld;
+                int id=d.Mode==FieldOp.Pack ? d.Partner : d.Destination;
+                if(!held && view.ReportedContact(id) is {Kind:Hull.Crane} crane && crane.Seat==unit.Seat)
+                    lifts.TryAdd(id,(unit,true));
+                if(d.Load==0 && view.ReportedContact(d.Target) is { } site && site.Seat==unit.Seat &&
+                   site.Detail.Partner==unit.Id && (!held || site.WorldScale && site.Kind!=Hull.Crane))
+                    lifts.TryAdd(site.Id,(unit,false));
+            }
+
+            internal Contact? Lift(Contact site,out bool crane)
+            {
+                bool found=lifts.TryGetValue(site.Id,out var link);
+                crane=link.Crane;
+                return found ? link.Mover : null;
+            }
+        }
+        internal readonly ReportGroups Groups=new();
+
+        private void ClearGroups()
+        {
+            Groups.Clear();
+            movingActors.Clear();
+            boarding.Clear();
+        }
         // A real shore contact can be visible while its ferry ramp is still
         // lowering. Draw and pick that ID once at its crossing pose. Never
         // feed the deck position back into terrain or interpolation samples.
@@ -377,6 +437,7 @@ namespace Crossing
 
         public void Clear()
         {
+            ClearGroups();
             passengers.Clear();
             foreach (var track in live.Values) spare.Push(track);
             foreach (var track in aboard.Values) spare.Push(track);
@@ -389,6 +450,7 @@ namespace Crossing
 
         private void Observe(DuelView view, ValleyScene valley)
         {
+            ClearGroups();
             leads[0] = leads[1] = 0;
             bool continuous=view.Layout.WorldScale && latest!=null && view.Tick-latest.Tick<=Track.History;
             foreach (var unit in view.Units)
@@ -421,6 +483,10 @@ namespace Crossing
                 }
                 track.Push(view.Tick,unit,view.Layout.Station,view.Paused || view.Winner>=0);
                 next.Add(unit.Id,track);
+                bool mobile=RidgeStats.Mobile(unit.Kind);
+                Groups.Add(view,unit,mobile);
+                if(mobile) movingActors.Add((unit,track));
+                if(view.Layout.WorldScale && unit.State==Work.Board) boarding.Add((unit,track));
                 if (unit.Kind == Hull.Lead) leads[unit.Seat] = unit.Id;
             }
             if(view.Layout.WorldScale)
@@ -458,14 +524,9 @@ namespace Crossing
             foreach (var missing in live.Values) spare.Push(missing);
             live.Clear();
             (live,next) = (next,live);
-            if(view.Layout.WorldScale)
-                foreach(var unit in view.Units)
-                {
-                    if(unit.State!=Work.Board) continue;
-                    var track=live[unit.Id];
-                    if(track.First && BackingIn(view,unit,track.Pose.Position,out float heading))
-                        track.Pose.Heading=track.Pose.Facing=heading;
-                }
+            foreach(var (unit,track) in boarding)
+                if(track.First && BackingIn(view,unit,track.Pose.Position,out float heading))
+                    track.Pose.Heading=track.Pose.Facing=heading;
             latest = view;
         }
 
@@ -573,10 +634,8 @@ namespace Crossing
             if (view != latest) Observe(view,valley);
             float dt = NewSession ? 0 : Mathf.Clamp((clock - prior) / Rate,0,.1f);
             if (dt <= 0) return 0;
-            foreach (var unit in view.Units)
+            foreach (var (unit,track) in movingActors)
             {
-                if (!RidgeStats.Mobile(unit.Kind)) continue;
-                var track = live[unit.Id];
                 bool reported = unit.WorldScale && RidgeDesigns.Added(unit.Kind);
                 Vector3 p = track.Sample(clock,out float bearing,reported);
                 ref Pose pose = ref track.Pose;

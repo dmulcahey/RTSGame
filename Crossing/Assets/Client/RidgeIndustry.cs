@@ -350,7 +350,7 @@ namespace Crossing
             buildings.Clear();
         }
 
-        internal void Present(DuelView? view)
+        internal void Present(DuelView? view,RidgeMotion.ReportGroups groups)
         {
             cuts.Present(view);
             // A new match may reuse every numerical id from the previous one.
@@ -390,9 +390,8 @@ namespace Crossing
 
             // Layout.Structures can contain remembered enemy locations.
             // Only today's contacts can create a renderer, lamp or shadow.
-            foreach (var u in view.Units)
+            foreach (var u in groups.Industry)
             {
-                if (u.Health <= 0 || RidgeStats.Mobile(u.Kind) || u.Kind==Hull.Dock || RidgeDesigns.Added(u.Kind)) continue;
                 if (buildings.TryGetValue(u.Id, out var building))
                     buildings.Remove(u.Id);
                 else

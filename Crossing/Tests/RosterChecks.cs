@@ -148,7 +148,10 @@ namespace Crossing
                 bool Present(int id) => id>0 && id%stride==0 && id/stride<=rows.Length;
                 var expected=rows.Select(c=>(fire:Present(c.FiringAt) ? c.FiringAt : -1,
                     attack:Present(c.AttackId) ? c.AttackId : -1, repair:Present(c.RepairId))).ToArray();
-                var report=new DuelView { Units=DuelView.RedactTargets(rows) };
+                var report=new DuelView { Units=rows };
+                var cold=report.WithEvents(Array.Empty<BattleEvent>());
+                report.RedactTargets();
+                Require(cold.ReportedContact(rows[0].Id)==rows[0],"Unread event copy lost a shared sighting");
                 for (int i=0; i<rows.Length; i++)
                 {
                     var c=rows[i];
@@ -161,11 +164,13 @@ namespace Crossing
                 var old=report.WithEvents(Array.Empty<BattleEvent>());
                 var lost=rows[^1];
                 var replacement=new Contact { Id=rows[0].Id,FiringAt=lost.Id };
-                report.Units=DuelView.RedactTargets(new[] {replacement});
+                report.Units=new[] {replacement};
+                report.RedactTargets();
                 Require(replacement.FiringAt==-1 && report.ReportedContact(lost.Id)==null &&
                     old.ReportedContact(lost.Id)==lost && report.ReportedContact(replacement.Id)==replacement &&
                     old.ReportedContact(replacement.Id)==rows[0],"Membership escaped the report or viewer");
-                report.Units=DuelView.RedactTargets(Array.Empty<Contact>());
+                report.Units=Array.Empty<Contact>();
+                report.RedactTargets();
                 Require(report.ReportedContact(replacement.Id)==null,"Empty report retained an old contact");
             }
         }

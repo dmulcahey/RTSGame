@@ -975,11 +975,12 @@ namespace Crossing
                 Research = study[seat].Id, ResearchSite = study[seat].Site,
                 ResearchTicks = study[seat].Left, ResearchTotal = study[seat].Total,
                 Own = sides[seat], Rival = sides[1 - seat], Stock = stock[seat], Rare = rare[seat],
-                Units = DuelView.RedactTargets(visible.ToArray()), Remaining = amounts, ObservedSeams=observed, Events = all ? Array.Empty<BattleEvent>() : RidgeEvents(seat),
+                Units = visible.ToArray(), Remaining = amounts, ObservedSeams=observed, Events = all ? Array.Empty<BattleEvent>() : RidgeEvents(seat),
                 HomeWorks=ReportWorks(seat,seat),AwayWorks=opening ? default : all ? works[1-seat] : ReportWorks(seat,1-seat,sensors,observers),
                 Features=SurveyFeatures(seat,all,sight), EventSerial = shotSerial[seat], EffectsThrough = retiredEffects[seat],
                 Config = Config, FutureStats=futureStats??Config, Solo = Solo, Paused = Paused, DeadPosition = deadPosition, ConfigRevision = ConfigRevision
             };
+            result.RedactTargets();
             result.Cancelled=cancelledJobs[seat];
             CrewHistory(result);
             ShelterView(result);

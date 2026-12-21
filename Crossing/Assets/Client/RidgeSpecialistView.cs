@@ -217,13 +217,12 @@ namespace Crossing
             if (placing)
             {
                 preview ??= Acquire(plan.Kind);
-                preview.Site(this,view,plan,Ground(view,plan),0,true);
+                preview.Site(this,view,plan,Ground(view,plan),0,true,motion.Groups);
             }
             transfers.Clear();
             lifts.Clear();
-            foreach (var unit in view.Units)
+            foreach (var unit in motion.Groups.Specialists)
             {
-                if (unit.Health <= 0 || !RidgeDesigns.Added(unit.Kind)) continue;
                 if (live.TryGetValue(unit.Id,out var actor))
                 {
                     live.Remove(unit.Id);
@@ -234,7 +233,7 @@ namespace Crossing
                 actor.Observed = unit;
                 ref readonly var pose = ref motion[unit.Id];
                 if (RidgeDesigns.Building(unit.Kind))
-                    actor.Site(this,view,unit,pose.Position,motion.Seconds,false);
+                    actor.Site(this,view,unit,pose.Position,motion.Seconds,false,motion.Groups);
                 else actor.Drive(this,view,unit,pose,motion.Seconds);
                 next.Add(unit.Id,actor);
                 if (unit.WorldScale && unit.Kind == Hull.Sifter && Tipping(unit)) transfers.Add(unit);
@@ -855,30 +854,15 @@ namespace Crossing
             }
 
             // Only a bank's own crane can see its linked working interval.
-            private bool LinkedLift(DuelView view,Contact u,float clock)
+            private bool LinkedLift(DuelView view,Contact u,float clock,RidgeMotion.ReportGroups groups)
             {
                 if (kiln == null || !view.Reports(u) || u.BuildTicks > 0 ||
                     Kind != Hull.Crane && u.Detail.Mode != FieldOp.Pack) return false;
-                foreach (var mover in view.Units)
-                {
-                    if (mover.Kind != Hull.Mover || mover.Seat != u.Seat || mover.Health <= 0) continue;
-                    var d = mover.Detail;
-                    if (d.Total <= 0 || d.Mode is not (FieldOp.Pack or FieldOp.Unload)) continue;
-                    // A held pickup keeps its actual fold on the original
-                    // pad. It cannot animate stale gear at a missing receiver.
-                    if ((d.Offline || mover.RouteHeld) && (!u.WorldScale || Kind == Hull.Crane)) continue;
-                    if (Kind == Hull.Crane && u.Id == (d.Mode == FieldOp.Pack ? d.Partner : d.Destination))
-                    {
-                        kiln.PoseLift(d,clock);
-                        return true;
-                    }
-                    if (u.Detail.Partner == mover.Id && d.Load == 0 && d.Target == u.Id)
-                    {
-                        pose(mover,clock,0);
-                        return true;
-                    }
-                }
-                return false;
+                var mover=groups.Lift(u,out bool crane);
+                if(mover==null) return false;
+                if(crane) kiln.PoseLift(mover.Detail,clock);
+                else pose(mover,clock,0);
+                return true;
             }
 
             // A shop may project only its reported head ticket. This is a child
@@ -971,7 +955,8 @@ namespace Crossing
                 drafting = false;
             }
 
-            internal void Site(RidgeSpecialistView owner,DuelView view,Contact u,Vector3 ground,float clock,bool preview)
+            internal void Site(RidgeSpecialistView owner,DuelView view,Contact u,Vector3 ground,float clock,bool preview,
+                RidgeMotion.ReportGroups groups)
             {
                 Fit(u.WorldScale,u.Scale);
                 Seat = u.Seat;
@@ -988,7 +973,7 @@ namespace Crossing
                     skirt.localScale = scale;
                     buildTime = u.BuildTotal > 0 ? u.BuildTotal : Mathf.Max(u.BuildTicks,view.Config.Duration(Kind));
                 }
-                if (!LinkedLift(view,u,clock))
+                if (!LinkedLift(view,u,clock,groups))
                 {
                     pose(u,clock,0);
                     if (u.WorldScale && Kind == Hull.Crane && Joint(u.Fabricated) is Vector3 joint)

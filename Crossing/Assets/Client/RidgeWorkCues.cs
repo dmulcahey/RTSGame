@@ -116,7 +116,7 @@ namespace Crossing
         {
             foreach (var u in view.Units)
             {
-                if (u.Health<=0 || !priorContacts.TryGetValue(u.Id,out var old) || !u.SameSighting(old)) continue;
+                if (u.Health<=0 || RidgeSelection.Find(before,u.Id) is not { } old || !u.SameSighting(old)) continue;
                 if (u.Kind==Hull.Scout) { Instrument(before,view,old,u); continue; }
                 if (!view.Reports(u) || !before.Reports(old)) continue;
                 // RidgeVessels already owns the skimmer's moving mouth and discharge.
@@ -257,7 +257,7 @@ namespace Crossing
             {
                 if (host.Health<=0 || host.BuildTicks!=0 || host.Seat!=load.Seat ||
                     !(host.Kind==Hull.Dock || RidgeStanding.Producer(host.Kind)) ||
-                    !priorContacts.TryGetValue(host.Id,out var old) || !host.SameSighting(old) ||
+                    RidgeSelection.Find(before,host.Id) is not { } old || !host.SameSighting(old) ||
                     old.BuildTicks!=0 || !AtDoor(view.Layout,host,load.Kind,(empty.X,empty.Y),true)) continue;
                 if (receiver!=null) return;
                 receiver=host;
@@ -279,14 +279,14 @@ namespace Crossing
             if (port.HasValue) Catch(port.Value,tone,8,true);
         }
 
-        private bool Released(DuelView view,Contact old,out Vector3 direction)
+        private bool Released(DuelView before,DuelView view,Contact old,out Vector3 direction)
         {
             direction=default;
             var job=old.Jobs[0];
             if (job.Returning || (old.Seat==view.Seat && view.Cancelled.Id==job.Id)) return false;
             foreach (var child in view.Units)
                 if (child.Seat==old.Seat && child.Health>0 && child.Kind==job.Kind &&
-                    !priorContacts.ContainsKey(child.Id) && AtDoor(view.Layout,old,child.Kind,(child.X,child.Y),false))
+                    RidgeSelection.Find(before,child.Id)==null && AtDoor(view.Layout,old,child.Kind,(child.X,child.Y),false))
                 {
                     direction=field.Member(child)-field.Member(old);
                     return true;
@@ -360,7 +360,7 @@ namespace Crossing
             if (!queued) return;
             if (!same)
             {
-                if (Released(view,old,out var to))
+                if (Released(before,view,old,out var to))
                 {
                     var port=Station(view,u,false,to);
                     if (port.HasValue) Catch(port.Value,tone,10,true);
