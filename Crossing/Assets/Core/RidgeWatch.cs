@@ -24,6 +24,9 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS
         public string RulesDigest => game.Config.Digest;
         public DuelView PrivateReport(int seat) => game.View(seat);
+        // Pin the last observation to the same tick even if multiple steps are
+        // due in that final frame. The diagnostic cycle ends at this boundary.
+        public int LiveStop { get; set; } = int.MaxValue;
 #endif
 #if CROSSING_PROBE
         internal Duel Match => game;
@@ -139,6 +142,9 @@ namespace Crossing
             }
             while (credit >= TickCost && game.Winner < 0)
             {
+#if CROSSING_DIAGNOSTICS
+                if (game.Tick >= LiveStop) break;
+#endif
 #if CROSSING_PROBE
                 Probe.Before(game);
                 Probe.PlayStep(game);

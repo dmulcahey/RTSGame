@@ -37,7 +37,7 @@ namespace Crossing
     // texture and turbulent spray noise supply the detail at screen scale.
     internal sealed class RidgeShroud : IDisposable
     {
-        private const int Cell = 2000; // millimetres
+        internal const int Cell = 2000; // millimetres
         private readonly Material mist = new Material(Resources.Load<Shader>("Valley/RidgeShroud"));
         internal int ExposureQueue => mist.renderQueue + 1;
         // Each sheet receives ordinary filtered reports, even when the
@@ -53,6 +53,15 @@ namespace Crossing
         private sealed class Survey
         {
             internal byte[] Seen=Array.Empty<byte>(), Sight=Array.Empty<byte>();
+            // Keep at most one additional grid of local observer results.
+            // Consecutive samples usually have the same observer order. A
+            // different slot or an exhausted grid only costs a fresh test.
+            private byte[] cells=Array.Empty<byte>();
+            private readonly List<(int X,int Y,int Radius,bool Elevated,int Start)> windows=new();
+            private int used,slot,highSight;
+            private RidgeMap? terrain;
+            private bool free;
+            private readonly List<RidgeSite> walls=new();
             private Dictionary<int,Footprint> prior=new(RidgeCapacity.Render.Remembered),
                 next=new(RidgeCapacity.Render.Remembered);
             internal readonly List<Footprint> Buildings=new(RidgeCapacity.Render.Remembered);
@@ -63,7 +72,10 @@ namespace Crossing
             internal void Reset(int size)
             {
                 Last=Sample=-1;
-                if(Seen.Length!=size) { Seen=new byte[size]; Sight=new byte[size]; }
+                windows.Clear();
+                walls.Clear();
+                terrain=null;
+                if(Seen.Length!=size) { Seen=new byte[size]; Sight=new byte[size]; cells=new byte[size]; }
                 else
                 {
                     Array.Clear(Seen,0,size);
@@ -72,6 +84,49 @@ namespace Crossing
                 prior.Clear();
                 next.Clear();
                 Buildings.Clear();
+            }
+
+            internal void BeginSample(DuelView v)
+            {
+                var map=v.Layout;
+                used=slot=0;
+                // Reports detach the site array. Preserve an independent
+                // snapshot including local extents, bearing and scale.
+                bool same=terrain==map.Survey && free==map.FreePlacement && Cleared==map.ClearedMask &&
+                    Spans==map.OpenMask && highSight==v.Config.HighSight && walls.Count==map.Structures.Length;
+                for(int i=0;same && i<walls.Count;i++) same=walls[i].SameOccupancy(map.Structures[i]);
+                if(same) return;
+                windows.Clear();
+                terrain=map.Survey;
+                free=map.FreePlacement;
+                highSight=v.Config.HighSight;
+                walls.Clear();
+                walls.AddRange(map.Structures);
+            }
+
+            internal Span<byte> Window(int x,int y,int radius,bool elevated,int bound)
+            {
+                // Fixed stride per radius. Clipping or moving a preceding
+                // source by one millimetre cannot shift later windows.
+                int side=2*bound/Cell+2;
+                int count=side*side;
+                if(count>cells.Length-used) return default;
+                var key=(x,y,radius,elevated,used);
+                var result=cells.AsSpan(used,count);
+                if(slot==windows.Count || windows[slot]!=key)
+                {
+                    result.Clear();
+                    if(slot==windows.Count) windows.Add(key);
+                    else windows[slot]=key;
+                }
+                slot++;
+                used+=count;
+                return result;
+            }
+
+            internal void EndSample()
+            {
+                if(slot<windows.Count) windows.RemoveRange(slot,windows.Count-slot);
             }
 
             internal void Record(DuelView v)
@@ -117,6 +172,7 @@ namespace Crossing
         }
 
         private readonly Survey[] surveys={new Survey(),new Survey()};
+        private readonly RidgeMap.SurveyRays rays=new();
         private Texture2D? mask, ground, ink;
         private readonly Material? overlay;
         private byte[] image=Array.Empty<byte>();
@@ -203,11 +259,18 @@ namespace Crossing
 
         // The same elevation, sloped ground, obstruction, optical fit and
         // weather rules as RidgeVisible. The civil relay sees a fixed radius.
-        private void Reveal(byte[] sight,DuelView v,int ox,int oy,int radius,bool elevated)
+#if UNITY_EDITOR
+        internal int SurveyRays { get; private set; }
+#endif
+        private void Reveal(Survey sheet,DuelView v,int ox,int oy,int radius,bool elevated)
         {
             int bound=elevated ? (radius*(100+v.Config.HighSight)+99)/100 : radius;
+            var sight=sheet.Sight;
+            var patch=sheet.Window(ox,oy,radius,elevated,bound);
+            bool started=false;
             int x0=Math.Max(0,(ox-left-bound)/Cell), x1=Math.Min(width-1,(ox-left+bound)/Cell);
             int z0=Math.Max(0,(bottom-oy-bound)/Cell), z1=Math.Min(height-1,(bottom-oy+bound)/Cell);
+            int local=-1;
             for(int j=z0;j<=z1;j++)
             {
                 int y=bottom-j*Cell-Cell/2;
@@ -215,12 +278,30 @@ namespace Crossing
                 for(int i=x0;i<=x1;i++)
                 {
                     int index=j*width+i;
+                    local++;
                     if(sight[index]==255) continue;
+                    // 0 means untested. Another observer may have covered
+                    // this sample last time. Never infer a negative from it.
+                    if(!patch.IsEmpty && patch[local]!=0)
+                    {
+                        if(patch[local]==255) sight[index]=255;
+                        continue;
+                    }
                     int x=left+i*Cell+Cell/2;
                     long dx=x-ox, d2=dx*dx+dy2;
                     if(d2>(long)bound*bound) continue;
                     int reach=elevated ? RidgeTactics.Elevated(v.Config,v.Layout,ox,oy,x,y,radius) : radius;
-                    if(d2<=(long)reach*reach && v.Layout.FireLine(ox,oy,x,y)) sight[index]=255;
+                    if(d2<=(long)reach*reach)
+                    {
+                        if(!started) { rays.Begin(v.Layout,ox,oy,bound); started=true; }
+#if UNITY_EDITOR
+                        SurveyRays++;
+#endif
+                        // A reused positive was already recorded when the ray
+                        // was cast. Reset always retires all windows together.
+                        if(rays.FireLine(x,y)) sheet.Seen[index]=sight[index]=255;
+                    }
+                    if(!patch.IsEmpty) patch[local]=sight[index]!=0 ? (byte)255 : (byte)1;
                 }
             }
         }
@@ -350,6 +431,10 @@ namespace Crossing
                 v.Tick-sheet.Sample>=Math.Max(1,Duel.Rate/10)));
             if(update)
             {
+                sheet.BeginSample(v);
+#if UNITY_EDITOR
+                SurveyRays=0;
+#endif
                 sheet.Revision=v.ConfigRevision; sheet.Phase=light; sheet.Spans=map.OpenMask; sheet.Cleared=map.ClearedMask;
                 sheet.Fit=v.Fit; sheet.Linked=v.NetworkActive; sheet.Service=active; sheet.Sources=sources;
                 sheet.Sample=v.Tick;
@@ -357,14 +442,15 @@ namespace Crossing
                 Array.Clear(sight,0,sight.Length);
                 foreach(var c in v.Units)
                     if(c.Seat==v.Seat && c.Health>0 && c.BuildTicks==0)
-                        Reveal(sight,v,c.X,c.Y,RidgeAdvance.Sight(v,c),true);
-                if(shopRadius>0) Reveal(sight,v,shop.X,shop.Y,shopRadius,false);
+                        Reveal(sheet,v,c.X,c.Y,RidgeAdvance.Sight(v,c),true);
+                if(shopRadius>0) Reveal(sheet,v,shop.X,shop.Y,shopRadius,false);
                 if(active!=0)
                 {
                     var p=map.ServicePoint(v.Seat);
-                    Reveal(sight,v,p.X,p.Y,RidgeTactics.Ambient(v.Config,v.Tick,v.Config.RelaySight),false);
+                    Reveal(sheet,v,p.X,p.Y,RidgeTactics.Ambient(v.Config,v.Tick,v.Config.RelaySight),false);
                 }
-                for(int i=0;i<sight.Length;i++) sheet.Seen[i]|=sight[i];
+                rays.Clear();
+                sheet.EndSample();
             }
             sheet.Record(v);
             // An authorized building centre can lie in a cell whose sample

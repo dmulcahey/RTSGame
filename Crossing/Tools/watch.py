@@ -37,14 +37,50 @@ def hitches(samples):
     return dict(over33ms=over, longestRun=worst, peak=peak)
 
 
-def analyze(folder, cycles, ticks):
+def live_windows(group, rate, speed):
+    """Assign each whole update to its starting game minute. Include the last crossing frame."""
+    windows = []
+    first = 8  # post-load boundary shared with the steady throughput measurement
+    while first < len(group) - 1:
+        start = group[first]
+        tick = int(start["tick"])
+        minute = tick // (rate * 60) + 1
+        last = first + 1
+        while last < len(group) - 1 and int(group[last]["tick"]) < minute * rate * 60:
+            last += 1
+        rows = group[first+1:last+1]
+        dt, steps = [], []
+        for previous, row in zip(group[first:last], rows):
+            dt.append((float(row["wallSeconds"]) - float(previous["wallSeconds"])) * 1000)
+            steps.append(int(row["tick"]) - int(previous["tick"]))
+        require(all(isfinite(d) and d > 0 for d in dt) and min(steps) >= 0,
+                "Invalid live wall clock or reversed tick")
+        elapsed = sum(dt) / 1000
+        phases = {}
+        for field in ("stepMs", "reportMs", "updateMs", "presentMs", "submitMs"):
+            samples = [float(r[field]) for r in rows]
+            phases[field] = dict(summary(samples), mean=round(sum(samples) / len(samples), 4))
+        windows.append(dict(minute=minute, fromTick=tick, throughTick=int(rows[-1]["tick"]),
+                            seconds=elapsed, polls=len(rows), pollsPerSecond=len(rows) / elapsed,
+                            requestedX=speed / 10, achievedX=sum(steps) / (rate * elapsed),
+                            pollIntervalMs=summary(dt), ticksPerPoll=summary(steps),
+                            over33ms=sum(d > 1000/30 for d in dt), over100ms=sum(d > 100 for d in dt),
+                            collections=int(rows[-1]["collections"]) - int(start["collections"]),
+                            peakContacts=max(int(r["contacts"]) for r in rows), **phases))
+        first = last
+    return windows
+
+
+def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed):
     memory = values(folder / "memory.csv")
     frames = values(folder / "frames.csv")
     if [(int(r["cycle"]), r["stage"]) for r in memory] != [
             (c, stage) for c in range(cycles + 1) for stage in ("open", "active", "idle")]:
         raise ValueError("Incomplete match lifecycle")
-    if any(int(r["tick"]) < ticks for r in memory if r["stage"] == "active"):
-        raise ValueError("Match ended before the requested tick")
+    if any(int(r["tick"]) != (ticks if int(r["cycle"]) else warmup_ticks or ticks)
+           for r in memory if r["stage"] == "active"):
+        raise ValueError("Match stopped at a different tick")
+    require(rate > 0 and speed > 0, "Invalid live Watch rate")
     idle = memory[5::3]  # exclude cycle zero
     counters = {}
     for name in ("allocated", "reserved", "monoUsed"):
@@ -59,7 +95,7 @@ def analyze(folder, cycles, ticks):
     seen = {int(row["stamp"]) for row in frames if int(row["cycle"]) == 0}
     for c in range(1, cycles + 1):
         group = [r for r in frames if int(r["cycle"]) == c]
-        if len(group) < 12 or int(group[0]["tick"]) != 1:
+        if len(group) < 12 or int(group[0]["tick"]) != 1 or int(group[-1]["tick"]) != ticks:
             raise ValueError(f"Cycle {c} lacks a full observation window")
         first = int(group[0]["pollFrame"])
         if any(int(row["pollFrame"]) != first + i for i, row in enumerate(group)):
@@ -67,7 +103,7 @@ def analyze(folder, cycles, ticks):
         rendered = int(group[-1]["rendered"]) - int(group[0]["rendered"])
         if rendered < .9 * (len(group) - 1):
             raise ValueError(f"Offscreen camera missing in cycle {c}")
-        # The clock is sampled before rendering but the row is written afterwards.
+        # A row is sampled after camera submission. This is not a display timestamp.
         # Exclude the first costly load from the rate and report its delayed timings separately.
         elapsed = float(group[-1]["wallSeconds"]) - float(group[8]["wallSeconds"])
         # Keep one slot per poll. Duplicate or invalid samples reduce coverage
@@ -97,7 +133,7 @@ def analyze(folder, cycles, ticks):
             data = [int(row[name]) for row in group[8:] if int(row.get(name, -1)) > 0]
             measurements[name] = dict(valid=len(data), eligiblePolls=len(group)-8,
                                       count=summary(data) if len(data) >= .9*(len(group)-8) else None)
-        results.append(dict(cycle=c, native=measurements, rendered=rendered,
+        results.append(dict(cycle=c, native=measurements, rendered=rendered, windows=live_windows(group, rate, speed),
                             transitionCpuCoverage=dict(valid=valid, eligiblePolls=len(transition)),
                             transitionCpuHitches=hitches(transition) if valid >= .9*len(transition) else None,
                             cpuHitches=hitches(steady) if measurements["cpuMs"]["timing"] else None,
@@ -105,6 +141,7 @@ def analyze(folder, cycles, ticks):
                             collections=int(group[-1]["collections"]) - int(group[0]["collections"])))
     return dict(cycles=results, memory=counters, notes=[
         "Offscreen camera, audio disabled. No displayed FPS measurement.",
+        "Windows include whole frame intervals after load. presentMs is LateUpdate preparation. updateMs includes stepMs and reportMs.",
         "Null timing means under 90% positive unique coverage. Poll tick is not source tick.",
         "Persistent idle growth is a lead only. Confirm retention with snapshots."])
 
@@ -115,6 +152,46 @@ def digest(path):
         for block in iter(lambda: file.read(1024 * 1024), b""):
             sha.update(block)
     return sha.hexdigest()
+
+
+def live_result(folder, args, player):
+    lines = (folder / "player.txt").read_text().splitlines()
+    fields = dict(re.findall(r"\b(\w+)=(\S+)", "\n".join(lines)))
+    expected = dict(pov={"all": -1, "west": 0, "east": 1}[args.view], west=args.west,
+                    starts=args.starts, lobby=args.lobby, speedTenths=args.speed, warmupTicks=args.warmup_ticks,
+                    seed=args.seed, compact=int(args.compact))
+    require(all(fields.get(k) == str(v) for k, v in expected.items()), "Live player disagrees with the request")
+    result = analyze(folder, args.cycles, args.ticks, args.warmup_ticks, rate=int(fields["rate"]), speed=args.speed)
+    seats = values(folder / "seats.csv")
+    require([(int(r["cycle"]), int(r["tick"])) for r in seats] ==
+            [(c, args.ticks if c else args.warmup_ticks) for c in range(args.cycles + 1)]
+            and all(re.fullmatch("[a-fA-F0-9]{64}", row[bank]) for row in seats for bank in ("west", "east")),
+            "Missing final live seat packets")
+    raw = ["case.json", "player.txt", "seats.csv", "memory.csv", "frames.csv", "unity.log"]
+    result.update(player=lines, seats=seats, playerSha256=player, harness=harness())
+    if args.record:
+        recordings = [f"cycle-{i}.rcm" for i in range(args.cycles + 1)]
+        result["recordings"] = [digest(folder / path) for path in recordings]
+    if args.verify_live_issues:
+        receipts = re.findall(r"^Live issue panel verified tick=(\d+) applied=(\d+) viewer=(-?\d+) "
+                              r"test=(True|False) frames=(\d+) id=([a-f0-9]{32})$",
+                              (folder / "unity.log").read_text(errors="replace"), re.M)
+        require([(int(v), test == "True") for _, _, v, test, _, _ in receipts] ==
+                [(-1, False), (0, False), (1, False), (1, True)], "Missing live issue control")
+        for tick, applied, viewer, test, count, key in receipts:
+            root = Path("live-issues/RidgeIssues") / key
+            data = json.loads(stops.read(folder / root / "issue.json"))
+            steps = root / "steps.json"
+            require((data["tick"], data["applied"], data["viewer"], len(data["flight"])) ==
+                    tuple(map(int, (tick, applied, viewer, count))) and data["replay"] and
+                    data["sourceSha256"].lower() == digest(folder / root / "match.rcm") and
+                    (folder / steps).is_file() == (test == "True"), "Live issue cursor or source mismatch")
+            raw.extend([root / "issue.json", root / "match.rcm"])
+            if test == "True":
+                raw.append(steps)
+        result["notes"].append("Functional issue verification ran before warmup. Exclude this run from comparisons.")
+    result["files"] = {str(path): digest(folder / path) for path in raw}
+    return result
 
 
 def check_stop(folder, args):
@@ -169,6 +246,10 @@ def parse_case(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, epilog="For batch options use --batch PLAN --help.")
     parser.add_argument("--cycles", type=int, default=3)
     parser.add_argument("--ticks", type=int, default=150)
+    parser.add_argument("--warmup-ticks", type=int, help="Tick window for the unmeasured first match only")
+    parser.add_argument("--lobby", action="store_true", help="Roll the ordinary coastal lobby survey from the seed")
+    parser.add_argument("--verify-live-issues", action="store_true", help="Check live issue controls before recorded cycles")
+    parser.add_argument("--speed", metavar="X", help="Live Watch speed in tenths, e.g. 1.1 or 8")
     parser.add_argument("--seed", type=int, default=68231)
     parser.add_argument("--starts", type=int, default=0, choices=range(9))
     parser.add_argument("--compact", action="store_true")
@@ -192,11 +273,20 @@ def parse_case(argv=None):
     camera.add_argument("--camera", choices=["overview", "home"])
     camera.add_argument("--pose", type=float, nargs=6, metavar=("X", "Y", "Z", "RANGE", "PITCH", "YAW"))
     args = parser.parse_args(argv)
+    if args.replay and (args.speed is not None or args.lobby or args.warmup_ticks is not None or args.verify_live_issues):
+        parser.error("Lobby, speed, warmup and issue options require a live Watch cycle")
+    if args.verify_live_issues and not args.record:
+        parser.error("Live issue verification needs recording")
+    if args.speed is not None and not re.fullmatch(r"(?:[1-7](?:[.][0-9])?|8(?:[.]0)?)", args.speed):
+        parser.error("Live Watch speed must be 1.0 to 8.0 in tenths")
+    args.speed = round(float(args.speed or "1") * 10)
+    if args.warmup_ticks is None:
+        args.warmup_ticks = args.ticks
     if args.gpu and not args.replay:
         parser.error("GPU sharing needs a functional replay. Live timing cycles remain exclusive.")
     if bool(args.output) == bool(args.verify_sequence):
         parser.error("Choose a fresh --output directory or --verify-sequence FOLDER")
-    if not (1 <= args.cycles <= 100 and 60 <= args.ticks <= 108000 and
+    if not (1 <= args.cycles <= 100 and 60 <= args.ticks <= 108000 and 60 <= args.warmup_ticks <= args.ticks and
             0 < args.timeout <= 86400 and 0 <= args.seed <= 2147483647):
         parser.error("Invalid cycle count, tick window, timeout or seed")
     if not args.sequence and (args.dry_run or args.compare and not args.verify_sequence):
@@ -668,7 +758,7 @@ def batch(opts):
 def save_summary(folder, result):
     report = folder / "summary.json"
     report.write_text(json.dumps(result, indent=2))
-    if "identity" in result:
+    if "identity" in result or "files" in result:
         (folder / "summary.sha256").write_text(digest(report) + "\n")
     return report
 
@@ -690,20 +780,25 @@ def main():
         raise SystemExit("Choose a private output directory outside the checkout")
     args.output = str(folder)
     recording = digest(Path(args.replay)) if args.replay else None
-    stamp = player_stamp() if args.sequence else None
-    config, plan = prepare_case(args, folder, recording, player_stamp(contents=True) if stamp else None)
+    stamp = player_stamp() if args.sequence or not args.replay else None
+    contents = player_stamp(contents=True) if stamp else None
+    config, plan = prepare_case(args, folder, recording, contents)
     if args.dry_run:
         print(folder / "sequence.json")
         return
     player = digest(PLAYER)
-    binding = digest(folder / "identity.json") if stamp else None
+    binding = digest(folder / "identity.json") if args.sequence else None
+    case = digest(folder / "case.json")
     def available():
         toolchain.scratch(folder, Path(args.replay).stat().st_size if args.replay else 1)
         if (not os.access(PLAYER, os.X_OK) or digest(PLAYER) != player or
                 args.replay and digest(Path(args.replay)) != recording):
             raise ValueError("Recording or player changed during preparation. Start a new case.")
         if stamp:
-            require(player_stamp() == stamp and digest(folder / "identity.json") == binding
+            require(player_stamp() == stamp and digest(folder / "case.json") == case,
+                    "Player or case changed during capture")
+        if args.sequence:
+            require(digest(folder / "identity.json") == binding
                     and digest(Path(args.sequence)) == digest(folder / "request.json"),
                     "Player, request or binding changed during capture")
             stops.bound(folder, recording, plan)
@@ -719,10 +814,8 @@ def main():
         elif args.replay:
             result = check_stop(folder, args)
         else:
-            result = analyze(folder, args.cycles, args.ticks)
-            result["player"] = (folder / "player.txt").read_text().splitlines()
-            if args.record:
-                result["recordings"] = [digest(folder / f"cycle-{i}.rcm") for i in range(args.cycles + 1)]
+            available()
+            result = live_result(folder, args, contents)
     except Exception as exc:
         if args.sequence:
             stops.failure(folder, exc)

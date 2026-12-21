@@ -34,6 +34,22 @@ KITS = {
 
 
 class RosterStorage(unittest.TestCase):
+    def test_report_targets_never_rescan_the_contact_list(self):
+        # One such predicate per reported unit makes a volley quadratic.
+        # Check the references, not unrelated searches by gameplay conditions.
+        rescans = re.compile(
+            r"(?:\.(?:Exists|Any|Find|FirstOrDefault|SingleOrDefault|FindIndex)\s*\()"
+            r"[^;{}]*?=>[^;{}]*?\.\s*(?:FiringAt|AttackId|RepairId)\b")
+        for bad in ("visible.Exists(v => v.Id == c.FiringAt)",
+                    "Array.Find(contacts,\n a => row.RepairId == a.Id)",
+                    "visible.Any( q => q.Id==owner.AttackId )"):
+            self.assertRegex(bad, rescans)
+        self.assertNotRegex("if (!index.Contains(c.RepairId)) Clear(c);", rescans)
+        assets = scale.ROOT / "Crossing/Assets"
+        for path in ("Core/Duel.cs", "Core/RidgeRules.cs", "Core/DuelTypes.cs", "Client/DuelMap.cs"):
+            with self.subTest(path=path):
+                self.assertIsNone(rescans.search((assets/path).read_text()), "Use the report's authorized contact index")
+
     def test_roster_size_never_sets_thread_stack_size(self):
         # Packed query words have one bit per actor. Other variable sizes
         # here are bounded bridge arrays. Review new shapes before raising

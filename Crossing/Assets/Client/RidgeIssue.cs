@@ -7,6 +7,10 @@ using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
 using static Crossing.FieldHud;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+using System.Collections;
+using System.IO;
+#endif
 
 namespace Crossing
 {
@@ -104,12 +108,20 @@ namespace Crossing
             }
         }
 
+        // Only a played library entry or this desk's own AI recording can
+        // supply a Watch cursor. A session never supplies an observer report.
+        private bool WatchIssueSource(RidgeWatch player, DuelView v) =>
+            session==null && player.Tick==v.Tick &&
+            (player.Playback ? playingEntry?.CanWatch==true :
+                playingEntry==null && player.CanCaptureLiveIssue(audienceCapture)) &&
+            (watchPov==RidgeWatch.All ? player.CanWatchAll && v.PublicAudience :
+                watchPov is 0 or 1 && !v.PublicAudience && v.Seat==watchPov);
+
         private void ObserveIssue()
         {
             var v=view;
             if (library==null || v==null || ridge==null ||
-                (watch!=null ? session!=null || !watch.Playback || playingEntry?.CanWatch!=true ||
-                    watch.Tick!=v.Tick || watchPov==RidgeWatch.All && !watch.CanWatchAll :
+                (watch!=null ? !WatchIssueSource(watch,v) :
                     session?.Link==null || session.Link!=receiptLink || !v.Solo || v.Winner>=0))
             { flight.Reset(); return; }
             var camera=ridge.CameraPath;
@@ -176,26 +188,26 @@ namespace Crossing
         }
 
         private int IssueViewer => watch==null ? 0 : watchPov;
-        private bool IssueAvailable => library!=null && ridge!=null && view!=null &&
-            (watch!=null ? session==null && playingEntry?.CanWatch==true && watch.Playback &&
-                watch.PlaybackPaused && !seeking && !sliding && watch.Tick==view.Tick &&
-                (watchPov==RidgeWatch.All ? watch.CanWatchAll && view.PublicAudience :
-                 watchPov is 0 or 1 && !view.PublicAudience && view.Seat==watchPov) :
+        private bool CanOpenIssue => library!=null && ridge!=null && view!=null &&
+            (watch!=null ? !seeking && !sliding && (!watch.Playback || watch.PlaybackPaused) &&
+                WatchIssueSource(watch,view) :
                 adminOpen && !adminClosing && SoloAdmin(view) && view.Paused && CanSaveMatch &&
                 receiptLink==session?.Link && submitted==decided);
+        private bool IssueAvailable => CanOpenIssue && (watch==null || watch.PlaybackPaused);
 
         private void IssueButtons(float x,float y,DuelView v)
         {
-            bool enabled=IssueAvailable && issueDraft==null;
+            bool enabled=CanOpenIssue && issueDraft==null;
             int viewer=IssueViewer, actor=watch==null ? adminId : 0, epoch=adminEpoch;
             var player=watch;
             var owner=session;
             int applied=player?.Applied ?? -1;
             void Open(bool test)
             {
-                if (!enabled || !IssueAvailable || view==null || issueDraft!=null || session!=owner || watch!=player ||
+                if (!enabled || !CanOpenIssue || view==null || issueDraft!=null || session!=owner || watch!=player ||
                     IssueViewer!=viewer || applied!=(watch?.Applied ?? -1) || view.Tick!=v.Tick ||
                     view.ConfigRevision!=v.ConfigRevision || epoch!=adminEpoch || test && v.PublicAudience) return;
+                if (player is { Playback:false } && !player.PauseForIssue(audienceCapture)) return;
                 if (test && player!=null && v.Units.Length!=0) actor=v.Units[0].Id;
                 issueDraft=new IssueDraft(owner,player,viewer,v,actor,test);
                 ui.Blur();
@@ -208,6 +220,11 @@ namespace Crossing
 
         private void CloseIssue()
         {
+            if (issueDraft?.Player is { Playback:false } player && player==watch)
+            {
+                player.ResumeAfterIssue();
+                sampledAt=achieved=lastFrame=0;
+            }
             issueDraft=null;
             ui.Blur();
             painted=Sheet.None;
@@ -339,10 +356,129 @@ namespace Crossing
                     "Check tick, revision and resources. HP and place adds the subject’s health and position." :
                     "Wait up to 60 seconds in a separate simulation branch with no new AI orders.",15,Quiet);
             }
-            else ui.Text(new Rect(x,y+167,608,70),"Includes this camera, visible contacts and your order history.",16,Quiet);
+            else ui.Fit(new Rect(x,y+167,608,70),draft.Player is { Playback:false } ?
+                "Watch is paused. Save this view and its recent frames, then close to resume." :
+                "Includes this camera, visible contacts and your order history.",16,Quiet);
             ui.Button(new Rect(x,y+301,166,44),"Cancel",CloseIssue);
             ui.Button(new Rect(x+174,y+301,434,44),test ? "Save private test" : "Save private issue",
                 ()=>ExportIssue(draft),true,IssueAvailable && MatchIssue.Allowed(draft.Test,v,subject));
         }
+
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+        // Exercise the painted controls on an ordinary recorded AI opening.
+        // This runs outside the measured cycles, in a disposable Watch profile.
+        private IEnumerable VerifyLiveIssues(string folder, RidgeMap board, int starts, Action render)
+        {
+            string home=Path.Combine(folder,"live-issues");
+            if (!Application.isBatchMode || library?.Folder!=Path.Combine(folder,"home","RidgeMatches") ||
+                Scale<=0 || Directory.Exists(home) || session!=null || watch!=null || issueDraft!=null ||
+                playingEntry!=null || audienceCapture!=null)
+                throw new InvalidOperationException("Live issue check requires a fresh offscreen profile.");
+            var original=library;
+            var context=keys.Context;
+            const long step=(1000000L+Duel.Rate-1)/Duel.Rate;
+            void Paint()
+            {
+                ui.Begin(Vector2.zero);
+                painted=Sheet.Watch;
+                paintedRevision=view!.ConfigRevision;
+                DrawLiveIssue(view);
+            }
+            Vector2 OpenPoint(bool test) => new Vector2(FieldMargin+(test ? 195 : 55),HeaderY+HeaderHeight+29)*Scale;
+            void Footer(bool cancel=false)
+            {
+                Paint();
+                var point=new Vector2((ui.W-608)*.5f+(cancel ? 83 : 391),(ui.H-358)*.5f+323);
+                if (!ui.Hit(point*Scale,true)) throw new InvalidDataException("Missing live issue footer.");
+            }
+            try
+            {
+                ui.LayoutOnly=true;
+                library=new MatchLibrary(Path.Combine(home,"RidgeMatches"));
+                var player=watch=RidgeWatch.LiveControl(side,board,starts);
+                var recorder=audienceCapture=player.StartRecording();
+                player.Advance(step);
+                SwitchReport(RidgeWatch.All);
+                Paint();
+                WatchUpdate(OpenPoint(true));
+                if (issueDraft!=null || player.PlaybackPaused)
+                    throw new InvalidDataException("Audience gained test authority.");
+                foreach (var (viewer,test) in new[]{(RidgeWatch.All,false),(0,false),(1,false),(1,true)})
+                {
+                    SwitchReport(viewer);
+                    render();
+                    yield return null;
+                    if (!AdvanceWatch(step)) throw new InvalidDataException("Live Watch stopped.");
+                    render();
+                    yield return null;
+                    var report=view!;
+                    int tick=player.Tick, applied=player.Applied;
+                    Paint();
+                    // At least one tick is due. Hold the cursor before charging it.
+                    lastFrame=(long)(Time.realtimeSinceStartupAsDouble*1000000)-step;
+                    WatchUpdate(OpenPoint(test));
+                    var draft=issueDraft;
+                    if (draft==null || draft.Test!=(test ? IssueTest.Position : IssueTest.None) ||
+                        !draft.SamePosition(null,player,viewer,report) || !IssueAvailable ||
+                        !player.PlaybackPaused || player.Tick!=tick || player.Applied!=applied)
+                        throw new InvalidDataException($"Live control missed viewer {viewer} at {tick}/{applied}.");
+                    draft.Edit(keys,"Live Watch check");
+                    render();
+                    yield return null;
+                    Footer();
+                    var writing=draft.Writing ?? throw new InvalidDataException("Live export did not start.");
+                    double deadline=Time.realtimeSinceStartupAsDouble+30;
+                    while (!writing.IsCompleted)
+                    {
+                        if (Time.realtimeSinceStartupAsDouble>deadline)
+                            throw new TimeoutException($"Live export stalled on viewer {viewer} at {player.Tick}/{player.Applied}.");
+                        yield return null;
+                    }
+                    string result=writing.GetAwaiter().GetResult();
+                    const string prefix="Saved privately in "+MatchLibrary.IssueFolder+"/";
+                    if (!result.StartsWith(prefix,StringComparison.Ordinal) ||
+                        !Guid.TryParseExact(result.Substring(prefix.Length),"N",out var id))
+                        throw new InvalidDataException(result);
+                    string path=Path.Combine(home,MatchLibrary.IssueFolder,id.ToString("N"));
+                    var note=JsonUtility.FromJson<MatchIssue>(File.ReadAllText(Path.Combine(path,"issue.json")));
+                    byte[] bytes=File.ReadAllBytes(Path.Combine(path,"match.rcm"));
+                    var archive=RecordedMatch.Decode(bytes);
+                    archive.Verify();
+                    if (note.tick!=tick || note.applied!=applied || note.viewer!=viewer || !note.replay || note.paused ||
+                        note.description!=draft.Text || note.sourceSha256!=WatchDigest(bytes) ||
+                        archive.EndTick!=tick || archive.InputCount!=applied || archive.FinalFingerprint!=recorder.Capture().FinalFingerprint ||
+                        !note.contacts.Select(c=>c.id).SequenceEqual(report.Units.Select(c=>c.Id)) ||
+                        File.Exists(Path.Combine(path,"steps.json"))!=test || (note.flight.Length==0)!=test ||
+                        note.flight.Length>localSettings[RidgeLocalSettings.History]+localSettings[RidgeLocalSettings.Recovery] ||
+                        note.flight.Any(f=>f.viewer!=viewer || f.tick>tick || f.applied>applied || f.applied<0))
+                        throw new InvalidDataException($"Wrong live issue report or archive at {path}.");
+                    Footer();
+                    if (issueDraft!=null || player.PlaybackPaused || lastFrame!=0 || audienceCapture!=recorder)
+                        throw new InvalidDataException("Live issue retained the clock or detached its recorder.");
+                    WatchUpdate();
+                    if (player.Tick!=tick || player.Applied!=applied || view!=report || Directory.Exists(library.Folder))
+                        throw new InvalidDataException("Closing a live issue applied elapsed time or saved a match.");
+                    Debug.Log($"Live issue panel verified tick={tick} applied={applied} viewer={viewer} "+
+                        $"test={test} frames={note.flight.Length} id={id:N}");
+                }
+                Paint();
+                WatchUpdate(OpenPoint(false));
+                if (issueDraft==null) throw new InvalidDataException("No live draft to cancel.");
+                Footer(true);
+                Paint();
+                recorder.Dispose();
+                WatchUpdate(OpenPoint(false));
+                if (CanOpenIssue || issueDraft!=null || player.PlaybackPaused)
+                    throw new InvalidDataException("Lost recording retained live capture access.");
+            }
+            finally
+            {
+                Leave();
+                library=original;
+                keys.Context=context;
+                ui.LayoutOnly=false;
+            }
+        }
+#endif
     }
 }

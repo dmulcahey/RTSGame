@@ -56,8 +56,50 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        private static void ReportMembership()
+        {
+            // Compare all three reference fields to the old independent scan.
+            // Use the same tick for all cuts, with holes and non-monotone IDs.
+            foreach (int stride in new[] { 1, 1009 })
+            {
+                var rows = Enumerable.Range(1,Limit.Contacts).Reverse()
+                    .Select(i => new Contact { Id=i*stride, X=i, Y=-i, Health=i%2,
+                        TargetX=7, TargetY=8, State=Work.Repair, WorkTicks=23 }).ToArray();
+                for (int i=0; i<rows.Length; i++)
+                {
+                    var c=rows[i];
+                    c.FiringAt=i%2==0 ? rows[^1].Id : int.MaxValue;
+                    c.AttackId=i%3==0 ? rows[0].Id : 0;
+                    c.RepairId=i%5==0 ? c.Id : int.MaxValue;
+                }
+                bool Present(int id) => Array.Exists(rows,c=>c.Id==id);
+                var expected=rows.Select(c=>(fire:Present(c.FiringAt) ? c.FiringAt : -1,
+                    attack:Present(c.AttackId) ? c.AttackId : -1, repair:Present(c.RepairId))).ToArray();
+                var report=new DuelView { Units=DuelView.RedactTargets(rows) };
+                for (int i=0; i<rows.Length; i++)
+                {
+                    var c=rows[i];
+                    var want=expected[i];
+                    Require(report.ReportedContact(c.Id)==c && c.FiringAt==want.fire && c.AttackId==want.attack &&
+                        (want.repair ? c.RepairId==c.Id && c.State==Work.Repair && c.WorkTicks==23 && c.TargetX==7 && c.TargetY==8 :
+                        c.RepairId==-1 && c.State==Work.Idle && c.WorkTicks==0 && c.TargetX==c.X && c.TargetY==c.Y),
+                        "Target filtering differs from the authorized report");
+                }
+                var old=report.WithEvents(Array.Empty<BattleEvent>());
+                var lost=rows[^1];
+                var replacement=new Contact { Id=rows[0].Id,FiringAt=lost.Id };
+                report.Units=DuelView.RedactTargets(new[] {replacement});
+                Require(replacement.FiringAt==-1 && report.ReportedContact(lost.Id)==null &&
+                    old.ReportedContact(lost.Id)==lost && report.ReportedContact(replacement.Id)==replacement &&
+                    old.ReportedContact(replacement.Id)==rows[0],"Membership escaped the report or viewer");
+                report.Units=DuelView.RedactTargets(Array.Empty<Contact>());
+                Require(report.ReportedContact(replacement.Id)==null,"Empty report retained an old contact");
+            }
+        }
+
         internal static void RosterChecks()
         {
+            Scenario.Isolated(ReportMembership);
             Scenario.Isolated(() => Require(Match().RosterEdges(),"Invalid, duplicate, gap, casualty or teardown lookup"));
             var game = CapacityGame(CapacityRules(("fog",0)),solo:false);
             using var history = Scenario.Record(game,2,1,seed:68231);

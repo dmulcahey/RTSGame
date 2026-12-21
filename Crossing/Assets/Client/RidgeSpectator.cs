@@ -112,10 +112,18 @@ namespace Crossing
             SetWatchSpeed(RidgeWatch.Minimum+Mathf.RoundToInt(fraction*(RidgeWatch.Maximum-RidgeWatch.Minimum)));
         }
 
-        private void WatchUpdate()
+        private void WatchUpdate() => WatchUpdate(Input.GetMouseButtonDown(0) ? Pointer : null);
+
+        private void WatchUpdate(Vector2? press)
         {
             if(watch==null) return;
 
+            // A live issue must hold the cursor the user saw. Process the
+            // painted button (including keyboard activation) before charging
+            // the next interval. Other live actions still advance normally.
+            bool Click() => press.HasValue && painted==Sheet.Watch && ui.Hit(press.Value,true);
+            bool handled=!watch.Playback && (KeyboardInput() || Click());
+            if(watch==null) return;
             double time=Time.realtimeSinceStartupAsDouble;
             long stamp=(long)(time*1000000);
             // Bound catch-up after suspension. Neither the game tick nor
@@ -130,7 +138,7 @@ namespace Crossing
                 sampledAt=time;
                 sampledTick=watch.Tick;
             }
-            if(KeyboardInput()) return;
+            if(handled || watch.Playback && KeyboardInput()) return;
             if(keys.Down(RidgeKey.Cancel)) { ExitWatch(); return; }
             var pointer=Pointer;
             if (watch.Playback && ReplayInput(pointer)) return;
@@ -139,7 +147,7 @@ namespace Crossing
                 if (Input.GetMouseButton(0) || Input.GetMouseButtonUp(0)) DragWatch(pointer.x/Scale);
                 sliding=Input.GetMouseButton(0);
             }
-            if (painted==Sheet.Watch && Input.GetMouseButtonDown(0) && ui.Hit(pointer,true)) return;
+            if (watch.Playback && Click()) return;
             if (keys.Down(RidgeKey.FullMap)) SwitchReport(RidgeWatch.All);
             if (keys.Down(RidgeKey.WestView)) SwitchReport(0);
             if (keys.Down(RidgeKey.EastView)) SwitchReport(1);
@@ -261,6 +269,14 @@ namespace Crossing
                 ui.Surface(tip);
                 ui.Fit(tip,survey,16,White,align:TextAnchor.MiddleCenter);
             }
+            if(!watch.Playback) DrawLiveIssue(v);
+        }
+
+        private void DrawLiveIssue(DuelView v)
+        {
+            // Below the left header, clear of the inset and both speed rails.
+            if (library!=null && !watch!.Finished) IssueButtons(FieldMargin,HeaderY+HeaderHeight+8,v);
+            if (issueDraft!=null) DrawIssue(issueDraft);
         }
     }
 }

@@ -104,7 +104,7 @@ namespace Crossing
                 }
                 if (u.FiringAt >= 0)
                 {
-                    var t = Array.Find(state.Units, c => c.Id == u.FiringAt);
+                    var t = state.ReportedContact(u.FiringAt);
                     if (t != null)
                         Line(p,origin+new Vector2(t.X,t.Y),state.Tick%8<3 ? Amber : Hair,2);
                 }

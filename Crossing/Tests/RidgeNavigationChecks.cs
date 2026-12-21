@@ -7,14 +7,137 @@ using static Crossing.RidgeRouteSignal;
 
 namespace Crossing
 {
+    public static partial class Battlefield
+    {
+        [ThreadStatic] internal static Action<bool>? RoutingSample;
+        static partial void RouteWork(bool reusedEdge)=>RoutingSample?.Invoke(reusedEdge);
+    }
+
     public static partial class DuelChecks
     {
         internal static void RidgeNavigationChecks()
         {
+            CornerPaths();
+            CornerWork();
             RouteClearance();
             RouteWithdrawal();
             RouteQueue();
             HiddenWithdrawal();
+        }
+
+        // The second box is behind the start. Dijkstra would visit those
+        // corners too. A* needs at most the four useful corners and the goal.
+        private static void CornerWork()
+        {
+            const int x=OriginX-92000;
+            var map=RidgeMap.Reference.AtScale().WithSites(Array.Empty<RidgeSite>());
+            var walls=new[] { (x-40,-15,x+40,15), (x-150,-65,x-145,65) };
+            Stack<(int,int)>? Route()=>Battlefield.Route(Arena.Ridge,x-100,0,x+100,0,
+                null,map,walls,halfX:0,halfY:0);
+            var cold=Route();
+            var filled=Route();
+            int expanded=0,reused=0;
+            Battlefield.RoutingSample=hit=>{ if(hit) reused++; else expanded++; };
+            try
+            {
+                var hot=Route();
+                Require(cold!=null && filled!=null && hot!=null && cold.SequenceEqual(filled) &&
+                    cold.SequenceEqual(hot) && expanded>0 && expanded<=5 && reused>0,
+                    $"Unexpected corner work: {expanded} expansions, {reused} repeated edges");
+            }
+            finally { Battlefield.RoutingSample=null; }
+        }
+
+        private static void CornerPaths()
+        {
+            // Synthetic millimetre boxes on one bank isolate the graph from
+            // generated terrain. Equivalent-length approaches to the same
+            // corner must retain the old distance-then-index predecessor.
+            const int x=OriginX-92000;
+            var map=RidgeMap.Reference.AtScale().WithSites(Array.Empty<RidgeSite>());
+            var tie=new[] { (x,-80,x+60,0), (x-120,-10,x-40,50),
+                (x-90,-20,x-50,60), (x-100,-10,x-20,50) };
+            var expected=new[] { (x-128,-18), (x-98,-28), (x-12,-18), (x-8,8), (x+130,0) };
+            for(int repeat=0;repeat<3;repeat++)
+            {
+                var path=Battlefield.Route(Arena.Ridge,x-130,0,x+130,0,null,map,tie,halfX:0,halfY:0);
+                Require(path!=null && path.SequenceEqual(expected),"Equal-cost corner changed predecessor");
+            }
+
+            // Beyond the precision envelope, distinct positive edges can
+            // round to zero. Preserve even the original first arrival there.
+            var tiny=new[] { (-8,-3,-1,7), (12,-11,31,7) };
+            var distant=Battlefield.Route(Arena.Ridge,-(double)(1L<<55),0,100,0,
+                null,map,tiny,halfX:0,halfY:0);
+            Require(distant!=null && distant.SequenceEqual(new[] { (4,-19),(100,0) }),
+                "Zero-estimate search changed first arrival");
+
+            // The same directed edge is clear with one mm of space and
+            // blocked when a traffic box touches it. Neither verdict sticks.
+            var centre=(x-20,-20,x+20,20);
+            var above=(x-1,-31,x+1,-29);
+            var touching=(x-1,-31,x+1,-28);
+            var walls=new[] { centre,above };
+            void Check(RidgeMap owner,(int,int,int,int)[] boxes,int size,int y,
+                List<(int,int,int,int)>? traffic=null,int axis=x)
+            {
+                var path=Battlefield.Route(Arena.Ridge,axis-100,0,axis+100,0,traffic,owner,boxes,
+                    halfX:size,halfY:size);
+                Require(path!=null && path.SequenceEqual(new[] { (axis-28,y), (axis+28,y), (axis+100,0) }),
+                    $"Stale corner clearance at {size} mm, expected y={y}");
+            }
+            Check(map,walls,0,-28);
+            Check(map,walls,0,28,new() { touching });
+            Check(map,walls,0,-28,new() { above });
+            walls[1]=touching;
+            Check(map,walls,0,28);
+            walls[1]=above;
+            Check(map,walls,0,-28);
+
+            // A detached report can replace a public site in place without
+            // changing its broad box. The exact size and body still apply.
+            RidgeSite Site(int y)=>new RidgeSite(1,0,Hull.Base,x,y,1,2,worldScale:true);
+            var known=map.WithSites(new[] { Site(-31) });
+            var report=known.DetachedSites();
+            var lots=Enumerable.Repeat(centre,report.Terrain().Length+1).ToArray();
+            lots[^1]=(x-3,-35,x+3,-24);
+            Check(report,lots,0,-28);
+            Check(report,lots,0,-28);
+            Check(report,lots,1,28);
+            Check(report,lots,1,28);
+            report.Structures[0]=Site(-30);
+            Check(report,lots,0,28);
+            Check(known,lots,0,-28);
+            report.Structures[0]=Site(-31);
+            Check(report,lots,0,-28);
+
+            // The all-zero value has no rotation axes. Even a point with
+            // the same public dimensions has a real orientation. Keep the
+            // same broad box so a stale exact edge would remain visible.
+            var point=new RidgeSite(0,0,Hull.Base,0,0,0,0);
+            var edited=map.WithSites(new[] { point }).DetachedSites();
+            var boxes=Enumerable.Repeat((-20,-20,20,20),edited.Terrain().Length+1).ToArray();
+            boxes[^1]=(-1,-31,1,-28);
+            Check(edited,boxes,0,-28,axis:0);
+            Check(edited,boxes,0,-28,axis:0);
+            edited.Structures[0]=default;
+            Check(edited,boxes,0,28,axis:0);
+            edited.Structures[0]=point;
+            Check(edited,boxes,0,-28,axis:0);
+
+            // Equal wall arrays can belong to different bridge snapshots.
+            var open=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds()
+                .AtScale().WithSites(Array.Empty<RidgeSite>());
+            int top=open.MainY;
+            var barrier=new[] { (OriginX-Bank,top+8,OriginX+Bank,top+5000) };
+            Stack<(int,int)>? Across(RidgeMap ground)=>Battlefield.Route(Arena.Ridge,
+                OriginX-Bank-5000,top+1000,OriginX+Bank+5000,top+1000,
+                null,ground,barrier,halfX:0,halfY:0);
+            var first=Across(open);
+            Require(first!=null && Across(open)?.SequenceEqual(first)==true &&
+                Across(open.WithPassages(0))==null && Across(open)?.SequenceEqual(first)==true,
+                "A blocked crossing reused another map's route");
+            Console.WriteLine("PASS exact corner ties, traffic, clearance and detached site edits");
         }
 
         private static void RouteClearance()

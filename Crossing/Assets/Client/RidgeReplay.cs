@@ -65,7 +65,18 @@ namespace Crossing
             int applied=watch.Applied;
             try
             {
-                if(watch.Advance(micros)>0 || watch.Applied!=applied) ReadWatch();
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                double before = Time.realtimeSinceStartupAsDouble;
+#endif
+                bool changed = watch.Advance(micros)>0 || watch.Applied!=applied;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                double advanced = Time.realtimeSinceStartupAsDouble;
+                watchStepMs = (advanced-before)*1000;
+#endif
+                if(changed) ReadWatch();
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                watchReadMs = (Time.realtimeSinceStartupAsDouble-advanced)*1000;
+#endif
                 if(watch.Playback) return true;
             }
             catch(Exception e) when (watch.Playback) { ReplayFault(e); return false; }

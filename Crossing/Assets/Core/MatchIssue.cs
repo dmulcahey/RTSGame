@@ -66,14 +66,37 @@ namespace Crossing
 
     public sealed partial class RidgeWatch
     {
+        // This hold belongs to the local observer. It neither grants replay
+        // transport to a running game nor records a player's Pause command.
+        public bool CanCaptureLiveIssue(MatchRecording? owner) =>
+            live != null && Tick > 0 && !Finished && !live.StagedSource &&
+            owner != null && owner == live.Recording && owner.Error == null;
+
+        public bool PauseForIssue(MatchRecording? owner)
+        {
+            if (paused || !CanCaptureLiveIssue(owner)) return false;
+            paused = true;
+            return true;
+        }
+
+        public void ResumeAfterIssue()
+        {
+            if (live != null) paused = false;
+        }
+
         // Take a value copy of the displayed cursor. Do not reopen a potentially
         // replaced menu file, read the mutable player on a worker or retain its future.
         public Task<string?> CaptureIssue(MatchLibrary library, int viewer, int tick, int applied)
         {
-            if (archive == null || archive.Staged || !PlaybackPaused || Tick != tick || Applied != applied ||
+            if (!PlaybackPaused || Tick != tick || Applied != applied || archive?.Staged == true ||
+                archive == null && !CanCaptureLiveIssue(game.Recording) ||
                 !(viewer is 0 or 1 || viewer == All && CanWatchAll))
                 return Task.FromResult<string?>(null);
-            var source = archive;
+            RecordedMatch source;
+            // The player can close the draft and resume before disk I/O ends.
+            // Freeze the owned history on this thread, leaving its recorder attached.
+            try { source = archive ?? game.Recording!.Capture(); }
+            catch (Exception e) { return Task.FromException<string?>(e); }
             return Task.Run<string?>(() => library.StageIssue(
                 tick == source.EndTick && applied == source.InputCount ? source :
                 source.Window(source.StartTick, tick, 0, applied)));
@@ -139,6 +162,8 @@ namespace Crossing
         public string localSettings="";
 
         public int version = 1, tick, applied, inputs, checkpoint, viewer, revision, stock, rare, eventSerial, effectsThrough;
+        // "replay" indicates an exact archive input cursor, including a frozen
+        // local Watch recording. "paused" describes the authority, not its viewer.
         public bool hasSeed, paused, replay;
         public int seed, inspected;
         public string board, rules, settings, expectation, sourceSha256 = "", finalFingerprint = "";

@@ -57,10 +57,12 @@ namespace Crossing
         }
 
         // Identity alone misses a relocated site. Its enclosing box alone
-        // misses a rotated site or a change to one local axis.
-        internal bool SameOccupancy(in RidgeSite other) =>
+        // misses a rotated site or a change to one local axis. The zeroed
+        // default struct has no rotation basis, unlike a zero-degree site.
+        public bool SameOccupancy(in RidgeSite other) =>
             Id==other.Id && Seat==other.Seat && Kind==other.Kind && X==other.X && Y==other.Y &&
-            LocalHalfX==other.LocalHalfX && LocalHalfY==other.LocalHalfY &&
+            LocalHalfX==other.LocalHalfX && LocalHalfY==other.LocalHalfY && HalfX==other.HalfX && HalfY==other.HalfY &&
+            cosine==other.cosine && sine==other.sine &&
             Heading==other.Heading && WorldScale==other.WorldScale && Scale==other.Scale;
 
         public (int X,int Y) ToWorld(int x,int y) => ToWorld((double)x,y);

@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using static Crossing.RidgeLayout;
 
 namespace Crossing
@@ -104,11 +105,66 @@ namespace Crossing
 
     public sealed partial class RidgeMap
     {
+        // One observer casts many rays into the same small part of a survey.
+        // Cull once against its whole reach, then against each segment. All
+        // endpoints and wall bounds are integer mm, so strict separation is
+        // at least 1 mm, beyond Clear's half-mm margin. Keep touching boxes.
+        public sealed class SurveyRays
+        {
+            private readonly List<int> candidates=new();
+            private readonly (int L,int T,int R,int B)[] wall=new (int,int,int,int)[1];
+            private readonly RidgeSite[] site=new RidgeSite[1];
+            private RidgeMap? map;
+            private int x,y,bound;
+
+            public void Begin(RidgeMap layout,int ox,int oy,int radius)
+            {
+                map=layout;
+                x=ox; y=oy; bound=radius;
+                candidates.Clear();
+                for(int i=0;i<layout.terrain.Length+layout.footprints.Length;i++)
+                {
+                    var w=i<layout.terrain.Length ? layout.terrain[i] : layout.footprints[i-layout.terrain.Length];
+                    if(w.L<=x+bound && w.R>=x-bound && w.T<=y+bound && w.B>=y-bound)
+                        candidates.Add(i);
+                }
+            }
+
+            public bool FireLine(int tx,int ty)
+            {
+                var layout=map ?? throw new InvalidOperationException("Missing survey observer.");
+                if(tx<x-bound || tx>x+bound || ty<y-bound || ty>y+bound) return layout.FireLine(x,y,tx,ty);
+                int l=Math.Min(x,tx),r=Math.Max(x,tx),t=Math.Min(y,ty),b=Math.Max(y,ty);
+                foreach(int i in candidates)
+                {
+                    int index=i-layout.terrain.Length;
+                    var w=index<0 ? layout.terrain[i] : layout.footprints[index];
+                    if(w.L>r || w.R<l || w.T>b || w.B<t) continue;
+                    // Keep the original endpoint, dock and rotated-site tests
+                    // together. Deposits and workyards have no structure row.
+                    bool structure=(uint)index<layout.Structures.Length;
+                    wall[0]=w;
+                    if(structure) site[0]=layout.Structures[index];
+                    if(!Battlefield.Clear(wall,x,y,tx,ty,index>=0,structure ? site : null)) return false;
+                }
+                return layout.GradeClear(x,y,tx,ty);
+            }
+
+            public void Clear()
+            {
+                map=null;
+                site[0]=default;
+                candidates.Clear();
+            }
+        }
+
         // A straight ray over a piecewise planar shelf can intersect the ground
         // only if an intervening crest reaches it. Keep real solids under fog-off.
-        public bool FireLine(int x,int y,int tx,int ty)
+        public bool FireLine(int x,int y,int tx,int ty) =>
+            Visible(x,y,tx,ty) && GradeClear(x,y,tx,ty);
+
+        private bool GradeClear(int x,int y,int tx,int ty)
         {
-            if(!Visible(x,y,tx,ty)) return false;
             if(Extended && (Math.Min(y,ty)<MinY || OnReturn(x) || OnReturn(tx)))
             {
                 // New transition spans are bilinear. Evaluate the two lips

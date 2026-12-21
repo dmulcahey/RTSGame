@@ -951,19 +951,6 @@ namespace Crossing
                 }
                 visible.Add(c);
             }
-            foreach (var c in visible)
-            {
-                if (c.FiringAt >= 0 && !visible.Exists(v => v.Id == c.FiringAt)) c.FiringAt = -1;
-                if (c.AttackId >= 0 && !visible.Exists(v => v.Id == c.AttackId)) c.AttackId = -1;
-                if (c.RepairId >= 0 && !visible.Exists(v => v.Id == c.RepairId))
-                {
-                    c.RepairId = -1;
-                    c.State = Work.Idle;
-                    c.WorkTicks = 0;
-                    c.TargetX = c.X;
-                    c.TargetY = c.Y;
-                }
-            }
             ulong observed=0;
             var amounts = new int[remaining.Length];
             for (int i = 0; i < amounts.Length; i++)
@@ -985,7 +972,7 @@ namespace Crossing
                 Research = study[seat].Id, ResearchSite = study[seat].Site,
                 ResearchTicks = study[seat].Left, ResearchTotal = study[seat].Total,
                 Own = sides[seat], Rival = sides[1 - seat], Stock = stock[seat], Rare = rare[seat],
-                Units = visible.ToArray(), Remaining = amounts, ObservedSeams=observed, Events = all ? Array.Empty<BattleEvent>() : RidgeEvents(seat),
+                Units = DuelView.RedactTargets(visible.ToArray()), Remaining = amounts, ObservedSeams=observed, Events = all ? Array.Empty<BattleEvent>() : RidgeEvents(seat),
                 HomeWorks=ReportWorks(seat,seat),AwayWorks=opening ? default : all ? works[1-seat] : ReportWorks(seat,1-seat),
                 Features=SurveyFeatures(seat,all), EventSerial = shotSerial[seat], EffectsThrough = retiredEffects[seat],
                 Config = Config, FutureStats=futureStats??Config, Solo = Solo, Paused = Paused, DeadPosition = deadPosition, ConfigRevision = ConfigRevision

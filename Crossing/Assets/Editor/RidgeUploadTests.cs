@@ -197,6 +197,130 @@ namespace Crossing.Editor
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
+        public void SiteOccupancyIncludesTheLocalRotationBasis()
+        {
+            var zero=new RidgeSite(0,0,Hull.Base,0,0,0,0);
+            var empty=default(RidgeSite);
+            Check(zero.ToLocal(1,0)!=empty.ToLocal(1,0),"Expected distinct local geometry.");
+            Check(!zero.SameOccupancy(empty) && !empty.SameOccupancy(zero),"Zeroed site kept an unrelated rotation basis.");
+            Check(zero.SameOccupancy(new RidgeSite(0,0,Hull.Base,0,0,0,0)) && empty.SameOccupancy(default),
+                "Identical sites lost occupancy.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void SurveyRayBoundsKeepTouchingWallsAndExemptOnlyLegalEndpoints()
+        {
+            var rays=new RidgeMap.SurveyRays();
+            const int step=RidgeShroud.Cell, reach=4*step, half=step/2;
+            const int x=RidgeLayout.OriginX-50000,y=RidgeLayout.SouthY;
+            void CheckRay(RidgeMap map,int oy,int tx,int bound,bool clear,string label)
+            {
+                rays.Begin(map,x,oy,bound);
+                Check(map.FireLine(x,oy,tx,oy)==clear,label+" control moved.");
+                Check(rays.FireLine(tx,oy)==clear,label+" differed from the complete wall set.");
+            }
+            int edge=x+reach;
+            var legacy=RidgeMap.Reference.WithSites(new[]{new RidgeSite(1,1,Hull.Depot,edge+half,y,half,half)});
+            CheckRay(legacy,y,edge,reach,false,"Touching reach");
+            CheckRay(legacy,y,edge-1,reach,true,"One millimetre short");
+            CheckRay(legacy,y,edge,reach-1,false,"Outside gathered region");
+            var scaled=RidgeMap.Reference.AtScale().WithSites(new[]{
+                new RidgeSite(1,1,Hull.Depot,edge,y,half,half,0,true)
+            });
+            CheckRay(scaled,y,edge-half,reach,true,"Near face");
+            CheckRay(scaled,y,edge,reach,true,"Centre");
+            CheckRay(scaled,y,edge+half,2*reach,false,"Far face");
+            CheckRay(scaled,y+half,x+2*reach,2*reach,false,"Parallel touch");
+            CheckRay(scaled,y+half+1,x+2*reach,2*reach,true,"One millimetre outside");
+            rays.Clear();
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void StationarySightMatchesPointVisibilityAfterMotionWallAndRuleChanges()
+        {
+            using var shroud=new RidgeShroud();
+            var terrain=RidgeMap.Reference.AtScale();
+            const int step=RidgeShroud.Cell;
+            const int x=RidgeLayout.OriginX-RidgeLayout.InnerCrest,y=RidgeLayout.SouthY+2*step;
+            var scout=new Contact { Id=1, Seat=0, X=x, Y=y, Kind=Hull.Scout, Health=1 };
+            var other=new Contact { Id=2, Seat=0, X=x, Y=y, Kind=Hull.Scout, Health=1 };
+            RidgeMap Wall(int heading) => terrain.WithSites(new[] {
+                new RidgeSite(3,1,Hull.Depot,x+4*step,y,step/4,3*step,heading,true)
+            });
+            var report=new DuelView { Map=Arena.Ridge, Layout=Wall(450), Config=RidgeConfig.Standard,
+                Seat=0, Paused=true, Units=new[]{scout,other} };
+            int columns=(2*terrain.Margin+step-1)/step, rows=(terrain.Bottom-terrain.Top+step-1)/step;
+            var states=new int[columns*rows];
+            void Sample(string label,bool change=true)
+            {
+                report.Tick++;
+                shroud.Observe(report);
+                bool changed=false;
+                for(int row=0;row<rows;row++)
+                for(int col=0;col<columns;col++)
+                {
+                    int tx=RidgeLayout.OriginX-terrain.Margin+col*step+step/2;
+                    int ty=terrain.Bottom-row*step-step/2;
+                    int k=col+row*columns;
+                    // This point query has no observer windows, bounding
+                    // squares, overlap elision or survey cache.
+                    int expected=RidgeVision.Current(report,tx,ty) ? 2 : states[k]==0 ? 0 : 1;
+                    if(shroud.State(report,tx,ty)!=expected)
+                        throw new InvalidOperationException($"{label} disagreed at {tx},{ty}.");
+                    changed|=states[k]!=expected;
+                    states[k]=expected;
+                }
+                Check(changed==change,label+" did not exercise the expected cells.");
+            }
+            Sample("Cold overlapping observers");
+            Check(shroud.SurveyRays>0,"Missing cold ray control.");
+            report.Layout=Wall(450);
+            Sample("Detached unchanged wall",false);
+            Check(shroud.SurveyRays==0,"Stationary observers retested their rays.");
+            // Mirrored bearings keep the same ID, centre and enclosing box.
+            report.Layout=Wall(3150);
+            Sample("Rotated wall");
+            scout.X-=20*step;
+            Sample("Previously covered cells");
+            scout.Health=0;
+            Sample("Lost observer");
+            other.X+=step/4;
+            Sample("Motion within a cell");
+            int key=RidgeConfig.IndexOf("highSight");
+            Check(report.Config.TrySet(key,RidgeConfig.WorldSetting(key).Max,out var rules),"Invalid elevation control.");
+            report.Config=rules;
+            report.ConfigRevision++;
+            Sample("Downhill bonus");
+            other.Detail.Deployed=true;
+            Sample("Optics");
+            other.BuildTicks=1;
+            Sample("Unfinished observer");
+            other.BuildTicks=0;
+            Sample("Reacquired observer");
+            shroud.Forget();
+            Array.Clear(states,0,states.Length);
+            Sample("New history");
+            Check(shroud.SurveyRays>0,"A prior survey survived teardown.");
+            // Fill more local squares than fit on this sheet. The final
+            // observer alone sees the opposite bank, including on a repeat.
+            int side=2*RidgeAdvance.Sight(report,other)/step;
+            var crowd=new Contact[states.Length/(side*side)+2];
+            for(int i=0;i<crowd.Length;i++)
+                crowd[i]=new Contact { Id=10+i, Seat=0, X=i==crowd.Length-1 ? 2*RidgeLayout.OriginX-x : x,
+                    Y=y, Health=1, Kind=other.Kind, Detail=other.Detail };
+            report.Units=crowd;
+            Sample("Overflow observer");
+            Sample("Repeated overflow",false);
+            Check(shroud.SurveyRays>0,"Overflow control still fit the grid.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
         public void ViewerChangeSeekAndLostContactReplaceTheDisplayedMask()
         {
             using var shroud=new RidgeShroud();

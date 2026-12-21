@@ -467,12 +467,10 @@ namespace Crossing
                     FiringAt = u.FiringAt
                 });
             }
-            foreach (var c in visible)
-                if (c.FiringAt >= 0 && !visible.Exists(v => v.Id == c.FiringAt)) c.FiringAt = -1;
             return new DuelView
             {
                 Map = map, Seat = seat, Tick = Tick, Winner = Winner, Own = sides[seat], Rival = sides[1 - seat],
-                Plan = plans[seat], Stock = stock[seat], Owners = (int[])owners.Clone(), Units = visible.ToArray()
+                Plan = plans[seat], Stock = stock[seat], Owners = (int[])owners.Clone(), Units = DuelView.RedactTargets(visible.ToArray())
             };
         }
 

@@ -2,6 +2,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 
 namespace Crossing
 {
@@ -74,9 +75,10 @@ namespace Crossing
             player.SingleStep();
             Require(player.Tick == 13 && player.PlaybackPaused && !player.Finished && live.Tick == match.EndTick &&
                 match.FinalFingerprint == capture.Capture().FinalFingerprint, "Playback modified live match");
-            live.Advance(100000);
+            LiveWatchIssueChecks(live, capture, match);
             Require(live.Tick > player.EndTick && player.Tick == 13, "Live continuation modified replay");
             capture.Dispose();
+            Require(!live.PauseForIssue(capture) && !live.PlaybackPaused, "Detached live recorder held the clock");
             Refuse<InvalidOperationException>(() => live.StartRecording());
 
             // A long frame must validate the earlier fingerprints even when
@@ -154,6 +156,64 @@ namespace Crossing
             Refuse<InvalidDataException>(() => new RidgeWatch(record.Capture()));
             Console.WriteLine("PASS Watch v2 AI clock, controls, live isolation, bank-only clips, terminal rewind and fixture rejection");
             ReplayWatchCues();
+        }
+
+        private static void LiveWatchIssueChecks(RidgeWatch live, MatchRecording capture, RecordedMatch match)
+        {
+            var temp = Directory.CreateTempSubdirectory("crossing-live-issues-");
+            try
+            {
+                string home = PhysicalFolder(temp);
+                var local = new MatchLibrary(Path.Combine(home, "library"));
+                int tick = live.Tick, applied = live.Applied;
+                var replay = new RidgeWatch(match);
+                replay.Seek(tick, applied);
+                replay.ResumeAfterIssue();
+                Require(replay.PlaybackPaused && !replay.PauseForIssue(capture) &&
+                    !live.PauseForIssue(null) && !live.PlaybackPaused &&
+                    live.CaptureIssue(local, 0, tick, applied).Result == null, "Unowned or moving cursor admitted");
+                Require(live.PauseForIssue(capture) && !live.PauseForIssue(capture) && live.PlaybackPaused &&
+                    live.Advance(long.MaxValue) == 0 && !live.WatchFixture.Paused &&
+                    live.Tick == tick && live.Applied == applied, "Live issue moved the clock or changed the game");
+                Require(live.CaptureIssue(local, 2, tick, applied).Result == null &&
+                    live.CaptureIssue(local, 0, tick - 1, applied).Result == null &&
+                    live.CaptureIssue(local, 1, tick, applied - 1).Result == null,
+                    "Live issue admitted a foreign viewer or stale cursor");
+                var all = live.Display(RidgeWatch.All);
+                RejectRecording(() => new MatchIssue(all, RidgeWatch.All, Array.Empty<int>(), 0, IssueTest.Position, applied),
+                    "full-map issue test");
+                var saves = new[] { RidgeWatch.All, 0, 1 }.Select(viewer =>
+                {
+                    var report = live.Display(viewer);
+                    var note = new MatchIssue(report, viewer, Array.Empty<int>(), 0,
+                        viewer == 1 ? IssueTest.Position : IssueTest.None, applied);
+                    return (note, report, request:live.CaptureIssue(local, viewer, tick, applied));
+                }).ToArray();
+                live.ResumeAfterIssue();
+                Require(!live.PlaybackPaused && live.Advance(100000) == Duel.Rate / 10 &&
+                    live.CanCaptureLiveIssue(capture), "Live issue lost the recorder or accrued paused time");
+                foreach (var (note, report, request) in saves)
+                {
+                    string id = request.GetAwaiter().GetResult() ??
+                        throw new InvalidOperationException("Recorded live Watch issue refused at the displayed cursor");
+                    local.FinishIssue(id, note, item => JsonSerializer.Serialize(item,
+                        new JsonSerializerOptions { IncludeFields=true, IgnoreReadOnlyProperties=true }));
+                    string folder = Path.Combine(home, MatchLibrary.IssueFolder, id);
+                    var bytes = File.ReadAllBytes(Path.Combine(folder, "match.rcm"));
+                    var saved = RecordedMatch.Decode(bytes);
+                    saved.Verify();
+                    Require(bytes.SequenceEqual(match.Encode()) && note.replay && !note.paused && note.tick == tick &&
+                        note.applied == applied && note.commands.Length == 0 && note.admin.Length == 0 &&
+                        note.contacts.Select(c => c.id).SequenceEqual(report.Units.Select(u => u.Id)),
+                        "Live issue changed its recording, captured the future or mixed reports");
+                    string steps = Path.Combine(folder, "steps.json");
+                    if (note.Test == IssueTest.None) Require(!File.Exists(steps), "Unexpected live Watch scenario");
+                    else ScenarioScript.Run(File.ReadAllText(steps), saved).Verify();
+                }
+                Require(!Directory.Exists(local.Folder), "Unfinished observer match leaked into the library");
+                Console.WriteLine("PASS private live Watch exports, audience and both seats, stale cursor, clock and archive isolation");
+            }
+            finally { temp.Delete(true); }
         }
 
         private static void ReplayWatchCues()

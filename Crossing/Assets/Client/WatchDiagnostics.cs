@@ -48,14 +48,18 @@ namespace Crossing
         {
             internal int Frame, Tick, Rendered, Collections;
             internal double Wall;
+            internal double Step, Read, Update, Present, Submit;
+            internal int Contacts, Events;
             internal FrameTiming Native;
             internal long Draws, Triangles;
 
             internal void Write(StreamWriter file, int cycle)
             {
-                file.WriteLine(FormattableString.Invariant($"{cycle},{Frame},{Tick},{Wall:R},{Rendered},{(ulong)Native.frameStartTimestamp},{Native.cpuFrameTime:R},{Native.cpuMainThreadFrameTime:R},{Native.cpuRenderThreadFrameTime:R},{Native.gpuFrameTime:R},{Collections},{Draws},{Triangles}"));
+                file.WriteLine(FormattableString.Invariant($"{cycle},{Frame},{Tick},{Wall:R},{Rendered},{(ulong)Native.frameStartTimestamp},{Native.cpuFrameTime:R},{Native.cpuMainThreadFrameTime:R},{Native.cpuRenderThreadFrameTime:R},{Native.gpuFrameTime:R},{Collections},{Draws},{Triangles},{Step:F5},{Read:F5},{Update:F5},{Present:F5},{Submit:F5},{Contacts},{Events}"));
             }
         }
+
+        private double watchStepMs, watchReadMs;
 
         private static long ReadCounter(ProfilerRecorder recorder) =>
             recorder.Valid && recorder.Count > 0 ? recorder.LastValue : -1;
@@ -78,7 +82,16 @@ namespace Crossing
             string folder = Setting("OUTPUT");
             int cycles = int.Parse(Setting("CYCLES")), ticks = int.Parse(Setting("TICKS"));
             var replay = Environment.GetEnvironmentVariable("CROSSING_WATCH_REPLAY");
-            var board = replay == null ? RidgeMap.Generate(int.Parse(Setting("SEED")), Setting("COMPACT") == "1") : RidgeMap.Reference;
+            bool lobby = replay == null && Setting("LOBBY") == "1";
+            var board = RidgeMap.Reference;
+            if (replay == null)
+            {
+                int seed = int.Parse(Setting("SEED"));
+                bool compact = Setting("COMPACT") == "1";
+                if (!lobby) board = RidgeMap.Generate(seed, compact);
+                else if (!RidgeMap.TryRollBoard(seed, compact, RidgeConfig.Standard.CoverCount, null, out board))
+                    throw new InvalidDataException("The lobby could not roll a playable board.");
+            }
             int starts = int.Parse(Setting("STARTS"));
             side = Setting("WEST") == "FarShore" ? Side.FarShore : Side.Custodians;
             var lens = ridge!.Lens;
@@ -132,6 +145,12 @@ namespace Crossing
             }
             else
             {
+                int speed = int.Parse(Setting("SPEED"));
+                if (speed < RidgeWatch.Minimum || speed > RidgeWatch.Maximum)
+                    throw new ArgumentOutOfRangeException("SPEED");
+                int warmup = int.Parse(Setting("WARMUP_TICKS"));
+                if (Setting("VERIFY_LIVE_ISSUES") == "1")
+                    foreach (var frame in VerifyLiveIssues(folder, board, starts, Render)) yield return frame;
                 var timing = new FrameTiming[1];
                 var samples = new FrameSample[32768];
                 using var draws = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Draw Calls Count");
@@ -142,13 +161,16 @@ namespace Crossing
                 {
                     states.WriteLine("cycle,tick,winner,west,east");
                     memory.WriteLine("cycle,stage,tick,allocated,reserved,monoUsed,collections");
-                    frames.WriteLine("cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,draws,triangles");
+                    frames.WriteLine("cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,draws,triangles,stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events");
                     // Cycle zero warms shaders and caches. No forced collections.
                     for (int cycle = 0; cycle <= cycles; cycle++)
                     {
                         int used = 0;
+                        int target = cycle == 0 ? warmup : ticks;
+                        int nextProgress = Duel.Rate * 60;
                         lastFrame = 0;
                         watch = RidgeWatch.LiveControl(side, board, starts);
+                        watch.LiveStop = target;
                         if (cycle == 0)
                         {
                             File.WriteAllLines(Path.Combine(folder, "player.txt"), new[] {
@@ -157,6 +179,8 @@ namespace Crossing
                                 QualitySettings.names[QualitySettings.GetQualityLevel()],
                                 $"vSync={QualitySettings.vSyncCount} target={Application.targetFrameRate} size={texture.width}x{texture.height}",
                                 $"board={board.Code} pov={pov} west={side} starts={starts} rules={watch.RulesDigest}",
+                                $"lobby={lobby} speedTenths={speed} rate={Duel.Rate} warmupTicks={warmup} survey={board.BoardVersion} seed={Setting("SEED")} compact={Setting("COMPACT")}",
+                                $"graphics={SystemInfo.renderingThreadingMode} workers={Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerCount}",
                                 $"cpuTimerFrequency={FrameTimingManager.GetCpuTimerFrequency()}"
                             });
                         }
@@ -164,20 +188,34 @@ namespace Crossing
                             liveDiagnostic = watch.StartRecording();
                         watch.Advance((1000000L + Duel.Rate - 1) / Duel.Rate);
                         SwitchReport(pov);
+                        SetWatchSpeed(speed);
                         if (pov >= 0) WatchBase(pov);
                         MemoryPoint(memory, cycle, "open", watch.Tick);
-                        while (watch.Tick < ticks && watch.Winner < 0)
+                        while (watch.Tick < target && watch.Winner < 0)
                         {
+                            double begin = Time.realtimeSinceStartupAsDouble;
                             WatchUpdate();
-                            Render();
+                            double updated = Time.realtimeSinceStartupAsDouble;
+                            LateUpdate();
+                            double prepared = Time.realtimeSinceStartupAsDouble;
+                            Submit();
+                            double submittedAt = Time.realtimeSinceStartupAsDouble;
                             FrameTimingManager.CaptureFrameTimings();
                             bool valid = FrameTimingManager.GetLatestTimings(1, timing) == 1;
                             samples[used++] = new FrameSample
                             {
                                 Frame = Time.frameCount, Tick = watch.Tick, Wall = Time.realtimeSinceStartupAsDouble,
+                                Step = watchStepMs, Read = watchReadMs, Update = (updated - begin) * 1000,
+                                Present = (prepared - updated) * 1000, Submit = (submittedAt - prepared) * 1000,
+                                Contacts = view!.Units.Length, Events = view.Events.Length,
                                 Rendered = rendered, Native = valid ? timing[0] : default,
                                 Collections = GC.CollectionCount(0), Draws = ReadCounter(draws), Triangles = ReadCounter(triangles)
                             };
+                            if (watch.Tick >= nextProgress)
+                            {
+                                Debug.Log(FormattableString.Invariant($"Watch cycle={cycle} tick={watch.Tick} applied={watch.Applied} contacts={view.Units.Length} stepMs={watchStepMs:F2} wall={submittedAt:F3}"));
+                                nextProgress += Duel.Rate * 60;
+                            }
                             // Short timing runs do all string formatting outside the measured interval.
                             if (used == samples.Length)
                             {

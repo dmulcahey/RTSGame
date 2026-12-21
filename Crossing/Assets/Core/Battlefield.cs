@@ -4,7 +4,7 @@ using System.Collections.Generic;
 
 namespace Crossing
 {
-    public static class Battlefield
+    public static partial class Battlefield
     {
         public const int RidgeMinX = RidgeLayout.MinX, RidgeMaxX = RidgeLayout.MaxX,
             RidgeMinY = RidgeLayout.MinY, RidgeMaxY = RidgeLayout.MaxY;
@@ -60,11 +60,11 @@ namespace Crossing
 
         internal static bool Clear((int L, int T, int R, int B)[] walls, double x, double y, double tx, double ty,
             bool siteSight = false, RidgeSite[]? structures = null, RidgeMap? survey=null,
-            int halfX=RidgeLayout.Clearance,int halfY=RidgeLayout.Clearance)
+            int halfX=RidgeLayout.Clearance,int halfY=RidgeLayout.Clearance,int first=0)
         {
             bool oriented=survey?.WorldScale==true;
-            if (oriented && !survey!.RiverClear(x,y,tx,ty,halfX,halfY)) return false;
-            for (int i=0;i<walls.Length;i++)
+            if (first==0 && oriented && !survey!.RiverClear(x,y,tx,ty,halfX,halfY)) return false;
+            for (int i=first;i<walls.Length;i++)
             {
                 var w=walls[i];
                 if (oriented || siteSight && structures!=null && i<structures.Length && structures[i].WorldScale)
@@ -101,6 +101,96 @@ namespace Crossing
             return true;
         }
 
+        // Only static land tests can be shared. The map owns the river and
+        // deck state. Walls, site arrays and clearance can differ even when
+        // the map identity matches. Never carry a route or a traffic verdict.
+        [ThreadStatic] private static CornerRows[]? recent;
+        static partial void RouteWork(bool reusedEdge);
+        private sealed class CornerRows
+        {
+            // Four tables share 1 MiB of edge bits per thread. Two bits per
+            // directed edge give a table 1024 corners. Overflow uses Clear.
+            private const int Tables=4, Limit=1024;
+            private readonly byte[][] cells=new byte[Limit][];
+            private readonly Dictionary<(int,int),int> index=new();
+            private readonly WeakReference<RidgeMap> owner;
+            private int halfX,halfY;
+            private (int,int,int,int)[]? walls;
+            private RidgeSite[] sites=Array.Empty<RidgeSite>(),supports=Array.Empty<RidgeSite>();
+
+            private CornerRows(RidgeMap map) => owner=new WeakReference<RidgeMap>(map);
+
+            private static bool Same(RidgeSite[] a,RidgeSite[] b)
+            {
+                if(a.Length!=b.Length) return false;
+                for(int i=0;i<a.Length;i++) if(!a[i].SameOccupancy(b[i])) return false;
+                return true;
+            }
+
+            internal static CornerRows? Get(RidgeMap map,(int,int,int,int)[] geometry,int hx,int hy)
+            {
+                if(geometry.Length>Limit || map.Structures.Length>Limit || map.Supports.Length>Limit) return null;
+                var pool=recent??=new CornerRows[Tables];
+                int slot=0;
+                while(slot<Tables && pool[slot] is { } row)
+                {
+                    if(row.halfX==hx && row.halfY==hy && row.owner.TryGetTarget(out var saved) && saved==map &&
+                        (row.walls==null || row.walls.AsSpan().SequenceEqual(geometry)))
+                        break;
+                    slot++;
+                }
+                bool hit=slot<Tables && pool[slot]!=null;
+                if(slot==Tables) slot--;
+                var table=pool[slot]??new CornerRows(map);
+                if(slot!=0) Array.Copy(pool,0,pool,1,slot);
+                pool[0]=table;
+                if(!hit)
+                {
+                    // A changing survey may only be queried once. Defer the
+                    // copies and row work until the same owner asks again.
+                    table.owner.SetTarget(map);
+                    table.halfX=hx; table.halfY=hy;
+                    table.walls=null;
+                    return null;
+                }
+                if(table.walls!=null &&
+                    Same(table.sites,map.Structures) && Same(table.supports,map.Supports)) return table;
+                table.walls=((int,int,int,int)[])geometry.Clone();
+                table.sites=(RidgeSite[])map.Structures.Clone();
+                table.supports=(RidgeSite[])map.Supports.Clone();
+                table.index.Clear();
+                foreach(var line in table.cells) if(line!=null) Array.Clear(line,0,line.Length);
+                return table;
+            }
+
+            internal int Id((int,int) point)
+            {
+                if(index.TryGetValue(point,out int id)) return id;
+                if(index.Count==Limit) return -1;
+                id=index.Count;
+                index.Add(point,id);
+                return id;
+            }
+
+            internal bool Allows(RidgeMap survey,int from,int to,double x,double y,int tx,int ty)
+            {
+                var line=cells[from]??=new byte[Limit/4];
+                int at=to>>2, shift=(to&3)*2;
+                int value=(line[at]>>shift)&3;
+                if(value!=0) { RouteWork(true); return value==1; }
+                bool free=Clear(walls!,x,y,tx,ty,survey:survey,halfX:halfX,halfY:halfY);
+                line[at]|=(byte)((free?1:2)<<shift);
+                return free;
+            }
+        }
+
+        private struct Corner
+        {
+            internal double Cost, Remaining;
+            internal int Via, Row;
+            internal bool Settled;
+        }
+
         // The rescue's two-aperture lane planner cannot route around several
         // independent obstacles. Search just their corners when a new order arrives.
         internal static Stack<(int X, int Y)>? Route(Arena map, double x, double y, int tx, int ty,
@@ -135,7 +225,21 @@ namespace Crossing
             if (Free(x,y,tx,ty)) return route;
             if ((oriented!=null || piers!=null) && !Free(tx,ty,tx,ty)) return null;
 
-            var points = new List<(int X, int Y)> { (tx,ty) };
+            // Only static tests between known map corners are cacheable.
+            // Dynamic boxes follow the static walls, with the same indexes
+            // and clipping rules as the ordinary combined scan.
+            var cache=oriented!=null && geometry!=null && piers==null
+                ? CornerRows.Get(oriented,geometry,halfX,halfY) : null;
+            int fixedWalls=geometry?.Length??walls.Length, trafficStart=0;
+            bool Edge(int a,int b,double ax,double ay,int bx,int by)
+            {
+                if(a<0 || b<0) return Free(ax,ay,bx,by);
+                return cache!.Allows(oriented!,a,b,ax,ay,bx,by) &&
+                    (fixedWalls==walls.Length || Clear(walls,ax,ay,bx,by,survey:oriented,
+                        halfX:halfX,halfY:halfY,first:fixedWalls));
+            }
+
+            var points = new List<(int X,int Y)>(1+4*walls.Length) { (tx,ty) };
             bool Add(int px, int py)
             {
                 if (Forbidden(px,py) || !Free(px,py,px,py)) return false;
@@ -144,6 +248,7 @@ namespace Crossing
             }
             for (int i=0;i<walls.Length;i++)
             {
+                if(i==fixedWalls) trafficStart=points.Count;
                 if (oriented!=null && oriented.SiteWall(i,out var site))
                 {
                     site.RouteCorners(halfX,halfY,Add);
@@ -155,41 +260,70 @@ namespace Crossing
                 Add(w.L - 8, w.B + 8);
                 Add(w.R + 8, w.B + 8);
             }
+            int trafficEnd=trafficStart==0 ? 0 : points.Count;
             if (piers!=null)
                 foreach (var pier in piers)
                     pier.RouteCorners(pier.Marine.HullRadius,pier.Marine.HullRadius,Add);
             if (oriented!=null)
                 foreach (var p in oriented.RiverCorners(halfX,halfY)) Add(p.X,p.Y);
-            var distance = new double[points.Count];
-            var done = new bool[points.Count];
-            var via = new int[points.Count];
-            for (int i = 0; i < points.Count; i++) distance[i] = double.PositiveInfinity;
-            int from = -1;
-            double cost = 0;
-            while (from != 0)
+
+            // A* keeps the original distance-then-index predecessor choice.
+            // Distinct integer corners are at least 1 mm apart. Discounting
+            // straight-line distance leaves at least 1/256 mm of slack per
+            // such edge. Bound simple path length by corner count times four
+            // times the maximum coordinate magnitude. Below 2^38 mm one
+            // double ulp is at most 1/16384 mm. Fall back to a zero estimate
+            // beyond that envelope so rounding cannot hide an equal route.
+            double extent=Math.Max(Math.Abs(x),Math.Abs(y));
+            foreach(var point in points)
+                extent=Math.Max(extent,Math.Max(Math.Abs((double)point.X),Math.Abs((double)point.Y)));
+            bool estimate=4*extent*points.Count<=(1L<<38);
+            using var search=new RidgeCapacity.Scratch<Corner>(points.Count);
+            var nodes=search.Items;
+            for(int i=0;i<points.Count;i++)
             {
-                int next = -1;
-                for (int i = 0; i < points.Count; i++)
-                {
-                    if (done[i]) continue;
-                    var p = points[i];
-                    double dx = p.X - x, dy = p.Y - y;
-                    double total = cost + Math.Sqrt(dx * dx + dy * dy);
-                    if (total < distance[i] && Free(x,y,p.X,p.Y))
-                    {
-                        distance[i] = total;
-                        via[i] = from;
-                    }
-                    if (distance[i] < (next < 0 ? double.PositiveInfinity : distance[next])) next = i;
-                }
-                if (next < 0) return null;
-                done[next] = true;
-                from = next;
-                cost = distance[from];
-                x = points[from].X;
-                y = points[from].Y;
+                double dx=(double)points[i].X-tx,dy=(double)points[i].Y-ty;
+                bool fixedPoint=i!=0 && (i<trafficStart || i>=trafficEnd);
+                nodes[i]=new Corner { Cost=double.PositiveInfinity, Via=-1,
+                    Row=cache!=null && fixedPoint ? cache.Id(points[i]) : -1,
+                    Remaining=estimate ? Math.Sqrt(dx*dx+dy*dy)*(255.0/256) : 0 };
             }
-            for (int i = via[0]; i >= 0; i = via[i]) route.Push(points[i]);
+            int from=-1, source=-1;
+            double cost=0;
+            while(from!=0)
+            {
+                int next=-1;
+                double best=double.PositiveInfinity;
+                for(int i=0;i<points.Count;i++)
+                {
+                    ref var node=ref nodes[i];
+                    if(node.Settled) continue;
+                    var p=points[i];
+                    double dx=p.X-x,dy=p.Y-y;
+                    double total=cost+Math.Sqrt(dx*dx+dy*dy);
+                    // A later predecessor may have reached this corner first.
+                    // Zero-length duplicate edges cannot replace an arrival.
+                    int old=node.Via;
+                    bool earlier=estimate && total==node.Cost && total>cost && old>=0 &&
+                        (cost<nodes[old].Cost || cost==nodes[old].Cost && from<old);
+                    if((total<node.Cost || earlier) && (!estimate || i==0 || total+node.Remaining<nodes[0].Cost) &&
+                        Edge(source,node.Row,x,y,p.X,p.Y))
+                    {
+                        node.Cost=total;
+                        node.Via=from;
+                    }
+                    double priority=node.Cost+node.Remaining;
+                    if(priority<best) { next=i; best=priority; }
+                }
+                if(next<0) return null;
+                RouteWork(false);
+                nodes[next].Settled=true;
+                from=next;
+                cost=nodes[from].Cost;
+                (x,y)=points[from];
+                source=nodes[from].Row;
+            }
+            for(int i=nodes[0].Via;i>=0;i=nodes[i].Via) route.Push(points[i]);
             return route;
         }
     }

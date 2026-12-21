@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace Crossing
 {
@@ -211,6 +212,81 @@ namespace Crossing
         public CampusReport HomeWorks, AwayWorks;
         public RidgeFeature[] Features = System.Array.Empty<RidgeFeature>();
         public BattleEvent[] Events = System.Array.Empty<BattleEvent>();
+
+        // WithEvents shares the published, viewer-filtered array. A replacement,
+        // even on the same tick, has its own index. Neither the index nor its
+        // weak key keeps an old frame or a previous sighting alive.
+        private static readonly ConditionalWeakTable<Contact[],ContactIndex> contacts = new();
+        private static readonly ConditionalWeakTable<Contact[],ContactIndex>.CreateValueCallback buildIndex =
+            units => new ContactIndex(units);
+
+        private sealed class ContactIndex
+        {
+            private readonly int first;
+            private readonly int[]? slots;
+            private readonly Dictionary<int,int>? sparse;
+
+            internal ContactIndex(Contact[] units)
+            {
+                // Reports have unique positive IDs but no required sort order.
+                int last=first=units[0].Id;
+                foreach (var unit in units)
+                {
+                    if (unit.Id<first) first=unit.Id;
+                    if (unit.Id>last) last=unit.Id;
+                }
+                // Use a direct table only when it fits in the space of one
+                // (ID, position) pair per contact. Zero denotes a missing ID.
+                int span=last-first+1;
+                if (span<=2*units.Length)
+                {
+                    slots=new int[span];
+                    for (int i=0;i<units.Length;i++) slots[units[i].Id-first]=i+1;
+                }
+                else
+                {
+                    sparse=new Dictionary<int,int>(units.Length);
+                    for (int i=0;i<units.Length;i++) sparse.Add(units[i].Id,i);
+                }
+            }
+
+            internal int Position(int id)
+            {
+                if (slots==null) return sparse!.TryGetValue(id,out int i) ? i : -1;
+                int offset=id-first;
+                return (uint)offset<slots.Length ? slots[offset]-1 : -1;
+            }
+        }
+
+        // Membership includes reported casualties until the casualty pass.
+        // Presentation applies its own health policy after this lookup.
+        public Contact? ReportedContact(int id)
+        {
+            var rows=Units;
+            if (id<=0 || rows.Length==0) return null;
+            int i=contacts.GetValue(rows,buildIndex).Position(id);
+            return i>=0 ? rows[i] : null;
+        }
+
+        // Check only this report's authorized set, never the simulation roster.
+        // A quiet report with no outgoing references needs no membership table.
+        internal static Contact[] RedactTargets(Contact[] rows)
+        {
+            ContactIndex? index=null;
+            bool Missing(int id) => id>=0 && (id==0 || (index ??= contacts.GetValue(rows,buildIndex)).Position(id)<0);
+            foreach (var c in rows)
+            {
+                if (Missing(c.FiringAt)) c.FiringAt=-1;
+                if (Missing(c.AttackId)) c.AttackId=-1;
+                if (!Missing(c.RepairId)) continue;
+                c.RepairId=-1;
+                c.State=Work.Idle;
+                c.WorkTicks=0;
+                c.TargetX=c.X;
+                c.TargetY=c.Y;
+            }
+            return rows;
+        }
 
         // Published contact arrays are read-only snapshots. Attach a consumer's
         // unread batch without mutating the frame seen by other readers.
