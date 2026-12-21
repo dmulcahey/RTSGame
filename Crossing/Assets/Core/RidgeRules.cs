@@ -424,10 +424,12 @@ namespace Crossing
             return RidgeSpan(x, y, tx, ty) < gap * gap;
         }
 
-        private bool Assigned(Unit mover, int x, int y, Unit? except = null)
+        private bool Assigned(Unit mover, int x, int y, Unit? except = null,ReadOnlySpan<uint> rows=default)
         {
-            foreach (var u in units)
+            var scan=new CandidateRows(rows,units.Count);
+            for(int i=scan.Next();i>=0;i=scan.Next())
             {
+                var u=units[i];
                 if (u == mover || u == except || u.Seat != mover.Seat || !RidgeStats.Mobile(u.Kind) ||
                     RidgeStats.Marine(mover.Kind) != RidgeStats.Marine(u.Kind)) continue;
                 long gap = Gap(mover, u);

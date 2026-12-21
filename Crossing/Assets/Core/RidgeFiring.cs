@@ -240,20 +240,22 @@ namespace Crossing
             RidgeTargeting.WorksLine(layout,CombatBody(u),works[seat],seat,sides[seat])
                 .Within(CurrentPassages,LiveReach(u));
 
-        private bool CoversFrom(Unit u,Unit target,int x,int y,int reach,RidgeMap known)
+        private bool CoversFrom(Unit u,in RidgeBody target,int x,int y,int reach,RidgeMap known)
         {
             int dx=u.FaceX,dy=u.FaceY;
             if(RidgeStats.Marine(u.Kind) && (x!=Round(u.X) || y!=Round(u.Y)))
                 (dx,dy)=(x-Round(u.X),y-Round(u.Y));
             var origin=RidgeBody.From(u.Kind,x,y,u.Heading,dx,dy,sides[u.Seat],Scale);
-            return origin.To(CombatBody(target)).Within(known,reach);
+            return origin.To(target).Within(known,reach);
         }
 
         // Search from the near wall itself, then sample each side. A long
         // Hall can expose a clear wall even though its pivot is behind cover.
         // Project back onto both real bodies before committing a route.
-        private void ApproachSurface(Unit u,Unit target,int reach)
+        private void ApproachSurface(Unit u,Unit target,int reach,CandidateGrid? bookings)
         {
+            using var scratch=new RidgeCapacity.Scratch<uint>(bookings?.Words ?? 0);
+            var rows=scratch.Items;
             var known=TravelFor(u.Seat);
             var body=CombatBody(target);
             int sx=Round(u.X),sy=Round(u.Y);
@@ -266,6 +268,7 @@ namespace Crossing
             int inset=Math.Min(500,Math.Max(0,(outer-room)/2));
             int pitch=Math.Max(2200,reach/4);
             int clearance=Gap(u,target);
+            int extent=RidgeBody.Bound(target.Kind,Scale)+outer;
             for(int ring=outer;ring>0;ring-=inset>0 && ring==outer ? inset : pitch)
             {
                 // The last navigable position can be exactly tangent.
@@ -274,13 +277,22 @@ namespace Crossing
                     int step=(slot&1)==0 ? slot/2 : -(slot+1)/2;
                     double angle=bearing+step*Math.PI/8;
                     double dx=Math.Cos(angle),dy=Math.Sin(angle);
-                    int extent=RidgeBody.Bound(target.Kind,Scale)+outer;
                     var p=slot==0 ? near : body.Nearest(body.X+Round(extent*dx),body.Y+Round(extent*dy));
                     int x=p.X+Round(ring*dx),y=p.Y+Round(ring*dy);
                     if(target.Speed>0 && !ship && !RidgeStats.Marine(target.Kind) &&
                         RidgeSpan(body.X,body.Y,x,y)<=(long)clearance*clearance) continue;
+                    if(bookings!=null)
+                    {
+                        bookings.Obstructions(rows,this,u,x,y,false);
+                        bool taken=Assigned(u,x,y,rows:rows);
+#if CROSSING_SPATIAL_SHADOW
+                        if(taken!=Assigned(u,x,y))
+                            throw new InvalidOperationException($"Pursuit assignment mismatch for {u.Id} at {Tick}.");
+#endif
+                        if(taken) continue;
+                    }
                     if(ship ? !RidgeFleet.Navigable(known,x,y,u.Seat) : !RidgeConvoy.Fits(known,u.Kind,x,y)) continue;
-                    if(!CoversFrom(u,target,x,y,reach,known) || Assigned(u,x,y)) continue;
+                    if(!CoversFrom(u,body,x,y,reach,known) || bookings==null && Assigned(u,x,y)) continue;
                     if(RidgeRoute(u,x,y)) return;
                 }
             }

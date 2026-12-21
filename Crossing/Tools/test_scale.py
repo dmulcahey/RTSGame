@@ -343,6 +343,12 @@ class ScaleEdits(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Capacity contract"):
                     limits.inspect(self.root, current)
         path.write_text(original)
+        cells = self.root / "Crossing/Assets/Core/RidgeCandidates.cs"
+        bound = cells.read_text()
+        cells.write_text(bound.replace('RidgeCapacity.Contacts', 'RidgeCapacity.Contacts - 1'))
+        with self.assertRaisesRegex(ValueError, 'RidgeCandidates'):
+            limits.inspect(self.root, current)
+        cells.write_text(bound)
         self.invoke("check")
 
     def test_active_scale_overlay(self):

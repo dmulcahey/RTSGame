@@ -329,6 +329,25 @@ namespace Crossing
                 Mark(index,a,first,b,last);
             }
 
+            // Pursuit owns the same cells before travel. Mark assigned
+            // endpoints only, including the destinations of idle movers.
+            // Rebooking adds the new cells. The exact test reads the current
+            // endpoint, so a previous reservation cannot block its old slot.
+            internal void BuildBookings(Duel game)
+            {
+                Reset(game,true);
+                for(int i=0;i<game.units.Count;i++) Book(game,i);
+            }
+
+            internal void Book(Duel game,int index)
+            {
+                var u=game.units[index];
+                if(!RidgeStats.Mobile(u.Kind)) return;
+                int r=Pad(game.Scale,u.Kind);
+                double x=u.TargetX,y=u.TargetY;
+                Mark(index,Column(x-r),Row(y-r),Column(x+r),Row(y+r));
+            }
+
             internal void Obstructions(Span<uint> rows,Duel game,Unit u,double x,double y,bool sweep)
             {
                 int r=Pad(game.Scale,u.Kind);
@@ -436,7 +455,7 @@ namespace Crossing
                 Phase is RidgePhase.Observation or RidgePhase.FinalObservation ||
                 Phase==RidgePhase.Engineering && units.Count>=CandidateGrid.MinRoster;
             if (!Config.Fog || !layout.WorldScale || !eligible ||
-                units.Count>RidgeCapacity.Contacts || candidates?.Sensors==false) return null;
+                !FitsCandidateGrid(units.Count) || candidates?.Sensors==false) return null;
             var grid=candidates??=new CandidateGrid();
             grid.BuildSensors(this,seat);
             return grid;
@@ -460,6 +479,17 @@ namespace Crossing
             }
         }
 
+        private static bool FitsCandidateGrid(int count) => (uint)count<=RidgeCapacity.Contacts;
+
+        private CandidateGrid? PrepareBookings()
+        {
+            if(units.Count<CandidateGrid.MinRoster || !FitsCandidateGrid(units.Count) ||
+                candidates?.Blockers==false) return null;
+            var grid=candidates??=new CandidateGrid();
+            grid.BuildBookings(this);
+            return grid;
+        }
+
         private void PrepareCandidates(RidgePhase phase,int moving=0)
         {
             // The ordered scan wins for short lists, particularly for
@@ -467,7 +497,7 @@ namespace Crossing
             const int minActive=12;
             bool travel=phase==RidgePhase.Travel;
             if (!layout.WorldScale || units.Count < CandidateGrid.MinRoster ||
-                units.Count > RidgeCapacity.Contacts) return;
+                !FitsCandidateGrid(units.Count)) return;
             if (travel)
             {
                 if (moving<minActive || candidates?.Blockers==false) return;

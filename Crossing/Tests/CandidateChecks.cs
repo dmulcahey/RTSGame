@@ -346,6 +346,41 @@ namespace Crossing
             throw new InvalidOperationException($"No isolated service contact relay={relay}");
         }
 
+        internal void CheckBookingChanges()
+        {
+            if(!FitsCandidateGrid(Limit.Contacts) || FitsCandidateGrid(Limit.Contacts+1) || FitsCandidateGrid(-1))
+                throw new InvalidOperationException("Candidate grid lost its roster boundary");
+            units.Clear();
+            var grid=new CandidateGrid();
+            int x=RidgeLayout.OriginX,y=layout.MainY;
+            var gun=RidgeAdd(0,Hull.Patrol,(x,y));
+            var blocker=RidgeAdd(0,Hull.Heavy,(x,y));
+            var other=RidgeAdd(1,Hull.Patrol,(x,y));
+            var tower=RidgeAdd(0,Hull.Tower,(x,y));
+            int gap=Gap(gun,blocker);
+            int old=x-grid.Pitch*3,newer=x+grid.Pitch*3;
+            gun.TargetX=other.TargetX=tower.TargetX=old;
+            gun.TargetY=other.TargetY=tower.TargetY=blocker.TargetY=y;
+            blocker.TargetX=old;
+            grid.BuildBookings(this);
+            var rows=new uint[grid.Words];
+            bool Same(int tx,bool expected)
+            {
+                grid.Obstructions(rows,this,gun,tx,y,false);
+                return Assigned(gun,tx,y,rows:rows)==expected && Assigned(gun,tx,y)==expected;
+            }
+            if(!Same(old,true) || !Same(old+gap-1,true) || !Same(old+gap,false) || !Same(newer,false))
+                throw new InvalidOperationException("Pursuit used the wrong separation or the physical position");
+            blocker.TargetX=newer;
+            grid.Book(this,1);
+            if(!Same(old,false) || !Same(newer,true))
+                throw new InvalidOperationException("Pursuit lost a rebooked destination or retained an old one");
+            RidgeStop(blocker);
+            grid.Book(this,1);
+            if(!Same(newer,false) || !Same(x,true))
+                throw new InvalidOperationException("Pursuit lost a stopped mover");
+        }
+
         internal void StageSensorNight()
         {
             Tick=2*Config.WeatherTicks;
@@ -1109,6 +1144,7 @@ namespace Crossing
             Scenario.Isolated(() =>
             {
                 CapacityGame().CheckCandidateCells();
+                CapacityGame().CheckBookingChanges();
                 SensorTrace();
                 SensorChecks();
                 var scale=RidgeScale.Default;

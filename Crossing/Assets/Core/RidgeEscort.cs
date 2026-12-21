@@ -89,8 +89,10 @@ namespace Crossing
         private bool EscortRegroup(Unit worker)
         {
             if (Committed(worker) || !ConvoyLeg(worker)) return false;
-            foreach (var guard in units)
+            int link=units.Screen(worker.Id);
+            while(link!=0)
             {
+                var guard=units.Guard(ref link);
                 if (guard.EscortId != worker.Id || guard.Health <= 0 || guard.Standby != Standby.Ready ||
                     guard.Stalled > 0) continue;
                 int x = Round(worker.X), y = Round(worker.Y), gap = Config.EscortGap;

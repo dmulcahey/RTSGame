@@ -27,6 +27,7 @@ BINDINGS = {
                           '+RidgeCapacity.Save.Orders*DirectiveCodec.Size;'),
     'Core/DuelTypes.cs': ('Limit=RidgeCapacity.Contacts,', 'Backlog=RidgeCapacity.Wire.Contacts>RidgeCapacity.ObserverFloor'
                           '?RidgeCapacity.Wire.Contacts:RidgeCapacity.ObserverFloor;'),
+    'Core/RidgeCandidates.cs': ('FitsCandidateGrid(int count)=>(uint)count<=RidgeCapacity.Contacts;',),
     'Core/RidgeCombat.cs': ('window=BattleEvent.SeatWindow(layout.WorldScale,Config);',
                             'BattleEvent.Retain(events,item,window,BattleEvent.HistoryLimit(layout.WorldScale));'),
     'Core/RidgeWatch.cs': ('LiveControl(Side west,RidgeMap map,int starts)=>new RidgeWatch(west,RidgeConfig.Standard,map,starts);',

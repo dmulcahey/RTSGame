@@ -497,13 +497,7 @@ namespace Crossing
             int count=layout.WorldScale ? units.Count : 0;
             using var origins = new RidgeCapacity.Scratch<(double X,double Y)>(count);
             var before = origins.Items;
-            int moving=0;
-            for (int i=0;i<count;i++)
-            {
-                var actor=units[i];
-                before[i]=(actor.X,actor.Y);
-                if (actor.Path?.Count>0) ++moving;
-            }
+            int moving=units.PrepareTravel(before);
             PrepareCandidates(RidgePhase.Travel,moving);
             // Rotate the first mover across the current live roster. Avoidance
             // belongs to the unit, so a casualty never changes another retry.

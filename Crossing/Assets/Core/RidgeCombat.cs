@@ -290,42 +290,52 @@ namespace Crossing
 
         private void RidgePursuit()
         {
-            CandidateGrid? focus=null;
-            foreach (var u in units)
+            CandidateGrid? focus=null,bookings=null;
+            for(int i=0;i<units.Count;i++)
             {
+                var u=units[i];
                 if (u.AttackId <= 0) continue;
-                var target = Find(u.AttackId);
-                if (target == null || !FocusVisible(u.Seat,target,ref focus))
-                {
-                    RidgeEndAttack(u);
-                    continue;
-                }
-                int reach = LiveReach(u);
-                if (InFireRange(u,target))
-                {
-                    if (u.Path?.Count > 0) RidgeStop(u);
-                    continue;
-                }
-                if (u.Speed == 0 || Tick < u.PursueAt) continue;
-                u.PursueAt = Tick + Rate / 2;
-                // Keep a valid route while its endpoint still covers the target.
-                if(layout.WorldScale)
-                {
-                    if(u.Path?.Count>0 && CoversFrom(u,target,u.TargetX,u.TargetY,reach,TravelFor(u.Seat))) continue;
-                    ApproachSurface(u,target,reach);
-                    continue;
-                }
-                if (u.Path?.Count > 0)
-                {
-                    var (tx,ty)=AimCentre(u,target);
-                    if(RidgeDesigns.Added(target.Kind))
-                        (tx,ty)=RidgeTargeting.Point(target.Kind,Round(target.X),Round(target.Y),
-                            target.FaceX,target.FaceY,u.TargetX,u.TargetY,Scale);
-                    if(RidgeSpan(u.TargetX,u.TargetY,tx,ty)<=(long)reach*reach &&
-                        CurrentPassages.FireLine(u.TargetX,u.TargetY,tx,ty)) continue;
-                }
-                RidgeApproach(u, target, reach);
+                int x=u.TargetX,y=u.TargetY;
+                Pursue(u,ref focus,ref bookings);
+                // Later attackers see every previous stop and replacement.
+                if(bookings!=null && (x!=u.TargetX || y!=u.TargetY)) bookings.Book(this,i);
             }
+        }
+
+        private void Pursue(Unit u,ref CandidateGrid? focus,ref CandidateGrid? bookings)
+        {
+            var target = Find(u.AttackId);
+            if (target == null || !FocusVisible(u.Seat,target,ref focus))
+            {
+                RidgeEndAttack(u);
+                return;
+            }
+            int reach = LiveReach(u);
+            if (InFireRange(u,target))
+            {
+                if (u.Path?.Count > 0) RidgeStop(u);
+                return;
+            }
+            if (u.Speed == 0 || Tick < u.PursueAt) return;
+            u.PursueAt = Tick + Rate / 2;
+            // Keep a valid route while its endpoint still covers the target.
+            if(layout.WorldScale)
+            {
+                if(u.Path?.Count>0 && CoversFrom(u,CombatBody(target),u.TargetX,u.TargetY,reach,TravelFor(u.Seat))) return;
+                bookings??=PrepareBookings();
+                ApproachSurface(u,target,reach,bookings);
+                return;
+            }
+            if (u.Path?.Count > 0)
+            {
+                var (tx,ty)=AimCentre(u,target);
+                if(RidgeDesigns.Added(target.Kind))
+                    (tx,ty)=RidgeTargeting.Point(target.Kind,Round(target.X),Round(target.Y),
+                        target.FaceX,target.FaceY,u.TargetX,u.TargetY,Scale);
+                if(RidgeSpan(u.TargetX,u.TargetY,tx,ty)<=(long)reach*reach &&
+                    CurrentPassages.FireLine(u.TargetX,u.TargetY,tx,ty)) return;
+            }
+            RidgeApproach(u, target, reach);
         }
 
         // As in Siege, try near-side firing positions first, alternating sides

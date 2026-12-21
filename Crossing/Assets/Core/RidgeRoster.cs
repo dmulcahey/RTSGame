@@ -29,6 +29,43 @@ namespace Crossing
             internal Unit? Find(Predicate<Unit> match) => ordered.Find(match);
             internal int Indexed => byId?.Count ?? 0;
 
+            // Only travel borrows these links. An assignment may be released
+            // during movement, so check its current owner and readiness live.
+            private readonly Dictionary<int,int> screens=new();
+            private readonly List<(int Index,int Next)> guards=new();
+
+            internal int PrepareTravel(Span<(double X,double Y)> origins)
+            {
+                screens.Clear();
+                guards.Clear();
+                int moving=0;
+                // Prepend in reverse so the first eligible guard to wake
+                // is still the first in roster order, independent of Tick.
+                for(int i=ordered.Count-1;i>=0;i--)
+                {
+                    var actor=ordered[i];
+                    if(!origins.IsEmpty)
+                    {
+                        origins[i]=(actor.X,actor.Y);
+                        if(actor.Path?.Count>0) ++moving;
+                    }
+                    if(actor.EscortId<=0) continue;
+                    screens.TryGetValue(actor.EscortId,out int head);
+                    guards.Add((i,head));
+                    screens[actor.EscortId]=guards.Count;
+                }
+                return moving;
+            }
+
+            internal int Screen(int id) => guards.Count>0 && screens.TryGetValue(id,out int first) ? first : 0;
+
+            internal Unit Guard(ref int link)
+            {
+                var row=guards[link-1];
+                link=row.Next;
+                return ordered[row.Index];
+            }
+
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             internal Unit? Scan(int id)
             {

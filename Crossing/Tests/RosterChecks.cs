@@ -22,6 +22,31 @@ namespace Crossing
             return true;
         }
 
+        internal bool EscortRows()
+        {
+            units.Clear();
+            var carrier=RidgeAdd(0,Hull.Worker,(0,0));
+            var first=RidgeAdd(0,Hull.Patrol,(1,0));
+            var other=RidgeAdd(0,Hull.Worker,(2,0));
+            var second=RidgeAdd(0,Hull.Patrol,(3,0));
+            var third=RidgeAdd(0,Hull.Patrol,(4,0));
+            var before=new (double X,double Y)[units.Count];
+            first.EscortId=third.EscortId=carrier.Id;
+            second.EscortId=other.Id;
+            units.PrepareTravel(before);
+            for(int i=0;i<before.Length;i++)
+                if(before[i]!=(units[i].X,units[i].Y)) return false;
+            int a=units.Screen(carrier.Id),b=units.Screen(other.Id);
+            if(a==0 || b==0 || units.Guard(ref a)!=first || a==0 || units.Guard(ref b)!=second ||
+               b!=0 || units.Guard(ref a)!=third || a!=0 || units.Screen(first.Id)!=0) return false;
+            units.Remove(first);
+            second.EscortId=0;
+            third.EscortId=other.Id;
+            units.PrepareTravel(default);
+            b=units.Screen(other.Id);
+            return units.Screen(carrier.Id)==0 && b!=0 && units.Guard(ref b)==third && b==0;
+        }
+
         internal bool RosterEdges()
         {
             // Isolated malformed input and failed construction must leave
@@ -101,6 +126,7 @@ namespace Crossing
         internal static void RosterChecks()
         {
             Scenario.Isolated(ReportMembership);
+            Scenario.Isolated(() => Require(Match().EscortRows(),"Escort index changed guard order or retained a lost assignment"));
             Scenario.Isolated(() => Require(Match().RosterEdges(),"Invalid, duplicate, gap, casualty or teardown lookup"));
             var game = CapacityGame(CapacityRules(("fog",0)),solo:false);
             using var history = Scenario.Record(game,2,1,seed:68231);
