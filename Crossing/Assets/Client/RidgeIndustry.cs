@@ -299,7 +299,7 @@ namespace Crossing
             try
             {
                 if (!physical && view != null)
-                    foreach (var unit in view.Units)
+                    foreach (var unit in view.Contacts)
                     {
                         if (!buildings.TryGetValue(unit.Id,out var prior) || prior.Matches(scale)) continue;
                         var current = Create(unit,view.FactionOf(unit.Seat),scale,view.BankOf(unit.Seat));

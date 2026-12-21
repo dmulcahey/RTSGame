@@ -30,9 +30,9 @@ namespace Crossing
             if(RidgeStanding.Producer(c.Kind))
                 return w.AmmoPack>0 && c.AmmoPack<RidgeConfig.MagazineLimit && c.GridHeld==0;
             return c.Kind==Hull.Heavy && c.Rounds<v.Config.Magazine && c.State!=Work.Move &&
-                !Array.Exists(v.Units,q=>q.Seat==v.Seat && q.ResupplyId==c.Id) &&
+                !v.Units.Exists(q=>q.Seat==v.Seat && q.ResupplyId==c.Id) &&
                 (w.AmmoPack>0 || v.Stock>=v.Config.PackCost ||
-                    Array.Exists(v.Units,q=>q.Seat==v.Seat && RidgeStanding.Producer(q.Kind) && q.AmmoPack>0));
+                    v.Units.Exists(q=>q.Seat==v.Seat && RidgeStanding.Producer(q.Kind) && q.AmmoPack>0));
         }
         private static bool CanClear(DuelView v,Contact u,int id)
         {

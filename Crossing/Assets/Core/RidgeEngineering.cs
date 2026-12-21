@@ -434,8 +434,8 @@ namespace Crossing
 
         // A route and a full report use the same last-seen spans and
         // clearings. Builder overlays below never move the route map.
-        private RidgeMap ReportedPassages(int seat,bool all,RidgePassage[]? passages,
-            RidgeFeature[]? features,out int warnings,MapSight sight=default)
+        private RidgeMap ReportedPassages(int seat,bool all,ReportRows<RidgePassage>? passages,
+            ReportRows<RidgeFeature>? features,out int warnings,MapSight sight=default)
         {
             var map=all ? CurrentPassages : TravelFor(seat);
             int mask=0,built=0,cables=0;
@@ -484,7 +484,7 @@ namespace Crossing
                 // the same tick. Seeing a worker does not let its proposal
                 // overwrite a footing already known to this recipient.
                 if (ConflictingBridge(v.Layout,u)) continue;
-                ref var info = ref v.Passages[u.Span];
+                var info=v.Passages[u.Span];
                 if (!all && u.Seat != v.Seat)
                 {
                     // The seat view has already filtered this worker by
@@ -497,6 +497,7 @@ namespace Crossing
                         info.Y=u.SpanSite; info.FarY=OtherEnd(u);
                         info.Side = u.Seat;
                         info.Builder = u.Id;
+                        v.Passages[u.Span]=info;
                     }
                     continue;
                 }
@@ -505,6 +506,7 @@ namespace Crossing
                 info.Builder = u.Id;
                 info.Left = u.WorkTicks;
                 info.Total = u.ConstructionTicks;
+                v.Passages[u.Span]=info;
             }
         }
     }

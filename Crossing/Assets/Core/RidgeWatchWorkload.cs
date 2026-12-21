@@ -187,7 +187,7 @@ namespace Crossing
             var initial=game.WatchReport(RidgeWatch.All);
             Survey=initial.Layout.BoardVersion;
             openingSerial=initial.EventSerial;
-            foreach(var unit in initial.Units)
+            foreach(var unit in initial.Contacts)
             {
                 if(!RidgeStats.Mobile(unit.Kind)) continue;
                 Check((uint)unit.Seat<SeatCount && unit.Health>0 && opening.TryAdd(unit.Id,(unit.X,unit.Y)),
@@ -265,7 +265,7 @@ namespace Crossing
         {
             RequireFull(full);
             int count=0;
-            foreach(var actor in full.Units)
+            foreach(var actor in full.Contacts)
                 if(RidgeStats.Mobile(actor.Kind) && actor.Health>0) count++;
             return count;
         }
@@ -274,7 +274,7 @@ namespace Crossing
         {
             RequireFull(full);
             int count=0;
-            foreach(var actor in full.Units)
+            foreach(var actor in full.Contacts)
                 if(RidgeStats.Mobile(actor.Kind) && actor.Health>0 && opening.TryGetValue(actor.Id,out var old) &&
                     (actor.X!=old.X || actor.Y!=old.Y)) count++;
             return count;
@@ -313,8 +313,8 @@ namespace Crossing
                 {
                     w.Write(p.Team); w.Write(p.Bank); w.Write((int)p.Faction); w.Write((int)p.Controller);
                 }
-                w.Write(full.Units.Length);
-                foreach(var a in full.Units)
+                w.Write(full.Contacts.Length);
+                foreach(var a in full.Contacts)
                 {
                     w.Write(a.Id); w.Write(a.Seat); w.Write((int)a.Kind); w.Write((int)a.Detail.Mode);
                     w.Write(a.Detail.Target); w.Write(a.Detail.Left); w.Write(a.Detail.Total);

@@ -21,11 +21,20 @@ namespace Crossing
             // A live workload sums new damage only after its opening cut.
             if (owner == typeof(Duel) && field == "<WatchDamage>k__BackingField") return true;
             // Attaching the room during restore sets its host backlink.
-            if (owner.DeclaringType == typeof(Duel) && owner.Name == "Unit" && field == "Room") return true;
+            if (owner.DeclaringType == typeof(Duel) && owner.Name == "Unit" &&
+                field is "Room" or "last" or "retired" or "columns" or "parked" or "<Key>k__BackingField" or "<Row>k__BackingField") return true;
             // The verified profile is reconstructed on load. Site and works
             // references mirror that same immutable match definition.
             if (owner == typeof(RidgeMap) && field == "<Scale>k__BackingField") return true;
             if ((owner == typeof(RidgeSite) || owner == typeof(CampusReport)) && field == "scale") return true;
+            // Per-phase selections, work counters, query stamps and borrowed
+            // movement storage are reconstructed on the next consumer cut.
+            if (owner==typeof(Duel) && field is "dueWork" or "WorkVisits" or "StandingVisits" or "FarVisits" or
+                "dependencies" or "idleObstacles" or "repairCells" or "ammunitionCells" or "serviceCandidates" or
+                "pendingThreat" or "threatRules" or "threatRadius" or "threatCandidates") return true;
+            // Cold attack counts only select when to build the observer index.
+            // Both searches validate current sight and a restore starts cold.
+            if (owner == typeof(Duel) && field is "attackTick" or "coldAttacks") return true;
             // Target origin and engagement scratch are rebuilt before each
             // query or volley. The selected SIMD processor and its counters
             // belong to this process. A restore uses the current processor.
@@ -68,20 +77,46 @@ namespace Crossing
                         string.Join(",",Enum.GetNames(type).Select(n => n+"="+Enum.Format(type, Enum.Parse(type,n), "D"))));
                     return;
                 }
+                // Live columns and detached storage encode the same logical
+                // actor. Verify both sets, element types and the actual row
+                // accessors before crediting the original serialized fields.
+                if(type.DeclaringType==typeof(Duel) && type.Name=="Unit")
+                {
+                    const BindingFlags local=BindingFlags.Instance|BindingFlags.NonPublic;
+                    var hot=typeof(Duel).GetNestedType("ActorColumns",BindingFlags.NonPublic)!;
+                    var parked=typeof(Duel).GetNestedType("ValuesRow",BindingFlags.NonPublic)!;
+                    var fields=parked.GetFields(local);
+                    var arrays=hot.GetFields(local).Where(f=>f.Name is not ("owner" or "slots" or "packed" or "free" or "order" or "rank" or
+                        "firstFree" or "count" or "issued" or "PositionVersion" or "VitalVersion")).ToArray();
+                    if(arrays.Length!=fields.Length) throw new InvalidOperationException("Unmapped live actor column.");
+                    foreach(var field in fields)
+                    {
+                        var property=type.GetProperty(field.Name,local);
+                        if(hot.GetField("_"+field.Name,local)?.FieldType!=field.FieldType.MakeArrayType() ||
+                           hot.GetProperty(field.Name,local)?.PropertyType!=typeof(ReadOnlySpan<>).MakeGenericType(field.FieldType) ||
+                           property==null || property.PropertyType!=field.FieldType || !property.CanWrite)
+                            throw new InvalidOperationException("Actor column disagrees with archive: "+field.Name);
+                        schema.Add(Name(type)+"."+field.Name,Name(field.FieldType));
+                        Visit(field.FieldType);
+                    }
+                }
                 foreach (var field in type.GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic))
                 {
                     if (Derived(type,field.Name)) continue;
                     var stored = field.FieldType;
-                    // A roster wraps the same ordered List<Unit> contract.
+                    // The archive still encodes the ordered List<Unit> contract.
                     // Its ID, seat and travel indexes are local. Any other field
                     // or a change to the row type must still trip drift.
                     if (type == typeof(Duel) && field.Name == "units" && stored.DeclaringType == type && stored.Name == "ActorRoster")
                     {
                         var rows = stored.GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)
-                            .Where(f => f.Name is not ("byId" or "scanOnly" or "screens" or "arrivals" or "links" or "teams" or "sites" or "grouped")).ToArray();
-                        if (rows.Length != 1 || rows[0].Name != "ordered")
+                            .Where(f => f.Name is not ("byId" or "scanOnly" or "screens" or "arrivals" or "links" or "teams" or "sites" or "grouped" or
+                                "Hot" or "Staging" or "MembershipVersion" or "SignalVersion")).ToArray();
+                        var row=stored.GetProperty("Item")?.PropertyType;
+                        if(rows.Length!=0 || row==null || row.Name!="Unit" || row.DeclaringType!=type ||
+                            stored.GetField("Hot",BindingFlags.Instance|BindingFlags.NonPublic)?.FieldType.Name!="ActorColumns")
                             throw new InvalidOperationException("Review the actor roster persistence contract.");
-                        stored = rows[0].FieldType;
+                        stored=typeof(List<>).MakeGenericType(row);
                     }
                     // Site lists still encode exactly one ordered RidgeSite array.
                     if (type == typeof(RidgeMap) && stored == typeof(RidgeMap.Rows<RidgeSite>))

@@ -14,7 +14,7 @@ using Crossing;
 internal static partial class NetworkChecks
 {
     private static void WriteOpening(BinaryWriter writer, DuelView view) =>
-        DuelTransport.WriteReport(writer, 123, 1, view, view.Events, 0, Array.Empty<(long, RidgeOrderResult)>());
+        DuelTransport.WriteReport(writer, 123, 1, view, view.Events.ToArray(), 0, Array.Empty<(long, RidgeOrderResult)>());
 
     private static Duel FrozenGame()
     {
@@ -404,7 +404,7 @@ internal static partial class NetworkChecks
         var end = duel.View(0);
         using var data = new MemoryStream();
         using var output = new BinaryWriter(data);
-        DuelTransport.WriteReport(output, 123, 2, end, end.Events, 0, Array.Empty<(long, RidgeOrderResult)>());
+        DuelTransport.WriteReport(output, 123, 2, end, end.Events.ToArray(), 0, Array.Empty<(long, RidgeOrderResult)>());
         stream.Write(data.GetBuffer(), 0, (int)data.Length - 1);
         stream.Dispose();
         Wait(() => link.Closed, "lost final volley remained live");
@@ -440,7 +440,7 @@ internal static partial class NetworkChecks
             using var data = new MemoryStream();
             using var compressed = new MemoryStream();
             using var output = new BinaryWriter(data);
-            DuelTransport.WriteReport(output, epoch, revision, view, view.Events, through,
+            DuelTransport.WriteReport(output, epoch, revision, view, view.Events.ToArray(), through,
                 Array.Empty<(long, RidgeOrderResult)>());
             return (gzip ? DuelTransport.Pack(data, compressed) : data).ToArray();
         }
@@ -523,7 +523,7 @@ internal static partial class NetworkChecks
         void BadSighting(long serial, int tick, int through)
         {
             var isolated = Receive(new DuelTransport.Receiver(),valid,null);
-            var lastRival = Array.FindLast(isolated.Units,c=>!isolated.Reports(c))!;
+            var lastRival = isolated.Units.LastOrDefault(c=>!isolated.Reports(c))!;
             lastRival.Sighting=serial;
             lastRival.SeenFrom=tick;
             lastRival.SeenAfter=through;
@@ -948,16 +948,16 @@ namespace Crossing
             Order(d,0,Maneuver.Reserve,0);
             Require(active.Sighting>0 && active.SameSighting(Actor(d,0,rival)),"uninterrupted scout was reset");
             Order(d,0,Maneuver.Signal,eye,1);
-            Require(Array.TrueForAll(d.View(0).Units,c=>c.Id!=rival),"broadcast still scanning");
+            Require(d.View(0).Units.All(c=>c.Id!=rival),"broadcast still scanning");
             Order(d,0,Maneuver.Signal,eye,0);
             var before=d.View(0);
-            var prior=Array.Find(before.Units,c=>c.Id==rival) ?? throw new InvalidDataException("rival absent on rescan");
+            var prior=before.Units.Find(c=>c.Id==rival) ?? throw new InvalidDataException("rival absent on rescan");
             Require(!prior.SameSighting(active) && prior.SeenFrom==d.Tick,"observed loss was bridged");
             // Omit even the intermediate View call. Both seat positions are identical.
             Order(d,0,Maneuver.Signal,eye,1);
             Order(d,0,Maneuver.Signal,eye,0);
             var after=d.View(0);
-            var next=Array.Find(after.Units,c=>c.Id==rival) ?? throw new InvalidDataException("rival absent after skipped observation");
+            var next=after.Units.Find(c=>c.Id==rival) ?? throw new InvalidDataException("rival absent after skipped observation");
             Require(next.Sighting!=prior.Sighting && next.SeenFrom==d.Tick &&
                 SeatPacket(before).AsSpan().SequenceEqual(SeatPacket(after)),"unobserved scout loss was bridged");
             return (before,after,rival);

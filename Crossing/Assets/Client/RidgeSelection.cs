@@ -70,12 +70,12 @@ namespace Crossing
 
         internal static Vector3 Pixel(RidgeField field,DuelView view,int index)
         {
-            var u=view.Units[index];
+            var u=view.Contacts[index];
             return field.Lens.WorldToScreenPoint(field.Member(view,u)+Vector3.up*RidgeField.Height(view,u));
         }
 
         internal static float Radius(DuelView view,int index,float pixelsPerMetre) =>
-            RidgeField.Radius(view,view.Units[index])*pixelsPerMetre;
+            RidgeField.Radius(view,view.Contacts[index])*pixelsPerMetre;
 
         internal static float FocalPixels(Camera lens) =>
             lens.pixelHeight*.5f*Mathf.Abs(lens.projectionMatrix.m11);
@@ -223,7 +223,7 @@ namespace Crossing
                 else Assist(what,id,distance);
             }
 
-            foreach (var u in v.Units)
+            foreach (var u in v.Contacts)
             {
                 if (u.Health<=0) continue;
                 float h=RidgeField.Height(v,u);
@@ -386,9 +386,9 @@ namespace Crossing
             if (!shift) selected.Clear();
             var box=Rect.MinMaxRect(Mathf.Min(from.x,to.x),Mathf.Min(from.y,to.y),
                 Mathf.Max(from.x,to.x),Mathf.Max(from.y,to.y));
-            for (int i=0;i<v.Units.Length;i++)
+            for (int i=0;i<v.Contacts.Length;i++)
             {
-                var u=v.Units[i];
+                var u=v.Contacts[i];
                 if (!CanSelect(v,u) || !RidgeStats.Mobile(u.Kind)) continue;
                 Vector3 p=Pixel(field,v,i);
                 if (p.z>=lens.nearClipPlane && p.z<=lens.farClipPlane && box.Contains(p))

@@ -329,7 +329,7 @@ namespace Crossing
                 ui.Button(new Rect(420,487,158,34),"Find alloy",()=>
                 {
                     if(!Fresh() || view==null || firstOrdersDismissed || alloy!=OpeningAlloy(view) ||
-                        !Array.Exists(view.Units,u=>u.Seat==v.Seat && u.Health>0 && OpeningWorker(u))) return;
+                        !view.Units.Exists(u=>u.Seat==v.Seat && u.Health>0 && OpeningWorker(u))) return;
                     ToggleCampus();
                     FocusFirstOrder(view,FirstFocus.Alloy,alloy);
                 },size:15);

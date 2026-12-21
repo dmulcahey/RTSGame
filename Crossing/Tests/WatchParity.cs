@@ -94,10 +94,27 @@ namespace Crossing
                     "Missing paired Watch survey.");
                 var live=new RidgeWatch(west,RidgeConfig.Standard,board,starts);
                 using var owner=Scenario.Record(live.WatchFixture,watch:true);
-                live.Advance((1_000_000L+Duel.Rate-1)/Duel.Rate);
-                live.PollLive(RidgeWatch.MaxGap);
-                live.DrainLive();
-                live.PollLive(1);
+                // Exactly one interval yields after one completed tick. A clock
+                // one stamp short must keep the first two ticks together.
+                long interval=(System.Diagnostics.Stopwatch.Frequency+Duel.Rate-1)/Duel.Rate;
+                live.StampTicksPerStep=lobby ? interval-1 : interval;
+                const long firstMicros=(1_000_000L+Duel.Rate-1)/Duel.Rate;
+                const long cost=1_000_000L*RidgeWatch.Scale;
+                const int rate=RidgeWatch.Minimum*Duel.Rate;
+                long total=(firstMicros+RidgeWatch.MaxGap)*rate;
+                int target=(int)(total/cost);
+                Require(live.Advance(firstMicros)==1 && live.PollLive(RidgeWatch.MaxGap)==0,
+                    "Expected a pending Watch publication.");
+                while(live.Tick<target)
+                {
+                    int before=live.Tick;
+                    int expected=Math.Min(lobby ? 2 : 1,target-before);
+                    live.DrainLive();
+                    total+=rate; // One microsecond for each nonzero publication poll.
+                    Require(live.PollLive(1)==expected && live.Tick==before+expected &&
+                        live.LiveBacklog==(total-live.Tick*cost,live.Tick<target),
+                        "Wrong publication boundary or outstanding Watch credit.");
+                }
                 var bytes=live.CaptureAfterBatch(owner).Encode();
                 var saved=RecordedMatch.Decode(bytes);
                 var replay=live.VerifyOrdinary(saved,board,west,starts,out int decisions,out string full);

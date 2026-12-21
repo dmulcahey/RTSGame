@@ -25,7 +25,7 @@ namespace Crossing
         internal readonly Side Own;
         internal readonly int Seat, Bank, HomePad, Amount, Warnings;
         internal readonly bool Observed, Closed;
-        private readonly Contact[] contacts;
+        private readonly DuelView.ContactList contacts;
         private readonly Stand[]? stands;
         private readonly int count, hostiles;
         private readonly Contact? carrier;

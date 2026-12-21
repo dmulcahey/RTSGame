@@ -422,7 +422,7 @@ namespace Crossing
         // extra emitter, inventory hint or lingering mark on rediscovery.
         private void FieldService(DuelView old,DuelView next)
         {
-            foreach (var unit in next.Units)
+            foreach (var unit in next.Contacts)
             {
                 if (unit.Kind != Hull.Worker || !next.Reports(unit) || unit.Health <= 0) continue;
                 if (RidgeSelection.Find(old,unit.Id) is not { } previousCrew || !unit.SameSighting(previousCrew)) continue;
@@ -506,7 +506,7 @@ namespace Crossing
                 unused.Push(system);
                 smoke.Remove(id);
             }
-            foreach (var u in view.Units)
+            foreach (var u in view.Contacts)
             {
                 if (!Smoking(u)) continue;
                 bool continuing = smoke.TryGetValue(u.Id,out var state);
@@ -524,7 +524,7 @@ namespace Crossing
             var before = previous;
             if (before == null || view.Tick <= before.Tick || view.Tick - before.Tick > window ||
                 view.ConfigRevision != before.ConfigRevision) return;
-            foreach (var worker in before.Units)
+            foreach (var worker in before.Contacts)
             {
                 // Blue sparks mark an observed service interval only. Approach,
                 // a fresh assignment and a health edit cannot finish a repair.
@@ -860,7 +860,7 @@ namespace Crossing
         private void CullContacts(DuelView view)
         {
             continuous.Clear();
-            foreach (var unit in view.Units)
+            foreach (var unit in view.Contacts)
                 if (unit.Health > 0 && Continuing(view,unit)) continuous.Add(unit.Id);
             CullContacts(muzzle, emitters);
             CullContacts(impact, struck);

@@ -14,6 +14,34 @@ namespace Crossing
             (!RidgeStats.Mobile(target.Kind) ||
                 (target.State == Work.Idle && !(target.Path?.Count > 0)));
 
+        // Keep storage across polls, never a claim or a service decision.
+        // A single request uses the ordered list. On a repeat, index the
+        // same list in its original order for exact distance and tie tests.
+        private CandidateGrid? repairCells,ammunitionCells;
+        private struct ServiceSearch
+        {
+            private bool queried;
+            private CandidateGrid? grid;
+
+            internal CandidateRows Nearby(Duel game,List<Unit> list,Unit worker,int radius,ref CandidateGrid? storage)
+            {
+                if(!queried || list.Count<CandidateGrid.MinRoster || !FitsCandidateGrid(list.Count) ||
+                    !game.layout.WorldScale)
+                {
+                    queried=true;
+                    return new CandidateRows(default,list.Count);
+                }
+                if(grid==null)
+                {
+                    grid=storage??=new CandidateGrid();
+                    grid.BuildPoints(game,list);
+                }
+                var rows=grid.Selection();
+                grid.Targets(rows,worker.PostX,worker.PostY,radius);
+                return new CandidateRows(rows,list.Count);
+            }
+        }
+
         // Standing orders run in roster order. Work, movement, combat and
         // production have separate phases. During this pass health, rounds,
         // positions and membership are fixed, but paths and claims can change.
@@ -23,6 +51,12 @@ namespace Crossing
             internal readonly List<Unit> Damaged = new(), Guns = new(), Producers = new();
             internal readonly HashSet<int> Repairs = new(), Deliveries = new(), Pickups = new();
             private readonly Dictionary<int, bool> danger = new();
+            private ServiceSearch damage,ammunition;
+
+            internal CandidateRows NearbyDamage(Duel game,Unit worker,int radius) =>
+                damage.Nearby(game,Damaged,worker,radius,ref game.repairCells);
+            internal CandidateRows NearbyGuns(Duel game,Unit worker,int radius) =>
+                ammunition.Nearby(game,Guns,worker,radius,ref game.ammunitionCells);
 
             internal ServiceJobs(Duel game)
             {
@@ -63,6 +97,7 @@ namespace Crossing
         }
 
         partial void CountServiceRow(bool roster);
+        partial void CountServiceCandidate();
 
         private bool RidgeRepair(Unit worker, int id, ServiceJobs? jobs = null)
         {
@@ -195,14 +230,16 @@ namespace Crossing
 
         // Only an explicitly posted Service worker can initiate a standing
         // delivery. Keep the same post and safety limits as field repairs.
-        private Standby? SeekResupply(Unit worker, ServiceJobs jobs)
+        private Standby? SeekResupply(Unit worker, ServiceJobs jobs,int radius)
         {
             Unit? choice = null;
             Standby? held = null;
-            int radius = FieldSight(worker);
             double best = double.PositiveInfinity;
-            foreach (var gun in jobs.Guns)
+            var scan=jobs.NearbyGuns(this,worker,radius);
+            for(int i=scan.Next();i>=0;i=scan.Next())
             {
+                CountServiceCandidate();
+                var gun=jobs.Guns[i];
                 if (!NeedsRounds(worker, gun) ||
                     Distance2(gun, worker.PostX, worker.PostY) > (long)radius * radius ||
                     jobs.Deliveries.Contains(gun.Id)) continue;

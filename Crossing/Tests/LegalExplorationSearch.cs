@@ -22,7 +22,7 @@ namespace Crossing
         {
             using var bytes = new MemoryStream();
             using var writer = new BinaryWriter(bytes);
-            DuelTransport.WriteReport(writer, 1, 1, view, view.Events, 0, Array.Empty<(long, RidgeOrderResult)>());
+            DuelTransport.WriteReport(writer, 1, 1, view, view.Events.ToArray(), 0, Array.Empty<(long, RidgeOrderResult)>());
             writer.Write(view.EffectsThrough);
             return bytes.ToArray();
         }

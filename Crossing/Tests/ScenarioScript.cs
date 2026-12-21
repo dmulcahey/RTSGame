@@ -348,7 +348,7 @@ namespace Crossing
                     return (typeof(int), (_, v) => v.Units.Count(u => (seat == null || u.Seat == seat) && (kind == null || u.Kind == kind)));
                 }
                 string key = parts[0];
-                Contact? Actor(Branch b, DuelView v) => Array.Find(v.Units, u => u.Id == b.Actors[key]);
+                Contact? Actor(Branch b, DuelView v) => v.Units.Find(u => u.Id == b.Actors[key]);
                 Type owner;
                 Read row;
                 if (key == "view" && parts.Length == 2)
@@ -395,7 +395,7 @@ namespace Crossing
                 var field = owner.GetField(parts[^1],flags);
                 // Owner-only Contact data is sparse. Keep the same scalar
                 // whitelist for its public properties and inline fields.
-                var property = owner == typeof(Contact) ? owner.GetProperty(parts[^1],flags) : null;
+                var property = owner == typeof(Contact) || owner == typeof(DuelView) ? owner.GetProperty(parts[^1],flags) : null;
                 var type = field?.FieldType ?? property?.PropertyType ?? throw Invalid($"unknown field '{path}'.");
                 object? ReadValue(object item) => field != null ? field.GetValue(item) : property!.GetValue(item);
                 if (type == typeof(byte)) return (typeof(int), (b, v) => row(b, v) is object o ? (int)(byte)ReadValue(o)! : null);

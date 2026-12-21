@@ -324,7 +324,7 @@ namespace Crossing
                 using var packed=new MemoryStream();
                 using var writer=new BinaryWriter(raw);
                 // Like the host's event queue, deliver each authorized impact once.
-                var events=prior==null ? view.Events : view.Events.Where(e=>e.Serial>prior.EventSerial).ToArray();
+                var events=prior==null ? view.Events.ToArray() : view.Events.Where(e=>e.Serial>prior.EventSerial).ToArray();
                 DuelTransport.WriteReport(writer,epoch,revision,view,events,0,Array.Empty<(long,RidgeOrderResult)>());
                 return (encoder==null ? raw : encoder.Select(raw,packed,epoch,view.Seat,revision,ack,
                     events.Length==0 && view.Winner==RidgeOutcome.Playing)).ToArray();

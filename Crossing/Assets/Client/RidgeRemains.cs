@@ -48,7 +48,7 @@ namespace Crossing
                     shot.Serial <= before.EventSerial || shot.Serial <= now.EffectsThrough ||
                     shot.Tick < before.Tick || shot.Tick > now.Tick ||
                     shot.TX != w.X || shot.TY != w.Y) continue;
-                foreach (var victim in before.Units)
+                foreach (var victim in before.Contacts)
                     if (victim.Id == w.Id && victim.Health > 0 && victim.Kind == w.Kind)
                         return new Loss(w, before.FactionOf(victim.Seat),
                             victim.FaceX == 0 && victim.FaceY == 0 ? Quaternion.identity :

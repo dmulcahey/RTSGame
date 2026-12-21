@@ -328,7 +328,8 @@ namespace Crossing
             u.FaceY=Round(dy*1000000/divisor);
             u.SetJamming(units,false);
         }
-        private static bool Stationary(Unit u) => u.State==Work.Idle && !(u.Path?.Count>0);
+        internal static bool Stationary(Work state,bool onRoute) => state==Work.Idle && !onRoute;
+        private static bool Stationary(Unit u) => Stationary(u.State,u.Path?.Count>0);
         private bool TacticalOrder(Unit u,Directive order)
         {
             if(order.Action==Maneuver.Face)

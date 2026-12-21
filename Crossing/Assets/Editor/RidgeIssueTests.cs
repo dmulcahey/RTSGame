@@ -22,7 +22,7 @@ namespace Crossing.Editor
             var player=new RidgeWatch(history.Capture());
             player.Seek(game.Tick);
             var shown=player.Display(0);
-            var subject=Array.Find(shown.Units,u=>u.Seat==0 && u.Health>0)
+            var subject=shown.Units.Find(u=>u.Seat==0 && u.Health>0)
                 ?? throw new InvalidOperationException("Missing friendly control.");
             var issue=new MatchIssue(shown,0,new[]{subject.Id,int.MaxValue},subject.Id,IssueTest.Actor,player.Applied)
                 { description="Depot \"smoke\" at the river",pose=new float[]{2,3,4,5,6,7} };

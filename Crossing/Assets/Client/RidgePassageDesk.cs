@@ -93,7 +93,7 @@ namespace Crossing
             rosterOpen=ordersOpen=utilitiesOpen=clean=false;
             painted=Sheet.None;
             if (!crossingsOpen) return;
-            crossing=Array.FindIndex(v.Passages,p=>p.Seen && p.Warning>0);
+            crossing=v.Passages.FindIndex(p=>p.Seen && p.Warning>0);
             if (crossing>=0) return;
             foreach (var c in v.Units)
                 if (c.Seat==v.Seat && selected.Contains(c.Id) && (uint)c.Span<v.Passages.Length)
@@ -101,11 +101,11 @@ namespace Crossing
             if (v.Layout.FreeSpans)
             {
                 int next=RidgeBridgePermit.NextSpan(v,PlannedSpans());
-                crossing=next>=0 && Array.Exists(v.Units,c=>c.Seat==v.Seat && selected.Contains(c.Id) &&
+                crossing=next>=0 && v.Units.Exists(c=>c.Seat==v.Seat && selected.Contains(c.Id) &&
                     RidgeBridgePermit.Builder(c.Kind)) ? next : 0;
                 return;
             }
-            if (v.Layout.FreeBanks && Array.Exists(v.Units,c=>c.Seat==v.Seat && selected.Contains(c.Id) &&
+            if (v.Layout.FreeBanks && v.Units.Exists(c=>c.Seat==v.Seat && selected.Contains(c.Id) &&
                     c.Kind is Hull.Cradle or Hull.Shuttle))
                 for (int i=2;i<v.Passages.Length;i++)
                     if (!v.Passages[i].Open && !PanelPermit(v,i).LimitReached) { crossing=i; return; }
@@ -216,8 +216,8 @@ namespace Crossing
                 if (past && next==0) next=u.Id;
                 if (selected.Contains(u.Id)) past=true;
             }
-            int danger=Array.FindIndex(v.Passages,p=>p.Seen && p.Warning>0);
-            bool damaged=Array.Exists(v.Passages,p=>p.Seen && p.Open && p.Health<p.Maximum);
+            int danger=v.Passages.FindIndex(p=>p.Seen && p.Warning>0);
+            bool damaged=v.Passages.Exists(p=>p.Seen && p.Open && p.Health<p.Maximum);
             string title=danger>=0 ? PassageName(v.Layout,danger)+" falling" : held>0 ? held==1 ? "1 route held" : $"{held} routes held" :
                 damaged ? "Bridge damaged" : "";
             CommandTab(CommandTool.Crossings,Shortcut(RidgeKey.Crossings),"Crossings",ToggleCrossings,crossingsOpen,title,title.Length>0);

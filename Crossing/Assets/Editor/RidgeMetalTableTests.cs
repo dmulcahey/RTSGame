@@ -127,6 +127,97 @@ namespace Crossing.Editor
             finally { owner.Dispose(); }
         }
 
+        private static void CameraContexts(Camera main,Camera mirror)
+        {
+            using var owner=new RidgeMetalFrame();
+            var input=new RidgeMetalTable<uint>(owner);
+            int frame=Time.frameCount;
+            owner.InspectionFrame=frame;
+            void Advance() => owner.InspectionFrame=++frame;
+            long Markers() => owner.Fences+owner.Readbacks;
+            GraphicsBuffer Issue(uint row)
+            {
+                Check(owner.TryBegin(1),"Could not acquire a camera page.");
+                Check(input.TryUpload(new[]{row},1,1,out var buffer),"Missing camera row.");
+                CheckRows(buffer,row);
+                owner.End();
+                return buffer;
+            }
+
+            var original=Issue(1);
+            owner.InspectContext(mirror);
+            owner.InspectContext(main);
+            owner.InspectContext(mirror,main);
+            Check(Markers()==0 && owner.Pending>0,"An intermediate context issued a completion marker.");
+            owner.InspectTail();
+            owner.InspectTail();
+            owner.FinishMarkers();
+            Check(Markers()==1 && owner.TailMarkers==1 && owner.Pending>0,
+                "A split or repeated camera list produced multiple markers or unlocked the current frame.");
+
+            // A late subscriber renders again after the first proof completed.
+            owner.InspectContext(main);
+            owner.InspectContext(mirror);
+            Check(owner.LateInvalidations==1 && Markers()==1 && owner.Pending>0,
+                "A late context kept the earlier proof or immediately issued duplicate markers.");
+            Advance();
+            _=owner.Pending;
+            owner.FinishMarkers();
+            Check(Markers()==2 && owner.Pending==0,"The last camera was not covered by a fresh marker.");
+
+            Check(Issue(2)==original,"A completed camera page was not reused.");
+            owner.InspectContext(main);
+            Check(Issue(3)!=original,"A second submission overwrote a current-frame page.");
+            owner.InspectContext(mirror);
+            owner.InspectTail();
+            Advance();
+            owner.FinishMarkers();
+            Check(Markers()==4 && owner.TailMarkers==3 && owner.Pending==0,
+                "The shared frame tail skipped or duplicated a submitted page.");
+
+            // Neither disabled camera submits. A missing tail must still
+            // leave the page protected until a later frame can signal it.
+            Issue(4);
+            owner.InspectTail();
+            Advance();
+            owner.FinishMarkers();
+            Check(Markers()==5 && owner.Pending==0,"A camera-less page lost its frame-tail proof.");
+            Issue(5);
+            Advance();
+            _=owner.Pending;
+            owner.FinishMarkers();
+            Check(Markers()==6 && owner.TailMarkers==4 && owner.Pending==0 && owner.Errors==0 &&
+                owner.Busy==0 && owner.Waits==0,"Missing-tail recovery lost a page or blocked.");
+        }
+
+        private static void FailedLastFrame()
+        {
+            using var owner=new RidgeMetalFrame();
+            var input=new RidgeMetalTable<uint>(owner);
+            Check(owner.TryBegin(1),"Missing final walker page.");
+            Check(input.TryUpload(new uint[]{9},1,1,out var buffer),"Missing final walker row.");
+            CheckRows(buffer,9);
+            var failed=owner.HoldReadback();
+            var older=owner.HoldReadback();
+            Action<bool>? complete=null;
+            owner.InspectFinal(done=>complete=done);
+            owner.End();
+            failed(true);
+            owner.InspectContext();
+            owner.InspectTail();
+            Check(owner.Pending>0 && complete==null,"Failed observer bypassed the final camera.");
+            owner.InspectionFrame=Time.frameCount+1;
+            Check(owner.Pending>0 && complete!=null && buffer.IsValid() && owner.Errors==1,
+                "A failed final observer was not retired without another submission.");
+            owner.InspectContext();
+            owner.InspectTail();
+            complete!(false);
+            Check(buffer.IsValid() && owner.Pending>0 && owner.TailMarkers==0,
+                "A late tail or retirement marker bypassed the outstanding observer.");
+            older(false);
+            Check(owner.Pending==0 && !buffer.IsValid(),"The last retired observer leaked its page.");
+        }
+
         private static void RecoverLastCamera()
         {
             using var owner=new RidgeMetalFrame();
@@ -161,6 +252,20 @@ namespace Crossing.Editor
             Transfers();
             LastReader();
             RecoverLastCamera();
+            FailedLastFrame();
+            var main=new GameObject("Walker primary control");
+            var mirror=new GameObject("Walker reflection control");
+            try
+            {
+                main.SetActive(false);
+                mirror.SetActive(false);
+                CameraContexts(main.AddComponent<Camera>(),mirror.AddComponent<Camera>());
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(mirror);
+                UnityEngine.Object.DestroyImmediate(main);
+            }
         }
 
         public static void Run()
@@ -168,7 +273,7 @@ namespace Crossing.Editor
             var tests=new RidgeMetalTableTests();
             tests.BufferBounds();
             tests.PersistentRowsAndReaders();
-            Debug.Log("Walker GPU table ranges, viewer cuts and last-reader retirement passed.");
+            Debug.Log("Walker GPU table ranges, frame-tail camera markers, viewer cuts and last-reader retirement passed.");
         }
     }
 }

@@ -13,6 +13,13 @@ namespace Crossing
     public static partial class Battlefield
     {
         [ThreadStatic] internal static int RouteCopies,RouteBuilds,RouteUses;
+        [ThreadStatic] internal static int SectorBuilds,SectorUses,PortalCount;
+        static partial void PortalVisits(int visits) => PortalCount+=visits;
+        static partial void SectorWork(bool built)
+        {
+            if(built) SectorBuilds++;
+            else SectorUses++;
+        }
         static partial void RouteCopied() => RouteCopies++;
         static partial void RouteGuided(bool built)
         {
@@ -23,6 +30,7 @@ namespace Crossing
         {
             recent=null;
             RouteCopies=RouteBuilds=RouteUses=0;
+            SectorBuilds=SectorUses=PortalCount=0;
         }
     }
 }
@@ -39,11 +47,12 @@ internal static class SharedRouteChecks
         try
         {
             Batches(map);
+            Sectors(map);
             Invalidation(map);
             Passages();
         }
         finally { Battlefield.ColdRoutes(); }
-        Console.WriteLine("PASS shared routes preserve forward ties, private stacks and authorized geometry");
+        Console.WriteLine("PASS sector corridors, exact retries, forward ties, private stacks and authorized geometry");
     }
 
     // No previous edges, paths or distance fields can help the reference.
@@ -99,6 +108,46 @@ internal static class SharedRouteChecks
         Pair("outside precision envelope",batch,i=>Battlefield.Route(-(double)(1L<<55)-i*16,0,
             X+100,0,null,map,repeated,halfX:0,halfY:0));
         Require(Battlefield.RouteUses==0,"Distance guidance applied beyond the forward precision envelope");
+    }
+
+    private static void Sectors(RidgeMap map)
+    {
+        // Use the production worker planner around the eastern cut. Price
+        // every portal visited by both corridor construction and searches.
+        const int count=RidgeFormation.RegionalMinimum;
+        Path Move(int i)=>Duel.FieldRoute(26000+i*.25,7000+i,49000+i,7000-i,map)
+            ?? throw new Exception("Missing eastern formation route");
+        int cold=0;
+        var orders=new Path[count];
+        for(int i=0;i<count;i++)
+        {
+            Battlefield.ColdRoutes();
+            orders[i]=Move(i);
+            cold+=Battlefield.PortalCount;
+        }
+        Battlefield.ColdRoutes();
+        for(int i=0;i<count;i++)
+            Require(Move(i).SequenceEqual(orders[i]),$"Sector changed formation route {i}");
+        Require(Battlefield.SectorBuilds==1 && Battlefield.SectorUses>1 && Battlefield.RouteCopies==0 &&
+            Battlefield.PortalCount<cold,"Distinct formation slots failed to save portal visits");
+
+        // Both turns lie outside even the sector-wide ellipse. A local
+        // failure must retry the entire graph, in forward order.
+        var wall=(X-8,-40000,X+8,35000);
+        var boxes=Enumerable.Repeat(wall,10).ToArray();
+        Path? Go(int i, RidgeMap board,int clearance=0,List<Box>? traffic=null) =>
+            Battlefield.Route(X-100-i,0,X+100+i,0,traffic,board,boxes,halfX:clearance,halfY:clearance);
+        Pair("unrestricted retry",8,i=>Go(i,map));
+        Require(Battlefield.SectorUses>0 && Go(8,map)?.Peek().Y==35008,
+            "Sector corridor became an authoritative exclusion");
+        int uses=Battlefield.SectorUses;
+        var parked=new List<Box>{(X-20,35000,X+20,35020)};
+        Require(Go(9,map,traffic:parked)!=null && Go(9,map,1)!=null &&
+            Go(9,map.WithPassages(0))!=null && Battlefield.SectorUses==uses,
+            "Traffic, larger clearance or another report inherited the old corridor");
+        Array.Fill(boxes,(X-8,-20,X+8,20));
+        Require(Go(10,map)?.Peek().Y==-28 && Battlefield.SectorUses==uses,
+            "Revised terrain reused a sector with no local turn");
     }
 
     private static void Invalidation(RidgeMap map)

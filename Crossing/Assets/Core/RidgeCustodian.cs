@@ -335,8 +335,10 @@ namespace Crossing
             foreach (var plan in clinicForecast)
                 if (plan.Site.Id == c.Id && plan.Site.Seat == c.Seat)
                 {
-                    c.Detail.Offline = c.GridHeld != 0;
-                    c.Detail.Partner = plan.Partner;
+                    var detail=c.Detail;
+                    detail.Offline = c.GridHeld != 0;
+                    detail.Partner = plan.Partner;
+                    c.Detail=detail;
                     return;
                 }
         }
@@ -579,7 +581,8 @@ namespace Crossing
             var terms = u.RepairTerms ?? Config;
             // Only an abandoned, empty light chassis can change hands. A fit
             // machine (or a full roster) gets moved away from the exit.
-            if (!AtRisk(other) || other.Cargo + other.AmmoPack + other.Scrap != 0 ||
+            if (!RidgeShelter.BelowTrigger(Config,other.Health,other.Maximum) ||
+                other.Cargo + other.AmmoPack + other.Scrap != 0 ||
                 other.Detail.Mode != FieldOp.None || CaptureCheck(u, other.Kind, terms) != Standby.Ready)
             {
                 RampMove(other, exit, false);

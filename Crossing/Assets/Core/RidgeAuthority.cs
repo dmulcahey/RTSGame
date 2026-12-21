@@ -35,7 +35,69 @@ namespace Crossing
         internal long Operation { get; private set; }
         internal long Revision { get; private set; }
         internal event Action<RidgePhase>? PhaseChanged;
-        internal void InvalidateDerived() => Revision++;
+        // A query epoch is deliberately broader than any one reader's inputs.
+        // Physical writes and roster edits have independent versions, so a
+        // new pickup, rally or queue entry need not invalidate a sensor.
+        private struct QueryDependencies
+        {
+            internal ulong Optics, Concealment;
+            internal WeaponProjection[]? North;
+            internal NorthTravel? Moving;
+        }
+        private QueryDependencies dependencies;
+
+        private readonly struct SensorStamp
+        {
+            private readonly Duel owner;
+            private readonly RidgeMap terrain;
+            private readonly int rules, active, tick;
+            private readonly ulong membership, position, vitality, optics;
+
+            internal SensorStamp(Duel game)
+            {
+                owner=game;
+                terrain=game.CurrentPassages;
+                rules=game.ConfigRevision;
+                active=game.ActiveMask;
+                tick=game.Tick;
+                membership=game.units.MembershipVersion;
+                position=game.units.Hot.PositionVersion;
+                vitality=game.units.Hot.VitalVersion;
+                optics=game.dependencies.Optics;
+            }
+
+            internal bool Matches(Duel game) => Matches(game,game.units.Hot.PositionVersion);
+
+            // Only the ordered travel journal may account for a later write.
+            internal bool Matches(Duel game,ulong recordedPosition) => owner==game && tick==game.Tick &&
+                optics==game.dependencies.Optics && rules==game.ConfigRevision &&
+                active==game.ActiveMask && membership==game.units.MembershipVersion &&
+                position==recordedPosition && vitality==game.units.Hot.VitalVersion &&
+                terrain==game.CurrentPassages;
+        }
+
+        // Explicit fixture edits, restoration and replacement can change
+        // visibility without a command or an intervening simulation tick.
+        internal void InvalidateDerived()
+        {
+            Revision++;
+            dependencies.Optics++;
+        }
+
+        // Called by the direct writer and by execution of queued legs.
+        // A scout can start or stop scanning while its centre stays put.
+        // Signal changes also have a roster version, including script edits.
+        private void FinishDependencies(int seat,Directive order,bool accepted,Unit? scanner,bool queued,bool localSight)
+        {
+            if(!accepted || queued) return;
+            if(scanner!=null || order.Action==Maneuver.Face) dependencies.Concealment++;
+            if(localSight || order.Action is Maneuver.Signal or Maneuver.Face or Maneuver.Pause or
+                Maneuver.Step or Maneuver.Train or Maneuver.CancelJob or Maneuver.Maintain or
+                Maneuver.RallyNode) return;
+            // Unclassified orders, including deployment and scope changes,
+            // must reestablish sensor eligibility before another query.
+            dependencies.Optics++;
+        }
         internal bool SameFixture(Duel other) => map == other.map &&
             layout.Fingerprint == other.layout.Fingerprint && layout.WorldScale == other.layout.WorldScale &&
             layout.FreePlacement == other.layout.FreePlacement &&
@@ -58,10 +120,19 @@ namespace Crossing
             if (sightings != null && (phase is RidgePhase.Command or RidgePhase.Clock))
                 CheckSkippedSightings();
             // A quiet field may skip the next grid build entirely.
-            if(Phase==RidgePhase.Travel) candidates?.ReleasePassengers();
+            if(Phase==RidgePhase.Travel)
+            {
+                candidates?.ReleasePassengers();
+                dependencies.Moving?.End();
+            }
             long previous=Revision;
+            // The phase writer owns temporary rows. Origin and contact
+            // validity are independent of that scratch lifetime. Recheck
+            // after pursuit, combat and works, study and standing orders.
+            if(phase is RidgePhase.Travel or RidgePhase.Work or RidgePhase.Intents or RidgePhase.FinalObservation ||
+                phase==RidgePhase.Idle && Phase!=RidgePhase.Command) dependencies.Optics++;
             Phase = phase;
-            InvalidateDerived();
+            Revision++;
             if (phase==RidgePhase.Command || sameOrigins) candidates?.CarryOrigins(previous,Revision);
             PhaseChanged?.Invoke(phase);
         }
@@ -90,7 +161,9 @@ namespace Crossing
             private readonly int seat;
             private int tick, through;
             private long operation, serial;
-            private Dictionary<int,(int Owner,Hull Kind,long Serial,int Since,int After)> current = new(), next = new();
+            // One-based observer slot, local to this viewer. A different
+            // viewer may have overwritten the grid hint for the same actor.
+            private Dictionary<int,(int Owner,Hull Kind,long Serial,int Since,int After,int Observer)> current = new(), next = new();
 
             internal Sightings(int seat) => this.seat = seat;
 
@@ -169,9 +242,18 @@ namespace Crossing
                 if (!game.layout.FreePlacement || game.BothReady)
                 {
                     foreach (var entry in current)
-                        if (game.Find(entry.Key) is Unit actor && actor.Seat == entry.Value.Owner &&
-                            actor.Kind == entry.Value.Kind && game.Disclosed(seat,actor,eyes))
-                            next.Add(entry.Key,entry.Value);
+                    {
+                        var seen=entry.Value;
+                        if(game.Find(entry.Key) is not Unit actor || actor.Seat!=seen.Owner ||
+                            actor.Kind!=seen.Kind) continue;
+                        // A stale or reused slot can only change search order.
+                        // Disclosed still validates the live eye, geometry,
+                        // range and concealment, then falls back on a miss.
+                        if(seen.Observer!=0) eyes.Grid?.ResumeHint(actor.Id,seen.Observer);
+                        if(!game.Disclosed(seat,actor,eyes)) continue;
+                        seen.Observer=eyes.Grid?.ObserverHint(game,seat,actor) ?? 0;
+                        next.Add(entry.Key,seen);
+                    }
 
                     // A first volley can be the only disclosure before the
                     // next order or tick. Keep its visible endpoints under
@@ -191,23 +273,24 @@ namespace Crossing
             {
                 if (id > 0 && !next.ContainsKey(id) && game.Find(id) is Unit actor &&
                     actor.Seat != seat && game.Disclosed(seat,actor,eyes))
-                    next.Add(id,(actor.Seat,actor.Kind,0,game.Tick,through));
+                    next.Add(id,(actor.Seat,actor.Kind,0,game.Tick,through,
+                        eyes.Grid?.ObserverHint(game,seat,actor) ?? 0));
             }
 
             internal void Publish(Duel game,DuelView report)
             {
-                foreach (var actor in report.Units)
+                var rows=report.Selection;
+                for(int i=0;i<rows.Count;i++)
                 {
+                    var actor=rows.At(i);
                     if (actor.Seat == seat) continue;
                     // A captured actor can retain both its ID and hull.
                     // Never attach its former owner's event history.
                     if (!current.TryGetValue(actor.Id,out var seen) || seen.Owner != actor.Seat || seen.Kind != actor.Kind)
-                        seen = (actor.Seat,actor.Kind,0,report.Tick,through);
+                        seen = (actor.Seat,actor.Kind,0,report.Tick,through,0);
                     // An endpoint lost before publication consumes no serial.
                     if (seen.Serial == 0) seen.Serial = checked(++serial);
-                    actor.Sighting = seen.Serial;
-                    actor.SeenFrom = seen.Since;
-                    actor.SeenAfter = seen.After;
+                    rows.Stamp(i,seen.Serial,seen.Since,seen.After);
                     next.Add(actor.Id,seen);
                 }
                 Commit(game);

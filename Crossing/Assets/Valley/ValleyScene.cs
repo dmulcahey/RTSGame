@@ -1259,7 +1259,7 @@ namespace Crossing
                 if (chart==null || state==null || publicMap==null) { BindStreets(RidgeMap.Reference);return; }
                 chartSeat=state.Seat;
                 chartPaired=state.Paired;
-                chartParticipants=(RidgeIdentity[])state.Participants.Clone();
+                chartParticipants=state.Participants.ToArray();
                 if (homes.Length!=state.SeatCount)
                 {
                     homes=new GameObject?[state.SeatCount];

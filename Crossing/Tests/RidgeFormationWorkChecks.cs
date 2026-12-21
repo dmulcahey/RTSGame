@@ -8,6 +8,49 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal static void ScratchChecks()
+        {
+            var game=CapacityGame(solo:false);
+            game.CheckDetourScratch();
+            var view=game.View(0);
+            int count=RidgeFormation.RegionalMinimum*16;
+            var team=Enumerable.Range(1,count).Select(i=>new Contact(view.Layout.Scale)
+                { Id=i,Seat=0,Kind=Hull.Worker,Health=1 }).ToArray();
+            // Interleave idle reservations and reverse report order. A blocked
+            // aim exercises the complete repair queue without terrain noise.
+            var rows=team.SelectMany(c=>new[]{c,new Contact(view.Layout.Scale)
+                { Id=count+c.Id,Seat=0,Kind=Hull.Worker,Health=1 }}).Reverse().ToArray();
+            view.Units=rows;
+            RidgeFormation.Result Prepare(Contact[] selected) =>
+                RidgeFormation.Prepare(view,selected,int.MinValue/2,0,RidgeFormation.DefaultPitch);
+            bool Rejected(params Contact[] selected)
+            {
+                try { Prepare(selected); return false; }
+                catch(ArgumentException) { return true; }
+            }
+            Require(Rejected(team[0],team[0]) && Rejected(new Contact(view.Layout.Scale)
+                { Id=team[0].Id,Seat=0,Kind=Hull.Worker,Health=1 }),"Accepted repeated or stale membership");
+            long least=long.MaxValue;
+            for(int trial=0;trial<4;trial++)
+            {
+                var pool=System.Buffers.ArrayPool<bool>.Shared;
+                var dirty=pool.Rent(rows.Length);
+                Array.Fill(dirty,true);
+                pool.Return(dirty);
+                long start=GC.GetAllocatedBytesForCurrentThread();
+                var plan=Prepare(team);
+                long bytes=GC.GetAllocatedBytesForCurrentThread()-start;
+                if(trial>0) least=Math.Min(least,bytes);
+                Require(plan.Assigned.Count==0 && plan.Unassigned.SequenceEqual(Enumerable.Range(1,count)) &&
+                    plan.Probes<12L*count,"Poisoned formation selection or repair rows changed work or outcome");
+            }
+            // Allow the result's member capacity, refusal IDs, and one more
+            // member buffer for dictionaries and runtime variation.
+            long budget=(2*System.Runtime.CompilerServices.Unsafe.SizeOf<Member>()+sizeof(int))*(long)count;
+            Require(least<=budget,$"Warmed formation preparation used {least} bytes, budget {budget}");
+            Console.WriteLine($"PASS scratch detour overlap and unwind, {count} prepared refusals {least}/{budget} bytes");
+        }
+
         private static void FormationStorage(RidgeScaleSnapshot scale,int pitch)
         {
             // One-based links must keep both endpoints. Four total rows put
@@ -60,6 +103,7 @@ namespace Crossing
 
         private static void FormationWork(RidgeScaleSnapshot scale,int pitch)
         {
+            ScratchChecks();
             FormationStorage(scale,pitch);
             // On the same crowded workload, allow region edges to cost extra
             // but reject a return to scanning all pairs (roughly 4x per doubling).

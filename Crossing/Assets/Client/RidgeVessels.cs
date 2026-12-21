@@ -395,7 +395,7 @@ namespace Crossing
                 // one snapshot. Use a short tolerance on the occupied axis,
                 // never an order, a rig animation or a remembered structure.
                 if(v.Layout.Coast is not RidgeCoast coast) return false;
-                foreach(var dock in v.Units)
+                foreach(var dock in v.Contacts)
                 {
                     if(dock.Kind!=Hull.Dock || dock.Seat!=boat.Seat || dock.BuildTicks!=0 ||
                         dock.Health<=0 || !coast.TryDock(dock.X,dock.Y,out var site,heading:dock.Heading)) continue;

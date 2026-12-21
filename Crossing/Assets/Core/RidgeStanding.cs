@@ -232,10 +232,66 @@ namespace Crossing
             return !RidgeVisible(seat,site.X,site.Y) || remaining[id]>0;
         }
 
+        // Final observation usually left this exact cut for standing orders.
+        // During commands and work, index a cold cut only if a second request
+        // arrives before the roster, pose or eligibility changes. Other passes
+        // may own bookings, collision rows or a live volley.
+        private SensorStamp pendingThreat;
+        private CandidateGrid? ThreatIndex()
+        {
+            if(Phase is not (RidgePhase.Standing or RidgePhase.Command or RidgePhase.Work) ||
+                !BothReady || !layout.WorldScale || units.Count<CandidateGrid.MinRoster ||
+                !FitsCandidateGrid(units.Count) || candidates?.Sensors==false) return null;
+            if(candidates!=null && candidates.SharedOrigins(this)) return candidates;
+            if(Phase!=RidgePhase.Standing && !pendingThreat.Matches(this))
+            {
+                pendingThreat=new SensorStamp(this);
+                return null;
+            }
+            var index=candidates??=new CandidateGrid();
+            index.BuildSensors(this,null);
+            return index;
+        }
+
+        // A weapon may reach the route from a rotated face. Project every
+        // public hull on this map's scale, independent of private actor tuning.
+        private RidgeConfig? threatRules;
+        private int threatRadius;
+        private int ThreatRadius()
+        {
+            if(threatRules==Config) return threatRadius;
+            threatRadius=0;
+            for(Hull h=Hull.Base;h<=RidgeDesigns.Last;h++)
+                if(Config.Damage(h)>0)
+                    threatRadius=Math.Max(threatRadius,Config.Reach(h)+RidgeBody.Bound(h,Scale));
+            threatRules=Config;
+            return threatRadius;
+        }
+
+        partial void CountThreatCandidate();
         private bool Threat(int seat,int x,int y)
         {
-            foreach(var enemy in units)
+            var index=ThreatIndex();
+            using var origins=new RidgeCapacity.Scratch<uint>(index?.Words ?? 0);
+            return Threat(seat,x,y,new MapSight(index,origins.Items));
+        }
+
+        private bool Threat(int seat,int x,int y,MapSight eyes)
+        {
+            // Local disclosure can issue another query on the same grid.
+            // Keep its caller-owned rows separate from the weapon selection.
+            var index=eyes.Grid;
+            var scan=new CandidateRows(default,units.Count);
+            if(index!=null)
             {
+                var rows=index.Selection();
+                index.Targets(rows,x,y,ThreatRadius());
+                scan=new CandidateRows(rows,units.Count,index.ExcludeOwner(seat));
+            }
+            for(int i=scan.Next();i>=0;i=scan.Next())
+            {
+                CountThreatCandidate();
+                var enemy=units[i];
                 if(enemy.Seat==seat || enemy.BuildTicks!=0 || enemy.Health<=0) continue;
                 if(!layout.WorldScale)
                 {
@@ -248,7 +304,7 @@ namespace Crossing
                 int reach=Config.Reach(enemy.Kind);
                 int bound=reach+RidgeBody.Bound(enemy.Kind,Scale);
                 if(Math.Abs(enemy.MapX-x)>bound || Math.Abs(enemy.MapY-y)>bound ||
-                    !RidgeVisible(seat,enemy)) continue;
+                    !Disclosed(seat,enemy,eyes)) continue;
                 if(CombatBody(enemy).To(RidgeBody.Point(x,y)).Within(TravelFor(seat),reach)) return true;
             }
             return false;
@@ -260,7 +316,10 @@ namespace Crossing
         private bool SafeTrip(Unit u,Stack<(int X,int Y)>? path,int x,int y)
         {
             if(path==null) return false;
-            if(Threat(u.Seat,x,y)) return false;
+            var index=ThreatIndex();
+            using var origins=new RidgeCapacity.Scratch<uint>(index?.Words ?? 0);
+            var eyes=new MapSight(index,origins.Items);
+            if(Threat(u.Seat,x,y,eyes)) return false;
             var map=PassagePlan(u.Seat,x,y);
             foreach(var point in path)
             {
@@ -272,7 +331,7 @@ namespace Crossing
                 for(int k=1;k<=n;k++)
                 {
                     int a=x+(int)(dx*k/n), b=y+(int)(dy*k/n);
-                    if(!RidgeVisible(u.Seat,a,b) || Threat(u.Seat,a,b)) return false;
+                    if(!SeesPoint(u.Seat,a,b,eyes) || Threat(u.Seat,a,b,eyes)) return false;
                 }
                 x=point.X; y=point.Y;
             }
@@ -357,11 +416,14 @@ namespace Crossing
             int radius=FieldSight(worker);
             int bestId=-1;
             double best=double.MaxValue;
-            var supply=SeekResupply(worker,jobs);
+            var supply=SeekResupply(worker,jobs,radius);
             if(supply==Standby.Ready) return Standby.Ready;
             Standby held=supply??Standby.NoWork;
-            foreach(var target in jobs.Damaged)
+            var scan=jobs.NearbyDamage(this,worker,radius);
+            for(int i=scan.Next();i>=0;i=scan.Next())
             {
+                CountServiceCandidate();
+                var target=jobs.Damaged[i];
                 if(!Repairable(worker,target) || Distance2(target,worker.PostX,worker.PostY)>(long)radius*radius) continue;
                 if(jobs.Repairs.Contains(target.Id)) continue;
                 double d=Distance2(worker,target.X,target.Y);
@@ -378,8 +440,11 @@ namespace Crossing
         private void StandingStep()
         {
             ServiceJobs? jobs=null;
-            foreach(var u in units)
+            var posts=dueWork.Select(this,RidgePhase.Standing);
+            for(int i=posts.Next();i>=0;i=posts.Next())
             {
+                DueVisit(RidgePhase.Standing);
+                var u=units[i];
                 if(u.BuildTicks>0 || u.Health<=0 || (u.Duty==Duty.Off && u.Maintain==0) || Tick<u.CheckAt) continue;
                 u.CheckAt=Tick+Math.Max(1,Rate/2);
                 if(u.Duty!=Duty.Service || u.Maintain>0) jobs?.ForgetDanger();

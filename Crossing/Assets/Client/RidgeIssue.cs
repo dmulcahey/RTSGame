@@ -344,7 +344,7 @@ namespace Crossing
             {
                 void Next()
                 {
-                    int i=Array.FindIndex(v.Units,u=>u.Id==draft.Subject);
+                    int i=v.Units.FindIndex(u=>u.Id==draft.Subject);
                     draft.Subject=v.Units[(i+1)%v.Units.Length].Id;
                     draft.Test=IssueTest.Actor;
                 }

@@ -491,7 +491,7 @@ namespace Crossing
             Array.Clear(leads,0,leads.Length);
             if(leads.Length!=view.SeatCount) leads=new int[view.SeatCount];
             bool continuous=view.Layout.WorldScale && latest!=null && view.Tick-latest.Tick<=Track.History;
-            foreach (var unit in view.Units)
+            foreach (var unit in view.Contacts)
             {
                 // A casualty can still be in the report for event resolution.
                 // It cannot supply a pick or a track for a later use of its ID.

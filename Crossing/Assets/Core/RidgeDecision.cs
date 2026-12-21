@@ -20,7 +20,8 @@ namespace Crossing
                 internal readonly Contact? Base, Depot, Unfinished;
                 internal readonly int Works;
                 internal readonly bool Dock;
-                private readonly HashSet<int>? boarding, harvesting;
+                private readonly HashSet<int>? harvesting;
+                private readonly Dictionary<int,int>? boarding;
                 internal RidgeRecruitment Roster;
                 internal int Alloy, Rare;
                 private readonly Func<int,Directive,bool> submit;
@@ -71,7 +72,11 @@ namespace Crossing
                             if(c.BuildTicks==0) Works++;
                         }
                         if(c.Kind==Hull.Dock && c.BuildTicks==0) Dock=true;
-                        if(c.BoardingId>0) (boarding??=new HashSet<int>()).Add(c.BoardingId);
+                        if(c.BoardingId>0)
+                        {
+                            boarding??=new Dictionary<int,int>();
+                            boarding[c.BoardingId]=Boarders(c.BoardingId)+1;
+                        }
                         if(c.Kind==Hull.Skimmer && c.NodeId>=0) (harvesting??=new HashSet<int>()).Add(c.NodeId);
                         if(c.Kind==Hull.Base) Base??=c;
                         if(c.Kind==Hull.Depot) Depot??=c;
@@ -123,8 +128,55 @@ namespace Crossing
                 internal Contact? Own(int id) =>
                     View.ReportedContact(id) is Contact c && c.Seat==View.Seat ? c : null;
 
-                internal bool Boarding(int host) => boarding?.Contains(host)==true;
+                private int Boarders(int host) =>
+                    boarding!=null && boarding.TryGetValue(host,out int count) ? count : 0;
+
+                internal bool Boarding(int host) => Boarders(host)>0;
+
                 internal bool Harvesting(int node) => harvesting?.Contains(node)==true;
+
+                private enum Shelter : byte { Unknown, Closed, Open }
+
+                // Reservations, host safety and doors are fixed for this report.
+                // Rejections try the next worker, still in contact order. No
+                // command may redirect a worker to a second choice mid-plan.
+                internal Contact? ShelterWorker(Func<Contact,int,bool> doorsSafe,Func<int,Directive,bool> apply)
+                {
+                    if(Producers.Length==0 || Workers.Length==0) return null;
+                    using var checks=new RidgeCapacity.Scratch<Shelter>(Producers.Length);
+                    var ready=checks.Items;
+                    ready.Clear();
+                    long sight=Squared(RidgeAdvance.Sight(View,Hull.Worker));
+                    foreach(var worker in Workers)
+                    {
+                        if(worker.Cargo!=0 || worker.State is Work.Build or Work.Repair or Work.Salvage) continue;
+                        long best=long.MaxValue;
+                        Contact? choice=null;
+                        for(int i=0;i<Producers.Length;i++)
+                        {
+                            if(ready[i]==Shelter.Closed) continue;
+                            var c=Producers[i];
+                            long d=Distance(worker,c.X,c.Y);
+                            if(d>sight || d>=best) continue;
+                            if(ready[i]==Shelter.Unknown)
+                            {
+                                // The controller avoids manned defence posts even
+                                // when the host would accept a manual order.
+                                bool open=!c.HoldPost && !c.Evacuating && !c.BlockedExit &&
+                                    RidgeShelter.Available(View,c,View.Residents.Length==0 ? 0 : Occupants[c.Id].Count(),
+                                        Boarders(c.Id))>0 &&
+                                    !UnderFire(c.X,c.Y) && doorsSafe(c,0);
+                                ready[i]=open ? Shelter.Open : Shelter.Closed;
+                                if(!open) continue;
+                            }
+                            best=d;
+                            choice=c;
+                        }
+                        if(choice!=null && UnderFire(worker.X,worker.Y) &&
+                            apply(View.Seat,new Directive(Maneuver.Shelter,worker.Id,choice.Id))) return worker;
+                    }
+                    return null;
+                }
 
                 // These lookups live only for this decision. A second report on
                 // the same tick can change visibility, cargo or passengers.

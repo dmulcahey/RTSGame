@@ -474,7 +474,7 @@ namespace Crossing
             {
                 // A full private plan or failed send supplies a specific reason.
                 if ((message,until)==priorNotice)
-                    Notice(order.Action==Maneuver.March && Array.Exists(v.Units,u=>u.Seat==v.Seat &&
+                    Notice(order.Action==Maneuver.March && v.Units.Exists(u=>u.Seat==v.Seat &&
                         selected.Contains(u.Id) && RidgeConvoy.Large(u.Kind)) ?
                         "No clear route. Check the crossing width and space around the destination." :
                         "No orders sent. Check the selection and target.");

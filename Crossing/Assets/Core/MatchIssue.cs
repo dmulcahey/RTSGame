@@ -241,7 +241,7 @@ namespace Crossing
             seed = source.Seed.GetValueOrDefault();
             var selection = new HashSet<int>(selected);
             selected = v.Units.Where(c => c.Seat == viewer && selection.Contains(c.Id)).Select(c => c.Id).ToArray();
-            subject = Array.Find(v.Units, c => c.Id == inspected);
+            subject = v.Units.Find(c => c.Id == inspected);
             inspected = subject?.Id ?? 0;
             contacts = v.Units.Select(c => new Observation { id=c.Id, seat=c.Seat, kind=c.Kind.ToString(),
                 x=c.X, y=c.Y, health=c.Health }).ToArray();

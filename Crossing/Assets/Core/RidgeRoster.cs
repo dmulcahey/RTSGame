@@ -13,20 +13,50 @@ namespace Crossing
         // stay addressable until the casualty pass removes them.
         private sealed class ActorRoster : IReadOnlyList<Unit>
         {
-            private List<Unit> ordered = new();
             // The normal opening is faster with a short ordered scan. Keep
             // that path until the live field can amortize dictionary upkeep.
             internal const int IndexFrom = 32;
-            private Dictionary<int,Unit>? byId;
+            private Dictionary<int,ActorKey>? byId;
+            internal readonly ActorColumns Hot;
+            internal readonly ParkedActor Staging=new();
+            internal ulong MembershipVersion, SignalVersion;
             private bool scanOnly;
 
-            public int Count => ordered.Count;
-            public Unit this[int index] => ordered[index];
-            public List<Unit>.Enumerator GetEnumerator() => ordered.GetEnumerator();
+            public int Count => Hot.Count;
+            public Unit this[int index] => Hot.At(Hot.RosterRow(index));
+            public Enumerator GetEnumerator() => new Enumerator(this);
             IEnumerator<Unit> IEnumerable<Unit>.GetEnumerator() => GetEnumerator();
             IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
-            internal bool Exists(Predicate<Unit> match) => ordered.Exists(match);
-            internal Unit? Find(Predicate<Unit> match) => ordered.Find(match);
+            internal bool Exists(Predicate<Unit> match) => Find(match)!=null;
+
+            internal Unit? Find(Predicate<Unit> match)
+            {
+                foreach(var actor in this) if(match(actor)) return actor;
+                return null;
+            }
+
+            internal struct Enumerator : IEnumerator<Unit>
+            {
+                private readonly ActorRoster roster;
+                private readonly ulong version;
+                private int index;
+                internal Enumerator(ActorRoster roster)
+                {
+                    this.roster=roster;
+                    version=roster.MembershipVersion;
+                    index=-1;
+                }
+                public Unit Current => roster[index];
+                object IEnumerator.Current => Current;
+                public bool MoveNext()
+                {
+                    if(version!=roster.MembershipVersion)
+                        throw new InvalidOperationException("Actor membership changed during enumeration.");
+                    return ++index<roster.Count;
+                }
+                public void Reset() => throw new NotSupportedException();
+                public void Dispose() { }
+            }
             internal int Indexed => byId?.Count ?? 0;
 
             // Kind and seat are fixed at creation. Keep ordered references,
@@ -42,7 +72,12 @@ namespace Crossing
 
                 private CandidateGrid? signals;
                 private bool placed;
-                private long signalRevision;
+                // Only the emitter membership and positions enter the grid.
+                // Range, life and precise disclosure are checked on use.
+                internal void Moved() => placed=false;
+#if CROSSING_CHECKS
+                internal int SignalBuilds;
+#endif
 
                 // A single invalidation covers an entire batch of starts or stops.
                 internal void Signal() => changed=true;
@@ -51,10 +86,12 @@ namespace Crossing
                 {
                     if(emitters.Count<CandidateGrid.MinRoster || !FitsCandidateGrid(emitters.Count)) return null;
                     signals??=new CandidateGrid();
-                    if(!placed || signalRevision!=game.Revision)
+                    if(!placed)
                     {
-                        signals.BuildSignals(game,emitters);
-                        signalRevision=game.Revision;
+                        signals.BuildPoints(game,emitters);
+#if CROSSING_CHECKS
+                        ++SignalBuilds;
+#endif
                         placed=true;
                     }
                     return signals;
@@ -97,7 +134,11 @@ namespace Crossing
             }
 
             private readonly Team[] teams;
-            internal ActorRoster(int count) => teams=new Team[count];
+            internal ActorRoster(int count)
+            {
+                Hot=new ActorColumns(this);
+                teams=new Team[count];
+            }
             private bool grouped;
 
             // Survey geometry and utility allocation must keep the original
@@ -115,7 +156,7 @@ namespace Crossing
             {
                 if(grouped) return;
                 for(int i=0;i<teams.Length;i++) teams[i]??=new Team();
-                foreach(var actor in ordered) Include(actor);
+                foreach(var actor in this) Include(actor);
                 grouped=true;
             }
 
@@ -125,8 +166,15 @@ namespace Crossing
                 return teams[seat];
             }
 
+            internal void SignalMoved(Unit actor)
+            {
+                SignalVersion++;
+                if(grouped) teams[actor.Seat].Moved();
+            }
+
             internal void SignalChanged(Unit actor)
             {
+                SignalVersion++;
                 if(grouped) teams[actor.Seat].Signal();
             }
 
@@ -153,16 +201,17 @@ namespace Crossing
                 int moving=0;
                 // Prepend in reverse so the first eligible guard to wake
                 // is still the first in roster order, independent of Tick.
-                for(int i=ordered.Count-1;i>=0;i--)
+                for(int i=Count-1;i>=0;i--)
                 {
-                    var actor=ordered[i];
+                    int row=Hot.RosterRow(i);
                     if(!origins.IsEmpty)
                     {
-                        origins[i]=(actor.X,actor.Y);
-                        if(actor.Path?.Count>0) ++moving;
+                        origins[i]=(Hot.X[row],Hot.Y[row]);
+                        if(Hot.At(row).Path?.Count>0) ++moving;
                     }
-                    if(actor.EscortId>0) Link(screens,actor.EscortId,i);
-                    if(actor.State==Work.Board && actor.Receiver>0) Link(arrivals,actor.Receiver,i);
+                    int guard=Hot.EscortId[row];
+                    if(guard>0) Link(screens,guard,i);
+                    if(Hot.State[row]==Work.Board && Hot.Receiver[row]>0) Link(arrivals,Hot.Receiver[row],i);
                 }
                 return moving;
             }
@@ -181,14 +230,14 @@ namespace Crossing
             {
                 var row=links[link-1];
                 link=row.Next;
-                return ordered[row.Index];
+                return this[row.Index];
             }
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             internal Unit? Scan(int id)
             {
                 if (id > 0)
-                    foreach (var u in ordered)
+                    foreach (var u in this)
                         if (u.Id == id) return u;
                 return null;
             }
@@ -198,9 +247,9 @@ namespace Crossing
             {
                 if (byId == null) return Scan(id);
                 if (id <= 0) return null;
-                byId.TryGetValue(id, out var actor);
+                Unit? actor=byId.TryGetValue(id,out var key) ? Hot.Resolve(key) : null;
 #if CROSSING_ROSTER_SHADOW
-                if (actor != Scan(id) || byId.Count != ordered.Count)
+                if (actor != Scan(id) || byId.Count != Count)
                     throw new InvalidOperationException($"Roster mismatch for actor {id}.");
 #endif
                 return actor;
@@ -208,46 +257,57 @@ namespace Crossing
 
             internal void Add(Unit actor)
             {
-                if (actor.Id <= 0 || (byId != null ? !byId.TryAdd(actor.Id,actor) : Scan(actor.Id) != null))
+                if (!actor.Detached || actor.Id<=0 || (uint)actor.Seat>=(uint)teams.Length ||
+                    (byId!=null ? byId.ContainsKey(actor.Id) : Scan(actor.Id)!=null))
                     throw new InvalidOperationException($"Invalid or duplicate actor {actor.Id}.");
-                ordered.Add(actor);
+                Hot.Add(actor);
+                Staging.Values=default;
+                MembershipVersion++;
                 if(grouped) Include(actor);
-                if (ordered.Count == IndexFrom && !scanOnly) Rebuild();
+                if(byId!=null) byId.Add(actor.Id,actor.Key);
+                else if(Count==IndexFrom && !scanOnly) Rebuild();
             }
 
             internal bool Remove(Unit actor)
             {
-                if (!ordered.Remove(actor)) return false;
+                if(Hot.Resolve(actor.Key)!=actor) return false;
+                Hot.Remove(actor);
+                MembershipVersion++;
                 Ungroup();
-                if (ordered.Count < IndexFrom) byId = null;
-                else if (byId != null && !byId.Remove(actor.Id)) UseScan();
+                if(Count<IndexFrom) byId=null;
+                else if(byId!=null && !byId.Remove(actor.Id)) UseScan();
                 return true;
             }
 
             internal void Clear()
             {
-                ordered.Clear();
+                if(Count!=0) MembershipVersion++;
+                Hot.Clear();
                 Ungroup();
-                byId = null;
+                byId=null;
             }
 
-            internal int RemoveAll(Predicate<Unit> match)
+            // Boarding and tests can reattach detached actors. Casualties
+            // retire permanently, without allocating a row for each death.
+            internal int RemoveAll(Predicate<Unit> match) => Compact(match);
+            internal int RetireDead() => Compact(null);
+
+            private int Compact(Predicate<Unit>? match)
             {
-                int removed = ordered.RemoveAll(match);
-                if(removed!=0)
-                {
-                    Ungroup();
-                    if(byId!=null) Rebuild();
-                }
+                int removed=Hot.Compact(match);
+                if(removed==0) return 0;
+                MembershipVersion++;
+                Ungroup();
+                if(byId!=null) Rebuild();
                 return removed;
             }
 
             private void Rebuild()
             {
-                if (scanOnly || ordered.Count < IndexFrom) { byId = null; return; }
-                byId ??= new Dictionary<int,Unit>(ordered.Count);
+                if (scanOnly || Count < IndexFrom) { byId = null; return; }
+                byId ??= new Dictionary<int,ActorKey>(Count);
                 byId.Clear();
-                foreach (var actor in ordered) byId.Add(actor.Id,actor);
+                foreach (var actor in this) byId.Add(actor.Id,actor.Key);
             }
 
             internal void UseScan()
@@ -260,11 +320,19 @@ namespace Crossing
             // new list so a failed actor definition cannot detach old IDs.
             internal void Transfer(MatchStream stream, Func<Unit,Unit> transfer, int limit)
             {
-                if (!stream.Reading) { stream.List(ordered,transfer,limit); return; }
+                if(!stream.Reading)
+                {
+                    stream.Count(Count,limit);
+                    foreach(var actor in this) transfer(actor);
+                    return;
+                }
                 var rows = new List<Unit>();
                 stream.List(rows,transfer,limit);
+                Hot.Reserve(rows.Count);
+                Hot.Clear();
                 Ungroup();
-                ordered = rows;
+                foreach(var row in rows) Hot.Add(row);
+                MembershipVersion++;
                 Rebuild();
             }
         }

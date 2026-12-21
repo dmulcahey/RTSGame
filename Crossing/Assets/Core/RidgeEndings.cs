@@ -206,7 +206,7 @@ namespace Crossing
                 if (u.Kind == Hull.Base && sides[seat] == Side.FarShore && ColdShop(seat))
                 {
                     var report = RidgeView(seat);
-                    var hq = Array.Find(report.Units, c => c.Id == u.Id);
+                    var hq = report.Units.Find(c => c.Id == u.Id);
                     if (hq != null && RidgeActions.Need(report, hq, FieldOp.Recover, 0) == "") return true;
                 }
                 var producer = new RidgeProducer(u.Kind, u.Id, 0, true);
@@ -233,7 +233,7 @@ namespace Crossing
                 rare[seat] < Config.RareCost(Hull.Heavy) + Config.ProjectRare(siege) ||
                 grid[seat].ComputeSupply < Config.StudyCompute) return false;
             var plan = RidgeView(seat);
-            var lab = Array.Find(plan.Units, c => c.Seat == seat && c.Kind == Hull.Depot && c.BuildTicks == 0);
+            var lab = plan.Units.Find(c => c.Seat == seat && c.Kind == Hull.Depot && c.BuildTicks == 0);
             if (lab == null) return false;
             plan.Stock -= Config.Price(Hull.Heavy);
             plan.Rare -= Config.RareCost(Hull.Heavy);

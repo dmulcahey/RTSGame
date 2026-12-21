@@ -162,7 +162,7 @@ namespace Crossing
             internal static void React(DuelView view, Func<int, Directive, bool> apply)
             {
                 int seat = view.Seat;
-                var intruders = Array.FindAll(view.Units, c => view.Hostile(c.Seat) && HomeBank(view.BankOf(seat), c.X) &&
+                var intruders = view.Units.FindAll(c => view.Hostile(c.Seat) && HomeBank(view.BankOf(seat), c.X) &&
                     RidgeStats.Mobile(c.Kind) && RidgeStanding.Armed(c.Kind) && !RidgeStats.Marine(c.Kind));
                 if (intruders.Length == 0) return;
                 var search=new FireSearch();
@@ -239,25 +239,8 @@ namespace Crossing
                         DoorsSafe(host, view.Config.Speed(resident.Kind, view.Own) * ChaseSeconds))
                         apply(seat, new Directive(Maneuver.Evacuate, host.Id, resident.Id));
                 }
-                if (raid)
-                {
-                    // Protect one exposed empty crew per decision. The same
-                    // snapshot still shows it outside until the next update.
-                    foreach (var w in workers)
-                    {
-                        if (w.Cargo != 0 || w.State is Work.Build or Work.Repair or Work.Salvage ||
-                            !Exposed(w.X, w.Y)) continue;
-                        var refuge = ours.Where(c => ReadyWorks(c) && !c.HoldPost && !c.Evacuating && !c.BlockedExit &&
-                            c.Health * 100 >= c.Maximum * view.Config.EvacPercent &&
-                            Distance(w, c.X, c.Y) <= Squared(RidgeAdvance.Sight(view,w.Kind)) &&
-                            !Exposed(c.X, c.Y) && DoorsSafe(c) &&
-                            view.Residents.Count(r => r.Host == c.Id) + ours.Count(a => a.BoardingId == c.Id) < view.Config.Bunks)
-                            .OrderBy(c => Distance(w, c.X, c.Y)).FirstOrDefault();
-                        if (refuge == null || !apply(seat, new Directive(Maneuver.Shelter, w.Id, refuge.Id))) continue;
-                        workers = Array.FindAll(workers, c => c != w);
-                        break;
-                    }
-                }
+                if (raid && plan.ShelterWorker(DoorsSafe,apply) is Contact sheltered)
+                    workers=Array.FindAll(workers,c=>c!=sheltered);
                 bool OverrunAt(int x, int y)
                 {
                     int attackers=0;

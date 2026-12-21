@@ -56,8 +56,8 @@ namespace Crossing.Editor
                 Assert.IsTrue(game.Apply(seat,new Directive(Maneuver.Commit,1)));
             game.Step();
             var report=game.View(0);
-            var lead=Array.Find(report.Units,c=>c.Seat==1 && c.Kind==Hull.Lead)!;
-            var foe=Array.Find(report.Units,c=>c.Seat==2 && c.Kind==Hull.Lead)!;
+            var lead=report.Units.Find(c=>c.Seat==1 && c.Kind==Hull.Lead)!;
+            var foe=report.Units.Find(c=>c.Seat==2 && c.Kind==Hull.Lead)!;
             var selected=new HashSet<int> { lead.Id };
             var target=new RidgeSelection.Target(RidgeSelection.Subject.Unit,foe.Id);
             var attack=RidgeOrders.Resolve(report,selected,target);

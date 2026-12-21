@@ -150,22 +150,10 @@ namespace Crossing
 
         private static long Distance2(long dx,long dy) => dx*dx+dy*dy;
 
-        // Preview, dispatch and private-plan replay use only friendly occupants
-        // and inbound orders. A moving shelter doesn't become a new selection.
-        internal static int ShelterRoom(DuelView v,Contact host)
-        {
-            if (host.Seat!=v.Seat || host.Health<=0 || host.BuildTicks!=0 || !RidgeShelter.Post(host.Kind) ||
-                !host.HoldPost && (long)host.Health*100<(long)host.Maximum*v.Config.EvacPercent) return 0;
-            int room=v.Config.Bunks;
-            foreach (var r in v.Residents) if (r.Host==host.Id) room--;
-            foreach (var u in v.Units) if (u.Seat==v.Seat && u.BoardingId==host.Id) room--;
-            return Math.Max(0,room);
-        }
-
         private static int BoardProcession(DuelView v,IReadOnlyCollection<int> ids,Contact host,
             Func<Directive,bool>? send=null)
         {
-            int room=ShelterRoom(v,host),count=0;
+            int room=RidgeShelter.Available(v,host),count=0;
             foreach (var u in v.Units)
             {
                 if (count>=room) break;
@@ -395,12 +383,12 @@ namespace Crossing
                 {
                     // Keep the worker's normal right-click repair on a damaged
                     // Procession. Services remains available for boarding it.
-                    if (picked.Health<picked.Maximum && Array.Exists(v.Units,u=>
+                    if (picked.Health<picked.Maximum && v.Units.Exists(u=>
                         u.Kind==Hull.Worker && Selected(v,ids,u))) return Repair(v,ids,picked);
                     int board=BoardProcession(v,ids,picked);
                     if (board>0) return new Order(target,Maneuver.Shelter,picked.Id,0,board,
                         $"Board Procession #{picked.Id}   ·   {board} can board   ·   U for exits");
-                    if (!Includes(ids,picked.Id)) return new Order(ShelterRoom(v,picked)==0 ?
+                    if (!Includes(ids,picked.Id)) return new Order(RidgeShelter.Available(v,picked)==0 ?
                         "No open bunks or unsafe to board. Check Services   U." : "Select a crew that can board.");
                 }
                 if (picked.Seat==v.Seat && picked.Health<picked.Maximum) return Repair(v,ids,picked);

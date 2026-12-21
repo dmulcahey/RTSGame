@@ -120,7 +120,7 @@ namespace Crossing
                     packet.Events.SequenceEqual(expected.Skip(retired));
                 Require(Complete(actual),$"Wrong recovery suffix: expected {retired} retired of {expected.Count}, " +
                     $"received {actual.Events.Length} after {actual.EffectsThrough}");
-                var missed=actual.WithEvents(actual.Events[1..]);
+                var missed=actual.WithEvents(actual.Events.Skip(1).ToArray());
                 missed.EffectsThrough++;
                 Require(!Complete(missed) && !Complete(actual.WithEvents(expected.ToArray())),
                     "Accepted a missing live cue or a resurrected expired volley");

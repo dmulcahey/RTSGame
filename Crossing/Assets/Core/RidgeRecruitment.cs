@@ -58,7 +58,7 @@ namespace Crossing
         {
             var roster = new RidgeRecruitment(view.Seat, view.Config, view.Siege,
                 view.ResearchSite, view.Stock, view.Rare);
-            foreach (var c in view.Units)
+            foreach (var c in view.Contacts)
             {
                 if (c.Seat != view.Seat || c.Health <= 0) continue;
                 roster.AddActor(c.Id, c.Kind, c.BuildTicks);
@@ -171,7 +171,7 @@ namespace Crossing
             if (kind==Hull.Worker && RetrainId>0) donor=RetrainId;
             bool specialist=RidgeDesigns.Added(kind);
             Contact? best=null;
-            foreach (var site in view.Units)
+            foreach (var site in view.Contacts)
             {
                 if (site.Seat!=seat || site.Health<=0 || site.BuildTicks!=0 ||
                     !Prefer(site,best) || !selected.Contains(site.Id)) continue;
@@ -256,7 +256,7 @@ namespace Crossing
             Contact? carrier = null, builder = null;
             Assigned = false;
             Rebuild = Standby.NoWork;
-            foreach (var worker in view.Units)
+            foreach (var worker in view.Contacts)
             {
                 if (worker.Seat != view.Seat) continue;
                 if (worker.WreckId == wreck.Id) { Assigned = true; break; }

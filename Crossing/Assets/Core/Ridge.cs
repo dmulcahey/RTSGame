@@ -129,7 +129,10 @@ namespace Crossing
             if (path == null || approach == null || !RidgeConvoy.Clear(map,kind,entry,lane,exit,lane))
                 return RidgeConvoy.Plan(map,kind,sx,sy,x,y);
             path.Push((exit, lane));
-            var inOrder = approach.ToArray();
+            using var waypoints=new RidgeCapacity.Scratch<(int X,int Y)>(approach.Count);
+            var inOrder=waypoints.Items;
+            int next=0;
+            foreach(var step in approach) inOrder[next++]=step;
             for (int i = inOrder.Length - 1; i >= 0; i--) path.Push(inOrder[i]);
             return path;
         }
@@ -316,9 +319,31 @@ namespace Crossing
 
         // Reuse Battlefield.Route for bounded local detours. Keep the
         // intended endpoint even when an approach waypoint must change.
-        private List<(int L,int T,int R,int B)> Parked(Unit u,double sx,double sy,CandidateGrid? grid)
+        // One idle list per duel. A nested search (including a shadow
+        // comparison) borrows its own. The live roster bounds parked boxes,
+        // with route-specific docks or one extraction rig appended by Plan.
+        private List<(int L,int T,int R,int B)>? idleObstacles;
+        private readonly ref struct DetourScratch
         {
-            var boxes=new List<(int,int,int,int)>();
+            private readonly Duel game;
+            internal readonly List<(int L,int T,int R,int B)> Boxes;
+            internal DetourScratch(Duel game)
+            {
+                this.game=game;
+                Boxes=game.idleObstacles ?? new();
+                game.idleObstacles=null;
+            }
+            public void Dispose()
+            {
+                // List.Clear can leave private coordinates in a value array.
+                for(int i=0;i<Boxes.Count;i++) Boxes[i]=default;
+                Boxes.Clear();
+                game.idleObstacles=Boxes;
+            }
+        }
+
+        private void Parked(Unit u,double sx,double sy,CandidateGrid? grid,List<(int L,int T,int R,int B)> boxes)
+        {
             bool sea=RidgeStats.Marine(u.Kind);
             int dx=sea ? layout.Marine.Separation*2 : 8000;
             int dy=sea ? dx : 13000;
@@ -339,7 +364,6 @@ namespace Crossing
                 if (Math.Abs(x - u.TargetX) <= r && Math.Abs(y - u.TargetY) <= r) continue;
                 boxes.Add((x - r, y - r, x + r, y + r));
             }
-            return boxes;
         }
 
         private bool Detour(Unit u, Unit? trappedBy = null)
@@ -354,14 +378,31 @@ namespace Crossing
                 exit = LeaveSquare(u, trappedBy);
             double sx = exit.HasValue ? exit.Value.X : u.X;
             double sy = exit.HasValue ? exit.Value.Y : u.Y;
+            var path=PlanDetour(u,sx,sy);
+            if (path == null) return RouteResult(u,RidgeRouteSignal.RetryFailed,false);
+            if (exit.HasValue) path.Push(exit.Value);
+            u.Path = path;
+            u.Turn = u.AvoidId = 0;
+            return RouteResult(u,RidgeRouteSignal.RetryPlanned,true);
+        }
+
+        private Stack<(int X,int Y)>? PlanDetour(Unit u,double sx,double sy)
+        {
             var grid=candidates?.Ready(this,RidgePhase.Travel)==true ? candidates : null;
-            var boxes=Parked(u,sx,sy,grid);
+            using var lease=new DetourScratch(this);
+            var boxes=lease.Boxes;
+            Parked(u,sx,sy,grid,boxes);
 #if CROSSING_SPATIAL_SHADOW
-            if(grid!=null && !System.Linq.Enumerable.SequenceEqual(boxes,Parked(u,sx,sy,null)))
-                throw new InvalidOperationException($"Detour mismatch for {u.Id} at {Tick}.");
+            if(grid!=null)
+            {
+                using var reference=new DetourScratch(this);
+                Parked(u,sx,sy,null,reference.Boxes);
+                if(!System.Linq.Enumerable.SequenceEqual(boxes,reference.Boxes))
+                    throw new InvalidOperationException($"Detour mismatch for {u.Id} at {Tick}.");
+            }
 #endif
             bool sea=RidgeStats.Marine(u.Kind);
-            var path = sea ? RidgeFleet.Plan(TravelFor(u.Seat),sx,sy,u.TargetX,u.TargetY,u.Seat,boxes) :
+            return sea ? RidgeFleet.Plan(TravelFor(u.Seat),sx,sy,u.TargetX,u.TargetY,u.Seat,boxes) :
                 layout.WorldScale && u.Kind==Hull.Thimble && u.Detail.Mode==FieldOp.Transfer && !u.Returning &&
                     Find(u.Detail.Partner) is { Kind: Hull.Sifter } rig ?
                     RidgeActions.ToChute(PassagePlan(u,sx,sy),SiteOf(rig),u.Kind,sx,sy,u.TargetX,u.TargetY,TravelHeading(u),boxes) :
@@ -369,11 +410,6 @@ namespace Crossing
                 NorthernJob(u)
                 ? FrontierCampus.Plan(NorthReport(u),u.Speed,sx,sy,u.TargetX,u.TargetY,boxes)
                 : RidgeConvoy.Plan(PassagePlan(u,sx,sy),u.Kind,sx,sy,u.TargetX,u.TargetY,boxes);
-            if (path == null) return RouteResult(u,RidgeRouteSignal.RetryFailed,false);
-            if (exit.HasValue) path.Push(exit.Value);
-            u.Path = path;
-            u.Turn = u.AvoidId = 0;
-            return RouteResult(u,RidgeRouteSignal.RetryPlanned,true);
         }
 
         private bool Walkable(Unit u, double x, double y) =>
@@ -517,6 +553,15 @@ namespace Crossing
             if (step == distance && x == p.X && y == p.Y) u.Path.Pop();
         }
 
+        partial void CheckNorthMove(Unit actor);
+
+        private void PublishNorthMove(int index,Unit actor,double x,double y,ulong before,bool changedScan)
+        {
+            if(changedScan) dependencies.Concealment++;
+            dependencies.Moving?.Commit(this,index,actor,x,y,before,changedScan);
+            CheckNorthMove(actor);
+        }
+
         private void RidgeTravel()
         {
             searches = 2;
@@ -534,6 +579,8 @@ namespace Crossing
                 int index = (Tick+i)%units.Count;
                 var u = units[index];
                 double x=u.X, y=u.Y;
+                ulong beforeMove=units.Hot.PositionVersion;
+                bool stationaryScout=u.Kind==Hull.Scout && Stationary(u);
                 if(layout.Frontier) ReviewNorth(u);
                 if (!FerryCrossing(u) && !IntentHold(u) && !EscortRegroup(u)) RidgeMove(u,before,index);
                 bool sea=RidgeStats.Marine(u.Kind);
@@ -559,6 +606,9 @@ namespace Crossing
                 }
                 if(sea && (u.State==Work.Land || u.X!=x || u.Y!=y)) SeaArrival(u);
                 if (u.State == Work.Move && !(u.Path?.Count > 0)) u.State = Work.Idle;
+                bool changedScan=u.Kind==Hull.Scout && stationaryScout!=Stationary(u);
+                if(changedScan || u.X!=x || u.Y!=y)
+                    PublishNorthMove(index,u,x,y,beforeMove,changedScan);
                 if ((u.X!=x || u.Y!=y) && candidates?.Ready(this,RidgePhase.Travel)==true)
                     candidates.Moved(this,index,u,x,y);
             }

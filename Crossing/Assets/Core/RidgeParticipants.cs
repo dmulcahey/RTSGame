@@ -168,8 +168,10 @@ namespace Crossing
 
     public sealed partial class DuelView : IRidgeTeams
     {
-        public bool Paired;
-        public RidgeIdentity[] Participants=Array.Empty<RidgeIdentity>();
+        private bool storedPaired;
+        public bool Paired { get => storedPaired; set { RequireWriter(); storedPaired=value; } }
+        private ReportRows<RidgeIdentity> storedParticipants=Array.Empty<RidgeIdentity>();
+        public ReportRows<RidgeIdentity> Participants { get => storedParticipants; set { RequireWriter(); storedParticipants=value; } }
         public int SeatCount => Participants.Length;
 
         // A projected directory contains everyone's identity and only
@@ -190,7 +192,7 @@ namespace Crossing
             Participants=new RidgeIdentity[roster.Count];
             Campuses=new CampusReport[roster.Count];
             HomePads=new int[roster.Count];
-            Array.Fill(HomePads,-1);
+            for(int i=0;i<roster.Count;i++) HomePads[i]=-1;
             for(int i=0;i<roster.Count;i++)
             {
                 var p=roster[i];
@@ -201,9 +203,20 @@ namespace Crossing
             return this;
         }
 
-        public int ActiveMask, FriendlyMask, HostileMask, SightMask, ControlMask;
-        public int[] HomePads=Array.Empty<int>();
-        public CampusReport[] Campuses=Array.Empty<CampusReport>();
+        private int storedActiveMask;
+        public int ActiveMask { get => storedActiveMask; set { RequireWriter(); storedActiveMask=value; } }
+        private int storedFriendlyMask;
+        public int FriendlyMask { get => storedFriendlyMask; set { RequireWriter(); storedFriendlyMask=value; } }
+        private int storedHostileMask;
+        public int HostileMask { get => storedHostileMask; set { RequireWriter(); storedHostileMask=value; } }
+        private int storedSightMask;
+        public int SightMask { get => storedSightMask; set { RequireWriter(); storedSightMask=value; } }
+        private int storedControlMask;
+        public int ControlMask { get => storedControlMask; set { RequireWriter(); storedControlMask=value; } }
+        private ReportRows<int> storedHomePads=Array.Empty<int>();
+        public ReportRows<int> HomePads { get => storedHomePads; set { RequireWriter(); storedHomePads=value; } }
+        private ReportRows<CampusReport> storedCampuses=Array.Empty<CampusReport>();
+        public ReportRows<CampusReport> Campuses { get => storedCampuses; set { RequireWriter(); storedCampuses=value; } }
         public bool Player(int seat) => (uint)seat<(uint)SeatCount;
         public bool InPlay(int seat) => Player(seat) && (ActiveMask & (1<<seat))!=0;
         public bool Hostile(int seat) => InPlay(seat) && (HostileMask & (1<<seat))!=0;

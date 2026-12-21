@@ -61,13 +61,13 @@ namespace Crossing
             if(selection==null || report==null || !report.Layout.WorldScale ||
                 !ReferenceEquals(report,view) || report.Seat!=Seat || report.PublicAudience) return;
             coverageReport=report;
-            foreach(var c in report.Units)
+            foreach(var c in report.Contacts)
                 if(c.Health>0 && RidgeDesigns.Qualifies(c.Kind) && motion.Visible(c.Id)) foreground.Add(c);
             if(foreground.Count==0) return;
 
             var eye=lens.transform.position;
             float focal=RidgeSelection.FocalPixels(lens);
-            foreach(var c in report.Units)
+            foreach(var c in report.Contacts)
             {
                 if(c.Health<=0 || !RidgeStats.Mobile(c.Kind) || !motion.Visible(c.Id)) continue;
                 ref readonly var actor=ref motion[c.Id];

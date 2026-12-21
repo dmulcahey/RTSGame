@@ -18,7 +18,7 @@ namespace Crossing.Editor
 
         // Independent linear unpacking of every cell, including empty cells
         // and every key in colliding buckets. Compare to the full site list.
-        private static int Verify(RidgeFootingCuts.Index index,DuelView view,Contact[] expected,bool collisions=false)
+        private static int Verify(RidgeFootingCuts.Index index,DuelView view,DuelView.ContactList expected,bool collisions=false)
         {
             Check(index.Observe(view),"Observation change lost.");
             var grid=index.Grid;

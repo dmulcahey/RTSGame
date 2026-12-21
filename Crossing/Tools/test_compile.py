@@ -322,8 +322,8 @@ class ServerProcess {{
         for field, reader in (("c.Maintain", "c.Maintain=r.ReadInt32()"),
                               ("c.Queued", "c.Queued = r.ReadInt32()"),
                               ("v.Residents.Length", "int count=r.ReadInt32();\n            if(count<0"),
-                              ("v.Units.Length", "int count = r.ReadInt32();\n            int limit = scaled"),
-                              ("events.Length", "int count = r.ReadInt32();\n            if ((uint)count > BattleEvent.Backlog")):
+                              ("v.Contacts.Length", "int count = r.ReadInt32();\n            int limit = scaled"),
+                              ("eventCount", "int count = r.ReadInt32();\n            if ((uint)count > BattleEvent.Backlog")):
             path = self.project/"Assets/Link/DuelLink.cs"
             original = path.read_text()
             stamp = path.stat().st_mtime_ns

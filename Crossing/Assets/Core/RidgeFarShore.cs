@@ -180,7 +180,7 @@ namespace Crossing
                 return "";
             }
             if(!aimed) return "";
-            var other=Array.Find(v.Units,c=>c.Id==target);
+            var other=v.Units.Find(c=>c.Id==target);
             if(other==null || other.Health<=0) return "Choose a visible target.";
             if(op==FieldOp.Sweep) return SweepNeed(v.Layout,actor,other);
             if(other.Seat!=actor.Seat || other.BuildTicks!=0 || other.Detail.Offline)
@@ -474,8 +474,11 @@ namespace Crossing
         {
             if(sides[seat]!=Side.FarShore) return;
             freeCooling[seat]=-1;
-            foreach(var u in units.ForSeat(seat).Actors)
+            var active=dueWork.Select(this,RidgePhase.Economy,seat);
+            for(int i=active.Next();i>=0;i=active.Next())
             {
+                DueVisit(RidgePhase.Economy);
+                var u=units[i];
                 if(u.Health<=0) continue;
                 ref var d=ref u.Detail;
                 if(u.Kind==Hull.Base && reserveSurveyorSpent[seat]) d.Deployed=true;

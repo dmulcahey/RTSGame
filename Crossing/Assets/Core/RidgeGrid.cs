@@ -443,9 +443,9 @@ namespace Crossing
             foreach (var w in wrecks)
                 if (all || SeesPoint(v.Seat,w.X,w.Y,eyes)) (visible ??= new List<Wreck>()).Add(w);
             v.Wrecks = visible?.ToArray() ?? Array.Empty<Wreck>();
-            for(int i=0;i<v.Units.Length;i++)
+            for(int i=0;i<v.Contacts.Length;i++)
             {
-                var c=v.Units[i];
+                var c=v.Contacts[i];
                 if (c.Seat != v.Seat) continue;
                 if(!gridPreview.Held.TryGetValue(c.Id,out var held) && c.Kind!=Hull.Clinic && c.State!=Work.Salvage) continue;
                 c=v.EditContact(i,shared);

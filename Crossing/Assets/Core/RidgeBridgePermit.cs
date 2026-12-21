@@ -331,15 +331,15 @@ namespace Crossing
             return false;
         }
 
-        public Contact? Select(Contact[] actors, ISet<int> selected, out bool unloaded) =>
+        public Contact? Select(DuelView.ContactList actors, ISet<int> selected, out bool unloaded) =>
             SelectWorker(actors, selected, null, out unloaded);
 
-        public Contact? SelectAt(Contact[] actors, ISet<int> selected, int y, out bool unloaded) =>
+        public Contact? SelectAt(DuelView.ContactList actors, ISet<int> selected, int y, out bool unloaded) =>
             SelectWorker(actors, selected, y, out unloaded);
 
         // With no pointer position, prefer a worker near any legal landing.
         // The midpoint on previous surveys and a known repair stay unchanged.
-        private Contact? SelectWorker(Contact[] actors, ISet<int> selected, int? target, out bool unloaded)
+        private Contact? SelectWorker(DuelView.ContactList actors, ISet<int> selected, int? target, out bool unloaded)
         {
             unloaded = false;
             int y = target ?? known.SpanY(span);

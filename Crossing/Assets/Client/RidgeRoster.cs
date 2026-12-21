@@ -24,7 +24,7 @@ namespace Crossing
             utilitiesOpen=ordersOpen=clean=false;
             painted=Sheet.None;
             rosterSite=rosterFirst=rosterTicket=rosterLineage=crewSelection=requestSite=requestedTicket=0;
-            rosterCrew=selected.Count==1 && Array.Exists(v.Units,c=>c.Seat==v.Seat &&
+            rosterCrew=selected.Count==1 && v.Units.Exists(c=>c.Seat==v.Seat &&
                 selected.Contains(c.Id) && c.Crew.Lineage>0);
         }
 
@@ -50,7 +50,7 @@ namespace Crossing
             if (!rosterOpen || rosterCrew || v==null || !CanCommand || selected.Count!=1 ||
                 !selected.Contains(site) || quote.Id<=0) return;
             var u=RidgeSelection.Find(v,site);
-            if (u==null || !ProductionSite(v,u) || !Array.Exists(u.Jobs,j=>j.Id==quote.Id &&
+            if (u==null || !ProductionSite(v,u) || !u.Jobs.Exists(j=>j.Id==quote.Id &&
                 j.Kind==quote.Kind && j.Alloy==quote.Alloy && j.Rare==quote.Rare && j.DonorId==quote.DonorId &&
                 j.Returning==quote.Returning)) return;
             if (!cancel) { rosterTicket=quote.Id; painted=Sheet.None; return; }
@@ -97,7 +97,7 @@ namespace Crossing
         // Keep the selected ticket on screen as earlier jobs leave. With
         // longer queues the last row becomes navigation instead of drawing
         // over the refund controls. A page change clears any old selection.
-        private int VisibleJobs(int host,Job[] jobs)
+        private int VisibleJobs(int host,ReportRows<Job> jobs)
         {
             if (rosterSite!=host)
             {
@@ -111,7 +111,7 @@ namespace Crossing
             }
             const int page = JobRows-1;
             int last=(jobs.Length-1)/page*page;
-            int focus=rosterTicket>0 ? Array.FindIndex(jobs,j=>j.Id==rosterTicket) : -1;
+            int focus=rosterTicket>0 ? jobs.FindIndex(j=>j.Id==rosterTicket) : -1;
             rosterFirst=focus>=0 ? focus/page*page : Math.Min(rosterFirst,last);
             int start=rosterFirst, end=Math.Min(start+page,jobs.Length);
             void Page(float x,string label,int target)
@@ -240,8 +240,8 @@ namespace Crossing
                     {
                         var now=view;
                         if (!rosterOpen || !rosterCrew || !CanCommand || now==null) return;
-                        var unit=Array.Find(now.Units,u=>u.Seat==now.Seat && u.Crew.Lineage==lineage);
-                        int host=unit?.Id??Array.Find(now.Residents,r=>r.Crew.Lineage==lineage).Host;
+                        var unit=now.Units.Find(u=>u.Seat==now.Seat && u.Crew.Lineage==lineage);
+                        int host=unit?.Id??now.Residents.Find(r=>r.Crew.Lineage==lineage).Host;
                         if (host<=0) return;
                         rosterLineage=lineage;
                         crewSelection=host;

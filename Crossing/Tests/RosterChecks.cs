@@ -117,6 +117,10 @@ namespace Crossing
             var team=units.ForSeat(rival);
             foreach(var scout in team.Actors.AsEnumerable().Reverse()) scout.SetJamming(units,true);
             if(Jammer(listener)!=early.Id || team.Signals(this)==null) return false;
+            int builds=team.SignalBuilds;
+            InvalidateDerived();
+            listener.Y++; listener.Y--;
+            if(Jammer(listener)!=early.Id || team.SignalBuilds!=builds) return false;
             early.Health=0;
             if(Jammer(listener)!=late.Id) return false;
             early.Health=early.Maximum;
@@ -138,9 +142,11 @@ namespace Crossing
             if(Jammer(listener)!=late.Id) return false;
             units.Remove(late);
             if(Jammer(listener)!=early.Id || !GroupsMatch()) return false;
+            builds=team.SignalBuilds;
             early.Y=y+outside;
-            InvalidateDerived();
-            return Jammer(listener)==0;
+            if(Jammer(listener)!=0 || team.SignalBuilds!=builds+1) return false;
+            early.Y=y+1;
+            return Jammer(listener)==early.Id && team.SignalBuilds==builds+2;
         }
 
         internal bool EscortRows()

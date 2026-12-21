@@ -109,7 +109,7 @@ namespace Crossing
             DuelWire.WriteView(w, view, -1, events);
             // The filtered roster defines the order and length. No hidden
             // actor or index from the authoritative roster crosses this link.
-            foreach (var actor in view.Units)
+            foreach (var actor in view.Contacts)
                 if (!view.Reports(actor))
                 {
                     ValidateSighting(view,actor);

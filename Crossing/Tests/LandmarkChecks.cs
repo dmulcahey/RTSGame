@@ -295,7 +295,14 @@ namespace Crossing
             d.DamagePost(id, 0);
             Advance(d, 16);
             Require(Actor(d, seat, lot).Detail.Offline, "Lost mover restarted a partly folded yard immediately");
+            // The roster retired the truck, but the active reverse lift
+            // still owns its payload, pose and recovery countdown.
+            var checkpoint=d.SaveState();
+            var fork=Duel.RestoreState(checkpoint,d.Scale);
+            Require(checkpoint.SequenceEqual(fork.SaveState()),"Lost the removed mover during a reverse lift");
             d.Step();
+            fork.Step();
+            Require(d.SaveState().SequenceEqual(fork.SaveState()),"Reversal diverged after restoring a retired mover");
             Require(!Actor(d, seat, lot).Detail.Offline && RidgeSiting.Count(d.View(seat), Hull.Radiator) == 1,
                 "Predeparture mover loss destroyed the separately targetable yard");
         }

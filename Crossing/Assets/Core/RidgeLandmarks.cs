@@ -54,7 +54,7 @@ namespace Crossing
         {
             var d=mover.Detail;
             int receiver=(FieldOp)order.X==FieldOp.Relocate ? order.Y : d.Destination;
-            var crane=Array.Find(view.Units,c=>c.Id==receiver && ReadySite(view,c,Hull.Crane));
+            var crane=view.Units.Find(c=>c.Id==receiver && ReadySite(view,c,Hull.Crane));
             if(crane==null || d.Load<=0 || d.Payload is not (Hull.Radiator or Hull.Workshop))
                 return "Choose a working freight crane.";
             if((uint)order.Heading>=3600 || !view.Layout.Contains(order.X2,order.Y2) ||
@@ -69,7 +69,7 @@ namespace Crossing
 
         private static int PickupCrane(DuelView view,int id)
         {
-            var lot=Array.Find(view.Units,c=>c.Id==id && c.Seat==view.Seat);
+            var lot=view.Units.Find(c=>c.Id==id && c.Seat==view.Seat);
             return lot==null ? 0 : CranePair(view,lot.X,lot.Y).Origin;
         }
 
@@ -83,7 +83,7 @@ namespace Crossing
 
         private static bool FreeCrane(DuelView v, int id, bool cautious=false)
         {
-            var c = Array.Find(v.Units, item => item.Id == id && ReadySite(v, item, Hull.Crane));
+            var c = v.Units.Find(item => item.Id == id && ReadySite(v, item, Hull.Crane));
             if (c == null) return false;
             if (v.Layout.WorldScale && !cautious) return true;
             var site = new RidgeSite(c,v.BankOf(c.Seat));
@@ -152,17 +152,17 @@ namespace Crossing
             if (op == FieldOp.MoveShop)
             {
                 if (d.Load != 0 || d.Mode != FieldOp.None) return "Finish or return the current load.";
-                var lot = Array.Find(v.Units, c => c.Id == target && c.Seat == v.Seat);
+                var lot = v.Units.Find(c => c.Id == target && c.Seat == v.Seat);
                 if (lot == null || lot.Kind is not (Hull.Workshop or Hull.Radiator))
                     return "Choose your satellite workshop or radiator yard.";
                 if (lot.BuildTicks != 0 || lot.Health <= 0 || lot.Detail.Offline)
                     return "Finish or restore the site.";
                 if (lot.Queued != 0 || lot.Detail.Mode == FieldOp.Service ||
-                    Array.Exists(v.Residents, r => r.Host == lot.Id) ||
-                    Array.Exists(v.Units, c => c.Seat == v.Seat && (c.BoardingId == lot.Id ||
+                    v.Residents.Exists(r => r.Host == lot.Id) ||
+                    v.Units.Exists(c => c.Seat == v.Seat && (c.BoardingId == lot.Id ||
                         c.Kind == Hull.Parasol && c.Detail.Target == lot.Id && c.Detail.Mode is FieldOp.Cover or FieldOp.Cooling)))
                     return "Finish jobs and clear occupants first.";
-                if (Array.Exists(v.Units, c => c.Seat == v.Seat && c.Kind == Hull.Mover &&
+                if (v.Units.Exists(c => c.Seat == v.Seat && c.Kind == Hull.Mover &&
                     c.Id != actor.Id && c.Detail.Target == lot.Id)) return "Already assigned to a mover.";
                 var pair = CranePair(v, lot.X, lot.Y);
                 if (pair.Origin == 0) return $"A crane must be within {CraneReach / 1000} m of the site.";
@@ -180,7 +180,7 @@ namespace Crossing
             if (op == FieldOp.Unload && target == 0)
             {
                 if (d.Mode == FieldOp.Unload && !v.Layout.WorldScale) return "Already unpacking.";
-                return FreeCrane(v, d.Destination) && Array.Exists(v.Units, c => c.Id == d.Destination &&
+                return FreeCrane(v, d.Destination) && v.Units.Exists(c => c.Id == d.Destination &&
                     LiftReach(c.X, c.Y, actor.X, actor.Y)) ? "" : "Move within reach of the receiving crane.";
             }
             return "Choose a cargo order.";

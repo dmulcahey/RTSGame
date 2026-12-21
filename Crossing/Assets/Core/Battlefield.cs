@@ -173,7 +173,10 @@ namespace Crossing
         static partial void RouteWork(bool reusedEdge);
         static partial void RoutePass(bool limited, int candidates);
         static partial void RouteCopied();
+        static partial void RestoredCorners();
         static partial void RouteGuided(bool built);
+        static partial void SectorWork(bool built);
+        static partial void PortalVisits(int visits);
         private sealed class CornerRows
         {
             // Four tables share 1 MiB of edge bits per thread. Two bits per
@@ -181,6 +184,11 @@ namespace Crossing
             private const int Tables=4;
             internal const int Limit=1024;
             internal SharedDestination? Destination;
+            // Keep the original insertion order, including duplicate tangents.
+            // Four bounded tables own at most 48 KiB of point data per thread.
+            internal (int X,int Y,int Row)[]? Corners;
+            internal double Extent;
+            internal SectorField? Field;
             private readonly byte[][] cells=new byte[Limit][];
             private readonly Dictionary<(int,int),int> index=new();
             private readonly WeakReference<RidgeMap> owner;
@@ -213,6 +221,8 @@ namespace Crossing
                     table.owner.SetTarget(map);
                     table.halfX=hx; table.halfY=hy;
                     table.walls=null;
+                    table.Corners=null;
+                    table.Field=null;
                     table.Destination=null;
                     return null;
                 }
@@ -243,6 +253,62 @@ namespace Crossing
                 bool free=Clear(walls!,x,y,tx,ty,survey:survey,halfX:halfX,halfY:halfY,index:index);
                 line[at]|=(byte)((free?1:2)<<shift);
                 return free;
+            }
+        }
+
+        private const double Discount=255.0/256;
+        private static double Length(double dx,double dy) => Math.Sqrt(dx*dx+dy*dy);
+        private static double LocalLimit(double dx,double dy) => Length(dx,dy)*1.5+1;
+
+        // The same clearance graph serves a squad even when each member
+        // has a different formation slot. Link two local sectors through
+        // their possible turning points. The graph's owner fixes the survey,
+        // permissions and body dimensions. Never mix in parked tangents.
+        private sealed class SectorField
+        {
+            // A sector spans a square regional group at ordinary pitch.
+            // Its size affects work only. Keep one pair and at most one
+            // ushort per graph point, including the query's goal slot.
+            private static readonly double radius=
+                Math.Ceiling(Math.Sqrt(RidgeFormation.RegionalMinimum))*RidgeFormation.DefaultPitch/2;
+            private readonly ushort[] portals;
+            private double left,right,top,bottom,west,east,north,south;
+            private int count=-1;
+
+            internal SectorField(int length) => portals=new ushort[length];
+
+            internal ReadOnlySpan<ushort> Select(double x,double y,int tx,int ty,
+                ReadOnlySpan<(int X,int Y,int Row)> points)
+            {
+                if(count>=0 && x>=left && x<=right && y>=top && y<=bottom &&
+                    tx>=west && tx<=east && ty>=north && ty<=south)
+                {
+                    bool build=count==0;
+                    if(build)
+                    {
+                        // The furthest pair bounds every local search ceiling.
+                        // Each nearest point bounds one leg from below, using
+                        // the same monotone operations as the exact ellipse.
+                        double limit=LocalLimit(Math.Max(right-west,east-left),Math.Max(bottom-north,south-top));
+                        PortalVisits(points.Length);
+                        portals[count++]=0;
+                        for(int i=1;i<points.Length;i++)
+                        {
+                            double px=points[i].X,py=points[i].Y;
+                            double toGoal=Length(px-Math.Clamp(px,west,east),py-Math.Clamp(py,north,south));
+                            double fromStart=Length(px-Math.Clamp(px,left,right),py-Math.Clamp(py,top,bottom));
+                            if(toGoal*Discount+fromStart*Discount<limit) portals[count++]=(ushort)i;
+                        }
+                    }
+                    SectorWork(build);
+                    return portals.AsSpan(0,count);
+                }
+                left=x-radius; right=x+radius; top=y-radius; bottom=y+radius;
+                west=tx-radius; east=tx+radius; north=ty-radius; south=ty+radius;
+                // A moving front can touch many sectors once. Arm a new
+                // pair on first contact and integrate it on the next visit.
+                count=0;
+                return default;
             }
         }
 
@@ -386,8 +452,11 @@ namespace Crossing
                         halfX:halfX,halfY:halfY,first:fixedWalls));
             }
 
-            using var corners=new CornerList(checked(1+4*walls.Length));
-            corners.Add((tx,ty,-1));
+            // Parked traffic can replace a square corner with two tangent
+            // points. Reuse the static graph only for an empty traffic suffix.
+            // A different goal still occupies index zero on every query.
+            var prepared=walls.Length==fixedWalls ? cache?.Corners : null;
+            using var corners=prepared==null ? new CornerList(checked(1+4*walls.Length)) : null;
             bool Add(int px, int py)
             {
                 if (Forbidden(px,py)) return false;
@@ -395,29 +464,34 @@ namespace Crossing
                 // clearance. Parked obstacles still decide which tangent wins.
                 int row=!traffic && cache!=null ? cache.Id((px,py)) : -1;
                 if (!Edge(row,row,px,py,px,py)) return false;
-                corners.Add((px,py,row));
+                corners!.Add((px,py,row));
                 return true;
             }
-            for (int i=0;i<walls.Length;i++)
+            if(corners==null) RestoredCorners();
+            else
             {
-                if(i==fixedWalls) traffic=true;
-                if (oriented!=null && oriented.SiteWall(i,out var site))
+                corners.Add((tx,ty,-1));
+                for (int i=0;i<walls.Length;i++)
                 {
-                    site.RouteCorners(halfX,halfY,Add);
-                    continue;
+                    if(i==fixedWalls) traffic=true;
+                    if (oriented!=null && oriented.SiteWall(i,out var site))
+                    {
+                        site.RouteCorners(halfX,halfY,Add);
+                        continue;
+                    }
+                    var w=walls[i];
+                    Add(w.L - 8, w.T - 8);
+                    Add(w.R + 8, w.T - 8);
+                    Add(w.L - 8, w.B + 8);
+                    Add(w.R + 8, w.B + 8);
                 }
-                var w=walls[i];
-                Add(w.L - 8, w.T - 8);
-                Add(w.R + 8, w.T - 8);
-                Add(w.L - 8, w.B + 8);
-                Add(w.R + 8, w.B + 8);
+                traffic=false;
+                if (piers!=null)
+                    foreach (var pier in piers)
+                        pier.RouteCorners(pier.Marine.HullRadius,pier.Marine.HullRadius,Add);
+                if (oriented!=null)
+                    foreach (var p in oriented.RiverCorners(halfX,halfY)) Add(p.X,p.Y);
             }
-            traffic=false;
-            if (piers!=null)
-                foreach (var pier in piers)
-                    pier.RouteCorners(pier.Marine.HullRadius,pier.Marine.HullRadius,Add);
-            if (oriented!=null)
-                foreach (var p in oriented.RiverCorners(halfX,halfY)) Add(p.X,p.Y);
 
             // A* keeps the original distance-then-index predecessor choice.
             // Distinct integer corners are at least 1 mm apart. Discounting
@@ -426,10 +500,24 @@ namespace Crossing
             // times the maximum coordinate magnitude. Below 2^38 mm one
             // double ulp is at most 1/16384 mm. Fall back to a zero estimate
             // beyond that envelope so rounding cannot hide an equal route.
-            var points=corners.Items;
-            double extent=Math.Max(Math.Abs(x),Math.Abs(y));
-            foreach(var point in points)
-                extent=Math.Max(extent,Math.Max(Math.Abs((double)point.X),Math.Abs((double)point.Y)));
+            // Index zero is supplied by this request, including in reverse
+            // searches. Borrow the immutable rows without a per-actor copy.
+            ReadOnlySpan<(int X,int Y,int Row)> points=prepared==null ? corners!.Items : prepared;
+            double extent=0;
+            if(prepared!=null) extent=cache!.Extent;
+            else
+            {
+                foreach(var point in points.Slice(1))
+                    extent=Math.Max(extent,Math.Max(Math.Abs((double)point.X),Math.Abs((double)point.Y)));
+                if(cache!=null && walls.Length==fixedWalls && points.Length<=CornerRows.Limit)
+                {
+                    cache.Corners=points.ToArray();
+                    cache.Corners[0]=default;
+                    cache.Extent=extent;
+                }
+            }
+            extent=Math.Max(extent,Math.Max(Math.Abs(x),Math.Abs(y)));
+            extent=Math.Max(extent,Math.Max(Math.Abs((double)tx),Math.Abs((double)ty)));
             bool estimate=4*extent*points.Length<=(1L<<38);
             using var search=new RidgeCapacity.Scratch<Corner>(points.Length);
             var nodes=search.Items;
@@ -438,7 +526,6 @@ namespace Crossing
             // first. A goal settled below the ceiling cannot be improved or
             // tied outside it. Preserve insertion order and retry the whole
             // graph on a miss. The tuning here changes work only.
-            const double discount=255.0/256;
             const int smallGraph=32;
             // A reverse pass scans at most N rows of N candidates. Wait
             // until forward queries for this exact destination have already
@@ -475,7 +562,7 @@ namespace Crossing
                 for(int j=0;j>=0;)
                 {
                     closed[j]=true;
-                    ref readonly var goal=ref graph[j];
+                    var goal=j==0 ? (X:tx,Y:ty,Row:-1) : graph[j];
                     int next=-1;
                     double best=double.PositiveInfinity;
                     for(int i=1;i<graph.Length;i++)
@@ -493,8 +580,10 @@ namespace Crossing
                 return distance;
             }
             double startX=x,startY=y;
-            double direct=Math.Sqrt((x-tx)*(x-tx)+(y-ty)*(y-ty));
-            double bound=estimate && points.Length>smallGraph ? direct*1.5+1 : double.PositiveInfinity;
+            double bound=estimate && points.Length>smallGraph ? LocalLimit(x-tx,y-ty) : double.PositiveInfinity;
+            ReadOnlySpan<ushort> corridor=default;
+            if(shared!=null && prepared!=null)
+                corridor=(cache!.Field??=new SectorField(points.Length)).Select(x,y,tx,ty,points);
             // On an unrestricted retry, a destination may be sealed off by
             // parked traffic even though the start reaches most of the map.
             // Trace incoming edges in their forward direction. Only an
@@ -524,22 +613,25 @@ namespace Crossing
             {
                 bool limited=!double.IsPositiveInfinity(bound);
                 int count=0;
-                for(int i=0;i<points.Length;i++)
+                // An unrestricted retry always uses the whole graph.
+                var selection=limited ? corridor : default;
+                int visits=selection.IsEmpty ? points.Length : selection.Length;
+                PortalVisits(visits);
+                for(int n=0;n<visits;n++)
                 {
-                    double dx=(double)points[i].X-tx,dy=(double)points[i].Y-ty;
-                    double remaining=estimate ? Math.Sqrt(dx*dx+dy*dy)*discount : 0;
+                    int i=selection.IsEmpty ? n : selection[n];
+                    var point=i==0 ? (X:tx,Y:ty,Row:-1) : points[i];
+                    double remaining=estimate ? Length((double)point.X-tx,(double)point.Y-ty)*Discount : 0;
                     // Infinity excludes a corner only when the complete
                     // directed graph has no route from it to this goal.
-                    if(guide!=null) remaining=Math.Max(remaining,guide[i]*discount);
+                    if(guide!=null) remaining=Math.Max(remaining,guide[i]*Discount);
                     if (remaining>=bound) continue;
                     if (limited && i>0)
                     {
-                        double sx=points[i].X-startX, sy=points[i].Y-startY;
-                        if (remaining+Math.Sqrt(sx*sx+sy*sy)*discount>=bound) continue;
+                        if (remaining+Length(point.X-startX,point.Y-startY)*Discount>=bound) continue;
                     }
                     nodes[count++]=new Corner { Cost=double.PositiveInfinity, Via=-1,
-                        Row=points[i].Row,
-                        X=points[i].X,Y=points[i].Y,Remaining=remaining };
+                        Row=point.Row,X=point.X,Y=point.Y,Remaining=remaining };
                 }
                 RoutePass(limited,count);
                 if(!limited && count>smallGraph && Enclosed(nodes.Slice(0,count),startX,startY)) break;

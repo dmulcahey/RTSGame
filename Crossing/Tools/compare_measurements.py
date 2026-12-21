@@ -424,9 +424,13 @@ def live_metrics(rows, cycles, rate):
         wall = [float(r["wallSeconds"]) for r in rows]
         require(all(math.isfinite(t) and t >= 0 for t in wall) and all(a < b for a,b in zip(wall, wall[1:])),
                 "Invalid live submission clock")
-        fresh = publications = prefix = 0
+        fresh = publications = prefix = actor_polls = contact_rows = 0
         first_publication = None
         for i, (row, stamp, valid) in enumerate(measure.fresh_stamps(rows, latest)):
+            contacts = int(row["contacts"])
+            require(contacts >= 0, "Invalid live contact count")
+            actor_polls += contacts > 0
+            contact_rows += contacts
             if valid:
                 latest = stamp
             if i >= start and valid and 0 < float(row["cpuMs"]) < math.inf:
@@ -463,7 +467,8 @@ def live_metrics(rows, cycles, rate):
                         msPerView=1000*duration/count if count else None)
 
         observed = span(0, -1, publications)
-        pacing.append(dict(cycle=index, observed=observed, prefix=span(0, start, prefix),
+        pacing.append(dict(cycle=index, polls=len(rows), actorPolls=actor_polls,
+                           contactRows=contact_rows, observed=observed, prefix=span(0, start, prefix),
                            firstPublication=dict(span(0, first_publication, 1),
                                                  workerMs=float(rows[first_publication]["workerStepMs"])),
                            afterFirst=span(first_publication, -1, publications-1),
@@ -477,6 +482,64 @@ def live_metrics(rows, cycles, rate):
                "msPerView.mean": 1000*seconds/views, "workerMsPerTick.mean": steps/ticks if stepped == ticks else None}
     coverage = dict(cpuMs=[len(cpu), eligible], msPerView=[views, views], workerMsPerTick=[stepped, ticks])
     return metrics, coverage, dict(clocks), pacing
+
+
+def live_walkers(folder, result, snapshots, pacing):
+    """MetalDiagnostics accumulates across matches. Only a cycle's own work proves activation."""
+    import watch_graphics
+    sealed = ("Dispatches", "Commands", "Fallbacks")
+    counters = (*sealed, "Busy", "Frames", "Enrolled")
+    markers = ("Session", "Sequence")
+    fields = (*counters, *markers)
+    previous = dict.fromkeys(fields, 0)
+    measured = []
+    require(len(snapshots) == len(pacing) + 1 and pacing, "Incomplete walker measurements")
+    for i, saved in enumerate(snapshots):
+        name = f"walkers-{i}.json"
+        raw = read(folder / name)
+        require(sha(raw) == result["files"][name], f"Changed walker receipt {i}")
+        row = watch_graphics.witness(json.loads(raw, object_pairs_hook=unique), "production")
+        require(all(type(row.get(k)) is int and 0 <= row[k] < 2**(64 if k in markers else 63) for k in fields) and
+                isinstance(saved, dict) and saved.keys() == set(sealed) and
+                all(type(saved[k]) is int and saved[k] == row[k] for k in sealed),
+                f"Missing or inconsistent walker counters in cycle {i}")
+        delta = {k: row[k] - previous[k] for k in fields}
+        require(min(delta.values()) >= 0, f"Walker counters moved backwards in cycle {i}")
+        # A busy page accounts for one fallback. Other refusals (including
+        # unsupported completion or an upload failure) cannot be attributed.
+        require(delta["Fallbacks"] == delta["Busy"], f"Unexplained walker fallback in cycle {i}")
+        frames, enrolled = delta["Frames"], delta["Enrolled"]
+        # Each submitted frame has at least one worker. RidgeWalkerCompute
+        # dispatches classify, prefix and scatter per family and lens, with
+        # paired color and shadow bins in a uint mask. Two families can each
+        # reach two lenses. Empty families dispatch no commands.
+        groups, remainder = divmod(delta["Dispatches"], 3)
+        commands = delta["Commands"]
+        if frames:
+            require(delta["Session"] > 0 and delta["Sequence"] >= frames,
+                    f"Stale walker submission in cycle {i}")
+            require(enrolled >= frames and not remainder and frames <= groups <= 2 * min(2 * frames, enrolled) and
+                    2 * groups <= commands <= 32 * groups and commands % 2 == 0,
+                    f"Contradictory walker work in cycle {i}")
+        else:
+            require(not any(delta[k] for k in ("Enrolled", "Dispatches", "Commands", "Session", "Sequence")),
+                    f"Walker work without a frame in cycle {i}")
+        previous = pick(row, fields)
+        if i == 0:
+            # May include startup rendering before frames.csv begins.
+            warmup = previous
+            continue
+        sample = pacing[i-1]
+        require(sample["cycle"] == i and frames + delta["Busy"] <= sample["actorPolls"] and
+                enrolled <= sample["contactRows"], f"Walker work exceeds recorded contacts in cycle {i}")
+        # A flat snapshot is only unambiguous when every measured view is
+        # empty. Contacts alone cannot identify which actors were eligible.
+        require(frames or not sample["actorPolls"], f"Missing measured walker activation in cycle {i}")
+        attempts = frames + delta["Busy"]
+        measured.append(dict(cycle=i, path="active" if frames else "no-contacts", **pick(delta, counters),
+                             lastSubmission=pick(row, markers) if frames else None,
+                             busyFraction=delta["Busy"]/attempts if attempts else None))
+    return warmup, measured
 
 
 def live(path):
@@ -497,20 +560,27 @@ def live(path):
     require(len(lines) >= 6 and re.fullmatch("[a-fA-F0-9]{32}", lines[1]), "Missing Watch build identity")
     device = result["device"]
     counts = config["executions"]
-    layers = [{k: n > 0 for k, n in row.items()} for row in counts["walkerSnapshots"]]
-    identity = dict(kind="live", profile=profile, harness=result["harness"], machine=lines[:1]+lines[2:],
-        case={k:v for k,v in case.items() if k not in ("output", "workload", "timeout")},
-        configuration=pick(config, ("inputs", "observed", "declaredDifferences", "unknown")),
-        features=feature_evidence.fixed(result["features"]), walkers=layers,
-        render=pick(device, ("start", "end", "camera", "scenes")))
-    outcomes = pick(result, ("seats", "recordings", "workload" if case["workload"] else "ordinary"))
     raw = read(folder / "frames.csv")
     require(sha(raw) == result["files"]["frames.csv"], "Changed live Watch samples")
     metrics, coverage, timing, pacing = live_metrics(csv.DictReader(raw.decode().splitlines()), result["cycles"],
                                                      config["inputs"]["rate"])
+    warmup, measured = live_walkers(folder, result, counts["walkerSnapshots"], pacing)
+    # The summary's walkerDispatch flag covers startup too. Use the measured
+    # path below, retaining all other unknowns and the raw execution counts.
+    configuration = pick(config, ("inputs", "observed", "declaredDifferences"))
+    configuration["unknown"] = [k for k in config["unknown"] if k != "walkerDispatch"]
+    if not any(row["Frames"] for row in measured):
+        configuration["unknown"].append("walkerDispatch")
+    identity = dict(kind="live", profile=profile, harness=result["harness"], machine=lines[:1]+lines[2:],
+        case={k:v for k,v in case.items() if k not in ("output", "workload", "timeout")},
+        configuration=configuration, features=feature_evidence.fixed(result["features"]),
+        walkers=[row["path"] for row in measured],
+        render=pick(device, ("start", "end", "camera", "scenes")))
+    outcomes = pick(result, ("seats", "recordings", "workload" if case["workload"] else "ordinary"))
     seconds = sum(row["observed"]["seconds"] for row in pacing)
     receipt = admission(folder, case, seconds, device["requestedWorkers"])
-    receipt.update(summary=sha(read(path)), executions=counts, pacing=pacing)
+    receipt.update(summary=sha(read(path)), executions=counts, pacing=pacing,
+                   walkerWarmup=warmup, walkerCycles=measured)
     return Evidence(result["files"]["frames.csv"], identity, dict(player=result["playerSha256"], build=lines[1]), outcomes,
                     metrics, coverage, executed=dict(player=coverage["msPerView"][0]), timing=timing,
                     observations=receipt)

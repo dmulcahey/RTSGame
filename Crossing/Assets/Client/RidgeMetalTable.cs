@@ -18,7 +18,16 @@ namespace Crossing
         private Page? active;
         private int columns;
         private ulong serial,session;
-        private bool disposed;
+        private bool disposed,tailQueued;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+        internal long TailMarkers,LateInvalidations;
+#endif
+#if UNITY_EDITOR
+        internal int? InspectionFrame;
+        private int CurrentFrame=>InspectionFrame ?? Time.frameCount;
+#else
+        private int CurrentFrame=>Time.frameCount;
+#endif
         internal long BytesCopied,BytesUploaded,DirtyRanges,Busy,Readbacks,Witnesses,Fences,Errors;
         // One completion marker reads one word. An external witness ticket
         // may cover multiple reads, counted at its own request sites.
@@ -27,7 +36,7 @@ namespace Crossing
         {
             get
             {
-                int frame=Time.frameCount;
+                int frame=CurrentFrame;
                 long count=0;
                 foreach (var page in pages) if (page!=null) count+=page.Pending(frame);
                 return count;
@@ -37,7 +46,7 @@ namespace Crossing
         internal long Waits=>0;
         internal int Depth=>pages.Length;
 
-        internal RidgeMetalFrame() => RenderPipelineManager.endContextRendering+=Seal;
+        internal RidgeMetalFrame() => RenderPipelineManager.endContextRendering+=ContextEnded;
 
         internal int Register()
         {
@@ -51,7 +60,7 @@ namespace Crossing
             if (active!=null) throw new InvalidOperationException("Unfinished walker submission.");
             if (method==Completion.Unsupported || generation<session) return false;
             if (session!=generation) { Clear(); session=generation; }
-            int frame=Time.frameCount;
+            int frame=CurrentFrame;
             for (int i=0;i<pages.Length;i++)
             {
                 var page=pages[i];
@@ -86,14 +95,48 @@ namespace Crossing
         {
             var page=active ?? throw new InvalidOperationException("No active walker submission.");
             active=null;
-            if (page.Source!=null) page.Frame=Time.frameCount;
+            if (page.Source==null) return;
+            int frame=CurrentFrame;
+            page.Frame=frame;
+            if (!tailQueued && Application.isPlaying) AfterCameras(frame);
         }
 
-        private void Seal(ScriptableRenderContext context,List<Camera> cameras)
+        // One owner callback covers every page issued in this frame. Explicit
+        // render requests can split, reorder or repeat the camera contexts.
+        // Even a compute-only page needs a marker when no camera ran.
+        private async void AfterCameras(int frame)
         {
-            int frame=Time.frameCount;
+            tailQueued=true;
+            try { await Awaitable.EndOfFrameAsync(Application.exitCancellationToken); }
+            catch (OperationCanceledException) { return; }
+            finally { tailQueued=false; }
+            SealFrame(frame);
+        }
+
+        private void SealFrame(int frame)
+        {
             foreach (var page in pages)
-                if (page!=null && page.Frame==frame && !page.Retiring) page.Signal();
+            {
+                if (page==null || page.Retiring || page.Frame!=frame || !page.Signal()) continue;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                TailMarkers++;
+#endif
+            }
+        }
+
+        // A later end-of-frame subscriber can still render explicitly. The
+        // earlier marker remains an outstanding reader, but cannot prove that
+        // later context complete. TryOpen/Pending will seal the final work.
+        private void ContextEnded(ScriptableRenderContext context,List<Camera> cameras)
+        {
+            int frame=CurrentFrame;
+            foreach (var page in pages)
+            {
+                if (page==null || page.Retiring || page.Frame!=frame || !page.Invalidate()) continue;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                LateInvalidations++;
+#endif
+            }
         }
 
         internal void Clear(Action? release=null)
@@ -117,7 +160,7 @@ namespace Crossing
         {
             if (disposed) return;
             disposed=true;
-            RenderPipelineManager.endContextRendering-=Seal;
+            RenderPipelineManager.endContextRendering-=ContextEnded;
             Clear(release);
         }
 
@@ -126,6 +169,14 @@ namespace Crossing
         // cannot bypass a real observer's outstanding readback.
         internal void CompleteInspection() => active!.Source=null;
         internal void InspectFinal(Action<Action<bool>> issue) => active!.Readers.InspectFinal=issue;
+        internal void InspectContext(params Camera[] cameras) => ContextEnded(default,new List<Camera>(cameras));
+        internal void InspectTail() => SealFrame(CurrentFrame);
+        internal void FinishMarkers()
+        {
+            foreach (var page in pages)
+                if (page!=null && !page.Retiring && page.Source!=null)
+                    page.Readers.FinishProbe(page.Source);
+        }
 #endif
 
         private sealed class Page
@@ -152,8 +203,7 @@ namespace Crossing
             internal bool TryOpen(int frame)
             {
                 if (Retiring || Frame==frame) return false;
-                // A camera-less frame may have dispatched compute without
-                // receiving an endContextRendering callback.
+                // A missed frame tail or a late context still needs proof.
                 if (Source!=null && !signalled) Signal();
                 if (Readers.Retired) { Retire(); return false; }
                 if (!Readers.Complete) return false;
@@ -167,7 +217,13 @@ namespace Crossing
             {
                 if (Released) return 0;
                 if (Source==null) return Readers.Pending;
-                if (!Retiring && Frame.HasValue && Frame!=frame && !signalled) Signal();
+                if (!Retiring && Frame.HasValue && Frame!=frame)
+                {
+                    if (!signalled) Signal();
+                    // A failed final frame may have no subsequent TryBegin.
+                    if (Readers.Retired) Retire();
+                    if (Released) return 0;
+                }
                 bool queued=Frame==frame || !signalled || Readers.Retired ||
                     (owner.method==Completion.Fence && !Readers.Complete);
                 return Math.Max(Retiring ? 1 : 0,Readers.Pending+(queued ? 1 : 0));
@@ -179,7 +235,18 @@ namespace Crossing
                 return Readers.Hold();
             }
 
-            internal void Signal() => signalled=Readers.Seal(Source!);
+            internal bool Signal()
+            {
+                if (signalled || Readers.Retired) return false;
+                return signalled=Readers.Seal(Source!);
+            }
+
+            internal bool Invalidate()
+            {
+                if (!signalled) return false;
+                signalled=false;
+                return true;
+            }
 
             internal void Retire()
             {
@@ -187,7 +254,7 @@ namespace Crossing
                 Retiring=true;
                 // Only an already completed marker after the final camera
                 // permits immediate release. A failed marker requires recovery.
-                bool queued=Frame==Time.frameCount;
+                bool queued=Frame==owner.CurrentFrame;
                 bool seal=Source!=null && (queued || !signalled || !Readers.Complete);
                 Readers.Retire(seal ? Source : null,queued,Release);
             }

@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Linq;
 using System.Collections.Generic;
 using Crossing;
 
@@ -71,7 +72,7 @@ internal static partial class NetworkChecks
         Hull Product(int seat) => seat==cu ? Hull.Cradle : Hull.Thimble;
         FieldOp Assignment(int seat) => seat==cu ? FieldOp.BridgeKit : FieldOp.Survey;
         int Target(int seat) => seat==cu ? producers[cu] : 0;
-        Contact? Find(int seat,Hull kind) => Array.Find(view(seat).Units,c=>c.Seat==seat && c.Kind==kind);
+        Contact? Find(int seat,Hull kind) => view(seat).Units.Find(c=>c.Seat==seat && c.Kind==kind);
         void Both(Func<int,bool> test,string label)
         {
             try { wait(()=>test(0) && test(1),label); }
@@ -80,7 +81,7 @@ internal static partial class NetworkChecks
                 string State(int seat)
                 {
                     var v=view(seat);
-                    var worker=Array.Find(v.Units,c=>c.Id==workers[seat]);
+                    var worker=v.Units.Find(c=>c.Id==workers[seat]);
                     var producer=Find(seat,Site(seat));
                     return $"seat {seat} tick {v.Tick} worker {worker?.Id} {worker?.State} at {worker?.X}/{worker?.Y}" +
                         $" toward {worker?.TargetX}/{worker?.TargetY} held {worker?.RouteHeld}" +
@@ -110,7 +111,7 @@ internal static partial class NetworkChecks
             var v=view(seat);
             Require(v.Tick==0 && v.Plan==0 && v.Own==(seat==cu ? Side.Custodians : Side.FarShore) &&
                 v.Config.Equals(rules) && v.Layout.Blueprint()==map.Blueprint() && v.Stock==rules.StartAlloy &&
-                v.KeepAlloy==0 && Array.TrueForAll(v.Units,c=>c.Seat==seat && c.Queued==0 &&
+                v.KeepAlloy==0 && v.Units.All(c=>c.Seat==seat && c.Queued==0 &&
                     !RidgeDesigns.Added(c.Kind) && c.Detail.Equals(default(FieldDetail))),
                 "new role lobby retained a rival, plan, assignment or purchase");
             workers[seat]=Opening(v,1).Id;
@@ -180,7 +181,7 @@ internal static partial class NetworkChecks
             send(1-seat,new Directive(Maneuver.CancelJob,h.Id,job.Id));
             var rival=view(1-seat);
             PrivateView(rival);
-            Require(Array.Exists(rival.Units,c=>c.Id==h.Id)==!rules.Fog,"producer visibility");
+            Require(rival.Units.Exists(c=>c.Id==h.Id)==!rules.Fog,"producer visibility");
         }
 
         Both(s=>Find(s,Product(s))!=null,"specialists did not clear their doors");
@@ -220,7 +221,7 @@ internal static partial class NetworkChecks
                 "private action receipt lost");
             var rival=view(1-seat);
             PrivateView(rival);
-            if(rules.Fog) Require(!Array.Exists(rival.Units,c=>c.Id==actors[seat]),"unseen specialist disclosed");
+            if(rules.Fog) Require(!rival.Units.Exists(c=>c.Id==actors[seat]),"unseen specialist disclosed");
             else
             {
                 var publicPose=new FieldDetail { Mode=Assignment(seat), Deployed=d.Deployed };
@@ -286,10 +287,9 @@ internal static partial class NetworkChecks
         var paid=RoundTrip(game.View(0));
         Require(Actor(paid,5).Placement && paid.Stock==before.Stock-rules.Price(Hull.Workshop),
             "Missing workshop payment");
-        Scenario.Until(game,600,()=>Array.Exists(game.View(0).Units,
-            u=>u.Seat==0 && u.Kind==Hull.Workshop && u.BuildTicks==0),"Workshop with an occupied approach");
+        Scenario.Until(game,600,()=>game.View(0).Units.Exists(u=>u.Seat==0 && u.Kind==Hull.Workshop && u.BuildTicks==0),"Workshop with an occupied approach");
         var after=RoundTrip(game.View(0));
-        var site=Array.Find(after.Units,u=>u.Seat==0 && u.Kind==Hull.Workshop)!;
+        var site=after.Units.Find(u=>u.Seat==0 && u.Kind==Hull.Workshop)!;
         var parked=Actor(after,guard.Id);
         Require(site.X==build.X && site.Y==build.Y && after.Stock==paid.Stock &&
             (parked.X,parked.Y)==(guard.X,guard.Y),"Moved the site or parked patrol, or charged twice");

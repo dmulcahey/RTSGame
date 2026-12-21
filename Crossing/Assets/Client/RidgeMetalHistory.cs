@@ -87,7 +87,7 @@ namespace Crossing
                 previous.PublicAudience!=report.PublicAudience || previous.Seat!=report.Seat ||
                 previous.Tick>report.Tick || surface!=lens.targetTexture || w!=width || h!=height || requestedScale!=scale;
             visible.Clear();
-            foreach (var actor in report.Units)
+            foreach (var actor in report.Contacts)
                 if (actor.Health>0 && !actor.Concealed) visible.Add(new RidgeActorKey(report,actor));
             reset |= !prior.IsSubsetOf(visible);
             (prior,visible)=(visible,prior);

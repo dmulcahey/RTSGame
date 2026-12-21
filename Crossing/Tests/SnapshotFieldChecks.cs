@@ -122,7 +122,7 @@ namespace Crossing
                 using var body = new MemoryStream();
                 using var gzip = new MemoryStream();
                 using var writer = new BinaryWriter(body);
-                DuelTransport.WriteReport(writer, epoch, revision, full, full.Events, 0, Array.Empty<(long, RidgeOrderResult)>());
+                DuelTransport.WriteReport(writer, epoch, revision, full, full.Events.ToArray(), 0, Array.Empty<(long, RidgeOrderResult)>());
                 // Hold acknowledgements back one report on both private links.
                 long ack = receiver.Revision <= 1 ? receiver.Acknowledge : receiver.Acknowledge - 1;
                 var frame = changes.Select(body, gzip, epoch, full.Seat, revision, ack, true);

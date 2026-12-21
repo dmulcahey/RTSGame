@@ -413,9 +413,19 @@ namespace Crossing
                         $"Wrong population or missing AI decision on seat {seat}.");
                 }
                 RejectRecording(()=>workload.FullDigest(initial),"stale Full observation");
-                watch.PollLive((ticks*1_000_000L+Duel.Rate-1)/Duel.Rate);
-                watch.DrainLive();
-                watch.PollLive(1);
+                // The player pins the final report even with excess credit.
+                // Force distinct worker publications through that endpoint.
+                watch.LiveStop=history.EndTick;
+                watch.StampTicksPerStep=System.Diagnostics.Stopwatch.Frequency;
+                long grant=((ticks+1)*1_000_000L+Duel.Rate-1)/Duel.Rate;
+                Require(watch.PollLive(grant)==0,"Staged worker advanced on activation.");
+                for(int step=1;step<=ticks;step++)
+                {
+                    watch.DrainLive();
+                    long owed=(grant+step)*watch.SpeedTenths*Duel.Rate-step*(1_000_000L*RidgeWatch.Scale);
+                    Require(watch.PollLive(1)==1 && watch.Tick==initial.Tick+step &&
+                        watch.LiveBacklog==(owed,step<ticks),"Staged worker skipped a publication or overshot its stop.");
+                }
                 var replay=workload.Validate(watch,owner);
                 var after=watch.Observe(RidgeWatch.All);
                 Require(after.Tick==history.EndTick && after.Events.Any(hit=>hit.Tick>initial.Tick && hit.Damage>0) &&

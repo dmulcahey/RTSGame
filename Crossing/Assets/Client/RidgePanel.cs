@@ -686,7 +686,7 @@ namespace Crossing
                     if (fighter!=null) cost=$"Use {RidgeOrders.Name(fighter.Kind)} #{donor}";
                     bool techOnly=train && kind==Hull.Heavy && v.Config.Progression && !v.Siege;
                     bool yardOnly=train && kind==Hull.Heavy && v.Config.HeavyYard &&
-                        !System.Array.Exists(v.Units,u=>u.Seat==v.Seat && u.Kind==Hull.Depot &&
+                        !v.Units.Exists(u=>u.Seat==v.Seat && u.Kind==Hull.Depot &&
                             RidgeAdvance.StudyAt(v,u).Id==0 && u.BuildTicks==0 && selected.Contains(u.Id));
                     if (studying) cost="Researching";
                     else if (techOnly) cost="Needs Siege";

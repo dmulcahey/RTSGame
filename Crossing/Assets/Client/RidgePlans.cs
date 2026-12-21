@@ -280,7 +280,7 @@ namespace Crossing
                         RidgeOrders.OperationNeed(v,one,d.Unit,(FieldOp)d.X,d.Y).Length==0;
                 case Maneuver.CancelJob:
                     return d.Y==0 && ProductionSite(v,u) && d.X>0 &&
-                        Array.Exists(u.Jobs,j=>j.Id==d.X && !j.Returning);
+                        u.Jobs.Exists(j=>j.Id==d.X && !j.Returning);
                 case Maneuver.Research: return d.Y==0 && RidgeOrders.Study(v,one,d.Unit,d.X,_=>true);
                 case Maneuver.CancelResearch: return (!v.Layout.WorldScale || plan.Foundation==RidgeAdvance.StudyAt(v,u).Id) &&
                     RidgeOrders.CancelStudy(v,one,d.Unit,_=>true);
@@ -298,12 +298,12 @@ namespace Crossing
                     var site=RidgeSelection.Find(v,d.X);
                     if (site?.Kind==Hull.Ferry) return RidgeOrders.CanBoard(v,u,site);
                     return site!=null && IsShelter(v,site) && u.BoardingId==0 &&
-                        RidgeShelter.CanBoard(u.Kind,site.Kind) && RidgeOrders.ShelterRoom(v,site)>0;
+                        RidgeShelter.CanBoard(u.Kind,site.Kind) && RidgeShelter.Available(v,site)>0;
                 case Maneuver.HoldPost: return IsShelter(v,u);
                 case Maneuver.Land:
                     return u.Kind==Hull.Ferry && RidgeFleet.TryLanding(v.Layout,d.X,d.Y,out _);
                 case Maneuver.Evacuate: return (IsShelter(v,u) || RidgeOrders.AtRamp(v,u)) &&
-                    (d.X==0 || Array.Exists(v.Residents,r=>r.Host==d.Unit && r.Id==d.X));
+                    (d.X==0 || v.Residents.Exists(r=>r.Host==d.Unit && r.Id==d.X));
             }
             Target target=d.Action switch
             {

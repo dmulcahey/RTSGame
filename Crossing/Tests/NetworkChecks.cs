@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Linq;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -46,19 +47,19 @@ internal static partial class NetworkChecks
     }
 
     private static Contact Actor(DuelView view, int id) =>
-        Array.Find(view.Units, c => c.Id == id) ??
+        view.Units.Find(c => c.Id == id) ??
         throw new InvalidOperationException($"seat {view.Seat} lost actor {id} at {view.Tick}");
 
     private static Contact Opening(DuelView view, int index)
     {
         if(view.Layout.FreePlacement) return Actor(view,RidgeHomestead.OpeningId(view.Seat,index));
         var point = view.Layout.StartAt(view.BankOf(view.Seat),view.HomePad,index);
-        return Array.Find(view.Units, c => c.Seat == view.Seat && c.X == point.X && c.Y == point.Y) ??
+        return view.Units.Find(c => c.Seat == view.Seat && c.X == point.X && c.Y == point.Y) ??
             throw new InvalidOperationException($"seat {view.Seat} missing opening actor at {point}");
     }
 
     private static Contact Headquarters(DuelView view) =>
-        Array.Find(view.Units, c => c.Seat == view.Seat && c.Kind == Hull.Base) ??
+        view.Units.Find(c => c.Seat == view.Seat && c.Kind == Hull.Base) ??
         throw new InvalidOperationException($"seat {view.Seat} missing headquarters");
 
     private static int PairedOpponent(DuelView view)
@@ -129,7 +130,7 @@ internal static partial class NetworkChecks
         PrivateView(east);
         foreach (var c in west.Units)
         {
-            var other = Array.Find(east.Units, u => u.Id == c.Id);
+            var other = east.Units.Find(u => u.Id == c.Id);
             if (other == null) continue;
             Require(c.Seat == other.Seat && c.Kind == other.Kind && c.X == other.X && c.Y == other.Y &&
                 c.Maximum == other.Maximum && c.Health == other.Health, $"physical disagreement on {c.Id}");
@@ -139,16 +140,16 @@ internal static partial class NetworkChecks
     private static void SiegeOverTcp(DuelLink west, DuelLink east)
     {
         var layout = west.Latest!.Layout;
-        int depot = Array.Find(west.Latest!.Units, c => c.Seat == 0 && c.Kind == Hull.Depot && c.BuildTicks == 0)!.Id;
+        int depot = west.Latest!.Units.Find(c => c.Seat == 0 && c.Kind == Hull.Depot && c.BuildTicks == 0)!.Id;
         // Ordinary rallies can choose a nearby berth. An exact order sends
         // the heavy to the surveyed approach before it crosses the span.
         var home = layout.Approach(1, 0);
         var far = layout.Approach(1, 1);
         Require(west.Send(new Directive(Maneuver.Rally, depot, home.X, home.Y, flags:OrderFlags.Exact)) &&
             west.Send(new Directive(Maneuver.Train, depot, (int)Hull.Heavy)), "siege rally and training");
-        Wait(() => Array.Exists(west.Latest!.Units, c => c.Seat == 0 && c.Kind == Hull.Heavy),
+        Wait(() => west.Latest!.Units.Exists(c => c.Seat == 0 && c.Kind == Hull.Heavy),
             "siege production", 20);
-        int heavy = Array.Find(west.Latest!.Units, c => c.Seat == 0 && c.Kind == Hull.Heavy)!.Id;
+        int heavy = west.Latest!.Units.Find(c => c.Seat == 0 && c.Kind == Hull.Heavy)!.Id;
 
         var issued = Actor(west.Latest!, heavy);
         Require((issued.TargetX, issued.TargetY) == home && !issued.RouteHeld,
@@ -171,7 +172,7 @@ internal static partial class NetworkChecks
                     var live = west.Latest!;
                     var c = Actor(live, heavy);
                     if (scout)
-                        target = Array.Find(live.Units, u => u.Seat == 1 && u.Kind == Hull.Base)?.Id ?? 0;
+                        target = live.Units.Find(u => u.Seat == 1 && u.Kind == Hull.Base)?.Id ?? 0;
                     return target > 0 || (c.X, c.Y) == (x, z);
                 }, reason, seconds + 6);
             }
@@ -211,9 +212,9 @@ internal static partial class NetworkChecks
         var a = west.Latest!;
         var b = east.Latest!;
         RidgePair(a, b);
-        Require(a.Winner == 0 && !Array.Exists(b.Units, c => c.Id == target || c.Seat == 1 && c.Kind == Hull.Base) &&
-            Array.Exists(a.Events, e => e.Target == target && e.Lethal && e.Tick == a.Tick) &&
-            Array.Exists(b.Events, e => e.Target == target && e.Lethal && e.Tick == b.Tick),
+        Require(a.Winner == 0 && !b.Units.Exists(c => c.Id == target || c.Seat == 1 && c.Kind == Hull.Base) &&
+            a.Events.Exists(e => e.Target == target && e.Lethal && e.Tick == a.Tick) &&
+            b.Events.Exists(e => e.Target == target && e.Lethal && e.Tick == b.Tick),
             "expected a terminal lethal impact on the last structure");
         var clearReserve = new Directive(Maneuver.Reserve, 0);
         Require(!west.Send(clearReserve) && !east.Send(clearReserve), "postgame siege order accepted");
@@ -250,7 +251,7 @@ internal static partial class NetworkChecks
         foreach(var link in new[]{a,b})
         {
             var v=link.Latest!;
-            var carrier=Array.Find(v.Units,c=>c.Kind==Hull.Worker && c.Seat==v.Seat)!;
+            var carrier=v.Units.Find(c=>c.Kind==Hull.Worker && c.Seat==v.Seat)!;
             int node=v.Seat==0?19:21;
             Require(link.Send(new Directive(Maneuver.Gather,carrier.Id,node)),"Frontier dispatch");
             Wait(()=>Actor(link.Latest!,carrier.Id).NodeId==node,"Frontier northern claim "+node);
@@ -262,7 +263,7 @@ internal static partial class NetworkChecks
             {
                 var own=pair.owner.Latest!;
                 int seat=own.Seat, lower=RidgeLayout.SouthY-156347, y=lower-36000, opposite=lower+10501;
-                var crew=Array.FindAll(own.Units,c=>c.Seat==seat && c.Kind==Hull.Worker && c.NodeId<0 && c.Cargo==0);
+                var crew=own.Units.FindAll(c=>c.Seat==seat && c.Kind==Hull.Worker && c.NodeId<0 && c.Cargo==0);
                 int id=crew[0].Id, other=crew[1].Id;
                 Require(own.Config.Equals(config) && own.Config.OuterLimit==2 && own.Stock==500 &&
                     own.Layout.FreeSpans && own.Passages.Length==RidgeMap.MaxPassages,
@@ -311,7 +312,7 @@ internal static partial class NetworkChecks
         {
             var lot=RidgeSiting.Site(view.Layout,0,view.Seat,Hull.Depot,baseSite.X+offset.Item1*distance,baseSite.Y+offset.Item2*distance,bank:view.BankOf(view.Seat));
             if(RidgeSiting.Probe(view,worker,Hull.Depot,lot.X,lot.Y).Length==0 &&
-               !Array.Exists(view.Units,c=>lot.Blocks(c.X,c.Y) || lot.Blocks(c.TargetX,c.TargetY)))
+               !view.Units.Exists(c=>lot.Blocks(c.X,c.Y) || lot.Blocks(c.TargetX,c.TargetY)))
                 return (lot.X,lot.Y);
         }
         throw new InvalidOperationException("No free lot in the lobby expansion trial");
@@ -362,7 +363,7 @@ internal static partial class NetworkChecks
         {
             Require(opening.Layout.Blueprint()==pinned.Blueprint() && opening.Tick == 0 && opening.Plan == 0 && opening.Winner == -1 &&
                 opening.Stock == rules.StartAlloy && opening.Rare == rules.StartRare && opening.Units.Length == 10 &&
-                Array.TrueForAll(opening.Units, c => c.Seat == opening.Seat) &&
+                opening.Units.All(c => c.Seat == opening.Seat) &&
                 opening.HomeFor(PairedOpponent(opening))<0 && opening.Remaining[RidgeLayout.HomeNode(opening.HomePad)] > 0 && opening.Remaining[3 * opening.BankOf(PairedOpponent(opening))] == -1,
                 "Ridge opening inventory, readiness or fog");
             var lead = Opening(opening, 0);
@@ -480,8 +481,8 @@ internal static partial class NetworkChecks
         int paid = west.Stock + cargo - rules.Price(Hull.Patrol) - rules.Price(Hull.Depot);
         Wait(() => a.Latest!.Stock == paid, "incorrect debit for expansion and patrol");
         // Production continues on the bank while the patrols fight.
-        Wait(() => Array.Exists(a.Latest!.Units, c => c.Id == defender) &&
-            Array.Exists(b.Latest!.Units, c => c.Id == attacker), "failed to reveal opposing patrols", 60);
+        Wait(() => a.Latest!.Units.Exists(c => c.Id == defender) &&
+            b.Latest!.Units.Exists(c => c.Id == attacker), "failed to reveal opposing patrols", 60);
         Require(a.Send(new Directive(Maneuver.Attack, attacker, defender)) &&
             b.Send(new Directive(Maneuver.Attack, defender, attacker)), "explicit attacks");
         Wait(() => Actor(a.Latest!, attacker).AttackId == defender &&
@@ -496,21 +497,21 @@ internal static partial class NetworkChecks
         PrivateView(westDamage);
         PrivateView(eastDamage);
         Require(Actor(eastDamage, defender).Health < Actor(east, defender).Health &&
-            Array.Exists(westDamage.Events, e => e.Source == attacker && e.Target == defender && e.Damage > 0) &&
-            Array.Exists(eastDamage.Events, e => e.Source == attacker && e.Target == defender && e.Damage > 0),
+            westDamage.Events.Exists(e => e.Source == attacker && e.Target == defender && e.Damage > 0) &&
+            eastDamage.Events.Exists(e => e.Source == attacker && e.Target == defender && e.Damage > 0),
             "damage or unconsumed event lost across snapshots");
-        Wait(() => !Array.Exists(b.Latest!.Units, c => c.Id == defender), "missing lethal volley", 9);
+        Wait(() => !b.Latest!.Units.Exists(c => c.Id == defender), "missing lethal volley", 9);
         int casualtyTick = b.Latest!.Tick;
         Wait(() => a.Latest!.Tick >= casualtyTick, "host did not reach casualty tick");
-        Require(Array.Exists(a.Consume()!.Events, e => e.Target == defender && e.Lethal) &&
-            Array.Exists(b.Consume()!.Events, e => e.Target == defender && e.Lethal),
+        Require(a.Consume()!.Events.Exists(e => e.Target == defender && e.Lethal) &&
+            b.Consume()!.Events.Exists(e => e.Target == defender && e.Lethal),
             "terminal hit missing after the patrol left sight");
-        Require(!Array.Exists(b.Latest!.Units, c => c.Id == defender) &&
+        Require(!b.Latest!.Units.Exists(c => c.Id == defender) &&
             Actor(b.Latest!, eastIdle).Kind == Hull.Worker && b.Latest!.Winner == -1,
             "patrol loss ended the match or changed surviving identities");
-        Wait(() => Array.Exists(a.Latest!.Units, c => c.Kind == Hull.Depot && c.Pad == -1 && c.X==site.X && c.Y==site.Y && c.BuildTicks == 0) &&
-            Array.Exists(a.Latest!.Units, c => c.Seat == 0 && c.Kind == Hull.Patrol &&
-                !Array.Exists(west.Units, old => old.Id == c.Id)), "new identities or build completion", 55);
+        Wait(() => a.Latest!.Units.Exists(c => c.Kind == Hull.Depot && c.Pad == -1 && c.X==site.X && c.Y==site.Y && c.BuildTicks == 0) &&
+            a.Latest!.Units.Exists(c => c.Seat == 0 && c.Kind == Hull.Patrol &&
+                !west.Units.Exists(old => old.Id == c.Id)), "new identities or build completion", 55);
         Require(a.Latest!.Stock == paid && b.Latest!.Stock == east.Stock && a.Latest!.Winner == -1 &&
             b.Latest!.Winner == -1 && Actor(a.Latest!, hq).Queued == 0, "stock or queue isolation");
         Require(a.Latest!.HomePad==west.HomePad && b.Latest!.HomePad==east.HomePad &&
@@ -555,7 +556,7 @@ internal static partial class NetworkChecks
             Require(d.Winner < 0 && d.Apply(seat,new Directive(Maneuver.Train,
                 Headquarters(d.View(seat)).Id,(int)Hull.Worker)), "Affordable worker did not preserve recovery");
             for (int i=0;i<d.Config.Duration(Hull.Worker);i++) d.Step();
-            var worker=Array.Find(d.View(seat).Units, c=>c.Kind==Hull.Worker && c.Seat==seat);
+            var worker=d.View(seat).Units.Find(c=>c.Kind==Hull.Worker && c.Seat==seat);
             Require(worker!=null && d.View(seat).Stock==0 &&
                 d.Apply(seat,new Directive(Maneuver.Gather,worker.Id,seat*3)), "Lost paid worker");
             for(int i=0;i<1100 && d.View(seat).Stock==0;i++) d.Step();
@@ -750,7 +751,7 @@ internal static partial class NetworkChecks
                 Require(hit.Source > 0 && hit.Tick == 1 && hit.Damage > 0 && hit.Repaired == 0 &&
                     shooters.Add(hit.Source), "duplicate or unseen shooter");
             Require(shooters.Count == 70 && expected[0].Lethal &&
-                !Array.Exists(duel.View(0).Units, c => c.Id == expected[0].Target),
+                !duel.View(0).Units.Exists(c => c.Id == expected[0].Target),
                 "first lethal hit lost or replaced in a simultaneous 70-guard volley");
             Advance(duel.Config.RepairTicks - 1);
             var before = duel.View(0);
@@ -760,7 +761,7 @@ internal static partial class NetworkChecks
             Advance(62);
             int firstBatch = expected.Count;
             Require(firstBatch > BattleEvent.HistoryLimit(duel.ScaledMatch) && link.Latest == null &&
-                !Array.Exists(duel.View(0).Events, e => e.Serial == 1), "stall failed to outlast local history");
+                !duel.View(0).Events.Exists(e => e.Serial == 1), "stall failed to outlast local history");
             gate.Release.TrySetResult();
             Wait(() => link.Latest?.Tick == 62, "reader did not reach replacement snapshot");
             Require(link.Latest!.EventSerial == firstBatch, "first network batch was truncated");
@@ -783,8 +784,8 @@ internal static partial class NetworkChecks
             delivered.EventSerial == expected.Count, "lost final view or wrong event expiry");
         var final = duel.View(0);
         Require(final.Stock==delivered.Stock && final.Units.Length==delivered.Units.Length &&
-            Array.TrueForAll(final.Units, actor=>Actor(delivered,actor.Id).Health==actor.Health) &&
-            !Array.Exists(delivered.Units,c=>c.Id==expected[0].Target), "lost repair charge, health or destruction");
+            final.Units.All(actor=>Actor(delivered,actor.Id).Health==actor.Health) &&
+            !delivered.Units.Exists(c=>c.Id==expected[0].Target), "lost repair charge, health or destruction");
         for (int i = retired; i < expected.Count; i++)
         {
             var a = expected[i];
@@ -794,7 +795,7 @@ internal static partial class NetworkChecks
                 a.Lethal == b.Lethal && a.Repaired == b.Repaired,
                 $"event {i + 1} was changed, dropped or delivered out of order");
         }
-        int repairs = Array.FindAll(delivered.Events, e => e.Repaired > 0).Length;
+        int repairs = delivered.Events.FindAll(e => e.Repaired > 0).Length;
         Require(expected.FindAll(e=>e.Repaired>0).Count==1 &&
             repairs==expected.GetRange(retired,expected.Count-retired).FindAll(e=>e.Repaired>0).Count,
             "paid service missing or replayed across skipped snapshots");
@@ -807,9 +808,14 @@ internal static partial class NetworkChecks
     private static void StampPacket(DuelView view, int tick)
     {
         view.Tick = tick;
-        view.Passages = (RidgePassage[])view.Passages.Clone();
+        view.Passages = view.Passages.ToArray();
         for (int i = 0; i < view.Passages.Length; ++i)
-            if (view.Passages[i].Seen) view.Passages[i].LastSeen = tick;
+            if (view.Passages[i].Seen)
+            {
+                var passage=view.Passages[i];
+                passage.LastSeen=tick;
+                view.Passages[i]=passage;
+            }
     }
 
     // Repeat a recorded first volley with fresh serials to hit the transport
@@ -1142,7 +1148,7 @@ internal static partial class NetworkChecks
         var mine = RoundTrip(owner);
         var theirs = RoundTrip(rival);
         RidgePair(mine, theirs);
-        var repairs = Array.FindAll(mine.Events, e => e.Repaired > 0);
+        var repairs = mine.Events.FindAll(e => e.Repaired > 0);
         Require(repairs.Length == 1 && repairs[0].Repaired == 7 && repairs[0].Tick == mine.Tick &&
             repairs[0].Damage == 0 && !repairs[0].Lethal, "missing, mixed or overfilled repair");
         var patch = repairs[0];
@@ -1155,8 +1161,8 @@ internal static partial class NetworkChecks
             (patch.X, patch.Y, patch.TX, patch.TY) == (worker.X, worker.Y, patient.X, patient.Y),
             "repair event disagrees with the authorized work, cost, endpoints or actual recovery");
         Require(Actor(theirs, worker.Id).RepairId == -1 && Actor(theirs, patient.Id).Health == patient.Health &&
-            !Array.Exists(theirs.Events, e => e.Repaired != 0) &&
-            theirs.EventSerial == rivalSerial + Array.FindAll(theirs.Events, e => e.Tick == theirs.Tick).Length,
+            !theirs.Events.Exists(e => e.Repaired != 0) &&
+            theirs.EventSerial == rivalSerial + theirs.Events.FindAll(e => e.Tick == theirs.Tick).Length,
             "rival saw private service details or a hidden event serial gap");
 
         // Exercise the read validator independently, after the encoder has
@@ -1176,9 +1182,9 @@ internal static partial class NetworkChecks
                 output.Write(mixed.Repaired);
             });
         }
-        single.Events[0].Source = -1;
-        single.Events[0].X = patch.TX;
-        single.Events[0].Y = patch.TY;
+        { var updatedRow=single.Events[0]; updatedRow.Source = -1; single.Events[0]=updatedRow; }
+        { var updatedRow=single.Events[0]; updatedRow.X = patch.TX; single.Events[0]=updatedRow; }
+        { var updatedRow=single.Events[0]; updatedRow.Y = patch.TY; single.Events[0]=updatedRow; }
         Invalid(single, "anonymous repair accepted");
         Console.WriteLine("PASS DL30 owner-only service, visible recovery, exact charge and malformed repair refusals");
     }
@@ -1225,10 +1231,10 @@ internal static partial class NetworkChecks
         Require(Actor(copy, mine.Id).AttackId == rival.Id && Actor(copy, rival.Id).AttackId == -1 &&
             copy.Events.Length == 1 && copy.Events[0].Lethal && copy.Events[0].Target == 199 &&
             copy.Events[0].Serial == 117 && copy.Events[0].Source == -1, "sparse IDs or retained impact lost");
-        view.Events[0].X++;
+        { var updatedRow=view.Events[0]; updatedRow.X++; view.Events[0]=updatedRow; }
         Invalid(view, "redacted shooter exposed a source position");
-        view.Events[0].X--;
-        view.Events[0].Tick = view.Tick - BattleEvent.Lifetime;
+        { var updatedRow=view.Events[0]; updatedRow.X--; view.Events[0]=updatedRow; }
+        { var updatedRow=view.Events[0]; updatedRow.Tick = view.Tick - BattleEvent.Lifetime; view.Events[0]=updatedRow; }
         Invalid(view, "expired impact accepted");
         view.Events = Array.Empty<BattleEvent>();
         view.EventSerial = 0;
@@ -1388,7 +1394,7 @@ internal static partial class NetworkChecks
         var resident=inside.Residents[0];
         Require(resident.Id==worker.Id && resident.Host==right && resident.Kind==Hull.Worker &&
             resident.Health==worker.Health && !resident.Leaving &&
-            !Array.Exists(inside.Units,u=>u.Id==worker.Id), "worker duplicated or changed on admission");
+            !inside.Units.Exists(u=>u.Id==worker.Id), "worker duplicated or changed on admission");
         Require(a.Send(new Directive(Maneuver.Evacuate,right,worker.Id)) &&
             a.Send(new Directive(Maneuver.HoldPost,right,0)) &&
             a.Send(new Directive(Maneuver.Grid,0,RidgeGrid.Production)) &&
@@ -1410,7 +1416,7 @@ internal static partial class NetworkChecks
         Wait(()=>a.Latest!.Tick>=east.Tick,"other seat missed exit tick");
         west=a.Latest!;
         Require(west.Evacuated==0 && west.Residents.Length==0 && east.LostCrew==0 &&
-            Array.FindAll(east.Units,u=>u.Id==worker.Id).Length==1 &&
+            east.Units.FindAll(u=>u.Id==worker.Id).Length==1 &&
             Actor(east,worker.Id).Health==worker.Health && Actor(east,worker.Id).Kind==worker.Kind,
             "evacuation leaked or changed crew identity");
         Console.WriteLine($"DL30 private grids and hold policies, worker #{worker.Id} sheltered at tick {inside.Tick}, out at {east.Tick}.");
@@ -1438,9 +1444,9 @@ internal static partial class NetworkChecks
                 view.Stock == maximum.StartAlloy && view.Rare == maximum.StartRare &&
                 view.Remaining[RidgeLayout.HomeNode(view.HomePad)] == maximum.Deposit(view.BankOf(view.Seat) * 3) &&
                 Headquarters(view).Maximum == maximum.Hits(Hull.Base) &&
-                Array.FindAll(view.Units, c => c.Seat == view.Seat && c.Kind == Hull.Worker).Length ==
+                view.Units.FindAll(c => c.Seat == view.Seat && c.Kind == Hull.Worker).Length ==
                     maximum.StartingWorkers &&
-                Array.FindAll(view.Units, c => c.Seat == view.Seat && c.Kind == Hull.Patrol).Length ==
+                view.Units.FindAll(c => c.Seat == view.Seat && c.Kind == Hull.Patrol).Length ==
                     maximum.StartingGuards, "maximum host preset truncated or defaults substituted");
         }
         var ready = new Directive(Maneuver.Commit, 1);

@@ -56,7 +56,7 @@ namespace Crossing
         // Project onto the four faces and onto the ends of gaps left by
         // nearby walls. This also finds narrow irregular approaches where
         // both a face centre and its corners are blocked.
-        internal RidgeFellOffer FellFace(Contact[] contacts,Contact worker,int id,int ticks)
+        internal RidgeFellOffer FellFace(DuelView.ContactList contacts,Contact worker,int id,int ticks)
         {
             var g=RidgeFeature.Woodlot(this,id);
             var stands=new List<(int X,int Y,long Distance)>();

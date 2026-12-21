@@ -300,7 +300,7 @@ namespace Crossing
                 return true;
             }
             var view=RidgeView(u.Seat);
-            var actor=Array.Find(view.Units,c=>c.Id==u.Id);
+            var actor=view.Units.Find(c=>c.Id==u.Id);
             if(actor==null || RidgeActions.Need(view,actor,order)!="") return false;
             switch(u.Kind)
             {

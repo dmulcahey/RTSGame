@@ -46,7 +46,7 @@ internal static partial class NetworkChecks
         var cutting=RoundTrip(source);
         var worker=Opening(cutting,1);
         int grove=RidgeFeature.Grove(cutting.Seat,0);
-        cutting.Features[grove].Seen=false;
+        { var updatedRow=cutting.Features[grove]; updatedRow.Seen=false; cutting.Features[grove]=updatedRow; }
         worker.State=Work.Fell;
         worker.AimSite=grove;
         Require(Actor(RoundTrip(cutting),worker.Id).AimSite==grove,"lost sight cancelled a valid felling receipt");
@@ -60,7 +60,7 @@ internal static partial class NetworkChecks
         var prior=RoundTrip(memory);
         var site=prior.Layout.Structures.FirstOrDefault(s=>s.Id==id);
         var box=lip.DockBounds;
-        Require(!Array.Exists(prior.Units,c=>c.Id==id) && site.Kind==Hull.Dock &&
+        Require(!prior.Units.Exists(c=>c.Id==id) && site.Kind==Hull.Dock &&
             (site.X-site.HalfX,site.Y-site.HalfY,site.X+site.HalfX,site.Y+site.HalfY)==box,
             "remembered dock lost its axes or disclosed a live contact");
         var shifted=lip.At(1);
@@ -104,7 +104,7 @@ internal static partial class NetworkChecks
             Wait(()=>peer.Latest!.KeepAlloy==next && peer.Latest!.Tick>=paid.Tick,"foreign dock barrier");
             var remote=peer.Latest!;
             PrivateView(remote);
-            Require(!Array.Exists(remote.Units,c=>c.Id==worker || c.Kind==Hull.Dock) &&
+            Require(!remote.Units.Exists(c=>c.Id==worker || c.Kind==Hull.Dock) &&
                 !remote.Layout.Structures.Any(s=>s.Kind==Hull.Dock),"undisclosed dock reservation");
             Wait(()=>owner.Latest!.Tick>remote.Tick,"foreign stop receipt");
             Require(Actor(owner.Latest!,worker).Placement && owner.Latest!.Stock==paid.Stock,

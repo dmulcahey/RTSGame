@@ -43,6 +43,8 @@ namespace Crossing
         public string RulesDigest => game.Config.Digest;
         public DuelView PrivateReport(int seat) => advancing==null ? game.View(seat) :
             throw new InvalidOperationException("Wait for the final Watch publication.");
+#endif
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
         // Pin the last observation to the same tick even if multiple steps are
         // due in that final frame. The diagnostic cycle ends at this boundary.
         public int LiveStop { get; set; } = int.MaxValue;
@@ -180,11 +182,25 @@ namespace Crossing
             return game.Tick-before;
         }
 
-        private void RunTicks(long count)
+        // Give the observer a publication opportunity after one simulation
+        // interval of worker time. A long tick still runs to completion.
+        private static readonly long PublicationInterval =
+            (System.Diagnostics.Stopwatch.Frequency + Duel.Rate - 1) / Duel.Rate;
+
+        private static long Stamp() => System.Diagnostics.Stopwatch.GetTimestamp();
+        private long StepStamp()
+        {
+            long stamp=Stamp();
+            FixtureStepStamp(ref stamp);
+            return stamp;
+        }
+        partial void FixtureStepStamp(ref long stamp);
+
+        private void RunTicks(long count,long? workerStart=null)
         {
             while (count-- > 0 && game.Winner < 0)
             {
-#if CROSSING_DIAGNOSTICS
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
                 if (game.Tick >= LiveStop) break;
 #endif
 #if CROSSING_PROBE
@@ -197,6 +213,8 @@ namespace Crossing
 #if CROSSING_PROBE
                 if(Probe.Failed) break;
 #endif
+                if(count>0 && workerStart.HasValue && StepStamp()-workerStart.Value>=PublicationInterval)
+                    break;
             }
         }
 
@@ -221,7 +239,7 @@ namespace Crossing
             internal Publication(RidgeWatch watch, MatchRecording? journal)
             {
                 var match=watch.game;
-                reports=match.WatchReports();
+                reports=(watch.publish??=match.WatchPublisher())();
                 Applied=journal?.InputCount??0;
                 Error=journal?.Error;
 #if CROSSING_DIAGNOSTICS
@@ -237,6 +255,7 @@ namespace Crossing
         // fractional tick and any work still due across rate changes.
         public const long MaxGap=250000;
         private Publication? shown;
+        private Func<DuelView[]>? publish;
         private Task<Publication>? advancing;
         private int batch;
         public string? RecordingError => shown!=null ? shown.Error : game.Recording?.Error;
@@ -254,7 +273,6 @@ namespace Crossing
         // The synchronous opening has no worker publication timestamp.
         public double ReportAgeMs => shown==null ? -1 : Ms(Stamp()-shown.ReadyAt);
         public double PublishMs { get; private set; }
-        private static long Stamp() => System.Diagnostics.Stopwatch.GetTimestamp();
         private static double Ms(long ticks) => 1000.0*ticks/System.Diagnostics.Stopwatch.Frequency;
 #endif
 
@@ -274,10 +292,8 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
             using var allocations=RidgePreparation.Allocations.Begin();
 #endif
-#if CROSSING_DIAGNOSTICS
-            long start=Stamp();
-#endif
-            RunTicks(batch);
+            long start=StepStamp();
+            RunTicks(batch,start);
 #if CROSSING_DIAGNOSTICS
             long stepped=Stamp();
 #endif
@@ -333,6 +349,9 @@ namespace Crossing
                 // partly mutated game if a scheduled tick failed.
                 shown=advancing.GetAwaiter().GetResult();
                 advancing=null;
+                // The desk owns credit. A grant is only an upper bound.
+                // Charge once, on publication, at the rates already accrued.
+                credit-=(shown.AllView.Tick-before)*TickCost;
 #if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
                 stepBytes=shown.StepBytes;
                 reportBytes=shown.ReportBytes;
@@ -349,13 +368,12 @@ namespace Crossing
             if(!Finished && credit>=TickCost)
             {
                 batch=(int)Math.Min(credit/TickCost,MaxGap*Maximum*Duel.Rate/TickCost);
-#if CROSSING_DIAGNOSTICS
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
                 batch=Math.Min(batch,Math.Max(0,LiveStop-Tick));
 #endif
                 if(batch>0)
                 {
                     shown??=new Publication(this,game.Recording);
-                    credit-=batch*TickCost;
 #if CROSSING_DIAGNOSTICS
                     scheduled=Stamp();
 #endif
@@ -373,10 +391,10 @@ namespace Crossing
         {
             // Older seat-only recordings have no audience event streams.
             // Opening one now would change the authoritative fingerprint.
-            if (match.CanWatch) return match.WatchReport(pov);
+            if (match.CanWatch) return match.WatchReport(pov).PublishDetached();
             Index(pov,match.SeatCount);
             if (pov == All) throw new InvalidOperationException("This recording has no audience report.");
-            return match.View(pov);
+            return match.View(pov).PublishDetached();
         }
 
         private readonly Lens lens = new Lens();
@@ -419,9 +437,7 @@ namespace Crossing
                 // Retain the history. Every cue consumer, including a newly
                 // visible turret, must skip events predating the switch.
                 if(report.EffectsThrough>=through) return report;
-                var display=report.WithEvents(report.Events);
-                display.EffectsThrough=through;
-                return display;
+                return report.WithEvents(report.Events,through);
             }
         }
     }
@@ -496,13 +512,28 @@ namespace Crossing
         // Every worker sees the same immutable columns, origin grid and
         // authority revision. No sighting, history or report escapes before
         // all workers join. A failed preparation leaves the stream intact.
-        internal DuelView[] WatchReports(bool? parallel=null)
+        internal Func<DuelView[]> WatchPublisher()
+        {
+            var storage=new Publication(this);
+            return () => WatchReports(storage,null);
+        }
+
+        internal DuelView[] WatchReports(bool? parallel=null) => WatchReports(new Publication(this),parallel);
+
+        private DuelView[] WatchReports(Publication cut,bool? parallel)
+        {
+            cut.Enter();
+            try { return PrepareReports(cut,parallel); }
+            finally { cut.Exit(); }
+        }
+
+        private DuelView[] PrepareReports(Publication cut,bool? parallel)
         {
             if(audience==null) throw new InvalidOperationException();
             bool opening=layout.FreePlacement && !BothReady;
             var sensors=opening ? null : PrepareSensors();
             var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
-            var cut=new Publication(this,sight,opening);
+            cut.Begin(this,sight,opening);
             var reports=new DuelView[audience.Length];
             void Prepare(int seat)
             {
@@ -512,14 +543,23 @@ namespace Crossing
             }
 
             // Without a shared index small games keep the direct path.
-            if(parallel ?? (sensors!=null && Environment.ProcessorCount>1))
-                RidgePreparation.Run(SeatCount,Prepare,()=>Array.Clear(reports,1,SeatCount));
-            else for(int seat=0;seat<SeatCount;++seat) Prepare(seat);
+            try
+            {
+                if(parallel ?? (sensors!=null && Environment.ProcessorCount>1))
+                    RidgePreparation.Run(SeatCount,Prepare,()=>cut.Discard(reports));
+                else for(int seat=0;seat<SeatCount;++seat) Prepare(seat);
+            }
+            catch
+            {
+                cut.Discard(reports);
+                throw;
+            }
             reports[0]=PrepareView(0,true,false,true,default,cut);
             for(int i=0;i<reports.Length;++i)
                 FinishView(reports[i],true,i==0 ? default : sight);
             for(int i=0;i<reports.Length;++i)
                 AttachHistory(PublishView(reports[i]),i-1);
+            cut.Seal(this,reports);
             return reports;
         }
 

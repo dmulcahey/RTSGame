@@ -162,13 +162,14 @@ namespace Crossing
         private bool RidgeVisible(int seat,Unit u,MapSight observers=default) =>
             u.Health>0 && (CanSeeThrough(seat,u.Seat) || Detect(seat,u,observers));
 
-        private bool Disclosed(int seat,Unit actor,MapSight eyes,int reportIndex=-1)
+        private bool Disclosed(int seat,Unit actor,MapSight eyes,int reportIndex=-1,bool confirmMiss=false)
         {
             if(eyes.Grid==null || CanSeeThrough(seat,actor.Seat) || actor.Health<=0 || !InPlay(seat))
                 return RidgeVisible(seat,actor);
             if(Phase==RidgePhase.Combat) eyes.Grid.VolleyOrigins(this);
             bool visible=eyes.Grid.LocalSight(this,seat,actor,reportIndex,eyes.Rows) ||
                 Detect(seat,actor,eyes.Bounded(SensorBounds(actor)));
+            if(!visible && confirmMiss) visible=RidgeVisible(seat,actor);
 #if CROSSING_SPATIAL_SHADOW
             if(visible!=RidgeVisible(seat,actor))
                 throw new InvalidOperationException($"Disclosure mismatch for {actor.Id} at {Tick} during {Phase}.");
@@ -270,13 +271,46 @@ namespace Crossing
             return RidgeSees(source,p.X,p.Y,LiveReach(source));
         }
 
+        private sealed partial class CandidateGrid
+        {
+            // Borrow only current shared origins. A new command can change
+            // a destination without moving an eye or altering its optics.
+            internal bool CommandOrigins(Duel game) => sensorRevision>=0 && originStamp.Matches(game) &&
+                !audience.HasValue && indexedOrigins==game.units.Count && originRoster==game.Participants &&
+                originActive==game.ActiveMask && optics==game.ConfigRevision && ground==game.CurrentPassages;
+        }
+
+        private int attackTick,coldAttacks;
+
+        private bool AttackVisible(int seat,Unit target)
+        {
+            if(Phase!=RidgePhase.Command || !layout.WorldScale || !Config.Fog ||
+                units.Count<CandidateGrid.MinRoster || !FitsCandidateGrid(units.Count) ||
+                candidates?.Sensors==false) return RidgeVisible(seat,target);
+
+            var grid=candidates;
+            if(grid==null || !grid.CommandOrigins(this))
+            {
+                // A single order should not pay to index an entire army.
+                // The count only selects a search, never certifies a row.
+                if(attackTick!=Tick) { attackTick=Tick; coldAttacks=0; }
+                if(++coldAttacks<CandidateGrid.MinRoster) return RidgeVisible(seat,target);
+                coldAttacks=0;
+                grid=candidates??=new CandidateGrid();
+                grid.BuildSensors(this,null);
+            }
+            // Every hit validates the live observer, pose and owner. An
+            // observer newly eligible outside these rows can still see.
+            return Disclosed(seat,target,new MapSight(grid,grid.Selection()),confirmMiss:true);
+        }
+
         // Scouts may guide an approach. A shot still requires the firer's own
         // sightline. A building may focus in range without disturbing production.
         private bool RidgeAttack(Unit u, int targetId)
         {
             if (u.Health <= 0 || u.BuildTicks > 0 || u.Damage == 0 || targetId <= 0) return false;
             var target = Find(targetId);
-            if (target == null || !Hostile(u.Seat,target.Seat) || !RidgeVisible(u.Seat,target)) return false;
+            if (target == null || !Hostile(u.Seat,target.Seat) || !AttackVisible(u.Seat,target)) return false;
             if (u.Speed == 0 && !InFireRange(u,target)) return false;
             if (u.AttackId == targetId) return true;
             if (u.Speed > 0)
@@ -305,13 +339,14 @@ namespace Crossing
         // authorized origins after movement and again after deaths.
         private CandidateGrid? focusOrigins;
 
-        // Only pursuit and the final review share a sighting among attackers.
-        // Within each loop poses, observers and health are fixed. Ending an
-        // attack can change a scout's concealment, so check those live.
+        // Pursuit and final review each build their own observer cut.
+        // A scout can stop in cover while earlier attacks are resolved.
+        // Share the observer positions but recheck detection on every query.
         private bool FocusVisible(int seat,Unit target,ref CandidateGrid? focus)
         {
             if(!Hostile(seat,target.Seat) || target.Health<=0) return false;
-            if(target.Kind==Hull.Scout || !Config.Fog ||
+            bool scout=target.Kind==Hull.Scout;
+            if(!Config.Fog || scout && !layout.WorldScale ||
                 Phase is not (RidgePhase.Pursuit or RidgePhase.Combat) ||
                 units.Count<CandidateGrid.MinRoster ||
                 !FitsCandidateGrid(units.Count) || candidates?.Sensors==false)
@@ -325,11 +360,11 @@ namespace Crossing
             }
             // Attackers may share a target without sharing an observer.
             var key=(seat,target.Id);
-            if(!focus.Focus.TryGetValue(key,out bool visible))
+            if(scout || !focus.Focus.TryGetValue(key,out bool visible))
             {
                 visible=layout.WorldScale ? Disclosed(seat,target,new MapSight(focus,focus.Selection())) :
                     RidgeVisible(seat,target);
-                focus.Focus.Add(key,visible);
+                if(!scout) focus.Focus.Add(key,visible);
             }
 #if CROSSING_SPATIAL_SHADOW
             if(visible!=RidgeVisible(seat,target))
@@ -343,8 +378,9 @@ namespace Crossing
             CandidateGrid? focus=null,bookings=null;
             for(int i=0;i<units.Count;i++)
             {
-                var u=units[i];
-                if (u.AttackId <= 0) continue;
+                int row=units.Hot.RosterRow(i);
+                if(units.Hot.AttackId[row]<=0) continue;
+                var u=units.Hot.At(row);
                 int x=u.TargetX,y=u.TargetY;
                 Pursue(u,ref focus,ref bookings);
                 // Later attackers see every previous stop and replacement.
@@ -808,8 +844,11 @@ namespace Crossing
 
             // Every actor alive at the start of the volley can fire. One lethal
             // cue per victim, even when multiple shots land on that same tick.
-            foreach (var u in units)
+            for(int i=0;i<units.Count;i++)
             {
+                int row=units.Hot.RosterRow(i);
+                if(units.Hot.Pending[row]==0) continue;
+                var u=units.Hot.At(row);
                 // A hit breaks planted equipment even when repairs have put
                 // the chassis above the health it had on deployment.
                 if (u.Pending > 0 && u.Detail.Deployed && u.Kind is Hull.Cradle or Hull.Bailiff)

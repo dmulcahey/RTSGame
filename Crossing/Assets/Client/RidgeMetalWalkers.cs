@@ -63,6 +63,8 @@ namespace Crossing
             public long Direct, Mirror, ShadowOnly, MirrorShadowOnly, Motion, MainRendered, MirrorRendered;
             public long BytesCopied, BytesUploaded, BytesRead, DirtyRanges, Busy, Readbacks, Pending, Waits, Fences, Errors;
             public long ConstantWrites, Witnesses;
+            public int PageDepth;
+            public long TailMarkers, LateInvalidations;
         }
 
         internal MetalDiagnostics Metal => metal?.Snapshot ?? new MetalDiagnostics { Mode = MetalMode };
@@ -325,6 +327,9 @@ namespace Crossing
                     result.BytesUploaded = owner.BytesUploaded;
                     result.DirtyRanges = owner.DirtyRanges;
                     result.Busy = owner.Busy;
+                    result.PageDepth = owner.Depth;
+                    result.TailMarkers = owner.TailMarkers;
+                    result.LateInvalidations = owner.LateInvalidations;
                     result.Readbacks = owner.Readbacks + compute.Readbacks;
                     result.BytesRead += owner.MarkerBytes;
                     result.Witnesses = owner.Witnesses;

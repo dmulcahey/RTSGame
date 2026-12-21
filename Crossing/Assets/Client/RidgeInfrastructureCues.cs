@@ -157,7 +157,7 @@ namespace Crossing
                     old.Left / 6 == next.Left / 6) continue;
                 // A visible opposing worker without a disclosed job clock
                 // does not supply a completion percentage or an active tool.
-                foreach (var actor in view.Units)
+                foreach (var actor in view.Contacts)
                 {
                     if (actor.Id != next.Builder || actor.Seat != next.Side || !view.Reports(actor) ||
                         !RidgeBridgePermit.Builder(actor.Kind) || actor.State != Work.Engineer) continue;
@@ -252,7 +252,7 @@ namespace Crossing
             // clearance is reported. Only a witnessed final stroke at the
             // same lip can locate it. Anonymous damage has no attack vector.
             if (lethal && RidgeFeature.IsGrove(id))
-                foreach (var hand in before.Units)
+                foreach (var hand in before.Contacts)
                 {
                     if (hand.Kind != Hull.Worker || !before.Reports(hand) || hand.Health <= 0 ||
                         hand.State != Work.Fell || hand.AimSite != id || hand.WorkTicks <= 0 ||

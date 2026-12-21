@@ -43,6 +43,90 @@ namespace Crossing
         internal static void CheckWatch(DuelView view,Contact site,Contact[] enemies) =>
             RidgeOpponent.CheckWatch(view,site,enemies);
 
+        // Deliberately reverse the ID and report order for both workers and
+        // equally distant shelters. Reject the first input even with open beds.
+        internal static void CheckShelterReport(DuelView view)
+        {
+            var origin=view.Units.First(c=>c.Seat==view.Seat && c.Kind==Hull.Worker &&
+                view.Layout.FireLine(c.X,c.Y,c.X,c.Y));
+            int id=0, sight=RidgeAdvance.Sight(view,Hull.Worker);
+            Contact Row(Hull kind,int dx=0) => new Contact(view.Layout.Scale) {
+                Id=++id,Kind=kind,Seat=view.Seat,X=origin.X+dx,Y=origin.Y,Health=100,Maximum=100 };
+            var gun=Row(Hull.Patrol);
+            gun.Seat=(view.Seat+1)%view.SeatCount;
+            var other=Row(Hull.Depot,sight-3);
+            other.Seat=gun.Seat;
+            var unsafeHost=Row(Hull.Depot);
+            var blocked=Row(Hull.Depot,sight-2);
+            var reserved=Row(Hull.Depot,sight-1);
+            var second=Row(Hull.Depot,-sight);
+            var first=Row(Hull.Depot,sight);
+            var outside=Row(Hull.Depot,sight+1);
+            var inbound=Row(Hull.Worker);
+            var next=Row(Hull.Worker);
+            inbound.BoardingId=next.BoardingId=reserved.Id;
+            inbound.State=next.State=Work.Board;
+            var busy=Row(Hull.Worker);
+            busy.State=Work.Repair;
+            var loaded=Row(Hull.Worker);
+            loaded.Cargo=1;
+            var safe=Row(Hull.Worker,sight);
+            var workers=Enumerable.Range(0,3).Select(_=>Row(Hull.Worker)).Reverse().ToArray();
+            view.Units=new[]{gun,other,unsafeHost,blocked,reserved,first,second,outside,inbound,next,busy,loaded,safe}
+                .Concat(workers).ToArray();
+            view.Residents=Enumerable.Range(1,view.Config.Bunks-2).Select(i=>new Resident {
+                Id=++id,Host=reserved.Id,Kind=Hull.Worker,Leaving=i==1 }).ToArray();
+            if(view.Residents.Length==0 || sight-3<=view.Config.Reach(gun.Kind) || !view.Hostile(gun.Seat))
+                throw new Exception("Missing incoming and departing occupants or exposed worker control");
+
+            void Check(Contact? target,bool rejectAll=false,Contact? retry=null)
+            {
+                int attempts=0;
+                bool Submit(int seat,Directive order)
+                {
+                    var expected=attempts==1 && retry!=null ? retry : target;
+                    if(seat!=view.Seat || expected==null || attempts>=workers.Length ||
+                        !order.Equals(new Directive(Maneuver.Shelter,workers[attempts].Id,expected.Id)))
+                        throw new Exception($"Unexpected shelter input {attempts} for {seat}: {order.Unit} to {order.X}");
+                    return ++attempts==2 && !rejectAll;
+                }
+                var checkedDoors=new System.Collections.Generic.HashSet<int>();
+                bool SafeDoor(Contact host,int clearance)
+                {
+                    if(clearance!=0 || !checkedDoors.Add(host.Id))
+                        throw new Exception("Repeated or altered door check for one report");
+                    return host!=blocked;
+                }
+                using var plan=new RidgeOpponent.Decision(view,Submit);
+                plan.Quote(view.ResearchSite);
+                var accepted=plan.ShelterWorker(SafeDoor,plan.Issue);
+                if(attempts!=(target==null ? 0 : rejectAll ? workers.Length : 2) ||
+                    accepted!=(target==null || rejectAll ? null : workers[1]) ||
+                    plan.Priced!=(accepted==null) || plan.Alloy!=view.Stock || plan.Rare!=view.Rare ||
+                    !plan.Boarding(reserved.Id) || target!=null && !checkedDoors.Contains(target.Id))
+                    throw new Exception($"Shelter retries, reservation or balance changed for seat {view.Seat}");
+            }
+            Check(first,rejectAll:true);
+            Check(first);
+            workers[1].X--; // A rejection must still recompute distance for the next worker.
+            Check(first,retry:second);
+            workers[1].X++;
+            next.BoardingId=0; // One free bed on a new report of the same tick.
+            Check(reserved);
+            reserved.Health=view.Config.EvacPercent-1;
+            first.HoldPost=true;
+            Check(second);
+            second.BlockedExit=true;
+            Check(null);
+            reserved.Health=view.Config.EvacPercent;
+            Check(reserved);
+            reserved.Evacuating=true;
+            Check(null);
+            first.HoldPost=false;
+            first.BuildTicks=1;
+            Check(null);
+        }
+
         private sealed partial class RidgeOpponent
         {
             [ThreadStatic] private static int alertSurfaces;
@@ -376,6 +460,16 @@ namespace Crossing
             Require(RidgeTargeting.Line(anchor,distractors[0]).Square==0,"Non-overlapping wide control");
             Duel.VerifyFireSearch(view,Enumerable.Repeat(anchor,n).ToArray());
             Console.WriteLine($"PASS seat {seat} ordered vs indexed targeting, exposure, cut, wide overlap, pruning and three firing ties");
+        }
+
+        internal static void ShelterReports()
+        {
+            ShelterAdmissionChecks();
+            var game=MatchFixtures.Create(RidgeCapacity.Participants,computers:true);
+            game.WatchTick();
+            Require(game.BothReady && game.Tick==1,"Missing committed shelter reports");
+            for(int seat=0;seat<game.SeatCount;seat++) Duel.CheckShelterReport(game.View(seat));
+            Console.WriteLine($"PASS {game.SeatCount} seats, ordered shelter retries, door checks and same-tick reservations");
         }
 
         internal static void RidgeDecisionChecks()

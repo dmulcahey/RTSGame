@@ -64,14 +64,179 @@ namespace Crossing
         public bool Leaving;
         public int DeckSlot, Ramp;
     }
+    // A producer fills a detached report by index. Publication closes writes
+    // permanently. Consumers never receive a backing array, even for a page
+    // directory or a one-element queue. Normal foreach uses a value iterator.
+    public class ReportRows<T> : IReadOnlyList<T>
+    {
+        private T[]? data;
+        private bool closed;
+        public int Length { get; }
+        int IReadOnlyCollection<T>.Count => Length;
+        internal ReportRows(int length) => Length=length;
+        private ReportRows(T[] source) { data=source; Length=source.Length; }
+        private static readonly ReportRows<T> empty=new ReportRows<T>(Array.Empty<T>());
+        public static implicit operator ReportRows<T>(T[] rows) =>
+            rows.Length==0 ? empty : new ReportRows<T>(rows);
+
+        internal virtual T At(int i) => data![i];
+        internal virtual void Set(int i,T value)
+        {
+            if(closed || data==null) throw new InvalidOperationException("Published rows are read-only.");
+            data[i]=value;
+        }
+        internal bool Closed => closed;
+        // Only the projection writer can transfer its own fresh storage.
+        // Detached callers can retain their source arrays, so copy on close.
+        internal void Close(bool owned)
+        {
+            if(closed) return;
+            if(!owned && data!=null && Length!=0) data=(T[])data.Clone();
+            closed=true;
+        }
+        internal ReadOnlySpan<T> Values => data ?? throw new InvalidOperationException("Not a flat report.");
+        public T this[int i] { get => At(i); set => Set(i,value); }
+
+        public T[] ToArray()
+        {
+            if(Length==0) return Array.Empty<T>();
+            var copy=new T[Length];
+            for(int i=0;i<Length;i++) copy[i]=At(i);
+            return copy;
+        }
+
+        public int FindIndex(Predicate<T> match)
+        {
+            for(int i=0;i<Length;i++) if(match(At(i))) return i;
+            return -1;
+        }
+
+        public bool Exists(Predicate<T> match) => FindIndex(match)>=0;
+        public T? Find(Predicate<T> match)
+        {
+            int i=FindIndex(match);
+            return i<0 ? default : At(i);
+        }
+        public T[] FindAll(Predicate<T> match)
+        {
+            List<T>? results=null;
+            for(int i=0;i<Length;i++)
+            {
+                var value=At(i);
+                if(match(value)) (results??=new List<T>()).Add(value);
+            }
+            return results?.ToArray() ?? Array.Empty<T>();
+        }
+
+        public Enumerator GetEnumerator() => new Enumerator(this);
+        IEnumerator<T> IEnumerable<T>.GetEnumerator() => GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+        public struct Enumerator : IEnumerator<T>
+        {
+            private readonly ReportRows<T> rows;
+            private int position;
+            internal Enumerator(ReportRows<T> rows) { this.rows=rows; position=-1; }
+            public bool MoveNext() => ++position<rows.Length;
+            public T Current => rows[position];
+            object? System.Collections.IEnumerator.Current => Current;
+            public void Reset() => position=-1;
+            public void Dispose() { }
+        }
+    }
+
     public sealed class Contact
     {
-        public FieldDetail Detail;
-        public int Id, Seat, X, Y, Health, Maximum, TargetX, TargetY, FiringAt;
+        // Exactly the values visible to everyone who saw this actor.
+        // No target ID, owner projection, sighting or pointer to a roster.
+        internal struct Presentation
+        {
+            internal int Id, Seat, X, Y, Health, Maximum, Heading, FaceX, FaceY, BuildTicks, FieldStage;
+            internal Hull Kind;
+            internal bool WorldScale;
+            internal Side? Faction;
+            internal bool Same(in Presentation other) =>
+                Id==other.Id && Seat==other.Seat && X==other.X && Y==other.Y &&
+                Health==other.Health && Maximum==other.Maximum && Heading==other.Heading &&
+                FaceX==other.FaceX && FaceY==other.FaceY && BuildTicks==other.BuildTicks &&
+                FieldStage==other.FieldStage && Kind==other.Kind && WorldScale==other.WorldScale &&
+                Faction==other.Faction;
+        }
+
+        private sealed class Body
+        {
+            internal Presentation Data;
+            internal bool Frozen;
+        }
+
+        // Direct edits (including packet decoding) own a writable body.
+        // Joined projections share only frozen bodies, even across Fork.
+        private bool published;
+        private void RequireWriter()
+        {
+            if(published) throw new InvalidOperationException("A published contact is read-only.");
+        }
+
+        internal void Close()
+        {
+            if(published) return;
+            Jobs.Close(projected);
+            facts?.Orders.Close(projected);
+            body.Frozen=true;
+            published=true;
+        }
+
+        private static readonly Body Blank=new Body { Frozen=true };
+        private Body body=Blank;
+        private ref Presentation Write
+        {
+            get
+            {
+                RequireWriter();
+                if(body.Frozen) body=new Body { Data=body.Data };
+                return ref body.Data;
+            }
+        }
+
+        internal bool SharesPresentation(Contact other) => ReferenceEquals(body,other.body);
+        public int Id { get => body.Data.Id; set => Write.Id=value; }
+        public int Seat { get => body.Data.Seat; set => Write.Seat=value; }
+        public int X { get => body.Data.X; set => Write.X=value; }
+        public int Y { get => body.Data.Y; set => Write.Y=value; }
+        public int Health { get => body.Data.Health; set => Write.Health=value; }
+        public int Maximum { get => body.Data.Maximum; set => Write.Maximum=value; }
+        public int Heading { get => body.Data.Heading; set => Write.Heading=value; }
+        public int FaceX { get => body.Data.FaceX; set => Write.FaceX=value; }
+        public int FaceY { get => body.Data.FaceY; set => Write.FaceY=value; }
+        public int BuildTicks { get => body.Data.BuildTicks; set => Write.BuildTicks=value; }
+        public int FieldStage { get => body.Data.FieldStage; set => Write.FieldStage=value; }
+        public Hull Kind { get => body.Data.Kind; set => Write.Kind=value; }
+        public bool WorldScale { get => body.Data.WorldScale; set => Write.WorldScale=value; }
+        // Derived from the public seat assignment, never a separate wire value.
+        public Side? Faction { get => body.Data.Faction; set => Write.Faction=value; }
+
+        internal struct Exposure
+        {
+            internal FieldDetail Detail;
+            internal int TargetX,TargetY,Pad,PlannedX,PlannedY,PlannedHeading;
+            internal byte Bay,Fabricated;
+        }
+
+        private FieldDetail storedDetail;
+        public FieldDetail Detail { get => storedDetail; set { RequireWriter(); storedDetail=value; } }
+        private int storedTargetX;
+        public int TargetX { get => storedTargetX; set { RequireWriter(); storedTargetX=value; } }
+        private int storedTargetY;
+        public int TargetY { get => storedTargetY; set { RequireWriter(); storedTargetY=value; } }
+        private int storedFiringAt;
+        public int FiringAt { get => storedFiringAt; set { RequireWriter(); storedFiringAt=value; } }
         // These identify a continuous observation in one viewing session.
         // Owners and a local all-seats observer keep identity across ticks.
-        public long Sighting;
-        public int SeenFrom, SeenAfter;
+        private long storedSighting;
+        public long Sighting { get => storedSighting; set { RequireWriter(); storedSighting=value; } }
+        private int storedSeenFrom;
+        public int SeenFrom { get => storedSeenFrom; set { RequireWriter(); storedSeenFrom=value; } }
+        private int storedSeenAfter;
+        public int SeenAfter { get => storedSeenAfter; set { RequireWriter(); storedSeenAfter=value; } }
         // A combat tick may be followed by a pause, loss and reacquisition
         // before delivery. The viewer's serial distinguishes that earlier hit.
         public bool InSighting(in BattleEvent shot) =>
@@ -79,32 +244,38 @@ namespace Crossing
         public bool SameSighting(Contact? other) => other != null && Id == other.Id &&
             Seat == other.Seat && Kind == other.Kind && Sighting == other.Sighting &&
             SeenFrom == other.SeenFrom && SeenAfter == other.SeenAfter;
-        public bool WorldScale;
         // Detached reports retain the immutable dimensions used to create them.
-        public RidgeScaleSnapshot Scale { get; internal set; }
+        private RidgeScaleSnapshot scale;
+        public RidgeScaleSnapshot Scale { get => scale; internal set { RequireWriter(); scale=value; } }
         public Contact() : this(RidgeScale.Default) { }
         public Contact(RidgeScaleSnapshot scale) =>
-            Scale = scale ?? throw new System.ArgumentNullException(nameof(scale));
-        // Derived from the public seat assignment, never a separate wire value.
-        public Side? Faction;
-        public int Heading, FaceX, FaceY;
-        public Hull Kind;
-        public int Pad=-1, BuildTicks, FieldStage;
+            this.scale = scale ?? throw new System.ArgumentNullException(nameof(scale));
+        private int storedPad=-1;
+        public int Pad { get => storedPad; set { RequireWriter(); storedPad=value; } }
         // A visible assembly has a bay and a coarse construction stage.
         // Plans for an uncommitted foundation are private.
-        public int PlannedX, PlannedY, PlannedHeading;
-        public byte Bay, Fabricated;
-        public Job[] Jobs=Array.Empty<Job>();
+        private int storedPlannedX;
+        public int PlannedX { get => storedPlannedX; set { RequireWriter(); storedPlannedX=value; } }
+        private int storedPlannedY;
+        public int PlannedY { get => storedPlannedY; set { RequireWriter(); storedPlannedY=value; } }
+        private int storedPlannedHeading;
+        public int PlannedHeading { get => storedPlannedHeading; set { RequireWriter(); storedPlannedHeading=value; } }
+        private byte storedBay;
+        public byte Bay { get => storedBay; set { RequireWriter(); storedBay=value; } }
+        private byte storedFabricated;
+        public byte Fabricated { get => storedFabricated; set { RequireWriter(); storedFabricated=value; } }
+        private ReportRows<Job> storedJobs=Array.Empty<Job>();
+        public ReportRows<Job> Jobs { get => storedJobs; set { RequireWriter(); storedJobs=value; } }
 
         // Enemy and allied sight never carry the private payload. Only the
         // owner and a privileged local observer may share it. Fork before a
         // per-view edit so target and grid redaction cannot change another
         // recipient. Captured orders and jobs are never edited in place.
-        private sealed class OwnerFacts
+        internal struct OwnerValues
         {
             internal OrderFlags Flags;
             internal byte GridMode, GridHeld;
-            internal int NodeId=-1, AttackId=-1, RepairId=-1, RallyNode=-1, Span=-1, AimSite=-1;
+            internal int NodeId, AttackId, RepairId, RallyNode, Span, AimSite;
             internal int Cargo, CargoKind, QueueTicks, Queued, RallyX, RallyY, WorkTicks;
             internal int DeployTicks, Veteran, QueueTotal, BuildTotal, PaidAlloy, PaidRare, FoundationId;
             internal int Maintain, EscortId, Speed, Reach, Damage, Period, BoardingId;
@@ -118,78 +289,198 @@ namespace Crossing
             internal RidgeStudy Lab;
             internal FirePolicy Fire;
             internal Standby Standby;
-            internal RidgeConfig? ActorStats;
-            internal Directive[] Orders=Array.Empty<Directive>();
 
+            internal static OwnerValues Empty => new OwnerValues
+            {
+                NodeId=-1,AttackId=-1,RepairId=-1,RallyNode=-1,Span=-1,AimSite=-1
+            };
+
+            internal bool Same(in OwnerValues other) =>
+                Flags==other.Flags && GridMode==other.GridMode && GridHeld==other.GridHeld && NodeId==other.NodeId &&
+                AttackId==other.AttackId && RepairId==other.RepairId && RallyNode==other.RallyNode && Span==other.Span &&
+                AimSite==other.AimSite && Cargo==other.Cargo && CargoKind==other.CargoKind &&
+                QueueTicks==other.QueueTicks && Queued==other.Queued && RallyX==other.RallyX && RallyY==other.RallyY &&
+                WorkTicks==other.WorkTicks && DeployTicks==other.DeployTicks && Veteran==other.Veteran &&
+                QueueTotal==other.QueueTotal && BuildTotal==other.BuildTotal && PaidAlloy==other.PaidAlloy &&
+                PaidRare==other.PaidRare && FoundationId==other.FoundationId && Maintain==other.Maintain &&
+                EscortId==other.EscortId && Speed==other.Speed && Reach==other.Reach && Damage==other.Damage &&
+                Period==other.Period && BoardingId==other.BoardingId && WreckId==other.WreckId && Scrap==other.Scrap &&
+                Rounds==other.Rounds && AmmoPack==other.AmmoPack && ResupplyId==other.ResupplyId &&
+                JammerId==other.JammerId && Placement==other.Placement && HasRally==other.HasRally &&
+                RouteHeld==other.RouteHeld && Capturing==other.Capturing && Concealed==other.Concealed &&
+                Jamming==other.Jamming && HoldPost==other.HoldPost && BlockedExit==other.BlockedExit &&
+                Evacuating==other.Evacuating && PlannedKind==other.PlannedKind && Next==other.Next &&
+                Product==other.Product && State==other.State && Duty==other.Duty && Crew.Lineage==other.Crew.Lineage &&
+                Crew.Members==other.Crew.Members && Crew.Originals==other.Crew.Originals &&
+                Crew.Replacements==other.Crew.Replacements && Crew.Credits==other.Crew.Credits &&
+                Crew.Honours==other.Crew.Honours && Crew.Rank==other.Crew.Rank && Lab.Id==other.Lab.Id &&
+                Lab.Left==other.Lab.Left && Lab.Total==other.Lab.Total && Lab.Paid==other.Lab.Paid &&
+                Lab.PaidRare==other.Lab.PaidRare && Fire==other.Fire && Standby==other.Standby;
+        }
+
+        private sealed class OwnerFacts
+        {
+            internal OwnerValues Values=OwnerValues.Empty;
+            internal RidgeConfig? ActorStats;
+            internal ReportRows<Directive> Orders=Array.Empty<Directive>();
+
+            internal bool Same(in OwnerValues values,RidgeConfig? stats,ReportRows<Directive> orders) =>
+                ActorStats==stats && Values.Same(values) && Equal(Orders,orders);
             internal OwnerFacts Fork() => (OwnerFacts)MemberwiseClone();
         }
 
         private OwnerFacts? facts;
-        private OwnerFacts Owner => facts ??= new OwnerFacts();
+        private OwnerFacts Owner
+        {
+            get { RequireWriter(); return facts ??= new OwnerFacts(); }
+        }
         internal bool HasOwnerFacts => facts!=null;
         internal Contact Fork()
         {
+            if(!body.Frozen) body.Frozen=true;
             var copy=(Contact)MemberwiseClone();
+            copy.published=false;
             copy.facts=facts?.Fork();
             return copy;
         }
 
-        public OrderFlags Flags { get => facts?.Flags ?? default; set => Owner.Flags=value; }
-        public byte GridMode { get => facts?.GridMode ?? 0; set => Owner.GridMode=value; }
-        public byte GridHeld { get => facts?.GridHeld ?? 0; set => Owner.GridHeld=value; }
-        public int NodeId { get => facts?.NodeId ?? -1; set => Owner.NodeId=value; }
-        public int AttackId { get => facts?.AttackId ?? -1; set => Owner.AttackId=value; }
-        public int RepairId { get => facts?.RepairId ?? -1; set => Owner.RepairId=value; }
-        public int RallyNode { get => facts?.RallyNode ?? -1; set => Owner.RallyNode=value; }
-        public int Span { get => facts?.Span ?? -1; set => Owner.Span=value; }
-        public int AimSite { get => facts?.AimSite ?? -1; set => Owner.AimSite=value; }
-        public int Cargo { get => facts?.Cargo ?? 0; set => Owner.Cargo=value; }
-        public int CargoKind { get => facts?.CargoKind ?? 0; set => Owner.CargoKind=value; }
-        public int QueueTicks { get => facts?.QueueTicks ?? 0; set => Owner.QueueTicks=value; }
-        public int Queued { get => facts?.Queued ?? 0; set => Owner.Queued=value; }
-        public int RallyX { get => facts?.RallyX ?? 0; set => Owner.RallyX=value; }
-        public int RallyY { get => facts?.RallyY ?? 0; set => Owner.RallyY=value; }
-        public int WorkTicks { get => facts?.WorkTicks ?? 0; set => Owner.WorkTicks=value; }
-        public int DeployTicks { get => facts?.DeployTicks ?? 0; set => Owner.DeployTicks=value; }
-        public int Veteran { get => facts?.Veteran ?? 0; set => Owner.Veteran=value; }
-        public int QueueTotal { get => facts?.QueueTotal ?? 0; set => Owner.QueueTotal=value; }
-        public int BuildTotal { get => facts?.BuildTotal ?? 0; set => Owner.BuildTotal=value; }
-        public int PaidAlloy { get => facts?.PaidAlloy ?? 0; set => Owner.PaidAlloy=value; }
-        public int PaidRare { get => facts?.PaidRare ?? 0; set => Owner.PaidRare=value; }
-        public int FoundationId { get => facts?.FoundationId ?? 0; set => Owner.FoundationId=value; }
-        public int Maintain { get => facts?.Maintain ?? 0; set => Owner.Maintain=value; }
-        public int EscortId { get => facts?.EscortId ?? 0; set => Owner.EscortId=value; }
-        public int Speed { get => facts?.Speed ?? 0; set => Owner.Speed=value; }
-        public int Reach { get => facts?.Reach ?? 0; set => Owner.Reach=value; }
-        public int Damage { get => facts?.Damage ?? 0; set => Owner.Damage=value; }
-        public int Period { get => facts?.Period ?? 0; set => Owner.Period=value; }
-        public int BoardingId { get => facts?.BoardingId ?? 0; set => Owner.BoardingId=value; }
-        public int WreckId { get => facts?.WreckId ?? 0; set => Owner.WreckId=value; }
-        public int Scrap { get => facts?.Scrap ?? 0; set => Owner.Scrap=value; }
-        public int Rounds { get => facts?.Rounds ?? 0; set => Owner.Rounds=value; }
-        public int AmmoPack { get => facts?.AmmoPack ?? 0; set => Owner.AmmoPack=value; }
-        public int ResupplyId { get => facts?.ResupplyId ?? 0; set => Owner.ResupplyId=value; }
-        public int JammerId { get => facts?.JammerId ?? 0; set => Owner.JammerId=value; }
-        public bool Placement { get => facts?.Placement ?? false; set => Owner.Placement=value; }
-        public bool HasRally { get => facts?.HasRally ?? false; set => Owner.HasRally=value; }
-        public bool RouteHeld { get => facts?.RouteHeld ?? false; set => Owner.RouteHeld=value; }
-        public bool Capturing { get => facts?.Capturing ?? false; set => Owner.Capturing=value; }
-        public bool Concealed { get => facts?.Concealed ?? false; set => Owner.Concealed=value; }
-        public bool Jamming { get => facts?.Jamming ?? false; set => Owner.Jamming=value; }
-        public bool HoldPost { get => facts?.HoldPost ?? false; set => Owner.HoldPost=value; }
-        public bool BlockedExit { get => facts?.BlockedExit ?? false; set => Owner.BlockedExit=value; }
-        public bool Evacuating { get => facts?.Evacuating ?? false; set => Owner.Evacuating=value; }
-        public Hull PlannedKind { get => facts?.PlannedKind ?? default; set => Owner.PlannedKind=value; }
-        public Hull Next { get => facts?.Next ?? default; set => Owner.Next=value; }
-        public Hull Product { get => facts?.Product ?? default; set => Owner.Product=value; }
-        public Work State { get => facts?.State ?? default; set => Owner.State=value; }
-        public Duty Duty { get => facts?.Duty ?? default; set => Owner.Duty=value; }
-        public CrewInfo Crew { get => facts?.Crew ?? default; set => Owner.Crew=value; }
-        public RidgeStudy Lab { get => facts?.Lab ?? default; set => Owner.Lab=value; }
-        public FirePolicy Fire { get => facts?.Fire ?? default; set => Owner.Fire=value; }
-        public Standby Standby { get => facts?.Standby ?? default; set => Owner.Standby=value; }
+        // Directive and Job contain only value fields. A byte difference
+        // (including padding) conservatively creates a new private projection.
+        private static bool Equal<T>(ReportRows<T> a,ReportRows<T> b) where T:unmanaged =>
+            ReferenceEquals(a,b) || System.Runtime.InteropServices.MemoryMarshal.AsBytes(a.Values)
+                .SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(b.Values));
+
+        private static bool SameDetail(in FieldDetail Detail,in FieldDetail other) =>
+            Detail.Mode==other.Mode && Detail.Target==other.Target && Detail.Left==other.Left &&
+            Detail.Total==other.Total && Detail.Charge==other.Charge &&
+            Detail.Partner==other.Partner && Detail.Load==other.Load &&
+            Detail.OriginX==other.OriginX && Detail.OriginY==other.OriginY &&
+            Detail.Destination==other.Destination && Detail.Health==other.Health &&
+            Detail.Maximum==other.Maximum && Detail.Payload==other.Payload &&
+            Detail.Deployed==other.Deployed && Detail.Fitted==other.Fitted &&
+            Detail.Offline==other.Offline && Detail.Returning==other.Returning &&
+            Detail.SurveyX==other.SurveyX && Detail.SurveyY==other.SurveyY;
+
+        private bool Matches(in Exposure value) =>
+            TargetX==value.TargetX && TargetY==value.TargetY && Pad==value.Pad &&
+            PlannedX==value.PlannedX && PlannedY==value.PlannedY && PlannedHeading==value.PlannedHeading &&
+            Bay==value.Bay && Fabricated==value.Fabricated && SameDetail(Detail,value.Detail);
+
+        internal bool SameExposure(Contact other) =>
+            TargetX==other.TargetX && TargetY==other.TargetY && Pad==other.Pad &&
+            PlannedX==other.PlannedX && PlannedY==other.PlannedY && PlannedHeading==other.PlannedHeading &&
+            Bay==other.Bay && Fabricated==other.Fabricated && SameDetail(Detail,other.Detail) &&
+            FiringAt==other.FiringAt;
+
+        private bool projected;
+        private Contact Expose(in Exposure value) => new Contact(Scale)
+        {
+            projected=true, body=this.body, FiringAt=this.FiringAt, Detail=value.Detail, Pad=value.Pad,
+            TargetX=value.TargetX,TargetY=value.TargetY,Bay=value.Bay,Fabricated=value.Fabricated,
+            PlannedX=value.PlannedX,PlannedY=value.PlannedY,PlannedHeading=value.PlannedHeading
+        };
+
+        // The template is writer-private. A target must still pass the
+        // receiving selection's membership test before this row can escape.
+        internal static Contact Observe(RidgeScaleSnapshot scale,in Presentation common,
+            int pad,int firing,in FieldDetail posture,Contact? prior)
+        {
+            bool reuse=prior!=null && prior.Scale==scale && prior.body.Data.Same(common);
+            if(reuse && prior!.FiringAt==firing && prior.Pad==pad && SameDetail(prior.Detail,posture))
+                return prior;
+            return new Contact(scale)
+            {
+                projected=true, body=reuse ? prior!.body : new Body { Data=common,Frozen=true },
+                FiringAt=firing,Pad=pad,TargetX=common.X,TargetY=common.Y,Detail=posture
+            };
+        }
+
+        internal Exposure Visible => new Exposure { Detail=Detail,Pad=Pad,TargetX=X,TargetY=Y };
+        internal Contact Assembly(in Exposure value) => Matches(value) ? this : Expose(value);
+        internal bool SharesPrivate(Contact other) => ReferenceEquals(facts,other.facts);
+        internal Contact ForOwner(in Exposure value,in OwnerValues input,RidgeConfig? stats,
+            ReportRows<Directive> orders,ReportRows<Job> jobs,Contact? prior)
+        {
+            var previous=prior?.facts;
+            bool same=previous!=null && previous.Same(input,stats,orders);
+            if(same && SharesPresentation(prior!) && prior!.FiringAt==FiringAt &&
+                prior.Matches(value) && Equal(jobs,prior.Jobs)) return prior;
+            var row=Expose(value);
+            row.facts=same ? previous : new OwnerFacts { Values=input, ActorStats=stats, Orders=orders };
+            row.Jobs=jobs;
+            return row;
+        }
+
+        // The writer transfers ownership of a new projection. No committed
+        // row will ever be used as writable scratch in the next generation.
+        internal Contact Seal(Contact? previous)
+        {
+            if(ReferenceEquals(this,previous)) return this;
+            bool same=previous!=null && (facts==null ? previous.facts==null :
+                previous.facts!=null && previous.facts.Same(facts.Values,facts.ActorStats,facts.Orders));
+            if(same && Scale==previous!.Scale && (SharesPresentation(previous) || body.Data.Same(previous.body.Data)) &&
+                SameExposure(previous) && Sighting==previous.Sighting && SeenFrom==previous.SeenFrom &&
+                SeenAfter==previous.SeenAfter && Equal(Jobs,previous.Jobs)) return previous;
+            if(projected) return this;
+            return Fork();
+        }
+
+        public OrderFlags Flags { get => facts?.Values.Flags ?? default; set => Owner.Values.Flags=value; }
+        public byte GridMode { get => facts?.Values.GridMode ?? 0; set => Owner.Values.GridMode=value; }
+        public byte GridHeld { get => facts?.Values.GridHeld ?? 0; set => Owner.Values.GridHeld=value; }
+        public int NodeId { get => facts?.Values.NodeId ?? -1; set => Owner.Values.NodeId=value; }
+        public int AttackId { get => facts?.Values.AttackId ?? -1; set => Owner.Values.AttackId=value; }
+        public int RepairId { get => facts?.Values.RepairId ?? -1; set => Owner.Values.RepairId=value; }
+        public int RallyNode { get => facts?.Values.RallyNode ?? -1; set => Owner.Values.RallyNode=value; }
+        public int Span { get => facts?.Values.Span ?? -1; set => Owner.Values.Span=value; }
+        public int AimSite { get => facts?.Values.AimSite ?? -1; set => Owner.Values.AimSite=value; }
+        public int Cargo { get => facts?.Values.Cargo ?? 0; set => Owner.Values.Cargo=value; }
+        public int CargoKind { get => facts?.Values.CargoKind ?? 0; set => Owner.Values.CargoKind=value; }
+        public int QueueTicks { get => facts?.Values.QueueTicks ?? 0; set => Owner.Values.QueueTicks=value; }
+        public int Queued { get => facts?.Values.Queued ?? 0; set => Owner.Values.Queued=value; }
+        public int RallyX { get => facts?.Values.RallyX ?? 0; set => Owner.Values.RallyX=value; }
+        public int RallyY { get => facts?.Values.RallyY ?? 0; set => Owner.Values.RallyY=value; }
+        public int WorkTicks { get => facts?.Values.WorkTicks ?? 0; set => Owner.Values.WorkTicks=value; }
+        public int DeployTicks { get => facts?.Values.DeployTicks ?? 0; set => Owner.Values.DeployTicks=value; }
+        public int Veteran { get => facts?.Values.Veteran ?? 0; set => Owner.Values.Veteran=value; }
+        public int QueueTotal { get => facts?.Values.QueueTotal ?? 0; set => Owner.Values.QueueTotal=value; }
+        public int BuildTotal { get => facts?.Values.BuildTotal ?? 0; set => Owner.Values.BuildTotal=value; }
+        public int PaidAlloy { get => facts?.Values.PaidAlloy ?? 0; set => Owner.Values.PaidAlloy=value; }
+        public int PaidRare { get => facts?.Values.PaidRare ?? 0; set => Owner.Values.PaidRare=value; }
+        public int FoundationId { get => facts?.Values.FoundationId ?? 0; set => Owner.Values.FoundationId=value; }
+        public int Maintain { get => facts?.Values.Maintain ?? 0; set => Owner.Values.Maintain=value; }
+        public int EscortId { get => facts?.Values.EscortId ?? 0; set => Owner.Values.EscortId=value; }
+        public int Speed { get => facts?.Values.Speed ?? 0; set => Owner.Values.Speed=value; }
+        public int Reach { get => facts?.Values.Reach ?? 0; set => Owner.Values.Reach=value; }
+        public int Damage { get => facts?.Values.Damage ?? 0; set => Owner.Values.Damage=value; }
+        public int Period { get => facts?.Values.Period ?? 0; set => Owner.Values.Period=value; }
+        public int BoardingId { get => facts?.Values.BoardingId ?? 0; set => Owner.Values.BoardingId=value; }
+        public int WreckId { get => facts?.Values.WreckId ?? 0; set => Owner.Values.WreckId=value; }
+        public int Scrap { get => facts?.Values.Scrap ?? 0; set => Owner.Values.Scrap=value; }
+        public int Rounds { get => facts?.Values.Rounds ?? 0; set => Owner.Values.Rounds=value; }
+        public int AmmoPack { get => facts?.Values.AmmoPack ?? 0; set => Owner.Values.AmmoPack=value; }
+        public int ResupplyId { get => facts?.Values.ResupplyId ?? 0; set => Owner.Values.ResupplyId=value; }
+        public int JammerId { get => facts?.Values.JammerId ?? 0; set => Owner.Values.JammerId=value; }
+        public bool Placement { get => facts?.Values.Placement ?? false; set => Owner.Values.Placement=value; }
+        public bool HasRally { get => facts?.Values.HasRally ?? false; set => Owner.Values.HasRally=value; }
+        public bool RouteHeld { get => facts?.Values.RouteHeld ?? false; set => Owner.Values.RouteHeld=value; }
+        public bool Capturing { get => facts?.Values.Capturing ?? false; set => Owner.Values.Capturing=value; }
+        public bool Concealed { get => facts?.Values.Concealed ?? false; set => Owner.Values.Concealed=value; }
+        public bool Jamming { get => facts?.Values.Jamming ?? false; set => Owner.Values.Jamming=value; }
+        public bool HoldPost { get => facts?.Values.HoldPost ?? false; set => Owner.Values.HoldPost=value; }
+        public bool BlockedExit { get => facts?.Values.BlockedExit ?? false; set => Owner.Values.BlockedExit=value; }
+        public bool Evacuating { get => facts?.Values.Evacuating ?? false; set => Owner.Values.Evacuating=value; }
+        public Hull PlannedKind { get => facts?.Values.PlannedKind ?? default; set => Owner.Values.PlannedKind=value; }
+        public Hull Next { get => facts?.Values.Next ?? default; set => Owner.Values.Next=value; }
+        public Hull Product { get => facts?.Values.Product ?? default; set => Owner.Values.Product=value; }
+        public Work State { get => facts?.Values.State ?? default; set => Owner.Values.State=value; }
+        public Duty Duty { get => facts?.Values.Duty ?? default; set => Owner.Values.Duty=value; }
+        public CrewInfo Crew { get => facts?.Values.Crew ?? default; set => Owner.Values.Crew=value; }
+        public RidgeStudy Lab { get => facts?.Values.Lab ?? default; set => Owner.Values.Lab=value; }
+        public FirePolicy Fire { get => facts?.Values.Fire ?? default; set => Owner.Values.Fire=value; }
+        public Standby Standby { get => facts?.Values.Standby ?? default; set => Owner.Values.Standby=value; }
         public RidgeConfig? ActorStats { get => facts?.ActorStats; set => Owner.ActorStats=value; }
-        public Directive[] Orders { get => facts?.Orders ?? Array.Empty<Directive>(); set => Owner.Orders=value; }
+        public ReportRows<Directive> Orders { get => facts?.Orders ?? Array.Empty<Directive>(); set => Owner.Orders=value; }
     }
 
     // Serial is local to one seat. A hidden shooter is represented by Source = -1
@@ -248,69 +539,355 @@ namespace Crossing
 
     public sealed partial class DuelView
     {
-        public int Tick, Seat, Winner = -1, Stock, Plan, Rare, KeepAlloy, KeepRare;
-        public RidgeConfig Config = RidgeConfig.Default, FutureStats = RidgeConfig.Default;
-        public bool Solo, Paused, DeadPosition, DeploymentConflict;
+        private int storedTick;
+        public int Tick { get => storedTick; set { RequireWriter(); storedTick=value; } }
+        private int storedSeat;
+        public int Seat { get => storedSeat; set { RequireWriter(); storedSeat=value; } }
+        private int storedWinner=-1;
+        public int Winner { get => storedWinner; set { RequireWriter(); storedWinner=value; } }
+        private int storedStock;
+        public int Stock { get => storedStock; set { RequireWriter(); storedStock=value; } }
+        private int storedPlan;
+        public int Plan { get => storedPlan; set { RequireWriter(); storedPlan=value; } }
+        private int storedRare;
+        public int Rare { get => storedRare; set { RequireWriter(); storedRare=value; } }
+        private int storedKeepAlloy;
+        public int KeepAlloy { get => storedKeepAlloy; set { RequireWriter(); storedKeepAlloy=value; } }
+        private int storedKeepRare;
+        public int KeepRare { get => storedKeepRare; set { RequireWriter(); storedKeepRare=value; } }
+        private RidgeConfig storedConfig=RidgeConfig.Default;
+        public RidgeConfig Config { get => storedConfig; set { RequireWriter(); storedConfig=value; } }
+        private RidgeConfig storedFutureStats=RidgeConfig.Default;
+        public RidgeConfig FutureStats { get => storedFutureStats; set { RequireWriter(); storedFutureStats=value; } }
+        private bool storedSolo;
+        public bool Solo { get => storedSolo; set { RequireWriter(); storedSolo=value; } }
+        private bool storedPaused;
+        public bool Paused { get => storedPaused; set { RequireWriter(); storedPaused=value; } }
+        private bool storedDeadPosition;
+        public bool DeadPosition { get => storedDeadPosition; set { RequireWriter(); storedDeadPosition=value; } }
+        private bool storedDeploymentConflict;
+        public bool DeploymentConflict { get => storedDeploymentConflict; set { RequireWriter(); storedDeploymentConflict=value; } }
         // Only the local all-seats Watch report has this privilege. A paired
         // client cannot request or receive it over the wire.
-        public bool PublicAudience { get; internal set; }
+        private bool storedPublicAudience;
+        public bool PublicAudience { get => storedPublicAudience; internal set { RequireWriter(); storedPublicAudience=value; } }
         public bool Reports(Contact actor) => PublicAudience || actor.Seat==Seat;
-        public Resident[] Residents=System.Array.Empty<Resident>();
-        public CrewInfo[] HonourRoll=System.Array.Empty<CrewInfo>();
-        public Job Cancelled;
-        public RidgePassage[] Passages=System.Array.Empty<RidgePassage>();
-        public Wreck[] Wrecks=System.Array.Empty<Wreck>();
-        public int Evacuated, LostCrew;
-        public int PowerSupply, PowerUsed, PowerDemand, ComputeSupply, ComputeUsed, ComputeDemand, GridPriority, Salvaged;
-        public RidgeMap Layout = RidgeMap.Reference;
-        public int AlloyFraction, RareFraction;
-        public int HomePad;
-        public int Doctrine, Research, ResearchSite = -1, ResearchTicks, ResearchTotal, Delivered, DeliveredRare;
-        public bool Siege, NetworkReady, NetworkBuilt, NetworkActive;
-        public int Fit, StudyPaidAlloy, StudyPaidRare;
-        public int ConfigRevision;
-        public Side Own;
-        public Arena Map;
+        private ReportRows<Resident> storedResidents=Array.Empty<Resident>();
+        public ReportRows<Resident> Residents { get => storedResidents; set { RequireWriter(); storedResidents=value; } }
+        private ReportRows<CrewInfo> storedHonourRoll=Array.Empty<CrewInfo>();
+        public ReportRows<CrewInfo> HonourRoll { get => storedHonourRoll; set { RequireWriter(); storedHonourRoll=value; } }
+        private Job storedCancelled;
+        public Job Cancelled { get => storedCancelled; set { RequireWriter(); storedCancelled=value; } }
+        private ReportRows<RidgePassage> storedPassages=Array.Empty<RidgePassage>();
+        public ReportRows<RidgePassage> Passages { get => storedPassages; set { RequireWriter(); storedPassages=value; } }
+        private ReportRows<Wreck> storedWrecks=Array.Empty<Wreck>();
+        public ReportRows<Wreck> Wrecks { get => storedWrecks; set { RequireWriter(); storedWrecks=value; } }
+        private int storedEvacuated;
+        public int Evacuated { get => storedEvacuated; set { RequireWriter(); storedEvacuated=value; } }
+        private int storedLostCrew;
+        public int LostCrew { get => storedLostCrew; set { RequireWriter(); storedLostCrew=value; } }
+        private int storedPowerSupply;
+        public int PowerSupply { get => storedPowerSupply; set { RequireWriter(); storedPowerSupply=value; } }
+        private int storedPowerUsed;
+        public int PowerUsed { get => storedPowerUsed; set { RequireWriter(); storedPowerUsed=value; } }
+        private int storedPowerDemand;
+        public int PowerDemand { get => storedPowerDemand; set { RequireWriter(); storedPowerDemand=value; } }
+        private int storedComputeSupply;
+        public int ComputeSupply { get => storedComputeSupply; set { RequireWriter(); storedComputeSupply=value; } }
+        private int storedComputeUsed;
+        public int ComputeUsed { get => storedComputeUsed; set { RequireWriter(); storedComputeUsed=value; } }
+        private int storedComputeDemand;
+        public int ComputeDemand { get => storedComputeDemand; set { RequireWriter(); storedComputeDemand=value; } }
+        private int storedGridPriority;
+        public int GridPriority { get => storedGridPriority; set { RequireWriter(); storedGridPriority=value; } }
+        private int storedSalvaged;
+        public int Salvaged { get => storedSalvaged; set { RequireWriter(); storedSalvaged=value; } }
+        private RidgeMap storedLayout=RidgeMap.Reference;
+        public RidgeMap Layout { get => storedLayout; set { RequireWriter(); storedLayout=value; } }
+        private int storedAlloyFraction;
+        public int AlloyFraction { get => storedAlloyFraction; set { RequireWriter(); storedAlloyFraction=value; } }
+        private int storedRareFraction;
+        public int RareFraction { get => storedRareFraction; set { RequireWriter(); storedRareFraction=value; } }
+        private int storedHomePad;
+        public int HomePad { get => storedHomePad; set { RequireWriter(); storedHomePad=value; } }
+        private int storedDoctrine;
+        public int Doctrine { get => storedDoctrine; set { RequireWriter(); storedDoctrine=value; } }
+        private int storedResearch;
+        public int Research { get => storedResearch; set { RequireWriter(); storedResearch=value; } }
+        private int storedResearchSite=-1;
+        public int ResearchSite { get => storedResearchSite; set { RequireWriter(); storedResearchSite=value; } }
+        private int storedResearchTicks;
+        public int ResearchTicks { get => storedResearchTicks; set { RequireWriter(); storedResearchTicks=value; } }
+        private int storedResearchTotal;
+        public int ResearchTotal { get => storedResearchTotal; set { RequireWriter(); storedResearchTotal=value; } }
+        private int storedDelivered;
+        public int Delivered { get => storedDelivered; set { RequireWriter(); storedDelivered=value; } }
+        private int storedDeliveredRare;
+        public int DeliveredRare { get => storedDeliveredRare; set { RequireWriter(); storedDeliveredRare=value; } }
+        private bool storedSiege;
+        public bool Siege { get => storedSiege; set { RequireWriter(); storedSiege=value; } }
+        private bool storedNetworkReady;
+        public bool NetworkReady { get => storedNetworkReady; set { RequireWriter(); storedNetworkReady=value; } }
+        private bool storedNetworkBuilt;
+        public bool NetworkBuilt { get => storedNetworkBuilt; set { RequireWriter(); storedNetworkBuilt=value; } }
+        private bool storedNetworkActive;
+        public bool NetworkActive { get => storedNetworkActive; set { RequireWriter(); storedNetworkActive=value; } }
+        private int storedFit;
+        public int Fit { get => storedFit; set { RequireWriter(); storedFit=value; } }
+        private int storedStudyPaidAlloy;
+        public int StudyPaidAlloy { get => storedStudyPaidAlloy; set { RequireWriter(); storedStudyPaidAlloy=value; } }
+        private int storedStudyPaidRare;
+        public int StudyPaidRare { get => storedStudyPaidRare; set { RequireWriter(); storedStudyPaidRare=value; } }
+        private int storedConfigRevision;
+        public int ConfigRevision { get => storedConfigRevision; set { RequireWriter(); storedConfigRevision=value; } }
+        private Side storedOwn;
+        public Side Own { get => storedOwn; set { RequireWriter(); storedOwn=value; } }
+        private Arena storedMap;
+        public Arena Map { get => storedMap; set { RequireWriter(); storedMap=value; } }
         private ContactRows contacts=ContactRows.Empty;
-        public Contact[] Units
+        public ContactList Contacts => new ContactList(contacts);
+        public (int Deployed,int Workers,int Seen) WatchCounts => contacts.Counts(Seat);
+#if CROSSING_CHECKS
+        internal (int Presentations,int Private,int Stamps) ProjectionWork;
+#endif
+        internal ContactRows Selection => contacts;
+        private bool published;
+        private void RequireWriter()
         {
-            get => contacts.Rows;
-            set => contacts=value.Length==0 ? ContactRows.Empty : new ContactRows(value);
+            if(published) throw new InvalidOperationException("A published viewer report is read-only.");
         }
+
+        internal void Select(ContactRows rows) { RequireWriter(); contacts=rows; }
+
+        internal DuelView PublishDetached()
+        {
+            foreach(var row in Contacts) row.Close();
+            Publish(contacts);
+            return this;
+        }
+
+        internal void Publish(ContactRows rows)
+        {
+            Select(rows);
+            rows.Close(true);
+            Participants.Close(true);
+            Campuses.Close(true);
+            HomePads.Close(true);
+            Residents.Close(true);
+            HonourRoll.Close(true);
+            Passages.Close(true);
+            Wrecks.Close(true);
+            Remaining.Close(true);
+            Features.Close(true);
+            Events.Close(true);
+            published=true;
+        }
+
+        public ContactRows Units
+        {
+            get => contacts;
+            set => Select(value);
+        }
+
         // Known home-bank geology permits a scouting or work order. The
         // published survey is a site budget, not a live reading outside sight.
-        public ulong ObservedSeams;
+        private ulong storedObservedSeams;
+        public ulong ObservedSeams { get => storedObservedSeams; set { RequireWriter(); storedObservedSeams=value; } }
         public bool Observed(int id) => (uint)id<Layout.SiteTotal && (ObservedSeams & (1UL<<id))!=0;
-        public int[] Remaining = System.Array.Empty<int>();
-        public int EventSerial;
+        private ReportRows<int> storedRemaining=Array.Empty<int>();
+        public ReportRows<int> Remaining { get => storedRemaining; set { RequireWriter(); storedRemaining=value; } }
+        private int storedEventSerial;
+        public int EventSerial { get => storedEventSerial; set { RequireWriter(); storedEventSerial=value; } }
         // Suppress transient cues through this serial after sight narrows,
         // a replay cut, or expiration at either end of the live connection.
-        public int EffectsThrough;
-        public CampusReport HomeWorks;
-        public RidgeFeature[] Features = System.Array.Empty<RidgeFeature>();
-        public BattleEvent[] Events = System.Array.Empty<BattleEvent>();
+        private int storedEffectsThrough;
+        public int EffectsThrough { get => storedEffectsThrough; set { RequireWriter(); storedEffectsThrough=value; } }
+        private CampusReport storedHomeWorks;
+        public CampusReport HomeWorks { get => storedHomeWorks; set { RequireWriter(); storedHomeWorks=value; } }
+        private ReportRows<RidgeFeature> storedFeatures=Array.Empty<RidgeFeature>();
+        public ReportRows<RidgeFeature> Features { get => storedFeatures; set { RequireWriter(); storedFeatures=value; } }
+        private ReportRows<BattleEvent> storedEvents=Array.Empty<BattleEvent>();
+        public ReportRows<BattleEvent> Events { get => storedEvents; set { RequireWriter(); storedEvents=value; } }
 
         // WithEvents shares these viewer-filtered rows and their lazy index,
         // even if the first lookup happens after cloning. Replacing the array
         // starts a new membership lifetime, including on a same-tick cut.
-        private sealed class ContactRows
+        // Only the selected rows are reachable. A copied handle retains
+        // its immutable pages through a perspective change or a replay cut.
+        public readonly struct ContactList
         {
-            internal static readonly ContactRows Empty=new(System.Array.Empty<Contact>());
-            internal readonly Contact[] Rows;
-            private ContactIndex? index;
-            internal ContactRows(Contact[] rows) => Rows=rows;
-
-            internal Contact? Find(int id)
+            private readonly ContactRows? rows;
+            private readonly Contact[]? local;
+            internal ContactList(ContactRows rows) { this.rows=rows; local=null; }
+            private ContactList(Contact[] source) { rows=null; local=source; }
+            public static implicit operator ContactList(Contact[] rows) => new ContactList(rows);
+            public static implicit operator ContactList(ContactRows rows) => new ContactList(rows);
+            public int Length => rows?.Count ?? local?.Length ?? 0;
+            public Contact this[int i] => rows!=null ? rows.At(i) : local![i];
+            public Enumerator GetEnumerator() => new Enumerator(this);
+            public struct Enumerator
             {
-                if(id<=0 || Rows.Length==0) return null;
+                private readonly ContactList list;
+                private int position;
+                internal Enumerator(ContactList list) { this.list=list; position=-1; }
+                public bool MoveNext() => ++position<list.Length;
+                public Contact Current => list[position];
+            }
+        }
+
+        public sealed class ContactRows : ReportRows<Contact>
+        {
+            // Each page has one change word. A generation holds its actual
+            // pages and a base token, never a link to an older generation.
+            private const int Width=sizeof(ulong)*8;
+            public static implicit operator ContactRows(Contact[] rows) =>
+                rows.Length==0 ? Empty : new ContactRows(rows);
+            internal static readonly ContactRows Empty=new(System.Array.Empty<Contact>());
+            internal readonly int Count;
+            private readonly Contact[][]? pages;
+            private readonly ulong[]? changes;
+            private Contact[]? array;
+            private ContactIndex? index;
+            private readonly object token=new object();
+            private readonly object? basis;
+            private readonly (int Deployed,int Workers,int Seen) counts;
+            internal bool Materialized => array!=null;
+            private readonly ContactRows? priorSelection;
+            private readonly bool projecting;
+            internal ContactRows(Contact[] rows,int? count=null,bool watch=false,ContactRows? previous=null) : base(count ?? rows.Length)
+            {
+                projecting=watch;
+                priorSelection=previous;
+                Count=count ?? rows.Length;
+                array=rows;
+            }
+
+            internal ContactRows(ContactRows? prior,Contact[] selected,int count,int seat,
+                int[] positions,bool[] renew,Contact[] fullWriter,ContactRows? full) : base(count)
+            {
+                Count=count;
+                basis=prior?.token;
+                pages=new Contact[(count+Width-1)/Width][];
+                changes=new ulong[pages.Length];
+                bool sameIds=prior!=null && count==prior.Count;
+                var tally=prior?.counts ?? default;
+                for(int page=0;page<pages.Length;page++)
+                {
+                    int start=page*Width, size=Math.Min(Width,count-start);
+                    var oldPage=prior?.pages!=null && page<prior.pages.Length ? prior.pages[page] : null;
+                    var rows=oldPage!=null && oldPage.Length==size ? oldPage : new Contact[size];
+                    for(int k=0;k<size;k++)
+                    {
+                        int i=start+k;
+                        var previous=oldPage!=null && k<oldPage.Length ? oldPage[k] : null;
+                        int slot=full==null ? i : positions[i];
+                        var source=selected[i];
+                        var current=full!=null && ReferenceEquals(fullWriter[slot],source)
+                            ? full.At(slot) : source.Seal(renew[slot] ? null : previous);
+                        current.Close();
+                        if(ReferenceEquals(previous,current))
+                        {
+                            if(!ReferenceEquals(rows,oldPage)) rows[k]=current;
+                            continue;
+                        }
+                        if(ReferenceEquals(rows,oldPage)) rows=(Contact[])rows.Clone();
+                        rows[k]=current;
+                        changes[page]|=1UL<<k;
+                        if(previous==null || previous.Id!=current.Id) sameIds=false;
+                    }
+                    pages[page]=rows;
+                    // Incremental Watch totals consume the exact authorized
+                    // delta. A removal has no new row and is handled below.
+                    ulong mask=changes[page];
+                    for(int k=0;mask!=0;mask>>=1,k++)
+                    {
+                        if((mask&1)==0) continue;
+                        if(oldPage!=null && k<oldPage.Length) CountRow(ref tally,seat,oldPage[k],-1);
+                        CountRow(ref tally,seat,rows[k],1);
+                    }
+                }
+                if(prior!=null)
+                    for(int i=count;i<prior.Count;i++) CountRow(ref tally,seat,prior.At(i),-1);
+                counts=tally;
+                if(sameIds && prior!=null) index=Volatile.Read(ref prior.index);
+            }
+
+            private static void CountRow(ref (int Deployed,int Workers,int Seen) tally,int seat,Contact unit,int amount)
+            {
+                if(unit.Seat!=seat) tally.Seen+=amount;
+                else if(unit.Kind==Hull.Worker) tally.Workers+=amount;
+                else if(RidgeStats.Mobile(unit.Kind)) tally.Deployed+=amount;
+            }
+
+            internal (int Deployed,int Workers,int Seen) Counts(int seat)
+            {
+                if(pages!=null) return counts;
+                (int,int,int) total=default;
+                for(int i=0;i<Count;i++) CountRow(ref total,seat,At(i),1);
+                return total;
+            }
+
+            internal bool ChangedSince(ContactRows baseline,int i) =>
+                !ReferenceEquals(basis,baseline.token) || (uint)i>=(uint)Count ||
+                (changes![i/Width] & (1UL<<(i%Width)))!=0;
+
+            internal override void Set(int i,Contact value)
+            {
+                if((uint)i>=(uint)Count) throw new IndexOutOfRangeException();
+                Writer[i]=value;
+                index=null;
+            }
+
+            internal override Contact At(int i)
+            {
+                if((uint)i>=(uint)Count) throw new IndexOutOfRangeException();
+                return pages==null ? array![i] : pages[i/Width][i%Width];
+            }
+
+            internal void Stamp(int i,long serial,int since,int after)
+            {
+                var rows=Writer;
+                var row=rows[i];
+                if(projecting)
+                {
+                    // The shared base has never carried a viewer identity.
+                    // A moved selection can fall back to a fresh projection.
+                    if(priorSelection!=null && i<priorSelection.Count)
+                    {
+                        var prior=priorSelection.At(i);
+                        if(!prior.HasOwnerFacts && prior.Sighting==serial && prior.SeenFrom==since && prior.SeenAfter==after &&
+                            row.SharesPresentation(prior) && row.SameExposure(prior))
+                        {
+                            rows[i]=prior;
+                            return;
+                        }
+                    }
+                    rows[i]=row=row.Fork();
+#if CROSSING_CHECKS
+                    Stamps++;
+#endif
+                }
+                row.Sighting=serial;
+                row.SeenFrom=since;
+                row.SeenAfter=after;
+            }
+#if CROSSING_CHECKS
+            internal int Stamps;
+#endif
+
+            internal Contact[] Writer => !Closed && pages==null ? array! :
+                throw new InvalidOperationException("A sealed Watch selection cannot be edited.");
+
+            internal int Position(int id)
+            {
+                if(id<=0 || Count==0) return -1;
                 var lookup=Volatile.Read(ref index);
                 if(lookup==null)
                 {
-                    var built=new ContactIndex(Rows);
+                    var built=new ContactIndex(new ContactList(this));
                     lookup=Interlocked.CompareExchange(ref index,built,null) ?? built;
                 }
-                int i=lookup.Position(id);
-                return i>=0 ? Rows[i] : null;
+                return lookup.Position(id);
             }
         }
 
@@ -320,7 +897,7 @@ namespace Crossing
             private readonly int[]? slots;
             private readonly Dictionary<int,int>? sparse;
 
-            internal ContactIndex(Contact[] units)
+            internal ContactIndex(ContactList units)
             {
                 // Reports have unique positive IDs but no required sort order.
                 int last=first=units[0].Id;
@@ -354,7 +931,12 @@ namespace Crossing
 
         // Membership includes reported casualties until the casualty pass.
         // Presentation applies its own health policy after this lookup.
-        public Contact? ReportedContact(int id) => contacts.Find(id);
+        internal int ReportedPosition(int id) => contacts.Position(id);
+        public Contact? ReportedContact(int id)
+        {
+            int i=ReportedPosition(id);
+            return i<0 ? null : contacts.At(i);
+        }
 
         // Check only this report's authorized set, never the simulation roster.
         // A quiet report with no outgoing references needs no membership table.
@@ -362,17 +944,17 @@ namespace Crossing
         // row on behalf of one viewer. The ID index points to array slots.
         internal Contact EditContact(int index,bool shared)
         {
-            var rows=Units;
-            if(shared && Reports(rows[index])) rows[index]=rows[index].Fork();
+            var rows=contacts.Writer;
+            if(shared) rows[index]=rows[index].Fork();
             return rows[index];
         }
 
         internal void RedactTargets(bool shared=false)
         {
             bool Missing(int id) => id>=0 && ReportedContact(id)==null;
-            for(int i=0;i<Units.Length;i++)
+            for(int i=0;i<Contacts.Length;i++)
             {
-                var c=Units[i];
+                var c=Contacts[i];
                 bool firing=Missing(c.FiringAt), attack=Missing(c.AttackId), repair=Missing(c.RepairId);
                 if(!firing && !attack && !repair) continue;
                 c=EditContact(i,shared);
@@ -390,10 +972,16 @@ namespace Crossing
 
         // Published contact arrays are read-only snapshots. Attach a consumer's
         // unread batch without mutating the frame seen by other readers.
-        public DuelView WithEvents(BattleEvent[] events)
+        public DuelView WithEvents(ReportRows<BattleEvent> events,int? effectsThrough=null)
         {
-            var copy = (DuelView)MemberwiseClone();
-            copy.Events = events;
+            var copy=(DuelView)MemberwiseClone();
+            if(published && events!=Events)
+            {
+                events=events.ToArray();
+                events.Close(true);
+            }
+            copy.storedEvents=events;
+            copy.storedEffectsThrough=effectsThrough ?? EffectsThrough;
             return copy;
         }
     }

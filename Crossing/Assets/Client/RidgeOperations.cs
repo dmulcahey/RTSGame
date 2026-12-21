@@ -25,7 +25,7 @@ namespace Crossing
         }
 
         private static bool IsShelter(DuelView v, Contact? u) => u!=null && u.Seat==v.Seat &&
-            u.Health>0 && u.BuildTicks==0 && RidgeShelter.Post(u.Kind);
+            RidgeShelter.ReadyPost(u);
 
         private void Utility(Directive d)
         {
@@ -50,10 +50,10 @@ namespace Crossing
                 {
                     var host=RidgeSelection.Find(v,d.X)!;
                     if(!selected.Contains(d.Unit) || actor.BoardingId!=0 || !RidgeShelter.CanBoard(actor.Kind,host.Kind) ||
-                        RidgeOrders.ShelterRoom(v,host)==0)
+                        RidgeShelter.Available(v,host)==0)
                     { Notice("Boarding unavailable. Check the crew and open bunks."); return; }
                 }
-                else if(d.Action==Maneuver.Evacuate && !Array.Exists(v.Residents,r=>r.Host==d.Unit && (d.X==0 || r.Id==d.X))) return;
+                else if(d.Action==Maneuver.Evacuate && !v.Residents.Exists(r=>r.Host==d.Unit && (d.X==0 || r.Id==d.X))) return;
             }
             if(!SendField(d)) return;
             if(planning) { PlannedNotice(); return; }
@@ -72,7 +72,7 @@ namespace Crossing
             // The request has passed local checks only. Commands can be
             // refused, or the next snapshot can skip the entire assignment.
             recoveryClaim=d;
-            recoveryWreck=Array.Find(v.Wrecks,w=>w.Id==d.X);
+            recoveryWreck=v.Wrecks.Find(w=>w.Id==d.X);
             recoveryAssigned=false;
             recoveryHighest=0;
             foreach(var c in v.Units) if(c.Seat==v.Seat)
@@ -152,7 +152,7 @@ namespace Crossing
 
         private void SiteGrid(DuelView v)
         {
-            var site=selected.Count==1 ? Array.Find(v.Units,c=>c.Seat==v.Seat && selected.Contains(c.Id) &&
+            var site=selected.Count==1 ? v.Units.Find(c=>c.Seat==v.Seat && selected.Contains(c.Id) &&
                 c.Health>0 && c.BuildTicks==0 && RidgeGrid.CanPrioritize(c.Kind)) : null;
             ui.Surface(new Rect(578,119,313,site==null ? 65 : 115));
             if (site==null)
@@ -241,7 +241,7 @@ namespace Crossing
                 bool hold=post.HoldPost;
                 ui.Button(new Rect(30,267,170,36),toBoard>0 ? $"Board #{toBoard}" : "Select a unit",
                     ()=>Utility(new Directive(Maneuver.Shelter,toBoard,host)),
-                    enabled:toBoard>0 && RidgeOrders.ShelterRoom(v,post)>0,size:15);
+                    enabled:toBoard>0 && RidgeShelter.Available(v,post,count,inbound)>0,size:15);
                 ui.Button(new Rect(206,267,170,36),hold ? "Release hold" : "Hold post",
                     ()=>Utility(new Directive(Maneuver.HoldPost,host,hold ? 0 : 1)),active:hold,size:15);
                 ui.Button(new Rect(382,267,170,36),"Evacuate all",
@@ -270,7 +270,7 @@ namespace Crossing
             }
             else
             {
-                int i=Array.FindIndex(v.Wrecks,w=>w.Id==wreckId);
+                int i=v.Wrecks.FindIndex(w=>w.Id==wreckId);
                 if(i<0) i=0;
                 var w=v.Wrecks[i]; int id=wreckId=w.Id, nextScrap=v.Wrecks[(i+1)%v.Wrecks.Length].Id;
                 var recovery=RidgeWreckRecovery.Preview(v,w,selected);

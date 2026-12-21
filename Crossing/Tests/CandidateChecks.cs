@@ -898,6 +898,30 @@ namespace Crossing
                 throw new InvalidOperationException("Changed walls kept stale clearance");
         }
 
+        internal void CheckDetourScratch()
+        {
+            try
+            {
+                using var outer=new DetourScratch(this);
+                outer.Boxes.Add((1,2,3,4));
+                using var nested=new DetourScratch(this);
+                nested.Boxes.Add((5,6,7,8));
+                if(outer.Boxes.Count!=1 || outer.Boxes[0]!=(1,2,3,4))
+                    throw new InvalidOperationException("Detour leases overlapped");
+                throw new OperationCanceledException();
+            }
+            catch(OperationCanceledException) { }
+            long start=GC.GetAllocatedBytesForCurrentThread();
+            for(int i=0;i<32;i++)
+            {
+                using var lease=new DetourScratch(this);
+                if(lease.Boxes.Count!=0) throw new InvalidOperationException("Stale detour obstacles");
+                lease.Boxes.Add((i,i,i,i));
+            }
+            if(GC.GetAllocatedBytesForCurrentThread()!=start)
+                throw new InvalidOperationException("Warmed detour scratch allocated storage");
+        }
+
         // Two ramp walkers in reverse host order, plus a field actor.
         // Cross the 32 by 32 summary boundary, then the legal last slot.
         internal void CheckRampRows()
@@ -943,10 +967,14 @@ namespace Crossing
             void Expect(Unit? expected)
             {
                 grid.Build(this,RidgePhase.Travel);
+                using var indexed=new DetourScratch(this);
+                using var linear=new DetourScratch(this);
+                Parked(probe,probe.X,y,grid,indexed.Boxes);
+                Parked(probe,probe.X,y,null,linear.Boxes);
                 if(!grid.Ready(this,RidgePhase.Travel) ||
                     ConflictRows(probe,x,y,true,default,grid)!=expected ||
                     ConflictRows(probe,x,y,true,default,null)!=expected ||
-                    !Parked(probe,probe.X,y,grid).SequenceEqual(Parked(probe,probe.X,y,null)))
+                    !indexed.Boxes.SequenceEqual(linear.Boxes))
                     throw new InvalidOperationException("Passenger changed field priority, shelter order or detours");
             }
             const int summary=32*32;
@@ -1074,9 +1102,14 @@ namespace Crossing
             double startX=parked.X;
             parked.X=probe.X+Gap(probe,parked)+WalkerGap;
             grid.Moved(this,3,parked,startX,parked.Y);
-            var boxes=Parked(probe,probe.X,probe.Y,grid);
-            if(boxes.Count!=1 || !boxes.SequenceEqual(Parked(probe,probe.X,probe.Y,null)))
-                throw new InvalidOperationException("Detour missed or duplicated a parked mover");
+            using(var indexed=new DetourScratch(this))
+            using(var linear=new DetourScratch(this))
+            {
+                Parked(probe,probe.X,probe.Y,grid,indexed.Boxes);
+                Parked(probe,probe.X,probe.Y,null,linear.Boxes);
+                if(indexed.Boxes.Count!=1 || !indexed.Boxes.SequenceEqual(linear.Boxes))
+                    throw new InvalidOperationException("Detour missed or duplicated a parked mover");
+            }
             parked.X=startX;
             // Extending an older word must not duplicate the starting cell's
             // rows, even though newer words are now at the head of its list.

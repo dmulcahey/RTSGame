@@ -102,8 +102,8 @@ namespace Crossing
             internal readonly RidgeMap Layout;
             internal readonly RidgeConfig Config;
             internal readonly int Bank, Hostiles;
-            internal readonly Contact[] Units;
-            internal Survey(RidgeMap layout,RidgeConfig config,int bank,int hostiles,Contact[] units)
+            internal readonly DuelView.ContactList Units;
+            internal Survey(RidgeMap layout,RidgeConfig config,int bank,int hostiles,DuelView.ContactList units)
             { Layout=layout; Config=config; Bank=bank; Hostiles=hostiles; Units=units; }
             internal Survey(DuelView v):this(v.Layout,v.Config,v.BankOf(v.Seat),v.HostileMask,v.Units) { }
             internal bool Safe(int speed,double x,double y,Stack<(int X,int Y)> path) =>
@@ -113,7 +113,7 @@ namespace Crossing
         internal static bool Safe(DuelView view,int speed,double x,double y,Stack<(int X,int Y)> path) =>
             new Survey(view).Safe(speed,x,y,path);
 
-        internal static bool Safe(RidgeMap layout,RidgeConfig config,int hostiles,Contact[] contacts,
+        internal static bool Safe(RidgeMap layout,RidgeConfig config,int hostiles,DuelView.ContactList contacts,
             int speed,double x,double y,Stack<(int X,int Y)> path)
         {
             foreach(var p in path)
@@ -199,19 +199,300 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        // Do not build a complete economy and roster packet during travel.
-        // Only today's visible gun centres and the public survey are needed.
-        private FrontierCampus.Survey NorthReport(Unit worker,RidgeMap? roads=null)
+        // Each seat retains only its own disclosed weapons in roster order.
+        // These arrays never change behind a route solver that borrowed one.
+        // The road map, worker speed and parked traffic belong to each request.
+        private readonly struct WeaponProjection
         {
-            var guns=new List<Contact>();
-            foreach(var u in units)
-                if(Hostile(worker.Seat,u.Seat) && u.Health>0 && u.BuildTicks==0 && Config.Damage(u.Kind)>0 &&
-                   RidgeVisible(worker.Seat,u))
-                    guns.Add(new Contact { Seat=u.Seat,Kind=u.Kind,Health=u.Health,X=u.MapX,Y=u.MapY,
-                        WorldScale=layout.WorldScale,Scale=Scale,Heading=u.Heading,FaceX=u.FaceX,FaceY=u.FaceY });
-            return new FrontierCampus.Survey(roads ?? TravelFor(worker.Seat),Config,BankOf(worker.Seat),
-                HostileMask(worker.Seat),guns.ToArray());
+            private readonly SensorStamp sensors;
+            private readonly ulong concealment, signals;
+            private readonly int viewer, sight, hostile;
+            internal readonly Contact[] Units;
+
+            internal WeaponProjection(Duel game,int seat,Contact[] contacts)
+            {
+                sensors=new SensorStamp(game);
+                concealment=game.dependencies.Concealment;
+                signals=game.units.SignalVersion;
+                viewer=seat;
+                sight=game.SightMask(seat);
+                hostile=game.HostileMask(seat);
+                Units=contacts;
+            }
+
+            internal bool Matches(Duel game,int seat) => viewer==seat && sensors.Matches(game) &&
+                concealment==game.dependencies.Concealment && signals==game.units.SignalVersion &&
+                sight==game.SightMask(seat) && hostile==game.HostileMask(seat);
         }
+
+        partial void BuiltNorthWeapons(int seat);
+
+        // Movement is committed in live roster order (rotated at the first
+        // mover). Queue only changes since the first request in this pass.
+        // A seat consumes its own suffix when it next needs a survey.
+        private readonly struct NorthShift
+        {
+            internal readonly int Index, X, Y;
+            internal readonly bool Observer;
+            internal NorthShift(int index,int x,int y,bool observer)
+            { Index=index; X=x; Y=y; Observer=observer; }
+        }
+
+        private sealed partial class CandidateGrid
+        {
+            private int[] touchedCells=Array.Empty<int>();
+            private int touched;
+
+            internal void BeginNorth(Duel game)
+            {
+                // Use a fresh centre-only graph. A previous pass may have
+                // appended conservative extra entries to the static ranges.
+                indexedOrigins=-1;
+                BuildSensors(game,null);
+                if(touchedCells.Length<width*height) touchedCells=new int[width*height];
+            }
+
+            internal void PublishOrigin(int index,int x,int y)
+            {
+                int a=Column(x),b=Row(y);
+                if(a!=Column(sensorX[index]) || b!=Row(sensorY[index])) Mark(index,a,b,a,b);
+                // An old cell can only nominate a candidate. Exact checks
+                // read these current coordinates and the live actor.
+                sensorX[index]=x;
+                sensorY[index]=y;
+                indexedOrigins=-1;
+            }
+
+            // Collect each touched cell once even for a formation. Both
+            // outgoing and incoming fields can change disclosure. Include a
+            // rotated target's full extent around the maximum elevated sight.
+            internal Span<uint> NorthChanges(Duel game,int seat,List<NorthShift> shifts,int start,int rim)
+            {
+                Span<uint> rows=Selection();
+                rows.Slice(0,roots==0 ? summary : roots).Clear();
+                if(touched==int.MaxValue)
+                {
+                    Array.Clear(touchedCells,0,touchedCells.Length);
+                    touched=0;
+                }
+                ++touched;
+                for(int i=start;i<shifts.Count;i++)
+                {
+                    var move=shifts[i];
+                    int index=move.Index;
+                    var u=game.units[index];
+                    if(game.Hostile(seat,u.Seat)) Include(rows,index>>5,1u<<(index&31));
+                    if(!move.Observer || !game.Config.Fog || !game.CanSeeThrough(seat,u.Seat) || ranges[index]<0)
+                        continue;
+                    int reach=RidgeTactics.MaximumSight(game.Config,ranges[index])+rim;
+                    int x=sensorX[index],y=sensorY[index];
+                    int first=Row(Math.Min(y,move.Y)-reach),last=Row(Math.Max(y,move.Y)+reach);
+                    int a=Column(Math.Min(x,move.X)-reach),b=Column(Math.Max(x,move.X)+reach);
+                    for(int r=first;r<=last;r++)
+                    for(int c=a;c<=b;c++)
+                    {
+                        int cell=r*width+c;
+                        if(touchedCells[cell]==touched) continue;
+                        touchedCells[cell]=touched;
+                        ReadCells(rows,heads,width,c,r,c,r);
+                    }
+                }
+                return rows;
+            }
+        }
+
+        private sealed class NorthTravel
+        {
+            private readonly List<NorthShift> shifts=new();
+            private readonly NorthView?[] readers;
+            private SensorStamp sensors;
+            private ulong initial,through,signals;
+            private bool active;
+
+            internal NorthTravel(int count) => readers=new NorthView?[count];
+
+            internal void End()
+            {
+                if(!active) return;
+                active=false;
+                shifts.Clear();
+                foreach(var reader in readers) reader?.Reset();
+            }
+
+            internal void Commit(Duel game,int index,Unit actor,double x,double y,ulong before,bool scan)
+            {
+                if(!active) return;
+                // Never silently absorb a write by a different actor, an
+                // editor change or an extra pose update during this move.
+                ulong expected=before+(actor.X!=x ? 1UL : 0UL)+(actor.Y!=y ? 1UL : 0UL);
+                if(through!=before || expected!=game.units.Hot.PositionVersion ||
+                    !sensors.Matches(game,initial) || signals!=game.units.SignalVersion)
+                {
+                    End();
+                    return;
+                }
+                through=expected;
+                int ox=Round(x),oy=Round(y),nx=actor.MapX,ny=actor.MapY;
+                bool moved=ox!=nx || oy!=ny;
+                if(moved) game.focusOrigins!.PublishOrigin(index,nx,ny);
+                // A submillimetre move can still rotate an armed hull.
+                if(moved || scan || game.Config.Damage(actor.Kind)>0)
+                    shifts.Add(new NorthShift(index,ox,oy,moved || scan));
+            }
+
+            internal Contact[] Read(Duel game,int seat)
+            {
+                var grid=game.focusOrigins??=new CandidateGrid();
+                if(!active || through!=game.units.Hot.PositionVersion ||
+                    !sensors.Matches(game,initial) || signals!=game.units.SignalVersion)
+                {
+                    End();
+                    grid.BeginNorth(game);
+                    game.BuiltNorthOrigins();
+                    sensors=new SensorStamp(game);
+                    initial=through=game.units.Hot.PositionVersion;
+                    signals=game.units.SignalVersion;
+                    active=true;
+                }
+                var reader=readers[seat]??=new NorthView();
+                return reader.Read(game,seat,grid,shifts);
+            }
+        }
+
+        // Keep the sorted row numbers alongside the immutable disclosed
+        // contacts. A changed weapon never mutates a prior survey. When the
+        // selected contacts are unchanged the original array is reused.
+        private sealed class NorthView
+        {
+            private List<int> indices=new(), next=new();
+            private readonly List<Contact> pending=new();
+            private Contact[]? published;
+            // The candidate list and the observer query must never alias.
+            // This seat alone owns its observer scratch until the pass ends.
+            private uint[] observers=Array.Empty<uint>();
+            private int through, rim;
+
+            internal void Reset()
+            {
+                published=null;
+                through=rim=0;
+                indices.Clear();
+                next.Clear();
+                pending.Clear();
+            }
+
+            internal void Include(int index,Contact? contact,int radius)
+            {
+                rim=Math.Max(rim,radius);
+                if(contact!=null) indices.Add(index);
+            }
+
+            internal Contact[] Read(Duel game,int seat,CandidateGrid grid,List<NorthShift> shifts)
+            {
+                if(published==null)
+                {
+                    published=game.NorthWeapons(seat,grid,this);
+                    through=shifts.Count;
+                }
+                if(through==shifts.Count) return published;
+                var rows=grid.NorthChanges(game,seat,shifts,through,rim);
+                var changed=new CandidateRows(rows,game.units.Count,grid.ExcludeNonHostile(seat));
+                if(observers.Length<grid.Words) observers=new uint[grid.Words];
+                var eyes=new MapSight(grid,observers.AsSpan(0,grid.Words));
+                int copied=0;
+                bool edited=false;
+                for(int i=changed.Next();i>=0;i=changed.Next())
+                {
+                    var u=game.units[i];
+                    if(!game.WeaponEligible(seat,u)) continue;
+                    int at=indices.BinarySearch(i);
+                    bool seen=game.Disclosed(seat,u,eyes);
+                    if(!seen && at<0) continue;
+                    if(seen && at>=0)
+                    {
+                        var old=published[at];
+                        if(old.X==u.MapX && old.Y==u.MapY && old.Heading==u.Heading &&
+                            old.FaceX==u.FaceX && old.FaceY==u.FaceY && old.Health==u.Health) continue;
+                    }
+                    edited=true;
+                    int end=at>=0 ? at : ~at;
+                    while(copied<end)
+                    {
+                        next.Add(indices[copied]);
+                        pending.Add(published[copied++]);
+                    }
+                    if(at>=0) ++copied;
+                    if(seen)
+                    {
+                        next.Add(i);
+                        pending.Add(game.WeaponContact(u));
+                    }
+                }
+                if(edited)
+                {
+                    while(copied<indices.Count)
+                    {
+                        next.Add(indices[copied]);
+                        pending.Add(published[copied++]);
+                    }
+                    published=pending.ToArray();
+                    pending.Clear();
+                    (indices,next)=(next,indices);
+                    next.Clear();
+                }
+                through=shifts.Count;
+                return published;
+            }
+        }
+
+        partial void BuiltNorthOrigins();
+
+        private bool WeaponEligible(int seat,Unit u) =>
+            Hostile(seat,u.Seat) && u.Health>0 && u.BuildTicks==0 && Config.Damage(u.Kind)>0;
+
+        private Contact WeaponContact(Unit u) =>
+            new Contact { Seat=u.Seat,Kind=u.Kind,Health=u.Health,X=u.MapX,Y=u.MapY,
+                WorldScale=layout.WorldScale,Scale=Scale,Heading=u.Heading,FaceX=u.FaceX,FaceY=u.FaceY };
+
+        private Contact[] NorthWeapons(int seat,CandidateGrid? sensors,NorthView? moving=null)
+        {
+            var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
+            List<Contact>? guns=null;
+            for(int i=0;i<units.Count;i++)
+            {
+                var u=units[i];
+                if(!WeaponEligible(seat,u)) continue;
+                var contact=Disclosed(seat,u,sight) ? WeaponContact(u) : null;
+                moving?.Include(i,contact,RidgeBody.Bound(u.Kind,Scale));
+                if(contact!=null) (guns??=new List<Contact>()).Add(contact);
+            }
+            BuiltNorthWeapons(seat);
+            return guns?.ToArray() ?? Array.Empty<Contact>();
+        }
+
+        private Contact[] AuthorizedWeapons(int seat)
+        {
+            if(!BothReady || candidates?.Sensors==false ||
+                Phase is not (RidgePhase.Command or RidgePhase.Work or RidgePhase.Travel or
+                    RidgePhase.Intents or RidgePhase.Idle)) return NorthWeapons(seat,null);
+            // Borrow the idle pursuit grid. The collision grid still owns the
+            // sequential swept pass, including parked traffic and ramps.
+            if(Phase==RidgePhase.Travel && layout.WorldScale && units.Count>=CandidateGrid.MinRoster &&
+                FitsCandidateGrid(units.Count))
+                return (dependencies.Moving??=new NorthTravel(SeatCount)).Read(this,seat);
+            var views=dependencies.North??=new WeaponProjection[SeatCount];
+            ref var entry=ref views[seat];
+            if(!entry.Matches(this,seat))
+            {
+                var sensors=Phase==RidgePhase.Travel ? null : PrepareSensors(redirect:true);
+                entry=new WeaponProjection(this,seat,NorthWeapons(seat,sensors));
+            }
+            return entry.Units;
+        }
+
+        private FrontierCampus.Survey NorthReport(Unit worker,RidgeMap? roads=null) =>
+            new FrontierCampus.Survey(roads ?? TravelFor(worker.Seat),Config,BankOf(worker.Seat),
+                HostileMask(worker.Seat),AuthorizedWeapons(worker.Seat));
 
         private bool NorthernJob(Unit u) => u.Kind==Hull.Worker && u.Duty==Duty.Off && !Committed(u) &&
             (u.State==Work.Commission || u.State==Work.Gather || u.State==Work.Return) &&

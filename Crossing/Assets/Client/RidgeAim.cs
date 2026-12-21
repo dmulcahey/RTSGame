@@ -123,7 +123,7 @@ namespace Crossing
             {
                 if (!valid) return true;
                 long best=long.MaxValue;
-                foreach (var unit in v.Units)
+                foreach (var unit in v.Contacts)
                 {
                     if (unit.Seat!=v.Seat || unit.Health<=0 || RidgeStats.Mobile(unit.Kind)) continue;
                     long dx=(long)unit.X-x,dy=(long)unit.Y-y;

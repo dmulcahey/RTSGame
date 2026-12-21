@@ -132,7 +132,7 @@ namespace Crossing
         // use their painted marker. Never turn an ID into an order directly.
         private void AimNext(DuelView v)
         {
-            int first=Array.FindIndex(v.Units,u=>u.Id==nextContact);
+            int first=v.Units.FindIndex(u=>u.Id==nextContact);
             for(int n=1;n<=v.Units.Length;n++)
             {
                 int i=(first+n)%v.Units.Length;

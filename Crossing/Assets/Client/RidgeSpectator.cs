@@ -163,13 +163,7 @@ namespace Crossing
 
         private void WatchReport(DuelView report,float x,Color accent)
         {
-            int deployed=0,workers=0,seen=0;
-            foreach (var unit in report.Units)
-            {
-                if(unit.Seat!=report.Seat) seen++;
-                else if(unit.Kind==Hull.Worker) workers++;
-                else if(RidgeStats.Mobile(unit.Kind)) deployed++;
-            }
+            var (deployed,workers,seen)=report.WatchCounts;
             // In a seat's view there is no second ledger. Reserve enough room
             // for its visible contact count even at the minimum font size.
             string caption=SeatName(report.Seat);

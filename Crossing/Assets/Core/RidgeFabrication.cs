@@ -151,7 +151,7 @@ namespace Crossing
                 return (!layout.WorldScale || !exact) && RidgeEnqueue(producer,kind,order.Y,ref decision);
             if(order.Y!=0 || RidgeFabrication.Product(producer.Kind)!=kind) return false;
             var v=RidgeView(producer.Seat);
-            var host=Array.Find(v.Units,c=>c.Id==producer.Id);
+            var host=v.Units.Find(c=>c.Id==producer.Id);
             if(host==null) return false;
             RidgeSite lot;
             if(exact)
@@ -197,7 +197,7 @@ namespace Crossing
             return true;
         }
 
-        private void ObserveAssembly(Unit producer,Contact c,int seat)
+        private void ObserveAssembly(Unit producer,ref Contact.Exposure c,int seat)
         {
             if(!AssemblyLot(producer,out var area) ||
                 producer.Seat!=seat && !RidgeVisible(seat,area.X,area.Y)) return;

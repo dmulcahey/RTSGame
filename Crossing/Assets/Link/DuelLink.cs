@@ -99,12 +99,12 @@ namespace Crossing
                 v.HomePads.Length!=v.SeatCount || v.Campuses.Length!=v.SeatCount ||
                 v.Own!=v.FactionOf(v.Seat) || v.HomePad!=v.HomeFor(v.Seat) ||
                 !v.HomeWorks.Equals(v.WorksFor(v.Seat)) ||
-                v.Units.Length>ContactLimit(v.Layout.WorldScale,v.Layout.Scale,v.SeatCount))
+                v.Contacts.Length>ContactLimit(v.Layout.WorldScale,v.Layout.Scale,v.SeatCount))
                 throw new InvalidDataException("Inconsistent private view.");
             w.Write(Playing);
             w.Write(v.Tick); w.Write(v.Seat); w.Write(v.Winner); w.Write(v.Stock); w.Write(v.Plan);
             w.Write((byte)((byte)v.Map | (v.Layout.WorldScale ? ScaledArena : 0)));
-            w.Write(v.Units.Length);
+            w.Write(v.Contacts.Length);
             w.Write(v.SeatCount); w.Write(v.Paired);
             w.Write(v.ActiveMask); w.Write(v.FriendlyMask); w.Write(v.HostileMask);
             w.Write(v.SightMask); w.Write(v.ControlMask);
@@ -113,7 +113,7 @@ namespace Crossing
                 w.Write((byte)row.Team); w.Write((byte)row.Bank);
                 w.Write((byte)row.Faction); w.Write((byte)row.Controller);
             }
-            foreach (Contact c in v.Units)
+            foreach (Contact c in v.Contacts)
             {
                 if(!v.InPlay(c.Seat) || c.Kind>RidgeDesigns.Last || !RidgeDesigns.Supports(v.FactionOf(c.Seat),c.Kind))
                     throw new InvalidDataException("Invalid contact owner.");
@@ -187,15 +187,16 @@ namespace Crossing
             WriteOperations(w,v);
             // Standalone captures carry the recent local history. On TCP the
             // writer supplies only the contiguous events owed for this state.
-            var events = batch ?? v.Events;
+            int eventCount=batch?.Length ?? v.Events.Length;
             int through = v.EventSerial;
-            if (batch == null && through == 0 && events.Length > 0) through = events[events.Length - 1].Serial;
-            if (events.Length > (batch == null ? BattleEvent.HistoryLimit(v.Layout.WorldScale) : BattleEvent.Backlog))
+            if (batch == null && through == 0 && eventCount > 0) through = v.Events[eventCount - 1].Serial;
+            if (eventCount > (batch == null ? BattleEvent.HistoryLimit(v.Layout.WorldScale) : BattleEvent.Backlog))
                 throw new InvalidDataException();
             w.Write(through); w.Write(v.EffectsThrough);
-            w.Write(events.Length);
-            foreach (var e in events)
+            w.Write(eventCount);
+            for(int i=0;i<eventCount;i++)
             {
+                var e=batch==null ? v.Events[i] : batch[i];
                 if (e.Tick < 0 || e.Tick > v.Tick || v.Tick - e.Tick >= BattleEvent.Lifetime)
                     throw new InvalidDataException();
                 if (!ValidEvent(e)) throw new InvalidDataException();
@@ -314,7 +315,7 @@ namespace Crossing
             if(v.HonourRoll.Length>CrewInfo.RollLimit) throw new InvalidDataException();
             w.Write((byte)v.HonourRoll.Length);
             foreach(var c in v.HonourRoll) WriteCrew(w,c);
-            foreach(var actor in v.Units)
+            foreach(var actor in v.Contacts)
             {
                 if(actor.Seat!=v.Seat) continue;
                 if(RidgeStats.Mobile(actor.Kind)) WriteCrew(w,actor.Crew);
@@ -447,7 +448,7 @@ namespace Crossing
                     p.Side=r.ReadByte(); p.Left=r.ReadInt32(); p.Total=r.ReadInt32();
                     if(!v.Player(p.Side) || p.Left<0 || p.Total<p.Left ||
                         p.Side!=v.Seat && (!p.Seen && (!v.Layout.Wilds || i<2 || p.Built) || p.Left!=0 || p.Total!=0) ||
-                        !Array.Exists(v.Units,x=>x.Id==p.Builder && RidgeBridgePermit.Builder(x.Kind) && x.Seat==p.Side))
+                        !v.Units.Exists(x=>x.Id==p.Builder && RidgeBridgePermit.Builder(x.Kind) && x.Seat==p.Side))
                         throw new InvalidDataException();
                 }
                 v.Passages[i]=p;
@@ -515,7 +516,7 @@ namespace Crossing
             int live=0;
             Span<int> buildings=stackalloc int[RidgeCapacity.Participants];
             buildings.Clear();
-            foreach(var u in v.Units)
+            foreach(var u in v.Contacts)
             {
                 if(!v.InPlay(u.Seat)) throw new InvalidDataException("Invalid building participant.");
                 bool mobile=RidgeStats.Mobile(u.Kind);
@@ -563,7 +564,7 @@ namespace Crossing
                 if(u.Seat!=v.Seat || u.Kind!=Hull.Worker || u.State!=Work.Build) continue;
                 if(!u.Placement || !RidgeDesigns.Supports(v.Own,u.PlannedKind) ||
                    !SitePoint(v.Layout,u.PlannedKind,u.PlannedX,u.PlannedY,u.PlannedHeading) ||
-                   u.FoundationId!=0 && !Array.Exists(v.Units,c=>c.Id==u.FoundationId && c.Seat==u.Seat &&
+                   u.FoundationId!=0 && !v.Units.Exists(c=>c.Id==u.FoundationId && c.Seat==u.Seat &&
                         c.X==u.PlannedX && c.Y==u.PlannedY && c.Heading==u.PlannedHeading &&
                         c.Kind==u.PlannedKind && c.BuildTicks>0))
                     throw new InvalidDataException("Invalid owner work site");
@@ -625,7 +626,7 @@ namespace Crossing
             w.Write((byte)v.Wrecks.Length);
             foreach(var z in v.Wrecks) { w.Write(z.Id); w.Write(z.X); w.Write(z.Y); w.Write(z.Amount); w.Write((byte)z.Kind); w.Write(z.Reusable); }
             w.Write(v.Evacuated); w.Write(v.LostCrew);
-            foreach(var u in v.Units)
+            foreach(var u in v.Contacts)
             {
                 w.Write(u.FaceX); w.Write(u.FaceY);
                 WriteDetail(w,u,u.Seat==v.Seat);
@@ -748,7 +749,7 @@ namespace Crossing
                 {
                     u.JammerId=Amount(r);
                     if(u.JammerId>0 && (u.Jamming || u.State!=Work.Idle || !v.Config.Fog ||
-                        !Array.Exists(v.Units,c=>c.Id==u.JammerId && v.Hostile(c.Seat) && c.Kind==Hull.Scout)))
+                        !v.Units.Exists(c=>c.Id==u.JammerId && v.Hostile(c.Seat) && c.Kind==Hull.Scout)))
                         throw new InvalidDataException("Unknown counter-signal");
                 }
                 if(u.AimSite>=RidgeFeature.Limit ||
@@ -1062,8 +1063,9 @@ namespace Crossing
                     (previous.ConfigRevision == v.ConfigRevision || !RidgeConfig.Setting(i).Live))
                     throw new InvalidDataException();
             }
-            if (!RidgeConfig.TryCreate(values, v.Layout.WorldScale, out v.Config) || v.Config.Hash != hash)
+            if (!RidgeConfig.TryCreate(values, v.Layout.WorldScale, out var config) || config.Hash != hash)
                 throw new InvalidDataException();
+            v.Config=config;
         }
 
         private static void ReadRidgeState(BinaryReader r, DuelView v, DuelView? previous, bool scaled,

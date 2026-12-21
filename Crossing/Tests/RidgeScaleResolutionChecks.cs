@@ -156,7 +156,8 @@ namespace Crossing
             {
                 var settings=open.View(0);
                 int index=GridField(key);
-                Require(config.TrySet(index,config[index]+1,true,out settings.Config),"Invalid wide rule control");
+                Require(config.TrySet(index,config[index]+1,true,out var modified),"Invalid wide rule control");
+                settings.Config=modified;
                 Reject(settings,small,key);
             }
             var build=open.View(0);
@@ -206,7 +207,9 @@ namespace Crossing
                 var paid=d.View(0);
                 var site=paid.Units.Single(c=>c.Id==hq);
                 var job=site.Jobs[^1];
-                Array.Resize(ref site.Jobs,site.Queued+extra);
+                var jobs=site.Jobs.ToArray();
+            Array.Resize(ref jobs,site.Queued+extra);
+            site.Jobs=jobs;
                 for(int i=0;i<extra;i++) { job.Id++; site.Jobs[site.Queued++]=job; }
                 Reject(paid,small,extra==1 ? "paid occupancy" : "individual job queue",prior);
             }

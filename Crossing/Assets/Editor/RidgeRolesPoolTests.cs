@@ -145,9 +145,9 @@ namespace Crossing.Editor
             report.SwitchPairedViewer(1);
             Assert.IsFalse(Held());
             report.SwitchPairedViewer(0);
-            bailiff.Detail.Deployed=false;
+            { var pose=bailiff.Detail; pose.Deployed=false; bailiff.Detail=pose; }
             Assert.IsFalse(Held());
-            bailiff.Detail.Deployed=true;
+            { var pose=bailiff.Detail; pose.Deployed=true; bailiff.Detail=pose; }
             bailiff.Health=0;
             Assert.IsFalse(Held());
             bailiff.Health=1;

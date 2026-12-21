@@ -412,7 +412,7 @@ namespace Crossing
             }
             // Opposing contacts remain legible over a crowded friendly column.
             for (int layer=0;layer<2;layer++)
-            foreach (var actor in v.Units)
+            foreach (var actor in v.Contacts)
             {
                 bool own = actor.Seat==v.Seat;
                 if (own!=(layer==0) || actor.Health<=0) continue;

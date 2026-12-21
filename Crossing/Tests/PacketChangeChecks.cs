@@ -36,7 +36,7 @@ namespace Crossing
             {
                 using var data=new MemoryStream();
                 using var packed=new MemoryStream();
-                var events=previous==null ? view.Events : view.Events.Where(e=>e.Serial>previous.EventSerial).ToArray();
+                var events=previous==null ? view.Events.ToArray() : view.Events.Where(e=>e.Serial>previous.EventSerial).ToArray();
                 Write(data,++revision,view,events);
                 bool replaceable=events.Length==0 && view.Winner==RidgeOutcome.Playing;
                 var frame=sender.Select(data,packed,Epoch,view.Seat,revision,ack??Ack,replaceable);
@@ -86,8 +86,8 @@ namespace Crossing
                 previous=Read(frame.Wire) ?? throw new InvalidDataException("Lost an acknowledged base.");
                 using var direct=new MemoryStream();
                 using var copy=new MemoryStream();
-                Write(direct,raw.Revision,uncompressed,uncompressed.Events);
-                Write(copy,receiver.Revision,previous,previous.Events);
+                Write(direct,raw.Revision,uncompressed,uncompressed.Events.ToArray());
+                Write(copy,receiver.Revision,previous,previous.Events.ToArray());
                 Require(direct.ToArray().SequenceEqual(frame.Raw) && copy.ToArray().SequenceEqual(frame.Raw),
                     $"wire drift for seat {previous.Seat}, revision {receiver.Revision}");
                 if(frame.Wire[0]==DuelTransport.Changes)

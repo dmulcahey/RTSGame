@@ -142,7 +142,7 @@ namespace Crossing
                 // A remembered address can outlive a destroyed or moved
                 // building. Only current contacts can veto a new order.
                 if(report==null || report.Seat==site.Seat ||
-                    Array.Exists(report.Units,c=>c.Id==site.Id && c.Health>0))
+                    report.Units.Exists(c=>c.Id==site.Id && c.Health>0))
                     return "A building occupies the footing.";
             }
             foreach(var site in Supports)

@@ -1294,7 +1294,7 @@ namespace Crossing
                 foreach (var r in v.Residents)
                     if (r.Host == c.Id)
                         ids += (ids.Length == 0 ? "" : "   ") + "#" + r.Id + (r.Leaving ? "↑" : "");
-                bool risk = (long)c.Health * 100 < (long)c.Maximum * v.Config.EvacPercent;
+                bool risk = RidgeShelter.BelowTrigger(v.Config,c.Health,c.Maximum);
                 string reason = c.BlockedExit ? "Exit blocked   ·   retrying" : c.Evacuating ?
                     "Evacuation ordered" : c.HoldPost ? "Holding post" : "Auto-evacuate";
                 Line(212,$"{reason}   ·   {(risk ? "Below" : "Trigger below")} {v.Config.EvacPercent}% HP",

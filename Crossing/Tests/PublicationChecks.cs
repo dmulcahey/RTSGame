@@ -20,10 +20,16 @@ namespace Crossing
             if(observers.TryGetValue(this,out var prepared)) prepared(seat,report);
         }
 
-        internal DuelView[] CheckedCut(Action<int,DuelView> prepared)
+        internal Func<DuelView[]> CheckedPublisher()
+        {
+            var storage=new Publication(this);
+            return () => WatchReports(storage,true);
+        }
+
+        internal DuelView[] CheckedCut(Func<DuelView[]> publish,Action<int,DuelView> prepared)
         {
             observers.Add(this,prepared);
-            try { return WatchReports(true); }
+            try { return publish(); }
             finally { observers.Remove(this); }
         }
 
@@ -63,7 +69,9 @@ namespace Crossing
                     if(!same.Equals(field.GetValue(a),field.GetValue(b)))
                         throw new InvalidOperationException($"Full {a.Id} differs in {field.Name}");
                 foreach(var property in properties)
-                    if(!same.Equals(property.GetValue(a),property.GetValue(b)))
+                    if(property.Name==nameof(Contact.Jobs) ? !a.Jobs.SequenceEqual(b.Jobs) :
+                        property.Name==nameof(Contact.Orders) ? !a.Orders.SequenceEqual(b.Orders) :
+                        !same.Equals(property.GetValue(a),property.GetValue(b)))
                         throw new InvalidOperationException($"Full {a.Id} differs in {property.Name}");
             }
         }
@@ -78,12 +86,14 @@ namespace Crossing
             Scenario.Audience(game);
             int writer=Environment.CurrentManagedThreadId;
             int workers=0;
+            // The same stream must survive a failed seat, a transfer and a retry.
+            var stream=game.CheckedPublisher();
             DuelView[] Compare(string label,bool fault=false)
             {
                 var saved=game.SaveState();
                 var seen=new int[count];
                 DuelView? failed=null;
-                var prepared=game.CheckedCut((seat,report)=>
+                var prepared=game.CheckedCut(stream,(seat,report)=>
                 {
                     int attempt=Interlocked.Increment(ref seen[seat]);
                     if(Environment.CurrentManagedThreadId!=writer) Interlocked.Increment(ref workers);
@@ -146,9 +156,8 @@ namespace Crossing
 
             // A serializer would filter this accidental alias and hide a
             // leak to local consumers. Check the live object separately.
-            var leak=reader.WithEvents(Array.Empty<BattleEvent>());
-            leak.Units=(Contact[])reader.Units.Clone();
-            leak.Units[Array.IndexOf(leak.Units,oldRow)]=held[0].ReportedContact(id)!;
+            var leak=new DuelView { Seat=reader.Seat,Units=reader.Units.ToArray() };
+            leak.Units[reader.ReportedPosition(oldRow.Id)]=held[0].ReportedContact(id)!;
             Require(!PrivateRows(leak) && PrivateRows(reader),"Missed a private row alias");
 
             game.StageObservedTransfer(newOwner,id);
@@ -156,7 +165,7 @@ namespace Crossing
             foreach(bool fatal in new[]{false,true})
             {
                 var failed=new System.Collections.Concurrent.ConcurrentBag<DuelView>();
-                RejectPreparation(fault=>game.CheckedCut((seat,report)=>
+                RejectPreparation(fault=>game.CheckedCut(stream,(seat,report)=>
                 {
                     failed.Add(report);
                     fault(seat);

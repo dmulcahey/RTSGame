@@ -270,7 +270,7 @@ namespace Crossing
         private void SwitchOperator(int step)
         {
             if (view==null || !CanCommand || !operationsOpen || ChoosingOperationTarget) return;
-            var actors=Array.FindAll(view.Units,u=>u.Seat==view.Seat && u.Health>0 && selected.Contains(u.Id));
+            var actors=view.Units.FindAll(u=>u.Seat==view.Seat && u.Health>0 && selected.Contains(u.Id));
             if (actors.Length<2) return;
             int index=Array.FindIndex(actors,u=>u.Id==operationActor);
             operationActor=actors[(index+step+actors.Length)%actors.Length].Id;
@@ -452,7 +452,7 @@ namespace Crossing
             if (actor==null || !selected.Contains(actor.Id) || actor.Seat!=v.Seat)
             {
                 ClearOperationTarget();
-                actor=Array.Find(v.Units,u=>u.Seat==v.Seat && u.Health>0 && selected.Contains(u.Id));
+                actor=v.Units.Find(u=>u.Seat==v.Seat && u.Health>0 && selected.Contains(u.Id));
                 operationActor=actor?.Id ?? 0;
                 operationCursor=0;
             }

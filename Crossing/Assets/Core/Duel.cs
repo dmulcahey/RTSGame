@@ -24,35 +24,27 @@ namespace Crossing
         public int Tick { get; private set; }
         public int Winner { get; private set; } = -1;
 
-        private sealed class Unit
+        private sealed partial class Unit
         {
             internal readonly int Id, Seat;
             internal int Service, Veteran;
-            internal int Heading = 0, PlannedHeading = 0, SpanFarY = 0;
+            internal int PlannedHeading = 0, SpanFarY = 0;
             internal byte GridMode = 0;
             internal RidgeStudy Lab = default;
             internal OrderFlags Flags = OrderFlags.None;
             internal Queue<Directive>? Orders = null;
             internal FieldDetail Detail;
-            internal int Maximum, Damage, Speed, Range, Period;
             internal readonly Hull Kind;
             internal int BasisHealth, BasisMax, LastScaledHealth, LastScaledMax;
-            internal int Health, Pending, Cooldown, TargetX, TargetY;
-            internal int FiringAt = -1;
             // Travel and the archive retain continuous millimetres. Every
             // integer query reads the same centre, including between moves.
-            internal double X, Y;
             internal int MapX => Round(X);
             internal int MapY => Round(Y);
             internal Stack<(int X, int Y)>? Path;
 
-            // Keep movement and combat state with its owner, even after deaths
-            // compact the roster. IDs are never offsets into the list.
-            internal int Retry, Stalled, AvoidId, Turn, AttackId = -1, PursueAt;
-            internal Work State;
-            internal int Pad = -1, NodeId = -1, Cargo, CargoKind, BuildTicks, QueueTicks, WorkTicks;
+            internal int Pad = -1;
             internal int SalvageBasis, WreckId, Scrap;
-            internal int Rounds, AmmoPack, ResupplyId, FaceX, FaceY;
+            internal int Rounds, AmmoPack, ResupplyId;
             internal int AimSite=-1;
             internal bool AimWorks;
             internal bool Capturing;
@@ -68,7 +60,7 @@ namespace Crossing
             }
             // Backlink to the same room kept in shelter order and the archive.
             internal Quarters? Room;
-            internal int LoadNode = -1, Slot = -1, Receiver = -1, ServiceAt, GatherLoad, RallyX, RallyY;
+            internal int RallyX, RallyY;
             internal int Escrow, RareEscrow, Foundation = -1, ConstructionTicks;
             internal int PlannedX, PlannedY, DeliveryX, DeliveryY;
             internal Hull PlannedKind;
@@ -80,7 +72,6 @@ namespace Crossing
             internal Standby Standby;
             internal Hull Product;
             internal int Maintain, RallyNode=-1, CheckAt, PostX, PostY;
-            internal int EscortId;
             internal RidgeConfig? Stats, SiteTerms;
             internal bool RouteHeld;
             internal int SpanSite, SpanLimit;
@@ -88,8 +79,11 @@ namespace Crossing
             internal int DeployTicks;
             internal CrewRecord? Crew;
             internal readonly Queue<TrainingOrder> Training = new Queue<TrainingOrder>();
-            internal Unit(int id, int seat, Hull kind, int x, int y, Side side)
+            internal Unit(int id, int seat, Hull kind, int x, int y, Side side, ParkedActor? seed=null)
             {
+                parked=seed ?? new ParkedActor();
+                parked.Values=default;
+                FiringAt=AttackId=NodeId=LoadNode=Slot=Receiver=-1;
                 Id = id;
                 Seat = seat;
                 Kind = kind;
@@ -251,6 +245,7 @@ namespace Crossing
                     if (sightings!=null && sameOrigins)
                         foreach (var observer in sightings) observer?.Retain(this,decision.Scanner);
                 }
+                FinishDependencies(seat,order,accepted,decision.Scanner,decision.Queued,decision.LocalSight);
                 recording?.Order(Tick, seat, order, origin, accepted);
                 return accepted;
             }
@@ -263,7 +258,9 @@ namespace Crossing
         private bool Execute(int seat, Directive order)
         {
             var decision = new OrderDecision();
-            return Execute(seat, order, ref decision);
+            bool accepted=Execute(seat,order,ref decision);
+            FinishDependencies(seat,order,accepted,decision.Scanner,decision.Queued,decision.LocalSight);
+            return accepted;
         }
 
         private bool Execute(int seat, Directive order, ref OrderDecision decision)

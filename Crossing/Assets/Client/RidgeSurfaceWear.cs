@@ -193,7 +193,7 @@ namespace Crossing
             // at a seek, resume or cut, even when audience and west share seat 0.
             bool force=prior!=null && Impacts(prior,view);
             int elapsed=prior==null ? 0 : view.Tick-prior.Tick;
-            foreach (var u in view.Units)
+            foreach (var u in view.Contacts)
             {
                 if (u.Health<=0) continue;
                 float next=0;

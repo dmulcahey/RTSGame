@@ -354,7 +354,7 @@ namespace Crossing.Editor
             Sample("Replacement observer at the same centre and tick",advance:false);
             other.Kind=Hull.Scout;
             Sample("Scout restored",advance:false);
-            other.Detail.Deployed=true;
+            { var pose=other.Detail; pose.Deployed=true; other.Detail=pose; }
             Sample("Optics");
             other.BuildTicks=1;
             Sample("Unfinished observer");

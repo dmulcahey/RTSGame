@@ -1,0 +1,210 @@
+#nullable enable
+using System;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        private int serviceCandidates;
+        partial void CountServiceCandidate() => ++serviceCandidates;
+        private int threatCandidates;
+        partial void CountThreatCandidate() => ++threatCandidates;
+
+        private sealed partial class CandidateGrid
+        {
+            internal int ShapeComparisons;
+            partial void CountOriginComparison() => ++ShapeComparisons;
+
+            // For these point lists each cell has one range, with words
+            // newest first for the local sensor hint. A public query still
+            // combines them in ascending actor order through CandidateRows.
+            internal void CheckPublishedRanges()
+            {
+                bool Complete()
+                {
+                    int through=0;
+                    for(int i=0;i<width*height;i++)
+                    {
+                        int head=heads[i];
+                        if(head==0) continue;
+                        if(head!=through+1 || links[through].Next>=0) return false;
+                        int last=-links[through].Next;
+                        if(last<=through || last>used) return false;
+                        int prior=int.MaxValue;
+                        while(through<last)
+                        {
+                            ref var link=ref links[through++];
+                            if(link.Bits==0 || link.Word>=prior) return false;
+                            prior=link.Word;
+                        }
+                    }
+                    return through==used;
+                }
+                if(!Complete() || used==0 || -links[0].Next<=1)
+                    throw new InvalidOperationException("Missing packed candidate range");
+                int end=links[0].Next;
+                links[0].Next=-1;
+                if(Complete()) throw new InvalidOperationException("Accepted a truncated cell");
+                links[0].Next=end;
+                int first=links[0].Word;
+                links[0].Word=links[1].Word;
+                if(Complete()) throw new InvalidOperationException("Accepted a duplicate cell word");
+                links[0].Word=first;
+            }
+        }
+
+        internal void CheckSpatialRanges(bool ammunition)
+        {
+            using var edit=new Scenario.Edit(this);
+            units.Clear();
+            int x=RidgeLayout.OriginX,y=layout.MainY,reach=Config.Sight(Hull.Worker);
+            var probe=new CandidateGrid();
+            int far=x+reach+2*probe.Pitch;
+            Unit Worker()
+            {
+                var w=RidgeAdd(0,Hull.Worker,(x,y));
+                w.PostX=x; w.PostY=y;
+                w.Duty=Duty.Service;
+                if(ammunition) w.AmmoPack=Config.Magazine;
+                return w;
+            }
+            Unit Job(int where)
+            {
+                var actor=RidgeAdd(0,ammunition ? Hull.Heavy : Hull.Patrol,(where,y));
+                if(ammunition) actor.Rounds=0;
+                else actor.Health--;
+                return actor;
+            }
+            int Claimed(Unit u) => ammunition ? u.ResupplyId : u.RepairId;
+            var first=Worker();
+            var second=Worker();
+            int n=CandidateGrid.MinRoster;
+            // Interleave distant cells across word boundaries. The two
+            // equidistant local jobs fall in different words as well.
+            var a=Job(x);
+            for(int i=0;i<n;i++) Job(i%2==0 ? far : far+2*probe.Pitch);
+            var b=Job(x);
+            stock[0]=Config.RepairCost;
+            keepAlloy[0]=0;
+            var jobs=new ServiceJobs(this);
+            var points=ammunition ? jobs.Guns : jobs.Damaged;
+            probe.BuildPoints(this,points);
+            probe.CheckPublishedRanges();
+            var rows=probe.Selection();
+            probe.Targets(rows,x,y,far-x+2*probe.Pitch);
+            var all=new CandidateRows(rows,points.Count);
+            for(int i=0;i<points.Count;i++)
+                if(all.Next()!=i) throw new InvalidOperationException("Changed point-list order");
+            if(all.Next()!=-1) throw new InvalidOperationException("Duplicate service candidate");
+
+            serviceCandidates=0;
+            if(SeekService(first,jobs)!=Standby.Ready || Claimed(first)!=a.Id || serviceCandidates!=points.Count)
+                throw new InvalidOperationException("Cold service dispatch changed its tie or order");
+            jobs.Claim(first);
+            int before=serviceCandidates;
+            if(SeekService(second,jobs)!=Standby.Ready || Claimed(second)!=b.Id || serviceCandidates-before!=2)
+                throw new InvalidOperationException("Local dispatch lost a live claim or scanned distant jobs");
+            var index=ammunition ? ammunitionCells : repairCells;
+            if(index==null) throw new InvalidOperationException("Missing live service index");
+            index.CheckPublishedRanges();
+            Console.WriteLine($"PASS {(ammunition ? "Ammunition" : "Repair")} ordered service rows {before} to {serviceCandidates-before}");
+        }
+
+        internal void CheckThreatRanges(bool shared)
+        {
+            const int viewer=2, ally=3, enemy=1;
+            units.Clear();
+            int x=RidgeLayout.OriginX,y=layout.MainY,far=x+layout.Margin-1;
+            // Distant armed rows precede the only weapon on the bridge.
+            // A non-owner can disclose it only when the team grants sight.
+            while(units.Count<CandidateGrid.MinRoster) RidgeAdd(enemy,Hull.Patrol,(far,y));
+            var eye=RidgeAdd(ally,Hull.Worker,(x,y));
+            var gun=RidgeAdd(enemy,Hull.Patrol,(x,y));
+            gun.Damage=gun.Range=0; // A private reduction must not change the public warning.
+            EnterPhase(RidgePhase.FinalObservation);
+            var grid=PrepareSensors() ?? throw new InvalidOperationException("Missing shared threat control");
+            EnterPhase(RidgePhase.Standing);
+
+            int Check(bool expected)
+            {
+                grid.Sensors=false;
+                threatCandidates=0;
+                bool ordered=Threat(viewer,x,y);
+                int direct=threatCandidates;
+                grid.Sensors=true;
+                threatCandidates=0;
+                bool local=Threat(viewer,x,y);
+                if(ordered!=expected || local!=ordered || !grid.SharedOrigins(this) || threatCandidates>=direct)
+                    throw new InvalidOperationException($"Threat {local}/{ordered}, expected {expected}, rows {threatCandidates}/{direct}");
+                return threatCandidates;
+            }
+            grid.ShapeComparisons=0;
+            int visits=Check(shared);
+            grid.BuildSensors(this,null);
+            if(Check(shared)!=2 || visits!=2 || grid.ShapeComparisons!=0)
+                throw new InvalidOperationException("A current threat cut revisited distant rows or rechecked all origins");
+            Console.WriteLine($"PASS shared sight {shared}, ordered threat rows {units.Count} to {visits}");
+
+            eye.X=far;
+            if(grid.SharedOrigins(this)) throw new InvalidOperationException("A moved eye kept its sight stamp");
+            Check(false);
+            if(grid.ShapeComparisons==0) throw new InvalidOperationException("A stale shape bypassed validation");
+            eye.X=x;
+            Check(shared);
+            gun.BuildTicks=1;
+            Check(false);
+            gun.BuildTicks=0;
+            Check(shared);
+
+            // A visible ally is a warning under standing-order rules.
+            // Neither the hostile combat mask nor the sight mask applies.
+            units.Remove(gun);
+            var allied=RidgeAdd(ally,Hull.Patrol,(x,y));
+            var own=RidgeAdd(viewer,Hull.Patrol,(x,y));
+            var route=new System.Collections.Generic.Stack<(int X,int Y)>();
+            route.Push((x+1,y));
+            Check(true);
+            if(SafeTrip(own,route)) throw new InvalidOperationException("Route ignored a visible ally's weapon");
+            allied.Health=0;
+            Check(false);
+            if(!SafeTrip(own,route)) throw new InvalidOperationException("A dead weapon or the owner's gun blocked a route");
+            EnterPhase(RidgePhase.Work);
+            if(Threat(viewer,x,y) || grid.SharedOrigins(this) || Threat(viewer,x,y) || !grid.SharedOrigins(this))
+                throw new InvalidOperationException("Work did not defer a cold threat index until a repeat");
+            EnterPhase(RidgePhase.Pursuit);
+            grid.BuildBookings(this);
+            if(Threat(viewer,x,y) || grid.SharedOrigins(this) || ThreatIndex()!=null)
+                throw new InvalidOperationException("Threat search replaced live bookings");
+            EnterPhase(RidgePhase.Travel);
+            grid.Build(this,RidgePhase.Travel);
+            if(Threat(viewer,x,y) || !grid.Ready(this,RidgePhase.Travel))
+                throw new InvalidOperationException("Threat search replaced the live travel index");
+            EnterPhase(RidgePhase.Idle);
+        }
+    }
+
+    internal static class SpatialRangeChecks
+    {
+        internal static void Run() => DuelChecks.SpatialRanges();
+    }
+
+    public static partial class DuelChecks
+    {
+        internal static void SpatialRanges()
+        {
+            foreach(bool ammunition in new[]{false,true})
+            {
+                var game=CapacityGame(CapacityRules(("fog",1)),solo:false);
+                CapacityStart(game);
+                game.CheckSpatialRanges(ammunition);
+            }
+            foreach(bool shared in new[]{false,true})
+                Scenario.Isolated(()=>
+                {
+                    var game=MatchFixtures.Create(4,teamSize:2,sight:shared);
+                    CommitRoster(game);
+                    game.CheckThreatRanges(shared);
+                });
+        }
+    }
+}

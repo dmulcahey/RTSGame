@@ -75,6 +75,96 @@ namespace Crossing
             return decoded;
         }
 
+        // Quote the decoded private report both ways, then submit the real
+        // command. A retry keeps its own reservation even if the post is full.
+        private static void ShelterAdmissionChecks()
+        {
+            ProcessionBoardingChecks();
+            var d=Match(Preset((ShelterKey("fog"),0),(ShelterKey("bunks"),1),(ShelterKey("evacPercent"),50)));
+            var home=Own(d,0,Hull.Base);
+            int crew=Own(d,0,Hull.Worker).Id, guard=Own(d,0,Hull.Patrol).Id;
+            int threshold=(home.Maximum*d.Config.EvacPercent+99)/100;
+            d.StageDoor(home.Id,crew);
+            void Check(int expected)
+            {
+                var view=ShelterPacket(d,0);
+                var post=view.Units.Single(c=>c.Id==home.Id);
+                int guests=view.Residents.Count(r=>r.Host==home.Id);
+                int inbound=view.Units.Count(c=>c.Seat==view.Seat && c.BoardingId==home.Id);
+                var rival=ShelterPacket(d,1);
+                Require(RidgeShelter.Available(view,post)==expected &&
+                    RidgeShelter.Available(view,post,guests,inbound)==expected &&
+                    RidgeShelter.Available(rival,rival.Units.Single(c=>c.Id==home.Id))==0,
+                    $"Wrong shelter quote at {post.Health} HP, hold={post.HoldPost}, {guests} inside, {inbound} inbound");
+            }
+            d.DamagePost(home.Id,threshold-1);
+            Check(0);
+            Require(!d.Apply(0,new Directive(Maneuver.Shelter,crew,home.Id)),"Unsafe post accepted boarding");
+            Order(d,0,Maneuver.HoldPost,home.Id,1);
+            Check(1);
+            Order(d,0,Maneuver.Shelter,crew,home.Id);
+            Order(d,0,Maneuver.Shelter,crew,home.Id);
+            Check(0);
+            Require(!d.Apply(0,new Directive(Maneuver.Shelter,guard,home.Id)),"Overbooked last bunk");
+            Order(d,0,Maneuver.HoldPost,home.Id,0);
+            d.Step();
+            Require(!d.IsWalkingToPost(crew) && d.View(0).Residents.Length==0,"Unsafe arrival kept reservation");
+            d.DamagePost(home.Id,threshold);
+            Check(1);
+            Order(d,0,Maneuver.Shelter,crew,home.Id);
+            Until(d,Rate*4,()=>d.View(0).Residents.Any(r=>r.Id==crew),"Threshold admission failed");
+            Check(0);
+            Require(!d.Apply(0,new Directive(Maneuver.Shelter,guard,home.Id)),"Occupied bunk admitted another crew");
+        }
+
+        private static void ProcessionBoardingChecks()
+        {
+            bool caught=false;
+            try { RidgeShelter.CheckBoardingReport(Hull.Procession,Work.Idle,true); }
+            catch(InvalidOperationException) { caught=true; }
+            Require(caught,"Idle Procession with an active path escaped the projection check");
+
+            const int seat=0;
+            var (d,host,_,_,_)=ProjectRoad(seat,Hull.Procession);
+            var start=Actor(d,seat,host);
+            // Reuse the open workshop approach and lane in ConcourseCheck.
+            const int approach=21000;
+            int crew=d.StageLandmarkActor(seat,Hull.Worker,start.X+approach,start.Y);
+            ProjectOp(d,seat,host,FieldOp.Service);
+            d.Step();
+            void Check(Work state,int room)
+            {
+                var view=ShelterPacket(d,seat);
+                var post=view.Units.Single(c=>c.Id==host);
+                int inbound=view.Units.Count(c=>c.BoardingId==host && c.Seat==seat);
+                Require(post.State==state && RidgeShelter.ReadyPost(post) &&
+                    RidgeShelter.Available(view,post)==room &&
+                    RidgeShelter.Available(view,post,0,inbound)==room,
+                    $"Procession boarding preview disagreed with {state} and {inbound} incoming");
+            }
+            Check(Work.Idle,d.Config.Bunks);
+            Order(d,seat,Maneuver.Shelter,crew,host);
+            March(d,seat,host,(start.X,start.Y-8000));
+            Order(d,seat,Maneuver.HoldPost,host,1);
+            Check(Work.Move,0);
+            Require(Actor(d,seat,host).HoldPost &&
+                !d.Apply(seat,new Directive(Maneuver.Shelter,crew,host)),
+                "Moving Procession lost hold access or allowed repeated boarding");
+            d.Step();
+            Require(!d.IsWalkingToPost(crew) && !d.View(seat).Residents.Any(r=>r.Id==crew) &&
+                !d.Apply(seat,new Directive(Maneuver.Shelter,crew,host)),
+                "Moving Procession admitted or reserved a crew");
+            var rival=ShelterPacket(d,1).Units.Single(c=>c.Id==host);
+            Require(rival.State==Work.Idle && !rival.HoldPost && rival.TargetX==rival.X && rival.TargetY==rival.Y,
+                "The moving post disclosed private work, hold or destination");
+            Order(d,seat,Maneuver.Stop,host);
+            Check(Work.Idle,d.Config.Bunks);
+            Order(d,seat,Maneuver.Shelter,crew,host);
+            int budget=2*Rate*(1+approach/d.Config.Speed(Hull.Worker,d.View(seat).Own));
+            Until(d,budget,()=>d.View(seat).Residents.Any(r=>r.Id==crew && r.Host==host),
+                "Parked Procession did not admit the same crew");
+        }
+
         private static void ShelterFireChecks()
         {
             var d = Match(Preset((ShelterKey("Heavy.damage"),10), (ShelterKey("siege"),100),

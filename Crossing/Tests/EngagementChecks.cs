@@ -110,6 +110,128 @@ namespace Crossing
             if(batch.Selection(0,out _)) throw new InvalidOperationException("Released choice survived");
         }
 
+        internal void CheckScoutFocus()
+        {
+            using var edit=new Scenario.Edit(this);
+            StageSensorReserve();
+            int edge=Config.EdgeDepth, gap=(Config.CloseDetect+Config.ScanRadius)/2;
+            var target=Find(AtScreen(0,1,Hull.Scout,edge,0))!;
+            var signal=Find(AtScreen(0,1,Hull.Scout,edge,Config.CloseDetect))!;
+            var eye=Find(AtScreen(0,0,Hull.Scout,edge+gap,0))!;
+            var counters=candidates??=new CandidateGrid();
+            CandidateGrid? focus=null;
+            void Check(bool expected,string change)
+            {
+                counters.Probes=0;
+                bool exact=RidgeVisible(eye.Seat,target);
+                int full=counters.Probes;
+                counters.Probes=0;
+                bool seen=FocusVisible(eye.Seat,target,ref focus);
+                if(exact!=expected || seen!=exact || focus==null || focus.Focus.Count!=0)
+                    throw new InvalidOperationException($"Scout focus after {change}: expected {expected}, " +
+                        $"ordered {exact} in {full} probes, indexed {seen} in {counters.Probes}");
+#if !CROSSING_SPATIAL_SHADOW
+                if(counters.Probes>=full)
+                    throw new InvalidOperationException($"Full observer walk after {change} at {full} probes");
+#endif
+            }
+
+            try
+            {
+                EnterPhase(RidgePhase.Pursuit);
+                Check(true,"stationary scan");
+                signal.SetJamming(units,true);
+                Check(false,"interference");
+                target.State=Work.Move;
+                Check(true,"leaving cover");
+                target.State=Work.Idle;
+                Check(false,"stopping in cover");
+                signal.SetJamming(units,false);
+                Check(true,"signal lost");
+                eye.State=Work.Move;
+                Check(false,"scanner departure");
+                eye.State=Work.Idle;
+                Check(true,"scanner return");
+
+                // The next pass must refresh the same slots after travel,
+                // damage and even a same-position change of ownership.
+                EnterPhase(RidgePhase.Combat);
+                eye.X-=Config.ScanRadius;
+                focus=null;
+                Check(false,"travel");
+                eye.X+=Config.ScanRadius;
+                focus=null;
+                Check(true,"restored position");
+                eye.Health=0;
+                focus=null;
+                Check(false,"observer death");
+                eye.Health=eye.Maximum;
+                units.Remove(eye);
+                var replacement=new Unit(eye.Id,target.Seat,eye.Kind,eye.MapX,eye.MapY,sides[target.Seat]);
+                units.Add(replacement);
+                focus=null;
+                Check(false,"hostile replacement");
+                units.Remove(replacement);
+                units.Add(eye);
+                focus=null;
+                Check(true,"friendly restoration");
+                if(FocusVisible(target.Seat,target,ref focus))
+                    throw new InvalidOperationException("Allowed friendly scout focus");
+            }
+            finally { counters.Probes=-1; EnterPhase(RidgePhase.Idle); }
+            CheckAttackSight(target,eye,signal);
+        }
+
+        private void CheckAttackSight(Unit target,Unit eye,Unit signal)
+        {
+            var gun=units.First(u=>u.Seat==eye.Seat && u.Kind==Hull.Patrol);
+            var order=new Directive(Maneuver.Attack,gun.Id,target.Id);
+            bool Attack() => Apply(gun.Seat,order);
+            var grid=new CandidateGrid();
+            candidates=grid;
+            try
+            {
+                // The last seat report may belong to the enemy.
+                grid.BuildSensors(this,target.Seat);
+                grid.Probes=0;
+                if(!Attack() || grid.CommandOrigins(this)) throw new InvalidOperationException("Cold attack used a private index");
+                int full=grid.Probes;
+                for(int i=1;i<CandidateGrid.MinRoster;++i)
+                    if(!Attack()) throw new InvalidOperationException("Lost the ordered attack");
+                grid.Probes=0;
+                if(!Attack() || !grid.CommandOrigins(this)) throw new InvalidOperationException("No shared attack index");
+#if !CROSSING_SPATIAL_SHADOW
+                if(grid.Probes>=full) throw new InvalidOperationException("Repeated attack walked the roster");
+#endif
+                signal.SetJamming(units,true);
+                if(Attack()) throw new InvalidOperationException("Kept sight through jamming");
+                signal.SetJamming(units,false);
+                if(!Attack() || !grid.CommandOrigins(this)) throw new InvalidOperationException("Lost stationary eyes");
+
+                // Change an observer without advancing the clock.
+                // A stale slot cannot disclose an actor or suppress a new eye.
+                grid.BuildSensors(this,null);
+                eye.X-=Config.ScanRadius;
+                if(Attack()) throw new InvalidOperationException("Moved eye retained command sight");
+                eye.X+=Config.ScanRadius;
+                grid.BuildSensors(this,null);
+                var rival=new Unit(eye.Id,target.Seat,eye.Kind,eye.MapX,eye.MapY,sides[target.Seat]);
+                units.Remove(eye);
+                units.Add(rival);
+                if(Attack()) throw new InvalidOperationException("Borrowed hostile command sight");
+                grid.BuildSensors(this,null);
+                units.Remove(rival);
+                units.Add(eye);
+                if(!Attack()) throw new InvalidOperationException("Missed newly authorized eye");
+
+                EnterPhase(RidgePhase.Intents);
+                grid.Probes=0;
+                if(!Execute(gun.Seat,order) || grid.Probes!=full)
+                    throw new InvalidOperationException("Queued leg borrowed command origins");
+            }
+            finally { grid.Probes=-1; EnterPhase(RidgePhase.Idle); }
+        }
+
         internal void CheckBlockedEngagement()
         {
             using var edit=new Scenario.Edit(this);
@@ -225,6 +347,10 @@ namespace Crossing
             int eye=sight.StageRosterGun(0,0);
             int target=sight.StageRosterGun(3,sight.Config.Reach(Hull.Patrol));
             sight.CheckFocusSight(target,eye);
+            var edge=CapacityGame(CapacityRules(("fog",1)),solo:false);
+            CapacityStart(edge);
+            edge.StageScaleDuel();
+            edge.CheckScoutFocus();
 
             var game=Start();
             var baseline=Start();

@@ -59,32 +59,57 @@ namespace Crossing
             if (view.PublicAudience || !view.InPlay(view.Seat) || view.Map!=Arena.Ridge ||
                 !view.Layout.WorldScale || eligible.Count==0)
                 throw new ArgumentException("Expected a player land formation.");
-            var selected=new HashSet<Contact>(eligible);
-            var members=new List<Member>(eligible.Count);
-            var occupied=new List<Member>();
+            var contacts=view.Contacts;
+            int count=eligible.Count;
+            if(count>contacts.Length) throw InvalidMember();
+            using var rows=new RidgeCapacity.Scratch<Member>(contacts.Length);
+            var members=rows.Items.Slice(0,count);
+            var occupied=rows.Items.Slice(count);
+            int held=0;
             long sx=0,sy=0;
-            foreach (var u in view.Units)
+            // Keep the index and its selected bits local to this authorized
+            // report. A reused ID on another cut does not authorize its row.
+            using(var selected=new RidgeCapacity.Scratch<bool>(contacts.Length))
             {
-                if (!view.Controls(u.Seat) || u.Health<=0 || !RidgeStats.Mobile(u.Kind) || RidgeStats.Marine(u.Kind))
-                    continue;
-                if (selected.Contains(u) && u.BuildTicks==0 && RidgeActions.MarchNeed(view,u).Length==0)
+                var flags=selected.Items;
+                flags.Clear();
+                for(int i=0;i<count;i++)
                 {
-                    members.Add(new Member(u.Id,u.Kind,u.X,u.Y));
-                    sx+=u.X;
-                    sy+=u.Y;
+                    var c=eligible[i];
+                    int row=c==null ? -1 : view.ReportedPosition(c.Id);
+                    if(row<0 || flags[row] || !ReferenceEquals(c,contacts[row])) throw InvalidMember();
+                    flags[row]=true;
                 }
-                else if (u.Seat==view.Seat) occupied.Add(new Member(u.Id,u.Kind,u.TargetX,u.TargetY));
+                int next=0;
+                for(int i=0;i<contacts.Length;i++)
+                {
+                    var u=contacts[i];
+                    if (!view.Controls(u.Seat) || u.Health<=0 || !RidgeStats.Mobile(u.Kind) || RidgeStats.Marine(u.Kind))
+                    {
+                        if(flags[i]) throw InvalidMember();
+                        continue;
+                    }
+                    if(flags[i])
+                    {
+                        if(u.BuildTicks!=0 || RidgeActions.MarchNeed(view,u).Length!=0) throw InvalidMember();
+                        members[next++]=new Member(u.Id,u.Kind,u.X,u.Y);
+                        sx+=u.X;
+                        sy+=u.Y;
+                    }
+                    else if(u.Seat==view.Seat) occupied[held++]=new Member(u.Id,u.Kind,u.TargetX,u.TargetY);
+                }
             }
-            if (members.Count!=eligible.Count)
-                throw new ArgumentException("Ineligible, repeated or stale formation member.",nameof(eligible));
             // A scattered selection must still converge on the clicked area.
             // Use the issuing desk's search envelope as a floor. Large
             // formations still need enough room for all their members.
-            long reach=(long)Math.Max(searchRings,2*(int)Math.Ceiling(Math.Sqrt(members.Count)))*minimumPitch;
-            return Assign(view.Layout.Scale,minimumPitch,members,occupied,
+            long reach=(long)Math.Max(searchRings,2*(int)Math.Ceiling(Math.Sqrt(count)))*minimumPitch;
+            return Assign(view.Layout.Scale,minimumPitch,members,occupied.Slice(0,held),
                 (kind,tx,ty)=>Math.Abs((long)tx-x)+Math.Abs((long)ty-y)<=reach &&
                     !view.Layout.Blocked(tx,ty) && RidgeConvoy.Fits(view.Layout,kind,tx,ty),
-                (int)(sx/members.Count),(int)(sy/members.Count),x,y,quarterTurns);
+                (int)(sx/count),(int)(sy/count),x,y,quarterTurns);
+
+            static ArgumentException InvalidMember() =>
+                new ArgumentException("Ineligible, repeated or stale formation member.",nameof(eligible));
         }
 
         private static int Floor(long coordinate,int span) =>
@@ -171,19 +196,19 @@ namespace Crossing
         // also pass previous destinations to repair a plan after ground changes.
         // Quarter turns rotate positions, independent of actor facing or travel.
         public static Result Assign(RidgeScaleSnapshot scale,int pitch,
-            IReadOnlyList<Member> members,IReadOnlyList<Member> reserved,
+            ReadOnlySpan<Member> members,ReadOnlySpan<Member> reserved,
             Func<Hull,int,int,bool> fits,int originX,int originY,int aimX,int aimY,int quarterTurns=0)
         {
             if (pitch<=0 || (uint)quarterTurns>3) throw new ArgumentOutOfRangeException();
             var result=new Result();
-            if (members.Count==0) return result;
+            if (members.Length==0) return result;
             // The result owns this ordered snapshot. Compact it in place
             // after placement so neither sorting nor a callback edits input.
             var ordered=result.Assigned;
-            ordered.Capacity=members.Count;
+            ordered.Capacity=members.Length;
             bool sorted=true;
             var kinds=new HashSet<Hull>();
-            for (int i=0;i<members.Count;i++)
+            for (int i=0;i<members.Length;i++)
             {
                 var member=members[i];
                 if(i>0 && ordered[i-1].Id>member.Id) sorted=false;
@@ -198,8 +223,8 @@ namespace Crossing
             int width=pitch;
             foreach (var a in kinds)
             foreach (var b in kinds) width=Math.Max(width,scale.Gap(a,b));
-            using var taken=new Reservations(checked(ordered.Count+reserved.Count),width);
-            for(int i=0;i<reserved.Count;i++) taken.Reserve(ordered.Count+i,reserved[i]);
+            using var taken=new Reservations(checked(ordered.Count+reserved.Length),width);
+            for(int i=0;i<reserved.Length;i++) taken.Reserve(ordered.Count+i,reserved[i]);
             bool Place(int index,int x,int y)
             {
                 var m=ordered[index];
@@ -214,7 +239,8 @@ namespace Crossing
             // Protect the intact footprint first. A replacement must never
             // claim a later member's valid translated or rotated position.
             int span=checked(Side*pitch);
-            var repair=new List<(int index,int rx,int ry)>();
+            using var pending=new RidgeCapacity.Scratch<(int index,int rx,int ry)>(ordered.Count);
+            int failures=0;
             for (int i=0;i<ordered.Count;i++)
             {
                 var m=ordered[i];
@@ -226,17 +252,17 @@ namespace Crossing
                     0=>(dx,dy), 1=>(-dy,dx), 2=>(-dx,-dy), _=>(dy,-dx)
                 };
                 if (Place(i,checked((int)(aimX+x)),checked((int)(aimY+y)))) continue;
-                repair.Add((i,Floor(x+span/2,span),Floor(y+span/2,span)));
+                pending.Items[failures++]=(i,Floor(x+span/2,span),Floor(y+span/2,span));
             }
 
-            if(repair.Count!=0) Repair();
+            if(failures!=0) Repair(pending.Items.Slice(0,failures));
             int assigned=0;
             for (int i=0;i<ordered.Count;i++)
                 if (taken[i].Id>0) ordered[assigned++]=taken[i];
             ordered.RemoveRange(assigned,ordered.Count-assigned);
             return result;
 
-            void Repair()
+            void Repair(ReadOnlySpan<(int index,int rx,int ry)> repair)
             {
                 // A region's local slots are shared by all displaced members of
                 // each kind. Occupancy only grows, so a rejected slot cannot

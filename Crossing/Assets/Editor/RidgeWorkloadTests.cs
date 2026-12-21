@@ -98,7 +98,7 @@ namespace Crossing.Editor
                 var valley = (ValleyScene)FormatterServices.GetUninitializedObject(typeof(ValleyScene));
                 var motion = new RidgeMotion();
                 motion.Advance(view, valley, 0, 0, true);
-                var lead = Array.Find(view.Units, u => u.Seat == view.Seat && u.Kind == Hull.Lead);
+                var lead = view.Units.Find(u => u.Seat == view.Seat && u.Kind == Hull.Lead);
                 Check(lead != null && motion.Visible(lead) && motion.Lead(view.Seat) == lead.Id,
                     "Missing command unit in Ridge presentation");
                 ref readonly var pose = ref motion[lead!.Id];

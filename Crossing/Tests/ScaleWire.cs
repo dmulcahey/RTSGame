@@ -55,7 +55,7 @@ namespace Crossing
                 using var body=new MemoryStream();
                 using var packed=new MemoryStream();
                 using var output=new BinaryWriter(body);
-                DuelTransport.WriteReport(output,1,revision,view,view.Events,0,Array.Empty<(long,RidgeOrderResult)>());
+                DuelTransport.WriteReport(output,1,revision,view,view.Events.ToArray(),0,Array.Empty<(long,RidgeOrderResult)>());
                 var packet=encoder.Select(body,packed,1,view.Seat,revision,previous==null ? 0 : 1,true);
                 if (previous!=null) Require(packed.Length==0,"Roster change compressed the complete report");
                 using var input=new BinaryReader(new MemoryStream(packet.ToArray(),false));
@@ -68,15 +68,15 @@ namespace Crossing
             }
             var first=Deliver(1,null);
             hq.Maintain--;
-            view.Residents[^1].Leaving=true;
+            { var updatedRow=view.Residents[view.Residents.Length-1]; updatedRow.Leaving=true; view.Residents[view.Residents.Length-1]=updatedRow; }
             var second=Deliver(2,first);
             hq.Maintain++;
-            view.Residents[^1].Leaving=false;
+            { var updatedRow=view.Residents[view.Residents.Length-1]; updatedRow.Leaving=false; view.Residents[view.Residents.Length-1]=updatedRow; }
             _=Deliver(3,second);
             Require(second.Units.Single(c=>c.Id==hq.Id).Maintain==RidgeCapacity.Mobile-1 &&
                 second.Residents[^1].Leaving,"Delayed change mutated the newer publication");
             hq.Maintain--;
-            view.Residents[^1].Leaving=true;
+            { var updatedRow=view.Residents[view.Residents.Length-1]; updatedRow.Leaving=true; view.Residents[view.Residents.Length-1]=updatedRow; }
             Require(first.Units.Single(c=>c.Id==hq.Id).Maintain==RidgeCapacity.Mobile &&
                 !first.Residents[^1].Leaving,"Changed the baseline report");
             int target=frame.Zip(SeatPacket(view)).TakeWhile(pair=>pair.First==pair.Second).Count();

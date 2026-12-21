@@ -195,7 +195,7 @@ class Comparisons(unittest.TestCase):
         self._pin(path.name, dict(request, question="Does the arm run?", objective="Find first executed frame"))
         self.assertFalse(pairs.decide(path, result)["promotable"])
 
-    def live_case(self, index, *, lobby=False, profile="fixed", opening=None):
+    def live_case(self, index, *, lobby=False, profile="fixed", opening=None, walkers=None):
         # Reuse Watch's synthetic process boundary, all raw checks and the actual
         # invocation/analysis writers. Each entry is a separate measured launch.
         import test_watch
@@ -247,6 +247,9 @@ class Comparisons(unittest.TestCase):
             writer = csv.DictWriter(stream, rows[0])
             writer.writeheader()
             writer.writerows(rows)
+        if walkers is not None:
+            for cycle, snapshot in enumerate(walkers):
+                (root/f"walkers-{cycle}.json").write_text(json.dumps(snapshot))
         path = watch.save_summary(root, watch.live_result(root, args, build*64))
         job = dict(resource="measure", result=0, limit=1, workers=None, started_s=10*index, ended_s=10*index+6,
                    run_s=6, reason="admitted")
@@ -273,7 +276,7 @@ class Comparisons(unittest.TestCase):
         cycle = [r for r in rows if r["cycle"]=="1"]
         for i, key, value in ((0,"tick",0),(0,"workerStepMs",1),(2,"workerStepMs",1),(2,"tick",0),
                               (7,"workerStepMs",-1),(7,"publishMs",0),(3,"wallSeconds","nan"),
-                              (3,"wallSeconds",cycle[2]["wallSeconds"]),(5,"rendered",0)):
+                              (3,"wallSeconds",cycle[2]["wallSeconds"]),(5,"rendered",0),(1,"contacts",-1)):
             with self.subTest(i=i,key=key), patch.dict(cycle[i], {key:value}), self.assertRaises(ValueError):
                 pairs.live_metrics(rows, json.loads(path.read_bytes())["cycles"], 30)
 
@@ -300,6 +303,72 @@ class Comparisons(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Overlapping"):
             pairs.compare(self.left, self.right, "player")
 
+    def test_live_walkers_compare_measured_path_and_retain_busy_costs(self):
+        from test_watch import walker_snapshot as walker
+        left = pairs.load(self.live_case(0, walkers=[walker(0, 0), walker(60, 1)]))
+        right = pairs.load(self.live_case(2, walkers=[walker(50, 2, 10), walker(109, 35, 11)]))
+        screen = pairs.compare([left], [right], "player")
+        self.assertEqual(left.identity["walkers"], ["active"])
+        seen = screen["observations"][1]
+        self.assertEqual(seen["walkerWarmup"]["Busy"], 10)
+        self.assertEqual(seen["executions"]["walkerSnapshots"][-1]["Fallbacks"], 11)
+        cycle, = seen["walkerCycles"]
+        self.assertEqual((cycle["Frames"], cycle["Busy"], cycle["Fallbacks"]), (59, 1, 1))
+        self.assertEqual((cycle["Enrolled"], cycle["Dispatches"], cycle["Commands"]), (236, 177, 354))
+        self.assertEqual(cycle["lastSubmission"], dict(Session=35, Sequence=109))
+        self.assertAlmostEqual(cycle["busyFraction"], 1/60)
+        warm = walker(50, 2)
+        with self.assertRaisesRegex(ValueError, "Missing measured walker activation"):
+            pairs.load(self.live_case(0, walkers=[warm, warm]))
+        with self.assertRaisesRegex(ValueError, "Unexplained walker fallback"):
+            pairs.load(self.live_case(0, walkers=[warm, dict(walker(109, 35), Fallbacks=1)]))
+
+    def test_walkers_reject_unbound_inconsistent_and_stale_receipts_even_after_a_valid_cycle(self):
+        from test_watch import walker_snapshot as walker
+        first, second, last = walker(2, 1), walker(4, 2), walker(6, 3)
+        samples = [dict(cycle=i, actorPolls=3, contactRows=12) for i in (1, 2)]
+        def check(final, *, bad_pin=False, bad_summary=False):
+            files, saved = {}, []
+            for i, row in enumerate((first, second, final)):
+                name = f"walkers-{i}.json"
+                raw = json.dumps(row).encode()
+                (self.root/name).write_bytes(raw)
+                files[name] = pairs.sha(raw)
+                saved.append(pairs.pick(row, ("Dispatches", "Commands", "Fallbacks")))
+            if bad_pin:
+                (self.root/name).write_bytes(raw + b" ")
+            if bad_summary:
+                saved[-1]["Commands"] += 1
+            return pairs.live_walkers(self.root, dict(files=files), saved, samples)[1]
+        self.assertEqual([c["Frames"] for c in check(last)], [2, 2])
+        with self.assertRaisesRegex(ValueError, "Changed walker receipt"):
+            check(last, bad_pin=True)
+        with self.assertRaisesRegex(ValueError, "inconsistent"):
+            check(last, bad_summary=True)
+        for row, error in (
+            (second, "Missing measured"), (first, "backwards"), (dict(last, Enrolled=15), "backwards"),
+            (dict(last, Busy=True), "inconsistent"), (dict(last, Frames=6.0), "inconsistent"),
+            (dict(last, Sequence=2**64), "inconsistent"), (dict(last, Commands=2**63), "inconsistent"),
+            ({k:v for k,v in last.items() if k != "Busy"}, "inconsistent"),
+            (dict(last, Session=2), "Stale"), (dict(last, Sequence=5), "Stale"),
+            (dict(last, Busy=1), "Unexplained"), (dict(last, Mode="reference"), "submission path"),
+            (dict(last, Frames=4), "without a frame"), (dict(last, Enrolled=16), "Contradictory"),
+            (dict(last, Dispatches=17), "Contradictory"), (dict(last, Commands=25), "Contradictory"),
+            (dict(last, Dispatches=39), "Contradictory"), (dict(last, Commands=90), "Contradictory"),
+            (walker(6, 3, 2), "exceeds recorded"), (dict(last, Enrolled=29), "exceeds recorded"),
+        ):
+            with self.subTest(row=row), self.assertRaisesRegex(ValueError, error):
+                check(row)
+        # No contacts means no walker opportunity. A previous active cycle
+        # must neither prove fresh work nor force activity on this empty one.
+        samples[-1].update(actorPolls=0, contactRows=0)
+        empty = check(second)[-1]
+        self.assertEqual(empty["path"], "no-contacts")
+        self.assertIsNone(empty["lastSubmission"])
+        self.assertIsNone(empty["busyFraction"])
+        with self.assertRaisesRegex(ValueError, "exceeds recorded"):
+            check(last)
+
     def test_live_rejects_a_diagnostic_even_with_a_consistent_summary(self):
         import argparse
         import watch
@@ -319,7 +388,8 @@ class Comparisons(unittest.TestCase):
         self.assertEqual(pairs.compare([a],[b],"player")["status"], "missing")
         with self.assertRaisesRegex(ValueError, "Aliased"):
             pairs.compare([a], [pairs.load(left)], "player")
-        for file in ("frames.csv", "ordinary.csv", "cycle-1.rcm", "seats.csv", "invocation.json", "summary.json",
+        for file in ("frames.csv", "ordinary.csv", "cycle-1.rcm", "seats.csv", "walkers-0.json", "walkers-1.json",
+                     "invocation.json", "summary.json",
                      "../run.log"):
             target = right.parent/file
             saved = target.read_bytes()

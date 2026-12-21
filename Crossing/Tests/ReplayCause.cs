@@ -55,7 +55,7 @@ namespace Crossing
             Contact? Visible(Duel game)
             {
                 var view = game.View(seat);
-                var contact = Array.Find(view.Units, c => c.Id == actor);
+                var contact = view.Units.Find(c => c.Id == actor);
                 if (contact == null || !view.Reports(contact) &&
                     field is not (nameof(Contact.X) or nameof(Contact.Y) or nameof(Contact.Health) or nameof(Contact.Heading)))
                     return null;

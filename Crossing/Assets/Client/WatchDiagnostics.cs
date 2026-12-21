@@ -360,13 +360,13 @@ namespace Crossing
                                 NestedStepBytes = watch.NestedStepBytes, NestedReportBytes = watch.NestedReportBytes,
                                 WorkerQueue = watch.WorkerQueueMs, ReadyToPoll = watch.ReadyToPollMs, ReportAge = watch.ReportAgeMs,
                                 Present = (prepared - updated) * 1000, Submit = (submittedAt - prepared) * 1000,
-                                Contacts = view!.Units.Length, Events = view.Events.Length,
+                                Contacts = view!.Contacts.Length, Events = view.Events.Length,
                                 Rendered = rendered, Native = valid ? timing[0] : default,
                                 Collections = GC.CollectionCount(0), Draws = ReadCounter(draws), Triangles = ReadCounter(triangles)
                             };
                             if (watch.Tick >= nextProgress)
                             {
-                                Debug.Log(FormattableString.Invariant($"Watch cycle={cycle} tick={watch.Tick} applied={watch.Applied} contacts={view.Units.Length} stepMs={watchStepMs:F2} workerStepMs={watch.WorkerStepMs:F2} workerReportMs={watch.WorkerReportMs:F2} wall={submittedAt:F3}"));
+                                Debug.Log(FormattableString.Invariant($"Watch cycle={cycle} tick={watch.Tick} applied={watch.Applied} contacts={view.Contacts.Length} stepMs={watchStepMs:F2} workerStepMs={watch.WorkerStepMs:F2} workerReportMs={watch.WorkerReportMs:F2} wall={submittedAt:F3}"));
                                 nextProgress += Duel.Rate * 60;
                             }
                             if (used == samples.Length && watch.Tick < target && watch.Winner < 0)

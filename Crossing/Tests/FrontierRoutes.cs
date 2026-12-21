@@ -136,7 +136,7 @@ namespace Crossing
             Require(d.SurveyedNorth(seat,relay.X,relay.Y) && RidgeVision.Current(v,relay.X,relay.Y),"Missing relay");
             v.Units=Array.Empty<Contact>();
             Require(RidgeVision.Current(v,relay.X,relay.Y),"Service alone lost observation");
-            v.Features[RidgeFeature.Service(seat)].Health=0;
+            { var updatedRow=v.Features[RidgeFeature.Service(seat)]; updatedRow.Health=0; v.Features[RidgeFeature.Service(seat)]=updatedRow; }
             Require(!RidgeVision.Current(v,relay.X,relay.Y),"Dead relay invented observation");
             int dir=seat==0?-1:1;
             int a=OriginX+dir*149000,b=OriginX+dir*129000;

@@ -96,7 +96,7 @@ namespace Crossing
             if (RidgeDesigns.Added(kind))
             {
                 var view=RidgeView(seat);
-                var source=System.Array.Find(view.Units,c=>c.Id==producer.Id);
+                var source=view.Units.Find(c=>c.Id==producer.Id);
                 if(source==null || RidgeDesigns.Prerequisite(view,source,kind,out bay).Length!=0) return Standby.Research;
             }
             var site = new RidgeProducer(producer.Kind, producer.Id, producer.Training.Count,
@@ -306,7 +306,7 @@ namespace Crossing
 
         // Called only while projecting an owned actor. Copy the queue so a
         // later cancellation cannot rewrite an earlier snapshot.
-        private void TrainingView(Unit u, Contact c)
+        private ReportRows<Job> TrainingView(Unit u,ref Contact.OwnerValues c,ReportRows<Job>? prior)
         {
             if (u.BuildTicks > 0) c.BuildTotal = u.ConstructionTicks;
             c.QueueTicks = u.QueueTicks;
@@ -319,9 +319,24 @@ namespace Crossing
                 c.QueueTotal = head.Duration;
                 c.PaidAlloy = head.Alloy;
                 c.PaidRare = head.Rare;
-                c.Jobs = new Job[c.Queued];
-                int i = 0;
-                foreach (var job in u.Training) c.Jobs[i++] = job.Snapshot();
+                int i=0;
+                if(prior!=null && prior.Length==c.Queued)
+                {
+                    foreach(var job in u.Training)
+                    {
+                        var value=job.Snapshot();
+                        var old=prior[i];
+                        if(old.Id!=value.Id || old.Duration!=value.Duration || old.Alloy!=value.Alloy ||
+                            old.Rare!=value.Rare || old.DeployTicks!=value.DeployTicks || old.DonorId!=value.DonorId ||
+                            old.Kind!=value.Kind || old.Returning!=value.Returning) break;
+                        i++;
+                    }
+                    if(i==prior.Length) return prior;
+                }
+                i=0;
+                var jobs=new Job[c.Queued];
+                foreach(var job in u.Training) jobs[i++]=job.Snapshot();
+                return jobs;
             }
             else if (u.State is Work.Engineer or Work.Build or Work.Resupply or Work.Commission)
             {
@@ -331,6 +346,7 @@ namespace Crossing
                 c.PaidAlloy = u.Escrow;
                 c.PaidRare = u.RareEscrow;
             }
+            return System.Array.Empty<Job>();
         }
     }
 }

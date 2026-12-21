@@ -113,12 +113,12 @@ internal static partial class NetworkChecks
             var receiver = new DuelTransport.Receiver();
             DuelView Read(DuelView v, DuelView? prior, int revision, int skip, int cutoff)
             {
-                var body = v.WithEvents(v.Events[skip..]);
+                var body = v.WithEvents(v.Events.Skip(skip).ToArray());
                 body.EffectsThrough = cutoff;
                 using var raw = new MemoryStream();
                 using var gzip = new MemoryStream();
                 using var writer = new BinaryWriter(raw);
-                DuelTransport.WriteReport(writer, 83, revision, body, body.Events, 0, Array.Empty<(long,RidgeOrderResult)>());
+                DuelTransport.WriteReport(writer, 83, revision, body, body.Events.ToArray(), 0, Array.Empty<(long,RidgeOrderResult)>());
                 var packet = zip ? DuelTransport.Pack(raw, gzip) : raw;
                 packet.Position = 0;
                 using var input = new BinaryReader(packet);
@@ -140,7 +140,7 @@ internal static partial class NetworkChecks
             Reject(start, 2, 1, 0);
             Reject(start, 2, 2, 1);
             var ok = Read(first, start, 3, 2, 2);
-            Require(ok.EffectsThrough == 2 && ok.Events.SequenceEqual(first.Events[2..]), "wrong marked suffix");
+            Require(ok.EffectsThrough == 2 && ok.Events.SequenceEqual(first.Events.Skip(2)), "wrong marked suffix");
             Reject(ok, 4, 2, 2);
             Reject(ok, 4, first.Events.Length, 1);
             var fresh = Read(first, ok, 5, first.Events.Length, 2);

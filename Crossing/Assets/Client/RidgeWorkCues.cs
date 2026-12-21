@@ -34,7 +34,7 @@ namespace Crossing
         partial void CullWorkCues(DuelView view)
         {
             signals.Clear();
-            foreach (var u in view.Units)
+            foreach (var u in view.Contacts)
             {
                 if (u.Kind!=Hull.Scout || u.Health<=0 || !view.Reports(u) || u.State!=Work.Idle) continue;
                 var jammer=EmitterInSight(view,u);
@@ -114,7 +114,7 @@ namespace Crossing
 
         partial void WorkCues(DuelView before,DuelView view)
         {
-            foreach (var u in view.Units)
+            foreach (var u in view.Contacts)
             {
                 if (u.Health<=0 || RidgeSelection.Find(before,u.Id) is not { } old || !u.SameSighting(old)) continue;
                 if (u.Kind==Hull.Scout) { Instrument(before,view,old,u); continue; }
@@ -254,7 +254,7 @@ namespace Crossing
                 view.Delivered>before.Delivered || view.AlloyFraction>before.AlloyFraction;
             if (!credited) return;
             Contact? receiver=null;
-            foreach (var host in view.Units)
+            foreach (var host in view.Contacts)
             {
                 if (host.Health<=0 || host.BuildTicks!=0 || host.Seat!=load.Seat ||
                     !(host.Kind==Hull.Dock || RidgeStanding.Producer(host.Kind)) ||
@@ -285,7 +285,7 @@ namespace Crossing
             direction=default;
             var job=old.Jobs[0];
             if (job.Returning || (old.Seat==view.Seat && view.Cancelled.Id==job.Id)) return false;
-            foreach (var child in view.Units)
+            foreach (var child in view.Contacts)
                 if (child.Seat==old.Seat && child.Health>0 && child.Kind==job.Kind &&
                     RidgeSelection.Find(before,child.Id)==null && AtDoor(view,old,child.Kind,(child.X,child.Y),false))
                 {

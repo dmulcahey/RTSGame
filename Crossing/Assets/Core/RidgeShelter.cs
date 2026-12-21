@@ -10,6 +10,54 @@ namespace Crossing
         public static bool CanBoard(Hull guest,Hull host) =>
             RidgeFleet.Weight(guest)>0 && (host==Hull.Ferry || Post(host));
 
+        public static bool ReadyPost(Contact host) =>
+            host.Health>0 && host.BuildTicks==0 && Post(host.Kind);
+
+        // Hold suppresses automatic departure. Admin and capture also need
+        // the raw threshold, which includes neither a hold nor a rounding step.
+        public static bool BelowTrigger(RidgeConfig cfg,int health,int maximum) =>
+            (long)health*100 < (long)maximum*cfg.EvacPercent;
+
+        internal static bool AutoExit(RidgeConfig cfg,int health,int maximum,bool hold) =>
+            !hold && BelowTrigger(cfg,health,maximum);
+
+        // Departing guests still occupy bunks. At arrival only the guests
+        // count, since the arriving crew already reserved its own place.
+        internal static int FreeBunks(RidgeConfig cfg,int guests,int inbound) =>
+            Math.Max(0,cfg.Bunks-guests-inbound);
+
+        // Only boarding needs a parked Procession. Hold and evacuation
+        // stay available on the move. The private report contains work,
+        // never the path. March sets Move and parking clears the route.
+        internal static bool ParkedForBoarding(Hull kind,Work state,bool onRoute) =>
+            kind!=Hull.Procession || Duel.Stationary(state,onRoute);
+
+#if CROSSING_CHECKS
+        internal static void CheckBoardingReport(Hull kind,Work state,bool onRoute)
+        {
+            if(ParkedForBoarding(kind,state,onRoute)!=ParkedForBoarding(kind,state,false))
+                throw new InvalidOperationException("Idle Procession still has a route at publication.");
+        }
+#endif
+
+        private static bool Accepting(DuelView view,Contact host) =>
+            host.Seat==view.Seat && ReadyPost(host) && ParkedForBoarding(host.Kind,host.State,false) &&
+            !AutoExit(view.Config,host.Health,host.Maximum,host.HoldPost);
+
+        // A planner or panel that has already counted this private report
+        // can quote the same capacity without walking its rows a second time.
+        public static int Available(DuelView view,Contact host,int guests,int inbound) =>
+            Accepting(view,host) ? FreeBunks(view.Config,guests,inbound) : 0;
+
+        public static int Available(DuelView view,Contact host)
+        {
+            if(!Accepting(view,host)) return 0;
+            int guests=0,inbound=0;
+            foreach(var r in view.Residents) if(r.Host==host.Id) guests++;
+            foreach(var u in view.Units) if(u.Seat==view.Seat && u.BoardingId==host.Id) inbound++;
+            return FreeBunks(view.Config,guests,inbound);
+        }
+
         public static bool ProvidesCover(Hull kind, Side faction, CampusReport works) =>
             RidgeStanding.Armed(kind) || kind==Hull.Worker && works.LinkedCivic(faction) && works.Arrears==0;
 
@@ -82,8 +130,11 @@ namespace Crossing
             return Math.Max(1, (int)(((long)incoming * (100 - reduction) + 50) / 100));
         }
 
-        private bool AtRisk(Unit host) =>
-            (long)host.Health * 100 < (long)host.Maximum * Config.EvacPercent;
+        private static bool ParkedForBoarding(Unit host) =>
+            RidgeShelter.ParkedForBoarding(host.Kind,host.State,host.Path?.Count>0);
+
+        private bool AutoExit(Unit host) =>
+            RidgeShelter.AutoExit(Config,host.Health,host.Maximum,host.Room?.Hold==true);
 
         private static bool Boarding(Unit u, int host) =>
             u.State == Work.Board && u.Receiver == host;
@@ -180,14 +231,14 @@ namespace Crossing
                 if (host == null || host.Seat != u.Seat || host.Health <= 0 ||
                     host.BuildTicks != 0) return false;
                 if(host.Kind==Hull.Ferry) return BoardFerry(u,host);
-                if(!RidgeShelter.Post(host.Kind) || host.Kind==Hull.Procession && !Stationary(host)) return false;
-                var post = host.Room;
-                if (AtRisk(host) && post?.Hold != true) return false;
+                if(!RidgeShelter.Post(host.Kind) || !ParkedForBoarding(host)) return false;
+                if (AutoExit(host)) return false;
                 if (Boarding(u, host.Id)) return true;
-                int taken = post?.Guests.Count ?? 0;
+                int inbound = 0;
                 foreach (var other in units)
-                    if (Boarding(other, host.Id)) taken++;
-                return taken < Config.Bunks && ApproachDoor(u, host);
+                    if (Boarding(other, host.Id)) inbound++;
+                return RidgeShelter.FreeBunks(Config,host.Room?.Guests.Count ?? 0,inbound)>0 &&
+                    ApproachDoor(u, host);
             }
 
             if(u.Kind==Hull.Ferry)
@@ -237,7 +288,7 @@ namespace Crossing
         {
             var host = Find(crew.Receiver);
             if (host == null || host.Health <= 0 || host.BuildTicks != 0 || host.Seat != crew.Seat ||
-                !RidgeShelter.CanBoard(crew.Kind,host.Kind) || host.Kind==Hull.Procession && !Stationary(host) || (uint)crew.Slot >= SiteExitCount)
+                !RidgeShelter.CanBoard(crew.Kind,host.Kind) || !ParkedForBoarding(host) || (uint)crew.Slot >= SiteExitCount)
             {
                 CancelBoarding(crew);
                 return;
@@ -252,7 +303,7 @@ namespace Crossing
                 { CancelBoarding(crew);return; }
                 p=shore.Landing;
             }
-            else if ((AtRisk(host) && q?.Hold != true) || (q?.Guests.Count ?? 0) >= Config.Bunks)
+            else if (AutoExit(host) || RidgeShelter.FreeBunks(Config,q?.Guests.Count ?? 0,0)==0)
             {
                 CancelBoarding(crew);
                 return;
@@ -367,7 +418,7 @@ namespace Crossing
                     if(q.Guests.Count==0 && Tick>=q.NoticeUntil) CloseRoom(i);
                     continue;
                 }
-                bool danger = q.Host.Kind!=Hull.Ferry && !q.Hold && AtRisk(q.Host);
+                bool danger = q.Host.Kind!=Hull.Ferry && AutoExit(q.Host);
                 for (int j = 0; j < q.Guests.Count;)
                 {
                     var g = q.Guests[j];
@@ -386,8 +437,12 @@ namespace Crossing
 
         // Boarding and exit flags belong to the owner view. Set them once
         // before Full and the private lens share that row.
-        private void DescribeShelter(Unit actor,Contact c)
+        private void DescribeShelter(Unit actor,ref Contact.OwnerValues c)
         {
+#if CROSSING_CHECKS
+            if(actor.Kind==Hull.Procession)
+                RidgeShelter.CheckBoardingReport(actor.Kind,c.State,actor.Path?.Count>0);
+#endif
             if(actor.State==Work.Board) c.BoardingId=actor.Receiver;
             if(actor.Room is not Quarters q) return;
             c.HoldPost=q.Hold;
@@ -411,7 +466,7 @@ namespace Crossing
             v.Residents = new Resident[count];
             int index = 0;
             // Residents follow report order, even if hosts filled in reverse.
-            foreach(var c in v.Units)
+            foreach(var c in v.Contacts)
             {
                 if(!v.Reports(c) || !(RidgeShelter.Post(c.Kind) || c.Kind==Hull.Ferry) ||
                     Find(c.Id)?.Room is not Quarters q || q.Host.Health<=0) continue;

@@ -182,10 +182,13 @@ namespace Crossing
             // polls again. A good batch belongs in a diagnostic history.
             using var journal = live.StartRecording();
             live.SpeedTenths = RidgeWatch.Maximum;
+            live.StampTicksPerStep = 0; // A cheap grant completes together, before fault injection.
             live.PollLive(elapsedMicros);
             var good = live.CaptureAfterBatch(journal, recover:true);
             good.Verify();
-            Require(good.EndTick > live.Tick && live.PollLive(1) == good.EndTick && live.Applied == good.InputCount,
+            int due = (int)(elapsedMicros * live.SpeedTenths * Duel.Rate / (1_000_000L * RidgeWatch.Scale));
+            Require(due > 0 && good.EndTick == due && live.PollLive(1) == due &&
+                !live.LiveBacklog.Pending && live.Applied == good.InputCount,
                 "Recovery did not join the unfinished Watch batch");
             var prior = journal.LastValid();
             void Interrupt(RidgePhase phase)
@@ -219,6 +222,9 @@ namespace Crossing
             static RidgeWatch Open() => new RidgeWatch(Side.FarShore, RidgeConfig.Standard, RidgeMap.Generate(68231), 7);
             var reference = Open();
             var live = Open();
+            // Deliberately overshoot the budget on every tick. Advance must
+            // stay synchronous even under that same worker clock.
+            reference.StampTicksPerStep = live.StampTicksPerStep = System.Diagnostics.Stopwatch.Frequency;
             using var baseline = reference.StartRecording();
             using var capture = live.StartRecording();
             const long first = (1_000_000 + Duel.Rate - 1) / Duel.Rate;
@@ -271,7 +277,7 @@ namespace Crossing
                 match.PhaseChanged -= Hold;
             }
             Require(live.PollLive(long.MaxValue) == 0 && live.Tick == tick && live.Applied == applied &&
-                match.Tick > tick, "Watch hold moved the desk");
+                match.Tick == tick + 1 && live.LiveBacklog.Pending, "Watch hold moved the desk or lost its partial grant");
             var temp = Directory.CreateTempSubdirectory("crossing-watch-publication-");
             try
             {
@@ -292,11 +298,20 @@ namespace Crossing
             Require(live.PollLive(0) == 0 && live.Tick == tick, "Watch charged time returning from an issue");
             int fast = reference.Advance(grant);
             reference.SpeedTenths = RidgeWatch.Minimum;
-            int slow = reference.Advance(slices * slice + 2);
-            int published = live.PollLive(1);
-            live.DrainLive();
-            Require(published == fast && live.PollLive(1) == slow && slow > 0 && live.Applied == reference.Applied &&
-                live.Tick == reference.Tick && west.SequenceEqual(SeatPacket(retained)) &&
+            int slow = reference.Advance(slices * slice);
+            Require(fast > 1 && slow > 0 && live.LiveBacklog.Credit ==
+                reference.LiveBacklog.Credit + (fast + slow) * (1_000_000L * RidgeWatch.Scale),
+                "A hold dropped, charged or repriced an outstanding Watch grant");
+            for (int remaining = fast + slow; remaining > 0; --remaining)
+            {
+                live.DrainLive();
+                Require(reference.Advance(1) == 0 && live.PollLive(1) == 1 &&
+                    live.Tick == reference.Tick - remaining + 1 && live.LiveBacklog ==
+                        (reference.LiveBacklog.Credit + (remaining - 1) * (1_000_000L * RidgeWatch.Scale),remaining > 1),
+                    "Long tick did not yield with the exact remaining credit");
+            }
+            Require(live.Applied == reference.Applied && live.Tick == reference.Tick &&
+                west.SequenceEqual(SeatPacket(retained)) &&
                 baseline.Capture().Encode().SequenceEqual(capture.Capture().Encode()), "Watch lost credit or changed history");
             capture.Dispose();
             Require(!live.CanCaptureLiveIssue(capture) && !live.PauseForIssue(capture),

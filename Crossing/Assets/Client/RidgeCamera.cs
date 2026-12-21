@@ -195,7 +195,7 @@ namespace Crossing
                 float heading=preferred+(i%2==0 ? -1 : 1)*((i+1)/2)*45;
                 var ray=new Ray(aim,Quaternion.Euler(tilt,heading,0)*Vector3.back);
                 bool clear=true;
-                foreach(var c in view.Units)
+                foreach(var c in view.Contacts)
                 {
                     if (!RidgeDesigns.Building(c.Kind) || c.Kind==Hull.Dock || c.Id==FocusId ||
                         c.BuildTicks>0 || !motion.Visible(c.Id)) continue;
@@ -402,7 +402,7 @@ namespace Crossing
             {
                 var bounds=new Bounds(RidgeField.World(ore.X,ore.Y,view.Layout.Station),Vector3.zero);
                 bounds.center+=Vector3.up*(view.Layout.Grade(ore.X,ore.Y)*.001f);
-                foreach(var unit in view.Units)
+                foreach(var unit in view.Contacts)
                 {
                     if(unit.Seat!=Seat || unit.Health<=0) continue;
                     var size=view.Layout.Scale.For(view.Own,unit.Kind);
@@ -570,7 +570,7 @@ namespace Crossing
             }
             int last=entry.SeatCount==RidgeCapacity.PairedSeats ?
                 RidgeHomestead.OpeningId(Seat,RidgeLayout.SlotCount+RidgeMap.GuardStartCount) : int.MaxValue;
-            foreach(var unit in entry.Units)
+            foreach(var unit in entry.Contacts)
             {
                 if(unit.Seat!=Seat || unit.Id>last || unit.Health<=0) continue;
                 var size=entry.Layout.Scale.For(entry.Own,unit.Kind);

@@ -176,13 +176,14 @@ namespace Crossing
             Until(d, 600, () => d.View(0).Events.Any(e => e.Source == heavy && e.Target == hq),
                 "Focus order ignored for closer worker");
             var events = d.View(0).Events;
-            int shotIndex = Array.FindIndex(events, e => e.Source == heavy && e.Target == hq);
+            int shotIndex = events.FindIndex(e => e.Source == heavy && e.Target == hq);
             var shot = events[shotIndex];
             int damage = shot.Damage;
             Require(shot.Tick == d.Tick && shot.Repaired == 0 && damage == 2 * d.Config.Damage(Hull.Heavy) &&
                 Actor(d, 1, other).Health == d.Config.Hits(Hull.Worker) &&
                 Actor(d, 1, hq).Health == d.Config.Hits(Hull.Base) - damage, "Siege hit mismatch");
-            events[shotIndex].Damage = 0;
+            shot.Damage=0;
+            events[shotIndex]=shot;
             Require(d.View(0).Events.Single(e => e.Serial == shot.Serial).Damage == damage,
                 "Snapshot mutated event history");
             Advance(d, BattleEvent.Lifetime);

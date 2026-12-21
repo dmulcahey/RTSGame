@@ -68,7 +68,7 @@ namespace Crossing
             var view = game.View(0);
             using var body = new MemoryStream();
             using var writer = new BinaryWriter(body);
-            DuelTransport.WriteReport(writer, 1, 1, view, view.Events, 0, Array.Empty<(long, RidgeOrderResult)>());
+            DuelTransport.WriteReport(writer, 1, 1, view, view.Events.ToArray(), 0, Array.Empty<(long, RidgeOrderResult)>());
             using var packed = new MemoryStream();
             var delivery = DuelTransport.Pack(body, packed);
             delivery.Position = 0;

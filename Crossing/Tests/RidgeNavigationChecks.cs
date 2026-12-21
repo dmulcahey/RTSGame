@@ -9,6 +9,8 @@ namespace Crossing
 {
     public static partial class Battlefield
     {
+        [ThreadStatic] internal static int GraphUses;
+        static partial void RestoredCorners() => ++GraphUses;
         [ThreadStatic] internal static Action<bool>? RoutingSample;
         static partial void RouteWork(bool reusedEdge)=>RoutingSample?.Invoke(reusedEdge);
         [ThreadStatic] internal static Action<bool,int>? PassSample;
@@ -21,6 +23,7 @@ namespace Crossing
         {
             CornerPaths();
             CornerWork();
+            CornerReuse();
             LongerDetour();
             EnclosedDestination();
             WallQueries();
@@ -166,6 +169,37 @@ namespace Crossing
                     $"Unexpected corner work: {expanded} expansions, {reused} repeated edges");
             }
             finally { Battlefield.RoutingSample=null; }
+        }
+
+        private static void CornerReuse()
+        {
+            const int x=OriginX-92000;
+            RidgeMap Board()=>RidgeMap.Reference.AtScale().WithSites(Array.Empty<RidgeSite>());
+            var map=Board();
+            var walls=new[] { (x-20,-20,x+20,20), (x-1,-31,x+1,-29) };
+            void Check(int goal, bool reused, List<(int,int,int,int)>? parked=null, int size=0)
+            {
+                // A fresh survey supplies an independently cold search.
+                var cold=Battlefield.Route(x-100,0,x+goal,0,parked,Board(),walls,halfX:size,halfY:size);
+                int previous=Battlefield.GraphUses;
+                var hot=Battlefield.Route(x-100,0,x+goal,0,parked,map,walls,halfX:size,halfY:size);
+                Require(cold!=null && hot!=null && cold.SequenceEqual(hot) && hot.Last()==(x+goal,0),
+                    $"Stale static corners for destination {goal} at clearance {size}");
+                Require(Battlefield.GraphUses==previous+(reused ? 1 : 0),
+                    $"Wrong static corner reuse for goal {goal}, traffic {parked?.Count}, clearance {size}");
+            }
+            Check(100,false);
+            Check(100,false);
+            Check(110,true);
+            Check(110,false,new(){(x-1,-31,x+1,-28)});
+            Check(110,true,new());
+            Check(120,false,size:1);
+            walls[1]=(x-1,-31,x+1,-28);
+            Check(110,false);
+            Check(115,false);
+            Check(120,true);
+            map=Board();
+            Check(120,false);
         }
 
         private static void CornerPaths()

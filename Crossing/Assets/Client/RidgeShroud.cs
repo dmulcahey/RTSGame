@@ -176,7 +176,7 @@ namespace Crossing
             {
                 Buildings.Clear();
                 next.Clear();
-                foreach(var c in v.Units)
+                foreach(var c in v.Contacts)
                     if(c.Seat!=v.Seat && c.Health>0 && !RidgeStats.Mobile(c.Kind))
                     {
                         var p=RidgeFleetView.FootprintCentre(v.Layout,c);
@@ -540,7 +540,7 @@ namespace Crossing
                 // Contact carveouts exist in this frame alone. They cannot
                 // discover adjacent terrain or persist after a seat change.
                 Array.Copy(sheet.Sight,image,image.Length);
-                foreach(var c in v.Units)
+                foreach(var c in v.Contacts)
                 {
                     if(c.Kind==Hull.Dock)
                     {

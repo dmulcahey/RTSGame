@@ -178,7 +178,7 @@ namespace Crossing
             if (site.Kind!=Hull.Depot || project<1 || project>RidgeAdvance.LastProject) return false;
             int seat=site.Seat;
             var v=RidgeView(seat);
-            var owner=Array.Find(v.Units, c => c.Id==site.Id);
+            var owner=v.Units.Find(c => c.Id==site.Id);
             if (owner==null || !RidgeAdvance.CanStudy(v,owner,project)) return false;
             int duration=Config.ProjectTicks(project);
             var ticket = new RidgeStudy { Id = project, Left = duration, Total = duration,

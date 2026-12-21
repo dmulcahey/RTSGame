@@ -35,6 +35,12 @@ PATHS = ("Ridge visibility shared RG16\nRidge trace mesh True\nRidge ground wear
 TEST_DRAWS = 13  # Synthetic build. Exercise an exported count independent of the installed game.
 
 
+def walker_snapshot(frames, session, busy=0):
+    """One family, one lens, three levels. Counters include every prior cycle."""
+    return dict(Mode="production", Errors=0, Pending=0, Session=session if frames else 0, Sequence=frames,
+                Frames=frames, Enrolled=4*frames, Commands=6*frames, Dispatches=3*frames, Fallbacks=busy, Busy=busy)
+
+
 def live_capture(folder, args, metadata):
     """Exercise the production command, environment and receipts with a synthetic subprocess."""
     if not args.workload:
@@ -49,8 +55,8 @@ def live_capture(folder, args, metadata):
         assert (env["CROSSING_WATCH_WIDTH"], env["CROSSING_WATCH_HEIGHT"]) == (str(width), str(height))
         assert env["HOME"] == str(folder / "home")
         for cycle in range(args.cycles + 1):
-            (folder / f"walkers-{cycle}.json").write_text(json.dumps(
-                dict(Mode="production", Errors=0, Pending=0, Commands=42, Dispatches=3, Fallbacks=0)))
+            snapshot = walker_snapshot(args.warmup_ticks + cycle*args.ticks, cycle + 1)
+            (folder / f"walkers-{cycle}.json").write_text(json.dumps(snapshot))
         (folder / "player.txt").write_text(
             "Unity\nBuild\nModel\nDevice\nMetal\nHigh\n"
             f"vSync=0 target=60 size={width}x{height}\n{metadata}\ngraphics=NativeGraphicsJobs workers=1\ncpuTimerFrequency=1000\n")

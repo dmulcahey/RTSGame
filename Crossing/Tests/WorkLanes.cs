@@ -77,7 +77,7 @@ namespace Crossing
                     var v = d.View(seat);
                     v.Tick = tick;
                     tick += cfg.ThinkTicks;
-                    Array.Clear(v.Remaining, 0, v.Remaining.Length);
+                    for(int site=0;site<v.Remaining.Length;site++) v.Remaining[site]=0;
                     var a = v.Units.Single(c => c.Id == idle);
                     var b = v.Units.Single(c => c.Id == carrier);
                     (a.X, a.Y) = (a.TargetX, a.TargetY) = site.Delivery(2, true);

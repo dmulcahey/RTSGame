@@ -358,7 +358,7 @@ namespace Crossing
                     if (test)
                     {
                         int subject = stop.actor == 0 ? report.Units[0].Id : stop.actor;
-                        int index = Array.FindIndex(report.Units, u => u.Id == subject);
+                        int index = report.Units.FindIndex(u => u.Id == subject);
                         if (index < 0) throw new InvalidDataException("Hidden issue subject.");
                         for (int next = 0; next < index; ++next)
                         {

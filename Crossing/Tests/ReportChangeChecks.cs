@@ -22,7 +22,7 @@ internal static partial class NetworkChecks
             using var data = new MemoryStream();
             using var gzip = new MemoryStream();
             using var writer = new BinaryWriter(data);
-            DuelTransport.WriteReport(writer, 47, revision, view, view.Events, 0,
+            DuelTransport.WriteReport(writer, 47, revision, view, view.Events.ToArray(), 0,
                 Array.Empty<(long,RidgeOrderResult)>());
             var selected = changes.Select(data,gzip,47,view.Seat,revision,ack,replaceable);
             if (selected.GetBuffer()[0] == DuelTransport.Changes)
@@ -216,7 +216,7 @@ internal static partial class NetworkChecks
         for (int i=1; i<=2; ++i)
         {
             raw.SetLength(0);
-            DuelTransport.WriteReport(body,47,i,first,first.Events,0,Array.Empty<(long,RidgeOrderResult)>());
+            DuelTransport.WriteReport(body,47,i,first,first.Events.ToArray(),0,Array.Empty<(long,RidgeOrderResult)>());
             var full=encoder.Select(raw,gzip,47,first.Seat,i,i-1,true);
             using var reader=new BinaryReader(new MemoryStream(full.ToArray()));
             Require(reader.ReadByte()==DuelTransport.Gzip,"Disabled policy sent a delta");
@@ -370,7 +370,7 @@ internal static partial class NetworkChecks
                     // from the tail of an old same-sized seat report.
                     using var raw = new MemoryStream();
                     using var body = new BinaryWriter(raw);
-                    DuelTransport.WriteReport(body,writer.Epoch,revision,opening,opening.Events,0,
+                    DuelTransport.WriteReport(body,writer.Epoch,revision,opening,opening.Events.ToArray(),0,
                         Array.Empty<(long,RidgeOrderResult)>());
                     int size = (int)raw.Length;
                     raw.SetLength(size-1);

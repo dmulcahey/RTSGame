@@ -47,7 +47,7 @@ namespace Crossing
                 int n = 0;
                 // The report itself is the visibility boundary. No remembered
                 // sites, pending plans, or shoreline anchors of docks.
-                foreach (var c in view.Units)
+                foreach (var c in view.Contacts)
                 {
                     if (c.Health <= 0 || !c.WorldScale || c.Kind == Hull.Dock || !RidgeDesigns.Building(c.Kind)) continue;
                     if (n < known.Count)
