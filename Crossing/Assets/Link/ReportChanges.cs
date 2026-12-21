@@ -40,12 +40,25 @@ namespace Crossing
         internal ReportHistory(ReportPolicy? policy = null) =>
             entries = new (long, byte[]?)[(policy ?? ReportPolicy.Standard).Depth];
         private int slots;
+        private byte[]? spare;
         internal int Length { get; private set; }
 
         internal void Clear()
         {
             Array.Clear(entries,0,entries.Length);
             Length = slots = 0;
+            spare = null;
+        }
+
+        // The reader fully overwrites this exact-sized buffer before decoding.
+        // Never lend a live reference, even when a depth-one update would
+        // displace its own base. A failed decode leaves all revisions intact.
+        internal byte[] Take(int length)
+        {
+            if (length <= 0 || length > DuelTransport.MaxReport) throw new InvalidDataException();
+            var bytes = spare;
+            spare = null;
+            return bytes != null && bytes.Length == length ? bytes : new byte[length];
         }
 
         internal byte[]? Find(long revision)
@@ -68,6 +81,9 @@ namespace Crossing
                 slots = Math.Min(Depth,DuelTransport.MaxReport / length);
             }
             ref var entry = ref entries[revision % slots];
+            // Only a successful receiver commit can retire the previous slot.
+            // Preserve the byte ceiling and the full negotiated reference depth.
+            if (owned != null && slots < DuelTransport.MaxReport / length) spare = entry.Bytes;
             entry.Revision = revision;
             return entry.Bytes = owned ?? entry.Bytes ?? new byte[length];
         }
@@ -178,7 +194,12 @@ namespace Crossing
             // A missing base is recoverable. Consume and validate exactly
             // this envelope without publishing a partial replacement.
             byte[]? prior=history.Find(reference);
-            byte[]? raw=prior?.Length==length ? (byte[])prior.Clone() : null;
+            byte[]? raw=null;
+            if (prior != null && prior.Length == length)
+            {
+                raw = history.Take(length);
+                prior.CopyTo(raw,0);
+            }
             using var ranges=new BinaryReader(new MemoryStream(encoded,false));
             int end=0;
             while (bytes!=0)

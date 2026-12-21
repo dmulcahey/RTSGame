@@ -159,6 +159,7 @@ internal static partial class NetworkChecks
         Console.WriteLine("PASS private loopback delta, same-tick recovery, standalone result and terminal command");
         ReportPolicyChecks(first);
         DelayedFrames();
+        ReceiveBuffers();
     }
 
     private static void ReportPolicyChecks(DuelView first)
@@ -222,6 +223,9 @@ internal static partial class NetworkChecks
         Require(oldest?.Length == width && slots < ReportPolicy.DefaultDepth, "byte budget precondition");
         Require(ReferenceEquals(history.Retain(slots+1,width),oldest) && history.Find(1) == null,
             "added a reference over the byte budget");
+        var displaced = history.Find(slots);
+        history.Retain(2*slots,width,new byte[width]);
+        Require(displaced != null && !ReferenceEquals(history.Take(width),displaced), "spare exceeded the history byte budget");
         history.Retain(slots+2,width-1);
         Require(history.Find(slots+1) == null,"resized history leaked old dimensions");
         try
@@ -264,6 +268,124 @@ internal static partial class NetworkChecks
                 "bad publication after reset");
         }
         Require(stream.Position == stream.Length && rx.Acknowledge == 4, "reset lost cursor");
+    }
+
+    private sealed class ShortReads : MemoryStream
+    {
+        internal ShortReads(byte[] data) : base(data,false) { }
+        public override int Read(byte[] data,int start,int count) => base.Read(data,start,Math.Min(3,count));
+        public override int Read(Span<byte> data) => base.Read(data[..Math.Min(3,data.Length)]);
+    }
+
+    private static void ReceiveBuffers()
+    {
+        var game = Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,worldScale:true);
+        var ready = new Directive(Maneuver.Commit,1);
+        Require(game.Apply(0,ready) && game.Apply(1,ready),"paired buffer fixture");
+        game.Step();
+        var first = game.View(0);
+        var east = game.View(1);
+        Require(game.Apply(0,new Directive(Maneuver.Reserve,0,20,10)) &&
+            game.Apply(1,new Directive(Maneuver.Reserve,0,30,5)),"distinct private reserves");
+        var second = game.View(0);
+        var changedEast = game.View(1);
+        var policy = new ReportPolicy(1,ReportPolicy.FullPercent);
+        var history = new ReportHistory(policy);
+        const int width = sizeof(long);
+        try
+        {
+            history.Take(DuelTransport.MaxReport+1);
+            throw new InvalidOperationException("oversized receive buffer admitted");
+        }
+        catch (InvalidDataException) { }
+        var retired = history.Take(width);
+        history.Retain(1,width,retired);
+        var live = history.Take(width);
+        Require(!ReferenceEquals(live,retired),"checked out the active reference");
+        history.Retain(2,width,live);
+        Require(ReferenceEquals(history.Take(width),retired) && ReferenceEquals(history.Find(2),live),
+            "receiver did not reuse just the displaced slot");
+        history.Retain(3,width,retired);
+        Require(history.Take(width-1).Length == width-1,"resized frame exposed a stale tail");
+
+        // Hold two independent seat writes in flight. The depth-one changes
+        // replace the very reference required to decode each next frame.
+        using var left = new DelayedStream();
+        using var right = new DelayedStream();
+        var westWriter = new DuelHost.ViewWriter();
+        var eastWriter = new DuelHost.ViewWriter();
+        westWriter.Start(left,true,policy);
+        eastWriter.Start(right,true,policy);
+        try
+        {
+            Require(westWriter.Send(first) && eastWriter.Send(east) &&
+                left.Entered.Task.Wait(2000) && right.Entered.Task.Wait(2000),"two private writes did not overlap");
+            for (int revision=2;revision<=5;++revision)
+            {
+                Wait(() => westWriter.Acknowledge(revision-1) && eastWriter.Acknowledge(revision-1),
+                    "missing overlapping frame");
+                if (revision==5)
+                    Require(westWriter.Acknowledge(0) && eastWriter.Acknowledge(0),"failed to request anchors");
+                Require(westWriter.Send(revision%2==0 ? second : first) && eastWriter.Send(revision%2==0 ? changedEast : east),"replacement refused");
+                left.Release.TrySetResult();
+                right.Release.TrySetResult();
+            }
+        }
+        finally
+        {
+            left.Release.TrySetResult();
+            right.Release.TrySetResult();
+            westWriter.Complete();
+            eastWriter.Complete();
+        }
+        Require(!westWriter.Send(first) && !eastWriter.Send(east),"completed write queue reopened");
+
+        void Check(DelayedStream stream,DuelHost.ViewWriter writer,DuelView opening,DuelView changed)
+        {
+            var receiver = new DuelTransport.Receiver(policy);
+            using var reader = new BinaryReader(new ShortReads(stream.ToArray()));
+            DuelView? previous = null;
+            for (int revision=1;revision<=5;++revision)
+            {
+                if (revision==3)
+                {
+                    // A valid gzip member one byte short must not complete
+                    // from the tail of an old same-sized seat report.
+                    using var raw = new MemoryStream();
+                    using var body = new BinaryWriter(raw);
+                    DuelTransport.WriteReport(body,writer.Epoch,revision,opening,opening.Events,0,
+                        Array.Empty<(long,RidgeOrderResult)>());
+                    int size = (int)raw.Length;
+                    raw.SetLength(size-1);
+                    using var gzip = new MemoryStream();
+                    Require(ReferenceEquals(DuelTransport.Pack(raw,gzip),gzip),"short anchor fixture");
+                    BitConverter.GetBytes(size).CopyTo(gzip.GetBuffer(),sizeof(byte));
+                    gzip.Position = 1;
+                    using var shortFrame = new BinaryReader(gzip);
+                    try
+                    {
+                        receiver.Unpack(shortFrame,previous,out _);
+                        throw new InvalidOperationException("short anchor used stale bytes");
+                    }
+                    catch (InvalidDataException) { }
+                    Require(receiver.Acknowledge==2 && previous?.KeepAlloy==changed.KeepAlloy,
+                        "bad anchor displaced a valid change base");
+                }
+                bool anchor = revision==1 || revision==5;
+                Require(reader.ReadByte()==(anchor ? DuelTransport.Gzip : DuelTransport.Changes),"report framing");
+                var view = anchor ? receiver.Unpack(reader,previous,out _) : receiver.Update(reader,previous);
+                var expected = revision%2==0 ? changed : opening;
+                Require(view!=null && view.Seat==expected.Seat && view.KeepAlloy==expected.KeepAlloy &&
+                    view.KeepRare==expected.KeepRare && receiver.Acknowledge==revision,"private seat buffer reused early");
+                PrivateView(view!);
+                previous = view;
+            }
+            Require(reader.BaseStream.Position==stream.Length && writer.SentFrames==5 &&
+                writer.SentChanges==3 && writer.Failure=="","shutdown lost or extended a frame");
+        }
+        Check(left,westWriter,first,second);
+        Check(right,eastWriter,east,changedEast);
+        Console.WriteLine("PASS private concurrent writes, short reads, stale tail rejection, depth-one reuse and drain");
     }
 
     // Use the production link and peer. Let the real client acknowledge each report.

@@ -188,7 +188,7 @@ namespace Crossing
                 if (payload.Length != packed) throw new EndOfStreamException();
                 using var input = new MemoryStream(payload, false);
                 using var zip = new GZipStream(input, CompressionMode.Decompress);
-                byte[] raw = new byte[size];
+                byte[] raw = history.Take(size);
                 int at = 0;
                 while (at < size)
                 {

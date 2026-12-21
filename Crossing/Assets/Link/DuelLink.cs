@@ -1093,7 +1093,6 @@ namespace Crossing
     {
         private readonly TcpClient socket = new TcpClient(AddressFamily.InterNetwork);
         private readonly DuelOrders pending = new DuelOrders();
-        private readonly DuelTransport.Receiver reports;
         private int session;
         private long acknowledged;
         private bool reply;
@@ -1130,7 +1129,7 @@ namespace Crossing
             }
         }
 
-        private void Publish(DuelView view, (long Sequence, RidgeOrderResult Result)[] outcomes)
+        private void Publish(DuelTransport.Receiver reports, DuelView view, (long Sequence, RidgeOrderResult Result)[] outcomes)
         {
             lock (inbox)
             {
@@ -1171,7 +1170,6 @@ namespace Crossing
         internal DuelLink(string address, int port, string token, Side side, bool solo, bool restoring = false,
             ReportPolicy? policy = null)
         {
-            reports = new DuelTransport.Receiver(policy);
             localBot = solo;
             restored = solo && restoring;
             new Thread(() => Connect(address, port, token, side, policy))
@@ -1277,6 +1275,9 @@ namespace Crossing
                 socket.SendTimeout = 2000;
                 socket.ReceiveTimeout = 5000;
                 using NetworkStream stream = OpenTransport(socket);
+                // Only this thread owns the private report cache. A terminal
+                // view can outlive the connection without retaining its bytes.
+                var reports = new DuelTransport.Receiver(policy);
                 using var reader = new BinaryReader(new BufferedStream(stream, 16384));
                 using var output = new MemoryStream();
                 using var w = new BinaryWriter(output);
@@ -1323,7 +1324,7 @@ namespace Crossing
                                 : reports.Read(reader, latest, out outcomes);
                         if (view.Own != side && view.Seat != 1) throw new InvalidDataException();
                         if (view.Solo != localBot) throw new InvalidDataException();
-                        Publish(view, outcomes);
+                        Publish(reports, view, outcomes);
                         if (view.Winner != -1) return;
                     }
                     else throw new InvalidDataException();
