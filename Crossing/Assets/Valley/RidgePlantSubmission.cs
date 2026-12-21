@@ -1,4 +1,3 @@
-#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
 #nullable enable
 using System;
 using System.Collections.Generic;
@@ -11,10 +10,49 @@ using UnityEngine.Rendering;
 
 namespace Crossing
 {
+    internal sealed partial class RidgePlantSubmission
+    {
+        // Field works includes the wood paired to each canopy. The heavy
+        // winding finish needs an object-space fragment axis the plant
+        // variant does not supply. Terrain also has a different contract.
+        internal static bool Compatible(float surface,float bronze) =>
+            surface==3 || (surface==2 && bronze<=1.5f);
+        internal const string Keyword="CROSSING_PLANT_INDIRECT";
+        internal const int MatrixBytes=16*sizeof(float), NormalBytes=12*sizeof(float);
+
+        // Match the shader's three float4 rows. The affine inverse retains
+        // the exact normalization inputs from the Unity instancing path.
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct Normals
+        {
+            internal Vector4 X,Y,Z;
+            internal static bool TryAffine(Matrix4x4 pose,out Normals value)
+            {
+                Matrix4x4 inverse=default;
+                bool ok=Matrix4x4.Inverse3DAffine(pose,ref inverse);
+                value=new Normals { X=inverse.GetRow(0), Y=inverse.GetRow(1), Z=inverse.GetRow(2) };
+                return ok;
+            }
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            // The Burst and compute experiments compare a signed cofactor.
+            internal static Normals Of(Matrix4x4 m)
+            {
+                var a=new Vector3(m.m00,m.m10,m.m20);
+                var b=new Vector3(m.m01,m.m11,m.m21);
+                var c=new Vector3(m.m02,m.m12,m.m22);
+                var x=Vector3.Cross(b,c);
+                float sign=Vector3.Dot(a,x)<0 ? -1f : 1f;
+                return new Normals { X=sign*x, Y=sign*Vector3.Cross(c,a), Z=sign*Vector3.Cross(a,b) };
+            }
+#endif
+        }
+    }
+
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
     // Only the authorized, already culled RidgePlanting stream enters this
     // experiment. Never transfer actor identities, previous sightings or deck
     // animation through these static pose slots.
-    internal sealed class RidgePlantSubmission : IDisposable
+    internal sealed partial class RidgePlantSubmission : IDisposable
     {
         internal enum Preparation { Indirect, Jobs, Compute }
         internal enum Completion { Unsupported, Fence, Readback }
@@ -46,7 +84,7 @@ namespace Crossing
         // Diagnostic budget for three in-flight frames. Each pose buffer
         // uses 2 MiB slabs. An 80 KiB argument page covers the measured
         // paired survey bound (2,954 indexed draws) with room for a switch.
-        private const int MatrixBytes=16*sizeof(float), NormalBytes=12*sizeof(float);
+
         internal const int Depth=3, BlockRows=2*1024*1024/MatrixBytes;
         internal const long BufferBudget=104L*1024*1024;
         internal const long RowBytes=MatrixBytes+NormalBytes+MatrixBytes;
@@ -124,12 +162,6 @@ namespace Crossing
             }
         }
 
-        // Field works includes the wood paired to each canopy. The heavy
-        // winding finish needs an object-space fragment axis the plant
-        // variant does not supply. Terrain also has a different contract.
-        internal static bool Compatible(float surface,float bronze) =>
-            surface==3 || (surface==2 && bronze<=1.5f);
-        private const string Keyword="CROSSING_PLANT_INDIRECT";
         // A wood/canopy pair for each preparation and one survey turnover.
         // Extra dirty runs have 2 KiB of (offset,length) metadata. Beyond
         // this, transfer a complete span while keeping the exact change count.
@@ -151,6 +183,7 @@ namespace Crossing
         private readonly Request[] draws=new Request[MaxDraws];
         private readonly GraphicsBuffer.IndirectDrawIndexedArgs[] commands=new GraphicsBuffer.IndirectDrawIndexedArgs[MaxDraws];
         private readonly MaterialPropertyBlock props=new();
+        private readonly GraphicsBuffer? identity;
         private Page? page;
         private int frame=-1, count, pending, recorded;
         private int peakRows,peakCommands,peakGroups;
@@ -163,24 +196,6 @@ namespace Crossing
         internal long Draws { get; private set; }
         internal int Fallbacks { get; private set; }
         internal int Busy { get; private set; }
-
-        // Interleaved float4s match the compute and vertex buffers on Metal.
-        // Cofactors scaled by determinant sign give the inverse transpose up
-        // to a positive factor. Normalize after the transform, also for shear.
-        [StructLayout(LayoutKind.Sequential)]
-        internal struct Normals
-        {
-            internal Vector4 X,Y,Z;
-            internal static Normals Of(Matrix4x4 m)
-            {
-                var a=new Vector3(m.m00,m.m10,m.m20);
-                var b=new Vector3(m.m01,m.m11,m.m21);
-                var c=new Vector3(m.m02,m.m12,m.m22);
-                var x=Vector3.Cross(b,c);
-                float sign=Vector3.Dot(a,x)<0 ? -1f : 1f;
-                return new Normals { X=sign*x, Y=sign*Vector3.Cross(c,a), Z=sign*Vector3.Cross(a,b) };
-            }
-        }
 
         [BurstCompile(FloatMode=FloatMode.Strict)]
         private struct Prepare : IJobParallelFor
@@ -411,6 +426,15 @@ namespace Crossing
                 compute.GetKernelThreadGroupSizes(kernel,out uint x,out uint y,out uint z);
                 if (x==0 || y!=1 || z!=1) throw new InvalidOperationException("Plant dispatch layout.");
                 groupSize=(int)x;
+            }
+            if (SystemInfo.graphicsDeviceType==GraphicsDeviceType.Metal)
+            {
+                // These diagnostic draws already have contiguous physical rows.
+                var ids=new int[BlockRows];
+                for (int i=0;i<ids.Length;i++) ids[i]=i;
+                identity=new GraphicsBuffer(GraphicsBuffer.Target.Structured,ids.Length,sizeof(int));
+                identity.SetData(ids);
+                props.SetBuffer("_PlantRows",identity);
             }
             source=new NativeArray<Matrix4x4>(BlockRows,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
             changed=new NativeArray<byte>(BlockRows,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
@@ -644,6 +668,7 @@ namespace Crossing
             if (disposed) return;
             disposed=true;
             RenderPipelineManager.endContextRendering-=Seal;
+            identity?.Dispose();
             source.Dispose();
             changed.Dispose();
             normals.Dispose();
@@ -654,6 +679,20 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
         private static bool configured;
         private static RidgePlantSubmission? active;
+        internal static bool Reference { get; private set; }
+        private static long directRows, indexedRows, probeRows;
+        internal static void Submitted(int direct,int indexed,int probes)
+        {
+            directRows+=direct;
+            indexedRows+=indexed;
+            probeRows+=probes;
+        }
+
+        private static void ReportPath()
+        {
+            Debug.Log($"Ridge plant submissions indexed={indexedRows} direct={directRows} probes={probeRows}");
+            Application.quitting-=ReportPath;
+        }
         internal static RidgePlantSubmission? Active
         {
             get
@@ -661,11 +700,14 @@ namespace Crossing
                 if (configured) return active;
                 configured=true;
                 var name=Environment.GetEnvironmentVariable("CROSSING_PLANT_DRAWS");
-                if (string.IsNullOrEmpty(name) || name=="reference")
+                if (string.IsNullOrEmpty(name) || name is "reference" or "resident")
                 {
-                    Debug.Log("Ridge plant path reference");
+                    Reference=name=="reference";
+                    Application.quitting+=ReportPath;
+                    Debug.Log("Ridge plant path "+(Reference ? "reference" : "resident"));
                     return null;
                 }
+                Reference=true;
                 var upload=Environment.GetEnvironmentVariable("CROSSING_PLANT_UPLOAD") ?? "setdata";
                 if (name=="brg")
                 {
@@ -709,5 +751,5 @@ namespace Crossing
         }
 #endif
     }
-}
 #endif
+}

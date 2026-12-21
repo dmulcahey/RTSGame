@@ -399,6 +399,7 @@ namespace Crossing
             watch = player;
             SwitchReport(plan.shots[0].pov);
             LateUpdate();
+            yield return null;
             acknowledgement = "verified";
             using var rows = new StreamWriter(PathIn("frames.jsonl")) { AutoFlush = true };
             using var captures = new WatchReadbacks(folder);
@@ -442,7 +443,11 @@ namespace Crossing
                 // Render would replace the previous walker pose in this frame.
                 bool direct = (shot.action is "step" or "hold") && shot.camera == "pose" &&
                     camera.DiagnosticPose.HasValue && session == null;
-                if (!direct) LateUpdate();
+                if (!direct)
+                {
+                    LateUpdate();
+                    yield return null;
+                }
                 camera.DiagnosticPose = null;
                 var actor = shot.actor == 0 ? null : report.Units.Single(u => u.Id == shot.actor && u.Health > 0);
                 session?.Begin(shot, player, field, report, industry, actor);

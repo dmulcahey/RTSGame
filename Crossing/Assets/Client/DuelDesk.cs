@@ -144,9 +144,19 @@ namespace Crossing
             FinishRetiring();
         }
 
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+        private int presentationFrame = -1;
+#endif
         private void LateUpdate()
         {
             if (ridge == null) return;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            // A seek can discard the old view, but it cannot cancel work already
+            // queued for both cameras. Keep offscreen drivers on the play cadence.
+            if (presentationFrame == Time.frameCount)
+                throw new InvalidOperationException("Two desk presentations shared a render frame.");
+            presentationFrame = Time.frameCount;
+#endif
             ridge.Present(view,side,watch!=null && watchPov==RidgeWatch.All,watch?.SpeedTenths??RidgeWatch.Minimum,
                 watch?.PlaybackPaused == true);
             ridge.CameraPath.Cutaway(view,CanCommand && !clean ? selected : null);

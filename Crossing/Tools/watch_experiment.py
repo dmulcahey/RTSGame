@@ -8,7 +8,7 @@ from watch_stops import canonical, read, readback_evidence, require, sha
 
 # Provide only the factors under test. No arbitrary launch switches or paths.
 VALUES = {
-    "plants": ("reference", "indirect", "jobs", "compute"),
+    "plants": ("reference", "resident", "indirect", "jobs", "compute"),
     "upload": ("setdata", "mapped"),
     "ground": ("reference", "detail", "mip1"),
     "reflection": ("reference", "packed"),
@@ -60,7 +60,7 @@ def decode(raw, *, timing=False):
         require(values["mask"] == "off" or
                 values["arm"] in ("temporal", "combined") and values["opaque"] == "full",
                 "Reactive input requires a temporal arm and full-size opaque texture")
-    require(("upload" in values) == (values.get("plants", "reference") != "reference"),
+    require(("upload" in values) == (values.get("plants") in ("indirect", "jobs", "compute")),
             "Choose an upload method for indirect, jobs or compute only")
     if timing:
         require(values.setdefault("readback", "sync") == "sync", "Separate capture trials from timing")
@@ -199,8 +199,13 @@ def proof(folder, raw, text, *, timing=False, exports=None):
               (info["plugin"] == "disabled" if values["instrumentation"] == "cpu"
                else info["plugin"] != "disabled" and bool(read(folder/"metal.csv").strip())))
     if "plants" in values:
-        if values["plants"] == "reference":
-            only("plants", r"^Ridge plant path (\w+)$", "reference")
+        if values["plants"] in ("reference", "resident"):
+            # Startup selects a policy. Require actual post-capture submissions
+            # in that policy, with no mixed or fallback rows in the timed path.
+            only("plants", r"^Ridge plant path (\w+)$", values["plants"])
+            rows = re.findall(r"^Ridge plant submissions indexed=(\d+) direct=(\d+) probes=\d+$", text, re.M)
+            index = int(values["plants"] == "reference")
+            check("plants", len(rows) == 1 and int(rows[0][index]) > 0 and int(rows[0][1-index]) == 0)
         else:
             rows = re.findall(r"^Plant draws (\w+) mapped=(\w+) draws=(\d+) poses=(\d+) .*fallback=(\d+) busy=(\d+)$", text, re.M)
             check("plants", len(rows) == 1 and rows[0][0].lower() == values["plants"]

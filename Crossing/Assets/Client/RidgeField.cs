@@ -100,7 +100,9 @@ namespace Crossing
             }
             rig = new ViewRig(root,valley,renderer);
             plants = new RidgePlanting.Submissions(valley.CampusMaterial,valley.CampusFoliage,
-                renderer>=0 && SystemInfo.graphicsDeviceType==GraphicsDeviceType.Metal);
+                renderer>=0 && SystemInfo.graphicsDeviceType==GraphicsDeviceType.Metal &&
+                SystemInfo.supportsInstancing && SystemInfo.graphicsShaderLevel>=45 &&
+                SystemInfo.maxComputeBufferInputsVertex>=3);
             // Broad return from the pale river bank, fixed in world space.
             var sky = new GameObject("South bank bounce").AddComponent<Light>();
             sky.transform.SetParent(root,false);
@@ -527,6 +529,7 @@ namespace Crossing
                 report.Seat != presented.Seat || report.PublicAudience != presented.PublicAudience ||
                 !ReferenceEquals(report.Layout.Survey,presented.Layout.Survey))
             {
+                if (presented!=null || report!=null) plants.Clear();
                 var next = ReferenceEquals(physical,RidgeScale.Default)
                     ? RidgeScalePresentation.Default : RidgeScalePresentation.Attach(physical);
                 ApplyPresentation(next,null);
@@ -669,7 +672,7 @@ namespace Crossing
             requestedMode = requestedFocus = -1;
             CameraPath.Present(match != null,own,dt,time);
             // Keep original sector bounds for the six faces of a static capture.
-            plants.Begin(Lens,!workload.Speculate || captured<ProbeCount);
+            plants.Begin(Lens,!workload.Speculate,captured<ProbeCount);
             valley.FrameShops(plants,UnitTime,workload.Foliage);
             if (walker.gameObject.activeSelf) april.SetLens(Lens);
             if (lintel.Root.gameObject.activeSelf) lintel.SetLens(Lens);

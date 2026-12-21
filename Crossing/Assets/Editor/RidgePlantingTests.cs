@@ -58,7 +58,7 @@ namespace Crossing.Editor
                 void Run(params RidgePlanting[] fields)
                 {
                     commandSizes.Clear();poses.Clear();batches.Clear();
-                    calls.Begin(lens,false);
+                    calls.Begin(lens,false,false);
                     foreach(var field in fields) calls.Add(field);
                     calls.Inspect((settings,mesh,list,start,count)=>{
                         Check(count>0 && count<=RidgePlanting.Capacity,"An invalid command reached Unity.");
@@ -72,7 +72,7 @@ namespace Crossing.Editor
                 var tail=Plant(leaves,1,x:3);
                 Run(large,next,tail);
                 Check(commandSizes.Count==2 && commandSizes[0]==limit && commandSizes[1]==1 &&
-                    calls.JoinedRows==limit && calls.Retained==limit,"Boundary row split, storage or copy count.");
+                    calls.Retained==limit+1,"Boundary row split or excess inspection storage.");
                 var expected=poses.ToArray();
                 Run(large,next,tail);
                 Check(poses.Count==expected.Length,"First camera selection lost an authorized pose.");
@@ -89,7 +89,7 @@ namespace Crossing.Editor
                 var extra=Plant(other,1);
                 var caster=Plant(leaves,1,shadows:true);
                 Run(next,hardwood,otherLayer,extra,Plant(other,1),caster,Plant(leaves,1,shadows:true));
-                Check(commandSizes.Count==7 && calls.JoinedRows==0,"Material, layer, caster or custom owner was merged.");
+                Check(commandSizes.Count==7 && commandSizes.TrueForAll(size=>size==1),"Material, layer, caster or custom owner was merged.");
                 Check(batches[5].shadowCastingMode==ShadowCastingMode.On,"Caster control did not select a casting LOD.");
                 Run(hardwood,Plant(works,1));
                 Check(commandSizes.Count==1 && poses.Count==2 && batches[0].material==works,"Field works did not combine.");
@@ -98,18 +98,21 @@ namespace Crossing.Editor
                 Run(large,next);
                 next.ClearGround(new List<Rect>{new Rect(1.9f,.5f,.2f,1)},true);
                 Run(large,next);
-                Check(poses.Count==limit-1 && calls.JoinedRows==0,"Covered location survived the cached submit list.");
+                Check(poses.Count==limit-1 && commandSizes.Count==1,"Covered location survived the cached submit list.");
                 next.ClearGround(new List<Rect>(),true);
                 Run(large,next);
-                Check(poses.Count==limit && calls.JoinedRows==limit,"A cleared plant failed to return.");
-                calls.Begin(lens,true);
+                Check(poses.Count==limit && commandSizes.Count==1 && poses[limit-1].m03==2,"A cleared plant failed to return.");
+                calls.Begin(lens,false,true);
+                Check(!calls.Combining && calls.Retained==0,"Static probe sectors were combined.");
+                Run(large,next);
+                calls.Begin(lens,true,false);
                 Check(!calls.Combining && calls.Retained==0,"Pressure did not release pose storage.");
                 Run(large,next);
                 Check(calls.Combining && poses.Count==limit,"Pressure recovery failed.");
                 calls.Clear();
-                Check(calls.Retained==0 && calls.JoinedRows==0,"Field teardown retained joined rows.");
+                Check(calls.Retained==0,"Field teardown retained joined rows.");
                 var unsupported=new RidgePlanting.Submissions(works,leaves,false);
-                unsupported.Begin(lens,false);
+                unsupported.Begin(lens,false,false);
                 Check(!unsupported.Combining,"Unsupported renderer enabled aggregation.");
             }
             finally

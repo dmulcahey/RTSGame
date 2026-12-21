@@ -156,9 +156,11 @@ namespace Crossing
             watch = player;
             SwitchReport(pov);
             LateUpdate();
+            yield return null;
             ReplaySeek(tick, applied);
             if (watch != player || view == null) throw new InvalidDataException("Watch could not seek. " + libraryNote);
             LateUpdate();
+            yield return null;
             var camera = ridge!.CameraPath;
             string preset = Setting("CAMERA");
             camera.Start(view, preset == "overview");

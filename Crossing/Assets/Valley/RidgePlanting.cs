@@ -14,11 +14,13 @@ namespace Crossing
         internal const int Capacity = 511;
         internal const float WindMargin = .16f;
         private readonly Dictionary<(string key,Material material,int sector), Stand> stands = new();
-        // Every level flushes before the next stand. A planting owns one
-        // ordered stream of batches and at most one retained pose per site.
-        private readonly List<Matrix4x4[]> buffers = new();
+        // Levels flush in stand order. Keep the chosen site indices so a
+        // change of lens never needs to copy or invert an unchanged pose.
+        private readonly List<int[]> buffers = new();
         private readonly List<(Level level,Bounds bounds,int start,int count)> batches = new();
-        private Matrix4x4[] poses = System.Array.Empty<Matrix4x4>();
+        private int[] selected = System.Array.Empty<int>();
+        private Matrix4x4[] direct = System.Array.Empty<Matrix4x4>();
+        private bool directReady;
         private int planted, used;
         private readonly Material canopy;
         private readonly bool shadows;
@@ -322,8 +324,21 @@ namespace Crossing
             return (lens.transform.position,bias/(2*Mathf.Tan(lens.fieldOfView*Mathf.Deg2Rad*.5f)));
         }
 
-        private void DrawPrepared()
+        // CPU submissions, including static probes and unsupported renderers,
+        // expand the very same selection. No second LOD or coverage decision.
+        private Matrix4x4[] DirectPoses()
         {
+            if (directReady) return direct;
+            if (direct.Length<used) direct=new Matrix4x4[used];
+            foreach (var (level,_,start,count) in batches)
+                level.Copy(selected,start,direct,start,count);
+            directReady=true;
+            return direct;
+        }
+
+        private void DrawPrepared(bool staticProbes)
+        {
+            var poses=DirectPoses();
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
             var stream=RidgePlantSubmission.Active;
             if (stream!=null && stream.Begin(Time.frameCount,used,batches.Count))
@@ -335,9 +350,14 @@ namespace Crossing
 #endif
             foreach (var (level,bounds,start,count) in batches)
                 Graphics.RenderMeshInstanced(level.Settings(bounds),level.Mesh,0,poses,count,start);
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            // Static cube faces require original sector bounds in both policies.
+            // Count every other ungrouped submission as a direct draw.
+            RidgePlantSubmission.Submitted(staticProbes ? 0 : used,0,staticProbes ? used : 0);
+#endif
         }
 
-        // Only the CPU preparation can be reused. Submit every batch every
+        // Reuse the exact ordered selection. Submit every batch every
         // frame so lights, wind, material updates and all cameras stay live.
         private bool Prepare(Vector3 eye,float scale,Views frustum,float foliage)
         {
@@ -364,9 +384,15 @@ namespace Crossing
             reusable=false;
             batches.Clear();
             used=0;
-            if (poses.Length<planted) poses=new Matrix4x4[planted];
+            if (selected.Length<planted) selected=new int[planted];
+            directReady=false;
+            int first=0;
             foreach (Stand group in stands.Values)
+            {
+                group.First=first;
                 group.Prepare(this,eye,scale,captured ? frustum : null,foliage);
+                first+=group.Matrices.Count;
+            }
             if (captured)
             {
                 lastEye=eye;
@@ -379,23 +405,25 @@ namespace Crossing
             return false;
         }
 
-        private void Flush(Level level,Bounds bounds,Matrix4x4[] buffer,int count)
+        private void Flush(Level level,Bounds bounds,int[] buffer,int count)
         {
             // A full level can flush between two other levels' submissions.
-            System.Array.Copy(buffer,0,poses,used,count);
+            System.Array.Copy(buffer,0,selected,used,count);
             batches.Add((level,bounds,used,count));
             used+=count;
         }
 
         internal bool RetireDrawCache()
         {
-            if (poses.Length==0) return false;
+            if (selected.Length==0) return false;
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS
             pending|=Cause.Retired;
 #endif
             reusable=false;
             batches.Clear();
-            poses=System.Array.Empty<Matrix4x4>();
+            selected=System.Array.Empty<int>();
+            direct=System.Array.Empty<Matrix4x4>();
+            directReady=false;
             return true;
         }
 
@@ -418,6 +446,7 @@ namespace Crossing
             System.Action<RenderParams,Mesh,Matrix4x4[],int,int> visit,float foliage)
         {
             bool reused=Prepare(eye,scale,planes,foliage);
+            var poses=DirectPoses();
             foreach (var (level,bounds,start,count) in batches)
                 visit(level.Settings(bounds),level.Mesh,poses,start,count);
             return reused;
@@ -561,7 +590,8 @@ namespace Crossing
         private sealed class Stand
         {
             private readonly List<(Vector3 center,float extent,bool covered)> sites = new();
-            private readonly List<Matrix4x4> matrices = new();
+            internal readonly List<Matrix4x4> Matrices = new();
+            internal int First;
             private readonly List<Block> blocks = new();
             private readonly Level[] levels;
             private readonly float size;
@@ -572,7 +602,7 @@ namespace Crossing
             internal readonly bool Trunk;
             internal float Shed;
 
-            internal Stand(string name, Material material, int layer, List<Matrix4x4[]> buffers,RidgeScaleSnapshot scale,bool shadows)
+            internal Stand(string name, Material material, int layer, List<int[]> buffers,RidgeScaleSnapshot scale,bool shadows)
             {
                 var settings = new RenderParams(material) {
                     layer = layer, shadowCastingMode = shadows ? ShadowCastingMode.On : ShadowCastingMode.Off,
@@ -594,8 +624,8 @@ namespace Crossing
                 {
                     Mesh mesh = lods[i].renderers[0].GetComponent<MeshFilter>().sharedMesh;
                     bool casts = i==0 || (i<lods.Length-1 && !low);
-                    if (i == buffers.Count) buffers.Add(new Matrix4x4[Capacity]);
-                    levels[i] = new Level(mesh,lods[i].screenRelativeTransitionHeight,casts,buffers[i],settings,earlier);
+                    if (i == buffers.Count) buffers.Add(new int[Capacity]);
+                    levels[i] = new Level(this,mesh,lods[i].screenRelativeTransitionHeight,casts,buffers[i],settings,earlier);
                     earlier=Mathf.Min(earlier,levels[i].threshold);
                     if (casts) casterThreshold=Mathf.Min(casterThreshold,levels[i].threshold);
                 }
@@ -616,13 +646,13 @@ namespace Crossing
                 bool covered=areas!=null && Covered(matrix,areas,owner);
                 block.Cover(sites.Count,covered);
                 blocks[blocks.Count-1]=block;
-                matrices.Add(matrix);
+                Matrices.Add(matrix);
                 sites.Add((center,extent,covered));
             }
 
             internal void NearestTrunk(Vector3 near,ref float best,ref Vector3 root,ref float height)
             {
-                foreach (var m in matrices)
+                foreach (var m in Matrices)
                 {
                     float x=near.x-m.m03,z=near.z-m.m23;
                     float distance=x*x+z*z;
@@ -638,7 +668,7 @@ namespace Crossing
                 for (int i=0; i<sites.Count; i++)
                 {
                     var site=sites[i];
-                    site.covered=Covered(matrices[i],areas,owner);
+                    site.covered=Covered(Matrices[i],areas,owner);
                     sites[i]=site;
                     var block=blocks[i/Block.Length];
                     block.Cover(i,site.covered);
@@ -670,7 +700,7 @@ namespace Crossing
                     if (foliage>=1 && planes!=null && Shed==0 && block.TrySpan(eye,scale,planes,levels,out var span))
                     {
                         if (span==null) continue;
-                        if (span.Append(owner,matrices,first,end,ref block))
+                        if (span.Append(owner,first,end,ref block))
                         {
                             blocks[first/Block.Length]=block;
                             continue;
@@ -697,7 +727,7 @@ namespace Crossing
                                 (level==levels[levels.Length-1] &&
                                  (stripped || projected*projected>=level.threshold*distance)))
                             {
-                                level.Add(owner,matrices,i,planes);
+                                level.Add(owner,i,planes);
                                 break;
                             }
                     }
@@ -714,7 +744,8 @@ namespace Crossing
             internal readonly Mesh Mesh;
             internal float Top => Mesh.bounds.max.y;
             private readonly RenderParams settings;
-            private readonly Matrix4x4[] poses;
+            internal readonly Stand Source;
+            private readonly int[] indices;
             internal readonly float threshold;
             private int count;
             private Bounds bounds;
@@ -722,12 +753,13 @@ namespace Crossing
             internal readonly float Earlier;
             private readonly List<Bounds> boxes = new();
 
-            internal Level(Mesh mesh,float ratio,bool casts,Matrix4x4[] poses,RenderParams settings,float earlier)
+            internal Level(Stand source,Mesh mesh,float ratio,bool casts,int[] indices,RenderParams settings,float earlier)
             {
                 Mesh = mesh;
                 Casts = casts;
                 Earlier=earlier;
-                this.poses = poses;
+                Source=source;
+                this.indices = indices;
                 if (!casts) settings.shadowCastingMode=ShadowCastingMode.Off;
                 this.settings=settings;
                 threshold = ratio * ratio;
@@ -751,7 +783,12 @@ namespace Crossing
                 return area;
             }
 
-            internal void Add(RidgePlanting owner,List<Matrix4x4> matrices,int index,Views? planes)
+            internal void Copy(int[] selected,int first,Matrix4x4[] target,int start,int length)
+            {
+                for (int i=0;i<length;i++) target[start+i]=Source.Matrices[selected[first+i]];
+            }
+
+            internal void Add(RidgePlanting owner,int index,Views? planes)
             {
                 var area = boxes[index];
                 if (!Casts && planes!=null && !InView(planes,area)) return;
@@ -761,11 +798,11 @@ namespace Crossing
 #endif
                 if (count==0) bounds=area;
                 else bounds.Encapsulate(area);
-                poses[count++] = matrices[index];
+                indices[count++] = index;
                 if (count==Capacity) Flush(owner);
             }
 
-            internal bool Append(RidgePlanting owner,List<Matrix4x4> matrices,int first,int end,ref Block block)
+            internal bool Append(RidgePlanting owner,int first,int end,ref Block block)
             {
                 int length=end-first;
                 // A split may interleave full submissions from different LODs.
@@ -791,7 +828,7 @@ namespace Crossing
                 owner.decisions?.Through(owner,first);
                 owner.decisions?.Through(owner,end,this);
 #endif
-                matrices.CopyTo(first,poses,count,length);
+                for (int i=0;i<length;i++) indices[count+i]=first+i;
                 count+=length;
                 if (count==Capacity) Flush(owner);
                 return true;
@@ -800,7 +837,7 @@ namespace Crossing
             internal void Flush(RidgePlanting owner)
             {
                 if (count==0) return;
-                owner.Flush(this,bounds,poses,count);
+                owner.Flush(this,bounds,indices,count);
                 count=0;
             }
 

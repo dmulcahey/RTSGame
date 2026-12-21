@@ -19,10 +19,18 @@ uint _PlantFirst;
 #include "UnityIndirect.cginc"
 StructuredBuffer<PlantNormals> _PlantNormals;
 
+#if defined(SHADER_API_METAL)
+StructuredBuffer<uint> _PlantRows;
+#endif
+
 uint PlantIndex(uint instance)
 {
+#if defined(SHADER_API_METAL)
+    return _PlantRows[_PlantFirst + instance];
+#else
     InitIndirectDrawArgs(0);
     return _PlantFirst + GetIndirectInstanceID(instance);
+#endif
 }
 
 float3 PlantPosition(uint id, float3 local)

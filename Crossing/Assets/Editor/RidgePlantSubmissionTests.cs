@@ -321,6 +321,12 @@ namespace Crossing.Editor
             try { full.Append(1,1); } catch (ArgumentOutOfRangeException) { rejected=true; }
             Check(rejected,"Over-limit command entered the draw list.");
             var m=new Matrix4x4 { m00=-2,m01=.5f,m11=3,m22=4,m33=1 };
+            const int bytes=RidgePlanting.Capacity*Stream.MatrixBytes;
+            Check(RidgePlanting.Submissions.FitsTable(RidgePlanting.Capacity,bytes) &&
+                !RidgePlanting.Submissions.FitsTable(RidgePlanting.Capacity,bytes-1) &&
+                !RidgePlanting.Submissions.FitsTable(RidgePlanting.Capacity+1,bytes) &&
+                !RidgePlanting.Submissions.FitsTable(int.MaxValue,int.MaxValue),"Plant buffer overflow.");
+            Check(!Stream.Normals.TryAffine(default,out _),"Degenerate plant pose admitted.");
             var normals=Stream.Normals.Of(m);
             Check(normals.X.x==-12 && normals.X.y==2 && normals.Y.y==8 && normals.Z.z==6,
                 "Signed inverse transpose changed.");
@@ -353,6 +359,126 @@ namespace Crossing.Editor
                 actual.lightProbeUsage==expected.lightProbeUsage && actual.worldBounds.Equals(expected.worldBounds) &&
                 actual.material.shader==expected.material.shader && actual.material.GetFloat("_Surface")==expected.material.GetFloat("_Surface") &&
                 mesh!=null,"Lost material, pass or bounds.");
+        }
+
+        // Inspect the real Metal buffers separately from the visual replay.
+        private static void ResidentSites(Material leaves,Transform root)
+        {
+            var lens=new GameObject("Plantation camera").AddComponent<Camera>();
+            lens.enabled=false;
+            lens.transform.SetPositionAndRotation(new Vector3(0,20,-65),Quaternion.Euler(18,0,0));
+            lens.fieldOfView=60;
+            lens.aspect=1.6f;
+            var works=new Material(leaves);
+            works.SetFloat("_Surface",2);
+            var table=new RidgePlanting.Submissions(works,leaves,true);
+            try
+            {
+                const int limit=RidgePlanting.Capacity;
+                void Add(RidgePlanting field,int count,float x)
+                {
+                    var tile=new ValleyMesh();
+                    for(int i=0;i<count;i++)
+                        tile.AddStand("NurseryGreen",Matrix4x4.TRS(
+                            new Vector3(x,0,1+i*.001f),Quaternion.Euler(0,i,0),new Vector3(3,6,4)));
+                    field.Add(tile,root);
+                }
+
+                int CheckRows(int expected,params RidgePlanting[] fields)
+                {
+                    table.Begin(lens,false,false);
+                    foreach(var field in fields) table.Add(field);
+                    var poses=new List<Matrix4x4>();
+                    foreach(var field in fields)
+                        field.Inspect(lens,QualitySettings.lodBias,(_,_,data,start,n)=>{
+                            for(int i=0;i<n;i++) poses.Add(data[start+i]);
+                        });
+                    Check(poses.Count==expected,"Unexpected visible row count.");
+                    int total=0;
+                    int drawn=table.InspectTable((transforms,basis,rows)=>{
+                        total=transforms.Length;
+                        var seen=new HashSet<int>();
+                        Check(rows.Length==expected,"Truncated plant row stream.");
+                        for(int i=0;i<rows.Length;i++)
+                        {
+                            int slot=rows[i];
+                            Check((uint)slot<total && seen.Add(slot),"Missing or duplicated visible plant.");
+                            var pose=poses[i];
+                            VerifyPose(pose,transforms[slot],basis[slot]);
+                            Matrix4x4 inv=default;
+                            Check(Matrix4x4.Inverse3DAffine(pose,ref inv) &&
+                                inv.GetRow(0).Equals(basis[slot].X) && inv.GetRow(1).Equals(basis[slot].Y) &&
+                                inv.GetRow(2).Equals(basis[slot].Z),"Plant normal differed from affine inverse.");
+                        }
+                    });
+                    Check(drawn==expected,"Expected a resident plant draw.");
+                    return total;
+                }
+
+                var first=new RidgePlanting(leaves,8,false);
+                var next=new RidgePlanting(leaves,8,false);
+                var last=new RidgePlanting(leaves,8,false);
+                Add(first,limit-1,1);
+                Add(next,1,2);
+                Add(last,1,3);
+                Check(CheckRows(limit+1,first,next,last)==limit+1,"Last site missing.");
+                Check(table.SelectionWrites==limit+1,"First plant upload missed a row.");
+                lens.transform.position+=Vector3.right*.001f;
+                CheckRows(limit+1,first,next,last);
+                Check(table.SelectionWrites==0,"Unchanged plant rows were uploaded on a pan.");
+                next.ClearGround(new List<Rect>{new Rect(1.9f,.5f,.2f,1)},true);
+                CheckRows(limit,first,next,last);
+                Check(table.SelectionWrites==1,"Hiding one plant rewrote the unchanged prefix.");
+                next.ClearGround(new List<Rect>(),true);
+                CheckRows(limit+1,first,next,last);
+                CheckRows(limit+1,first,last,next);
+                CheckRows(limit,first,last);
+                CheckRows(limit,first,next);
+                Add(first,1,1);
+                CheckRows(limit+1,first,next);
+                table.Begin(lens,true,false);
+                Check(table.Retained==0,"Plant resources survived pressure.");
+                CheckRows(limit+1,first,next);
+                table.Clear();
+                Check(table.Retained==0,"Plant resources survived a cut.");
+                CheckRows(1,last);
+                works.SetFloat("_BronzeFinish",2);
+                table.Begin(lens,false,false);
+                table.Add(last);
+                Check(table.InspectTable((_,_,_)=>throw new InvalidOperationException("Invalid shader admitted."))==0,
+                    "Material change lost its direct fallback.");
+                works.SetFloat("_BronzeFinish",0);
+                CheckRows(1,last);
+                table.Clear();
+                int attempts=0;
+                GraphicsBuffer? partial=null;
+                table.Allocation=(count,stride)=>{
+                    if(++attempts==2) throw new OutOfMemoryException("Injected normal buffer failure.");
+                    return partial=new GraphicsBuffer(GraphicsBuffer.Target.Structured,count,stride);
+                };
+                for(int pan=0;pan<2;pan++)
+                {
+                    lens.transform.position+=Vector3.right*.001f;
+                    table.Begin(lens,false,false);
+                    table.Add(first);
+                    table.Add(last);
+                    Check(table.InspectTable((_,_,_)=>throw new InvalidOperationException("Partial table admitted."))==0 &&
+                        table.DirectRows.Count==limit+1 && attempts==2 && partial!=null && !partial.IsValid(),
+                        "Allocation failure leaked buffers, lost rows or retried during a pan.");
+                    for(int i=0;i<=limit;i++)
+                        Check(table.DirectRows.Array![i].m03==(i<limit ? 1 : 3),"Fallback plant order changed.");
+                }
+                table.Allocation=null;
+                table.Begin(lens,true,false);
+                CheckRows(1,last);
+                Debug.Log("Resident plant slots, partial writes, allocation fallback, substitutions, cuts and pressure passed.");
+            }
+            finally
+            {
+                table.Clear();
+                UnityEngine.Object.DestroyImmediate(lens.gameObject);
+                UnityEngine.Object.DestroyImmediate(works);
+            }
         }
 
         private static void VerifyField(Stream stream,Material surface,Transform root)
@@ -583,6 +709,7 @@ namespace Crossing.Editor
             try
             {
                 surface.SetFloat("_Surface",3);
+                ResidentSites(surface,root.transform);
                 Check(!UnityEditor.ShaderUtil.ShaderHasError(surface.shader),"ValleySurface shader errors.");
                 var mesh=RidgeKit.RequirePrefab("NurseryGreen").GetComponent<LODGroup>().GetLODs()[0].renderers[0]
                     .GetComponent<MeshFilter>().sharedMesh;

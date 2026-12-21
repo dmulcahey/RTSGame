@@ -23,6 +23,7 @@ class ExperimentTests(unittest.TestCase):
 
     def test_refuse_invalid_options_and_wrong_resources(self):
         for settings in ({"plants":"compute"}, {"plants":"reference", "upload":"mapped"},
+                         {"plants":"resident", "upload":"setdata"},
                          {"local":{}}, {"local":{"qualityFloor":True}}, {"local":{"x\ny":1}},
                          {"local":{"qualityFloor":-1}}, {"local":{"workload":2},"workload":"memory"},
                          {"opaque":"full"}, {"arm":"temporal","mask":"on","opaque":"2x"},
@@ -211,6 +212,26 @@ class ExperimentTests(unittest.TestCase):
         profile.write_text("workload=0\nthermalHigh=2\n")
         with self.assertRaisesRegex(ValueError, "Conflicting local workload"):
             experiment.binding(self.directory, experiment.sha(raw))
+
+    def test_plant_submission_proof_requires_actual_rows(self):
+        root = self.directory
+        for name in ("reference", "resident"):
+            with self.subTest(name=name):
+                self.directory = root/name
+                self.directory.mkdir()
+                self.env = {"CROSSING_EXPERIMENT": str(self.input)}
+                raw = self.prepare(plants=name)
+                self.assertEqual(self.env["CROSSING_PLANT_DRAWS"], name)
+                log = f"Ridge plant path {name}\n"
+                report = "Ridge plant submissions indexed={} direct={} probes=27\n"
+                mixed = report.format(1, 1)
+                direct = report.format(0, 8)
+                indexed = report.format(8, 0)
+                good, wrong = (direct, indexed) if name == "reference" else (indexed, direct)
+                self.assertEqual(experiment.proof(self.directory, raw, log+good)[0], {"plants": name})
+                for bad in ("", mixed, wrong, good+wrong, report.format(0, 0), good.replace(" probes=27", "")):
+                    with self.assertRaises(ValueError):
+                        experiment.proof(self.directory, raw, log+bad)
 
     def test_exact_launch_and_refuse_fallback(self):
         raw = self.prepare(plants="compute", upload="mapped", traces="graph", visibility="shared", wear="full")
