@@ -177,6 +177,9 @@ namespace Crossing
                     failures=1;
                 }
                 ThinkControllers(true,reverse);
+                int distinct=full.SelectMany(view=>view.Units).Select(actor=>actor.Id).Distinct().Count();
+                if(batch.PreparedSources!=distinct)
+                    throw new Exception($"Repeated or omitted planning work {batch.PreparedSources} vs {distinct}");
                 var sample=batch.Schedule;
                 if(sample.Nested!=0 || sample.Blocks!=SeatCount || sample.Requested!=RidgePreparation.Lanes(SeatCount) ||
                     sample.Lanes<1 || sample.Lanes>workers || sample.Failed || sample.Retried!=fail ||
@@ -236,11 +239,18 @@ namespace Crossing
                 if(ReportConstructions<=before || !SameController(input,full))
                     throw new Exception($"Controller input differed from seat {seat} at tick {Tick}");
                 CheckViewerRows(input.Rules);
-                var owner=input.Rules.Units.First(c=>c.Seat==seat && (!input.Patrol || c.Kind==Hull.Patrol));
+                var held=input.Rules.Units;
+                var repeat=ControllerView(seat);
+                if(controllerScratch.Created!=0 || !SameController(repeat,full) || !SameController(input,full) || held.Length!=repeat.Rules.Units.Length ||
+                    held.Zip(repeat.Rules.Units,(a,b)=>a.SharesPresentation(b)).Any(shared=>!shared))
+                    throw new Exception("A repeated planning cut lost or rebuilt an unchanged actor");
+                // Corrupt only the independent, mutable control. The frozen
+                // controller projection can be held across subsequent plans.
+                var owner=full.Units.First(c=>c.Seat==seat && (!input.Patrol || c.Kind==Hull.Patrol));
                 owner.AttackId^=1;
                 if(SameController(input,full)) throw new Exception("Private attack mismatch was accepted");
                 owner.AttackId^=1;
-                var foreign=input.Rules.Units.FirstOrDefault(c=>c.Seat!=seat);
+                var foreign=full.Units.FirstOrDefault(c=>c.Seat!=seat);
                 if(foreign!=null)
                 {
                     foreign.TargetX^=1;

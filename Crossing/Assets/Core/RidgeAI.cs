@@ -25,10 +25,16 @@ namespace Crossing
             { Rules=rules; Patrol=patrol; Foreign=foreign; }
         }
 
-        private ControllerInput ControllerView(int seat)
+        private ControllerInput ControllerView(int seat,int owners=0)
         {
             PrepareKnowledge();
             var knowledge=sightings![seat]!;
+            if(owners==0)
+            {
+                controllerScratch.BeginCut(this);
+                owners=1<<seat;
+            }
+            var prior=controllerScratch.Previous(seat);
             bool patrol=Config.ReactionTicks!=0 && !Config.PlanDue(Tick);
             var sensors=PublicationSensors(seat,controller:true);
             var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
@@ -51,22 +57,42 @@ namespace Crossing
                 ulong bits=knowledge.Members(p);
                 while(bits!=0)
                 {
-                    var u=units[p*PublicationWidth+WorldGeneration.Take(ref bits)];
-                    rows[dst++]=DescribeActor(u,seat,patrol ? ActorUse.Patrol : ActorUse.Planning);
+                    int rank=p*PublicationWidth+WorldGeneration.Take(ref bits);
+                    var source=controllerScratch.Source(this,rank,owners,patrol);
+                    if(source.Seat==seat)
+                    {
+                        rows[dst++]=source;
+                        continue;
+                    }
+                    var seen=knowledge.MarkFor(source);
+                    var visible=source.Visible;
+                    if(RidgeFabrication.Product(source.Kind)!=default)
+                        ObserveAssembly(units[rank],ref visible,seat);
+                    // Only this controller's own previous selection can
+                    // supply a comparison. Membership comes from this cut.
+                    var old=prior!=null && dst<prior.Count ? prior.At(dst) : null;
+                    if(prior!=null && old?.Id!=source.Id)
+                    {
+                        int at=prior.Position(source.Id);
+                        old=at<0 ? null : prior.At(at);
+                    }
+                    rows[dst++]=source.Foreign(visible,old,seen.Serial,seen.Since,seen.After);
                 }
             }
             view.Select(new DuelView.ContactRows(rows,count));
-            view.RedactTargets();
+            view.RedactTargets(true);
             if(!patrol)
             {
                 var ground=new GroundSurvey(this,seat,false,layout.FreePlacement && !BothReady,sight);
                 ground.Resolve(this,seat,false,sight,units,view);
                 ground.Apply(view,clock);
-                new GridForecast(this,seat,null,false).Apply(view,false);
+                new GridForecast(this,seat,null,false).Apply(view,true);
             }
             // Preserve acquisition identity for diagnostics and apply the
             // same disclosure consistency check as the player projection.
-            knowledge.Publish(view);
+            view.Exploration=knowledge.Explored;
+            view.PublishDetached();
+            controllerScratch.Remember(seat,view.Selection);
             PreparedController(view);
             return new ControllerInput(view,patrol,knowledge.Current.Active.Length);
         }
@@ -123,6 +149,61 @@ namespace Crossing
             internal readonly RidgeOpponent.Columns Single=new();
             private readonly PhaseList<int> seats=new(ColumnUse.Planning);
             private Work?[] work=Array.Empty<Work?>();
+
+            // Managed references pin only the current comparison basis.
+            // The writer owns the native mask and freezes each actor once
+            // before any worker can read a seat. A skipped slot must match
+            // its attachment and all exposed fields before it is reusable.
+            private Contact?[] sources=Array.Empty<Contact?>();
+            private readonly PhaseColumn<ulong> attachments=new(ColumnUse.Planning);
+            private DuelView.ContactRows?[] prior=Array.Empty<DuelView.ContactRows?>();
+            private readonly PhaseColumn<ulong> normalized=new(ColumnUse.Planning,bits:true);
+            private int length;
+            private long created;
+#if CROSSING_CHECKS
+            internal long Created => created;
+            internal int PreparedSources { get; private set; }
+#endif
+            internal void BeginCut(Duel game)
+            {
+                int count=game.units.Count;
+                if(count>sources.Length)
+                    Array.Resize(ref sources,Math.Max(count,checked(sources.Length*2)));
+                attachments.Reserve(game,sources.Length,Math.Min(length,count));
+                if(count<length) Array.Clear(sources,count,length-count);
+                length=count;
+                if(prior.Length==0) prior=new DuelView.ContactRows?[game.SeatCount];
+                normalized.Reserve(game,(count+PublicationWidth-1)/PublicationWidth).Clear();
+                created=0;
+#if CROSSING_CHECKS
+                PreparedSources=0;
+#endif
+            }
+
+            internal DuelView.ContactRows? Previous(int seat) => prior[seat];
+            internal void Remember(int seat,DuelView.ContactRows rows) => prior[seat]=rows;
+
+            internal Contact Source(Duel game,int rank,int owners,bool patrol)
+            {
+                ref ulong mask=ref normalized[rank/PublicationWidth];
+                ulong bit=1UL<<(rank%PublicationWidth);
+                if((mask&bit)==0)
+                {
+                    var u=game.units[rank];
+                    // Only patrols and scouts need private data between plans.
+                    bool owner=(owners&(1<<u.Seat))!=0 && (!patrol || u.Kind is Hull.Patrol or Hull.Scout);
+                    var old=sources[rank];
+                    if(old!=null && attachments[rank]!=u.Generation) old=null;
+                    sources[rank]=game.ProjectSource(u,old,owner,true,null,ref created);
+                    attachments[rank]=u.Generation;
+#if CROSSING_CHECKS
+                    PreparedSources++;
+#endif
+                    mask|=bit;
+                }
+                return sources[rank]!;
+            }
+
             private bool active;
 
             internal sealed class Work
@@ -188,10 +269,13 @@ namespace Crossing
                     game.RidgeThink(game.ControllerView(seats.Rows[0]));
                     return;
                 }
+                BeginCut(game);
+                int owners=0;
+                foreach(int seat in seats.Rows) owners|=1<<seat;
                 foreach(int seat in seats.Rows)
                 {
                     var item=work[seat]??=new Work();
-                    item.Input=game.ControllerView(seat);
+                    item.Input=game.ControllerView(seat,owners);
                     item.Scratch.Begin(game,item.Input);
                 }
                 if(!game.CandidateKernel.Serial)

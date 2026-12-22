@@ -1288,6 +1288,14 @@ namespace Crossing
                 (full ? next : Current).Put(game,seen);
             }
 
+            internal Disclosure MarkFor(Contact actor)
+            {
+                var seen=Current[actor.Id];
+                if(seen.Owner!=actor.Seat || seen.Kind!=actor.Kind)
+                    throw new InvalidOperationException("Contact belongs to a different disclosure.");
+                return seen;
+            }
+
             internal void Publish(DuelView report)
             {
                 report.Exploration=Explored;
@@ -1296,9 +1304,7 @@ namespace Crossing
                 {
                     var actor=rows.At(i);
                     if(actor.Seat==seat) continue;
-                    var seen=Current[actor.Id];
-                    if(seen.Owner!=actor.Seat || seen.Kind!=actor.Kind)
-                        throw new InvalidOperationException("Contact belongs to a different disclosure.");
+                    var seen=MarkFor(actor);
                     rows.Stamp(i,seen.Serial,seen.Since,seen.After);
                 }
             }

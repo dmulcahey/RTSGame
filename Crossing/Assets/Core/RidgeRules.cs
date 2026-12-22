@@ -1063,18 +1063,10 @@ namespace Crossing
             return common.Assembly(values);
         }
 
-        private enum ActorUse { Viewer, Planning, Patrol }
-
-        private Contact DescribeActor(Unit actor,int seat,ActorUse use=ActorUse.Viewer)
+        private Contact DescribeActor(Unit actor,int seat)
         {
             var common=CommonRow(actor,null);
-            if(actor.Seat==seat)
-            {
-                // Only home patrols act between plans. Identified jammers
-                // come from scouts. Other own rows supply identity only.
-                if(use==ActorUse.Patrol && actor.Kind is not (Hull.Patrol or Hull.Scout)) return common;
-                return OwnerRow(actor,common,null,planning:use!=ActorUse.Viewer);
-            }
+            if(actor.Seat==seat) return OwnerRow(actor,common,null);
             return RidgeFabrication.Product(actor.Kind)==default ? common : ViewAssembly(actor,seat,common);
         }
 
@@ -1273,6 +1265,20 @@ namespace Crossing
 
         internal const int PublicationWidth=sizeof(ulong)*8;
 
+        // One frozen source per requested actor within either a planning
+        // cut or a publication. Only the owner may receive its private row.
+        private Contact ProjectSource(Unit actor,Contact? old,bool owner,bool planning,
+            SurveyCost? cost,ref long created)
+        {
+            var common=CommonRow(actor,old,cost,owner);
+            var row=owner ? OwnerRow(actor,common,old?.HasOwnerFacts==true ? old : null,planning,cost) : common;
+            // Include intermediate templates, before grid and target edits.
+            if(common!=old) created++;
+            if(row!=common && row!=old) created++;
+            row.Close();
+            return row;
+        }
+
         // A world is local to one publisher. Its immutable pages carry no
         // live Unit, Duel, archive, pooled storage or parent generation.
         // A consumer pins exactly the generation or authorized report it
@@ -1288,13 +1294,7 @@ namespace Crossing
                 {
                     Attachment=actor.Generation;
                     var old=Attachment==prior.Attachment ? prior.Source : null;
-                    var common=game.CommonRow(actor,old,cost,owner);
-                    Source=owner ? game.OwnerRow(actor,common,old?.HasOwnerFacts==true ? old : null,cost:cost) : common;
-                    // Count each distinct object produced before target/grid
-                    // edits, including any intermediate writer template.
-                    if(common!=old) created++;
-                    if(Source!=common && Source!=old) created++;
-                    Source.Close();
+                    Source=game.ProjectSource(actor,old,owner,false,cost,ref created);
                 }
             }
 
