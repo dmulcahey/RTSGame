@@ -83,7 +83,33 @@ class RosterStorage(unittest.TestCase):
                 width += int(part[1] or 1) * {'int': 4, 'long': 8}[part[2]]
             return 0 < width <= 64  # One small record on the stack.
 
-        def unsafe(source):
+        # Match size provenance, including the producer of packed query rows.
+        # Reject a bare alias, shadowing or reassignment before the allocation.
+        core = scale.ROOT / 'Crossing/Assets/Core'
+        battlefield = (core/'Battlefield.cs').read_text()
+        # Preserve token boundaries and ignore commented-out guards and
+        # quoted examples when identifying a provider in the same block.
+        def code(text):
+            return re.sub(r'//[^\n]*|/\*.*?\*/|@"(?:""|[^"])*"|"(?:\\.|[^"\\])*"', ' ', text, flags=re.S)
+
+        def fixed_starts(owner):
+            body = re.search(r'\bclass\s+SharedDestination\s*\{([^{}]*)', code(owner))
+            sizes = re.findall(r'^\s*internal const int Recent\s*=\s*(\d+)\s*;', body[1], re.M) if body else []
+            return len(sizes) == 1 and 0 < int(sizes[0]) * 4 <= 64
+
+        def bounded_local(prefix, name, provider):
+            block = re.split('[{}]', code(prefix))[-1]
+            declaration = re.search(r'\b(?:var|int)\s+' + name + r'\s*=\s*' + provider + r'\s*;', block)
+            if not declaration:
+                return False
+            # The only intervening read is a span length by value. Reject
+            # other uses rather than trying to recognize every possible write.
+            rest = block[declaration.end():]
+            if name == 'seats':
+                rest = re.sub(r'\.Slice\(\s*0\s*,\s*seats\s*\)', '', rest)
+            return not re.search(r'\b' + name + r'\b', rest)
+
+        def unsafe(source, owner=battlefield):
             for match in re.finditer(r'\bstackalloc\s+([^;{]+?)\[([^;{]*?)\]', source):
                 kind, count = (''.join(part.split()) for part in match.groups())
                 if count.isdecimal() or (kind == 'byte' and (count == 'ChangeHeader' or primitive_record(source, count))):
@@ -103,6 +129,17 @@ class RosterStorage(unittest.TestCase):
                         'const int Width=PublicationWidth;' in source and
                         'const int PublicationWidth=sizeof(ulong)*8;' in source):
                     continue
+                # All possible byte keys, one byte per entry.
+                if kind in {'bool', 'byte'} and count == 'byte.MaxValue+1':
+                    continue
+                if kind == 'int' and count == 'Battlefield.SharedDestination.Recent' and fixed_starts(owner):
+                    continue
+                # SeatCount comes from the validated participant roster.
+                if kind == 'ulong' and count == 'seats' and bounded_local(source[:match.start()], 'seats', r'game\.SeatCount'):
+                    continue
+                if kind == 'uint' and count == 'cells?.Words??0' and bounded_local(
+                        source[:match.start()], 'cells', r'PositionCandidates\(\)'):
+                    continue
                 if kind == 'uint' and count in {'sensors?.Words??0', 'grid?.Words??0'}:
                     continue
                 yield match.group()
@@ -111,6 +148,21 @@ class RosterStorage(unittest.TestCase):
                        'int[v.SeatCount]', 'int[game.SeatCount*hulls*2]', 'int[game.SeatCount*units.Count*2]', 'GridLoad[Math.Min(units.Count,RidgeCapacity.Sites)]'):
             self.assertTrue(list(unsafe('stackalloc ' + sample)))
         self.assertEqual([],list(unsafe('stackalloc int[RidgeCapacity.Participants]')))
+        for kind in ('byte', 'bool'):
+            self.assertEqual([], list(unsafe(f'stackalloc {kind}[byte.MaxValue + 1]')))
+            self.assertTrue(list(unsafe(f'stackalloc {kind}[byte.MaxValue + count]')))
+        for decl, allocation, name in (
+                ('int seats=game.SeatCount;', 'stackalloc ulong[seats]', 'seats'),
+                ('var cells=PositionCandidates();', 'stackalloc uint[cells?.Words??0]', 'cells')):
+            self.assertEqual([], list(unsafe(decl + allocation)))
+            for prefix in ('', 'var '+name+'=units.Count;', decl+name+'=other;', decl+'Change(ref '+name+');',
+                           '/* '+decl+' */', '{ '+decl+' }', decl+name+' /* edit */ = other;',
+                           decl+'('+name+', other) = replacement;'):
+                self.assertTrue(list(unsafe(prefix + allocation)))
+        starts = 'stackalloc int[Battlefield.SharedDestination.Recent]'
+        self.assertEqual([], list(unsafe(starts)))
+        for size in ('units.Count', '1024'):
+            self.assertTrue(list(unsafe(starts, 'class SharedDestination {\ninternal const int Recent='+size+';\n}')))
         record = 'private const int Row = {};\nstackalloc byte[Row]'
         self.assertEqual([], list(unsafe(record.format('sizeof(long) + 2 * sizeof(int)'))))
         for size in ('units.Count', 'Words', 'sites * sizeof(int)', '17 * sizeof(int)'):
