@@ -231,6 +231,120 @@ namespace Crossing.Editor
             Publish(0,0,0);
         }
 
+        private static void SharedInputs()
+        {
+            using var owner=new RidgeMetalFrame();
+            var table=new RidgeMetalTable<uint>(owner);
+            var output=new RidgeMetalTable<uint>(owner);
+            using var rows=new NativeArray<uint>(new uint[]{1,2,3},Allocator.Temp);
+            ulong sequence=0;
+            (GraphicsBuffer Input,GraphicsBuffer Output,Action<bool>? Finish) Submit(bool hold,ulong session=1)
+            {
+                var sample=Sample(++sequence,session);
+                Check(owner.TryBegin(sample),"No input lease.");
+                Check(table.TryUpload(rows,rows.Length,sample,out var data),"Missing shared input.");
+                Check(output.TryOutput(rows.Length,sample,out var target),"Missing exclusive output.");
+                CheckRows(data,rows.AsReadOnlySpan());
+                var finish=hold ? owner.HoldReadback() : null;
+                owner.CompleteInspection();
+                owner.End();
+                return (data,target,finish);
+            }
+
+            var first=Submit(true);
+            long bytes=owner.BytesUploaded;
+            var second=Submit(true);
+            Check(first.Input==second.Input && first.Output!=second.Output && owner.BytesUploaded==bytes &&
+                owner.SharedPublishes==1 && owner.SharedInputBytes==bytes && owner.InputSeeds==1,
+                "A held input was recopied or shared writable outputs.");
+            first.Finish!(false);
+            rows.AsSpan()[0]++;
+            var changed=Submit(false);
+            Check(changed.Input!=second.Input && owner.InputSeeds==2,"A live input was overwritten.");
+            CheckRows(second.Input,1,2,3);
+            bytes=owner.BytesUploaded;
+            rows.AsSpan()[1]++;
+            Check(Submit(false).Input==changed.Input && owner.BytesUploaded-bytes==sizeof(uint),
+                "Changing one warm slot reseeded the column.");
+            owner.Clear();
+            Check(!changed.Input.IsValid() && second.Input.IsValid(),"A cut retired a live input early.");
+            Check(Submit(false,2).Input!=second.Input,"A new viewer inherited the earlier page.");
+            second.Finish!(false);
+            Check(!second.Input.IsValid() && owner.Pending==0 && owner.Waits==0,"Input lease was not retired.");
+        }
+
+        private static void StagedInputs<T>(RidgeWalkerCompute compute) where T:unmanaged
+        {
+            using var owner=new RidgeMetalFrame();
+            var table=new RidgeMetalTable<T>(owner,compute:compute);
+            const int count=8*sizeof(ulong)*8+1;
+            int stride=Unity.Collections.LowLevel.Unsafe.UnsafeUtility.SizeOf<T>();
+            using var rows=new NativeArray<T>(count,Allocator.Temp);
+            var read=new T[count];
+            ulong sequence=0;
+
+            void Edit(int step)
+            {
+                var words=MemoryMarshal.Cast<T,float>(rows.AsSpan());
+                for (int i=0;i<count;i+=step)
+                    for (int j=0;j<stride/sizeof(float);j++)
+                        words[i*(stride/sizeof(float))+j]+=i+j+1;
+            }
+
+            GraphicsBuffer Submit()
+            {
+                var sample=Sample(++sequence);
+                Check(owner.TryBegin(sample),"No staged page.");
+                Check(table.TryUpload(rows,count,sample,out var buffer),"Could not publish staged changes.");
+                buffer.GetData(read);
+                Check(MemoryMarshal.AsBytes(rows.AsReadOnlySpan()).SequenceEqual(MemoryMarshal.AsBytes(read.AsSpan())),
+                    "Patch payload, destination indices or preserved rows disagree.");
+                owner.CompleteInspection();
+                owner.End();
+                return buffer;
+            }
+
+            Edit(1);
+            var initial=Submit();
+            compute.Strategy=RidgeWalkerCompute.Upload.Merge;
+            Edit(3);
+            Submit();
+            Check(owner.MergedRanges>0 && owner.MergeExtraBytes>0 && owner.PatchDispatches==0,
+                "Small gaps were not merged.");
+            compute.Strategy=RidgeWalkerCompute.Upload.Scatter;
+            Edit(3);
+            long bytes=owner.BytesUploaded,calls=owner.DirtyRanges;
+            Submit();
+            int edits=(count+2)/3;
+            Check(owner.PatchDispatches==1 && owner.PatchRows==edits && owner.PatchIndexBytes==edits*sizeof(uint) &&
+                owner.DirtyRanges-calls==2 && owner.BytesUploaded-bytes==edits*(stride+sizeof(uint)),
+                "Fragmented edits were not gathered exactly once.");
+            Edit(2);
+            Submit();
+            bytes=owner.BytesUploaded;
+            Check(Submit()==initial && owner.PatchDispatches==2 && owner.PatchObserved==2 &&
+                owner.BytesUploaded==bytes && owner.StagingMisses==0,
+                "A dense or stable patch missed completion or was resubmitted.");
+
+            // Fail after an actual GPU write. The queued patch and all its
+            // staging storage stay pinned until the final reader returns.
+            Edit(3);
+            table.InspectPatch=()=>throw new ArgumentException("Injected queued patch failure.");
+            var failed=Sample(++sequence);
+            Check(owner.TryBegin(failed) && !table.TryUpload(rows,count,failed,out _),
+                "A failed GPU patch was published.");
+            var release=owner.HoldReadback();
+            initial.GetData(read);
+            owner.CompleteInspection();
+            owner.End();
+            owner.Clear();
+            Check(initial.IsValid(),"A failed patch released a pending buffer.");
+            release(false);
+            table.InspectPatch=null;
+            Check(!initial.IsValid() && Submit()!=initial && owner.InputSeeds==2,
+                "A failed patch survived a cut or contaminated a replacement.");
+        }
+
         private static void LastReader()
         {
             var owner=new RidgeMetalFrame();
@@ -415,6 +529,10 @@ namespace Crossing.Editor
             Transfers();
             NativeRangePlan();
             DensePoses();
+            SharedInputs();
+            var compute=new RidgeWalkerCompute();
+            StagedInputs<RidgeMetalPose>(compute);
+            StagedInputs<RidgeWalkerCompute.Input>(compute);
             LastReader();
             RecoverLastCamera();
             FailedLastFrame();

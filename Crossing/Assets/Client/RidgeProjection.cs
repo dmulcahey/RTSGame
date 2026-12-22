@@ -81,6 +81,7 @@ namespace Crossing
         {
             internal Bounds Bounds;
             internal float Breadth;
+            internal RidgeCompany.MeshFamily Family;
             internal int Direct, Mirror;
             internal Policy Policy;
         }
@@ -341,6 +342,7 @@ namespace Crossing
         private enum Stage { Empty, Collecting, Scheduled, Ready, Disposed }
         private Stage stage;
         private int count;
+        private int available;
         private bool reflecting;
 
         internal RidgeProjectionJobs(int capacity)
@@ -372,6 +374,7 @@ namespace Crossing
                 primary.worldToCameraMatrix.Equals(reflection.worldToCameraMatrix)))
                 throw new ArgumentException("Expected a distinct active reflection camera.");
             bool continuing = stage == Stage.Ready && sample.Follows(frame);
+            available = continuing && ReferenceEquals(sample.Report,frame.Report) ? count : 0;
             stage = Stage.Empty;
             direct.Capture(primary,false,continuing,actors.Length);
             mirror.Capture(reflection,true,continuing,actors.Length);
@@ -400,10 +403,22 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             if (references != null) references[index] = profile;
 #endif
-            rows[index] = new Sweep { Bounds=bounds, Breadth=breadth, Policy=policy,
+            rows[index] = new Sweep { Bounds=bounds, Breadth=breadth, Policy=policy, Family=current.Body.Family,
                 Direct=same && direct.Continuous ? previous.Direct : -1,
                 Mirror=same && mirror.Continuous ? previous.Mirror : -1 };
             ++count;
+        }
+
+        internal void Retain(int index,in RidgeCompany.Continuity.Row previous)
+        {
+            if(stage!=Stage.Collecting || index!=count || index>=available ||
+                !actors[index].Equals(previous.Actor))
+                throw new InvalidOperationException("Stale retained walker projection.");
+            var row=rows[index];
+            row.Direct=direct.Continuous ? previous.Direct : -1;
+            row.Mirror=mirror.Continuous ? previous.Mirror : -1;
+            rows[index]=row;
+            count++;
         }
 
         internal void Schedule()
@@ -494,6 +509,25 @@ namespace Crossing
         }
 #endif
 
+        internal bool ColorLevels(RidgeCompany.Continuity.Row[] target,out int close,out int medium)
+        {
+            if(stage!=Stage.Ready || target.Length<count)
+                throw new InvalidOperationException("Incomplete walker projection.");
+            close=medium=0;
+            for(int i=0;i<count;i++)
+            {
+                var first=direct.Output[i];
+                var second=reflecting ? mirror.Output[i] : default;
+                if(first.Pass!=Pass.Color || reflecting && second.Pass!=Pass.Color) return false;
+                ref var row=ref target[i];
+                row.Direct=first.Level;
+                row.Mirror=reflecting ? second.Level : -1;
+                if(first.Level==0) close++;
+                else if(first.Level==1) medium++;
+            }
+            return true;
+        }
+
         internal Decision Read(in RidgePresentationFrame sample,int index,in RidgeActorKey actor,bool reflected)
         {
             if (stage != Stage.Ready || frame.Sequence != sample.Sequence || frame.Session != sample.Session ||
@@ -532,14 +566,14 @@ namespace Crossing
         internal RidgeWalkerCompute.Input GpuInput(in RidgePresentationFrame sample,int index,
                                                    in RidgeActorKey actor,bool detail,out bool primaryColor,out Bounds bounds)
         {
-            if (actor.Kind != Hull.Worker || actor.Host != 0 || actor.Slot != 0)
-                throw new ArgumentException("Only unmounted workers enter the indirect stream.");
+            if (!RidgeCompany.FreeWalker(actor))
+                throw new ArgumentException("Only unmounted walkers enter the indirect stream.");
             var primary = Read(sample,index,actor,false);
             var reflected = reflecting ? Read(sample,index,actor,true) : default;
             var row = rows[index];
             bounds = row.Bounds;
             primaryColor = primary.Pass is Pass.Color or Pass.Inspection;
-            return new RidgeWalkerCompute.Input(actor,bounds,row.Breadth,row.Policy.Count,row.Policy.Shadow,
+            return new RidgeWalkerCompute.Input(actor,row.Family,bounds,row.Breadth,row.Policy.Count,row.Policy.Shadow,
                 row.Direct,row.Mirror,primary,reflected,detail);
         }
 

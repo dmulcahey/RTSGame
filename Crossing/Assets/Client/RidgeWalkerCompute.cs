@@ -8,7 +8,7 @@ using Pass = Crossing.RidgeProjectionJobs.Pass;
 
 namespace Crossing
 {
-    // One dispatch set per worker chassis and camera. Draw ownership, pose
+    // One dispatch set per walker mesh family and camera. Draw ownership, pose
     // lifetime and retirement remain with the caller's table generation.
     internal sealed class RidgeWalkerCompute
     {
@@ -16,24 +16,24 @@ namespace Crossing
         internal const int MaxLevels = Bits / 2;
         private const string Resource = "RidgeWalkerVisibility";
 
-        // Matches WalkerSweep. The only eligible role is a free worker.
-        // Faction tag zero is inactive, including holes after a role change.
+        // Matches WalkerSweep. Mesh family zero is inactive, including
+        // holes after an actor becomes ineligible or changes role.
         [StructLayout(LayoutKind.Sequential)]
         internal readonly struct Input
         {
             internal const int Stride = 4 * 4 * sizeof(uint);
-            internal readonly Vector4 CenterBreadth, ExtentSide;
+            internal readonly Vector4 CenterBreadth, ExtentFamily;
             internal readonly int Id, Seat;
             internal readonly long Sighting;
             internal readonly uint Direct, Mirror, DirectMask, MirrorMask;
-            internal Input(in RidgeActorKey actor,Bounds bounds,float breadth,int levels,int shadow,
+            internal Input(in RidgeActorKey actor,RidgeCompany.MeshFamily family,Bounds bounds,float breadth,int levels,int shadow,
                            int direct,int mirror,in RidgeProjectionJobs.Decision primary,
                            in RidgeProjectionJobs.Decision reflection,bool promoted)
             {
                 var c = bounds.center;
                 var e = bounds.extents;
                 CenterBreadth = new Vector4(c.x,c.y,c.z,breadth);
-                ExtentSide = new Vector4(e.x,e.y,e.z,(int)actor.Faction + 1);
+                ExtentFamily = new Vector4(e.x,e.y,e.z,(int)family);
                 Id = actor.Id;
                 Seat = actor.Seat;
                 Sighting = actor.Sighting;
@@ -77,7 +77,24 @@ namespace Crossing
             Args.size == 5 * sizeof(uint) && RidgeLod.Maximum <= MaxLevels;
 
         private readonly ComputeShader shader;
-        private readonly int classify, prefix, scatter;
+        private readonly int classify, prefix, scatter, patchPose, patchSweep;
+        internal enum Upload { Direct, Merge, Scatter }
+        internal Upload Strategy { get;
+#if UNITY_EDITOR
+            set;
+#endif
+        }
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            = Environment.GetEnvironmentVariable("CROSSING_WALKER_UPLOAD") switch
+            {
+                "direct" => Upload.Direct,
+                "merge" => Upload.Merge,
+                "scatter" or null or "" => Upload.Scatter,
+                _ => throw new ArgumentException("Unknown walker upload control.")
+            };
+#else
+            = Upload.Scatter;
+#endif
         private readonly Vector4[] planes = new Vector4[6], cuts = new Vector4[MaxLevels];
         private readonly int[] geometry = new int[MaxLevels*4];
         internal long Dispatches { get; private set; }
@@ -104,6 +121,26 @@ namespace Crossing
             classify = Kernel("Classify");
             prefix = Kernel("Prefix");
             scatter = Kernel("Scatter");
+            patchPose = Kernel("PatchPoses");
+            patchSweep = Kernel("PatchSweeps");
+        }
+
+        // Unique ascending slots address an exclusive completed page. Both
+        // writes and later camera reads use Unity's ordered graphics queue.
+        internal void Patch(GraphicsBuffer destination,GraphicsBuffer changes,GraphicsBuffer slots,int count,int capacity)
+        {
+            bool pose=destination.stride==RidgeMetalPose.Bytes;
+            if (count<=0 || count>changes.count || count>slots.count || count>capacity ||
+                capacity>destination.count || destination==changes || destination==slots || slots==changes ||
+                slots.stride!=sizeof(uint) || changes.stride!=destination.stride || !pose && destination.stride!=Input.Stride)
+                throw new ArgumentException("Invalid walker update buffers.");
+            int kernel=pose ? patchPose : patchSweep;
+            Scalar("_PatchCount",count);
+            Scalar("_Capacity",capacity);
+            shader.SetBuffer(kernel,"_PatchSlots",slots);
+            shader.SetBuffer(kernel,pose ? "_PoseChanges" : "_SweepChanges",changes);
+            shader.SetBuffer(kernel,pose ? "_PosePage" : "_SweepPage",destination);
+            shader.Dispatch(kernel,Groups(count),1,1);
         }
 
         internal static void Validate(int capacity,int firstCommand,int levels,int inputs,int visible,int args)
@@ -134,7 +171,7 @@ namespace Crossing
             int levels = profile.Count;
             Validate(capacity,firstCommand,levels,inputs.count,visible.count,args.count);
             const GraphicsBuffer.Target indexed = GraphicsBuffer.Target.Structured | GraphicsBuffer.Target.IndirectArguments;
-            if (!profile.Pixels || body.Levels.Length != levels || capacity > projection.Count ||
+            if (body.Faction!=side || !profile.Pixels || body.Levels.Length != levels || capacity > projection.Count ||
                 poses.count < capacity || poses.stride != RidgeMetalPose.Bytes ||
                 (poses.target & GraphicsBuffer.Target.Structured) == 0 ||
                 inputs.stride != Input.Stride || visible.stride != sizeof(uint) || args.stride != Args.size ||
@@ -156,7 +193,7 @@ namespace Crossing
             Scalar("_Scratch",visible.count - ScratchCount(capacity));
             Scalar("_Positions",PositionBase(visible.count,capacity));
             Scalar("_First",firstCommand);
-            Scalar("_Side",(int)side+1);
+            Scalar("_Family",(int)body.Family);
             Scalar("_Mirror",reflection ? 1 : 0);
             Scalar("_Levels",levels);
             Scalar("_Shadow",profile.shadow);
@@ -206,7 +243,7 @@ namespace Crossing
         {
             int levels = body.Policy.Count;
             int bins = 2*levels;
-            if (capacity < 1 || expected.Length < capacity || firstCommand < 0 ||
+            if (body.Faction!=side || capacity < 1 || expected.Length < capacity || firstCommand < 0 ||
                 (positions!=null && (firstCommand!=0 || positions.Length!=capacity)) ||
                 firstCommand > args.count - bins || ((long)firstCommand + bins)*capacity > visible.count)
             {
@@ -230,7 +267,7 @@ namespace Crossing
             for (int i = 0; i < capacity; ++i)
             {
                 ref readonly var row = ref expected[i];
-                if (row.ExtentSide.w != (int)side+1) continue;
+                if (row.ExtentFamily.w != (int)body.Family) continue;
                 uint mask = reflection ? row.MirrorMask : row.DirectMask;
                 for (int bin = 0; bin < bins; ++bin)
                 {

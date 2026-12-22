@@ -146,7 +146,10 @@ def watch_lod(files, assets):
     company = assets/LOD_COMPANY
     # The inspection replaces or removes one specific body's command.
     # Other actors retain the production GPU path and inspection budget.
-    hook(company, 'if (actor.Kind != Hull.Worker || actor.Host != 0 || actor.Slot != 0) return false;',
+    # A staged inspection can switch the observed identity between otherwise
+    # identical poses. Re-run eligibility for that inspection sample.
+    hook(company, 'internal bool TryRetain(int count)\n        {', '            mayRetain=false;')
+    hook(company, 'if (!FreeWalker(actor)) return false;',
          '            if (WatchLod.Observes(actor.Id)) return false;')
     hook(company, '''internal int Submit(Side faction,int index,in RidgeProjectionJobs.Decision result)
             {''',

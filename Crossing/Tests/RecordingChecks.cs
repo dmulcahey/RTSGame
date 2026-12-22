@@ -44,6 +44,7 @@ namespace Crossing
     public sealed partial class MatchRecording
     {
         internal static Stream FingerprintSink(SHA256 hash) => new StateDigest(hash);
+        internal byte[]? DecisionStorage => decisions?.Bytes.GetBuffer();
 
         // Inspect private storage without changing any archive or player file.
         internal byte[] ControllerBlock(int index, byte[]? replace = null)
@@ -54,8 +55,82 @@ namespace Crossing
         }
     }
 
+    public sealed partial class Duel
+    {
+        internal void StageDecisionSize(int count) => (opponents[0]??=new RidgeOpponent()).StageSize(count);
+        private sealed partial class RidgeOpponent
+        {
+            internal void StageSize(int count)
+            {
+                search.Clear();
+                for(int i=0;i<count;i++) search.Add(new Observation(i,-i) { Last=i });
+            }
+        }
+    }
+
     public static partial class DuelChecks
     {
+        private static void DecisionStorageChecks()
+        {
+            var game=StorageGame();
+            using var journal=game.Record();
+            void Add(int n)
+            {
+                game.StageDecisionSize(n);
+                journal.Decision(0);
+                Require(journal.Input(journal.InputCount-1).Data!.SequenceEqual(game.OpponentBytes(0)) &&
+                    journal.DecisionStorage!.All(b=>b==0),"private controller scratch leaked or changed bytes");
+            }
+            Add(1);
+            var small=journal.DecisionStorage!;
+            int many=RecordedMatch.ArchiveBuffer.PageSize/sizeof(int);
+            Add(many);
+            var grown=journal.DecisionStorage!;
+            int large=journal.InputCount-1;
+            var frozen=journal.Freeze();
+            var expected=game.SaveState();
+            using var oracle=new MemoryStream();
+            game.WriteState(oracle);
+            Require(!ReferenceEquals(small,grown) && grown.Length>small.Length && small.All(b=>b==0) &&
+                expected.Length>RecordedMatch.ArchiveBuffer.PageSize && oracle.ToArray().SequenceEqual(expected),
+                "checkpoint did not grow across page boundaries");
+            Add(many);
+            Require(ReferenceEquals(journal.ControllerBlock(large),journal.ControllerBlock(large+1)),
+                "repeated decision retained another body");
+            Add(2);
+            Add(many);
+            Add(1);
+            Require(ReferenceEquals(grown,journal.DecisionStorage) &&
+                !ReferenceEquals(grown,journal.ControllerBlock(large)) &&
+                frozen.Open(frozen.End).Game.SaveState().SequenceEqual(expected),
+                "controller growth, shrink or retained prefix aliased scratch");
+
+            var cut=journal.Freeze();
+            var cursor=cut.Open(cut.At(game.Tick,0));
+            var good=journal.ControllerBlock(large);
+            Require(good[0]>1,"missing packed decision control");
+            journal.ControllerBlock(large,good[..^1]);
+            try
+            {
+                RejectRecording(()=>cursor.Seek(cut.End),"short decision in borrowed replay");
+                RejectRecording(()=>cursor.Seek(cut.End),"repeated invalid borrowed replay");
+            }
+            finally { journal.ControllerBlock(large,good); }
+            var reader=cursor.Decisions;
+            Require(reader!=null && reader.Length==0,"failed replay retained controller bytes");
+            cursor.Seek(cut.End);
+            Require(ReferenceEquals(reader,cursor.Decisions) && reader!.Length==0,
+                "replay retry allocated another reader or retained controller bytes");
+            var bytes=cut.Export().Encode();
+            journal.Dispose();
+            Require(journal.DecisionStorage==null && grown.All(b=>b==0) &&
+                cursor.Game.SaveState().SequenceEqual(game.SaveState()) &&
+                cut.Export().Encode().SequenceEqual(bytes) &&
+                RecordedMatch.Read(bytes).Fork(game.Tick).SaveState().SequenceEqual(game.SaveState()),
+                "controller retry, disposal or archive replay changed authoritative bytes");
+            Console.WriteLine($"PASS controller scratch grew {small.Length} to {grown.Length}, reused after shrink, checkpoint {expected.Length}");
+        }
+
         internal static void RecordingChecks()
         {
             ReplayRecovery();

@@ -1419,7 +1419,7 @@ namespace Crossing
                 using NetworkStream stream = OpenTransport(socket);
                 // Only this thread owns the private report cache. A terminal
                 // view can outlive the connection without retaining its bytes.
-                var reports = new DuelTransport.Receiver(policy);
+                using var reports = new DuelTransport.Receiver(policy);
                 using var reader = new BinaryReader(new BufferedStream(stream, 16384));
                 using var output = new MemoryStream();
                 using var w = new BinaryWriter(output);

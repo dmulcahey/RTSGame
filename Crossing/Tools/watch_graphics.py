@@ -6,7 +6,7 @@ from functools import lru_cache
 from heapq import heappop, heappush
 from itertools import groupby, islice, zip_longest
 import json
-from math import isfinite, ulp
+from math import gcd, isfinite, ulp
 import re
 from statistics import median
 
@@ -29,6 +29,9 @@ MODES = {
 }
 MODES["build"] = ((), *MODES["native"][1:])
 WALKERS = ("production", "reference", "verify", "omit")
+UPLOAD_KEY = "CROSSING_WALKER_UPLOAD"
+UPLOAD_MODES = ("direct", "merge", "scatter")
+DEFAULT_UPLOAD = "scatter"
 
 
 def runtime(text, graphics, backend, workers=None):
@@ -65,7 +68,72 @@ def retained(folder, log, identity):
 RESIDENT_COUNTERS = ("Frames Enrolled NativeSelections NativeMirrors ReleasedMirrors NativeRows NativeDirtyRows "
                      "DensePublishes DenseExtraRows SparsePublishes StablePublishes DirtyRanges "
                      "BytesCopied BytesUploaded BytesRead Interpolated Readbacks Fences Waits "
-                     "TailMarkers LateInvalidations PositionMismatches VerifiedPositions").split()
+                     "TailMarkers LateInvalidations PositionMismatches VerifiedPositions "
+                     "DenseExtraBytes DenseTrimmedBytes DenseSplits DenseInteriorBytes "
+                     "InputSeeds SharedPublishes SharedInputBytes MergedRanges MergeExtraBytes StagingMisses "
+                     "PoseCalls SweepCalls PoseBytes SweepBytes PatchDispatches PatchRows PatchCopyBytes PatchIndexBytes "
+                     "AcquireTicks PlanTicks CopyTicks SetDataTicks PatchTicks PatchObserved PatchCompletedPages "
+                     "PatchObservedTicks RepeatedFrames RepeatedSelections RepeatedEnrolled RepeatedInterpolated "
+                     "RepeatedInversesReused RepeatedPoseBytes RepeatedSweepBytes RepeatedStablePublishes "
+                     "RepeatedDirtyRows RepeatedDenseExtraBytes RepeatedDenseTrimmedBytes").split()
+
+
+# RidgeMetalPose, RidgeWalkerCompute.Input and uint slot indices.
+_POSE, _SWEEP, _INDEX = 288, 64, 4
+
+
+def _columns(rows, size):
+    """A mixed payload has exactly one possible count for each stride."""
+    poses, rem = divmod(size - rows * _SWEEP, _POSE - _SWEEP)
+    require(not rem and 0 <= poses <= rows, "Invalid walker payload strides")
+    return poses, rows - poses
+
+
+def _uploads(d, strategy):
+    patches, pages = d["PatchDispatches"], d["PatchCompletedPages"]
+    require(pages <= patches <= 2 * pages and pages <= d["Frames"] and patches == d["PatchObserved"]
+            and patches <= d["SparsePublishes"] and patches <= d["PatchRows"]
+            and d["PatchIndexBytes"] == d["PatchRows"] * _INDEX
+            and (patches or not (d["PatchRows"] or d["PatchTicks"] or d["PatchObservedTicks"]))
+            and (strategy == "Scatter" or not (patches or d["StagingMisses"])),
+            "Unproved walker patch completion")
+    require(d["RepeatedInversesReused"] <= d["RepeatedEnrolled"]
+            and d["RepeatedFrames"] <= d["RepeatedEnrolled"] <= d["RepeatedSelections"] <= d["NativeSelections"]
+            and all(d["Repeated" + name] <= d[name] for name in
+                    ("Frames", "Enrolled", "Interpolated", "PoseBytes", "SweepBytes", "StablePublishes",
+                     "DenseExtraBytes", "DenseTrimmedBytes"))
+            and d["RepeatedDirtyRows"] <= d["NativeDirtyRows"], "Invalid repeated walker transfers")
+    require(d["SharedPublishes"] <= d["StablePublishes"] and d["InputSeeds"] == d["NativeMirrors"]
+            and bool(d["SharedPublishes"]) == bool(d["SharedInputBytes"])
+            and _SWEEP * d["SharedPublishes"] <= d["SharedInputBytes"] <= d["NativeRows"] // 2 * (_POSE + _SWEEP)
+            and d["DenseSplits"] <= d["DensePublishes"] and not d["DenseInteriorBytes"] % _POSE
+            and bool(d["DenseSplits"]) == bool(d["DenseInteriorBytes"])
+            and d["DenseInteriorBytes"] >= 64 * _POSE * d["DenseSplits"], "Invalid walker resident ranges")
+    padding = d["MergeExtraBytes"]
+    require(bool(padding) == bool(d["MergedRanges"]) and padding >= _SWEEP * d["MergedRanges"]
+            and (not padding or strategy != "Direct" and d["SparsePublishes"] > patches)
+            and d["BytesUploaded"] == d["PoseBytes"] + d["SweepBytes"]
+            and d["DirtyRanges"] == d["PoseCalls"] + d["SweepCalls"]
+            and d["DirtyRanges"] >= d["DensePublishes"] + d["DenseSplits"] + d["SparsePublishes"] + patches
+            and (d["Frames"] or not d["DirtyRanges"]), "Unaccounted walker uploads")
+    dirty = _columns(d["NativeDirtyRows"], d["BytesCopied"] - d["DenseExtraBytes"] - padding)
+    dense = _columns(d["DenseExtraRows"], d["DenseExtraBytes"])
+    staged = _columns(d["PatchRows"], d["PatchCopyBytes"] - d["PatchIndexBytes"])
+    # Each input lease can independently clear a retired suffix. These
+    # transfers do not copy live rows or include any patch indices.
+    spare = 0
+    for i, (name, stride) in enumerate((("Pose", _POSE), ("Sweep", _SWEEP))):
+        sent, rem = divmod(d[name + "Bytes"] - staged[i] * _INDEX, stride)
+        calls = d[name + "Calls"]
+        live = dirty[i] + dense[i]
+        require(not rem and staged[i] <= dirty[i] and live <= sent and live <= d["NativeRows"] // 2
+                and bool(calls) == bool(sent) and calls <= sent + staged[i] and (not staged[i] or calls >= 2),
+                "Invalid walker column transfer")
+        spare += (sent - live) * stride
+    require(spare >= padding and not padding % gcd(_POSE, _SWEEP) and sum(bool(n) for n in staged) <= patches
+            and d["BytesCopied"] + d["SharedInputBytes"] + d["DenseInteriorBytes"] + d["DenseTrimmedBytes"]
+                <= d["NativeRows"] // 2 * (_POSE + _SWEEP),
+            "Invalid walker padding or patch membership")
 
 
 def residency(row, previous=None):
@@ -73,15 +141,22 @@ def residency(row, previous=None):
     for item in (row,) if previous is None else (previous, row):
         require(all(type(item.get(k)) is int and 0 <= item[k] < 2**63 for k in RESIDENT_COUNTERS),
                 "Missing or inconsistent Metal residency counters")
+        # Stopwatch frequency is a gauge, independent of Unity's frame timer.
+        hz, mode = item.get("ClockFrequency"), item.get("UploadStrategy")
+        require(type(hz) is int and ((0 < hz < 2**63 and mode in tuple(m.title() for m in UPLOAD_MODES))
+                or (not hz and mode in ("", None) and not item["Frames"])), "Invalid walker mode or clock")
     delta = {k: row[k] - (previous[k] if previous is not None else 0) for k in RESIDENT_COUNTERS}
     require(min(delta.values()) >= 0, "Metal residency counters moved backwards")
+    if previous is not None and previous["ClockFrequency"]:
+        require(previous["ClockFrequency"] == hz and previous["UploadStrategy"] == mode,
+                "Walker mode or clock changed")
     frames = delta["Frames"]
     rows = delta["NativeRows"]
     tables = delta["DensePublishes"] + delta["SparsePublishes"] + delta["StablePublishes"]
     require(0 <= row["ReleasedMirrors"] <= row["NativeMirrors"]
             and delta["NativeDirtyRows"] + delta["DenseExtraRows"] <= rows
             and 2 * delta["Enrolled"] <= rows <= 2 * delta["NativeSelections"]
-            and tables == 2 * frames and rows % 2 == 0
+            and tables == 2 * frames and rows % 2 == 0 and (frames or not rows) and row["Waits"] == 0
             and delta["Interpolated"] <= delta["Enrolled"] and row["PositionMismatches"] == 0,
             "Inconsistent native walker publication")
     if frames:
@@ -91,10 +166,11 @@ def residency(row, previous=None):
     if delta["NativeDirtyRows"]:
         require(min(delta[k] for k in ("DirtyRanges", "BytesUploaded", "BytesCopied")) > 0,
                 "Unaccounted Metal row transfers")
+    _uploads(delta, mode)
     if row["Mode"] in ("verify", "omit"):
         require(rows > 0 and 2 * delta["VerifiedPositions"] == rows,
                 "Missing GPU position verification")
-    return delta
+    return dict(delta, ClockFrequency=hz, UploadStrategy=mode)
 
 
 def witness(data, mode):
@@ -105,7 +181,8 @@ def witness(data, mode):
         return value
     require(read("Pending") == read("Errors") == 0, "Outstanding walker errors or readers")
     if mode == "reference":
-        require(read("Dispatches") == read("Enrolled") == read("Commands") == 0, "Metal ran in the reference")
+        require(read("Dispatches") == read("Enrolled") == read("Commands") == read("PatchDispatches") ==
+                read("BytesUploaded") == read("Frames") == 0, "Metal ran in the reference")
     elif mode in ("verify", "omit"):
         count = read("Witnesses")
         require(count > 0 and read("Dispatches") == 3 * count and read("Commands") > 0 and

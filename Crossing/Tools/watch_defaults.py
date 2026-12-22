@@ -33,6 +33,7 @@ def command(player, args, log):
 # Only copy known simulation/graphics controls into private receipts. Never
 # serialize arbitrary shell variables, credentials or a user's actual home.
 EXTRA = {
+    watch_graphics.UPLOAD_KEY,
     "CROSSING_OCCLUSION_PROBE", "CROSSING_GPU_TAGS", "CROSSING_GPU_CONTROL", "CROSSING_STEP_PRESSURE",
     "CROSSING_PROJECTION_CHECK", "CROSSING_RESIDENT_PROBE", "CROSSING_CANDIDATE_SERIAL",
     "CROSSING_CANDIDATE_TRACE", "CROSSING_DRAW_AUDIT", "MTL_DEBUG_LAYER", "MTL_SHADER_VALIDATION"}
@@ -42,6 +43,8 @@ HOME = {"HOME", "CFFIXED_USER_HOME", "TMPDIR", "DOTNET_CLI_HOME"}
 def preflight(environment, args):
     if args.replay and not args.timing:
         return  # Untimed replay probes are independent of the live profiles.
+    if watch_graphics.UPLOAD_KEY in environment:
+        require(environment[watch_graphics.UPLOAD_KEY] in watch_graphics.UPLOAD_MODES, "Invalid walker upload mode")
     inherited = set(environment).intersection(watch_experiment.ENV.values())
     if args.replay:
         # A timed sequence binds its own manifest and effective controls.
@@ -586,20 +589,30 @@ def require_activation(native, *, crossfire=False):
         require(native["candidates"]["burstCombatWords"] > 0, "No compiled auto-combat words")
 
 
+def diagnostic_run(args, backend, overrides):
+    return bool(overrides or args.verify_live_issues or not args.record or
+                args.metal_walkers != "production" or backend != "IL2CPP" or
+                args.graphics not in ("native", "build"))
+
+
 def configuration(folder, args, run, text, runtime, device, differences):
     """Separate intentional controls from observed activation and unavailable evidence."""
     paths, _, _ = watch_experiment.check_paths(
         folder, dict(plants="brg", visibility="shared", wear="region", traces="mesh"), text)
     walkers = []
+    previous = None
+    upload = device["overrides"].get(watch_graphics.UPLOAD_KEY, watch_graphics.DEFAULT_UPLOAD)
     for cycle in range(args.cycles + 1):
         row = watch_graphics.witness(load(folder / f"walkers-{cycle}.json"), args.metal_walkers)
+        if args.metal_walkers != "reference":
+            storage = watch_graphics.residency(row, previous)
+            require(not row["Frames"] or storage["UploadStrategy"] == upload.title(), "Walker upload mode mismatch")
+            previous = row
         counts = {k: row[k] for k in ("Dispatches", "Commands", "Fallbacks")}
         require(all(type(n) is int and n >= 0 for n in counts.values()), "Invalid Metal walker counters")
         walkers.append(counts)
     active = device["start"]
-    diagnostic = bool(device["overrides"] or args.verify_live_issues or not args.record or
-                      args.metal_walkers != "production" or run["backend"] != "IL2CPP" or
-                      args.graphics not in ("native", "build"))
+    diagnostic = diagnostic_run(args, run["backend"], device["overrides"])
     flags = list(watch_graphics.MODES[args.graphics][0])
     declared = dict(local=differences, audio=device["combatAudio"]["requested"], input=active["input"],
                     resolution=[args.width, args.height], graphics=args.graphics, graphicsSwitches=flags,
@@ -631,7 +644,7 @@ def configuration(folder, args, run, text, runtime, device, differences):
                 executions=executions)
 
 
-def retained(folder):
+def retained(folder, *, upload_comparison=False):
     import watch
     folder = folder.resolve(strict=True)
     raw = read(folder / "summary.json")
@@ -643,7 +656,10 @@ def retained(folder):
     args = argparse.Namespace(**case)
     fresh = watch.live_result(folder, args, saved["playerSha256"])
     require(canonical(fresh) == canonical(saved), "Retained Watch result disagrees with raw inputs")
-    require(not fresh["configurationComparison"]["diagnostic"], "Unexpected diagnostic in a clean comparison")
+    overrides = fresh["device"]["overrides"].keys()
+    if upload_comparison:
+        overrides = overrides - {watch_graphics.UPLOAD_KEY}
+    require(not diagnostic_run(args, fresh["device"]["backend"], overrides), "Unexpected diagnostic in a clean comparison")
     return case, fresh
 
 

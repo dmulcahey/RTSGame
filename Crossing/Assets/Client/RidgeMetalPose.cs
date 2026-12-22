@@ -80,7 +80,8 @@ namespace Crossing
             PreviousX=valid ? previousPose.GetRow(0) : default;
             PreviousY=valid ? previousPose.GetRow(1) : default;
             PreviousZ=valid ? previousPose.GetRow(2) : default;
-            PreviousGait=valid ? previousGait : new Vector4(0,0,0,-1);
+            // Keep only per-actor validity here. The prior clock travels with the draw.
+            PreviousGait=valid ? new Vector4(previousGait.x,previousGait.y,previousGait.z,0) : new Vector4(0,0,0,-1);
             PreviousDeck=valid ? previousDeck : default;
             PreviousPlant=valid ? previousPlant : default;
             PreviousSwing=valid ? previousSwing : default;
@@ -98,6 +99,7 @@ namespace Crossing
         private static readonly int Visible=Shader.PropertyToID("_RidgeWalkerVisible");
         private static readonly int First=Shader.PropertyToID("_RidgeWalkerFirst");
         private static readonly int Positions=Shader.PropertyToID("_RidgeWalkerPositions");
+        private static readonly int PreviousTime=Shader.PropertyToID("_RidgeWalkerPreviousTime");
         private static readonly int MotionClass=Shader.PropertyToID("_RidgeWalkerMotionClass");
         private readonly Dictionary<Material,Material> copies=new();
         private bool disposed;
@@ -113,7 +115,7 @@ namespace Crossing
         }
 
         internal static void Bind(MaterialPropertyBlock block,GraphicsBuffer poses,GraphicsBuffer visible,
-            int offset,int motionClass,int count)
+            int offset,int motionClass,int count,float previousTime)
         {
             if((uint)motionClass>2) throw new ArgumentOutOfRangeException(nameof(motionClass));
             int positions=RidgeWalkerCompute.PositionBase(visible.count,count);
@@ -126,6 +128,7 @@ namespace Crossing
             block.SetInteger(First,offset);
             block.SetInteger(Positions,positions);
             block.SetInteger(MotionClass,motionClass);
+            block.SetFloat(PreviousTime,previousTime);
         }
 
         public void Dispose()

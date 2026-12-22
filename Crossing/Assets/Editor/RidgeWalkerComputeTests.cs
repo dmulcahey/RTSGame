@@ -169,11 +169,18 @@ namespace Crossing.Editor
             using (var stale=new GraphicsBuffer(structured,n,RidgeMetalPose.Bytes+4*sizeof(float)))
             {
                 Reject(()=>compute.Dispatch(projection,body,Side.Custodians,false,source,stale,visible,args,n,0));
-                Reject(()=>RidgeMetalMaterials.Bind(new MaterialPropertyBlock(),stale,visible,0,0,n));
+                Reject(()=>RidgeMetalMaterials.Bind(new MaterialPropertyBlock(),stale,visible,0,0,n,0));
             }
             using (var shortPoses=new GraphicsBuffer(structured,n-1,RidgeMetalPose.Bytes))
                 Reject(()=>compute.Dispatch(projection,body,Side.Custodians,false,source,shortPoses,visible,args,n,0));
             Reject(()=>compute.Dispatch(projection,body,Side.Custodians,false,source,source,visible,args,n,0));
+            Reject(()=>compute.Patch(poses,poses,visible,n,n));
+            Reject(()=>compute.Patch(poses,source,visible,n,n));
+            using (var updates=new GraphicsBuffer(structured,n,RidgeMetalPose.Bytes))
+            {
+                Reject(()=>compute.Patch(poses,updates,visible,n,n-1));
+                Reject(()=>compute.Patch(poses,updates,source,n,n));
+            }
             void Run(bool reflection)
             {
                 compute.Dispatch(projection,body,Side.Custodians,reflection,source,poses,visible,args,n,reflection ? bins : 0);
@@ -220,7 +227,7 @@ namespace Crossing.Editor
             Check(!decision.Boundary && (original.DirectMask & colors) != 0 && decision.Level < levels-1,
                 "Missing non-boundary LOD control.");
             Input WithBounds(Bounds bounds,RidgeProjectionJobs.Decision selection) =>
-                new(actorKey,bounds,1,levels,body.Policy.shadow,-1,-1,selection,default,false);
+                new(actorKey,body.Family,bounds,1,levels,body.Policy.shadow,-1,-1,selection,default,false);
             var sweep = projection.WorldBounds(center);
             var displaced = sweep;
             displaced.center += Vector3.right * primary.farClipPlane;

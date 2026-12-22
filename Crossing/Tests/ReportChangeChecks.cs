@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Buffers;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -133,6 +134,7 @@ internal static partial class NetworkChecks
 
         ReportPolicyChecks(first);
         ReceiveBuffers();
+        ResizedStorage(start,delta);
         return (game,first,second);
     }
 
@@ -285,6 +287,90 @@ internal static partial class NetworkChecks
                 "bad publication after reset");
         }
         Require(stream.Position == stream.Length && rx.Acknowledge == 4, "reset lost cursor");
+    }
+
+    private sealed class PacketPool : ArrayPool<byte>
+    {
+        private byte[]? buffer;
+        internal int Active,Allocated,Returns;
+        public override byte[] Rent(int minimumLength)
+        {
+            Require(Active==0,"overlapping envelope checkout");
+            Active++;
+            if(buffer==null || buffer.Length<minimumLength)
+            {
+                buffer=new byte[minimumLength+1];
+                Allocated++;
+            }
+            Array.Fill(buffer,byte.MaxValue);
+            return buffer;
+        }
+
+        public override void Return(byte[] array,bool clearArray=false)
+        {
+            Require(Active==1 && ReferenceEquals(array,buffer) && clearArray,"uncleared or foreign envelope");
+            Array.Clear(array,0,array.Length);
+            Active--;
+            Returns++;
+        }
+    }
+
+    private static void ResizedStorage(byte[] anchor,byte[] delta)
+    {
+        var pool=new PacketPool();
+        using var rx=new DuelTransport.Receiver(payloads:pool);
+        DuelView Open(byte[] bytes)
+        {
+            using var input=new BinaryReader(new ShortReads(bytes));
+            Require(input.ReadByte()==DuelTransport.Gzip,"missing gzip control");
+            return rx.Unpack(input,null,out _);
+        }
+        for(int attempt=0;attempt<2;attempt++)
+        {
+            try { Open(anchor[..^1]); throw new InvalidOperationException("truncated envelope used padding"); }
+            catch(EndOfStreamException) { }
+            Require(rx.Acknowledge==0 && pool.Active==0,"failed envelope retained bytes or advanced history");
+        }
+        var first=Open(anchor);
+        Require(pool.Allocated==1 && pool.Returns==3 && pool.Active==0 && rx.Acknowledge==1,
+            "envelope storage grew on retry");
+        try
+        {
+            using var shortInput=new BinaryReader(new ShortReads(delta[..^1]));
+            Require(shortInput.ReadByte()==DuelTransport.Changes,"missing patch control");
+            rx.Update(shortInput,first);
+            throw new InvalidOperationException("truncated patch applied");
+        }
+        catch(EndOfStreamException) { }
+        using var retry=new BinaryReader(new ShortReads(delta));
+        Require(rx.Acknowledge==1 && retry.ReadByte()==DuelTransport.Changes &&
+            rx.Update(retry,first)!=null && rx.Acknowledge==2 && pool.Returns==3,
+            "failed patch displaced a retained reference or borrowed an envelope");
+        rx.Dispose();
+        Require(rx.Acknowledge==0,"closed receiver retained a private reference");
+
+        var history=new ReportHistory();
+        int depth=history.Depth;
+        // Alternating adjacent lengths defeat a single mutable spare at
+        // even depth. Probe exact sizes, zeroed returns and the warm count.
+        int warm=0;
+        for(int i=1;i<=4*depth;i++)
+        {
+            int n=sizeof(long)+(i&1);
+            var raw=history.Take(n);
+            Require(raw.Length==n && Array.TrueForAll(raw,b=>b==0),"stale receiver padding or private bytes");
+            Array.Fill(raw,(byte)i);
+            history.Retain(i,n,raw);
+            if(i==2*depth) warm=history.Allocations;
+            if(i>depth)
+                Require(history.Find(i-depth)==null && history.Find(i-depth+1)?[0]==(byte)(i-depth+1),
+                    "delayed reader lost or retained the wrong reference");
+        }
+        var last=history.Find(4*depth)!;
+        Require(history.Allocations==warm && history.SpareBytes>0,"repeated resize still allocated a body");
+        history.Clear();
+        Require(history.SpareBytes==0 && Array.TrueForAll(last,b=>b==0),"stale private history survived recovery");
+        Console.WriteLine($"PASS alternating report lengths, {warm} arrays across {4*depth} deliveries, short retry and reset");
     }
 
     private sealed class ShortReads : MemoryStream

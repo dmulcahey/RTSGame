@@ -225,25 +225,44 @@ namespace Crossing
                 arrivals.Clear();
                 links.Clear();
                 int moving=0;
+                if(Count==0) return moving;
+                var x=Hot.X;
+                var y=Hot.Y;
+                var speeds=Hot.Speed;
+                var health=Hot.Health;
+                var states=Hot.State;
+                var escorts=Hot.EscortId;
+                var receivers=Hot.Receiver;
+                Span<int> slots=plans==null ? default : plans.Slots;
                 // Prepend in reverse so the first eligible guard to wake
                 // is still the first in roster order, independent of Tick.
                 for(int i=Count-1;i>=0;i--)
                 {
                     int row=Hot.RosterRow(i);
+                    var state=states[row];
                     if(!origins.IsEmpty)
                     {
-                        origins[i]=(Hot.X[row],Hot.Y[row]);
+                        origins[i]=(x[row],y[row]);
                         var actor=Hot.At(row);
-                        if(actor.Path?.Count>0)
+                        var path=actor.Path;
+                        bool routed=path?.Count>0;
+                        if(routed) ++moving;
+                        if(plans!=null)
                         {
-                            ++moving;
-                            if(plans!=null && actor.Speed>0 && actor.Health>0 && !RidgeStats.Marine(actor.Kind))
-                                plans.Add(i,actor,actor.Path.Peek());
+                            // An empty path can finish a move, land a ferry
+                            // or be resumed by the northern safety review.
+                            // Earlier escort checks only wake a guard's
+                            // future steering. No slot gains a path here
+                            // from another actor's movement.
+                            int slot=routed || state==Work.Move || state==Work.Land || actor.RouteHeld ? -1 : 0;
+                            if(routed && speeds[row]>0 && health[row]>0 && !RidgeStats.Marine(actor.Kind))
+                                slot=plans.Add(i,actor,speeds[row],path!.Peek());
+                            slots[i]=slot;
                         }
                     }
-                    int guard=Hot.EscortId[row];
+                    int guard=escorts[row];
                     if(guard>0) Link(screens,guard,i);
-                    if(Hot.State[row]==Work.Board && Hot.Receiver[row]>0) Link(arrivals,Hot.Receiver[row],i);
+                    if(state==Work.Board && receivers[row]>0) Link(arrivals,receivers[row],i);
                 }
                 return moving;
             }

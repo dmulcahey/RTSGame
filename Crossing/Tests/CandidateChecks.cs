@@ -959,6 +959,72 @@ namespace Crossing
                 throw new InvalidOperationException("Warmed detour scratch allocated storage");
         }
 
+        // Test-only synchronous trace. Keep instrumentation outside match state
+        // and never collect another world's visits on this thread.
+        private static class TravelTrace
+        {
+            [ThreadStatic] internal static Duel? Owner;
+            [ThreadStatic] internal static System.Collections.Generic.List<int>? Visits;
+        }
+        partial void VisitingTravel(int index)
+        {
+            if(ReferenceEquals(TravelTrace.Owner,this)) TravelTrace.Visits!.Add(index);
+        }
+
+        internal void CheckRotatingTravel()
+        {
+            units.Clear();
+            int count=CandidateGrid.MinRoster+1;
+            var mover=RidgeAdd(0,Hull.Worker,(0,0));
+            while(units.Count<count-2) RidgeAdd(1,Hull.Worker,(0,0));
+            var landing=RidgeAdd(0,Hull.Ferry,(0,0));
+            var held=RidgeAdd(0,Hull.Worker,(0,0));
+            var scout=RidgeAdd(0,Hull.Scout,(0,0));
+            // Compact the physical rows. The final scout now lives near
+            // the start of the packed columns but retains the final turn.
+            units.Remove(units[1]);
+            Tick=count-2;
+            mover.SetPath(new());
+            mover.Path!.Push((mover.MapX,mover.MapY));
+            mover.State=Work.Move;
+            landing.State=Work.Land;
+            held.RouteHeld=true;
+            scout.State=Work.Move;
+            void Visit(params int[] expected)
+            {
+                var visits=new System.Collections.Generic.List<int>();
+                if(TravelTrace.Owner!=null) throw new InvalidOperationException("Nested travel trace");
+                EnterPhase(RidgePhase.Travel);
+                TravelTrace.Owner=this;
+                TravelTrace.Visits=visits;
+                try { RidgeTravel(); }
+                finally
+                {
+                    TravelTrace.Visits=null;
+                    TravelTrace.Owner=null;
+                    EnterPhase(RidgePhase.Idle);
+                }
+                if(!visits.SequenceEqual(expected))
+                    throw new InvalidOperationException("Lost rotating order or visited idle travel rows");
+                Tick++;
+            }
+            Visit(count-2,count-1,0,count-3);
+            if(scout.State!=Work.Idle || landing.State!=Work.Idle || mover.State!=Work.Idle ||
+                mover.Path!.Count!=0 || !held.RouteHeld)
+                throw new InvalidOperationException("Skipped a pathless arrival, held job or final turn");
+            held.RouteHeld=false;
+            Visit();
+            int speed=mover.Speed;
+            mover.Speed=0;
+            mover.Path!.Push((mover.MapX,mover.MapY));
+            Visit(0);
+            if(mover.Path!.Count!=1) throw new InvalidOperationException("Immobile path advanced");
+            mover.Speed=speed;
+            Visit(0);
+            if(mover.Path!.Count!=0) throw new InvalidOperationException("Restored movement never resumed");
+            Visit();
+        }
+
         // Two ramp walkers in reverse host order, plus a field actor.
         // Cross the 32 by 32 summary boundary, then the legal last slot.
         internal void CheckRampRows()
@@ -2023,6 +2089,7 @@ namespace Crossing
                 CapacityGame().CheckCandidateCells();
                 CapacityGame().CheckBookingChanges();
                 MarchingField(RidgeConfig.Standard,false).CheckMarchBounds();
+                MarchingField(RidgeConfig.Standard,false).CheckRotatingTravel();
                 MarchingField(RidgeConfig.Standard,false).CheckRampRows();
                 SensorTrace();
                 SensorChecks();

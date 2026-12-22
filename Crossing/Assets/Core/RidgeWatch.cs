@@ -258,7 +258,25 @@ namespace Crossing
         // Bound a grant by the existing focus-loss allowance. Carry every
         // fractional tick and any work still due across rate changes.
         public const long MaxGap=250000;
-        private Publication? shown;
+        // Only the desk holds the displayed publication. The writer has
+        // finished copying or sharing its pages before offering a successor.
+        // Keep synchronous projection and replacement on the same side of
+        // the fence. Neither the recorder nor the UI receives this owner.
+        private readonly object presentation=new object();
+        private Publication? currentDisplay;
+        private Publication? shown
+        {
+            get => currentDisplay;
+            set
+            {
+                lock(presentation)
+                {
+                    var before=currentDisplay;
+                    currentDisplay=value;
+                    if(before!=value) before?.World.RetireDesk();
+                }
+            }
+        }
         private Func<int,Duel.WorldGeneration>? publish;
         private int requested=All;
         // The desk owns credit. Only the running task spends its bounded
@@ -444,7 +462,10 @@ namespace Crossing
 
         // All surveys update even when off screen. These reads must
         // leave the active perspective and its presentation cutoff untouched.
-        public DuelView Observe(int pov) => shown?.View(pov) ?? lens.Observe(game,pov);
+        public DuelView Observe(int pov)
+        {
+            lock(presentation) return shown?.View(pov) ?? lens.Observe(game,pov);
+        }
 
         // Synchronous reads have no pending writer. A seek may install
         // another Duel even at the same tick. Its ReportIdentity forces a
@@ -459,6 +480,7 @@ namespace Crossing
                 if(full && !match.CanWatch) throw new InvalidOperationException("This recording has no audience report.");
                 var world=new Duel.WorldGeneration(match,prior,false,full ? 0 : 1<<pov,full);
                 var report=world.View(pov);
+                prior?.RetireDesk();
                 prior=world;
                 return report;
             }
@@ -468,9 +490,12 @@ namespace Crossing
         public DuelView Display(int pov)
         {
             if(review!=null) return review.View(pov);
-            var display=shown==null ? lens.Read(game,pov) : lens.Cut(shown.View(pov),pov);
-            System.Threading.Volatile.Write(ref requested,pov);
-            return display;
+            lock(presentation)
+            {
+                var display=shown==null ? lens.Read(game,pov) : lens.Cut(shown.View(pov),pov);
+                System.Threading.Volatile.Write(ref requested,pov);
+                return display;
+            }
         }
 
         internal sealed class Lens

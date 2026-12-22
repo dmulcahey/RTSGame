@@ -42,12 +42,16 @@ class GraphicsReceipt(unittest.TestCase):
         data = dict(walker_snapshot(2, 1), Mode="verify", Dispatches=12, Commands=20, Witnesses=4,
                     VerifiedPositions=8,
                     Verified=4, Mismatches=0, Omissions=0, Frames=2, Enrolled=8, Readbacks=8,
-                    BytesUploaded=128, BytesRead=64, MainRendered=2, MirrorRendered=2,
+                    BytesRead=64, MainRendered=2, MirrorRendered=2,
                     MainCamera="main", MirrorCamera="river")
         graphics.witness(data, "verify")
+        reference = dict(walker_snapshot(0, 0), Mode="reference", ClockFrequency=0, UploadStrategy="")
+        graphics.witness(reference, "reference")
+        with self.assertRaisesRegex(ValueError, "reference"):
+            graphics.witness(dict(reference, PatchDispatches=1), "reference")
         for key, bad in (("Errors", 1), ("Pending", 1), ("Mode", "omit"), ("Witnesses", 3),
                          ("VerifiedPositions", 7), ("PositionMismatches", 1), ("ReleasedMirrors", 3),
-                         ("BytesRead", 0), ("Commands", 0), ("Dispatches", 1), ("Enrolled", True),
+                         ("BytesUploaded", 128), ("BytesRead", 0), ("Commands", 0), ("Dispatches", 1), ("Enrolled", True),
                          ("MainRendered", 0), ("MirrorCamera", "main"), ("Verified", 2)):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 graphics.witness(dict(data, **{key: bad}), "verify")
@@ -67,7 +71,8 @@ class GraphicsReceipt(unittest.TestCase):
         self.assertEqual((measured["Readbacks"], measured["NativeRows"], measured["NativeMirrors"]), (2, 16, 0))
         # An unchanged publication uses existing rows, with no extra transfers.
         quiet = dict(end, **{k:start[k] for k in ("NativeDirtyRows", "DirtyRanges", "BytesUploaded",
-                                                 "BytesCopied", "DensePublishes")}, StablePublishes=8)
+                                                 "BytesCopied", "DensePublishes", "SweepCalls", "SweepBytes")},
+                     StablePublishes=8, SharedPublishes=2, SharedInputBytes=8*64)
         self.assertEqual(graphics.residency(quiet, start)["BytesUploaded"], 0)
         for key in ("Readbacks", "NativeRows", "BytesUploaded", "BytesCopied", "DirtyRanges", "StablePublishes"):
             with self.subTest(key=key), self.assertRaises(ValueError):
@@ -76,6 +81,29 @@ class GraphicsReceipt(unittest.TestCase):
             graphics.residency(dict(end, NativeDirtyRows=None), start)
         with self.assertRaises(ValueError):
             graphics.residency(start, end)
+
+
+    def test_compact_uploads_require_indices_column_strides_and_drained_patch_pages(self):
+        from test_watch import walker_snapshot
+        # One patch per column. Only the sweep clears a retired slot.
+        one = dict(walker_snapshot(1, 1), NativeSelections=512, NativeRows=1024, NativeDirtyRows=8,
+                   DensePublishes=0, SparsePublishes=2, StablePublishes=0, DirtyRanges=5,
+                   PoseCalls=2, SweepCalls=3, PoseBytes=4*292, SweepBytes=4*68+64,
+                   BytesCopied=4*352, BytesUploaded=4*360+64, PatchRows=8, PatchIndexBytes=32,
+                   PatchCopyBytes=4*360, PatchDispatches=2, PatchObserved=2, PatchCompletedPages=1,
+                   PatchObservedTicks=100, PatchTicks=4)
+        self.assertEqual(graphics.residency(one)["ClockFrequency"], one["ClockFrequency"])
+        for key, bad in (("ClockFrequency", 0), ("ClockFrequency", True), ("UploadStrategy", "Merge"),
+                         ("PatchRows", 7), ("PatchCopyBytes", 1408), ("PatchIndexBytes", 28), ("PatchObserved", 1),
+                         ("PatchCompletedPages", 2), ("PatchObservedTicks", -1), ("SweepBytes", 272),
+                         ("NativeDirtyRows", 7), ("PoseCalls", 1), ("DirtyRanges", 4), ("SharedPublishes", 1),
+                         ("InputSeeds", 3), ("RepeatedPoseBytes", 1169), ("RepeatedDirtyRows", 9),
+                         ("Waits", 1), ("BytesUploaded", 1440), ("BytesCopied", 1440)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                graphics.residency(dict(one, **{key:bad}))
+        for key, bad in (("ClockFrequency", 1), ("UploadStrategy", "Merge")):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                graphics.residency(one, dict(walker_snapshot(0, 0), **{key:bad}))
 
 
 class MetalClock(unittest.TestCase):

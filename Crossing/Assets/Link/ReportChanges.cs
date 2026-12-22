@@ -154,22 +154,57 @@ namespace Crossing
         internal ReportHistory(ReportPolicy? policy = null) =>
             entries = new (long, ReportImage?, int)[(policy ?? ReportPolicy.Standard).Depth];
         private int retained;
-        private byte[]? spare;
+        // Released receiver arrays stay private to this connection. Keep a
+        // bounded set of exact sizes so alternating shapes do not repeatedly
+        // discard the only useful spare. They share the history byte ceiling.
+        private readonly System.Collections.Generic.List<byte[]> spares=new();
+        private int spareBytes;
+        internal int Allocations { get; private set; }
+        internal int SpareBytes => spareBytes;
+
+        private void Trim(int reserved)
+        {
+            while(spares.Count!=0 && (spares.Count>=Depth || spareBytes>DuelTransport.MaxReport-retained-reserved))
+            {
+                spareBytes-=spares[0].Length;
+                spares.RemoveAt(0);
+            }
+        }
+
+        internal void Discard(byte[] bytes)
+        {
+            Array.Clear(bytes,0,bytes.Length);
+            StoreCleared(bytes);
+        }
+
+        private void StoreCleared(byte[] bytes)
+        {
+            if(bytes.Length>DuelTransport.MaxReport-retained) return;
+            Trim(bytes.Length);
+            spares.Add(bytes);
+            spareBytes+=bytes.Length;
+        }
 
         internal void Clear()
         {
-            foreach(var entry in entries) entry.Image?.Release();
-            Array.Clear(entries,0,entries.Length);
-            retained = 0;
-            spare = null;
+            for(int i=0;i<Depth;i++) Remove(i);
+            spares.Clear();
+            spareBytes=0;
         }
 
         internal byte[] Take(int length)
         {
             if (length <= 0 || length > DuelTransport.MaxReport) throw new InvalidDataException();
-            var bytes = spare;
-            spare = null;
-            return bytes != null && bytes.Length == length ? bytes : new byte[length];
+            for(int i=spares.Count-1;i>=0;i--)
+                if(spares[i].Length==length)
+                {
+                    var bytes=spares[i];
+                    spares.RemoveAt(i);
+                    spareBytes-=length;
+                    return bytes;
+                }
+            Allocations++;
+            return new byte[length];
         }
 
         internal byte[]? Find(long revision) => FindImage(revision,out _)?.Raw;
@@ -191,6 +226,7 @@ namespace Crossing
             retained-=image.Length;
             entries[index]=default;
             image.Release();
+            if(image.Raw!=null) Array.Clear(image.Raw,0,image.Length);
             return image.Raw;
         }
 
@@ -211,6 +247,7 @@ namespace Crossing
                 if (displaced == null || retired?.Length == length) displaced = retired;
             }
             retained+=length;
+            if(spareBytes>DuelTransport.MaxReport-retained) Trim(0);
             return displaced;
         }
 
@@ -218,17 +255,15 @@ namespace Crossing
         {
             MakeRoom(revision,image.Length);
             entries[revision%Depth]=(revision,image.Retain(),budget);
-            spare=null;
         }
 
         internal byte[] Retain(long revision, int length, byte[]? owned = null, int budget = 0)
         {
             if (owned != null && owned.Length != length) throw new InvalidDataException();
             var displaced=MakeRoom(revision,length);
-            var bytes = owned ?? (displaced?.Length == length ? displaced : new byte[length]);
+            var bytes = owned ?? (displaced?.Length==length ? displaced : Take(length));
             entries[revision%Depth]=(revision,new ReportImage(bytes,length),budget);
-            spare = owned != null && displaced != null && displaced.Length <= DuelTransport.MaxReport - retained
-                ? displaced : null;
+            if(displaced!=null && displaced!=bytes) StoreCleared(displaced);
             return bytes;
         }
     }
@@ -430,43 +465,64 @@ namespace Crossing
             if (resize ? bytes<sizeof(int)+added : bytes<=Range) throw new InvalidDataException();
             byte[]? prior=history.Find(reference);
             if (prior!=null && prior.Length!=source) throw new InvalidDataException("Incorrect reference size.");
-            byte[] encoded=reader.ReadBytes(bytes);
-            if (encoded.Length!=bytes) throw new EndOfStreamException();
-            using var ranges=new BinaryReader(new MemoryStream(encoded,false));
-            int split=resize ? ranges.ReadInt32() : length;
-            if (split<0 || split>Math.Min(source,length)) throw new InvalidDataException();
-            // A missing reference is recoverable. Check the same layout either
-            // way. Every output byte comes from the named base or the patch,
-            // including when an exact-sized receiver buffer is recycled.
-            byte[]? raw=null;
-            if (prior!=null)
+            // The socket already has a bounded buffered reader. Consume each
+            // canonical run directly into an unpublished, exact length image.
+            // A missing base must still consume and validate the entire patch.
+            int split=resize ? reader.ReadInt32() : length;
+            if(split<0 || split>Math.Min(source,length)) throw new InvalidDataException();
+            byte[]? raw=prior==null ? null : history.Take(length);
+            try
             {
-                raw=history.Take(length);
-                prior.AsSpan(0,split).CopyTo(raw);
-                if (resize)
+                if(prior!=null)
                 {
-                    encoded.AsSpan(sizeof(int),added).CopyTo(raw.AsSpan(split));
-                    prior.AsSpan(split+removed).CopyTo(raw.AsSpan(split+added));
+                    prior.AsSpan(0,split).CopyTo(raw);
+                    if(resize) prior.AsSpan(split+removed).CopyTo(raw.AsSpan(split+added));
                 }
+                if(resize)
+                {
+                    Transfer(reader,raw,split,added);
+                    bytes-=sizeof(int)+added;
+                }
+                int end=0;
+                while(bytes!=0)
+                {
+                    if(bytes<=Range) throw new InvalidDataException();
+                    int start=reader.ReadInt32(), count=reader.ReadUInt16();
+                    if(start<end || count==0 || start>length-count || count>bytes-Range ||
+                        start<split+added && start+count>split) throw new InvalidDataException();
+                    Transfer(reader,raw,start,count);
+                    bytes-=Range+count;
+                    end=start+count;
+                }
+                return raw;
             }
-            if (resize)
+            catch
             {
-                ranges.BaseStream.Position+=added;
-                bytes-=sizeof(int)+added;
+                if(raw!=null) history.Discard(raw);
+                throw;
             }
-            int end=0;
-            while (bytes!=0)
+        }
+
+        private static void Transfer(BinaryReader reader,byte[]? raw,int start,int count)
+        {
+            if(raw==null)
             {
-                if (bytes<=Range) throw new InvalidDataException();
-                int start=ranges.ReadInt32(), count=ranges.ReadUInt16();
-                if (start<end || count==0 || start>length-count || count>bytes-Range ||
-                    start<split+added && start+count>split) throw new InvalidDataException();
-                if (raw == null) ranges.BaseStream.Position += count;
-                else if (ranges.Read(raw,start,count)!=count) throw new EndOfStreamException();
-                bytes-=Range+count;
-                end=start+count;
+                Span<byte> skip=stackalloc byte[byte.MaxValue+1];
+                while(count!=0)
+                {
+                    int got=reader.Read(skip.Slice(0,Math.Min(count,skip.Length)));
+                    if(got==0) throw new EndOfStreamException();
+                    count-=got;
+                }
+                return;
             }
-            return raw;
+            while(count!=0)
+            {
+                int got=reader.Read(raw,start,count);
+                if(got==0) throw new EndOfStreamException();
+                start+=got;
+                count-=got;
+            }
         }
 
         public void Dispose()

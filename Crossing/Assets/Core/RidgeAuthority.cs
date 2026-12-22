@@ -347,6 +347,8 @@ namespace Crossing
             // reject distant clusters before opening any individual ray.
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
             internal (long Touched,long Scanned,long Candidates,long Pruned) Regions;
+            internal long PointClearBytes,PointFullClearBytes,PointVisitBytes;
+            internal int PointDenseClears,PointSparseClears;
 #endif
             private struct EyeGroup
             {
@@ -442,7 +444,10 @@ namespace Crossing
 #endif
                 // A nonnegative mask indexes only initialized witness slots.
                 // Never a grant or a retained contact. BuildKnowledge resets all rays.
-                internal int Rows;
+                internal int Rows,SelectedWords;
+                // Validity is word-owned by the same job as the targets.
+                // A reset need not write an int sentinel for every actor.
+                internal readonly PhaseColumn<uint> Valid=new(ColumnUse.Knowledge,bits:true);
                 internal readonly PhaseColumn<ulong> CheckedAt=new(ColumnUse.Knowledge);
                 internal readonly PhaseColumn<int> Detected=new(ColumnUse.Knowledge);
                 internal readonly PhaseColumn<int> Witnesses=new(ColumnUse.Knowledge);
@@ -490,18 +495,18 @@ namespace Crossing
                 pass.Grouped.Reserve(game,checked(2*CandidateWords(cells))).Clear();
                 if(sight<=(long)SightTiles.Radius*Pitch) pass.Tiles.Reserve(game,checked(cells*seats));
                 var changesBySeat=pass.Updates.Reserve(game,checked(Words*seats));
-                changesBySeat.Clear();
                 pass.CellOwners.Reserve(game,cells);
                 pass.Groups.Reserve(game,checked(cells*seats));
                 pass.Slots.Reserve(game,count);
                 pass.Used=0;
                 var eligible=pass.Points.Reserve(game,CandidateWords(count));
-                var physical=pass.Detected.Reserve(game,count);
+                pass.Valid.Reserve(game,eligible.Length);
+                pass.Detected.Reserve(game,count);
                 pass.CheckedAt.Reserve(game,count);
                 pass.Witnesses.Reserve(game,checked(count*seats));
                 if(pass.Rows!=count)
                 {
-                    physical.Fill(-1);
+                    ResetWitnesses(pass);
                     pass.Rows=count;
                 }
 
@@ -524,6 +529,7 @@ namespace Crossing
                 var batches=pass.Batches.Rows;
                 // The writer owns concealment and lazily populated spatial
                 // tables. Freeze the union once, only for selected point cells.
+                pass.SelectedWords=0;
                 foreach(var range in batches)
                 {
                     uint words=range.Words;
@@ -544,11 +550,13 @@ namespace Crossing
                             CoverCell(game,cut,window.C,window.R,viewers,inputs,index.Generation);
                         }
                         eligible[word]=mask;
+                        pass.SelectedWords++;
                     }
                 }
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 pass.Work.Reserve(game,batches.Length);
 #endif
+                ClearPointRows(pass);
                 if(batches.Length==1) ResolvePoints(0);
                 else if(batches.Length>1)
                     RidgePreparation.Run(batches.Length,pass.Resolve??=ResolvePoints,pass.Reset??=DiscardPoints,PreparationSite.Targets);
@@ -556,6 +564,9 @@ namespace Crossing
                 // Each job owns whole target words. Different jobs can
                 // contribute to the same summary or root, so publish those
                 // two levels in ascending block order after the join.
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                PointVisitBytes+=(long)pass.SelectedWords*seats*sizeof(uint);
+#endif
                 for(int block=0;block<batches.Length;block++)
                 {
                     var range=batches[block];
@@ -582,6 +593,7 @@ namespace Crossing
                 }
 #if CROSSING_SPATIAL_SHADOW
                 var rows=new CandidateRows(selection,count);
+                var physical=pass.Detected.Span;
                 for(int i=rows.Next();i>=0;i=rows.Next())
                 {
                     if(physical[i]<0) continue;
@@ -596,14 +608,55 @@ namespace Crossing
 #endif
             }
 
+            private void ResetWitnesses(PointWorkspace pass)
+            {
+                var valid=pass.Valid.Span.Slice(0,CandidateWords(positionCount));
+                valid.Clear();
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                PointClearBytes+=valid.Length*sizeof(uint);
+                PointFullClearBytes+=positionCount*sizeof(int);
+#endif
+            }
+
+            // Jobs OR only selected words. At the join, those same words
+            // alone publish a fresh header. CandidateRows cannot reach stale
+            // payload outside that header, even after a seat stride change.
+            private void ClearPointRows(PointWorkspace pass)
+            {
+                int seats=owner.SeatCount;
+                var output=pass.Updates.Span.Slice(0,checked(Words*seats));
+                bool dense=pass.SelectedWords==Words-summary;
+                if(dense) output.Clear();
+                else
+                {
+                    for(int offset=0;offset<output.Length;offset+=Words)
+                        output.Slice(offset,summary).Clear();
+                    foreach(var batch in pass.Batches.Rows)
+                    {
+                        uint mask=batch.Words;
+                        while(mask!=0)
+                        {
+                            int index=summary+(batch.Start>>5)+RidgeBits.TakeBit(ref mask);
+                            for(;index<output.Length;index+=Words) output[index]=0;
+                        }
+                    }
+                }
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                PointClearBytes+=(long)(summary+pass.SelectedWords)*seats*sizeof(uint);
+                PointFullClearBytes+=output.Length*sizeof(uint);
+                if(dense) PointDenseClears++;
+                else PointSparseClears++;
+#endif
+            }
+
             // Failed work may have partially changed witnesses. Retire every
             // hint before the ordered retry. No knowledge page has been touched.
             partial void AfterPointBlock(int block);
             private void DiscardPoints()
             {
                 var pass=points!;
-                pass.Detected.Span.Fill(-1);
-                pass.Updates.Span.Clear();
+                ResetWitnesses(pass);
+                ClearPointRows(pass);
             }
 
             private void ResolvePoints(int block)
@@ -620,6 +673,7 @@ namespace Crossing
                 int length=Math.Min(WindowGroup.Size,positionCount-range.Start);
                 var cut=new PointCut(this,pass,hints.Span.Slice(range.Start,length));
                 var physical=pass.Detected.Span;
+                var valid=pass.Valid.Span;
                 var checkedAt=pass.CheckedAt.Span;
                 var changesBySeat=pass.Updates.Span;
                 var eligible=pass.Points.Span;
@@ -632,6 +686,7 @@ namespace Crossing
                 {
                     int word=(range.Start>>5)+RidgeBits.TakeBit(ref words);
                     uint bits=selection[summary+word],mask=eligible[word];
+                    uint known=valid[word];
                     while(bits!=0)
                     {
                         int i=(word<<5)+RidgeBits.TakeBit(ref bits);
@@ -656,7 +711,7 @@ namespace Crossing
                             ulong mark=1UL<<(i%PublicationWidth);
                             for(int seat=0;seat<seats;seat++) if((members[seat]&mark)!=0) previous|=1<<seat;
                             int direct=viewers[eye.Seat];
-                            int prior=Math.Max(0,physical[i]);
+                            int prior=(known&bit)==0 ? 0 : Math.Max(0,physical[i]);
                             // A stationary hidden point cannot be disclosed by an
                             // unchanged origin. Changed permissions, terrain or
                             // rules already force the affected viewer to rebuild.
@@ -673,6 +728,7 @@ namespace Crossing
                             changesBySeat[start+summary+word]|=bit;
                         }
                     }
+                    if((mask&~known)!=0) valid[word]=known|mask;
                 }
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 pass.Work[block]=work;
@@ -1393,7 +1449,7 @@ namespace Crossing
                 if(!full && !roster)
                 {
                     var dirty=hot.KnowledgeDirty;
-                    for(int k=0;k<dirty.Length;k++)
+                    foreach(int k in hot.KnowledgeWords)
                     {
                         uint bits=dirty[k];
                         while(bits!=0)

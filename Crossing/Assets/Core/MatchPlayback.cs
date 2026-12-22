@@ -99,7 +99,11 @@ namespace Crossing
         }
 
         internal int InputTick(int index) => inputs[index].Tick;
-        internal MatchInput Input(int index) => packed ? MatchRecording.ReplayInput(inputs,index) : inputs[index];
+        // Decision data belongs to this prefix. Only the bounded reader
+        // below interprets the live journal's packed representation.
+        internal MatchInput Input(int index) => inputs[index];
+        internal void LoadDecision(int index,Duel game,MatchRecording.DecisionReader reader) =>
+            reader.Load(game,inputs,index,packed);
 
         internal int Position(int tick,bool beforeOrders=false)
         {
@@ -412,6 +416,7 @@ namespace Crossing
     {
         private MatchTimeline match;
         private int nextMark;
+        internal MatchRecording.DecisionReader? Decisions { get; private set; }
         private bool ready;
         private Duel game = null!;
         private readonly IActorAllocator? storage;
@@ -552,7 +557,7 @@ namespace Crossing
                     switch (item.Origin)
                     {
                         case InputOrigin.Decision:
-                            game.LoadOpponent(item.Seat, item.Data!);
+                            match.LoadDecision(Applied,game,Decisions??=new MatchRecording.DecisionReader());
                             break;
                         case InputOrigin.IdleStep:
                             game.Step();

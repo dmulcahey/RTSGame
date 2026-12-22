@@ -82,7 +82,8 @@ namespace Crossing
             internal RidgePreparation.Sample Schedule;
             partial void Joined() => Schedule=RidgePreparation.Last;
             internal bool Retired => !active && seats.Count==0 && Scouts.Retired && work.All(item=>item==null ||
-                item.Input.Rules==null && item.Plan==null && item.Reactions==0 && !item.Ready);
+                item.Input.Rules==null && item.Plan==null && item.Reactions==0 && !item.Ready &&
+                item.Selection.Retired && item.Scratch.Roles.Retired);
 
             partial void Prepared(int seat,Work item) => Inspect?.Invoke(seat,item);
             partial void Discarded()
@@ -90,7 +91,7 @@ namespace Crossing
                 foreach(int seat in seats.Rows)
                 {
                     var item=work[seat]!;
-                    if(item.Plan!=null || item.Reactions!=0 || item.Ready)
+                    if(item.Plan!=null || item.Reactions!=0 || item.Ready || !item.Scratch.Roles.Retired)
                         throw new Exception("Partial controller retained a result before retry");
                 }
                 Discards++;
@@ -101,12 +102,13 @@ namespace Crossing
         {
             internal readonly GridAllocator Storage=new();
             internal bool ShortPick;
-            internal int Picks;
+            internal int Picks,Supplies;
             public IActorList<T> AllocateList<T>(int capacity) where T:unmanaged =>
                 Storage.AllocateList<T>(capacity);
 
             public IActorColumn<T> Allocate<T>(int length,bool bits=false) where T:unmanaged
             {
+                if(typeof(T)==typeof(RidgeOpponent.SupplyRank)) Supplies++;
                 if(typeof(T)==typeof(RidgeOpponent.Pick))
                 {
                     Picks++;
@@ -141,7 +143,7 @@ namespace Crossing
                 var oracle=full[seat];
                 if(!RidgePreparation.InRange || !item.Ready || !SameController(item.Input,oracle))
                     throw new Exception($"Wrong worker input for controller {seat}");
-                held[seat]=item.Input;
+                held[seat]=item.Input.Retain();
                 int count=item.Plan?.PreparedPicks ?? item.Reactions;
                 if(item.Plan!=null)
                 {
@@ -251,7 +253,7 @@ namespace Crossing
         internal (int Batches,int Hints,int Revisions) CheckScoutScratch(bool serial)
         {
             var batch=controllerScratch.Scouts;
-            if(!batch.Retired) throw new Exception("Scout orders escaped their lease");
+            if(!controllerScratch.Retired) throw new Exception("A scout cut retained commands or private contacts");
             batch.Serial=serial;
             // Poison the retired goal, including its cached-miss flag. A
             // legal change of sight or a different seat must not see it.
@@ -259,21 +261,91 @@ namespace Crossing
             return (batch.Batches,batch.Hints,batch.Revisions);
         }
 
+        private sealed partial class ControllerSelection
+        {
+            internal bool Retired => current==null && used==0 && marked==0 && !retained &&
+                Rows.All(c=>c==null) && History.All(p=>p.Cues==null && p.Members==0);
+        }
+
+        private sealed partial class RidgeOpponent
+        {
+            internal sealed partial class RoleArena
+            {
+                internal bool Retired => !active && rows.All(group=>group==null || group.All(c=>c==null));
+                internal Contact[]?[] Snapshot => (Contact[]?[])rows.Clone();
+            }
+        }
+
+        internal void CheckPlanningStorage()
+        {
+            var full=View(0);
+            var selection=new ControllerSelection();
+            var scratch=controllerScratch.Single;
+            selection.Begin(full,full.Contacts.Length-1,0);
+            var small=selection.Rows;
+            selection.End();
+            Contact[]?[] Prepare(ControllerInput input)
+            {
+                if(input.Patrol || !SameController(input,full))
+                    throw new Exception("Changed controller membership at a planning boundary");
+                scratch.Begin(this,input);
+                try
+                {
+                    using var plan=new RidgeOpponent.Decision(input.Rules,null,scratch);
+                    using var reference=new RidgeOpponent.Decision(input.Rules,null);
+                    if(!reference.Team.SequenceEqual(plan.Team) || !reference.Seen.SequenceEqual(plan.Seen) ||
+                        !reference.Workers.SequenceEqual(plan.Workers) || !reference.Guns.SequenceEqual(plan.Guns) ||
+                        !reference.Army.SequenceEqual(plan.Army) || !reference.Scouts.SequenceEqual(plan.Scouts) ||
+                        !reference.Producers.SequenceEqual(plan.Producers))
+                        throw new Exception("A reused planning role changed actor order");
+                    return scratch.Roles.Snapshot;
+                }
+                finally { scratch.End(); }
+            }
+            var first=ControllerView(0,selection:selection);
+            var rows=selection.Rows;
+            var history=selection.History;
+            var cold=Prepare(first);
+            if(rows==small || rows.Length<full.Contacts.Length || !scratch.Roles.Retired)
+                throw new Exception("Short controller storage survived growth or retained a role");
+            try { selection.Begin(full,0,0); throw new Exception("Overlapping controller selection accepted"); }
+            catch(InvalidOperationException) { }
+            selection.End();
+            if(!selection.Retired) throw new Exception("A released controller retained a private reference");
+            var second=ControllerView(0,selection:selection);
+            try { _=first.Rules; throw new Exception("Expired controller saw a later selection"); }
+            catch(InvalidOperationException) { }
+            try { first.Retain(); throw new Exception("Expired controller stole a later selection"); }
+            catch(InvalidOperationException) { }
+            var warm=Prepare(second);
+            if(rows!=selection.Rows || history!=selection.History || !cold.SequenceEqual(warm))
+                throw new Exception("A warm selection or role rebuilt an unchanged buffer");
+            selection.End();
+            if(!selection.Retired || !scratch.Roles.Retired) throw new Exception("Warm storage was not retired");
+            Console.WriteLine($"Reused controller rows={full.Contacts.Length}, role slots={warm.Sum(group=>group!.Length)}");
+        }
+
         internal void CheckControllerReacquisition(int seat,Contact origin)
         {
             var before=View(seat);
             var observed=before.ReportedContact(origin.Id)!;
-            var held=ControllerView(seat);
+            var selection=new ControllerSelection();
+            var held=ControllerView(seat,selection:selection).Retain();
+            selection.End();
             StageReach(origin.Id,(origin.X,origin.Y));
-            var lost=ControllerView(seat);
+            var lost=ControllerView(seat,selection:selection).Retain();
+            selection.End();
             var gap=View(seat);
             StageReach(origin.Id,(observed.X,observed.Y));
-            var current=ControllerView(seat);
+            var current=ControllerView(seat,selection:selection);
             var after=View(seat);
             if(lost.Rules.ReportedContact(origin.Id)!=null || after.ReportedContact(origin.Id) is not Contact seen ||
                 seen.SameSighting(observed) || !SameController(held,before) || !SameController(lost,gap) ||
                 !SameController(current,after) || SameController(held,after))
                 throw new Exception("A held controller crossed a same-tick loss or reacquisition");
+            selection.End();
+            if(!selection.Retired || !SameController(held,before) || !SameController(lost,gap))
+                throw new Exception("Selection retirement invalidated a retained disclosure");
         }
 
         internal void CheckControllerInputs()
@@ -332,6 +404,8 @@ namespace Crossing
         {
             int sight=GridField("Scout.sightMm");
             var field=RidgeConfig.WorldSetting(sight);
+            int speed=GridField("Worker.speedMm");
+            var haul=RidgeConfig.WorldSetting(speed);
             int interval=RidgeConfig.WorldSetting(GridField("thinkTicks")).Min;
             var rules=CapacityRules(("thinkTicks",interval),("capacity",2*RidgeCapacity.InitialMobile));
             var map=RidgeMap.Generate(ScenarioRules.DefaultSeed,false).WithFrontier(true,true).WithWilds();
@@ -348,9 +422,18 @@ namespace Crossing
             using(var log=Scenario.Record(game,watch:true))
             using(var reference=Scenario.Record(serial,watch:true))
             {
-                int compared=0,first=0;
+                game.CheckPlanningStorage();
+                int compared=0,first=0,firstSupplies=0;
                 byte[]? moved=null;
-                foreach(int value in new[]{rules[sight],field.Max,field.Min,rules[sight]})
+                // The starting speed can equal the upper limit. Plan at
+                // the adjacent legal value before restoring the opening
+                // settings, so the final change must be a real edit.
+                int adjacent=haul.Max-haul.Step;
+                if(adjacent==rules[speed]) adjacent=haul.Min+haul.Step;
+                int firstSpeed=rules[speed]==haul.Min ? haul.Max : haul.Min;
+                int secondSpeed=firstSpeed==haul.Min ? haul.Max : haul.Min;
+                foreach(var (value,velocity) in new[]{(rules[sight],rules[speed]),(field.Max,firstSpeed),
+                    (field.Min,secondSpeed),(field.Max,adjacent),(rules[sight],rules[speed])})
                 {
                     if(compared!=0)
                     {
@@ -362,9 +445,23 @@ namespace Crossing
                             var before=side.SaveState();
                             Require(!side.Apply(0,edit) && before.SequenceEqual(side.SaveState()),
                                 "Stale sight edit changed a prepared match");
+                            int prior=side.Config[speed],revision=side.ConfigRevision;
+                            Require(prior!=velocity && side.Apply(0,new Directive(Maneuver.Tune,speed,velocity,revision)) &&
+                                side.ConfigRevision==revision+1 && side.Config[speed]==velocity,
+                                $"Worker speed edit {prior} to {velocity} failed at tick {side.Tick}, revision {revision}");
+                            // The type edit already reset any scoped speed.
+                            // A fresh revision alone cannot make a repeat valid.
+                            before=side.SaveState();
+                            int fresh=side.ConfigRevision;
+                            Require(!side.Apply(0,new Directive(Maneuver.Tune,speed,velocity,fresh)) &&
+                                before.SequenceEqual(side.SaveState()),"Repeated worker speed changed the match");
+                            int outside=velocity==haul.Min ? haul.Min-haul.Step : haul.Max+haul.Step;
+                            Require(!side.Apply(0,new Directive(Maneuver.Tune,speed,outside,fresh)) &&
+                                before.SequenceEqual(side.SaveState()),$"Invalid worker speed {outside} changed the match");
                         }
                     }
-                    Require(rules.PlanDue(game.Tick) && game.Config[sight]==value,"Missed scout planning boundary");
+                    Require(rules.PlanDue(game.Tick) && game.Config[sight]==value && game.Config[speed]==velocity,
+                        "Missed planning boundary or live sight and haul settings");
                     bool reverse=value==field.Min;
                     game.WatchTick(reverse);
                     serial.WatchTick(reverse);
@@ -376,7 +473,15 @@ namespace Crossing
                     for(int seat=0;seat<game.SeatCount;seat++)
                         Require(ObservationBytes(game.View(seat)).SequenceEqual(ObservationBytes(serial.View(seat))),
                             "Prepared route changed private disclosure");
-                    if(compared==0) { moved=game.SaveState(); first=game.Tick; }
+                    if(compared==0)
+                    {
+                        moved=game.SaveState();
+                        first=game.Tick;
+                        firstSupplies=allocator.Supplies;
+                        if(game.View(0).Layout.FreePlacement)
+                            Require(firstSupplies>0,"Supply ranks bypassed the planning allocator");
+                    }
+                    else Require(firstSupplies==allocator.Supplies,"Worker edits rebuilt the supply buffers");
                     compared=log.InputCount;
                     game.CheckScoutScratch(false);
                 }

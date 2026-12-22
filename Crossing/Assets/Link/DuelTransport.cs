@@ -448,7 +448,7 @@ namespace Crossing
                 control != view.ControlMask || retired != view.EffectsThrough;
         }
 
-        internal sealed class Receiver
+        internal sealed class Receiver : IDisposable
         {
             internal int Epoch { get; private set; }
             internal long Revision { get; private set; }
@@ -456,8 +456,10 @@ namespace Crossing
             private readonly ReportHistory history;
             private readonly bool updates;
 
-            internal Receiver(ReportPolicy? policy = null)
+            private readonly ArrayPool<byte> payloads;
+            internal Receiver(ReportPolicy? policy = null,ArrayPool<byte>? payloads=null)
             {
+                this.payloads=payloads??ArrayPool<byte>.Shared;
                 history = new ReportHistory(policy);
                 updates = (policy ?? ReportPolicy.Standard).Percent != 0;
             }
@@ -471,17 +473,14 @@ namespace Crossing
                 previous != null && ReferenceEquals(previous, published) &&
                 previous.Seat == viewer && !audience.Changed(previous);
             internal long Acknowledge => history.Find(Revision) == null ? 0 : Revision;
+            public void Dispose() => history.Clear();
 
             internal DuelView? Update(BinaryReader r, DuelView? previous)
             {
                 if (!updates || !CurrentAudience(previous)) throw new InvalidDataException();
                 var raw = ReportChanges.Apply(r,Epoch,viewer,Revision,history,out long next);
                 if (raw == null) { history.Clear(); return null; }
-                using var body = new BinaryReader(new MemoryStream(raw,false));
-                if (body.ReadByte()!=Report) throw new InvalidDataException();
-                var view = Read(body,previous,out _,true,next);
-                history.Retain(Revision,raw.Length,raw);
-                return view;
+                return Decode(raw,previous,out _,next);
             }
 
             internal DuelView Unpack(BinaryReader r, DuelView? previous,
@@ -490,24 +489,59 @@ namespace Crossing
                 int size = r.ReadInt32(), packed = r.ReadInt32();
                 if (size <= 0 || size > MaxReport || packed <= 0 || packed >= size)
                     throw new InvalidDataException();
-                byte[] payload = r.ReadBytes(packed);
-                if (payload.Length != packed) throw new EndOfStreamException();
-                using var input = new MemoryStream(payload, false);
-                using var zip = new GZipStream(input, CompressionMode.Decompress);
-                byte[] raw = history.Take(size);
-                int at = 0;
-                while (at < size)
+                // Only the compressed envelope is borrowed. The decoded
+                // image can outlive this call as a delayed reference.
+                var payload=payloads.Rent(packed);
+                byte[] raw;
+                try
                 {
-                    int count = zip.Read(raw, at, size - at);
-                    if (count == 0) throw new InvalidDataException();
-                    at += count;
+                    Fill(r.BaseStream,payload,packed,true);
+                    using var input=new MemoryStream(payload,0,packed,false);
+                    using var zip=new GZipStream(input,CompressionMode.Decompress);
+                    raw=history.Take(size);
+                    try
+                    {
+                        Fill(zip,raw,size);
+                        if(zip.ReadByte()!=-1) throw new InvalidDataException();
+                    }
+                    catch
+                    {
+                        history.Discard(raw);
+                        throw;
+                    }
                 }
-                if (zip.ReadByte() != -1) throw new InvalidDataException();
-                using var body = new BinaryReader(new MemoryStream(raw, false));
-                if (body.ReadByte() != Report) throw new InvalidDataException();
-                var report = Read(body, previous, out outcomes, true);
-                if (updates) history.Retain(Revision,raw.Length,raw);
-                return report;
+                finally { payloads.Return(payload,clearArray:true); }
+                return Decode(raw,previous,out outcomes,0);
+            }
+
+            private static void Fill(Stream source,byte[] target,int size,bool envelope=false)
+            {
+                for(int at=0;at<size;)
+                {
+                    int count=source.Read(target,at,size-at);
+                    if(count==0 && envelope) throw new EndOfStreamException();
+                    if(count==0) throw new InvalidDataException("Short compressed report.");
+                    at+=count;
+                }
+            }
+
+            private DuelView Decode(byte[] raw,DuelView? previous,
+                out (long Sequence,RidgeOrderResult Result)[] outcomes,long next)
+            {
+                try
+                {
+                    using var body=new BinaryReader(new MemoryStream(raw,false));
+                    if(body.ReadByte()!=Report) throw new InvalidDataException();
+                    var report=Read(body,previous,out outcomes,true,next);
+                    if(updates) history.Retain(Revision,raw.Length,raw);
+                    else history.Discard(raw);
+                    return report;
+                }
+                catch
+                {
+                    history.Discard(raw);
+                    throw;
+                }
             }
 
             // Read after the Report byte. A missing replaceable snapshot is

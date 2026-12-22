@@ -59,7 +59,16 @@ namespace Crossing
 
             var held=recentShots[owner].Snapshot();
             Reject(()=>held[0]=default,"Writable event snapshot");
-            first.Events[0]=default;
+            Reject(()=>first.Events[0]=default,"Writable event cursor");
+            var detached=first.Events.ToArray();
+            detached[0]=default;
+            var publish=LivePublisher();
+            var delayed=publish(owner);
+            var peer=new DuelHost.ViewWriter();
+            Expect(peer.Send(View(owner)) && peer.Request(this,owner,out _) &&
+                !new DuelHost.ViewWriter().Send(delayed.View(RidgeWatch.All)),
+                "Host rejected a valid block report or admitted a Full stream");
+            var idleWork=audience![masked+1].Work;
             var again=EventsSince(owner,start[owner]);
             Expect(again.Events[0].Damage==1 && ReferenceEquals(held,recentShots[owner].Snapshot()) &&
                 EventsSince(owner,first.Through-1).Events.Single().Damage==2 &&
@@ -69,6 +78,15 @@ namespace Crossing
             Expect(cut.Events.Length==0 && cut.Revoked==first.Through && cut.Retired==cut.Revoked &&
                 EventsRetired(owner)==cut.Revoked,"Same-serial revocation lost");
             RidgeServiceEvent(source,host,1);
+            var changed=publish(owner);
+            var later=changed.View(owner);
+            var earlier=delayed.View(masked);
+            Expect(earlier.Events.Count(e=>e.Serial>start[masked] && e.Source==-1)==2 &&
+                delayed.View(hidden).EventSerial==start[hidden] &&
+                later.EffectsThrough==first.Through && later.Events[^1].Repaired==1 &&
+                audience![masked+1].Work.Equals(idleWork) &&
+                peer.Request(this,owner,out _) && !peer.Send(delayed.View(owner)),
+                "Inactive history copied, delayed audience leaked or stale grant survived a cut");
             Expect(EventsSince(owner,start[owner]).Events.Single().Repaired==1 &&
                 EventsSince(masked,redacted.Through).Events.Length==0 &&
                 held[held.Length-1].Damage==2,"Private service escaped or replaced a held publication");
@@ -90,6 +108,65 @@ namespace Crossing
             BattleEvent.Expire(ring,3+BattleEvent.RetentionTicks);
             var empty=new BattleEventBatch(owner,3+BattleEvent.RetentionTicks,3,0,ring,0);
             Expect(empty.Retired==3 && empty.Events.Length==0,"Aged-out tail lost its high-water mark");
+
+            // Keep an early publication and a narrow unread suffix across
+            // subsequent appends, directory rotation, expiration and clear.
+            const int width=BattleHistory.BlockSize,capacity=2*width+5;
+            var log=new BattleHistory();
+            int serial=0;
+            void Push()
+            {
+                ++serial;
+                log.Enqueue(new BattleEvent{Serial=serial,Tick=(serial-1)/width,Source=source.Id},capacity);
+            }
+            for(int i=0;i<2*width+1;i++) Push();
+            var old=log.Snapshot();
+            var warm=log.Work;
+            Expect(ReferenceEquals(old,log.Snapshot()) && log.Work.Equals(warm) &&
+                warm.Rows==serial && warm.Blocks==3 && warm.Detached==0,"Warm read copied events");
+            Push();
+            var added=log.Snapshot();
+            Expect(added.Length==old.Length+1 && added[^1].Serial==serial &&
+                log.Work.Rows==warm.Rows+1 && log.Work.References==warm.References &&
+                log.Work.Blocks==warm.Blocks,"Changed tail recopied retained history");
+            Reject(()=>_=old[old.Length],"An earlier publication read a future slot");
+            var cursor=new BattleEventBatch(owner,added[^1].Tick,serial,serial-1,log,0);
+            Reject(()=>_=cursor.Events[-1],"A cursor read a revoked event");
+            Reject(()=>new BattleEventBatch(owner,0,serial,serial+1,log,0),"Accepted future revocation");
+            Reject(()=>new BattleEventBatch(owner,0,serial+1,0,log,0),"Accepted missing high-water mark");
+            while(log.Count<capacity) Push();
+            Reject(()=>log.Enqueue(default,capacity),"Overwrote the last retained slot");
+            for(int i=0;i<capacity*4;i++)
+            {
+                log.Dequeue();
+                Push();
+                var now=log.Snapshot();
+                Expect(log.LiveBlocks<=4 && now.Length==capacity && now[0].Serial==serial-capacity+1 &&
+                    now[^1].Serial==serial && now[width].Serial==serial-capacity+1+width,
+                    "Wrapped event directory lost its head, middle or tail");
+            }
+            var wrapped=log.Snapshot();
+            Expect(wrapped.Select(e=>e.Serial).SequenceEqual(Enumerable.Range(serial-capacity+1,capacity)) &&
+                Enumerable.Range(0,capacity).All(i=>log[i].Serial==wrapped[i].Serial),
+                "Checkpoint iteration differed from a wrapped publication");
+            BattleEvent.Expire(log,wrapped[0].Tick+BattleEvent.RetentionTicks);
+            Expect(log.Count>0 && log.Count<capacity && log.Peek().Tick>wrapped[0].Tick,
+                "Expiry failed to release exactly the oldest tick");
+            var surviving=log.Snapshot();
+            BattleEvent.Expire(log,wrapped[^1].Tick+BattleEvent.RetentionTicks);
+            Expect(log.LiveBlocks==0 && log.Snapshot().Length==0,"Expired blocks remained attached");
+            Push();
+            var cleared=log.Snapshot();
+            log.Clear();
+            log.Enqueue(new BattleEvent{Serial=1,Source=-1},capacity);
+            var totals=log.Work;
+            Expect(log.Snapshot()[0].Source==-1 && cleared[0].Source==source.Id &&
+                old.Select(e=>e.Serial).SequenceEqual(Enumerable.Range(1,old.Length)) &&
+                cursor.Events.Single().Serial==cursor.Through && surviving[^1].Serial==serial-1 &&
+                totals.Detached==0 && totals.References<totals.Rows && totals.Blocks<totals.Rows/2 &&
+                totals.Published>totals.Rows*width,"Held history changed or published rows were recopied");
+            Console.WriteLine($"event blocks={totals.Blocks} written={totals.Rows} references={totals.References} "+
+                $"flatRowsAvoided={totals.Published} detached={totals.Detached}");
 
             var room=new Quarters(host);
             quarters.Add(room);

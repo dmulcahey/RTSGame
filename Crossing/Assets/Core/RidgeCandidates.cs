@@ -411,8 +411,6 @@ namespace Crossing
             internal ReadOnlySpan<int> Ids => originIds.Span.Slice(0,positionCount);
             internal ReadOnlySpan<AimClass> AimTypes => targets.Span.Slice(0,positionCount);
             internal int FiringSeat(int i) => originTraits[i].Seat;
-            internal bool FiringOrigin(Unit actor,int i) => MatchesOrigin(actor,i) &&
-                sensorX[i]==actor.MapX && sensorY[i]==actor.MapY;
             internal AimClass Classification(int i) => targets[i];
             internal RidgeShotLine Line(int x,int y,int i) => new RidgeShotLine(x,y,sensorX[i],sensorY[i]);
 
@@ -734,11 +732,11 @@ namespace Crossing
                 internal bool Mobile => mobile!=0;
                 internal Clearance Terrain, Traffic;
 
-                internal TravelBox(Unit u,int distance)
+                internal TravelBox(Unit u,int distance,bool moves,double sx,double sy)
                 {
-                    int x=u.MapX,y=u.MapY;
+                    int x=Round(sx),y=Round(sy);
                     Kind=u.Kind;
-                    mobile=(byte)(u.Speed>0 ? 1 : 0);
+                    mobile=(byte)(moves ? 1 : 0);
                     Terrain=Traffic=Clearance.Unknown;
                     // Enclose the continuous origin and integer endpoint.
                     // Limit growth on both axes, including on long diagonals.
@@ -750,7 +748,8 @@ namespace Crossing
                 }
 
                 internal bool Contains(double x,double y) => x>=L && x<=R && y>=T && y<=B;
-                internal bool Covers(Unit u) => Kind==u.Kind && Mobile==(u.Speed>0) && (!Mobile || Contains(u.X,u.Y));
+                internal bool Covers(Hull kind,bool moves,double x,double y) =>
+                    Kind==kind && Mobile==moves && (!Mobile || Contains(x,y));
             }
 
             private readonly PhaseColumn<TravelBox> routes=new(ColumnUse.Movement);
@@ -762,7 +761,7 @@ namespace Crossing
             // survives reuse, so a replacement with identical bounds, hull
             // and mobility is interchangeable. A map change also invalidates
             // previous wall and bridge clearances.
-            private void PrepareMarch(Duel game,int moving)
+            private bool PrepareMarch(Duel game,int moving)
             {
                 int n=game.units.Count;
                 trafficReady=false;
@@ -772,28 +771,14 @@ namespace Crossing
                 {
                     marchCount=0;
                     routeMap=null;
-                    return;
+                    return false;
                 }
                 bool same=marchCount==n && routeMap==game.CurrentPassages;
                 ReserveRoutes(game,n,same);
-                if(same)
-                {
-                    int i=0;
-                    while(i<n && routes[i].Covers(game.units[i])) i++;
-                    if(i==n) { trafficReady=true; return; }
-                }
-                // After a turn outside the old bounds, keep valid terrain
-                // results but defer the wider traffic search until these
-                // paths hold for another step. A fresh formation starts now.
-                trafficReady=!same;
                 routeMap=game.CurrentPassages;
                 marchCount=n;
-                for(int i=0;i<n;i++)
-                {
-                    ref var box=ref routes[i];
-                    if(same && box.Covers(game.units[i])) box.Traffic=Clearance.Unknown;
-                    else box=new TravelBox(game.units[i],Math.Min(Pitch,ushort.MaxValue)/2);
-                }
+                trafficReady=true;
+                return same;
             }
 
             private void ReserveRoutes(Duel game,int n,bool same)
@@ -858,8 +843,9 @@ namespace Crossing
                 int count=game.units.Count+passengers.Count;
                 if(!FitsCandidateGrid(count)) { revision=-1; return; }
                 Reset(game,travel,count,combat:!travel);
-                if(travel) PrepareMarch(game,moving);
-                else
+                if(!travel) StampFiringRows(game);
+                bool reuse=travel && PrepareMarch(game,moving);
+                if(!travel)
                 {
                     EnsurePositions(game,count);
                     targets.Reserve(game,targets.Length<count ? sensorX.Length : count);
@@ -876,11 +862,17 @@ namespace Crossing
                 else BeginOwnerMasks(game);
                 var classifications=targets.Span;
                 var points=pointTargets.Span;
+                var hot=game.units.Hot;
+                var speeds=travel ? hot.Speed : default;
+                var positionsX=travel ? hot.X : default;
+                var positionsY=travel ? hot.Y : default;
+                var boxes=travel ? routes.Span.Slice(0,marchCount) : default;
+                int horizon=Math.Min(Pitch,ushort.MaxValue)/2;
                 for (int i=0; i<game.units.Count; ++i)
                 {
-                    var actor = game.units[i];
                     if (!travel)
                     {
+                        var actor=game.units[i];
                         // One rounded pose supplies membership, firing,
                         // motion bounds and any disclosure during the volley.
                         IndexOrigin(actor,i,true);
@@ -899,16 +891,37 @@ namespace Crossing
                         Mark(i,Column(x-bound),Row(y-bound),Column(x+bound),Row(y+bound));
                         continue;
                     }
-                    if (actor.Speed<=0) continue;
-                    Exclude(RidgeStats.Marine(actor.Kind) ? 0 : 1,i);
-                    int r=Pad(game.Scale,actor.Kind);
-                    if(marchCount!=0)
+                    // Bind movement boxes while visiting the very same
+                    // roster slots for broad-phase membership. Include idle
+                    // blockers even when they need no ordered state update.
+                    int row=hot.RosterRow(i);
+                    var unit=hot.At(row);
+                    bool mobile=speeds[row]>0;
+                    double sx=positionsX[row],sy=positionsY[row];
+                    if(!boxes.IsEmpty)
                     {
-                        ref var box=ref routes[i];
+                        ref var box=ref boxes[i];
+                        if(!reuse || !box.Covers(unit.Kind,mobile,sx,sy))
+                        {
+                            box=new TravelBox(unit,horizon,mobile,sx,sy);
+                            if(reuse) trafficReady=false;
+                        }
+                    }
+                    if(!mobile) continue;
+                    Exclude(RidgeStats.Marine(unit.Kind) ? 0 : 1,i);
+                    int r=Pad(game.Scale,unit.Kind);
+                    if(!boxes.IsEmpty)
+                    {
+                        ref readonly var box=ref boxes[i];
                         Mark(i,Column(box.L-r),Row(box.T-r),Column(box.R+r),Row(box.B+r));
                     }
-                    else Mark(i,Column(actor.X-r),Row(actor.Y-r),Column(actor.X+r),Row(actor.Y+r));
+                    else Mark(i,Column(sx-r),Row(sy-r),Column(sx+r),Row(sy+r));
                 }
+                // A single escaped box invalidates every old traffic
+                // certificate, including those earlier in roster order.
+                // Keep their terrain checks. Resume traffic on a stable pass.
+                if(reuse && !trafficReady)
+                    foreach(ref var box in boxes) box.Traffic=Clearance.Unknown;
                 // Ramp walkers are considered after every field actor in
                 // shelter order. They can only block ground movement.
                 for(int j=0;j<passengers.Count;j++)

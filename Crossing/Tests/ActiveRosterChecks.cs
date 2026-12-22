@@ -524,6 +524,18 @@ namespace Crossing
                 }
                 var replay=workload.Validate(watch,owner);
                 var after=watch.Observe(RidgeWatch.All);
+                var again=workload.Open(out var branch);
+                using(branch)
+                {
+                    var reopened=again.Observe(RidgeWatch.All);
+                    Require(after.IsPublished && reopened.IsPublished &&
+                        !new DuelView().WithRoster(again.WatchFixture.Participants).IsPublished &&
+                        again.Tick==initial.Tick && again.Applied==0 && again.WatchFixture!=watch.WatchFixture &&
+                        RidgeWatchWorkload.ObservationHash(reopened)==RidgeWatchWorkload.ObservationHash(initial) &&
+                        !ReferenceEquals(initial.Units[0],reopened.Units[0]),
+                        "Reused input shared a mutable world, reports or future knowledge");
+                    RejectRecording(()=>workload.Validate(again,branch),"end proof reused after reset");
+                }
                 Require(after.Tick==history.EndTick && after.Events.Any(hit=>hit.Tick>initial.Tick && hit.Damage>0) &&
                     after.Units.Any(c=>crews.TryGetValue(c.Id,out var old) && (c.X!=old.X || c.Y!=old.Y)),
                     "Watch worker produced no movement or damage.");

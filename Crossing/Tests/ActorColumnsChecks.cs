@@ -6,6 +6,95 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        // Exercise the actual packed directory with and without offset
+        // native-style slices. Cross the first group fold and a partial tail.
+        internal static void CheckDirtyGroups(bool bind)
+        {
+            const int width=sizeof(uint)*8,tail=width*width;
+            var roster=new ActorRoster(2);
+            var hot=roster.Hot;
+            var allocator=new GridAllocator();
+            Unit Worker(int id,int seat=0) => new Unit(id,seat,Hull.Worker,0,0,Side.Custodians);
+            void Check(bool ok,string label)
+            {
+                if(!ok) throw new InvalidOperationException("Dirty groups: "+label);
+            }
+            void CheckRows(bool knowledge,bool sparse,params int[] expected)
+            {
+                var words=knowledge ? hot.KnowledgeDirty : hot.ReportDirty;
+                var cursor=knowledge ? hot.KnowledgeWords : hot.ReportWords;
+                var full=new uint[words.Length];
+                foreach(int row in expected) full[row>>5]|=1u<<(row&31);
+                Check(words.SequenceEqual(full),"stale physical bit");
+                long read=hot.DirtyBytesVisited,clear=hot.DirtyBytesCleared;
+                int last=-1;
+                foreach(int word in cursor)
+                {
+                    Check(word>last && word<words.Length,"range order or bound");
+                    last=word;
+                    full[word]=0;
+                }
+                Check(full.All(x=>x==0),"missing dirty word");
+                if(knowledge) hot.ClearKnowledgeDirty(); else hot.ClearReportDirty();
+                read=hot.DirtyBytesVisited-read;
+                clear=hot.DirtyBytesCleared-clear;
+                int bytes=words.Length*sizeof(uint);
+                Check(clear==read && (sparse ? clear<bytes : clear==bytes),"unexpected byte balance");
+                Check(words.SequenceEqual(full),"stale bit after clear");
+            }
+            try
+            {
+                for(int i=0;i<=tail;i++) roster.Add(Worker(i+1));
+                hot.DirtyKnowledge(0);
+                hot.DirtyKnowledge(tail);
+                if(bind) hot.Bind(allocator);
+                CheckRows(false,false,Enumerable.Range(0,hot.Count).ToArray());
+                CheckRows(true,true,0,tail);
+                CheckRows(false,true);
+                hot.DirtyReport(tail);
+                hot.DirtyKnowledge(tail);
+                if(bind)
+                {
+                    int live=allocator.Live;
+                    allocator.ShortMask=true;
+                    try { hot.Reserve(2*hot.Count+1); throw new Exception("Accepted a short dirty mask"); }
+                    catch(InvalidOperationException e) when(e.Message=="Invalid actor column capacity.") { }
+                    Check(allocator.Live==live && !allocator.ShortMask,"failed grow escaped its owner");
+                }
+                hot.Reserve(2*hot.Count+1);
+                var moved=hot.At(tail);
+                var retired=hot.At(0);
+                roster.Remove(retired);
+                Check(moved.Row==0,"tail did not move");
+                roster.Add(Worker(retired.Id,1));
+                CheckRows(true,true,0);
+                CheckRows(false,true,0,tail);
+                // Reverse the distribution and write each group twice.
+                var rows=Enumerable.Range(0,tail/width+1).Select(i=>i*width).Reverse().ToArray();
+                foreach(int row in rows)
+                {
+                    hot.DirtyKnowledge(row); hot.DirtyKnowledge(row);
+                    hot.DirtyReport(row); hot.DirtyReport(row);
+                }
+                CheckRows(true,false,rows);
+                CheckRows(false,false,rows);
+                hot.DirtyReport(width);
+                hot.DirtyKnowledge(tail);
+                try { hot.DirtyKnowledge(hot.Count); throw new Exception("Stale dirty row accepted"); }
+                catch(ArgumentOutOfRangeException) { }
+                CheckRows(true,true,tail);
+                CheckRows(false,true,width);
+                hot.DirtyKnowledge(tail);
+                roster.Clear();
+                roster.Add(Worker(1));
+                CheckRows(true,true);
+                CheckRows(false,false,0);
+                Console.WriteLine($"PASS dirty word coverage bound={bind} visited={hot.DirtyBytesVisited} cleared={hot.DirtyBytesCleared}");
+            }
+            finally { hot.Close(); }
+            Check(allocator.Live==0,"retained native columns");
+        }
+
         internal void CheckActorColumns()
         {
             void Check(bool value,string message)
@@ -131,6 +220,8 @@ namespace Crossing
             var game=CapacityGame(solo:false);
             CapacityStart(game);
             game.CheckActorColumns();
+            Duel.CheckDirtyGroups(false);
+            Duel.CheckDirtyGroups(true);
             Console.WriteLine("PASS packed actor authority, stable identity, compaction, release, stale writes and restore");
         }
     }

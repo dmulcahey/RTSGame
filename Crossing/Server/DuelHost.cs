@@ -670,7 +670,7 @@ namespace Crossing
                     {
                         if (view.PublicAudience || viewer >= 0 && view.Seat != viewer ||
                             view.EffectsThrough < revoked ||
-                            !Append(view.Tick, view.EventSerial, view.EffectsThrough, view.Events.Values, now))
+                            !Append(view.Tick, view.EventSerial, view.EffectsThrough, view.Events, now))
                             return Fail(DuelWire.EventFailure);
                         viewer = view.Seat;
                         active = view.ActiveMask;
@@ -684,7 +684,7 @@ namespace Crossing
                 }
             }
 
-            private bool Append(int tick, int through, int cut, ReadOnlySpan<BattleEvent> events, long now)
+            private bool Append(int tick, int through, int cut, ReportRows<BattleEvent> events, long now)
             {
                 if (through < queuedSerial || cut < 0 || cut > through || events.Length > BattleEvent.Limit ||
                     (events.Length != 0 && events[^1].Serial != through)) return false;

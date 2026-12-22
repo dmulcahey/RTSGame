@@ -38,11 +38,24 @@ TEST_DRAWS = 13  # Synthetic build. Exercise an exported count independent of th
 def walker_snapshot(frames, session, busy=0):
     """One family, one lens, three levels. Counters include every prior cycle."""
     return dict(Mode="production", Errors=0, Pending=0, Session=session if frames else 0, Sequence=frames,
+                Families=[dict(Id=key, Primary=n, Mirror=0, Rows=4*n, Levels=3 if n else 0) for key, n in
+                          (("WorkerCU", frames), ("WorkerFS", 0), ("WalkerCU", 0), ("WalkerFS", 0),
+                           ("PatrolCU", 0), ("HeavyCU", 0), ("HeavyFS", 0))],
                 Frames=frames, Enrolled=4*frames, Commands=6*frames, Dispatches=3*frames, Fallbacks=busy, Busy=busy,
                 NativeSelections=4*frames, NativeMirrors=2 if frames else 0, ReleasedMirrors=0,
                 NativeRows=8*frames, NativeDirtyRows=4*frames, DensePublishes=frames, DenseExtraRows=0,
                 SparsePublishes=0, StablePublishes=frames, DirtyRanges=frames, BytesCopied=256*frames,
                 BytesUploaded=256*frames, BytesRead=4*frames, Interpolated=frames, Readbacks=frames, Fences=0,
+                UploadStrategy="Scatter", ClockFrequency=10000000, InputSeeds=2 if frames else 0,
+                DenseExtraBytes=0, DenseTrimmedBytes=0, DenseSplits=0, DenseInteriorBytes=0,
+                SharedPublishes=0, SharedInputBytes=0, MergedRanges=0, MergeExtraBytes=0, StagingMisses=0,
+                PoseCalls=0, SweepCalls=frames, PoseBytes=0, SweepBytes=256*frames,
+                PatchDispatches=0, PatchRows=0, PatchCopyBytes=0, PatchIndexBytes=0, PatchObserved=0,
+                PatchCompletedPages=0, PatchObservedTicks=0, PlanTicks=frames, CopyTicks=frames,
+                AcquireTicks=frames, SetDataTicks=frames, PatchTicks=0,
+                RepeatedFrames=0, RepeatedSelections=0, RepeatedEnrolled=0, RepeatedInterpolated=0,
+                RepeatedInversesReused=0, RepeatedPoseBytes=0, RepeatedSweepBytes=0, RepeatedStablePublishes=0,
+                RepeatedDirtyRows=0, RepeatedDenseExtraBytes=0, RepeatedDenseTrimmedBytes=0,
                 Waits=0, TailMarkers=frames, LateInvalidations=0, PositionMismatches=0, VerifiedPositions=0)
 
 

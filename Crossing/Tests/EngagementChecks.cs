@@ -19,7 +19,7 @@ namespace Crossing
         {
             internal Action<int>? AfterWrite;
             internal bool Retired => count==0 && terrain==null && grid==null &&
-                work.Count==0 && surfaces.Count==0;
+                work.Count==0 && surfaces.Count==0 && Volley.Length==0 && Review.Length==0;
 
             partial void PreparedBlock(int block) => AfterWrite?.Invoke(block);
 
@@ -27,8 +27,8 @@ namespace Crossing
             {
                 Span<Surface> pieces=stackalloc Surface[body.Parts];
                 for(int i=0;i<pieces.Length;i++)
-                    pieces[i]=new Surface(actor,body.Part(i),body.X,body.Y);
-                var pose=new Pose(actor,0,pieces.Length);
+                    pieces[i]=new Surface(body.Part(i),body.X,body.Y);
+                var pose=new Pose(actor,0,pieces.Length,false);
                 foreach(int dx in new[]{-actor.Range,0,actor.Range})
                 foreach(int dy in new[]{-actor.Range,0,actor.Range})
                 {
@@ -243,13 +243,17 @@ namespace Crossing
         {
             using var edit=new Scenario.Edit(this);
             StageSensorReserve();
-            int reach=Config.Reach(Hull.Patrol);
             int shooter=StageRosterGun(0,0,automatic:true);
+            var gun=Find(shooter)!;
+            int reach=LiveReach(gun);
             int old=StageRosterGun(3,reach);
             int entrant=StageRosterGun(2,reach/2);
-            var gun=Find(shooter)!;
             gun.FiringAt=old;
             var rival=Find(entrant)!;
+            var idle=units.First(u=>u.Kind==Hull.Patrol && u.Seat==0 && u!=gun);
+            var stale=units.First(u=>u.Kind==Hull.Patrol && u.Seat==0 && u!=gun && u!=idle);
+            idle.Damage=stale.Damage=0;
+            stale.FiringAt=stale.AttackId=old;
             foreach(var kind in new[]{Hull.Base,Hull.Tower,Hull.Cutter,Hull.Dock})
                 Engagements.CheckFaces(gun,RidgeBody.From(kind,gun.MapX,gun.MapY,371,3,-2,
                     sides[gun.Seat],Scale));
@@ -262,11 +266,15 @@ namespace Crossing
                 if(!batch.Prepare(this,index,false) || !batch.Current(this))
                     throw new InvalidOperationException("Live engagement cut rejected");
                 var eyes=new MapSight(index,new uint[index.Words]);
-                int prepared=0;
+                int prepared=0,firing=0,review=0;
                 for(int i=0;i<units.Count;i++)
                 {
-                    if(!batch.Selection(i,out _)) continue;
                     var actor=units[i];
+                    if(actor.FiringAt!=-1 || actor.Health>0 && actor.BuildTicks==0 && actor.Damage>0)
+                        if(batch.Volley[firing++]!=i) throw new InvalidOperationException("Lost volley order");
+                    if(actor.AttackId>0 && batch.Review[review++]!=i)
+                        throw new InvalidOperationException("Lost review order");
+                    if(!batch.Selection(i,out _)) continue;
                     var exact=AimRows(actor,false,null);
                     if(RidgeAim(actor,index:i,eyes:eyes,prepared:batch)!=exact || actor==gun && exact!=rival)
                         throw new InvalidOperationException($"Geometric ranking missed actor {actor.Id}");
@@ -274,35 +282,70 @@ namespace Crossing
                 }
                 if(prepared<=CandidateGrid.MinRoster)
                     throw new InvalidOperationException("The volley did not span multiple preparation blocks");
+                if(firing!=batch.Volley.Length || firing>=units.Count || review!=batch.Review.Length ||
+                    review==0 || review>=firing)
+                    throw new InvalidOperationException("Ordered eligibility did not narrow the field");
 
-                void Stale(string change)
+                void Refresh()
                 {
-                    if(batch.Current(this)) throw new InvalidOperationException("Accepted stale " + change);
+                    batch.Release();
+                    PrepareCandidates(Phase);
+                    if(!batch.Prepare(this,candidates!,true) || !batch.Current(this))
+                        throw new InvalidOperationException("Fresh firing cut rejected");
                 }
-                rival.X++;
-                Stale("position");
-                rival.X--;
-                rival.Health=0;
-                Stale("casualty");
-                rival.Health=rival.Maximum;
-                gun.Range--;
-                Stale("weapon reach");
-                gun.Range++;
-                gun.AttackId=old;
-                Stale("replacement attack");
-                gun.AttackId=-1;
-                gun.Damage++;
-                Stale("damage contribution");
-                gun.Damage--;
-                units.Remove(rival);
+                void Reject(string change,Action mutate,Action reverse)
+                {
+                    mutate();
+                    if(batch.Current(this)) throw new InvalidOperationException("Accepted stale " + change);
+                    reverse();
+                    if(batch.Current(this)) throw new InvalidOperationException("Reused reversed " + change);
+                    Refresh();
+                }
+                void Winner(Unit expected)
+                {
+                    int slot=units.Hot.Rank(gun.Row);
+                    var seen=new MapSight(candidates!,new uint[candidates!.Words]);
+                    if(AimRows(gun,false,null)!=expected || RidgeAim(gun,index:slot,eyes:seen,prepared:batch)!=expected)
+                        throw new InvalidOperationException("Missed same-tick priority change");
+                }
+                Reject("position",()=>rival.X++,()=>rival.X--);
+                Reject("weapon reach",()=>gun.Range--,()=>gun.Range++);
+                Reject("replacement attack",()=>gun.AttackId=old,()=>gun.AttackId=-1);
+                Reject("damage contribution",()=>gun.Damage++,()=>gun.Damage--);
+                Reject("cooldown",()=>gun.Cooldown++,()=>gun.Cooldown--);
+                Reject("fire policy",()=>gun.Fire=FirePolicy.Hold,()=>gun.Fire=FirePolicy.Free);
+                Reject("crew bonus",()=>gun.Veteran++,()=>gun.Veteran--);
+                var body=units.First(u=>!RidgeBody.IsPoint(u.Kind));
+                Reject("rotation",()=>body.Heading++,()=>body.Heading--);
+                Reject("facing",()=>body.FaceX++,()=>body.FaceX--);
                 var replacement=new Unit(rival.Id,gun.Seat,rival.Kind,rival.MapX,rival.MapY,sides[gun.Seat]);
-                units.Add(replacement);
-                Stale("owner");
-                units.Remove(replacement);
-                units.Add(rival);
-                if(!batch.Current(this)) throw new InvalidOperationException("Restored cut rejected");
+                Reject("owner",()=>{ units.Remove(rival); units.Add(replacement); },
+                    ()=>{ units.Remove(replacement); units.Add(rival); });
+                int field=RidgeConfig.IndexOf("damagePercent");
+                var before=Config;
+                if(!before.TrySet(field,RidgeConfig.WorldSetting(field).Min,layout.WorldScale,out var lower) ||
+                    before[field]==lower[field]) throw new InvalidOperationException("Missing live balance setting");
+                Reject("rules",()=>{ Config=lower; ConfigRevision++; },()=>{ Config=before; ConfigRevision++; });
+                rival.Health=0;
+                if(batch.Current(this)) throw new InvalidOperationException("Accepted a casualty");
+                try
+                {
+                    batch.Prepare(this,candidates!,true);
+                    throw new InvalidOperationException("Reused stale grid during preparation");
+                }
+                catch(InvalidOperationException e) when(e.Message=="Stale combat grid.") { }
+                Refresh();
+                Winner(Find(old)!);
+                rival.Health=rival.Maximum;
+                Refresh();
+                Winner(rival);
                 InvalidateDerived();
-                Stale("revision");
+                if(batch.Current(this)) throw new InvalidOperationException("Accepted stale revision");
+                rival.Cooldown=2;
+                stale.AttackId=int.MaxValue;
+                RidgeCombat();
+                if(stale.FiringAt!=-1 || stale.AttackId!=-1 || rival.Cooldown!=1 || gun.FiringAt!=entrant)
+                    throw new InvalidOperationException("Sparse volley skipped a cue, focus, held weapon or winner");
             }
             finally
             {

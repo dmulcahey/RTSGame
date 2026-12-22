@@ -41,6 +41,28 @@ class HeavyMotionTests(unittest.TestCase):
                 ('HeavyCU','single'), ('HeavyFS','extended'),
                 ('Cutwater','extended'), ('CutwaterGlass','single'))]))
 
+    def test_indirect_deck_and_motion_history(self):
+        import heavy_rig_check as rig
+        company = (rig.root/'Crossing/Assets/Client/RidgeCompany.cs').read_text()
+        surface = (rig.walk/'Resources/WalkerSurface.hlsl').read_text()
+
+        def verify(body, shader):
+            rig.check_deck(rig.roles, body, shader, rig.shader, surface)
+
+        verify(company, rig.draw)
+        for before, after in (
+            ('old.Pose,old.Gait,old.Deck', 'default,old.Pose,old.Gait,old.Deck'),
+            ('old.Support,walker.Interpolation', 'default,walker.Interpolation'),
+            ('walker.Interpolation,cached', 'default,cached'),
+            ('gait.w = _RidgeWalkerPreviousTime;', 'gait.w = _FieldTime;'),
+            ('row.PreviousDeck,row.PreviousSupport', 'row.PreviousDeck,row.PreviousSwing'),
+            ('row.PreviousX,row.PreviousY,row.PreviousZ', 'row.WorldX,row.WorldY,row.WorldZ'),
+        ):
+            with self.subTest(binding=before):
+                self.assertEqual(company.count(before) + rig.draw.count(before), 1)
+                with self.assertRaises(AssertionError):
+                    verify(company.replace(before, after), rig.draw.replace(before, after))
+
     def test_independent_authored_collections(self):
         catalogue = self.mixed_catalogue()
         keys = collection_keys(catalogue, ('Cutwater','CutwaterGlass'))

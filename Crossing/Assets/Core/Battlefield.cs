@@ -392,7 +392,12 @@ namespace Crossing
             {
                 if(from>=rows)
                 {
-                    int size=Math.Min(Limit,Math.Max(from+1,rows*2));
+                    // A box contributes four candidates before rejection.
+                    // Bind the same geometric bucket a row-at-a-time build
+                    // would reach, with the existing cap for extra tangents.
+                    int size=Math.Max(1,rows);
+                    int needed=rows==0 ? Math.Min(Limit,Math.Max(from+1,4*walls!.Length)) : from+1;
+                    while(size<needed) size*=2;
                     int kept=rows*RowWords;
                     cells.Reserve(game,size*RowWords,kept).Slice(kept).Clear();
                     rows=size;
@@ -474,8 +479,13 @@ namespace Crossing
             // The repeated-order trial cycles through three distinct starts.
             // Bound retained path storage to three corner rows, regardless
             // of army size. An evicted start simply runs forward again.
-            private readonly (double X,double Y,(int,int)[]? Path,int Count)[] starts=
-                new (double,double,(int,int)[]?,int)[3];
+            internal const int Recent=3;
+            private readonly (double X,double Y,(int,int)[]? Path,int Count)[] starts;
+            // A scheduled group owns its completed answers until install.
+            // Only independent searches need a second retained path.
+            internal SharedDestination(bool retain=true) => starts=retain ?
+                new (double,double,(int,int)[]?,int)[Recent] :
+                Array.Empty<(double,double,(int,int)[]?,int)>();
             internal int Scans;
             internal bool Guided;
 
@@ -630,7 +640,7 @@ namespace Crossing
             int fixedWalls=geometry.Length;
             var shared=frozen!=null ? batch!.Goal : prime==null ? cache?.Destination : null;
             if(shared!=null && !shared.Matches(tx,ty,walls.AsSpan(fixedWalls))) shared=null;
-            if(shared!=null && shared.Copy(x,y,route))
+            if(frozen==null && shared!=null && shared.Copy(x,y,route))
             {
                 RouteCopied();
                 return route.Count==0 ? null : route;
@@ -660,6 +670,23 @@ namespace Crossing
                 corners!.Add(new Turn(px,py,row));
                 return true;
             }
+            // A delegate to Add would capture this whole search even on
+            // the much hotter path that borrows existing corner rows.
+            void SiteCorners(RidgeSite site,int hx,int hy)
+            {
+                for(int sx=-1;sx<=1;sx+=2)
+                for(int sy=-1;sy<=1;sy+=2)
+                {
+                    if(hx==hy || site.Heading%900==0)
+                    {
+                        var point=site.RouteCorner(hx,hy,sx,sy);
+                        if(Add(point.X,point.Y) || hx!=hy) continue;
+                    }
+                    var pair=site.RouteTangents(hx,hy,sx,sy);
+                    Add(pair.A.X,pair.A.Y);
+                    Add(pair.B.X,pair.B.Y);
+                }
+            }
             if(corners==null) RestoredCorners();
             else
             {
@@ -669,7 +696,7 @@ namespace Crossing
                     if(i==fixedWalls) traffic=true;
                     if (oriented!=null && oriented.SiteWall(i,out var site))
                     {
-                        site.RouteCorners(halfX,halfY,Add);
+                        SiteCorners(site,halfX,halfY);
                         continue;
                     }
                     var w=walls[i];
@@ -681,7 +708,7 @@ namespace Crossing
                 traffic=false;
                 if (piers!=null)
                     foreach (var pier in piers)
-                        pier.RouteCorners(pier.Marine.HullRadius,pier.Marine.HullRadius,Add);
+                        SiteCorners(pier,pier.Marine.HullRadius,pier.Marine.HullRadius);
                 if (oriented!=null)
                     foreach (var p in oriented.RiverCorners(halfX,halfY)) Add(p.X,p.Y);
             }
@@ -889,13 +916,13 @@ namespace Crossing
                 if(from==0)
                 {
                     for(int i=nodes[0].Via;i>=0;i=nodes[i].Via) route.Push((nodes[i].X,nodes[i].Y));
-                    shared?.Remember(startX,startY,route);
+                    if(frozen==null) shared?.Remember(startX,startY,route);
                     return route;
                 }
                 if(!limited) break;
                 bound=double.PositiveInfinity;
             }
-            shared?.Remember(startX,startY,null);
+            if(frozen==null) shared?.Remember(startX,startY,null);
             return null;
         }
     }

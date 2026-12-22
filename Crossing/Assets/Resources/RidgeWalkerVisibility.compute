@@ -1,6 +1,8 @@
 #pragma kernel Classify
 #pragma kernel Prefix
 #pragma kernel Scatter
+#pragma kernel PatchPoses
+#pragma kernel PatchSweeps
 #pragma only_renderers metal
 #include "UnityIndirect.cginc"
 #define CROSSING_WALKER_COMPUTE
@@ -13,29 +15,54 @@
 struct WalkerSweep
 {
     float4 centerBreadth;
-    float4 extentSide;
+    float4 extentFamily;
     uint4 identity;
     uint4 history;
 };
 StructuredBuffer<WalkerSweep> _Sweeps;
 RWStructuredBuffer<uint> _Visible;
 RWStructuredBuffer<IndirectDrawIndexedArgs> _Commands;
-uint _Capacity, _Groups, _Scratch, _First, _Side, _Mirror, _Levels, _Shadow, _Reflection;
+uint _Capacity, _Groups, _Scratch, _First, _Family, _Mirror, _Levels, _Shadow, _Reflection;
 uint _Positions;
 int _Articulated;
 float4 _Planes[6], _Cuts[WORD_BITS/2], _EyeOrtho, _DirectionFocal, _PaddingMinimum, _Assist;
 int4 _MeshInfo[WORD_BITS/2];
 
+// Both patch kernels run before Classify. Every destination has exactly
+// one producer. The active prefix excludes stale rows retained by capacity.
+uint _PatchCount;
+StructuredBuffer<uint> _PatchSlots;
+StructuredBuffer<RidgeWalkerRow> _PoseChanges;
+StructuredBuffer<WalkerSweep> _SweepChanges;
+RWStructuredBuffer<RidgeWalkerRow> _PosePage;
+RWStructuredBuffer<WalkerSweep> _SweepPage;
+
+[numthreads(WORD_BITS,1,1)]
+void PatchPoses(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _PatchCount) return;
+    uint slot = _PatchSlots[id.x];
+    if (slot < _Capacity) _PosePage[slot] = _PoseChanges[id.x];
+}
+
+[numthreads(WORD_BITS,1,1)]
+void PatchSweeps(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _PatchCount) return;
+    uint slot = _PatchSlots[id.x];
+    if (slot < _Capacity) _SweepPage[slot] = _SweepChanges[id.x];
+}
+
 void ClassifyWalker(WalkerSweep row,out uint bins)
 {
     bins = 0u;
-    if ((uint)row.extentSide.w != _Side) return;
+    if ((uint)row.extentFamily.w != _Family) return;
     uint history = _Mirror != 0 ? row.history.y : row.history.x;
     uint reference = _Mirror != 0 ? row.history.w : row.history.z;
     // A geometry tie was already resolved by Unity on the exact frustum.
     if ((history & 256u) != 0) { bins = reference; return; }
     int prior = int(history & 255u) - 1;
-    float3 center = row.centerBreadth.xyz, extent = row.extentSide.xyz;
+    float3 center = row.centerBreadth.xyz, extent = row.extentFamily.xyz;
     bool caster = false, hidden = false;
     [unroll] for (uint p = 0; p < 6; ++p)
     {

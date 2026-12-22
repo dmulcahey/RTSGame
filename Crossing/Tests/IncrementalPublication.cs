@@ -160,8 +160,82 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static ReportPages<Contact> LeaveSharedReader(Contact visible)
+        {
+            var previous=new ReportPages<Contact>(2,null);
+            previous.Write(0,Duel.PublicationWidth)[0]=new Contact { Id=47, Seat=1 };
+            previous.Write(1,Duel.PublicationWidth)[0]=visible;
+            var reader=new ReportPages<Contact>(2,previous);
+            reader.Share(1,previous);
+            return reader;
+        }
+
+        private static void PublicationLeases()
+        {
+            const int width=Duel.PublicationWidth;
+            var hidden=new Contact { Id=41, Seat=1 };
+            var visible=new Contact { Id=17, Seat=0 };
+            var survivor=LeaveSharedReader(visible);
+            System.GC.Collect();
+            System.GC.WaitForPendingFinalizers();
+            Require(survivor.Idle==1 && survivor.At(1,0)==visible,
+                "Finalizer released a shared page or retained an unreferenced page");
+            var cleared=survivor.Write(0,width);
+            Require(survivor.Reused==1 && cleared.All(c=>c==null) && survivor.At(1,0)==visible,
+                "Last-reader recycling leaked private data or overwrote the held reader");
+            survivor.Retire();
+            var first=new ReportPages<Contact>(2,null);
+            first.Write(0,width)[0]=hidden;
+            first.Write(1,width)[width-1]=visible;
+            var retained=new ReportPages<Contact>(2,first);
+            retained.Share(0,first);
+            retained.Share(1,first);
+            first.Retire();
+            first.Retire();
+            Require(retained.Idle==0 && retained.Shared==2,"Live reader released or duplicated a page");
+            var current=new ReportPages<Contact>(2,retained);
+            current.Share(1,retained);
+            var edited=current.Write(0,width,retained[0]);
+            edited[0]=visible;
+            Require(retained.At(0,0)==hidden && current.At(0,0)==visible &&
+                current.At(1,width-1)==visible,"Page edit crossed a generation");
+            retained.Retire();
+            var next=new ReportPages<Contact>(2,current);
+            var reset=next.Write(0,width);
+            Require(next.Reused==1 && reset.All(c=>c==null) && next.Idle==0,"Returned page exposed stale contacts");
+            next.Share(1,current);
+            current.Retire();
+            bool refused=false;
+            try { _=current.At(1,width-1); }
+            catch(InvalidOperationException) { refused=true; }
+            Require(refused && next.At(1,width-1)==visible,"Old lease read a later generation");
+            for(int i=0;i<width;i++)
+            {
+                var successor=new ReportPages<Contact>(2,next);
+                successor.Share(1,next);
+                var changed=successor.Write(0,width);
+                Require(successor.Created==0 && successor.Reused==1 && changed.All(c=>c==null),
+                    "Warm publication grew or retained private data");
+                changed[0]=hidden;
+                next.Retire();
+                next=successor;
+            }
+            var tail=new ReportPages<Contact>(1,next);
+            tail.Write(0,width-1);
+            bool repeated=false;
+            try { tail.Share(0,next); }
+            catch(InvalidOperationException) { repeated=true; }
+            Require(repeated && tail[0].Length==width-1 && tail.Reused==0,
+                "Partial page extended or acquired a second owner");
+            tail.Retire();
+            next.Retire();
+            Require(next.Idle<=next.Length,"Idle publication storage grew beyond one generation");
+        }
+
         internal static void WorldPublication()
         {
+            PublicationLeases();
             foreach(int seats in new[]{RidgeCapacity.PairedSeats,RidgeCapacity.Participants})
             {
                 var game=MatchFixtures.Create(seats,teamSize:seats/2,sight:true);

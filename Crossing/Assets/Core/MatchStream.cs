@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 
@@ -11,8 +12,17 @@ namespace Crossing
     {
         private readonly BinaryReader? input;
         private readonly BinaryWriter? output;
-        private int remaining = 8_000_000;
+        private const int CollectionBudget = 8_000_000;
+        private int remaining = CollectionBudget;
+        // Each controller decision is a separate record, including after
+        // validation throws. No collection charge or rules ID crosses it.
+        internal void ResetRecord()
+        {
+            remaining=CollectionBudget;
+            profiles.Clear();
+        }
         internal bool Reading => input != null;
+        internal bool Exhausted => input!.BaseStream.Position==input.BaseStream.Length;
         internal bool WorldRules { get; set; } = true;
         internal RidgeScaleSnapshot Scale { get; set; } = RidgeScale.Default;
 
@@ -164,11 +174,21 @@ namespace Crossing
                 values.Clear();
                 for (int i = 0; i < count; i++) values.Add(Number(), transfer(default!));
             }
-            else
+            else if(count!=0)
             {
-                var keys = new List<int>(values.Keys);
-                keys.Sort();
-                foreach (int key in keys) { Number(key); transfer(values[key]); }
+                var keys=ArrayPool<int>.Shared.Rent(count);
+                try
+                {
+                    values.Keys.CopyTo(keys,0);
+                    Array.Sort(keys,0,count);
+                    for(int i=0;i<count;i++)
+                    {
+                        int key=keys[i];
+                        Number(key);
+                        transfer(values[key]);
+                    }
+                }
+                finally { ArrayPool<int>.Shared.Return(keys,clearArray:true); }
             }
         }
 
@@ -194,10 +214,14 @@ namespace Crossing
             id = Number(id < 0 ? profiles.Count : id);
             if (id >= 0 && id < profiles.Count) return profiles[id];
             Check(id == profiles.Count && id < 4096, "Invalid rules reference.");
-            var values = Reading ? new int[RidgeConfig.Count] : rules!.ToArray();
-            Fixed(values);
-            if (Reading)
+            if(!Reading)
             {
+                for(int i=0;i<RidgeConfig.Count;i++) Number(rules![i]);
+            }
+            else
+            {
+                var values=new int[RidgeConfig.Count];
+                Fixed(values);
                 Check(RidgeConfig.TryCreate(values, WorldRules, out var imported), "Invalid match rules.");
                 if (WorldRules && Scale.Profile != RidgeCapacity.Default)
                     Check(Scale.Profile.Settings(imported).Equals(imported), "Match rules exceed the capacity profile.");

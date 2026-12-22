@@ -61,6 +61,55 @@ namespace Crossing
                 }
             }
 
+            // Use the real window planner and physical roster. Poison both
+            // the payload and its headers before each cut. A sparse reset
+            // must leave unrelated words intact and unreachable.
+            internal void CheckPointClears(Duel game)
+            {
+                BuildKnowledge(game);
+                var pass=points=new PointWorkspace();
+                int count=Words-summary;
+                if(count<=WindowGroup.WordCount) throw new Exception("Missing second point window");
+                pass.Updates.Reserve(game,Words*game.SeatCount);
+                pass.Valid.Reserve(game,count);
+                foreach(bool dense in new[]{false,true,false})
+                {
+                    var source=Selection();
+                    source.Clear();
+                    pass.SelectedWords=0;
+                    for(int k=0;k<count;k++)
+                        if(dense || k==0 || k==count-1)
+                        {
+                            Include(source,k,1);
+                            pass.SelectedWords++;
+                        }
+                    PlanWindows(game,pass,source);
+                    pass.Valid.Span.Fill(uint.MaxValue);
+                    pass.Updates.Span.Fill(uint.MaxValue);
+                    long before=PointClearBytes;
+                    ClearPointRows(pass);
+                    long expected=(long)(summary+pass.SelectedWords)*game.SeatCount*sizeof(uint);
+                    if(PointClearBytes-before!=expected || (expected==pass.Updates.Length*sizeof(uint))!=dense)
+                        throw new Exception("Wrong point reset volume");
+                    for(int seat=0;seat<game.SeatCount;seat++)
+                    {
+                        var rows=PointRows(seat);
+                        var read=new CandidateRows(rows,positionCount);
+                        if(read.Next()!=-1) throw new Exception("A stale header published a prior point");
+                        for(int k=0;k<count;k++)
+                            if(rows[summary+k]!=(dense || k==0 || k==count-1 ? 0u : uint.MaxValue))
+                                throw new Exception("Lost a stale control or left a selected word dirty");
+                    }
+                    DiscardPoints();
+                    if(pass.Valid.Span.IndexOf(uint.MaxValue)>=0 ||
+                        PointClearBytes-before!=2*expected+count*sizeof(uint))
+                        throw new Exception("Failed point workers retained a witness");
+                }
+                if(PointDenseClears==0 || PointSparseClears==0 || PointClearBytes>=PointFullClearBytes)
+                    throw new Exception("Point clearing did not exercise both paths");
+                Console.WriteLine($"PASS point resets cleared={PointClearBytes} prior={PointFullClearBytes}");
+            }
+
             internal int Resumed;
             internal int FailPointBlock=-1;
             internal int CompletedPointBlocks;
@@ -324,6 +373,8 @@ namespace Crossing
             CheckKnowledgeRows();
         }
 
+        internal void CheckPointClears() => new CandidateGrid().CheckPointClears(this);
+
         internal void FaultPoints() => dependencies.Knowledge!.Grid.FailPointBlock=0;
         internal bool RetriedPoints => dependencies.Knowledge!.Grid.FailPointBlock<0 &&
             dependencies.Knowledge.Grid.CompletedPointBlocks>=3;
@@ -351,6 +402,9 @@ namespace Crossing
             Console.WriteLine($"Dense sight independent={independent} observer probes={searches} exact tests={rays}");
             if(index.SharedPoints==independent || after.Full!=before.Full || after.Local-before.Local!=SeatCount)
                 throw new InvalidOperationException("Dense movement did not exercise the selected local path.");
+            if(!independent && (index.Grid.PointVisitBytes==0 ||
+                index.Grid.PointClearBytes>index.Grid.PointFullClearBytes))
+                throw new InvalidOperationException("Shared point traffic exceeded full resets.");
             CheckKnowledgeRows();
             return (after.Visits-before.Visits,after.Tests-before.Tests,rays);
         }
@@ -816,6 +870,7 @@ namespace Crossing
             var allocator=new Duel.SightAllocator();
             using(live.OwnActorColumns(allocator))
             {
+                if(!partial) live.CheckPointClears();
                 int centre=RidgeLayout.OriginX;
                 int near=centre+live.Scale.Gap(Hull.Patrol,Hull.Patrol);
                 foreach(int x in new[]{near+1,centre+RidgeLayout.InnerToe,near})

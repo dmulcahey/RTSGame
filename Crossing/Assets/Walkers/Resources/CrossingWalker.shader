@@ -120,7 +120,9 @@ Shader "Crossing/RescueWalker"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/MotionVectorsCommon.hlsl"
 
             // Only this pass reads history or incurs a second link solve.
-            #if !defined(CROSSING_WALKER_INDIRECT)
+            #if defined(CROSSING_WALKER_INDIRECT)
+            float _RidgeWalkerPreviousTime;
+            #else
             UNITY_INSTANCING_BUFFER_START(WalkerHistory)
                 UNITY_DEFINE_INSTANCED_PROP(float4, _RidgeOldGait)
                 UNITY_DEFINE_INSTANCED_PROP(float4, _RidgeOldDeck)
@@ -163,6 +165,7 @@ Shader "Crossing/RescueWalker"
                 UNITY_BRANCH if (gait.w >= 0)
                 {
                     #if defined(CROSSING_WALKER_INDIRECT)
+                    gait.w = _RidgeWalkerPreviousTime;
                     PoseWalkerAt(previous,normal,input.joint,gait,row.PreviousDeck,row.PreviousSupport,
                         row.PreviousPlant,row.PreviousSwing);
                     float3 oldWorld = mul(float3x4(row.PreviousX,row.PreviousY,row.PreviousZ),float4(previous,1));

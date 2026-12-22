@@ -276,11 +276,14 @@ namespace Crossing
         {
             internal const int PageSize=64*1024;
             private readonly List<byte[]> pages=new();
+            private readonly bool checkpoint;
             private bool closed;
+            internal ArchiveBuffer(bool checkpoint=false) => this.checkpoint=checkpoint;
             protected override void Append(byte[] buffer,int offset,int count,long nextLength)
             {
                 if(closed) throw new ObjectDisposedException(nameof(ArchiveBuffer));
-                MatchStream.Check(nextLength<=FileLimit,"Compressed match is too large.");
+                if(checkpoint) Duel.CheckStateSize(nextLength);
+                else MatchStream.Check(nextLength<=FileLimit,"Compressed match is too large.");
                 var remaining=buffer.AsSpan(offset,count);
                 int position=(int)Length%PageSize;
                 while(!remaining.IsEmpty)
@@ -300,6 +303,19 @@ namespace Crossing
                 if(closed) throw new ObjectDisposedException(nameof(ArchiveBuffer));
                 for(int i=0;i<pages.Count;i++)
                     writer.Write(pages[i],0,Math.Min(PageSize,(int)Length-i*PageSize));
+            }
+            // Only the final exact image escapes. Page padding and unused
+            // capacity never enter a checkpoint, an archive or a digest.
+            internal byte[] Own()
+            {
+                if(closed) throw new ObjectDisposedException(nameof(ArchiveBuffer));
+                var bytes=new byte[(int)Length];
+                for(int i=0;i<pages.Count;i++)
+                {
+                    int offset=i*PageSize;
+                    pages[i].AsSpan(0,Math.Min(PageSize,bytes.Length-offset)).CopyTo(bytes.AsSpan(offset));
+                }
+                return bytes;
             }
             internal byte[] Digest()
             {
@@ -326,10 +342,7 @@ namespace Crossing
         public byte[] Encode()
         {
             using var archive=Compress();
-            var bytes=new byte[(int)archive.Length];
-            using var writer=new BinaryWriter(new MemoryStream(bytes));
-            archive.Drain(writer);
-            return bytes;
+            return archive.Own();
         }
 
         internal ArchiveBuffer Compress()

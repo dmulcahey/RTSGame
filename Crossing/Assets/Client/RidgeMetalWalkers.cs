@@ -55,9 +55,26 @@ namespace Crossing
         private static readonly string MetalMode =
             Environment.GetEnvironmentVariable("CROSSING_METAL_WALKERS") ?? "production";
         [Serializable]
+        internal struct FamilyUsage
+        {
+            public string Id;
+            public int Levels;
+            public long Primary, Mirror, Rows;
+
+            internal static FamilyUsage[] Empty()
+            {
+                var result=new FamilyUsage[(int)MeshFamily.Count-1];
+                for(int i=0;i<result.Length;i++) result[i].Id=((MeshFamily)(i+1)).ToString();
+                return result;
+            }
+        }
+
+        [Serializable]
         internal struct MetalDiagnostics
         {
             public string Mode, MainCamera, MirrorCamera;
+            public FamilyUsage[] Families;
+            public long RetainedPoses, RetainedSelections, ColorBatches;
             public ulong Session, Sequence;
             public long Frames, Fallbacks, Enrolled, Dispatches, Commands, Verified, Mismatches, Omissions;
             public long Direct, Mirror, ShadowOnly, MirrorShadowOnly, Motion, MainRendered, MirrorRendered;
@@ -66,6 +83,11 @@ namespace Crossing
             public long NativeSelections, NativeMirrors, ReleasedMirrors, NativeRows, NativeDirtyRows;
             public long DensePublishes, SparsePublishes, StablePublishes;
             public long DenseSplits, DenseInteriorBytes;
+            public string UploadStrategy;
+            public long InputSeeds, SharedPublishes, SharedInputBytes, MergedRanges, MergeExtraBytes, StagingMisses;
+            public long PoseCalls, SweepCalls, PoseBytes, SweepBytes, PatchDispatches, PatchRows, PatchCopyBytes, PatchIndexBytes;
+            public long ClockFrequency, AcquireTicks, PlanTicks, CopyTicks, SetDataTicks, PatchTicks;
+            public long PatchObserved, PatchCompletedPages, PatchObservedTicks;
             public long DenseExtraRows, DenseExtraBytes, DenseTrimmedBytes, Interpolated, VerifiedPositions, PositionMismatches;
             public long RepeatedFrames, RepeatedFallbacks, RepeatedSelections, RepeatedEnrolled, RepeatedInterpolated;
             public long RepeatedInversesReused;
@@ -75,7 +97,7 @@ namespace Crossing
             public long TailMarkers, LateInvalidations;
         }
 
-        internal MetalDiagnostics Metal => metal?.Snapshot ?? new MetalDiagnostics { Mode = MetalMode };
+        internal MetalDiagnostics Metal => metal?.Snapshot ?? new MetalDiagnostics { Mode = MetalMode, Families=FamilyUsage.Empty() };
 
         // Keep the last completed identity with each cumulative role count.
         // Issuing a main-only frame cannot erase an earlier reflected reader.
@@ -130,6 +152,13 @@ namespace Crossing
             private readonly MaterialPropertyBlock props = new();
             private int retained;
             private ulong lastSubmitted;
+            private readonly Family[] families=new Family[(int)MeshFamily.Count];
+            private ulong lastSelection;
+            private int selected;
+            internal bool AllSelected { get; private set; }
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            internal void ColorBatch() => data.ColorBatches++;
+#endif
             internal bool Active { get; private set; }
 #if UNITY_EDITOR
             internal int Depth => owner.Depth;
@@ -140,9 +169,10 @@ namespace Crossing
             {
                 internal int Count;
                 internal Bounds Sweep;
-                internal void Add(Bounds bounds)
+                internal Chassis Body;
+                internal void Add(Chassis body,Bounds bounds)
                 {
-                    if (Count++ == 0) Sweep = bounds;
+                    if (Count++ == 0) { Body=body; Sweep=bounds; }
                     else Sweep.Encapsulate(bounds);
                 }
             }
@@ -155,8 +185,8 @@ namespace Crossing
                     inputs = new NativeArray<RidgeWalkerCompute.Input>(Capacity,Allocator.Persistent);
                     packed = new NativeArray<RidgeMetalPose>(Capacity,Allocator.Persistent);
                     Selected = new NativeBitArray(Capacity,Allocator.Persistent,NativeArrayOptions.ClearMemory);
-                    sweeps = new(owner);
-                    poses = new(owner);
+                    sweeps = new(owner,compute:compute);
+                    poses = new(owner,compute:compute);
                     visible = new(owner);
                     arguments = new(owner,GraphicsBuffer.Target.Structured | GraphicsBuffer.Target.IndirectArguments);
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
@@ -169,18 +199,29 @@ namespace Crossing
             internal void Begin(RidgeCompany company)
             {
                 retained = Math.Max(retained,company.projection.Count);
-                bool any = false;
-                for (int i = 0; i < company.projection.Count; i++)
+                // Only an immutable retained roster without deck receivers
+                // can reuse eligibility. Reclaim, a skipped selection or a
+                // changed authorization forces a fresh membership check.
+                bool reuse = company.retained && lastSelection!=0 && company.frame.Sequence==lastSelection+1;
+                if (!reuse)
                 {
-                    bool eligible = company.EligibleForMetal(i);
-                    Selected.Set(i,eligible);
-                    any |= eligible;
+                    selected=0;
+                    for (int i = 0; i < company.projection.Count; i++)
+                    {
+                        bool eligible = company.EligibleForMetal(i);
+                        Selected.Set(i,eligible);
+                        if (eligible) ++selected;
+                    }
                 }
+                lastSelection=company.frame.Sequence;
+                AllSelected=selected==company.projection.Count;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 data.NativeSelections += company.projection.Count;
+                if (reuse) data.RetainedSelections+=company.projection.Count;
+                if (company.retained) data.RetainedPoses+=company.projection.Count;
                 if (company.repeatedReport) data.RepeatedSelections += company.projection.Count;
 #endif
-                if (!any) { Clear(); return; }
+                if (selected==0) { Clear(); return; }
                 Active = owner.TryBegin(company.frame);
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 if (!Active) Refused(company);
@@ -198,7 +239,7 @@ namespace Crossing
                 var projection = company.projection;
                 int count = projection.Count;
                 var sample = company.frame;
-                Family cu = default, fs = default;
+                Array.Clear(families,0,families.Length);
                 var poseRows = packed.AsSpan();
                 bool adjacent = company.repeatedReport && sample.Sequence == lastSubmitted + 1;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
@@ -211,7 +252,7 @@ namespace Crossing
                 {
                     if (!Selected.IsSet(i))
                     {
-                        if (inputs[i].ExtentSide.w!=0)
+                        if (inputs[i].ExtentFamily.w!=0)
                         {
                             inputs[i] = default;
                             poseRows[i] = default;
@@ -221,12 +262,12 @@ namespace Crossing
                     ref readonly var row = ref company.rows.Current[i];
                     // Only a successful adjacent submission can supply cached
                     // normals. Holes, reorder, busy fallback and cuts invalidate it.
-                    bool sameSlot = adjacent && company.rows.SameSlot(i) && inputs[i].ExtentSide.w != 0;
-                    ref var family = ref (row.Actor.Faction == Side.FarShore ? ref fs : ref cu);
+                    bool sameSlot = adjacent && company.rows.SameSlot(i) && inputs[i].ExtentFamily.w != 0;
+                    ref var family=ref families[(int)row.Body.Family];
                     // One sealed sweep supplies its draw bounds and motion eligibility.
                     // Input applies the ordered detail promotion only to inspection candidates.
                     inputs[i] = projection.GpuInput(sample,i,row.Actor,row.Direct == 0,out bool primary,out var bounds);
-                    family.Add(bounds);
+                    family.Add(row.Body,bounds);
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                     // Drop an otherwise visible actor from the compute input,
                     // not from the expected commands or the simulation.
@@ -244,8 +285,9 @@ namespace Crossing
 #endif
                 }
 
-                int levels = (cu.Count == 0 ? 0 : company.workerCU.Policy.Count) +
-                             (fs.Count == 0 ? 0 : company.workerFS.Policy.Count);
+                int levels=0;
+                foreach (var family in families)
+                    if (family.Count!=0) levels+=family.Body.Policy.Count;
                 int commands = checked(2 * levels * (company.reflecting ? 2 : 1));
                 // Acquire all four buffers before dispatch. A refusal here is
                 // still atomic. No CPU fallback can duplicate a partial draw.
@@ -268,8 +310,12 @@ namespace Crossing
                 int first = 0;
                 void Lens(View view,bool reflection)
                 {
-                    if (cu.Count > 0) Draw(view,reflection,Side.Custodians,cu,company.workerCU,company.cobalt);
-                    if (fs.Count > 0) Draw(view,reflection,Side.FarShore,fs,company.workerFS,company.gold);
+                    foreach (var family in families)
+                    {
+                        if (family.Count==0) continue;
+                        var body=family.Body;
+                        Draw(view,reflection,body.Faction,family,body,company.Paint(body,body.Faction));
+                    }
                 }
                 void Draw(View view,bool reflection,Side side,Family family,Chassis body,Material paint)
                 {
@@ -288,7 +334,7 @@ namespace Crossing
                         draw.worldBounds = family.Sweep;
                         if (!shadow && view.Vectors) draw.motionVectorMode = MotionVectorGenerationMode.Object;
                         int command = first + bin;
-                        RidgeMetalMaterials.Bind(props,poseBuffer,indices,command * count,body.Policy.motion[level],count);
+                        RidgeMetalMaterials.Bind(props,poseBuffer,indices,command * count,body.Policy.motion[level],count,company.main.PreviousTime);
                         draw.matProps = props;
 #if UNITY_EDITOR
                         if (company.InspectMetal != null)
@@ -310,7 +356,17 @@ namespace Crossing
                 lastSubmitted = sample.Sequence;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 data.Frames++;
-                data.Enrolled += cu.Count + fs.Count;
+                data.Enrolled += selected;
+                for(int i=1;i<families.Length;i++)
+                {
+                    ref var family=ref families[i];
+                    if(family.Count==0) continue;
+                    ref var usage=ref data.Families[i-1];
+                    usage.Levels=family.Body.Policy.Count;
+                    usage.Rows+=family.Count;
+                    usage.Primary++;
+                    if(company.reflecting) usage.Mirror++;
+                }
                 data.Sequence = company.frame.Sequence;
                 data.Session = sample.Session;
                 data.Interpolated += interpolated;
@@ -320,7 +376,7 @@ namespace Crossing
                 if (company.repeatedReport)
                 {
                     data.RepeatedFrames++;
-                    data.RepeatedEnrolled += cu.Count + fs.Count;
+                    data.RepeatedEnrolled += selected;
                     data.RepeatedInterpolated += interpolated;
                     data.RepeatedInversesReused += reusedInverses;
                     data.RepeatedPoseBytes += poseEnd - startBytes;
@@ -353,6 +409,9 @@ namespace Crossing
                 Selected.Clear();
                 retained = 0;
                 lastSubmitted = 0;
+                lastSelection=0;
+                selected=0;
+                AllSelected=false;
                 props.Clear();
                 var held = materials;
                 materials = null;
@@ -383,7 +442,7 @@ namespace Crossing
 
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             private static readonly bool Verify = MetalMode is "verify" or "omit";
-            private MetalDiagnostics data = new() { Mode = MetalMode };
+            private MetalDiagnostics data = new() { Mode = MetalMode, Families=FamilyUsage.Empty() };
             private CameraReaders cameras;
 
             internal MetalDiagnostics Snapshot
@@ -391,6 +450,7 @@ namespace Crossing
                 get
                 {
                     var result = data;
+                    result.Families=(FamilyUsage[])data.Families.Clone();
                     result.Pending = owner.Pending;
                     result.BytesCopied = owner.BytesCopied;
                     result.BytesUploaded = owner.BytesUploaded;
@@ -405,6 +465,30 @@ namespace Crossing
                     result.DenseTrimmedBytes = owner.DenseTrimmedBytes;
                     result.DenseSplits = owner.DenseSplits;
                     result.DenseInteriorBytes = owner.DenseInteriorBytes;
+                    result.UploadStrategy = compute.Strategy.ToString();
+                    result.ClockFrequency = System.Diagnostics.Stopwatch.Frequency;
+                    result.InputSeeds = owner.InputSeeds;
+                    result.SharedPublishes = owner.SharedPublishes;
+                    result.SharedInputBytes = owner.SharedInputBytes;
+                    result.MergedRanges = owner.MergedRanges;
+                    result.MergeExtraBytes = owner.MergeExtraBytes;
+                    result.StagingMisses = owner.StagingMisses;
+                    result.PoseCalls = owner.PoseCalls;
+                    result.SweepCalls = owner.SweepCalls;
+                    result.PoseBytes = owner.PoseBytes;
+                    result.SweepBytes = owner.SweepBytes;
+                    result.PatchDispatches = owner.PatchDispatches;
+                    result.PatchRows = owner.PatchRows;
+                    result.PatchCopyBytes = owner.PatchCopyBytes;
+                    result.PatchIndexBytes = owner.PatchIndexBytes;
+                    result.AcquireTicks = owner.AcquireTicks;
+                    result.PlanTicks = owner.PlanTicks;
+                    result.CopyTicks = owner.CopyTicks;
+                    result.SetDataTicks = owner.SetDataTicks;
+                    result.PatchTicks = owner.PatchTicks;
+                    result.PatchObserved = owner.PatchObserved;
+                    result.PatchCompletedPages = owner.PatchCompletedPages;
+                    result.PatchObservedTicks = owner.PatchObservedTicks;
                     result.VerifiedPositions = compute.VerifiedPositions;
                     result.PositionMismatches = compute.PositionMismatches;
                     result.SparsePublishes = owner.SparsePublishes;
@@ -452,7 +536,7 @@ namespace Crossing
                 }
                 string lens = view.Lens.GetEntityId().ToString();
                 bool motion = view.Vectors;
-                bool negative = omitted >= 0 && inputs[omitted].ExtentSide.w == (int)side + 1 &&
+                bool negative = omitted >= 0 && inputs[omitted].ExtentFamily.w == (int)body.Family &&
                     (reflection ? inputs[omitted].MirrorMask : inputs[omitted].DirectMask) != 0;
                 var finish = owner.HoldReadback();
                 try
@@ -473,7 +557,7 @@ namespace Crossing
                                     else { data.Direct += color; data.ShadowOnly += shadow; }
                                     if (motion) data.Motion += color;
                                 }
-                                Debug.Log($"WALKER_METAL session={session} sequence={sequence} camera={lens} mirror={reflection} side={side} motion={motion} color={color} shadowOnly={shadow} bytes={bytes} mismatch={mismatch} omit={negative} exact={exactOmission} error={failed}");
+                                Debug.Log($"WALKER_METAL session={session} sequence={sequence} camera={lens} mirror={reflection} side={side} motion={motion} color={color} shadowOnly={shadow} bytes={bytes} mismatch={mismatch} omit={negative} exact={exactOmission} error={failed} family={body.Family}");
                             }
                             finally { finish(failed); }
                         },omitted,positions);

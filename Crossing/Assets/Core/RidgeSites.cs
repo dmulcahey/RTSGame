@@ -234,36 +234,27 @@ namespace Crossing
             return ox*ox+oy*oy<=(hx+.5)*(hx+.5);
         }
 
-        internal void RouteCorners(int hx,int hy,Func<int,int,bool> add)
+        // Visit a quadrant's square corner first for a symmetric hull.
+        // Its tangent pair is needed only when the square is obstructed.
+        internal (int X,int Y) RouteCorner(int hx,int hy,int sx,int sy)
         {
-            const int pad=8;
-            for (int sx=-1;sx<=1;sx+=2)
-            for (int sy=-1;sy<=1;sy+=2)
+            if(hx==hy) return ToWorld(sx*(LocalHalfX+hx+CornerPad),sy*(LocalHalfY+hy+CornerPad));
+            return (X+sx*(HalfX+hx+CornerPad),Y+sy*(HalfY+hy+CornerPad));
+        }
+
+        private const int CornerPad=8;
+        internal ((int X,int Y) A,(int X,int Y) B) RouteTangents(int hx,int hy,int sx,int sy)
+        {
+            if(hx==hy)
             {
-                if (hx==hy)
-                {
-                    int dx=LocalHalfX+hx+pad,dy=LocalHalfY+hy+pad;
-                    var p=ToWorld(sx*dx,sy*dy);
-                    if (add(p.X,p.Y)) continue;
-                    // An adjacent wall can block the square corner while
-                    // leaving room to pass the actual curved corner. Add
-                    // the intersections of the two 45-degree tangents.
-                    int turn=(int)Math.Ceiling(hx*(Math.Sqrt(2)-1))+pad;
-                    var q=ToWorld(sx*dx,sy*(LocalHalfY+turn));
-                    var r=ToWorld(sx*(LocalHalfX+turn),sy*dy);
-                    add(q.X,q.Y); add(r.X,r.Y);
-                }
-                else if (Heading%900==0)
-                    add(X+sx*(HalfX+hx+pad),Y+sy*(HalfY+hy+pad));
-                else
-                {
-                    var p=ToWorld(sx*LocalHalfX,sy*LocalHalfY);
-                    // Each incident outward normal selects one support
-                    // corner of the aligned vehicle.
-                    add(p.X+sx*Math.Sign(cosine)*(hx+pad),p.Y+sx*Math.Sign(sine)*(hy+pad));
-                    add(p.X-sy*Math.Sign(sine)*(hx+pad),p.Y+sy*Math.Sign(cosine)*(hy+pad));
-                }
+                int turn=(int)Math.Ceiling(hx*(Math.Sqrt(2)-1))+CornerPad;
+                return (ToWorld(sx*(LocalHalfX+hx+CornerPad),sy*(LocalHalfY+turn)),
+                    ToWorld(sx*(LocalHalfX+turn),sy*(LocalHalfY+hy+CornerPad)));
             }
+            // Each outward normal selects a support corner of the vehicle.
+            var p=ToWorld(sx*LocalHalfX,sy*LocalHalfY);
+            return ((p.X+sx*Math.Sign(cosine)*(hx+CornerPad),p.Y+sx*Math.Sign(sine)*(hy+CornerPad)),
+                (p.X-sy*Math.Sign(sine)*(hx+CornerPad),p.Y+sy*Math.Sign(cosine)*(hy+CornerPad)));
         }
 
         // Each bank rises inland and can fall away again at the outer crest.

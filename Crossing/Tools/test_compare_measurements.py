@@ -195,7 +195,7 @@ class Comparisons(unittest.TestCase):
         self._pin(path.name, dict(request, question="Does the arm run?", objective="Find first executed frame"))
         self.assertFalse(pairs.decide(path, result)["promotable"])
 
-    def live_case(self, index, *, lobby=False, profile="fixed", opening=None, walkers=None):
+    def live_case(self, index, *, lobby=False, profile="fixed", opening=None, walkers=None, overrides=None):
         # Reuse Watch's synthetic process boundary, all raw checks and the actual
         # invocation/analysis writers. Each entry is a separate measured launch.
         import test_watch
@@ -250,6 +250,11 @@ class Comparisons(unittest.TestCase):
         if walkers is not None:
             for cycle, snapshot in enumerate(walkers):
                 (root/f"walkers-{cycle}.json").write_text(json.dumps(snapshot))
+        if overrides:
+            invocation = root/"invocation.json"
+            info = json.loads(invocation.read_bytes())
+            info["environment"].update(overrides)
+            invocation.write_text(json.dumps(info))
         path = watch.save_summary(root, watch.live_result(root, args, build*64))
         job = dict(resource="measure", result=0, limit=1, workers=None, started_s=10*index, ended_s=10*index+6,
                    run_s=6, reason="admitted")
@@ -302,6 +307,43 @@ class Comparisons(unittest.TestCase):
         self.right[0].observations["interval"] = self.left[1].observations["interval"]
         with self.assertRaisesRegex(ValueError, "Overlapping"):
             pairs.compare(self.left, self.right, "player")
+
+    def test_live_walker_upload_factor_requires_measured_execution_and_no_other_override(self):
+        from test_watch import walker_snapshot
+        import watch_defaults
+        import watch_graphics
+        def arm(index, mode, observed=None, patched=False, **other):
+            rows = [dict(walker_snapshot(n, i), UploadStrategy=observed or mode.title())
+                    for i, n in enumerate((2, 62), 1)]
+            if mode == "merge":
+                rows[1].update(MergedRanges=1, MergeExtraBytes=64, NativeDirtyRows=247,
+                               NativeSelections=256, NativeRows=512, DensePublishes=61, SparsePublishes=1)
+            if patched:
+                rows[1].update(NativeSelections=756, NativeRows=1512, DensePublishes=61, SparsePublishes=1,
+                               DirtyRanges=63, SweepCalls=63, BytesUploaded=15888, SweepBytes=15888,
+                               PatchDispatches=1, PatchObserved=1, PatchCompletedPages=1, PatchObservedTicks=8,
+                               PatchRows=4, PatchCopyBytes=272, PatchIndexBytes=16, PatchTicks=2)
+            return self.live_case(index, walkers=rows, overrides={watch_graphics.UPLOAD_KEY:mode, **other})
+        direct = arm(0, "direct")
+        a, b = pairs.load(direct), pairs.load(arm(1, "merge"))
+        proof = pairs.compare([a], [b], "walkerUpload")
+        self.assertEqual(proof["executions"], [60, 1])
+        self.assertEqual(proof["values"], ["direct", "merge"])
+        scatter = pairs.load(arm(1, "scatter", patched=True))
+        self.assertEqual(pairs.compare([a], [scatter], "walkerUpload")["executions"], [60, 1])
+        pairs.compare([a], [pairs.load(arm(1, "direct"))], "repeat")
+        with self.assertRaisesRegex(ValueError, "factor"):
+            pairs.compare([a], [b], "repeat")
+        with self.assertRaisesRegex(ValueError, "execution"):
+            pairs.compare([a], [pairs.load(arm(1, "scatter"))], "walkerUpload")
+        with self.assertRaisesRegex(ValueError, "diagnostic"):
+            watch_defaults.retained(direct.parent)
+        with self.assertRaisesRegex(ValueError, "diagnostic"):
+            pairs.load(arm(1, "direct", CROSSING_GPU_TAGS="0"))
+        with self.assertRaisesRegex(ValueError, "mode mismatch"):
+            arm(0, "direct", observed="Scatter")
+        with self.assertRaisesRegex(ValueError, "upload mode"):
+            arm(0, "unknown")
 
     def test_live_walkers_compare_measured_path_and_retain_busy_costs(self):
         from test_watch import walker_snapshot as walker
@@ -359,6 +401,25 @@ class Comparisons(unittest.TestCase):
         ):
             with self.subTest(row=row), self.assertRaisesRegex(ValueError, error):
                 check(row)
+        # Three active families, one with a fourth tier. Prove both lenses
+        # and reject a missing bin pair even inside the old broad range.
+        expanded = walker(6, 3)
+        for family in expanded["Families"]:
+            if family["Id"] == "WorkerCU":
+                family.update(Mirror=2, Rows=20)
+            elif family["Id"] in ("HeavyFS", "WalkerCU"):
+                family.update(Primary=2, Mirror=2, Rows=2, Levels=4 if family["Id"] == "WalkerCU" else 3)
+        expanded.update(Dispatches=12+3*12, Commands=24+2*4*(3+3+4))
+        result = check(expanded)[-1]
+        self.assertEqual(result["families"]["WalkerCU"], dict(Primary=2, Mirror=2, Rows=2))
+        for bad in (dict(expanded, Commands=expanded["Commands"]-2),
+                    dict(expanded, Dispatches=expanded["Dispatches"]-3),
+                    dict(expanded, Families=expanded["Families"][:-1]),
+                    dict(expanded, Families=[expanded["Families"][0], *expanded["Families"][:-1]]),
+                    dict(expanded, Families=[dict(expanded["Families"][0], Mirror=3), *expanded["Families"][1:]])):
+            with self.assertRaisesRegex(ValueError, "walker family"):
+                check(bad)
+
         # No contacts means no walker opportunity. A previous active cycle
         # must neither prove fresh work nor force activity on this empty one.
         samples[-1].update(actorPolls=0, contactRows=0)

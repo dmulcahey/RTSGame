@@ -527,14 +527,108 @@ namespace Crossing
             private List<IDisposable>? phases;
             internal IActorAllocator? Allocator => !closed ? allocator : throw new ObjectDisposedException(nameof(ActorColumns));
             internal void Retain(IDisposable phase) => (phases??=new List<IDisposable>()).Add(phase);
+            // A bit covers one dirty word until the field needs more than
+            // 32 words. Fold adjacent groups on growth so the index always
+            // fits one register, independent of installed roster capacity.
+            // Removals may leave an empty group marked until the cut. They
+            // always erase the actual bit immediately, including on reuse.
+            private struct DirtyGroups
+            {
+                private uint groups;
+                private int shift;
+
+                internal void Touch(int word)
+                {
+                    while((word>>shift)>=sizeof(uint)*8)
+                    {
+                        uint old=groups;
+                        groups=0;
+                        while(old!=0) groups|=1u<<(RidgeBits.TakeBit(ref old)>>1);
+                        shift++;
+                    }
+                    uint bit=1u<<(word>>shift);
+                    if((groups&bit)==0) groups|=bit;
+                }
+
+                internal DirtyCursor Read(ActorColumns owner,int length) => new(owner,groups,shift,length);
+
+                internal void Clear(ActorColumns owner,Span<uint> words)
+                {
+                    var cursor=Read(owner,words.Length);
+                    while(cursor.Range(out int start,out int end))
+                    {
+                        words.Slice(start,end-start).Clear();
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR || CROSSING_CHECKS
+                        owner.DirtyBytesCleared+=(end-start)*sizeof(uint);
+#endif
+                    }
+                    groups=0;
+                }
+            }
+
+            // Iteration preserves the physical order used by both readers.
+            // Coalesce consecutive groups into one span, including the dense
+            // case. An empty selection never opens a data word.
+            internal struct DirtyCursor
+            {
+                private uint remaining;
+                private readonly int shift,length;
+                private int current,limit;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR || CROSSING_CHECKS
+                private readonly ActorColumns owner;
+#endif
+                internal DirtyCursor(ActorColumns owner,uint groups,int shift,int length)
+                {
+                    remaining=groups;
+                    this.shift=shift;
+                    this.length=length;
+                    current=-1;
+                    limit=0;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR || CROSSING_CHECKS
+                    this.owner=owner;
+#endif
+                }
+                internal bool Range(out int start,out int end)
+                {
+                    if(remaining==0) { start=end=0; return false; }
+                    int first=RidgeBits.TakeBit(ref remaining),after=first+1;
+                    while(remaining!=0 && (remaining&(1u<<after))!=0)
+                    {
+                        remaining&=remaining-1;
+                        after++;
+                    }
+                    start=first<<shift;
+                    end=Math.Min(length,after<<shift);
+                    return start<end;
+                }
+                public DirtyCursor GetEnumerator() => this;
+                public int Current => current;
+                public bool MoveNext()
+                {
+                    if(++current<limit) return true;
+                    if(!Range(out current,out limit)) return false;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR || CROSSING_CHECKS
+                    owner.DirtyBytesVisited+=(limit-current)*sizeof(uint);
+#endif
+                    return true;
+                }
+            }
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR || CROSSING_CHECKS
+            internal long DirtyBytesVisited,DirtyBytesCleared;
+#endif
+            private DirtyGroups knowledgeGroups,reportGroups;
+            internal DirtyCursor KnowledgeWords => knowledgeGroups.Read(this,CandidateWords(count));
+            internal DirtyCursor ReportWords => reportGroups.Read(this,CandidateWords(count));
             private Span<uint> Knowledge => data.Knowledge.Span;
             internal ulong KnowledgeVersion { get; private set; }
             internal ReadOnlySpan<uint> KnowledgeDirty => Knowledge.Slice(0,CandidateWords(count));
-            internal void ClearKnowledgeDirty() => Knowledge.Slice(0,CandidateWords(count)).Clear();
+            internal void ClearKnowledgeDirty() => knowledgeGroups.Clear(this,Knowledge.Slice(0,CandidateWords(count)));
             internal void DirtyKnowledge(int row)
             {
                 if((uint)row>=(uint)count) throw new ArgumentOutOfRangeException(nameof(row));
-                Knowledge[row>>5]|=1u<<(row&31);
+                ref uint word=ref Knowledge[row>>5];
+                if(word==0) knowledgeGroups.Touch(row>>5);
+                word|=1u<<(row&31);
                 KnowledgeVersion++;
             }
 
@@ -548,13 +642,15 @@ namespace Crossing
                 throw new ArgumentOutOfRangeException(nameof(physicalRow));
             internal void ClearReportDirty()
             {
-                data.Report.Span.Slice(0,CandidateWords(count)).Clear();
+                reportGroups.Clear(this,data.Report.Span.Slice(0,CandidateWords(count)));
                 ClearedReportVersion=ReportVersion;
             }
             internal void DirtyReport(int row)
             {
                 if((uint)row>=(uint)count) throw new ArgumentOutOfRangeException(nameof(row));
-                data.Report.Span[row>>5]|=1u<<(row&31);
+                ref uint word=ref data.Report.Span[row>>5];
+                if(word==0) reportGroups.Touch(row>>5);
+                word|=1u<<(row&31);
                 ReportVersion++;
             }
 
@@ -931,6 +1027,7 @@ namespace Crossing
             {
                 uint dirty=(Knowledge[from>>5]>>(from&31))&1u;
                 ref uint word=ref Knowledge[to>>5];
+                if(dirty!=0 && word==0) knowledgeGroups.Touch(to>>5);
                 word=(word&~(1u<<(to&31)))|(dirty<<(to&31));
                 data.X.Span[to]=data.X.Span[from]; data.Y.Span[to]=data.Y.Span[from]; data.Heading.Span[to]=data.Heading.Span[from];
                 data.Maximum.Span[to]=data.Maximum.Span[from]; data.Damage.Span[to]=data.Damage.Span[from]; data.Speed.Span[to]=data.Speed.Span[from];

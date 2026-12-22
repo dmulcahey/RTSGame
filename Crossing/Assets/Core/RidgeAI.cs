@@ -9,7 +9,7 @@ namespace Crossing
     {
         private readonly RidgeOpponent?[] opponents;
 
-        partial void PreparedController(DuelView view);
+        partial void PreparedController(ControllerInput input);
 
         private readonly ControllerBatch controllerScratch=new();
 
@@ -28,14 +28,76 @@ namespace Crossing
             { Members=members; Cues=cues; }
         }
 
+        // One private selection per concurrent reader. Only membership
+        // storage is reusable. Each cut gets its own view and ID lookup.
+        // A diagnostic retaining a cut takes ownership of both arrays.
+        private sealed partial class ControllerSelection
+        {
+            internal Contact[] Rows=Array.Empty<Contact>();
+            internal ControllerPage[] History=Array.Empty<ControllerPage>();
+            private DuelView? current;
+            private int used,marked;
+            private bool retained;
+
+            internal void Begin(DuelView view,int count,int pages)
+            {
+                if(current!=null) throw new InvalidOperationException("Overlapping controller selections.");
+                if(count>Rows.Length) Rows=new Contact[Math.Max(count,checked(Rows.Length*2))];
+                if(pages>History.Length) History=new ControllerPage[Math.Max(pages,checked(History.Length*2))];
+                current=view;
+                used=count;
+                marked=pages;
+            }
+
+            internal void Check(DuelView view)
+            {
+                if(current!=view) throw new InvalidOperationException("Expired controller selection.");
+            }
+
+            internal void Retain(DuelView view)
+            {
+                Check(view);
+                retained=true;
+            }
+
+            internal void End()
+            {
+                if(retained)
+                {
+                    Rows=Array.Empty<Contact>();
+                    History=Array.Empty<ControllerPage>();
+                }
+                else
+                {
+                    Array.Clear(Rows,0,used);
+                    Array.Clear(History,0,marked);
+                }
+                current=null;
+                retained=false;
+                used=marked=0;
+            }
+        }
+
         private readonly struct ControllerInput
         {
-            internal readonly DuelView Rules;
+            private readonly DuelView view;
+            private readonly ControllerSelection? selection;
+            internal DuelView Rules { get { selection?.Check(view); return view; } }
             internal readonly bool Patrol;
             internal readonly int Foreign;
             private readonly ControllerPage[]? pages;
-            internal ControllerInput(DuelView rules,bool patrol,int foreign,ControllerPage[]? pages=null)
-            { Rules=rules; Patrol=patrol; Foreign=foreign; this.pages=pages; }
+            private readonly int pageCount;
+            internal ControllerInput(DuelView rules,bool patrol,int foreign,ControllerPage[]? pages=null,
+                int pageCount=0,ControllerSelection? selection=null)
+            {
+                view=rules; Patrol=patrol; Foreign=foreign;
+                this.pages=pages; this.pageCount=pageCount; this.selection=selection;
+            }
+            internal ControllerInput Retain()
+            {
+                selection?.Retain(view);
+                return new ControllerInput(view,Patrol,Foreign,pages,pageCount);
+            }
 
             // Diagnostics can request the exact authorized row, including
             // continuity, without stamping every moving contact per viewer.
@@ -43,12 +105,14 @@ namespace Crossing
             {
                 if(pages==null)
                 {
-                    foreach(var row in Rules.Units) yield return row;
+                    for(int n=0;n<Rules.Units.Length;n++) yield return Rules.Units[n];
                     yield break;
                 }
                 int i=0;
-                foreach(var page in pages)
+                for(int n=0;n<pageCount;n++)
                 {
+                    selection?.Check(view);
+                    var page=pages[n];
                     ulong members=page.Members;
                     while(members!=0)
                     {
@@ -69,7 +133,7 @@ namespace Crossing
             }
         }
 
-        private ControllerInput ControllerView(int seat,int owners=0)
+        private ControllerInput ControllerView(int seat,int owners=0,ControllerSelection? selection=null)
         {
             PrepareKnowledge();
             var knowledge=sightings![seat]!;
@@ -90,9 +154,11 @@ namespace Crossing
             int pages=(units.Count+PublicationWidth-1)/PublicationWidth;
             int count=0;
             for(int p=0;p<pages;p++) count+=WorldGeneration.Rank(knowledge.Members(p));
-            var rows=count==0 ? Array.Empty<Contact>() : new Contact[count];
             int foreign=knowledge.Current.Active.Length;
-            var history=foreign==0 ? null : new ControllerPage[pages];
+            int marked=foreign==0 ? 0 : pages;
+            selection?.Begin(view,count,marked);
+            var rows=selection?.Rows ?? (count==0 ? Array.Empty<Contact>() : new Contact[count]);
+            var history=foreign==0 ? null : selection?.History ?? new ControllerPage[pages];
             long visits=0;
             int dst=0;
             for(int p=0;p<pages;p++)
@@ -135,8 +201,9 @@ namespace Crossing
             }
             view.Exploration=knowledge.Explored;
             view.PublishDetached();
-            PreparedController(view);
-            return new ControllerInput(view,patrol,foreign,history);
+            var input=new ControllerInput(view,patrol,foreign,history,marked,selection);
+            PreparedController(input);
+            return input;
         }
 
         // Only paired Watch drives both seats regardless of role.
@@ -309,6 +376,7 @@ namespace Crossing
 
             internal sealed class Work
             {
+                internal readonly ControllerSelection Selection=new();
                 internal ControllerInput Input;
                 internal readonly RidgeOpponent.Columns Scratch=new();
                 internal RidgeOpponent.Decision? Plan;
@@ -329,6 +397,8 @@ namespace Crossing
                 internal void Discard()
                 {
                     Plan?.Dispose();
+                    // Construction itself can fail before Plan is assigned.
+                    Scratch.Roles.End();
                     Plan=null;
                     Reactions=0;
                     Ready=false;
@@ -367,7 +437,9 @@ namespace Crossing
             {
                 if(seats.Count==1)
                 {
-                    game.RidgeThink(game.ControllerView(seats.Rows[0]));
+                    int seat=seats.Rows[0];
+                    var item=work[seat]??=new Work();
+                    game.RidgeThink(game.ControllerView(seat,selection:item.Selection));
                     return;
                 }
                 using(BeginCut(game))
@@ -377,7 +449,7 @@ namespace Crossing
                     foreach(int seat in seats.Rows)
                     {
                         var item=work[seat]??=new Work();
-                        item.Input=game.ControllerView(seat,owners);
+                        item.Input=game.ControllerView(seat,owners,item.Selection);
                         item.Scratch.Begin(game,item.Input);
                     }
                 }
@@ -404,10 +476,11 @@ namespace Crossing
                 foreach(int seat in seats.Rows)
                 {
                     var item=work[seat];
-                    if(item==null || item.Input.Rules==null) continue;
+                    if(item==null) continue;
                     item.Discard();
                     item.Input=default;
                     item.Scratch.End();
+                    item.Selection.End();
                 }
                 seats.Clear();
                 active=false;
@@ -442,7 +515,11 @@ namespace Crossing
                 else foreach(var pick in scratch.Picks.Span.Slice(0,prepared.Reactions))
                     Issue(view.Seat,pick.Order);
             }
-            finally { if(prepared==null) scratch.End(); }
+            finally
+            {
+                opponent.ReleaseCarriers();
+                if(prepared==null) scratch.End();
+            }
             // React and Think may change memory even when no order was issued.
             recording?.Decision(view.Seat);
         }
@@ -530,11 +607,14 @@ namespace Crossing
             // Every simultaneous preparation has a distinct lease.
             internal sealed class Columns
             {
+                internal readonly RoleArena Roles=new();
+                internal readonly PhaseColumn<SupplyRank> Supply=new(ColumnUse.Planning);
                 internal readonly PhaseColumn<Pick> Picks=new(ColumnUse.Planning);
                 internal readonly PhaseColumn<byte> Tags=new(ColumnUse.Planning);
                 internal readonly PhaseColumn<uint> Areas=new(ColumnUse.Planning,bits:true);
                 internal readonly PhaseColumn<FireIndex.Branch> Branches=new(ColumnUse.Planning);
                 private bool active;
+                private int sites;
 
                 internal void Begin(Duel owner,ControllerInput input)
                 {
@@ -543,13 +623,24 @@ namespace Crossing
                     if(!input.Patrol)
                     {
                         Tags.Reserve(owner,input.Rules.Contacts.Length);
+                        if(input.Rules.Layout.FreePlacement)
+                        {
+                            Supply.Reserve(owner,input.Rules.Layout.SiteTotal);
+                            sites=input.Rules.Layout.SiteTotal;
+                        }
                         Areas.Reserve(owner,CandidateWords(input.Foreign));
                     }
                     if(input.Foreign>=CandidateGrid.MinRoster && input.Rules.Layout.WorldScale)
                         Branches.Reserve(owner,checked(2*input.Foreign));
                     active=true;
                 }
-                internal void End() => active=false;
+                internal void End()
+                {
+                    Roles.End();
+                    if(sites!=0) Supply.Span.Slice(0,sites).Clear();
+                    sites=0;
+                    active=false;
+                }
             }
 
             private readonly int[] inspected = new int[RidgeLayout.PadCount];
@@ -1111,6 +1202,15 @@ namespace Crossing
                 if (free) ObserveReturns(ours, view.Tick);
                 bool clearedDelivery = false;
                 var expansion = logistics?.Forward ?? view.Layout.Expansion(homeBank);
+                Span<SupplyRank> choices=logistics==null ? default :
+                    scratch==null ? new SupplyRank[assigned.Length] : scratch.Supply.Span.Slice(0,assigned.Length);
+                // Isolate the exceptional sorts so their captured worker
+                // and callbacks are created only when needed.
+                IEnumerable<int> LocalSeams(Contact crew,int ore) => extra
+                    .OrderBy(id=>RidgeLayout.IsRare(view.Layout.Site(id).Type) && ore==0)
+                    .ThenBy(id=>Distance(crew,view.Layout.Site(id).X,view.Layout.Site(id).Y));
+                IEnumerable<Wreck> Salvage(Contact crew) => view.Wrecks.Where(w=>w.Amount>0)
+                    .OrderBy(w=>Distance(crew,w.X,w.Y));
                 foreach (var worker in workers.OrderByDescending(c => Distance(c, expansion.X, expansion.Y)))
                 {
                     int oreHands = logistics?.AlloyHands(assigned) ?? (assigned[homeNode] + assigned[reserve] + assigned[mine]);
@@ -1143,7 +1243,11 @@ namespace Crossing
 
                     if (logistics != null)
                     {
-                        if (logistics.Assign(worker, assigned, oreHands, Assign)) continue;
+                        int options=logistics.Rank(worker,assigned,oreHands,choices);
+                        bool gathered=false;
+                        for(int i=0;i<options;i++)
+                            if(Assign(choices[i].Id,RidgeLayout.SlotCount)) { gathered=true; break; }
+                        if(gathered) continue;
                         // A final load can outlive its source or all five
                         // pickup slots. Let delivery-only duty find a face.
                         if (worker.Cargo>0 && worker.Duty==Duty.Off && worker.AmmoPack==0 &&
@@ -1162,10 +1266,13 @@ namespace Crossing
                         if (holdYard && Local(mine, mine + 1) || holdFront && Local(reserve, mineral) ||
                             Assign(homeNode, RidgeLayout.SlotCount) || Assign(mine, RidgeLayout.SlotCount) ||
                             Assign(reserve, RidgeLayout.SlotCount)) continue;
-                        if(extra.Length>0 && OnBank(worker) && extra
-                            .OrderBy(id=>RidgeLayout.IsRare(view.Layout.Site(id).Type) && oreHands==0)
-                            .ThenBy(id=>Distance(worker,view.Layout.Site(id).X,view.Layout.Site(id).Y))
-                            .Any(id=>Assign(id,RidgeLayout.SlotCount))) continue;
+                        if(extra.Length>0 && OnBank(worker))
+                        {
+                            bool gathered=false;
+                            foreach(int id in LocalSeams(worker,oreHands))
+                                if(Assign(id,RidgeLayout.SlotCount)) { gathered=true; break; }
+                            if(gathered) continue;
+                        }
                     }
                     // Only spare, empty crews recover scrap. Require a clear
                     // approach within this worker's own sight, a local receiver
@@ -1174,7 +1281,7 @@ namespace Crossing
                     if (worker.Cargo == 0 && worker.State == Work.Idle && view.Wrecks.Length > 0)
                     {
                         bool recovered = false;
-                        foreach (var wreck in view.Wrecks.Where(w=>w.Amount>0).OrderBy(w => Distance(worker, w.X, w.Y)))
+                        foreach (var wreck in Salvage(worker))
                         {
                             long distance = Distance(worker, wreck.X, wreck.Y);
                             if (distance > Squared(RidgeAdvance.Sight(view,worker.Kind)) ||

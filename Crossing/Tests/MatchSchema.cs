@@ -170,8 +170,10 @@ namespace Crossing
                     {
                         var ring=typeof(BattleHistory);
                         const BindingFlags local=BindingFlags.NonPublic|BindingFlags.Instance;
-                        if(stored!=ring.MakeArrayType() || ring.GetFields(local).Length!=4 ||
-                            ring.GetField("rows",local)?.FieldType!=typeof(BattleEvent[]) ||
+                        if(stored!=ring.MakeArrayType() || ring.GetFields(local).Length!=6 ||
+                            ring.GetField("rows",local)?.FieldType!=typeof(BattleEvent[][]) ||
+                            ring.GetField("frozen",local)?.FieldType!=typeof(BattleEvent[][]) ||
+                            ring.GetField("work",local)?.FieldType!=typeof(EventHistoryWork) ||
                             ring.GetField("first",local)?.FieldType!=typeof(int) ||
                             ring.GetField("count",local)?.FieldType!=typeof(int) ||
                             ring.GetField("snapshot",local)?.FieldType!=typeof(ReportRows<BattleEvent>))

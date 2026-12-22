@@ -94,7 +94,7 @@ namespace Crossing
             public long Hints,Groups,Prepared,Guides,Guided,Scans,ReverseRows,Turns,Used,Stale;
             // Prepared includes negative answers. NoPath is the subset
             // with zero turns, distinct from an unprepared overflow.
-            public long Scheduled,Retries,Overflows,NoPath;
+            public long Scheduled,Retries,Overflows,NoPath,Aliases,Refills,Stored;
             public int Peak;
         }
         public MarchWork PreparedMarchWork => Navigation.Marches.Work;
@@ -128,7 +128,7 @@ namespace Crossing
             private RidgeMap.ClearanceLayer? surface;
             private readonly Action<int,int> solve;
             private readonly Action discard;
-            private int width;
+            private int width,committed,cursor;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
             internal MarchWork Work;
 #endif
@@ -138,7 +138,7 @@ namespace Crossing
             {
                 internal readonly Stack<(int X,int Y)> Working=new();
                 internal Battlefield.CornerRows? Graph;
-                internal readonly Battlefield.SharedDestination Goal=new();
+                internal readonly Battlefield.SharedDestination Goal=new(retain:false);
                 internal readonly Battlefield.SectorField Field=new();
                 internal readonly RouteColumn<Battlefield.Corner> Search=new();
                 internal readonly RouteColumn<uint> Closed=new(bits:true);
@@ -147,9 +147,11 @@ namespace Crossing
 
                 internal void Bind(Duel game,Battlefield.CornerRows graph)
                 {
-                    int n=graph.Prepared;
+                    // Grow each lane by complete membership words. Small
+                    // differences between seat surveys stay in one bucket.
+                    int words=(graph.Prepared+31)>>5,n=words*32;
                     Search.Reserve(game,n);
-                    Closed.Reserve(game,(n+31)>>5);
+                    Closed.Reserve(game,words);
                     Distance.Reserve(game,n);
                     Portals.Reserve(game,n);
                     Graph=graph;
@@ -197,6 +199,7 @@ namespace Crossing
                 Work.ReverseRows+=work.ReverseRows;
                 Work.NoPath+=work.NoPath;
                 Work.Turns+=work.Turns;
+                Work.Aliases+=work.Aliases;
                 Work.Overflows+=work.Overflows;
 #endif
             }
@@ -205,11 +208,23 @@ namespace Crossing
             // power-of-two reservation, never a path limit. A longer
             // result leaves the command on the ordinary exact resolver.
             private const int TurnStride=32;
+            // The two matched 50k openings averaged 5.0 and 5.8 turns.
+            // Size an initial bucket at the next power of two. A single
+            // plan can still use the entire per-request safety allowance.
+            private const int InitialTurns=8;
+            partial void InitialReservation(ref int count);
+            private static int Reservation(int requests)
+            {
+                int needed=checked(requests*InitialTurns);
+                int capacity=InitialTurns;
+                while(capacity<needed) capacity*=2;
+                return capacity;
+            }
 
             // Authorize a layer and bind all native columns once on the
             // writer. Never split a common goal across lanes. Sparse or
             // uncacheable groups keep the original packed serial path.
-            private bool Schedule(Duel game,int first,int count)
+            private void Schedule(Duel game,int first,int count,ref int used)
             {
                 int wall=layer!.Scale.Wall(requests[first].Kind);
                 var blocks=heads.Reserve(game,groups.Count);
@@ -225,13 +240,16 @@ namespace Crossing
                 // Use the existing regional cutoff on the aggregate, not
                 // each goal. An opening typically has many small goals.
                 int wanted=RidgePreparation.Lanes(n);
-                if(wanted<2 || total<RidgeFormation.RegionalMinimum) return false;
+                if(wanted<2 || total<RidgeFormation.RegionalMinimum) return;
                 using var lease=new Battlefield.RouteStorage.Lease(game.Navigation);
                 ref readonly var r=ref requests[first];
                 var geometry=layer.ConvoyWalls(r.Kind);
                 var graph=Battlefield.MarchGraph(game,layer,geometry,r.X,r.Y,serial);
-                if(graph==null) return false;
-                turns.Reserve(game,checked(count*TurnStride));
+                if(graph==null) return;
+                committed=cursor=used;
+                int initial=Reservation(count);
+                InitialReservation(ref initial);
+                turns.Reserve(game,Math.Max(initial,used),used);
                 if(lanes.Length<wanted) Array.Resize(ref lanes,wanted);
                 surface=geometry;
                 width=wanted;
@@ -243,16 +261,28 @@ namespace Crossing
                         lane.Bind(game,graph);
                         lane.Reset();
                     }
-                    RidgePreparation.RunBlocks(n,width,solve,discard,PreparationSite.Routes);
+                    Run(n);
+                    if(cursor>turns.Length)
+                    {
+                        // Every search computed its length, including the
+                        // suffix that did not fit. No result is published.
+                        // Preserve earlier clearances and rerun this layer
+                        // once at its exact required size after the join.
+                        int required=cursor;
+                        Discard();
+                        turns.Reserve(game,required,committed);
+                        Run(n);
+                        if(cursor!=required) throw new InvalidOperationException("Unstable march footprint.");
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                        Work.Refills++;
+#endif
+                    }
+                    used=cursor;
                     for(int i=0;i<width;i++) Collect(lanes[i]);
                     foreach(int head in blocks.Slice(0,n)) requests[head].Preparation=Plan.Joined;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
-                    var sample=RidgePreparation.Last;
                     Work.Scheduled+=n;
-                    Work.Peak=Math.Max(Work.Peak,sample.Peak);
-                    if(sample.Retried) Work.Retries++;
 #endif
-                    return true;
                 }
                 finally
                 {
@@ -263,11 +293,22 @@ namespace Crossing
                 }
             }
 
+            private void Run(int blocks)
+            {
+                RidgePreparation.RunBlocks(blocks,width,solve,discard,PreparationSite.Routes);
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                var sample=RidgePreparation.Last;
+                Work.Peak=Math.Max(Work.Peak,sample.Peak);
+                if(sample.Retried) Work.Retries++;
+#endif
+            }
+
             private void Discard()
             {
                 // RunBlocks joined all lanes before retry. Every owned
                 // request gets a fresh count and offset on the ordered pass.
                 // Completed static clearance facts remain valid.
+                cursor=committed;
                 for(int i=0;i<width;i++) lanes[i].Reset();
             }
 
@@ -294,15 +335,40 @@ namespace Crossing
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 lane.Work.Groups++;
 #endif
+                // A common goal, authorized layer and resolved clearance
+                // are fixed here. Alias immutable completed ranges for
+                // repeated starts within this group only, including misses.
+                Span<int> recent=stackalloc int[Battlefield.SharedDestination.Recent];
+                int saved=0,next=0;
                 for(int i=head;i>=0;i=rows[i].Next)
                 {
                     ref var r=ref rows[i];
+                    int previous=-1;
+                    for(int j=0;j<saved;j++)
+                    {
+                        ref readonly var prior=ref rows[recent[j]];
+                        if(prior.SX==r.SX && prior.SY==r.SY) { previous=recent[j]; break; }
+                    }
+                    if(previous>=0)
+                    {
+                        r.Offset=rows[previous].Offset;
+                        r.Count=rows[previous].Count;
+                        lane.Remaining--;
+                        lane.Samples++;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                        lane.Work.Aliases++;
+                        lane.Work.Prepared++;
+                        if(r.Count<0) lane.Work.NoPath++;
+                        else lane.Work.Turns+=r.Count;
+#endif
+                        continue;
+                    }
                     var path=Battlefield.Route(r.SX,r.SY,r.X,r.Y,null,layer,geometry.Boxes,
                         halfX:wall,halfY:wall,index:geometry.Index,game:writer,batch:lane);
                     lane.Remaining--;
                     lane.Samples++;
                     r.Count=path?.Count ?? -1;
-                    r.Offset=writer==null ? i*TurnStride : used;
+                    r.Offset=0;
                     if(writer==null && r.Count>TurnStride)
                     {
                         r.Count=0;
@@ -316,10 +382,26 @@ namespace Crossing
                     if(path==null) lane.Work.NoPath++;
                     else lane.Work.Turns+=path.Count;
 #endif
-                    if(path==null) continue;
-                    int end=checked(r.Offset+path.Count);
-                    if(writer!=null)
+                    if(writer==null)
                     {
+                        recent[next]=i;
+                        next=(next+1)%recent.Length;
+                        if(saved<recent.Length) saved++;
+                    }
+                    if(path==null) continue;
+                    if(writer==null)
+                    {
+                        // Only scratch addresses depend on worker order.
+                        // Each request owns exactly its path length. Count
+                        // and TurnStride bound the entire cursor before launch.
+                        int end=System.Threading.Interlocked.Add(ref cursor,path.Count);
+                        r.Offset=end-path.Count;
+                        if(end>turns.Length) continue;
+                    }
+                    else
+                    {
+                        r.Offset=used;
+                        int end=checked(used+path.Count);
                         if(used==0 || end>turns.Length)
                             turns.Reserve(writer,Math.Max(end,used==0 ? actors.Count : checked(used*2)),used);
                         used=end;
@@ -341,7 +423,10 @@ namespace Crossing
                     tick=game.Tick;
                     var map=game.TravelFor(owner);
                     layer=map;
-                    var rows=requests.Reserve(game,hints.Length);
+                    // Only one request per live actor can enter a batch.
+                    int limit=Math.Min(hints.Length,game.units.Count);
+                    if(limit<2) return;
+                    var rows=requests.Reserve(game,limit);
                     int count=0;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     Work.Hints+=hints.Length;
@@ -376,8 +461,8 @@ namespace Crossing
                         foreach(var group in groups)
                         {
                             ref readonly var head=ref rows[group.Value];
-                            if(head.GroupSize>=2 && head.Preparation==Plan.Pending &&
-                               Schedule(game,group.Value,count)) used=count*TurnStride;
+                            if(head.GroupSize>=2 && head.Preparation==Plan.Pending)
+                                Schedule(game,group.Value,count,ref used);
                         }
                     }
                     foreach(var group in groups)
@@ -387,6 +472,9 @@ namespace Crossing
                             Group(serial,head,map.ConvoyWalls(rows[head].Kind),game,ref used);
                     }
                     Collect(serial);
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    Work.Stored+=used;
+#endif
                     ready=true;
                 }
                 catch { End(); throw; }
@@ -420,6 +508,7 @@ namespace Crossing
             internal void End()
             {
                 ready=open=false;
+                committed=cursor=0;
                 layer=null;
                 actors.Clear();
                 groups.Clear();
@@ -577,12 +666,12 @@ namespace Crossing
             ReadOnlySpan<(double X,double Y)> before,CandidateGrid? grid,int marchIndex=-1)
         {
             bool sea=RidgeStats.Marine(u.Kind);
-            Span<uint> rows=grid==null ? default : grid.Selection();
             // A route proof covers field traffic only. Recheck any active
             // ramps even when the roster and all its bounds are unchanged.
             if(grid==null) marchIndex=-1;
             int passengers=grid?.Passengers ?? 0;
             if(passengers==0 && marchIndex>=0 && grid!.Alone(marchIndex)) return null;
+            Span<uint> rows=grid==null ? default : grid.Selection();
             bool proving=marchIndex>=0 && grid!.CheckRoute(rows,marchIndex);
             if(!proving) grid?.Obstructions(rows,this,u,x,y,sweep);
             var scan = new CandidateRows(rows,units.Count+passengers,grid==null ? default : grid.OtherMedium(sea));
@@ -780,9 +869,12 @@ namespace Crossing
 
         // Look one body radius ahead while there is still room to use the
         // corner graph. A square obstacle cannot enclose either graph endpoint.
-        private bool ParkedAhead(Unit u, double x, double y)
+        private bool ParkedAhead(Unit u,double x,double y,CandidateGrid? march,int index)
         {
-            var v = Conflict(u, x, y);
+            // The preview can extend beyond the current motion box. Only
+            // borrow a live, complete separation proof inside that box.
+            int slot=march!=null && march.Alone(index) && march.OnRoute(index,u,x,y) ? index : -1;
+            var v=Conflict(u,x,y,marchIndex:slot);
             if (v == null || !Waiting(v) || (v.Seat != u.Seat && !RidgeVisible(u.Seat, v))) return false;
             int edge = Gap(u, v) + 3;
             if (Math.Max(Math.Abs(u.X - v.X), Math.Abs(u.Y - v.Y)) <= edge ||
@@ -915,9 +1007,9 @@ namespace Crossing
                 internal readonly int Slot,Id,Speed,Heading;
                 internal readonly Hull Kind;
                 internal readonly (int X,int Y) Goal;
-                internal Leg(int slot,Unit u,(int X,int Y) goal)
+                internal Leg(int slot,Unit u,int speed,(int X,int Y) goal)
                 {
-                    Slot=slot; Id=u.Id; Kind=u.Kind; Speed=u.Speed;
+                    Slot=slot; Id=u.Id; Kind=u.Kind; Speed=speed;
                     Heading=TravelHeading(u); Goal=goal;
                 }
             }
@@ -936,9 +1028,20 @@ namespace Crossing
             internal void Begin(Duel game,PhaseColumn<(double X,double Y)> before)
             {
                 legs.Begin(game,game.units.Count);
+                offsets.Reserve(game,game.units.Count);
                 origins=before;
             }
-            internal void Add(int slot,Unit u,(int X,int Y) goal) => legs.Add(new Leg(slot,u,goal));
+
+            // One writer fills all entries alongside the origin cut. Zero
+            // skips only this actor's commit. Negative entries need the
+            // ordered handler and positive entries also name a proposal.
+            internal Span<int> Slots => origins==null ?
+                throw new InvalidOperationException("Retired travel cut.") : offsets.Span;
+            internal int Add(int slot,Unit u,int speed,(int X,int Y) goal)
+            {
+                legs.Add(new Leg(slot,u,speed,goal));
+                return legs.Count;
+            }
 
             internal void Prepare(Duel game)
             {
@@ -948,7 +1051,6 @@ namespace Crossing
                 grid=game.candidates!;
                 map=game.CurrentPassages;
                 steps.Reserve(game,legs.Count);
-                offsets.Reserve(game,game.units.Count).Fill(-1);
                 scratch.Reserve(game,checked(lanes*grid.Words));
                 RidgePreparation.RunBlocks(blocks,lanes,evaluate,discard);
             }
@@ -962,7 +1064,6 @@ namespace Crossing
                 var jobs=legs.Rows;
                 ReadOnlySpan<(double X,double Y)> from=origins.Span;
                 var results=steps.Span;
-                var slots=offsets.Span;
                 int first=block*CandidateGrid.MinRoster;
                 int end=Math.Min(jobs.Length,first+CandidateGrid.MinRoster);
                 for(int i=first;i<end;i++)
@@ -972,20 +1073,18 @@ namespace Crossing
                     var step=new Stride(p.X,p.Y,job.Goal,job.Speed);
                     results[i]=(step,step.Distance<.001 ? default :
                         index.Propose(rows,job.Slot,job.Kind,job.Heading,p,step));
-                    slots[job.Slot]=i;
                 }
                 PreparedBlock(block);
             }
 
-            // Sparse offsets need no full-roster clear. A valid lookup
-            // round-trips through a leg actually scheduled in this pass.
+            // A late redirect still has to match the full prepared leg.
             internal bool TryStep(Duel game,int slot,Unit actor,(int X,int Y) goal,
                 out Stride step,out CandidateGrid.MarchProof proof)
             {
                 step=default; proof=default;
                 if(grid==null || grid!=game.candidates || map!=game.CurrentPassages ||
                     !grid.Ready(game,RidgePhase.Travel)) return false;
-                int i=offsets[slot];
+                int i=offsets[slot]-1;
                 var jobs=legs.Rows;
                 if((uint)i>=(uint)jobs.Length) return false;
                 ref readonly var leg=ref jobs[i];
@@ -1009,29 +1108,31 @@ namespace Crossing
 
         private void RidgeMove(Unit u,ReadOnlySpan<(double X,double Y)> before,int index,MarchBatch? plans)
         {
-            if (u.Health <= 0 || u.Speed <= 0 || u.Path == null || u.Path.Count == 0) return;
-            var p = u.Path.Peek();
+            var path=u.Path;
+            int speedNow=u.Speed;
+            if(u.Health<=0 || speedNow<=0 || path==null || path.Count==0) return;
+            var p=path.Peek();
             // A graph corner may be inside a parked footprint. Avoid the
             // corner before entering the wedge between that unit and a wall.
             Stride stride=default;
             CandidateGrid.MarchProof proof=default;
             bool prepared=plans!=null && plans.TryStep(this,index,u,p,out stride,out proof);
-            if(!prepared) stride=new Stride(u.X,u.Y,p,u.Speed);
+            if(!prepared) stride=new Stride(u.X,u.Y,p,speedNow);
             double distance=stride.Distance;
-            if (distance < .001) { u.Path.Pop(); return; }
-            double speed=(double)u.Speed/Rate,vx=stride.VX,vy=stride.VY;
-            if (u.Retry <= Tick && searches > 0)
-            {
-                bool sea=RidgeStats.Marine(u.Kind);
-                int look=sea?layout.Marine.HullRadius:Math.Max(1500,Scale.Radius(u.Kind));
-                if (u.Path.Count > 1 && distance < (sea?layout.Marine.Separation:7200) && ParkedAhead(u,p.X,p.Y)) return;
-                if (distance > look && (Tick + u.Id) % 6 == 0 &&
-                    ParkedAhead(u,u.X+look*vx,u.Y+look*vy)) return;
-            }
+            if (distance < .001) { path.Pop(); return; }
+            double speed=(double)speedNow/Rate,vx=stride.VX,vy=stride.VY;
             double x=stride.X,y=stride.Y;
             var march=candidates?.Ready(this,RidgePhase.Travel)==true && candidates.OnRoute(index,u,x,y)
                 ? candidates : null;
             if(prepared) march?.AcceptProof(index,proof);
+            if (u.Retry <= Tick && searches > 0)
+            {
+                bool sea=RidgeStats.Marine(u.Kind);
+                int look=sea?layout.Marine.HullRadius:Math.Max(1500,Scale.Radius(u.Kind));
+                if (path.Count > 1 && distance < (sea?layout.Marine.Separation:7200) && ParkedAhead(u,p.X,p.Y,march,index)) return;
+                if (distance > look && (Tick + u.Id) % 6 == 0 &&
+                    ParkedAhead(u,u.X+look*vx,u.Y+look*vy,march,index)) return;
+            }
             bool open=prepared ? proof.Clear : march?.OpenGround(index)==true;
 #if CROSSING_SPATIAL_SHADOW
             if((open || prepared) && open!=Walkable(u,x,y))
@@ -1063,7 +1164,7 @@ namespace Crossing
                 int gap = Gap(u, blocker);
                 // A shared endpoint stays pending and recovers as soon as the
                 // owner leaves or dies. Never push an idle neighbour aside.
-                if (u.Path.Count == 1 && Distance2(blocker, p.X, p.Y) < (long)gap * gap &&
+                if (path.Count == 1 && Distance2(blocker, p.X, p.Y) < (long)gap * gap &&
                     (!(blocker.Path?.Count > 0) ||
                     (long)(blocker.TargetX - p.X) * (blocker.TargetX - p.X) +
                     (long)(blocker.TargetY - p.Y) * (blocker.TargetY - p.Y) < (long)gap * gap))
@@ -1081,10 +1182,11 @@ namespace Crossing
             u.X = x;
             u.Y = y;
             u.Stalled = u.Turn = u.AvoidId = 0;
-            if (stride.End && x == p.X && y == p.Y) { u.Path.Pop(); }
+            if (stride.End && x == p.X && y == p.Y) { path.Pop(); }
         }
 
         partial void CheckNorthMove(Unit actor);
+        partial void VisitingTravel(int index);
 
         private void PublishNorthMove(int index,Unit actor,double x,double y,ulong before,bool changedScan)
         {
@@ -1118,42 +1220,52 @@ namespace Crossing
         {
             // Rotate the first mover across the current live roster. Avoidance
             // belongs to the unit, so a casualty never changes another retry.
-            for (int i = 0; i < units.Count; i++)
+            int count=units.Count;
+            if(count==0) return;
+            ReadOnlySpan<int> slots=plans==null ? default : plans.Slots;
+            int next=Tick%count;
+            for(int i=0;i<count;i++)
             {
-                int index = (Tick+i)%units.Count;
-                var u = units[index];
+                int index=next;
+                if(++next==count) next=0;
+                if(!slots.IsEmpty && slots[index]==0) continue;
+                VisitingTravel(index);
+                var u=units[index];
                 double x=u.X, y=u.Y;
                 ulong beforeMove=units.Hot.PositionVersion;
+                bool worker=u.Kind==Hull.Worker;
                 bool stationaryScout=u.Kind==Hull.Scout && Stationary(u);
-                if(layout.Frontier) ReviewNorth(u);
-                if (!FerryCrossing(u) && !IntentHold(u) && !EscortRegroup(u)) RidgeMove(u,before,index,plans);
+                if(worker && layout.Frontier) ReviewNorth(u);
+                if(!FerryCrossing(u) && !IntentHold(u) && !(worker && EscortRegroup(u))) RidgeMove(u,before,index,plans);
                 bool sea=RidgeStats.Marine(u.Kind);
-                if(u.X!=x || u.Y!=y)
+                double mx=u.X,my=u.Y;
+                bool moved=mx!=x || my!=y;
+                if(moved)
                 {
-                    if(sea && RidgeFleet.Slip(CurrentPassages,u.X,u.Y,out var slip))
+                    if(sea && RidgeFleet.Slip(CurrentPassages,mx,my,out var slip))
                     {
-                        bool forward=(u.X-x)*slip.DX+(u.Y-y)*slip.DY>0 && u.FaceX*slip.DX+u.FaceY*slip.DY>0;
+                        bool forward=(mx-x)*slip.DX+(my-y)*slip.DY>0 && u.FaceX*slip.DX+u.FaceY*slip.DY>0;
                         int sign=forward?1:-1;
                         SetHull(u,sign*slip.DX,sign*slip.DY);
                     }
                     else if (layout.WorldScale && RidgeConvoy.Large(u.Kind))
                     {
-                        int line=RidgeConvoy.Bearing(u.X-x,u.Y-y);
+                        int line=RidgeConvoy.Bearing(mx-x,my-y);
                         // Back out without flipping a long chassis in a
                         // passage that only has room for straight travel.
                         if ((line+1800)%3600!=TravelHeading(u) ||
                             CurrentPassages.TurnClear(u.Kind,x,y,x,y) && Conflict(u,x,y,false)==null)
-                            SetHull(u,u.X-x,u.Y-y);
+                            SetHull(u,mx-x,my-y);
                         u.Heading=TravelHeading(u);
                     }
-                    else SetHull(u,u.X-x,u.Y-y);
+                    else SetHull(u,mx-x,my-y);
                 }
-                if(sea && (u.State==Work.Land || u.X!=x || u.Y!=y)) SeaArrival(u);
+                if(sea && (u.State==Work.Land || moved)) SeaArrival(u);
                 if (u.State == Work.Move && !(u.Path?.Count > 0)) u.State = Work.Idle;
                 bool changedScan=u.Kind==Hull.Scout && stationaryScout!=Stationary(u);
-                if(changedScan || u.X!=x || u.Y!=y)
+                if(changedScan || moved)
                     PublishNorthMove(index,u,x,y,beforeMove,changedScan);
-                if ((u.X!=x || u.Y!=y) && candidates?.Ready(this,RidgePhase.Travel)==true)
+                if (moved && candidates?.Ready(this,RidgePhase.Travel)==true)
                     candidates.Moved(this,index,u,x,y);
             }
         }

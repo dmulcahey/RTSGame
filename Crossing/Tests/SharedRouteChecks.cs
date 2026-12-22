@@ -110,8 +110,17 @@ namespace Crossing
         internal sealed partial class RouteBatch
         {
             internal Action<int>? OnGroup;
+            internal bool ShortArena;
+            internal int ArenaSize => turns.Length;
+            internal int RequestSize => requests.Length;
+            partial void InitialReservation(ref int count)
+            {
+                if(ShortArena) count=1;
+            }
             partial void FinishedGroup(int block) => OnGroup?.Invoke(block);
         }
+
+        internal int UnitsForMarchTest()=>units.Count;
 
         internal int MarchGraphSize(int seat,int tx,int ty)
         {
@@ -513,7 +522,10 @@ internal static class SharedRouteChecks
         var expected=new Path?[count];
         for(int i=0;i<count;i++)
         {
-            int sy=y+(moving-2-i/2*2)+i%2;
+            // The last same-goal query repeats a start. Both actors
+            // must receive independent routes from one retained range.
+            int index=i==0 ? 2 : i;
+            int sy=y+(moving-2-index/2*2)+index%2;
             int id=game.StageScaleActor(1,Hull.Worker,(start,sy));
             orders[i]=i<moving ? new Directive(Maneuver.March,id,target,y+i%2) :
                 new Directive(Maneuver.March,id,edge,y);
@@ -553,6 +565,13 @@ internal static class SharedRouteChecks
                         delta.Scans>0 && delta.Turns==expected.Sum(path=>path?.Count??0) &&
                         delta.NoPath==blocked && work.Overflows==before.Overflows,
                         $"Incomplete march accounting {delta} on {nodes} nodes");
+                    long aliased=scheduled ? expected[0]!.Count : 0;
+                    Require(work.Aliases-before.Aliases==(scheduled ? 1 : 0) &&
+                        work.Stored-before.Stored==delta.Turns-aliased &&
+                        work.Refills-before.Refills==(scheduled && batch.ShortArena ? 1 : 0),
+                        "Live ranges overlapped, grew unnecessarily or copied a repeated start");
+                    if(scheduled && batch.ShortArena)
+                        Require(batch.ArenaSize==delta.Turns-aliased,"Overflow missed the exact reservation");
                     reference??=delta;
                     Require(reference.Value==delta,$"Joined march work {delta} differs from {reference}");
                     if(scheduled && !retry)
@@ -569,6 +588,12 @@ internal static class SharedRouteChecks
                     Require(game.PreparedMarchWork.Used-before.Used==moving,"March bypassed ordered installation");
                 }
                 finally { game.EndPreparedMarch(); }
+            }
+            if(eligible)
+            {
+                batch.ShortArena=true;
+                try { Compare(2); }
+                finally { batch.ShortArena=false; }
             }
             // Hold the first completed group until its peer also completes.
             // A contended global budget can still admit just one lane.
@@ -615,6 +640,18 @@ internal static class SharedRouteChecks
             game.BeginPreparedMarch(1,orders);
             game.EndPreparedMarch();
             Require(lease.Issued==blocks,"Repeated march grew settled ranges");
+            var activeTurns=game.DeliveredTurns(orders[0].Unit);
+            var wrong=Enumerable.Repeat(orders[0],game.UnitsForMarchTest()+1).ToArray();
+            var old=game.PreparedMarchWork;
+            game.BeginPreparedMarch(0,wrong);
+            game.EndPreparedMarch();
+            Require(game.PreparedMarchWork.Prepared==old.Prepared &&
+                batch.RequestSize<=game.UnitsForMarchTest(),"Foreign duplicated hints retained private work");
+            game.BeginPreparedMarch(1,orders);
+            game.EndPreparedMarch();
+            Require(activeTurns.SequenceEqual(game.DeliveredTurns(orders[0].Unit)) &&
+                expected[2]!.SequenceEqual(game.DeliveredTurns(orders[2].Unit)),
+                "Reusing march scratch changed a live actor or a shared start");
         }
         Require(lease.Live==0,"March ranges survived allocator retirement");
         try

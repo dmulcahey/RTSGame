@@ -1,5 +1,7 @@
 #nullable enable
 using System;
+using Clock=System.Diagnostics.Stopwatch;
+using Upload=Crossing.RidgeWalkerCompute.Upload;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Unity.Collections;
@@ -9,11 +11,13 @@ using Completion=Crossing.RidgePlantSubmission.Completion;
 
 namespace Crossing
 {
-    // All inputs and GPU outputs of one dispatch travel together. A slot is
-    // reusable only after the final camera AND every asynchronous observer.
+    // Each page owns exclusive outputs and leases immutable input columns.
+    // Writes require completion from the final camera and every observer.
     // Unity's queue depth bounds residency, never establishes completion.
     internal sealed class RidgeMetalFrame : IDisposable
     {
+        internal interface InputLease : IDisposable { void Retire(); }
+        internal event Action? ResetInputs;
         private readonly Completion method=RidgePlantSubmission.DeviceCompletion;
         private readonly Page?[] pages=new Page?[Math.Max(1,QualitySettings.maxQueuedFrames)+1];
         private Page? active;
@@ -26,6 +30,11 @@ namespace Crossing
         internal long NativeMirrors,ReleasedMirrors,NativeRows,NativeDirtyRows;
         internal long DensePublishes,DenseExtraRows,DenseExtraBytes,DenseTrimmedBytes,SparsePublishes,StablePublishes;
         internal long DenseSplits,DenseInteriorBytes;
+        internal long SharedPublishes,SharedInputBytes,InputSeeds;
+        internal long MergedRanges,MergeExtraBytes,PatchDispatches,PatchRows,PatchIndexBytes,PatchCopyBytes;
+        internal long PlanTicks,CopyTicks,SetDataTicks,PatchTicks,PatchObserved,PatchObservedTicks;
+        internal long StagingMisses,AcquireTicks,PoseCalls,SweepCalls,PoseBytes,SweepBytes,PatchCompletedPages;
+        internal void Dispatched() => active!.Dispatched();
 #endif
 #if UNITY_EDITOR
         internal int? InspectionFrame;
@@ -153,6 +162,7 @@ namespace Crossing
         internal void Clear(Action? release=null)
         {
             if (active!=null) End();
+            ResetInputs?.Invoke();
             // Include earlier, already detached generations in this owner's
             // last-reader barrier. New submissions cannot extend that barrier.
             int pending=1;
@@ -200,6 +210,25 @@ namespace Crossing
             internal int? Frame;
             internal bool Retiring,Released;
             internal Action? OnReleased;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            private int patches;
+            private long issued;
+            internal void Dispatched()
+            {
+                if (patches++==0) issued=Clock.GetTimestamp();
+            }
+
+            // CPU delay to observed final camera completion includes
+            // queueing and polling. This is not a GPU kernel timer.
+            private void Observe()
+            {
+                if (patches==0) return;
+                owner.PatchObserved+=patches;
+                owner.PatchCompletedPages++;
+                owner.PatchObservedTicks+=Clock.GetTimestamp()-issued;
+                patches=0;
+            }
+#endif
 
             internal Page(RidgeMetalFrame owner,int columns)
             {
@@ -208,7 +237,12 @@ namespace Crossing
                 Readers=new RidgePlantSubmission.Consumption(kind=>{
                     if(kind==Completion.Fence) owner.Fences++;
                     else owner.Readbacks++;
-                },()=>owner.Errors++);
+                },()=>{
+                    // Faults can arrive before this page is next polled.
+                    // Quarantine its inputs immediately, including aliases.
+                    owner.Errors++;
+                    foreach (var item in Storage) if (item is InputLease lease) lease.Retire();
+                });
             }
 
             internal bool TryOpen(int frame)
@@ -218,6 +252,15 @@ namespace Crossing
                 if (Source!=null && !signalled) Signal();
                 if (Readers.Retired) { Retire(); return false; }
                 if (!Readers.Complete) return false;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                Observe();
+#endif
+                for (int i=0;i<Storage.Length;i++)
+                    if (Storage[i] is InputLease lease)
+                    {
+                        Storage[i]=null;
+                        lease.Dispose();
+                    }
                 signalled=false;
                 Frame=null;
                 Source=null;
@@ -237,6 +280,9 @@ namespace Crossing
                 }
                 bool queued=Frame==frame || !signalled || Readers.Retired ||
                     (owner.method==Completion.Fence && !Readers.Complete);
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                if (patches!=0 && !queued && Readers.Complete) Observe();
+#endif
                 return Math.Max(Retiring ? 1 : 0,Readers.Pending+(queued ? 1 : 0));
             }
 
@@ -263,15 +309,22 @@ namespace Crossing
             {
                 if (Retiring) return;
                 Retiring=true;
+                foreach (var column in Storage) if (column is InputLease lease) lease.Retire();
                 // Only an already completed marker after the final camera
                 // permits immediate release. A failed marker requires recovery.
                 bool queued=Frame==owner.CurrentFrame;
                 bool seal=Source!=null && (queued || !signalled || !Readers.Complete);
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                if (!seal && Readers.Complete) Observe();
+#endif
                 Readers.Retire(seal ? Source : null,queued,Release);
             }
 
             private void Release()
             {
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                Observe();
+#endif
                 foreach (var item in Storage) item?.Dispose();
                 Array.Clear(Storage,0,Storage.Length);
                 Source=null;
@@ -291,11 +344,18 @@ namespace Crossing
         private readonly GraphicsBuffer.Target target;
         private readonly int column,stride=Unity.Collections.LowLevel.Unsafe.UnsafeUtility.SizeOf<T>();
         private ulong written;
+        private Resident?[]? pool;
+        private Resident? recent;
+        private readonly RidgeWalkerCompute? compute;
+        private NativeArray<T> changedRows;
+        private NativeArray<uint> changedSlots;
 
-        internal RidgeMetalTable(RidgeMetalFrame owner,GraphicsBuffer.Target target=GraphicsBuffer.Target.Structured)
+        internal RidgeMetalTable(RidgeMetalFrame owner,GraphicsBuffer.Target target=GraphicsBuffer.Target.Structured,
+            RidgeWalkerCompute? compute=null)
         {
             this.owner=owner;
             this.target=target;
+            this.compute=compute;
             column=owner.Register();
         }
 
@@ -305,8 +365,42 @@ namespace Crossing
             internal UploadRange(int start,int length) { Start=start; Length=length; }
         }
 
-        // One mirror and one range plan per physical input page. Neither is
-        // shared with another generation or allocated for GPU-only output.
+        // One entry per live physical input, bounded by output-page depth.
+        // Reusing an exact match is read-only. A changed generation can
+        // write only a warm idle mirror or a new one. A cut detaches both.
+        private sealed class Resident : RidgeMetalFrame.InputLease
+        {
+            internal readonly Storage Data;
+            internal int Readers;
+            internal ulong Sequence;
+            internal bool Retired;
+            internal Resident(Storage data) => Data=data;
+
+            public void Retire()
+            {
+                if (Retired) return;
+                Retired=true;
+                if (Readers==0) Data.Dispose();
+            }
+
+            public void Dispose()
+            {
+                if (Readers==0) throw new InvalidOperationException("Duplicate walker input release.");
+                if (--Readers==0 && Retired) Data.Dispose();
+            }
+        }
+
+        private void Reset()
+        {
+            recent=null;
+            if (changedRows.IsCreated) changedRows.Dispose();
+            if (changedSlots.IsCreated) changedSlots.Dispose();
+            if (pool==null) return;
+            foreach (var item in pool) item?.Retire();
+            Array.Clear(pool,0,pool.Length);
+        }
+
+        // Each physical input owns its CPU mirror and dirty plan.
         private sealed class Storage : IDisposable
         {
             internal readonly GraphicsBuffer Buffer;
@@ -314,6 +408,8 @@ namespace Crossing
             internal NativeBitArray Dirty;
             internal NativeList<UploadRange> Ranges;
             internal int Valid;
+            internal GraphicsBuffer? Patches,Slots;
+            internal bool Submitted;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             private readonly RidgeMetalFrame owner;
 #endif
@@ -350,6 +446,8 @@ namespace Crossing
                 }
                 if (Dirty.IsCreated) Dirty.Dispose();
                 if (Prior.IsCreated) Prior.Dispose();
+                Patches?.Dispose();
+                Slots?.Dispose();
                 Buffer.Dispose();
             }
         }
@@ -373,39 +471,106 @@ namespace Crossing
             buffer=null!;
             if (!Fits(count,stride,SystemInfo.maxGraphicsBufferSize) ||
                 !owner.Claim(sample,ref written,out var storage)) return false;
-            bool publishing=false;
             try
             {
-                var data=(Storage?)storage[column];
-                if (data==null || data.Buffer.count<count || data.Prior.IsCreated!=rows.IsCreated)
-                {
-                    // Allocate first, so failed growth leaves the completed
-                    // page intact. A replacement always starts with Valid=0.
-                    var replacement=new Storage(owner,target,count,stride,rows.IsCreated);
-                    storage[column]=replacement;
-                    data?.Dispose();
-                    data=replacement;
-                }
                 if (rows.IsCreated)
                 {
-                    publishing=true;
-                    Publish(data,rows,count);
+                    if (pool==null)
+                    {
+                        pool=new Resident?[owner.Depth];
+                        owner.ResetInputs+=Reset;
+                    }
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                    long acquire=Clock.GetTimestamp();
+#endif
+                    var input=Acquire(rows,count,sample.Sequence);
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                    owner.AcquireTicks+=Clock.GetTimestamp()-acquire;
+#endif
+                    if (input==null) return false;
+                    storage[column]?.Dispose(); // only a former output can remain
+                    storage[column]=input;
+                    if (input.Readers++==0)
+                    {
+                        input.Data.Submitted=false;
+                        try { Publish(input.Data,rows,count); }
+                        catch
+                        {
+                            // A failed dispatch might have reached the queue.
+                            // Keep every associated buffer pinned to its proof.
+                            input.Retire();
+                            if (input.Data.Submitted) owner.Bind(input.Data.Buffer);
+                            else { storage[column]=null; input.Dispose(); }
+                            throw;
+                        }
+                    }
+                    input.Sequence=sample.Sequence;
+                    recent=input;
+                    buffer=input.Data.Buffer;
                 }
-                owner.Bind(buffer=data.Buffer);
+                else
+                {
+                    var output=(Storage?)storage[column];
+                    if (output==null || output.Buffer.count<count)
+                    {
+                        var fresh=new Storage(owner,target,count,stride,false);
+                        storage[column]=fresh;
+                        output?.Dispose();
+                        output=fresh;
+                    }
+                    buffer=output.Buffer;
+                }
+                owner.Bind(buffer);
                 return true;
             }
-            catch (Exception issue)
+            catch (Exception issue) when (issue is OutOfMemoryException or UnityException or ArgumentException)
             {
-                // Never accept a partial upload as the next clean mirror.
-                if (publishing)
-                {
-                    var failed=storage[column];
-                    storage[column]=null;
-                    failed?.Dispose();
-                }
-                if (issue is OutOfMemoryException or UnityException or ArgumentException) return false;
-                throw;
+                return false;
             }
+        }
+
+        private Resident? Acquire(NativeArray<T> rows,int count,ulong sequence)
+        {
+            var last=recent;
+            // Exact row bytes include current, interpolation, previous pose,
+            // motion validity and cut zeros. Never alias a different prefix.
+            if (last!=null && !last.Retired && last.Readers>0 && sequence==last.Sequence+1 &&
+                last.Data.Valid==count && MemoryMarshal.AsBytes(rows.AsReadOnlySpan().Slice(0,count))
+                    .SequenceEqual(MemoryMarshal.AsBytes(last.Data.Prior.AsReadOnlySpan().Slice(0,count))))
+            {
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                owner.SharedPublishes++;
+                owner.SharedInputBytes+=(long)count*stride;
+                owner.NativeRows+=count;
+                owner.StablePublishes++;
+#endif
+                return last;
+            }
+
+            int idle=-1,spare=-1;
+            var slots=pool!;
+            for (int i=0;i<slots.Length;i++)
+            {
+                var item=slots[i];
+                if (item==null || item.Retired) { spare=i; continue; }
+                if (item.Readers!=0) continue;
+                if (item.Data.Buffer.count<count) { spare=i; continue; }
+                if (idle<0 || item.Sequence>slots[idle]!.Sequence) idle=i;
+            }
+            // A failed GPU marker quarantines its storage through terminal
+            // proof. Refuse without waiting if no reusable slot remains.
+            if (idle<0 && spare<0) return null;
+            if (idle<0)
+            {
+                idle=spare;
+                var seed=new Resident(new Storage(owner,target,count,stride,true));
+                slots[idle]?.Retire();
+                slots[idle]=seed;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                owner.InputSeeds++;
+#endif
+            }
+            return slots[idle];
         }
 
         private const int WordBits=sizeof(ulong)*8;
@@ -515,37 +680,209 @@ namespace Crossing
             return changed;
         }
 
+        // Compare merging adjacent transfers with gathering exact edits.
+        // Both paths use the physical mirror's dirty mask and coalesce only
+        // inside the live prefix. A retired suffix remains a separate clear.
+        // Provisional crossover for the matched Direct/Merge/Scatter
+        // comparison, expressed in transfer bytes per SetData call.
+        private const int CallBytes=4096;
+
+        private int Merge(Storage data)
+        {
+            var ranges=data.Ranges;
+            int used=1,extra=0;
+            var current=ranges[0];
+            for (int i=1;i<ranges.Length;i++)
+            {
+                var next=ranges[i];
+                int gap=next.Start-current.Start-current.Length;
+                if (gap*stride<=CallBytes)
+                {
+                    extra+=gap;
+                    current=new UploadRange(current.Start,next.Start+next.Length-current.Start);
+                    continue;
+                }
+                ranges[used-1]=current;
+                current=next;
+                used++;
+            }
+            ranges[used-1]=current;
+            ranges.ResizeUninitialized(used);
+            return extra;
+        }
+
+        // CPU scratch can be reused immediately after SetData. GPU patch
+        // sources live on the same lease as their destination through the
+        // final reader. Growth happens only on an exclusive page.
+        private bool Stage(Storage data,int changed)
+        {
+            int n=Math.Min(data.Buffer.count,Mathf.NextPowerOfTwo(changed));
+            try
+            {
+                if (!changedRows.IsCreated || changedRows.Length<changed)
+                {
+                    if (changedRows.IsCreated) changedRows.Dispose();
+                    changedRows=new NativeArray<T>(n,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
+                }
+                if (!changedSlots.IsCreated || changedSlots.Length<changed)
+                {
+                    if (changedSlots.IsCreated) changedSlots.Dispose();
+                    changedSlots=new NativeArray<uint>(n,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
+                }
+                if (data.Patches==null || data.Patches.count<changed)
+                {
+                    data.Patches?.Dispose();
+                    data.Patches=null;
+                    data.Patches=new GraphicsBuffer(GraphicsBuffer.Target.Structured,n,stride);
+                }
+                if (data.Slots==null || data.Slots.count<changed)
+                {
+                    data.Slots?.Dispose();
+                    data.Slots=null;
+                    data.Slots=new GraphicsBuffer(GraphicsBuffer.Target.Structured,n,sizeof(uint));
+                }
+                if (data.Patches.IsValid() && data.Slots.IsValid()) return true;
+            }
+            catch (Exception issue) when (issue is OutOfMemoryException or UnityException or ArgumentException) { }
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            owner.StagingMisses++;
+#endif
+            return false;
+        }
+
+        private void Gather(Storage data,NativeArray<T> rows,int count,int changed)
+        {
+            var from=rows.AsReadOnlySpan();
+            var prior=data.Prior.AsSpan();
+            var payload=changedRows.AsSpan();
+            var slots=changedSlots.AsSpan();
+            int n=0;
+            for (int start=0;start<count;start+=WordBits)
+            {
+                int length=Math.Min(WordBits,count-start);
+                ulong bits=data.Dirty.GetBits(start,length);
+                for (int bit=0;bits!=0;bit++,bits>>=1)
+                {
+                    if ((bits&1)==0) continue;
+                    int slot=start+bit;
+                    slots[n]=(uint)slot;
+                    payload[n++]=prior[slot]=from[slot];
+                }
+            }
+            if (n!=changed) throw new InvalidOperationException("Invalid walker patch membership.");
+        }
+
         private void Publish(Storage data,NativeArray<T> rows,int count)
         {
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            long stamp=Clock.GetTimestamp(), calls=owner.DirtyRanges, bytes=owner.BytesUploaded;
+#endif
             int changed=Plan(data,rows,count,stride,out int interior);
-            for (int i=0;i<data.Ranges.Length;i++)
+            var ranges=data.Ranges;
+            int original=ranges.Length;
+            bool dense=interior>0 || original==1 && (changed==count || ranges[0].Length>changed);
+            var mode=compute?.Strategy ?? Upload.Direct;
+            int extra=0,edges=0;
+            if (dense)
             {
-                var range=data.Ranges[i];
-                Transfer(data,rows,range.Start,range.Length);
-                NativeArray<T>.Copy(rows,range.Start,data.Prior,range.Start,range.Length);
-                owner.BytesCopied+=(long)range.Length*stride;
+                int transferred=ranges[0].Length+(interior>0 ? ranges[1].Length : 0);
+                extra=transferred-changed;
+                edges=count-transferred-interior;
             }
-            if (count<data.Valid)
+            else if (original>1 && mode!=Upload.Direct) extra=Merge(data);
+            // Two staged uploads, index words and one dispatch must cost
+            // less than the redundant bytes and calls they replace.
+            bool patch=mode==Upload.Scatter && changed>0 && changed<count &&
+                (long)extra*stride+(long)ranges.Length*CallBytes >
+                    (long)changed*sizeof(uint)+3L*CallBytes && Stage(data,changed);
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            owner.PlanTicks+=Clock.GetTimestamp()-stamp;
+            stamp=Clock.GetTimestamp();
+#endif
+            if (patch)
             {
-                data.Prior.AsSpan().Slice(count,data.Valid-count).Clear();
-                Transfer(data,data.Prior,count,data.Valid-count);
+                Gather(data,rows,count,changed);
+                owner.BytesCopied+=(long)changed*stride;
+            }
+            else
+            {
+                for (int i=0;i<ranges.Length;i++)
+                {
+                    var range=ranges[i];
+                    NativeArray<T>.Copy(rows,range.Start,data.Prior,range.Start,range.Length);
+                    owner.BytesCopied+=(long)range.Length*stride;
+                }
+            }
+            if (count<data.Valid) data.Prior.AsSpan().Slice(count,data.Valid-count).Clear();
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            owner.CopyTicks+=Clock.GetTimestamp()-stamp;
+            stamp=Clock.GetTimestamp();
+#endif
+            if (count<data.Valid) Transfer(data,data.Prior,count,data.Valid-count);
+            if (patch)
+            {
+                data.Patches!.SetData(changedRows,0,0,changed);
+                data.Slots!.SetData(changedSlots,0,0,changed);
+                owner.DirtyRanges+=2;
+                owner.BytesUploaded+=(long)changed*(stride+sizeof(uint));
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                owner.SetDataTicks+=Clock.GetTimestamp()-stamp;
+                stamp=Clock.GetTimestamp();
+#endif
+                data.Submitted=true;
+                compute!.Patch(data.Buffer,data.Patches,data.Slots,changed,count);
+#if UNITY_EDITOR
+                InspectPatch?.Invoke();
+#endif
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                owner.PatchTicks+=Clock.GetTimestamp()-stamp;
+                owner.Dispatched();
+                owner.PatchDispatches++;
+                owner.PatchRows+=changed;
+                owner.PatchIndexBytes+=(long)changed*sizeof(uint);
+                owner.PatchCopyBytes+=(long)changed*(stride+sizeof(uint));
+#endif
+            }
+            else
+            {
+                for (int i=0;i<ranges.Length;i++)
+                {
+                    var range=ranges[i];
+                    Transfer(data,rows,range.Start,range.Length);
+                }
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                owner.SetDataTicks+=Clock.GetTimestamp()-stamp;
+                if (!dense)
+                {
+                    owner.MergedRanges+=original-ranges.Length;
+                    owner.MergeExtraBytes+=(long)extra*stride;
+                }
+#endif
             }
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            if (typeof(T)==typeof(RidgeMetalPose))
+            {
+                owner.PoseCalls+=owner.DirtyRanges-calls;
+                owner.PoseBytes+=owner.BytesUploaded-bytes;
+            }
+            else if (typeof(T)==typeof(RidgeWalkerCompute.Input))
+            {
+                owner.SweepCalls+=owner.DirtyRanges-calls;
+                owner.SweepBytes+=owner.BytesUploaded-bytes;
+            }
             owner.NativeRows+=count;
             owner.NativeDirtyRows+=changed;
-            if (interior>0 || data.Ranges.Length==1 && (changed==count || data.Ranges[0].Length>changed))
+            if (dense && !patch)
             {
-                int transferred=data.Ranges[0].Length;
                 if (interior>0)
                 {
-                    transferred+=data.Ranges[1].Length;
                     owner.DenseSplits++;
                     owner.DenseInteriorBytes+=(long)interior*stride;
                 }
                 owner.DensePublishes++;
-                owner.DenseExtraRows+=transferred-changed;
-                owner.DenseExtraBytes+=(long)(transferred-changed)*stride;
-                owner.DenseTrimmedBytes+=(long)(count-transferred-interior)*stride;
+                owner.DenseExtraRows+=extra;
+                owner.DenseExtraBytes+=(long)extra*stride;
+                owner.DenseTrimmedBytes+=(long)edges*stride;
             }
             else if (changed!=0 || count<data.Valid) owner.SparsePublishes++;
             else owner.StablePublishes++;
@@ -555,6 +892,7 @@ namespace Crossing
 
 #if UNITY_EDITOR
         internal Action<int>? InspectTransfer;
+        internal Action? InspectPatch;
 #endif
         private void Transfer(Storage data,NativeArray<T> source,int start,int count)
         {

@@ -178,6 +178,7 @@ namespace Crossing
             var board = RidgeMap.Reference;
             int starts = 0;
             RidgeWatchWorkload? workload = null;
+            long validationStart = System.Diagnostics.Stopwatch.GetTimestamp();
             if (source != null)
             {
                 if (replay != null || lobby || Setting("VERIFY_LIVE_ISSUES") != "0" || Setting("RECORD") != "1" ||
@@ -187,6 +188,7 @@ namespace Crossing
                 if (workload.SourceSha256 != Setting("SOURCE_SHA256") || workload.CanonicalHash != Setting("CANONICAL_HASH") ||
                     workload.Damage != long.Parse(Setting("EXPECTED_DAMAGE")))
                     throw new InvalidDataException("The staged input changed.");
+                Debug.Log(FormattableString.Invariant($"Watch validated hash={workload.SourceSha256} canonical={workload.CanonicalHash} start={workload.OpeningFingerprint} ticks={System.Diagnostics.Stopwatch.GetTimestamp()-validationStart} frequency={System.Diagnostics.Stopwatch.Frequency}"));
             }
             else
             {
@@ -305,6 +307,7 @@ namespace Crossing
                         int target = workload?.EndTick ?? (cycle == 0 ? warmup : ticks);
                         int nextProgress = Duel.Rate * 60;
                         lastFrame = 0;
+                        long restoreStart = System.Diagnostics.Stopwatch.GetTimestamp();
                         if (workload == null)
                             watch = RidgeWatch.LiveControl(side, board, starts);
                         else
@@ -345,6 +348,7 @@ namespace Crossing
                         SetWatchSpeed(speed);
                         if (pov >= 0) WatchBase(pov);
                         MemoryPoint(memory, cycle, "open", watch.Tick);
+                        long runStart = System.Diagnostics.Stopwatch.GetTimestamp();
                         while (watch.Tick < target && watch.Winner < 0)
                         {
                             clock?.Begin(cycle, used);
@@ -380,6 +384,7 @@ namespace Crossing
                             yield return null;
                             clock?.CheckFrame();
                         }
+                        long proofStart = System.Diagnostics.Stopwatch.GetTimestamp();
                         MemoryPoint(memory, cycle, "active", watch.Tick);
                         string[]? packets = ordinary == null ? null : new string[watch.SeatCount];
                         for (int seat = 0; seat < watch.SeatCount; ++seat)
@@ -394,7 +399,11 @@ namespace Crossing
                                 $"{cycle},{report.Tick},{report.Winner},{seat},{hash}"));
                         }
                         states.Flush();
-                        if (workload != null) PreserveWorkload(workload, cycle, pov, receipts!);
+                        if (workload != null)
+                        {
+                            PreserveWorkload(workload, cycle, pov, receipts!);
+                            Debug.Log(FormattableString.Invariant($"Watch costs cycle={cycle} opening={workload.OpeningFingerprint} restoreAndSetup={runStart-restoreStart} live={proofStart-runStart} verifyAndSave={System.Diagnostics.Stopwatch.GetTimestamp()-proofStart}"));
+                        }
                         else if (ordinary != null) PreserveOrdinary(cycle, pov, board, starts, packets!, ordinary);
                         foreach (var wait in FinishWalkers(folder,cycle.ToString())) yield return wait;
                         Leave();

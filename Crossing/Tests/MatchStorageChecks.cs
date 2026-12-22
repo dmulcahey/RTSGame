@@ -63,6 +63,7 @@ namespace Crossing
 
         internal static void ArchiveAsyncChecks()=>Scenario.Isolated(()=>
         {
+            DecisionStorageChecks();
             ReviewPressure();
             var bytes=new byte[2*RecordedMatch.ArchiveBuffer.PageSize+3];
             for(int i=0;i<bytes.Length;i++) bytes[i]=(byte)(i*17);
@@ -75,7 +76,8 @@ namespace Crossing
                 pages.Write(bytes,split,bytes.Length-split);
                 pages.Drain(writer);
                 Require(pages.Length==bytes.Length && pages.Digest().SequenceEqual(MatchRecording.Fingerprint(bytes)) &&
-                    bytes.SequenceEqual(sink.ToArray()),"Pooled archive crossed a page or drained stale bytes");
+                    bytes.SequenceEqual(sink.ToArray()) && bytes.SequenceEqual(pages.Own()),
+                    "Pooled archive crossed a page or drained stale bytes");
                 pages.Dispose();
                 bool closed=false;
                 try { pages.Drain(writer); }

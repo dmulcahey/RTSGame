@@ -798,9 +798,9 @@ namespace Crossing
         // therefore miss a controller reading after an earlier bot submitted.
         private static readonly ConditionalWeakTable<Duel,Action<DuelView>> controllerChecks = new();
 
-        partial void PreparedController(DuelView view)
+        partial void PreparedController(ControllerInput input)
         {
-            if (controllerChecks.TryGetValue(this, out var check)) check(view);
+            if (controllerChecks.TryGetValue(this, out var check)) check(input.Retain().Rules);
         }
 
         internal DuelView[] CheckControllerCut(Action advance)

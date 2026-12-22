@@ -33,7 +33,7 @@ def check(binding, pose, surface, shader, compute, dispatch, draws, company, fie
         raise ValueError('Mismatched walker buffer layout')
     require(binding, '[StructLayout(LayoutKind.Sequential)]', f'Bytes={len(fields)}*4*sizeof(float)',
             'State=new Vector4(stride,weight,loss,serial)', 'Matrix4x4.Inverse3DAffine(pose,ref inverse)',
-            'bool valid=previousGait.w>=0', 'PreviousGait=valid ? previousGait : new Vector4(0,0,0,-1)')
+            'bool valid=previousGait.w>=0', 'PreviousGait=valid ? new Vector4(previousGait.x,previousGait.y,previousGait.z,0) : new Vector4(0,0,0,-1)')
     for i, axis in enumerate('XYZ'):
         require(binding, f'World{axis}=pose.GetRow({i})', f'Normal{axis}=inverse.GetRow({i})',
                 f'Previous{axis}=valid ? previousPose.GetRow({i}) : default')
@@ -51,7 +51,7 @@ def check(binding, pose, surface, shader, compute, dispatch, draws, company, fie
             'NormalY.w=interpolation.Fraction', 'WorldX.w=interpolation.From.x', 'WorldZ.w=interpolation.From.y',
             'positions=RidgeWalkerCompute.PositionBase(visible.count,count)')
     require(draws, 'compute.Dispatch(projection,body,side,reflection,inputBuffer,poseBuffer,indices,args,count,first)',
-            'RidgeMetalMaterials.Bind(props,poseBuffer,indices,command * count,body.Policy.motion[level],count)')
+            'RidgeMetalMaterials.Bind(props,poseBuffer,indices,command * count,body.Policy.motion[level],count,company.main.PreviousTime)')
     require(dispatch, 'Scalar("_Scratch",visible.count-ScratchCount(capacity))',
             'Scalar("_Positions",PositionBase(visible.count,capacity))',
             'shader.SetBuffer(classify,"_RidgeWalkerPoses",poses)', 'shader.SetBuffer(classify,"_Visible",visible)')
@@ -61,6 +61,14 @@ def check(binding, pose, surface, shader, compute, dispatch, draws, company, fie
             'precise float2 stepXZ=(end-start)*pose.NormalY.w', 'precise float2 sampled=start+stepXZ',
             'uint position=_Positions+2*id.x', '_Visible[position]=asuint(sampled.x)',
             '_Visible[position+1]=asuint(sampled.y)')
+    for kind in ('Pose', 'Sweep'):
+        require(compute, f'#pragma kernel Patch{kind}s', f'void Patch{kind}s(uint3 id : SV_DispatchThreadID) {{'
+                'if (id.x >= _PatchCount) return; uint slot = _PatchSlots[id.x];'
+                f'if (slot < _Capacity) _{kind}Page[slot] = _{kind}Changes[id.x]; }}')
+    require(dispatch, 'shader.SetBuffer(kernel,"_PatchSlots",slots)',
+            'shader.SetBuffer(kernel,pose ? "_PoseChanges" : "_SweepChanges",changes)',
+            'shader.SetBuffer(kernel,pose ? "_PosePage" : "_SweepPage",destination)',
+            'shader.Dispatch(kernel,Groups(count),1,1)')
     keyword = 'CROSSING_WALKER_INDIRECT'
     require(binding, f'Keyword="{keyword}"', 'material.EnableKeyword(Keyword)')
     for name, value, kind in [('Poses', 'poses', 'Buffer'), ('Visible', 'visible', 'Buffer'),
@@ -93,8 +101,12 @@ def check(binding, pose, surface, shader, compute, dispatch, draws, company, fie
                 'WalkerWorld(input.positionOS)')
         if vertex != 'WalkerMotion':
             require(entry, 'WalkerNormal(input.normalOS)')
+    require(company, 'PreviousTime = continuous ? time : 0; time = seconds;')
+    require(binding, 'PreviousTime=Shader.PropertyToID("_RidgeWalkerPreviousTime")',
+            'block.SetFloat(PreviousTime,previousTime)')
     require(passes['MotionVectors'], 'float4 gait=row.PreviousGait;', 'output.previousCS=output.currentCS;',
-            'if(gait.w>=0)', 'PoseWalkerAt(previous,normal,input.joint,gait,row.PreviousDeck,row.PreviousSupport,'
+            'if(gait.w>=0){ #if defined(CROSSING_WALKER_INDIRECT) gait.w=_RidgeWalkerPreviousTime; '
+            'PoseWalkerAt(previous,normal,input.joint,gait,row.PreviousDeck,row.PreviousSupport,'
             'row.PreviousPlant,row.PreviousSwing);', 'float3x4(row.PreviousX,row.PreviousY,row.PreviousZ)',
             'mul(_PrevViewProjMatrix,float4(oldWorld,1))')
 
@@ -120,6 +132,8 @@ class WalkerIndirect(unittest.TestCase):
                 ('pose', 'WorldX, WorldY', 'WorldY, WorldX'),
                 ('binding', 'stride,weight,loss,serial', 'stride,weight,serial,loss'),
                 ('binding', 'valid ? previousDeck : default', 'previousDeck'),
+                ('shader', 'gait.w = _RidgeWalkerPreviousTime;', 'gait.w = _FieldTime;'),
+                ('draws', 'count,company.main.PreviousTime', 'count,0'),
                 ('binding', 'valid ? previousSupport : default', 'default'),
                 ('company', 'old.Swing,old.Support', 'old.Swing,default'),
                 ('company', 'item.reflection?.Near(local,item.deployed) == true', 'false'),
@@ -133,6 +147,10 @@ class WalkerIndirect(unittest.TestCase):
                 ('draws', 'inputBuffer,poseBuffer,indices', 'inputBuffer,inputBuffer,indices'),
                 ('dispatch', 'PositionBase(visible.count,capacity)', '0'),
                 ('compute', '_First == 0', '_First > 0'),
+                ('compute', '_PosePage[slot]', '_PosePage[id.x]'),
+                ('compute', '_SweepChanges[id.x]', '_SweepChanges[slot]'),
+                ('compute', 'id.x >= _PatchCount', 'id.x > _PatchCount'),
+                ('dispatch', '"_PatchSlots",slots', '"_PatchSlots",changes'),
                 ('compute', 'pose.NormalY.w', '0'),
                 ('compute', 'asuint(sampled.y)', 'asuint(start.y)'),
                 ('pose', '2 * ridgeWalkerSlot', '2 * instance'),

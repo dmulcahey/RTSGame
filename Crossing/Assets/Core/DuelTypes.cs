@@ -67,6 +67,128 @@ namespace Crossing
     // A producer fills a detached report by index. Publication closes writes
     // permanently. Consumers never receive a backing array, even for a page
     // directory or a one-element queue. Normal foreach uses a value iterator.
+    // Page payloads never own a generation or a reader. Each directory holds
+    // one lease per installed block, including unchanged blocks shared across
+    // generations. Only the last directory may recycle a block. A slow reader
+    // can retain its snapshot, but cannot grow the idle cache past one cut.
+    internal sealed class ReportPages<T>
+    {
+        private sealed class Block
+        {
+            internal readonly T[] Rows;
+            internal int Readers;
+            internal Block? Next;
+            internal Block(int length) => Rows=new T[length];
+        }
+
+        private sealed class Pool
+        {
+            internal Block? Free;
+            internal int Count;
+        }
+
+        private readonly Pool pool;
+        private readonly Block[] slots;
+        private int released;
+        internal int Length => slots.Length;
+        internal int Created { get; private set; }
+        internal int Reused { get; private set; }
+        internal int Shared { get; private set; }
+        internal int Idle { get { lock(pool) return pool.Count; } }
+
+        internal ReportPages(int length,ReportPages<T>? prior)
+        {
+            slots=new Block[length];
+            pool=prior?.pool??new Pool();
+        }
+
+        private void Vacant(int index)
+        {
+            if(released!=0 || slots[index]!=null)
+                throw new InvalidOperationException("Publication page already assigned or retired.");
+        }
+
+        // An incomplete last block has a distinct extent. Do not pad it or
+        // let an actor from the previous generation leak into its tail.
+        internal T[] Write(int index,int length,T[]? source=null)
+        {
+            Vacant(index);
+            if(length<=0 || source!=null && source.Length!=length)
+                throw new InvalidOperationException("Incorrect publication page size.");
+            Block? page=null;
+            if(length==Duel.PublicationWidth)
+                lock(pool)
+                {
+                    page=pool.Free;
+                    if(page!=null)
+                    {
+                        pool.Free=page.Next;
+                        pool.Count--;
+                        page.Next=null;
+                        Reused++;
+                    }
+                }
+            if(page==null) { page=new Block(length); Created++; }
+            page.Readers=1;
+            slots[index]=page;
+            if(source!=null) source.AsSpan().CopyTo(page.Rows);
+            return page.Rows;
+        }
+
+        internal void Share(int index,ReportPages<T> prior)
+        {
+            Vacant(index);
+            if(prior.pool!=pool || prior.released!=0 || prior.slots[index]==null)
+                throw new InvalidOperationException("Foreign or expired publication page.");
+            var page=prior.slots[index];
+            Interlocked.Increment(ref page.Readers);
+            slots[index]=page;
+            Shared++;
+            GC.KeepAlive(prior);
+        }
+
+        // Writers borrow arrays only within construction or a View call.
+        // Escaping selections return a single value and pin through the read.
+        internal T[] this[int page] => released==0 && slots[page]!=null ? slots[page].Rows :
+            throw new InvalidOperationException("Unassigned or retired publication page.");
+        internal T At(int page,int row)
+        {
+            var value=this[page][row];
+            GC.KeepAlive(this);
+            return value;
+        }
+
+        // Only an exclusive owner with no outstanding readers may retire
+        // early. A selection can escape into arbitrary client code. For it,
+        // reachability of the whole directory is the last-reader fence.
+        internal void Retire()
+        {
+            Release();
+            GC.SuppressFinalize(this);
+        }
+
+        ~ReportPages() => Release();
+
+        private void Release()
+        {
+            if(Interlocked.Exchange(ref released,1)!=0 || slots==null || pool==null) return;
+            for(int i=0;i<slots.Length;i++)
+            {
+                var page=slots[i];
+                if(page==null || Interlocked.Decrement(ref page.Readers)!=0 ||
+                    page.Rows.Length!=Duel.PublicationWidth) continue;
+                Array.Clear(page.Rows,0,page.Rows.Length);
+                lock(pool)
+                {
+                    if(pool.Count>=slots.Length) continue;
+                    page.Next=pool.Free;
+                    pool.Free=page;
+                    pool.Count++;
+                }
+            }
+        }
+    }
+
     public class ReportRows<T> : IReadOnlyList<T>
     {
         private T[]? data;
@@ -721,6 +843,8 @@ namespace Crossing
         internal (int Presentations,int Private,int Stamps) ProjectionWork;
 #endif
         internal ContactRows Selection => contacts;
+        // Only sealed reports can back a cache which survives a render frame.
+        public bool IsPublished => published;
         private bool published;
         private void RequireWriter()
         {
@@ -728,6 +852,17 @@ namespace Crossing
         }
 
         internal void Select(ContactRows rows) { RequireWriter(); contacts=rows; }
+
+#if UNITY_EDITOR
+        // Exercise the same publication barrier for synthetic editor contacts.
+        // No live report or private history can be granted a different viewer.
+        public static DuelView EditorAudience(RidgeRoster roster,int seat,Contact[] actors)
+        {
+            var view=new DuelView { Seat=seat, PublicAudience=true }.WithRoster(roster);
+            view.Units=actors;
+            return view.PublishDetached();
+        }
+#endif
 
         internal DuelView PublishDetached()
         {
@@ -814,7 +949,7 @@ namespace Crossing
                 rows.Length==0 ? Empty : new ContactRows(rows);
             internal static readonly ContactRows Empty=new(System.Array.Empty<Contact>());
             internal readonly int Count;
-            private readonly Contact[][]? pages;
+            private readonly ReportPages<Contact>? pages;
             private readonly ulong[]? changes;
             private readonly int changed;
             private Contact[]? array;
@@ -830,6 +965,7 @@ namespace Crossing
             }
 
             internal readonly int RebuiltPages;
+            internal int RentedPages => pages?.Reused??0;
             internal readonly long CopiedBytes;
 
             // A sparse input is sorted by authorized position. Its producer
@@ -853,7 +989,7 @@ namespace Crossing
                     return;
                 }
                 int cursor=0;
-                pages=new Contact[(count+Width-1)/Width][];
+                pages=new ReportPages<Contact>((count+Width-1)/Width,prior?.pages);
                 changes=new ulong[pages.Length];
                 bool sameIds=prior!=null && count==prior.Count;
                 var tally=prior?.counts ?? default;
@@ -861,7 +997,7 @@ namespace Crossing
                 {
                     int start=page*Width, size=Math.Min(Width,count-start);
                     var oldPage=prior?.pages!=null && page<prior.pages.Length ? prior.pages[page] : null;
-                    var rows=oldPage!=null && oldPage.Length==size ? oldPage : new Contact[size];
+                    var rows=oldPage!=null && oldPage.Length==size ? oldPage : pages.Write(page,size);
                     if(rows!=oldPage) RebuiltPages++;
                     int end=start+size;
                     int begin=cursor;
@@ -894,7 +1030,7 @@ namespace Crossing
                         }
                         if(ReferenceEquals(rows,oldPage))
                         {
-                            rows=(Contact[])rows.Clone();
+                            rows=pages.Write(page,size,rows);
                             RebuiltPages++;
                             CopiedBytes+=(long)size*IntPtr.Size;
                         }
@@ -908,7 +1044,7 @@ namespace Crossing
                             sameIds=false;
                         }
                     }
-                    pages[page]=rows;
+                    if(rows==oldPage) pages.Share(page,prior!.pages!);
                 }
                 if(positions!=null && cursor!=updates) throw new InvalidOperationException("Change outside selection.");
                 // Retire every displaced or removed contribution before
@@ -926,6 +1062,7 @@ namespace Crossing
                 // Sparse writers contain updates, not a complete membership.
                 var prepared=positions==null ? Volatile.Read(ref selected.index) : null;
                 index=sameIds && count!=0 ? prior!.Lookup(prepared) : prepared;
+                GC.KeepAlive(prior);
             }
 
             internal WatchTally Counts(int seat,bool second)
@@ -1009,7 +1146,7 @@ namespace Crossing
             internal override Contact At(int i)
             {
                 if((uint)i>=(uint)Count) throw new IndexOutOfRangeException();
-                return pages==null ? array![i] : pages[i/Width][i%Width];
+                return pages==null ? array![i] : pages.At(i/Width,i%Width);
             }
 
             internal void Stamp(int i,long serial,int since,int after)

@@ -17,6 +17,35 @@ namespace Crossing
             private static bool InArea(ReadOnlySpan<uint> mask,int row) =>
                 (mask[row>>5]&(1u<<(row&31)))!=0;
 
+            // Role consumers use array lengths as exact counts. Retain at
+            // most one exact-sized buffer per role and per planning seat.
+            internal enum Role { Team,Producers,Seen,Workers,Scouts,Army,Guns,Count }
+            internal sealed partial class RoleArena
+            {
+                private readonly Contact[]?[] rows=new Contact[(int)Role.Count][];
+                private bool active;
+
+                internal void Begin()
+                {
+                    if(active) throw new InvalidOperationException("Overlapping decision roles.");
+                    active=true;
+                }
+                internal Contact[] Slots(Role role,int count)
+                {
+                    ref var buffer=ref rows[(int)role];
+                    if(buffer==null || buffer.Length!=count)
+                        buffer=count==0 ? Array.Empty<Contact>() : new Contact[count];
+                    return buffer;
+                }
+                internal void End()
+                {
+                    if(!active) return;
+                    foreach(var buffer in rows)
+                        if(buffer!=null && buffer.Length!=0) Array.Clear(buffer,0,buffer.Length);
+                    active=false;
+                }
+            }
+
             internal sealed class Decision : IDisposable
             {
                 internal readonly DuelView View;
@@ -50,13 +79,15 @@ namespace Crossing
                     Team=1, Worker=2, Scout=4, Army=8, Gun=16, Producer=32, Enemy=64
                 }
 
-                private static Contact[] Slots(int n) => n==0 ? Array.Empty<Contact>() : new Contact[n];
+                private Contact[] Slots(Role role,int count) => scratch?.Roles.Slots(role,count) ??
+                    (count==0 ? Array.Empty<Contact>() : new Contact[count]);
 
                 internal Decision(DuelView view,Func<int,Directive,bool>? submit,Columns? scratch=null)
                 {
                     View=view;
                     this.submit=submit;
                     this.scratch=scratch;
+                    scratch?.Roles.Begin();
                     search.Scratch=scratch;
                     int team=0,seen=0,workers=0,scouts=0,army=0,guns=0,producers=0;
                     bool siege=false;
@@ -109,9 +140,10 @@ namespace Crossing
                         }
                         groups[i]=group;
                     }
-                    Team=Slots(team); Producers=Slots(producers);
-                    Seen=Slots(seen);
-                    Workers=Slots(workers); Scouts=Slots(scouts); Army=Slots(army); Guns=Slots(guns);
+                    Team=Slots(Role.Team,team); Producers=Slots(Role.Producers,producers);
+                    Seen=Slots(Role.Seen,seen);
+                    Workers=Slots(Role.Workers,workers); Scouts=Slots(Role.Scouts,scouts);
+                    Army=Slots(Role.Army,army); Guns=Slots(Role.Guns,guns);
                     for(int i=contacts.Length-1;i>=0;i--)
                     {
                         var c=contacts[i];
@@ -459,6 +491,7 @@ namespace Crossing
                 public void Dispose()
                 {
                     search.Dispose();
+                    scratch?.Roles.End();
                     if(zones!=null) ArrayPool<Zone>.Shared.Return(zones,clearArray:true);
                 }
 

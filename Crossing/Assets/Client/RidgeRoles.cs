@@ -27,6 +27,7 @@ namespace Crossing
         private RidgePresentationFrame frame;
         private float time;
         private int retired;
+        internal bool CanRetain { get; private set; }
         private RidgeScaleSnapshot scale = RidgeScale.Default;
 
         // Original kit metres. Both transport and magazine apply chassis scale once.
@@ -83,6 +84,14 @@ namespace Crossing
                 pools.Clear();
                 scale = view.Layout.Scale;
             }
+            // Equipment is independent of the lenses. Reuse only a completed
+            // land roster at precisely the same pose and effect clock. A ferry
+            // still needs fresh socket placement and per-lens ramp receivers.
+            CanRetain = view!=null && view.IsPublished && ReferenceEquals(view,report) &&
+                ReferenceEquals(view,current.Frame.Report) && current.Frame.Follows(frame) &&
+                current.Frame.Delta==0 && current.Frame.Seconds==frame.Seconds &&
+                retired==view.EffectsThrough && current.Fleet.Count==0 && view.Residents.Length==0 &&
+                next.Count==0 && live.Count==current.Company.Count;
             groups = current;
             // The only sample without an actor can fall between two reads
             // of a held tick. Retire its state when the reader missed a frame.

@@ -484,6 +484,36 @@ def live_metrics(rows, cycles, rate):
     return metrics, coverage, dict(clocks), pacing
 
 
+def walker_families(row, previous, delta):
+    """Recover the actual primary and reflection submissions for each chassis."""
+    required = {"WorkerCU", "WorkerFS", "WalkerCU", "WalkerFS", "PatrolCU", "HeavyCU", "HeavyFS"}
+    saved = row.get("Families")
+    require(isinstance(saved, list) and len(saved) == len(required), "Incomplete walker family receipt")
+    result, totals = {}, [0, 0, 0, 0]
+    for entry in saved:
+        key = entry.get("Id") if isinstance(entry, dict) else None
+        require(isinstance(key, str) and key in required and key not in result,
+                "Unrecognized or duplicate walker family")
+        fields = ("Primary", "Mirror", "Rows", "Levels")
+        require(all(type(entry.get(k)) is int and 0 <= entry[k] < 2**63 for k in fields),
+                "Invalid walker family counters")
+        prior = previous.get(key, {})
+        levels = entry["Levels"]
+        a, b, n = (entry[k] - prior.get(k, 0) for k in fields[:3])
+        require(0 <= b <= a <= delta["Frames"] and a <= n and bool(n) == bool(a) and
+                (1 <= levels <= 16 if entry["Primary"] else levels == 0) and
+                prior.get("Levels", 0) in (0, levels), "Contradictory walker family work")
+        result[key] = entry
+        totals[0] += n
+        totals[1] += a
+        totals[2] += 3*(a+b)
+        totals[3] += 2*levels*(a+b)
+    require(totals[0] == delta["Enrolled"] and totals[1] >= delta["Frames"] and
+            totals[2:] == [delta["Dispatches"], delta["Commands"]], "Contradictory walker family totals")
+    return result
+
+
+
 def live_walkers(folder, result, snapshots, pacing):
     """MetalDiagnostics accumulates across matches. Only a cycle's own work proves activation."""
     import watch_graphics
@@ -493,6 +523,7 @@ def live_walkers(folder, result, snapshots, pacing):
     fields = (*counters, *markers)
     previous = dict.fromkeys(fields, 0)
     previous_storage = None
+    prior_families = {}
     measured = []
     require(len(snapshots) == len(pacing) + 1 and pacing, "Incomplete walker measurements")
     for i, saved in enumerate(snapshots):
@@ -510,24 +541,18 @@ def live_walkers(folder, result, snapshots, pacing):
         # unsupported completion or an upload failure) cannot be attributed.
         require(delta["Fallbacks"] == delta["Busy"], f"Unexplained walker fallback in cycle {i}")
         frames, enrolled = delta["Frames"], delta["Enrolled"]
-        # Each submitted frame has at least one worker. RidgeWalkerCompute
-        # dispatches classify, prefix and scatter per family and lens, with
-        # paired color and shadow bins in a uint mask. Two families can each
-        # reach two lenses. Empty families dispatch no commands.
-        groups, remainder = divmod(delta["Dispatches"], 3)
-        commands = delta["Commands"]
         if frames:
             require(delta["Session"] > 0 and delta["Sequence"] >= frames,
                     f"Stale walker submission in cycle {i}")
-            require(enrolled >= frames and not remainder and frames <= groups <= 2 * min(2 * frames, enrolled) and
-                    2 * groups <= commands <= 32 * groups and commands % 2 == 0,
-                    f"Contradictory walker work in cycle {i}")
+            require(enrolled >= frames, f"Contradictory walker work in cycle {i}")
         else:
             require(not any(delta[k] for k in ("Enrolled", "Dispatches", "Commands", "Session", "Sequence")),
                     f"Walker work without a frame in cycle {i}")
         previous = pick(row, fields)
         if i == 0:
+            prior_families = walker_families(row, prior_families, delta)
             # May include startup rendering before frames.csv begins.
+            watch_graphics.residency(row)
             warmup = previous
             previous_storage = row
             continue
@@ -537,11 +562,15 @@ def live_walkers(folder, result, snapshots, pacing):
         # A flat snapshot is only unambiguous when every measured view is
         # empty. Contacts alone cannot identify which actors were eligible.
         require(frames or not sample["actorPolls"], f"Missing measured walker activation in cycle {i}")
+        families = walker_families(row, prior_families, delta)
+        active = {key: {k: item[k] - prior_families[key][k] for k in ("Primary", "Mirror", "Rows")}
+                  for key, item in families.items() if item["Primary"] > prior_families[key]["Primary"]}
+        prior_families = families
         storage = watch_graphics.residency(row, previous_storage)
         previous_storage = row
         attempts = frames + delta["Busy"]
         measured.append(dict(cycle=i, path="active" if frames else "no-contacts", **pick(delta, counters),
-                             lastSubmission=pick(row, markers) if frames else None, residency=storage,
+                             lastSubmission=pick(row, markers) if frames else None, residency=storage, families=active,
                              busyFraction=delta["Busy"]/attempts if attempts else None))
     return warmup, measured
 
@@ -550,7 +579,8 @@ def live(path):
     import watch
     import watch_defaults
     folder = path.parent
-    case, result = watch_defaults.retained(folder)
+    import watch_graphics
+    case, result = watch_defaults.retained(folder, upload_comparison=True)
     config = result["configurationComparison"]
     profile = config["profile"]
     require(config["scope"] == "offscreen" and profile in ("fixed", "defaults") and
@@ -572,6 +602,16 @@ def live(path):
     # The summary's walkerDispatch flag covers startup too. Use the measured
     # path below, retaining all other unknowns and the raw execution counts.
     configuration = pick(config, ("inputs", "observed", "declaredDifferences"))
+    factors = dict(player=result["playerSha256"], build=lines[1])
+    executed = dict(player=coverage["msPerView"][0])
+    overrides = device["overrides"]
+    if watch_graphics.UPLOAD_KEY in overrides:
+        # retained() rejects every other diagnostic. Keep the explicit
+        # factor distinct from an implicit default, even for a repeat.
+        strategy = factors["walkerUpload"] = overrides[watch_graphics.UPLOAD_KEY]
+        configuration["declaredDifferences"] = dict(config["declaredDifferences"], overrides={})
+        counter = {"direct":"DirtyRanges", "merge":"MergedRanges", "scatter":"PatchObserved"}[strategy]
+        executed["walkerUpload"] = sum(m["residency"][counter] for m in measured)
     configuration["unknown"] = [k for k in config["unknown"] if k != "walkerDispatch"]
     if not any(row["Frames"] for row in measured):
         configuration["unknown"].append("walkerDispatch")
@@ -579,14 +619,15 @@ def live(path):
         case={k:v for k,v in case.items() if k not in ("output", "workload", "timeout")},
         configuration=configuration, features=feature_evidence.fixed(result["features"]),
         walkers=[row["path"] for row in measured],
+        walkerClock=measured[-1]["residency"]["ClockFrequency"],
         render=pick(device, ("start", "end", "camera", "scenes")))
     outcomes = pick(result, ("seats", "recordings", "workload" if case["workload"] else "ordinary"))
     seconds = sum(row["observed"]["seconds"] for row in pacing)
     receipt = admission(folder, case, seconds, device["requestedWorkers"])
     receipt.update(summary=sha(read(path)), executions=counts, pacing=pacing,
                    walkerWarmup=warmup, walkerCycles=measured)
-    return Evidence(result["files"]["frames.csv"], identity, dict(player=result["playerSha256"], build=lines[1]), outcomes,
-                    metrics, coverage, executed=dict(player=coverage["msPerView"][0]), timing=timing,
+    return Evidence(result["files"]["frames.csv"], identity, factors, outcomes,
+                    metrics, coverage, executed=executed, timing=timing,
                     observations=receipt)
 
 
@@ -666,6 +707,11 @@ def _compare(left, right, factor, approval=None):
         changed_factors.discard("build")
     require(a.keys() == b.keys() and changed_factors == (set() if factor == "repeat" else {factor}),
             "Changed factor differs from declaration")
+    if "walkerUpload" in a:
+        require(factor in ("walkerUpload", "repeat"), "Unexpected walker upload diagnostic")
+    if factor == "walkerUpload":
+        require(first.identity.get("kind") == "live" and all(r.executed.get(factor, 0) > 0 for r in all_runs),
+                "Missing measured walker upload execution")
     sources = [r.source for r in all_runs]
     report = dict(factor=factor, values=[a.get(factor), b.get(factor)], runsPerArm=len(left),
                   sources=sources, identity=fingerprint(first.identity),
@@ -711,7 +757,7 @@ def verifier():
     # The control log and comparison must describe the same reader and tests.
     names = ("compare_measurements", "test_compare_measurements", "watch_experiment", "feature_evidence",
              "watch_stops", "watch_metal", "watch_graphics", "scenario", "measure", "watch", "watch_defaults",
-             "test_watch", "test_feature_evidence")
+             "test_watch", "test_watch_graphics", "test_feature_evidence")
     return fingerprint({k: sha(read(Path(__file__).with_name(k + ".py"))) for k in names})
 
 
@@ -794,13 +840,13 @@ def decide(path, result):
         return result
     scope, factor, metric = result["scope"], result["factor"], request["metric"]
     channel, stat = metric.split(".")
-    supported = {"live": ("player", ("cpuMs", "msPerView", "workerMsPerTick")),
-                 "probe": ("player", ("cpu", "main", "thread", "gpu", "wall")),
-                 "scale": ("assembly", ("frameMs", "stepMs", "engineGpuMs", "engineCpuMs", "engineMainMs"))}
+    supported = {"live": (("player", "walkerUpload"), ("cpuMs", "msPerView", "workerMsPerTick")),
+                 "probe": (("player",), ("cpu", "main", "thread", "gpu", "wall")),
+                 "scale": (("assembly",), ("frameMs", "stepMs", "engineGpuMs", "engineCpuMs", "engineMainMs"))}
     if scope == "live":
         require(request.get("profile") == result["profile"], "Declare the matched live profile")
     stats = ("mean",) if scope == "live" else ("median", "p95", "p99")
-    require(scope in supported and (factor == supported[scope][0] and channel in supported[scope][1])
+    require(scope in supported and (factor in supported[scope][0] and channel in supported[scope][1])
             and stat in stats and metric in result["metrics"],
             "Unverified scope, treatment or metric")
     result.update(metric=metric, unit="ms", presentation="untested")
@@ -943,7 +989,7 @@ def run(argv):
         return design(path)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--factor", required=True,
-                        help="repeat, assembly, player, mirror or one confirmed Watch experiment field")
+                        help="repeat, assembly, player, walkerUpload, mirror or one confirmed Watch experiment field")
     parser.add_argument("--baseline", type=Path, nargs="+", required=True)
     parser.add_argument("--candidate", type=Path, nargs="+", required=True)
     parser.add_argument("--shots", nargs=2, default=(None, None), metavar=("BASE", "CANDIDATE"),

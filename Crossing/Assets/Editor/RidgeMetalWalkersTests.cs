@@ -51,6 +51,59 @@ namespace Crossing.Editor
             return camera;
         }
 
+        private static void Families(Camera main,Camera mirror)
+        {
+            using var company=new RidgeCompany((draw,mesh,n)=>throw new InvalidOperationException("Indirect family fell back."));
+            var kinds=new[] {Hull.Worker,Hull.Scout,Hull.Patrol,Hull.Heavy};
+            var actors=new Contact[kinds.Length*2];
+            for(int i=0;i<actors.Length;++i)
+                actors[i]=new Contact { Id=i+1,Seat=i%2,Kind=kinds[i/2],Health=1,Maximum=1,Sighting=1 };
+            var report=new DuelView { Units=actors }.PairedView();
+            var seen=new HashSet<int>();
+            var args=new Args[1];
+            var slot=new uint[1];
+            company.InspectMetal=(draw,mesh,poses,indices,commands,bin,count)=>
+            {
+                commands.GetData(args,0,bin,1);
+                for(int i=0;i<args[0].instanceCount;i++)
+                {
+                    indices.GetData(slot,0,bin*count+i,1);
+                    int j=(int)slot[0];
+                    var actor=actors[j];
+                    var side=report.FactionOf(actor.Seat);
+                    bool heavy=RidgeCompany.Armoured(actor.Kind,side);
+                    string family=heavy ? "Heavy" : actor.Kind==Hull.Worker ? "Worker" :
+                        actor.Kind==Hull.Patrol ? "Patrol" : "Walker";
+                    string key=family+(side==Side.Custodians ? "CU" : "FS");
+                    bool matched=false;
+                    for(int level=0;level<RidgeLod.For(key).Count;level++)
+                        matched|=mesh==Resources.Load<Mesh>("Valley/Kits/"+key+"_LOD"+level);
+                    Check(matched &&
+                        draw.material.GetFloat("_HeavyFinish")== (heavy ? 1 : 0),
+                        "A family used another chassis or finish.");
+                    Check((draw.camera==mirror)==(j%2==1) && seen.Add(j),
+                        "Duplicate or wrong-lens family submission.");
+                }
+            };
+            company.Begin(main,mirror,new RidgePresentationFrame(report,1,1,0,0));
+            foreach(var actor in actors)
+            {
+                var key=new RidgeActorKey(report,actor);
+                company.Add(key,new Vector3(actor.Seat==0 ? 0 : 32,0,1),Quaternion.identity,
+                    0,0,default,RidgeCompany.Armoured(key.Kind,key.Faction));
+            }
+            company.Draw();
+            Check(seen.Count==actors.Length,"Missing mixed walker family.");
+            long submitted=0;
+            foreach(var usage in company.Metal.Families)
+            {
+                Check(usage.Primary==1 && usage.Mirror==1 && usage.Levels==RidgeLod.For(usage.Id).Count,
+                    "Incorrect primary or mirror family accounting.");
+                submitted+=usage.Rows;
+            }
+            Check(submitted==actors.Length,"Duplicated enrollment.");
+        }
+
         private static void History(Camera camera)
         {
             DuelView Report(long sighting) => new DuelView { Units=new[] {
@@ -90,6 +143,7 @@ namespace Crossing.Editor
             try
             {
                 History(main);
+                Families(main,mirror);
                 int cpu = 0;
                 using var company = new RidgeCompany((draw,mesh,n) => cpu+=n);
                 var seen = new HashSet<(int id,bool mirror,bool caster)>();
@@ -99,7 +153,7 @@ namespace Crossing.Editor
                 var x = new float[] { 0,32,6,38,16 };
                 var coordinates = new float[2];
                 bool hold = false, retained = false;
-                float fraction=.5f, seconds=0;
+                float fraction=.5f, seconds=0, previousSeconds=0;
                 DuelView? previousReport=null;
                 company.InspectMetal = (draw,mesh,rows,visible,commands,index,count) =>
                 {
@@ -113,7 +167,7 @@ namespace Crossing.Editor
                     int positions=draw.matProps.GetInteger("_RidgeWalkerPositions");
                     Check(positions==RidgeWalkerCompute.PositionBase(visible.count,count),"Wrong sample base.");
                     Reject<ArgumentOutOfRangeException>(()=>RidgeMetalMaterials.Bind(
-                        new MaterialPropertyBlock(),rows,visible,positions,0,count));
+                        new MaterialPropertyBlock(),rows,visible,positions,0,count,0));
                     commands.GetData(args,0,index,1);
                     Check(args[0].indexCountPerInstance == mesh.GetIndexCount(0) && args[0].startInstance == 0 &&
                         args[0].instanceCount <= count,"Mismatched mesh command.");
@@ -132,8 +186,9 @@ namespace Crossing.Editor
                         Check(seen.Add((id,reflection,caster)),"Repeated worker in one pass.");
                         bool history = id == 1 && retained;
                         Check((poses[0].PreviousGait.w >= 0) == history,"Wrong motion owner.");
-                        if (history) Check(row.PreviousX.w==x[id-1] && row.PreviousZ.w==1,
-                            "Previous motion inherited an endpoint instead of the displayed pose.");
+                        if (history) Check(row.PreviousX.w==x[id-1] && row.PreviousZ.w==1 &&
+                            row.PreviousGait.w==0 && draw.matProps.GetFloat("_RidgeWalkerPreviousTime")==previousSeconds,
+                            "Previous motion lost its displayed pose or exact previous clock.");
                         if (!history) Check(row.PreviousX.Equals(Vector4.zero) && row.PreviousSupport.Equals(Vector4.zero),
                             "Previous pose or ramp support crossed a cut.");
                     }
@@ -157,6 +212,7 @@ namespace Crossing.Editor
                     var report=previousReport!;
                     var units=report.Units;
                     company.InspectionFrame++;
+                    previousSeconds=seconds;
                     if (!freeze) seconds++;
                     var sample=new RidgePresentationFrame(report,++sequence,1,seconds,freeze ? 0 : 1);
                     company.Begin(main,mirror,sample);
@@ -216,8 +272,8 @@ namespace Crossing.Editor
                 Present(true,repeat:true);
                 var advancing=company.Metal;
                 Present(true,repeat:true);
-                Check(company.Metal.RepeatedPoseBytes>advancing.RepeatedPoseBytes,
-                    "Motion time stopped advancing on a repeated report.");
+                Check(company.Metal.RepeatedPoseBytes==advancing.RepeatedPoseBytes && previousSeconds<seconds,
+                    "A clock-only update dirtied resident poses.");
                 var straight=company.Metal;
                 Present(true,repeat:true,turn:true);
                 Check(company.Metal.RepeatedInversesReused-straight.RepeatedInversesReused==native.Enrolled-1,
@@ -235,7 +291,10 @@ namespace Crossing.Editor
                 Present(false,seat:1,viewer:1);
                 hold = true;
                 int depth = company.MetalDepth;
-                for (int i = 0; i < depth; i++) Present(true,seat:1,viewer:1);
+                long shared=company.Metal.SharedPublishes;
+                for (int i = 0; i < depth; i++) Present(true,repeat:true);
+                Check(company.Metal.SharedPublishes>shared && company.Metal.SharedInputBytes>0,
+                    "Equal inputs on distinct pending frames did not share resident storage.");
                 hold = false;
                 var full=company.Metal;
                 Present(true,seat:1,viewer:1,fallback:true,repeat:true);

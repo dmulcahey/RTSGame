@@ -719,6 +719,34 @@ namespace Crossing
             return best;
         }
 
+        // Stamp the grid before indexing the first actor. Every change to
+        // geometry, life, profile, orders or ammunition advances ReportVersion,
+        // including a same-tick reversal. A rank can also be replaced in place.
+        private readonly struct FiringStamp
+        {
+            private readonly object owner;
+            private readonly ulong members,writes;
+            private readonly int rules,tick,active;
+            internal FiringStamp(Duel game)
+            {
+                var roster=game.units;
+                owner=roster.Hot.ReportIdentity;
+                members=roster.MembershipVersion;
+                writes=roster.Hot.ReportVersion;
+                rules=game.ConfigRevision; tick=game.Tick; active=game.ActiveMask;
+            }
+
+            internal bool Current(Duel game) => game.units.Hot.ReportIdentity==owner &&
+                game.units.MembershipVersion==members && game.units.Hot.ReportVersion==writes &&
+                game.ConfigRevision==rules && game.Tick==tick && game.ActiveMask==active;
+        }
+
+        private sealed partial class CandidateGrid
+        {
+            internal FiringStamp FiringInputs { get; private set; }
+            private void StampFiringRows(Duel game) => FiringInputs=new FiringStamp(game);
+        }
+
         // An indexed volley reads a fixed set of rounded poses. Workers
         // receive only numeric requests, precomputed surfaces and the
         // read-only spatial index. They never see private reports,
@@ -734,11 +762,14 @@ namespace Crossing
                 internal readonly FirePolicy Policy;
                 internal readonly Hull Kind;
 
-                internal Pose(Unit actor,int surface,int parts)
+                internal Pose(Unit actor,int surface,int parts,bool gun)
                 {
-                    Surface=surface; Parts=parts; range=actor.Range;
+                    this=default;
+                    Kind=actor.Kind; Surface=surface; Parts=parts;
+                    if(!gun) return;
+                    range=actor.Range;
                     attack=actor.AttackId; Policy=actor.Fire;
-                    Kind=actor.Kind; damage=actor.Damage; veteran=actor.Veteran;
+                    damage=actor.Damage; veteran=actor.Veteran;
                 }
 
                 internal bool Matches(Unit actor) => range==actor.Range && attack==actor.AttackId &&
@@ -751,15 +782,12 @@ namespace Crossing
             private readonly struct Surface
             {
                 private readonly RidgeSite.Projection face;
-                private readonly int dx,dy,radius,heading,faceX,faceY;
-                internal Surface(Unit actor,in RidgeBody body,int x,int y)
+                private readonly int dx,dy,radius;
+                internal Surface(in RidgeBody body,int x,int y)
                 {
                     face=new RidgeSite.Projection(body.Core);
                     dx=body.X-x; dy=body.Y-y; radius=body.Radius;
-                    heading=actor.Heading; faceX=actor.FaceX; faceY=actor.FaceY;
                 }
-                internal bool Matches(Unit actor) =>
-                    heading==actor.Heading && faceX==actor.FaceX && faceY==actor.FaceY;
                 internal RidgeShotLine Project(int x,int y,int tx,int ty)
                 {
                     var p=face.Nearest(tx+dx,ty+dy,x,y);
@@ -808,9 +836,14 @@ namespace Crossing
             private readonly PhaseColumn<uint> scratch=new(ColumnUse.Combat,bits:true);
             private readonly PhaseList<Surface> surfaces=new(ColumnUse.Combat);
             private readonly PhaseList<Request> work=new(ColumnUse.Combat);
+            private readonly PhaseList<int> volley=new(ColumnUse.Combat);
+            private readonly PhaseList<int> review=new(ColumnUse.Combat);
+            internal ReadOnlySpan<int> Volley => volley.Rows;
+            internal ReadOnlySpan<int> Review => review.Rows;
             private int lanes,blocks;
             private CandidateGrid grid=null!;
-            private int count,active,rules,tick;
+            private FiringStamp cut;
+            private int count,tick;
             private long revision;
             private RidgeMap? terrain;
             private RidgeConfig config=null!;
@@ -847,6 +880,9 @@ namespace Crossing
 
             private void PrepareRows(Duel game,CandidateGrid index,bool serial)
             {
+                cut=index.FiringInputs;
+                if(!cut.Current(game) || !index.Ready(game,RidgePhase.Combat))
+                    throw new InvalidOperationException("Stale combat grid.");
                 // Every column reserves independently, even if a previous
                 // attempt acquired poses and failed while growing picks.
                 int n=game.units.Count;
@@ -855,26 +891,37 @@ namespace Crossing
                 var results=picks.Reserve(game,capacity).Slice(0,n);
                 work.Begin(game,index.PreparedGuns);
                 surfaces.Begin(game,index.FiringParts);
+                volley.Begin(game,n);
+                review.Begin(game,n);
                 results.Clear();
                 var xs=index.X;
                 var ys=index.Y;
                 var types=index.AimTypes;
                 grid=index;
-                count=n; active=game.ActiveMask; tick=game.Tick;
-                rules=game.ConfigRevision; revision=game.Revision; terrain=game.CurrentPassages;
+                count=n; tick=game.Tick;
+                revision=game.Revision; terrain=game.CurrentPassages;
                 config=game.Config; prior=game.focusLines;
+                var hot=game.units.Hot;
+                var previous=hot.FiringAt;
+                var orders=hot.AttackId;
                 for(int i=0;i<n;i++)
                 {
                     var actor=game.units[i];
+                    // Include every weapon, even held, empty or cooling,
+                    // and every stale firing cue needing its ordered reset.
+                    // Only commands install new focus, never volley damage.
+                    if((types[i]&AimClass.Armed)!=0 || previous[actor.Row]!=-1) volley.Add(i);
+                    if(orders[actor.Row]>0) review.Add(i);
                     int start=surfaces.Count;
                     if(types[i]!=AimClass.Dead && (types[i]&AimClass.Point)==0)
                     {
                         var body=RidgeBody.From(actor.Kind,xs[i],ys[i],actor.Heading,actor.FaceX,actor.FaceY,
                             game.sides[actor.Seat],game.Scale);
-                        for(int k=0;k<body.Parts;k++) surfaces.Add(new Surface(actor,body.Part(k),xs[i],ys[i]));
+                        for(int k=0;k<body.Parts;k++) surfaces.Add(new Surface(body.Part(k),xs[i],ys[i]));
                     }
-                    pose[i]=new Pose(actor,start,surfaces.Count-start);
-                    if((types[i]&AimClass.PreparedGun)==0) continue;
+                    bool gun=(types[i]&AimClass.PreparedGun)!=0;
+                    pose[i]=new Pose(actor,start,surfaces.Count-start,gun);
+                    if(!gun) continue;
                     int reach=game.LiveReach(actor);
                     int focus=-1;
                     if(actor.AttackId>0)
@@ -976,23 +1023,11 @@ namespace Crossing
                 return new Pick(target,hit,clear,raw);
             }
 
-            internal bool Current(Duel game)
-            {
-                if(terrain==null || game.Revision!=revision || game.Tick!=tick || game.ActiveMask!=active ||
-                    game.ConfigRevision!=rules || game.CurrentPassages!=terrain || game.units.Count!=count ||
-                    !grid.Ready(game,RidgePhase.Combat)) return false;
-                var pose=poses.Span;
-                var bodies=surfaces.Rows;
-                var types=grid.AimTypes;
-                for(int i=0;i<count;i++)
-                {
-                    var actor=game.units[i];
-                    ref readonly var row=ref pose[i];
-                    if(!grid.FiringOrigin(actor,i) || !row.Matches(actor) || types[i]!=game.FiringClass(actor) ||
-                        row.Parts!=0 && !bodies[row.Surface].Matches(actor)) return false;
-                }
-                return true;
-            }
+            // Validate the entire read-only interval once. After the writer
+            // resumes, SameOrder and live disclosure guard individual picks.
+            internal bool Current(Duel game) => terrain!=null && game.Revision==revision &&
+                cut.Current(game) && ReferenceEquals(game.Config,config) && game.CurrentPassages==terrain &&
+                game.units.Count==count && grid.Ready(game,RidgePhase.Combat);
 
             internal bool SameOrder(int slot,Unit actor) => poses[slot].Matches(actor);
             internal bool Selection(int slot,out Pick pick)
@@ -1007,8 +1042,11 @@ namespace Crossing
                 terrain=null;
                 prior=null; config=null!;
                 grid=null!;
+                cut=default;
                 lanes=blocks=0;
                 work.Clear();
+                volley.Clear();
+                review.Clear();
                 surfaces.Clear();
             }
         }
@@ -1052,8 +1090,11 @@ namespace Crossing
             var grid = Config.Fog && candidates?.Sensors==true && candidates.Ready(this,RidgePhase.Combat)
                 ? candidates : null;
             var eyes = new MapSight(grid,stackalloc uint[grid?.Words ?? 0]);
-            for (int slot=0;slot<units.Count;slot++)
+            var active=prepared==null ? default : prepared.Volley;
+            int count=prepared==null ? units.Count : active.Length;
+            for (int i=0;i<count;i++)
             {
+                int slot=prepared==null ? i : active[i];
                 var u=units[slot];
                 u.FiringAt = -1;
                 if (u.Health <= 0 || u.BuildTicks != 0 || u.Damage == 0 || !InPlay(u.Seat)) continue;
@@ -1106,17 +1147,20 @@ namespace Crossing
                 u.Pending = 0;
             }
 
-            RidgeReviewFire(false);
+            RidgeReviewFire(false,prepared);
         }
 
         // Clear focus after a death or lost scout. A paused tune can also
         // change sight or range before the next simulation step. Do not
         // advance movement, shoot, or restart the current cooldown here.
-        private void RidgeReviewFire(bool tuning = true)
+        private void RidgeReviewFire(bool tuning = true,Engagements? prepared=null)
         {
             CandidateGrid? focus=null;
-            foreach (var u in units)
+            var orders=prepared==null ? default : prepared.Review;
+            int count=prepared==null ? units.Count : orders.Length;
+            for(int i=0;i<count;i++)
             {
+                var u=units[prepared==null ? i : orders[i]];
                 if (u.Health <= 0) continue;
                 if (tuning && u.FiringAt > 0)
                 {
@@ -1183,13 +1227,9 @@ namespace Crossing
             return new Impact(fact,targets,sources,neutral ? target.MapX : line.TX,neutral ? target.MapY : line.TY);
         }
 
-        // A local observer receives an independent array of value records.
+        // A local observer receives an immutable range of value records.
         // Reading a view does not consume another observer's events or reset
         // the high-water mark when the most recent shot ages out.
-        private BattleEvent[] RidgeEvents(int seat)
-        {
-            var events = recentShots[seat];
-            return events.Count == 0 ? Array.Empty<BattleEvent>() : events.ToArray();
-        }
+        private ReportRows<BattleEvent> RidgeEvents(int seat) => recentShots[seat].Snapshot();
     }
 }

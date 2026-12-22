@@ -1333,6 +1333,7 @@ namespace Crossing
                 internal long SightScratchBytes,DeltaScratchBytes,SpecialSites,ClinicPlans,GridRequests,Rooms,GuestChecks;
                 internal int Ledgers,Lenses,Surveys;
                 internal long ActorPages,KnowledgePages,SelectionPages,PageBytes,ScratchBytes;
+                internal int ReusedActors,ReusedSelections;
                 internal long CuePages,CueBytes,SwitchRows,SwitchTests,SwitchBytes;
                 internal int Deferred;
                 internal bool WorldDense;
@@ -1450,7 +1451,7 @@ namespace Crossing
             private static void MarkWrites(ActorColumns hot,int count,Span<Delta> deltas)
             {
                 var words=hot.ReportDirty;
-                for(int i=0;i<words.Length;i++)
+                foreach(int i in hot.ReportWords)
                 {
                     uint word=words[i];
                     while(word!=0)
@@ -1752,8 +1753,8 @@ namespace Crossing
                     eyes=System.Buffers.ArrayPool<SensorOrigin>.Shared.Rent(world.count);
                     try
                     {
-                        foreach(var page in world.pages)
-                        foreach(ref readonly var actor in page.AsSpan())
+                        for(int p=0;p<world.pages.Length;p++)
+                        foreach(ref readonly var actor in world.pages[p].AsSpan())
                         {
                             Rows++;
                             var u=actor.Source;
@@ -1998,7 +1999,10 @@ namespace Crossing
                 }
             }
 
-            private readonly Actor[][] pages;
+            private readonly ReportPages<Actor> pages;
+            // A live desk may retire its private directory after advancing.
+            // Returned reports retain independent immutable selections.
+            internal void RetireDesk() => pages.Retire();
             private readonly WorldClock clock;
             private readonly SeatLedger[] ledgers;
             private readonly Perspective?[] lenses;
@@ -2062,7 +2066,7 @@ namespace Crossing
                 var recovery=new Dictionary<int,(int,bool)>?[SeatCount];
                 List<int>? assemblies=null;
                 count=game.units.Count;
-                pages=new Actor[(count+Width-1)/Width][];
+                pages=new ReportPages<Actor>((count+Width-1)/Width,previous?.pages);
                 var sensors=game.layout.FreePlacement && !game.BothReady || !game.Config.Fog ||
                     !game.layout.WorldScale || !origins.Sensors || game.candidates?.Sensors==false ? null : origins;
                 int words=sensors?.Words??0;
@@ -2093,7 +2097,7 @@ namespace Crossing
                 {
                     int size=Math.Min(Width,count-p*Width);
                     var old=previous!=null && p<previous.pages.Length ? previous.pages[p] : null;
-                    var page=old!=null && old.Length==size ? old : new Actor[size];
+                    var page=old!=null && old.Length==size ? old : pages.Write(p,size);
                     bool sameSize=page==old;
                     ref var delta=ref deltas[p];
                     if(!sameSize) work.ActorPages++;
@@ -2121,7 +2125,7 @@ namespace Crossing
                         ulong dropped=previous.review[p].Visible&~visible;
                         if(dropped!=0)
                         {
-                            page=(Actor[])page.Clone();
+                            page=pages.Write(p,size,page);
                             work.ActorPages++;
                             work.PageBytes+=(long)size*ActorBytes;
                             while(dropped!=0)
@@ -2187,7 +2191,7 @@ namespace Crossing
                         if(actor.Attachment!=occupant.Attachment) delta.Rekey|=bit;
                         if(page==old)
                         {
-                            page=(Actor[])page.Clone();
+                            page=pages.Write(p,size,page);
                             work.ActorPages++;
                             work.PageBytes+=(long)size*ActorBytes;
                         }
@@ -2198,7 +2202,7 @@ namespace Crossing
                         if(prior.Source==null || !actor.Source.SharesPrivate(prior.Source)) privateRows++;
 #endif
                     }
-                    pages[p]=page;
+                    if(page==old) pages.Share(p,previous!.pages);
                     if(priorReview==null || mask.Visible!=priorMask.Visible || mask.Owners!=priorMask.Owners ||
                         mask.Nested!=priorMask.Nested ||
                         mask.Dependent!=priorMask.Dependent || mask.Aggregate!=priorMask.Aggregate)
@@ -2294,10 +2298,18 @@ namespace Crossing
                 // A throwing constructor leaves every prior dirty bit intact.
                 if(version!=hot.ReportVersion || membership!=game.units.MembershipVersion)
                     throw new InvalidOperationException("Actor write during publication.");
+                work.ReusedActors=pages.Reused;
+                GC.KeepAlive(previous);
                 hot.ClearReportDirty();
             }
 
             internal DuelView View(int pov)
+            {
+                try { return Materialize(pov); }
+                finally { GC.KeepAlive(pages); }
+            }
+
+            private DuelView Materialize(int pov)
             {
                 int index=RidgeWatch.Index(pov,SeatCount);
                 var lens=System.Threading.Volatile.Read(ref lenses[index]);
@@ -2350,6 +2362,7 @@ namespace Crossing
                             if(lens.Dense) work.Dense++;
                             work.SelectionVisits+=size;
                             work.SelectionPages+=ready.Selection.RebuiltPages;
+                            if(ready.Selection.RebuiltPages!=0) work.ReusedSelections+=ready.Selection.RentedPages;
                             work.PageBytes+=ready.Selection.CopiedBytes;
                             work.ScratchBytes+=(long)size*(IntPtr.Size+(positions==null ? 0 : sizeof(int)));
                         }

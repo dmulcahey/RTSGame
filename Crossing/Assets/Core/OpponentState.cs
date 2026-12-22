@@ -1,5 +1,5 @@
 #nullable enable
-using System.Collections.Generic;
+using System;
 using System.IO;
 
 namespace Crossing
@@ -16,20 +16,25 @@ namespace Crossing
 
         internal void LoadOpponent(int seat, byte[] state)
         {
-            using var reader = new BinaryReader(new MemoryStream(state));
-            MatchStream.Check((uint)seat < opponents.Length, "Invalid opponent seat.");
+            using var reader = new BinaryReader(new MemoryStream(state,false));
+            LoadOpponent(seat,new MatchStream(reader));
+        }
+
+        internal void LoadOpponent(int seat,MatchStream record)
+        {
+            MatchStream.Check(record.Reading && (uint)seat < opponents.Length, "Invalid opponent seat.");
             var old = opponents[seat];
             try
             {
-                OpponentState(new MatchStream(reader), seat);
-                MatchStream.Check(reader.BaseStream.Position == state.Length, "Trailing opponent data.");
+                OpponentState(record, seat);
+                MatchStream.Check(record.Exhausted, "Trailing opponent data.");
             }
             catch { opponents[seat] = old; throw; }
         }
 
         // A decision can update memory without submitting any orders. Snapshot
         // and recorded-decision playback both replace the whole seat controller.
-        private void OpponentState(MatchStream stream, int seat)
+        internal void OpponentState(MatchStream stream, int seat)
         {
             MatchStream.Check((uint)seat < opponents.Length, "Invalid opponent seat.");
             var opponent = opponents[seat];
@@ -93,18 +98,25 @@ namespace Crossing
                 // Hull is a byte enum. Keep typed keys and a canonical order
                 // independent of insertion history and dictionary iteration.
                 int count = stream.Count(reconsider.Count, byte.MaxValue + 1);
-                var kinds = stream.Reading ? null : new List<Hull>(reconsider.Keys);
-                kinds?.Sort();
-                for (int i = 0; i < count; i++)
+                if(stream.Reading)
                 {
-                    Hull kind = kinds == null ? default : kinds[i];
-                    stream.Field(ref kind);
-                    if (stream.Reading)
+                    for(int i=0;i<count;i++)
                     {
+                        Hull kind=default;
+                        stream.Field(ref kind);
                         MatchStream.Check(!reconsider.ContainsKey(kind), "Duplicate opponent retry.");
-                        reconsider.Add(kind, stream.Number());
+                        reconsider.Add(kind,stream.Number());
                     }
-                    else stream.Number(reconsider[kind]);
+                }
+                else if(count!=0)
+                {
+                    // Hull uses one byte. Its natural order is the canonical
+                    // key order regardless of dictionary storage or history.
+                    Span<bool> present=stackalloc bool[byte.MaxValue+1];
+                    present.Clear();
+                    foreach(var kind in reconsider.Keys) present[(byte)kind]=true;
+                    for(int code=0;code<present.Length;code++)
+                        if(present[code]) { stream.Number(code); stream.Number(reconsider[(Hull)code]); }
                 }
             }
         }

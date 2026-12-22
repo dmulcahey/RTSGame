@@ -202,7 +202,7 @@ namespace Crossing
         public MatchInput Input(int index)
         {
             var item = inputs[index];
-            return item.Origin == InputOrigin.Decision ? WithState(item, Expand(inputs.Prefix,index,item)) : item;
+            return item.Origin == InputOrigin.Decision ? WithState(item, Expand(inputs.Prefix,index)) : item;
         }
         public int StartTick => marks[0].Tick;
         public int LastCheckpoint { get; private set; }
@@ -320,7 +320,7 @@ namespace Crossing
         private static MatchInput WithState(MatchInput item, byte[] data) =>
             new MatchInput(item.Tick, item.Seat, item.Order, item.Origin, item.Accepted, data);
 
-        private byte[] Retain(int seat, byte[] next, bool prior)
+        private byte[] Retain(int seat,ReadOnlySpan<byte> next)
         {
             MatchStream.Check(game.Player(seat) && next.Length != 0 && next[0] <= 1,
                 "Invalid decision state.");
@@ -344,7 +344,7 @@ namespace Crossing
                     BinaryPrimitives.WriteInt32LittleEndian(header.Slice(LengthAt), next.Length);
                     BinaryPrimitives.WriteInt32LittleEndian(header.Slice(PrefixAt), prefix);
                     BinaryPrimitives.WriteInt32LittleEndian(header.Slice(SuffixAt), suffix);
-                    var middle = next.AsSpan(prefix, next.Length - prefix - suffix);
+                    var middle = next.Slice(prefix, next.Length - prefix - suffix);
                     var previous = inputs[last].Data!;
                     if (previous.Length == ChangeHeader + middle.Length &&
                         header.SequenceEqual(previous.AsSpan(0, ChangeHeader)) &&
@@ -356,54 +356,132 @@ namespace Crossing
                 }
             }
             row.Anchor = inputs.Count;
-            return prior ? (byte[])next.Clone() : next;
+            // The source can be the live writer or an imported archive.
+            // Only this exact owning block may escape into the journal.
+            return next.ToArray();
         }
 
-        private static byte[] Expand(ArraySegment<MatchInput> inputs,int index, MatchInput item)
+        // A live decision is either one full record or three exact slices
+        // of immutable journal storage. Only an export needs an owning copy.
+        private readonly struct DecisionParts
         {
-            var data = item.Data!;
-            // Archives and callers own their copies, even for repeated states.
-            if (data.Length > 0 && data[0] <= 1) return (byte[])data.Clone();
-            MatchStream.Check(data.Length >= ChangeHeader && data[0] == Change, "Invalid decision block.");
-            int anchor = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(AnchorAt));
-            int length = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(LengthAt));
-            int prefix = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(PrefixAt));
-            int suffix = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(SuffixAt));
-            MatchStream.Check((uint)anchor < index && inputs[anchor].Origin == InputOrigin.Decision &&
-                inputs[anchor].Seat == item.Seat, "Invalid decision anchor.");
-            var basis = inputs[anchor].Data!;
-            MatchStream.Check(basis.Length > ChangeHeader && basis[0] == 1 && length > data.Length &&
-                length <= Duel.StateLimit && (uint)prefix <= basis.Length &&
-                (uint)suffix <= basis.Length - prefix && length - prefix - suffix == data.Length - ChangeHeader,
-                "Invalid decision change.");
-            var state = new byte[length];
-            basis.AsSpan(0, prefix).CopyTo(state);
-            data.AsSpan(ChangeHeader).CopyTo(state.AsSpan(prefix));
-            basis.AsSpan(basis.Length - suffix).CopyTo(state.AsSpan(length - suffix));
+            internal readonly ReadOnlyMemory<byte> Prefix,Middle,Suffix;
+            internal int Length => Prefix.Length+Middle.Length+Suffix.Length;
+
+            internal DecisionParts(ArraySegment<MatchInput> source,int index,bool packed)
+            {
+                var item=source[index];
+                var data=item.Data!;
+                if(!packed || data.Length>0 && data[0]<=1)
+                {
+                    Prefix=Suffix=default;
+                    Middle=data;
+                    return;
+                }
+                MatchStream.Check(data.Length>=ChangeHeader && data[0]==Change,"Invalid decision block.");
+                int anchor=BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(AnchorAt));
+                int length=BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(LengthAt));
+                int prefix=BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(PrefixAt));
+                int suffix=BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(SuffixAt));
+                MatchStream.Check((uint)anchor<index && source[anchor].Origin==InputOrigin.Decision &&
+                    source[anchor].Seat==item.Seat,"Invalid decision anchor.");
+                var basis=source[anchor].Data!;
+                MatchStream.Check(basis.Length>ChangeHeader && basis[0]==1 && length>data.Length &&
+                    length<=Duel.StateLimit && (uint)prefix<=basis.Length &&
+                    (uint)suffix<=basis.Length-prefix && length-prefix-suffix==data.Length-ChangeHeader,
+                    "Invalid decision change.");
+                Prefix=basis.AsMemory(0,prefix);
+                Middle=data.AsMemory(ChangeHeader);
+                Suffix=basis.AsMemory(basis.Length-suffix);
+            }
+
+            internal int Read(int position,Span<byte> target)
+            {
+                if(Prefix.IsEmpty && Suffix.IsEmpty)
+                {
+                    int length=Math.Min(target.Length,Middle.Length-position);
+                    Middle.Span.Slice(position,length).CopyTo(target);
+                    return length;
+                }
+                int count=0;
+                Copy(Prefix.Span,ref position,target,ref count);
+                Copy(Middle.Span,ref position,target,ref count);
+                Copy(Suffix.Span,ref position,target,ref count);
+                return count;
+            }
+
+            private static void Copy(ReadOnlySpan<byte> source,ref int position,Span<byte> target,ref int count)
+            {
+                if(count==target.Length) return;
+                if(position>=source.Length) { position-=source.Length; return; }
+                int n=Math.Min(source.Length-position,target.Length-count);
+                source.Slice(position,n).CopyTo(target.Slice(count));
+                count+=n;
+                position=0;
+            }
+        }
+
+        private static byte[] Expand(ArraySegment<MatchInput> inputs,int index)
+        {
+            var parts=new DecisionParts(inputs,index,true);
+            var state=new byte[parts.Length];
+            parts.Read(0,state);
             return state;
         }
 
-        internal static MatchInput ReplayInput(ArraySegment<MatchInput> source,int index)
+        // One reusable reader per cursor. Never point the controller at
+        // another journal's bytes, even on failed seeks or a short record.
+        internal sealed class DecisionReader : Stream
         {
-            var item=source[index];
-            return item.Origin==InputOrigin.Decision && item.Data is { Length: >0 } block && block[0]==Change ?
-                WithState(item,Expand(source,index,item)) : item;
+            private readonly MatchStream record;
+            private DecisionParts parts;
+            private int position;
+            internal DecisionReader() => record=new MatchStream(new BinaryReader(this));
+            internal void Load(Duel game,ArraySegment<MatchInput> inputs,int index,bool packed)
+            {
+                record.ResetRecord();
+                parts=new DecisionParts(inputs,index,packed);
+                try { game.LoadOpponent(inputs[index].Seat,record); }
+                finally { position=0; parts=default; }
+            }
+            public override int Read(byte[] bytes,int offset,int count) => Read(bytes.AsSpan(offset,count));
+            public override int Read(Span<byte> destination)
+            {
+                int n=parts.Read(position,destination);
+                position+=n;
+                return n;
+            }
+            public override int ReadByte()
+            {
+                Span<byte> value=stackalloc byte[1];
+                return Read(value)==0 ? -1 : value[0];
+            }
+            public override long Length => parts.Length;
+            public override long Position { get=>position; set=>throw new NotSupportedException(); }
+            public override bool CanRead => true;
+            public override bool CanSeek => false;
+            public override bool CanWrite => false;
+            public override void Flush() { }
+            public override long Seek(long offset,SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+            public override void Write(byte[] bytes,int offset,int count) => throw new NotSupportedException();
         }
 
         internal static MatchInput[] Snapshot(ArraySegment<MatchInput> source)
         {
             var result=source.ToArray();
             for(int i=0;i<result.Length;i++)
-                if(result[i].Origin==InputOrigin.Decision) result[i]=WithState(result[i],Expand(source,i,result[i]));
+                if(result[i].Origin==InputOrigin.Decision) result[i]=WithState(result[i],Expand(source,i));
             return result;
         }
 
-        private void Append(MatchInput item, bool prior = false)
+        private void Append(MatchInput item,bool prior=false,ReadOnlySpan<byte> decision=default)
         {
-            int width = game.ScaledMatch ? DirectiveCodec.Size : DirectiveCodec.LegacySize;
-            // Archive admission always charges the full canonical decision.
-            if (!Reserve(RecordedMatch.InputBytes + width + (item.Data?.Length ?? 0), prior)) return;
-            if (item.Origin == InputOrigin.Decision) item = WithState(item, Retain(item.Seat, item.Data!, prior));
+            int width=game.ScaledMatch ? DirectiveCodec.Size : DirectiveCodec.LegacySize;
+            if(decision.IsEmpty) decision=item.Data;
+            // Charge the full canonical size before retaining a block.
+            if(!Reserve(RecordedMatch.InputBytes+width+decision.Length,prior)) return;
+            if(item.Origin==InputOrigin.Decision) item=WithState(item,Retain(item.Seat,decision));
             inputs.Add(item);
         }
 
@@ -419,9 +497,61 @@ namespace Crossing
             return true;
         }
 
+        // One simulation owner reuses this writer. Retain examines a
+        // synchronous borrow and copies only a new anchor or changed middle.
+        private DecisionWriter? decisions;
+        private sealed class DecisionBytes : MemoryStream
+        {
+            public override int Capacity
+            {
+                get => base.Capacity;
+                set
+                {
+                    if(value==base.Capacity) return;
+                    Duel.CheckStateSize(value);
+                    var old=GetBuffer();
+                    int count=(int)Length;
+                    base.Capacity=value;
+                    old.AsSpan(0,count).Clear();
+                }
+            }
+        }
+
+        private sealed class DecisionWriter : IDisposable
+        {
+            internal readonly MemoryStream Bytes=new DecisionBytes();
+            private readonly BinaryWriter writer;
+            private readonly MatchStream record;
+            internal DecisionWriter()
+            {
+                // Reserve can close the recorder inside Write. Keep the
+                // owned memory accessible until its finally clears it.
+                writer=new BinaryWriter(Bytes,System.Text.Encoding.UTF8,leaveOpen:true);
+                record=new MatchStream(writer);
+            }
+
+            internal void Write(MatchRecording owner,int seat)
+            {
+                record.ResetRecord();
+                try
+                {
+                    owner.game.OpponentState(record,seat);
+                    var data=Bytes.GetBuffer().AsSpan(0,checked((int)Bytes.Length));
+                    owner.Append(new MatchInput(owner.game.Tick,seat,default,InputOrigin.Decision,true),decision:data);
+                }
+                finally
+                {
+                    Bytes.GetBuffer().AsSpan(0,(int)Bytes.Length).Clear();
+                    Bytes.SetLength(0);
+                }
+            }
+            public void Dispose() => writer.Dispose();
+        }
+
         internal void Decision(int seat)
         {
-            try { Append(new MatchInput(game.Tick, seat, default, InputOrigin.Decision, true, game.OpponentBytes(seat))); }
+            if(closed) return;
+            try { (decisions??=new DecisionWriter()).Write(this,seat); }
             catch (Exception e) when (CannotRecord(e)) { }
         }
 
@@ -494,6 +624,8 @@ namespace Crossing
             if (closed) return;
             Closing();
             game.Unlink(this);
+            decisions?.Dispose();
+            decisions=null;
             closed = true;
         }
     }

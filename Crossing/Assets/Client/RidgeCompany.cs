@@ -22,6 +22,12 @@ namespace Crossing
         internal static bool Armoured(Hull kind, Side side) =>
             kind == Hull.Heavy || (kind == Hull.Patrol && side == Side.FarShore);
         private const int Hidden = -2, Shadow = -1;
+        // Each nonzero tag owns one mesh set and one material. FS patrols
+        // and FS heavies use the same armoured chassis. Fittings stay separate.
+        internal enum MeshFamily { None,WorkerCU,WorkerFS,WalkerCU,WalkerFS,PatrolCU,HeavyCU,HeavyFS,Count }
+        internal static bool FreeWalker(in RidgeActorKey key) => key.Host==0 && key.Slot==0 &&
+            key.Kind is Hull.Worker or Hull.Scout or Hull.Patrol or Hull.Heavy;
+
         internal sealed class Chassis
         {
             internal readonly Mesh[] Levels;
@@ -29,12 +35,23 @@ namespace Crossing
             internal readonly RidgeLod.Profile Policy;
             internal readonly Bounds Sweep;
             internal readonly int Articulated;
+            internal readonly MeshFamily Family;
+            internal readonly Side Faction;
 
             internal Chassis(bool heavy, bool shore, string? dedicated = null)
             {
                 string side = shore ? "FS" : "CU";
                 Heavy = heavy;
                 string key = dedicated ?? (heavy ? "Heavy" + side : WalkerFactory.RidgeKey(shore));
+                Faction = shore ? Side.FarShore : Side.Custodians;
+                Family = key switch
+                {
+                    "WorkerCU" => MeshFamily.WorkerCU, "WorkerFS" => MeshFamily.WorkerFS,
+                    "WalkerCU" => MeshFamily.WalkerCU, "WalkerFS" => MeshFamily.WalkerFS,
+                    "PatrolCU" => MeshFamily.PatrolCU,
+                    "HeavyCU" => MeshFamily.HeavyCU, "HeavyFS" => MeshFamily.HeavyFS,
+                    _ => throw new ArgumentException("Unknown walker mesh family "+key)
+                };
                 Policy = RidgeLod.For(key);
                 Levels = new Mesh[Policy.Count];
                 // A motion class can span several geometry levels. Use the
@@ -67,6 +84,8 @@ namespace Crossing
             if (kind == Hull.Patrol && !shore) return patrolCU;
             return shore ? farShore : custodians;
         }
+        private Material Paint(Chassis body,Side side) => body.Heavy
+            ? (side==Side.FarShore ? basalt : ivory) : (side==Side.FarShore ? gold : cobalt);
         private readonly Material cobalt = WalkerFactory.Paint(false);
         private readonly Material gold = WalkerFactory.Paint(true);
         private readonly Material ivory = WalkerFactory.HeavyPaint(false), basalt = WalkerFactory.HeavyPaint(true);
@@ -197,6 +216,7 @@ namespace Crossing
         }
 
         private bool repeatedReport;
+        private bool mayRetain,retained;
         private RidgePresentationFrame frame;
         public void Begin(Camera lens, Camera mirror, in RidgePresentationFrame sample)
         {
@@ -209,6 +229,9 @@ namespace Crossing
             // An adjacent presentation of the very same authorized report.
             // The continuity gate above clears frame on a cut or viewer change.
             repeatedReport=ReferenceEquals(frame.Report,sample.Report);
+            mayRetain = repeatedReport && sample.Report.IsPublished && sample.Delta==0 &&
+                sample.Seconds==frame.Seconds && decks.Count==0;
+            retained = false;
             frame=sample;
             collecting = true;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
@@ -224,9 +247,34 @@ namespace Crossing
             projection.Begin(sample,lens,reflecting ? mirror : null);
         }
 
+        // Keep the exact sweep, transform, authorized identity and socket pose.
+        // Reset all feedback that belongs to this particular camera submission.
+        internal bool TryRetain(int count)
+        {
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            if (MetalMode=="reference") return false;
+#endif
+            if (!mayRetain || !collecting || retained || count<=0 || projection.Count!=0 ||
+                decks.Count!=0 || !rows.Retain(count)) return false;
+
+            for(int i=0;i<count;i++)
+            {
+                ref var row=ref rows.Current[i];
+                projection.Retain(i,row);
+                instances[i].Prior=main.Continuous ? row.Motion : -1;
+                row.Direct=row.Mirror=row.Motion=-1;
+            }
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            if (audit!=null) audit.Data.Rows=count;
+#endif
+            retained=true;
+            return true;
+        }
+
         public void Clear()
         {
             frame=default;
+            mayRetain=retained=false;
             // A failed preparation may have written beyond the last committed
             // prefix. Drop scratch blocks on abandonment, never on a normal cut.
             if (collecting) { main.Abandon(); river.Abandon(); }
@@ -342,6 +390,20 @@ namespace Crossing
 
         private void GroupViews()
         {
+            // The common fully visible view needs no CPU cell chains. Use
+            // this frame’s completed camera decisions, including any LOD
+            // change. Inspection, shadow-only or mixed batches take the full path.
+            if (metal!=null && metal.Active && metal.AllSelected &&
+                projection.ColorLevels(rows.Current,out int close,out int medium))
+            {
+                Close=close;
+                Medium=medium;
+                Far=projection.Count-close-medium;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                metal.ColorBatch();
+#endif
+                return;
+            }
             for (int i = 0; i < projection.Count; ++i) Submit(i);
             int promoted = main.ResolveDetail();
             Close += promoted;
@@ -382,14 +444,15 @@ namespace Crossing
             if (!collecting || (uint)index >= (uint)projection.Count)
                 throw new ArgumentOutOfRangeException(nameof(index));
             ref readonly var actor = ref rows.Current[index].Actor;
-            if (actor.Kind != Hull.Worker || actor.Host != 0 || actor.Slot != 0) return false;
+            if (!FreeWalker(actor)) return false;
             // Report membership, including visible opponents, is the grant.
             // Private owner-only fields never enter the shared draw payload.
             if (frame.Report.ReportedContact(actor.Id) is not { Health: >0 } contact ||
                 !actor.Equals(new RidgeActorKey(frame.Report,contact)))
-                throw new InvalidOperationException("Worker outside this authorized presentation sample.");
+                throw new InvalidOperationException("Walker outside this authorized presentation sample.");
             ref readonly var walker = ref instances[index];
-            if (walker.Body != (actor.Faction == Side.FarShore ? workerFS : workerCU)) return false;
+            if (!walker.Body.Policy.Pixels || walker.Body !=
+                Body(Armoured(actor.Kind,actor.Faction),actor.Faction,actor.Kind)) return false;
             // A worker just outside the ship roster can still have a heel
             // on its ramp. Keep the per-lens, per-mesh support solver for it.
             foreach (var item in decks)
@@ -450,6 +513,14 @@ namespace Crossing
                 priorCount = count;
                 count = 0;
                 moved.Clear();
+            }
+
+            internal bool Retain(int length)
+            {
+                if(count!=0 || priorCount!=length) return false;
+                Array.Copy(previous,Current,length);
+                count=length;
+                return true;
             }
 
             internal int Add(in RidgeActorKey actor, Chassis body, out Row last)
@@ -670,6 +741,7 @@ namespace Crossing
 
             internal Camera Lens => lens;
             internal bool Vectors => history != null;
+            internal float PreviousTime => history?.PreviousTime ?? 0;
 
             internal RenderParams Parameters(Material paint,ShadowCastingMode shadows) =>
                 new RenderParams(paint)
@@ -700,7 +772,6 @@ namespace Crossing
                 foreach (var pair in cells)
                 {
                     var cell = pair.Key;
-                    bool shore = cell.side == Side.FarShore;
                     var body = cell.body;
                     Mesh[] levels = body.Levels;
                     // Current assets cast in the same draw. Only split the
@@ -708,8 +779,7 @@ namespace Crossing
                     int caster = Math.Max(cell.lod,body.Policy.shadow);
                     // Unity derives a tight combined bound per occupied cell.
                     // Layer 8 also keeps the walkers out of the static deck probe.
-                    Material paint = body.Heavy ? (shore ? company.basalt : company.ivory)
-                        : (shore ? company.gold : company.cobalt);
+                    Material paint = company.Paint(body,cell.side);
                     var draw = Parameters(paint,cell.shadow ? ShadowCastingMode.ShadowsOnly
                         : caster == cell.lod ? ShadowCastingMode.On : ShadowCastingMode.Off);
                     Batch(draw,levels[cell.lod],body.Policy.motion[cell.lod],chains[pair.Value]);
@@ -891,6 +961,7 @@ namespace Crossing
                 private Vector2Int size;
                 private int frame = -1;
                 private float time;
+                internal float PreviousTime { get; private set; }
                 private bool continuous;
 
                 internal void Begin(Camera camera, float seconds, float poseDelta, int displayFrame)
@@ -902,6 +973,8 @@ namespace Crossing
                         projection == matrix && seconds >= time && seconds - time <= poseDelta + 1f / Duel.Rate;
                     (before,now) = (now,before);
                     frame = displayFrame;
+                    // All primary records share one previous clock, including CPU ramp and fallback draws.
+                    PreviousTime = continuous ? time : 0;
                     time = seconds;
                     projection = matrix;
                     size = pixels;

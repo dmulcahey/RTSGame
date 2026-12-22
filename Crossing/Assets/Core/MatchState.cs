@@ -89,10 +89,13 @@ namespace Crossing
 
         internal byte[] SaveState()
         {
-            using var buffer = new MemoryStream();
+            // No contiguous growth copies while measuring the checkpoint.
+            // Coalesce primitive writes before filling the archive pages.
+            using var pages=new RecordedMatch.ArchiveBuffer(checkpoint:true);
+            using var buffer=new BufferedStream(pages);
             WriteState(buffer);
-            CheckStateSize(buffer.Length);
-            return buffer.ToArray();
+            buffer.Flush();
+            return pages.Own();
         }
 
         // The fingerprint covers the complete checkpoint, including Header.

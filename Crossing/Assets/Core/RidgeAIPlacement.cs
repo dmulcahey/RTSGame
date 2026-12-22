@@ -150,6 +150,8 @@ namespace Crossing
             private Dictionary<int, (int X, int Y, int Tick, int Cargo)> returns = new(), lastReturns = new();
             private readonly List<Contact> waitingCarriers = new();
 
+            internal void ReleaseCarriers() => waitingCarriers.Clear();
+
             private void ObserveReturns(Contact[] team, int tick)
             {
                 (lastReturns, returns) = (returns, lastReturns);
@@ -164,6 +166,23 @@ namespace Crossing
                     int expected = c.Speed * (tick - prior.Tick) / Rate;
                     if (Distance(c, prior.X, prior.Y) < Squared(Math.Min(Clearance, expected / 2)))
                         waitingCarriers.Add(c);
+                }
+            }
+
+            // A site appears at most once. Compare exactly the survey's
+            // original three keys, including the ID tie breaker.
+            internal readonly struct SupplyRank
+            {
+                private readonly double cost;
+                private readonly int later;
+                internal readonly int Id;
+                internal SupplyRank(int id,bool later,double cost)
+                { Id=id; this.later=later ? 1 : 0; this.cost=cost; }
+                internal bool Before(in SupplyRank other)
+                {
+                    if(later!=other.later) return later<other.later;
+                    int order=cost.CompareTo(other.cost);
+                    return order==0 ? Id<other.Id : order<0;
                 }
             }
 
@@ -306,10 +325,12 @@ namespace Crossing
                     return result;
                 }
 
-                internal bool Assign(Contact worker,int[] assigned,int oreHands,Func<int,int,bool> assign)
+                internal int Rank(Contact worker,int[] assigned,int oreHands,Span<SupplyRank> choices)
                 {
-                    if (worker.Placement || worker.AmmoPack!=0 || worker.Scrap!=0 || worker.Duty!=Duty.Off) return false;
-                    int rareHands=assigned.Sum()-oreHands;
+                    if (worker.Placement || worker.AmmoPack!=0 || worker.Scrap!=0 || worker.Duty!=Duty.Off) return 0;
+                    int total=0;
+                    foreach(int count in assigned) total=checked(total+count);
+                    int rareHands=total-oreHands;
                     bool seekRare=oreHands>=3 && rareHands<Math.Max(1,Mills);
                     // Prefer a short walk and a clear return, then permit longer
                     // hauls on our own survey. Remote ore needs a current sighting.
@@ -319,7 +340,11 @@ namespace Crossing
                         double walk=Math.Sqrt(Distance(worker,n.X,n.Y));
                         double leg=haul[id];
                         if (double.IsInfinity(leg))
-                            leg=safe.Length==0 ? local : local + Math.Sqrt(safe.Min(c=>Distance(c,n.X,n.Y)));
+                        {
+                            long nearest=long.MaxValue;
+                            foreach(var c in safe) nearest=Math.Min(nearest,Distance(c,n.X,n.Y));
+                            leg=safe.Length==0 ? local : local + Math.Sqrt(nearest);
+                        }
                         return walk+2*leg;
                     }
                     bool Candidate(int id)
@@ -330,10 +355,20 @@ namespace Crossing
                         if (worker.Cargo>0) return IsRare(n.Type)==(worker.CargoKind!=0);
                         return !IsRare(n.Type) || seekRare && haul[id]<=local;
                     }
-                    foreach (int id in seams.Where(Candidate).OrderBy(i=>seekRare && !IsRare(view.Layout.Site(i).Type))
-                        .ThenBy(Cost).ThenBy(i=>i))
-                        if (assign(id,SlotCount)) return true;
-                    return false;
+                    int used=0;
+                    foreach(int id in seams)
+                    {
+                        if(!Candidate(id)) continue;
+                        var offer=new SupplyRank(id,seekRare && !IsRare(view.Layout.Site(id).Type),Cost(id));
+                        int pos=used++;
+                        while(pos>0 && offer.Before(choices[pos-1]))
+                        {
+                            choices[pos]=choices[pos-1];
+                            pos--;
+                        }
+                        choices[pos]=offer;
+                    }
+                    return used;
                 }
 
                 private bool Eligible(Contact w)

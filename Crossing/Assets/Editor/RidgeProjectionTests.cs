@@ -255,6 +255,7 @@ namespace Crossing.Editor
             Continuity(a,b);
             ScheduleFailure(a,b);
             CompletedCameras(a,b);
+            RetainedRoster(a,b);
             LastSlot(a,b);
         }
 
@@ -312,6 +313,59 @@ namespace Crossing.Editor
             company.Draw();
             Check(direct == 1 && reflected == 1 && company.Diagnostics.DirtyRows == 2,
                 "Recovery inherited a failed reader or lost a lens.");
+        }
+
+        private static void RetainedRoster(Camera a,Camera b)
+        {
+            var watch=new RidgeWatch(Side.Custodians,RidgeConfig.Standard,RidgeMap.Generate(68231),7);
+            var view=watch.Observe(RidgeWatch.All);
+            var worker=view.Units.Find(c=>c.Kind==Hull.Worker && c.Health>0) ??
+                throw new InvalidOperationException("Missing worker in public roster.");
+            var key=new RidgeActorKey(view,worker);
+            int direct=0,mirror=0;
+            using var company=new RidgeCompany((draw,mesh,n)=>{
+                if(draw.camera==a) direct+=n;
+                if(draw.camera==b) mirror+=n;
+            });
+            ulong sequence=0;
+            void Begin(DuelView report,float time=0,float delta=0)
+            {
+                direct=mirror=0;
+                company.Begin(a,b,new RidgePresentationFrame(report,++sequence,1,time,delta));
+            }
+            void Add() => company.Add(key,Vector3.forward,Quaternion.identity,0,0,default,false);
+            Begin(view);
+            Check(view.IsPublished && !company.TryRetain(1),"A cold sample reused a pose.");
+            Add();
+            company.Draw();
+            Check(direct==1 && mirror==0,"Incorrect initial visibility.");
+            var left=a.transform.position;
+            var right=b.transform.position;
+            try
+            {
+                a.transform.position=right;
+                b.transform.position=left;
+                Begin(view);
+                Check(!company.TryRetain(2) && company.TryRetain(1),"Held pose lost its exact extent.");
+                company.Draw();
+                Check(direct==0 && mirror==1 && company.Diagnostics.DirtyRows==0,
+                    "Retained pose reused old visibility or dirtied a transform.");
+                Begin(view,1,1);
+                Check(!company.TryRetain(1),"Animation advanced on an old transform.");
+                Add();
+                company.Draw();
+                Begin(view.WithEvents(view.Events),1);
+                Check(!company.TryRetain(1),"A same-tick replacement retained another report.");
+                Add();
+                company.Draw();
+                var mutable=new DuelView { Units=new[] {worker} }.PairedView();
+                Begin(mutable);
+                Add();
+                company.Draw();
+                Begin(mutable);
+                Check(!company.TryRetain(1),"Mutable fixture retained an unsealed pose.");
+            }
+            finally { a.transform.position=left; b.transform.position=right; }
         }
 
         private static void CompletedCameras(Camera a,Camera b)

@@ -779,23 +779,27 @@ namespace Crossing
             if (match != null)
             {
                 Company.Begin(Lens,rig.DeckMirror,motion.Frame);
-                foreach (var c in motion.Groups.Company)
+                bool retained = roles.CanRetain && Company.TryRetain(motion.Groups.Company.Count);
+                if (!retained)
                 {
-                    ref readonly var pose = ref motion[c.Id];
-                    Quaternion rotation = pose.Rotation;
-                    // The head may traverse independently of a Heavy's armoured
-                    // front. Only use a visible contact, never order coordinates.
-                    int focus = c.FiringAt > 0 ? c.FiringAt : c.AttackId;
-                    var aim = (c.Kind is Hull.Patrol or Hull.Heavy) && focus > 0 && motion.Visible(focus)
-                        ? motion[focus].Position - pose.Position : Vector3.zero;
-                    var deck = roles.Add(c,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,aim);
-                    Company.Add(new RidgeActorKey(match,c),pose.Position,rotation,pose.Travel,pose.Weight,deck,
-                        RidgeCompany.Armoured(c.Kind,pose.Faction),pose.ContactPlane,pose.Flight,RidgeCondition.Loss(c),
-                        worldScale:c.WorldScale,snapshot:layout.Scale,interpolation:pose.Interpolation);
+                    foreach (var c in motion.Groups.Company)
+                    {
+                        ref readonly var pose = ref motion[c.Id];
+                        Quaternion rotation = pose.Rotation;
+                        // The head may traverse independently of a Heavy's armoured
+                        // front. Only use a visible contact, never order coordinates.
+                        int focus = c.FiringAt > 0 ? c.FiringAt : c.AttackId;
+                        var aim = (c.Kind is Hull.Patrol or Hull.Heavy) && focus > 0 && motion.Visible(focus)
+                            ? motion[focus].Position - pose.Position : Vector3.zero;
+                        var deck = roles.Add(c,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,aim);
+                        Company.Add(new RidgeActorKey(match,c),pose.Position,rotation,pose.Travel,pose.Weight,deck,
+                            RidgeCompany.Armoured(c.Kind,pose.Faction),pose.ContactPlane,pose.Flight,RidgeCondition.Loss(c),
+                            worldScale:c.WorldScale,snapshot:layout.Scale,interpolation:pose.Interpolation);
+                    }
+                    fleet.Riders(match,Company,roles);
                 }
-                fleet.Riders(match,Company,roles);
                 Company.Draw();
-                roles.Draw();
+                if (!retained) roles.Draw();
             }
             // Authorized exposures now sample this frame's mounted sockets.
             effects.Present(match,speed,playbackPaused);

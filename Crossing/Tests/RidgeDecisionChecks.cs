@@ -145,6 +145,38 @@ namespace Crossing
             [ThreadStatic] private static int pickupSurveys;
             static partial void SurveyPickup() => pickupSurveys++;
 
+            private sealed partial class SupplyMap
+            {
+                // No receivers and only local alloy are open here. Reuse
+                // one ranking across accepted, full and reopened sites.
+                internal void CheckRanks(Contact worker)
+                {
+                    var map=view.Layout;
+                    var slots=new SupplyRank[map.SiteTotal];
+                    var assigned=new int[map.SiteTotal];
+                    for(int id=0;id<assigned.Length;id++)
+                        if(map.Site(id).Seat!=view.BankOf(view.Seat) || RidgeLayout.IsRare(map.Site(id).Type))
+                            assigned[id]=RidgeLayout.SlotCount;
+                    int[] order=seams.Where(id=>assigned[id]==0)
+                        .OrderBy(id=>Math.Sqrt(Distance(worker,map.Site(id).X,map.Site(id).Y))+2.0*local)
+                        .ThenBy(id=>id).ToArray();
+                    if(order.Length==0 || safe.Length!=0) throw new Exception("Missing local haul controls");
+                    foreach(int full in new[]{0,1,order.Length,0})
+                    {
+                        for(int i=0;i<order.Length;i++) assigned[order[i]]=i<full ? RidgeLayout.SlotCount : 0;
+                        int used=Rank(worker,assigned,AlloyHands(assigned),slots);
+                        if(!order.Skip(full).SequenceEqual(slots.Take(used).Select(entry=>entry.Id)))
+                            throw new Exception($"Wrong haul fallback after filling {full} sites");
+                    }
+                    try
+                    {
+                        Rank(worker,assigned,AlloyHands(assigned),slots.AsSpan(0,order.Length-1));
+                        throw new Exception("Short supply ranking accepted");
+                    }
+                    catch(IndexOutOfRangeException) { }
+                }
+            }
+
             // At one tick, replace the same seat's report across the cache
             // threshold. Compare every reservation count with the direct rule.
             internal static void CheckPickupSlots(DuelView view)
@@ -170,6 +202,7 @@ namespace Crossing
                         using var plan=new Decision(view,(_,_)=>false);
                         ai.ObservePickups(plan.Team);
                         var supply=new SupplyMap(plan,ai.exhausted,(_,_)=>false,ai.reconsider);
+                        supply.CheckRanks(a);
                         if(ai.pickups.Values.Count(p=>p.Node==node)!=claims)
                             throw new Exception("Wrong number of retained pickup claims");
                         pickupSurveys=0;

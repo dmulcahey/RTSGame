@@ -95,7 +95,15 @@ def check_deck(roles, company, draw, shader, surface):
     assert 'data.Transforms[n].prevObjectToWorld=old.Pose;' in compact
     assert 'varold=MotionHistory.Frame.Cut(walker.Pose);if(primary&&history!=null)' in compact
     assert 'old=history.Record(index,walker,walker.Body.Levels[level],' in compact
-    assert 'walker.Deck,walker.Plane,walker.Flight,default,old.Pose,old.Gait,old.Deck,old.Plant,old.Swing,old.Support);' in compact
+    # Current support is solved on the CPU for a ramp. Indirect rows
+    # retain previous support and restore the clock only for valid history.
+    assert ('walker.Deck,walker.Plane,walker.Flight,old.Pose,old.Gait,old.Deck,old.Plant,'
+            'old.Swing,old.Support,walker.Interpolation,cached,sameSlot,outreused);') in compact
+    previous = re.sub(r'\s+', '', motion)
+    assert ('if(gait.w>=0){#ifdefined(CROSSING_WALKER_INDIRECT)gait.w=_RidgeWalkerPreviousTime;'
+            'PoseWalkerAt(previous,normal,input.joint,gait,row.PreviousDeck,row.PreviousSupport,'
+            'row.PreviousPlant,row.PreviousSwing);') in previous
+    assert 'mul(float3x4(row.PreviousX,row.PreviousY,row.PreviousZ),float4(previous,1))' in previous
     assert 'output.previousCS = output.currentCS;' in motion and 'if (gait.w >= 0)' in motion
     assert 'PoseWalkerAt(previous,normal,input.joint,gait,' in motion
     assert 'mul(_PrevViewProjMatrix, mul(UNITY_PREV_MATRIX_M,float4(previous,1)))' in motion

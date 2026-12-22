@@ -58,12 +58,28 @@ namespace Crossing.Editor
             view.SwitchPairedViewer(1);
             Group();
             Check(rows.Lift(crane,out _)==null && rows.Lift(site,out _)==null,"Private mover leaked across seats");
-            var watch=new RidgeWatch(Side.FarShore,RidgeConfig.Standard,RidgeMap.Generate(68231),0);
-            var members=view.Units;
-            view=watch.Observe(RidgeWatch.All);
-            view.Units=members;
-            Group();
-            Check(rows.Lift(crane,out _)==late,"Public view lost a current transfer");
+            var watch=new RidgeWatch(Side.FarShore,RidgeConfig.Standard,RidgeMap.Generate(68231),7);
+            // The opening contains no receiving crane. A reported building
+            // with the right seat and ID must never be treated as one.
+            var opening=watch.Observe(RidgeWatch.All);
+            var receiver=opening.Units.Find(c=>c.Seat!=opening.Seat && c.Kind!=Hull.Crane && c.Health>0) ??
+                throw new InvalidOperationException("Missing public control destination.");
+            var wrong=new Contact { Id=late.Id,Seat=receiver.Seat,Kind=Hull.Mover,Health=1,WorldScale=true,
+                Detail=new FieldDetail { Mode=FieldOp.Unload,Total=1,Destination=receiver.Id } };
+            rows.Clear();
+            rows.Add(opening,wrong,true);
+            Check(opening.IsPublished && opening.PublicAudience && opening.Reports(wrong) &&
+                rows.Lift(receiver,out _)==null,"Non-crane accepted a public transfer");
+            var audience=DuelView.EditorAudience(RidgeRoster.Pair(view.FactionOf(0),view.FactionOf(1),false),
+                view.Seat,new[]{late,crane});
+            rows.Clear();
+            foreach(var u in audience.Units) rows.Add(audience,u,RidgeStats.Mobile(u.Kind));
+            Check(audience.IsPublished && audience.Seat!=late.Seat &&
+                rows.Lift(crane,out bool publicHook)==late && publicHook,"Public view lost a current transfer");
+            bool rejected=false;
+            try { audience.Units=new[]{crane}; }
+            catch(InvalidOperationException) { rejected=true; }
+            Check(rejected,"A published audience accepted a replacement");
             view.Units=new[]{crane};
             Group();
             Check(rows.Lift(crane,out _)==null && rows.Industry.Count+rows.Company.Count+rows.Fleet.Count==0,
