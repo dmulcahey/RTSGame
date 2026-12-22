@@ -33,6 +33,7 @@ namespace Crossing
             EvolveOrders(opening);
             ExploreClock(opening.Match);
             int pairs = 0, watches = 0;
+            bool priorSight = false;
             foreach (var trial in trials)
             {
                 var match = trial.Match;
@@ -41,7 +42,19 @@ namespace Crossing
                 Require(index >= 0, $"Missing paused operation, seed {trial.Seed}");
                 int tick = match.Input(index).Tick;
                 var live = match.Fork(tick, index);
-                var loaded = Duel.RestoreState(match.Fork(tick, index + 1).SaveState(), match.Scale);
+                // A replay checkpoint has a separate private knowledge snapshot.
+                // Restore it at the same pending operation as the authoritative bytes.
+                var pending = match.Fork(tick, index + 1);
+                var knowledge = pending.CaptureKnowledge();
+                var loaded = Duel.RestoreState(pending.SaveState(), match.Scale);
+                loaded.RestoreKnowledge(knowledge);
+                for (int seat = 0; seat < pending.SeatCount; seat++)
+                {
+                    var expected = pending.View(seat);
+                    priorSight |= expected.Units.Any(u => u.Seat != seat && u.Sighting > 0 && u.SeenFrom < tick);
+                    Require(ObservationBytes(expected).SequenceEqual(ObservationBytes(loaded.View(seat))),
+                        $"Private checkpoint changed before stepping, seed {trial.Seed}, seat {seat}");
+                }
                 Scenario.Order(live, 0, match.Input(index).Order);
                 live.Step();
                 loaded.Step();
@@ -96,6 +109,7 @@ namespace Crossing
                     $"Watch cadence changed filtered reports, seed {trial.Seed}");
                 watches++;
             }
+            Require(priorSight, "No checkpoint carried a sighting across ticks");
             Require(pairs > 0 && watches > 0, "Lost order or playback comparison");
             Console.WriteLine($"PASS {trials.Count} restore and hidden seat variants, {pairs} permutations, {watches} Watch pairs");
         }
