@@ -333,14 +333,21 @@ namespace Crossing
             private struct EyeGroup
             {
                 internal int Left,Top,Right,Bottom,Limit,Head;
-                internal void Add(int x,int y,int limit,int slot)
+                private int peak,longest;
+
+                internal void Add(int x,int y,int radius,int grade,int limit,int slot)
                 {
-                    if(Head==0) { Left=Right=x; Top=Bottom=y; Limit=limit; }
+                    if(Head==0)
+                    {
+                        Left=Right=x; Top=Bottom=y; Limit=limit;
+                        peak=grade; longest=radius;
+                    }
                     else
                     {
                         Left=Math.Min(Left,x); Right=Math.Max(Right,x);
                         Top=Math.Min(Top,y); Bottom=Math.Max(Bottom,y);
                         Limit=Math.Max(Limit,limit);
+                        peak=Math.Max(peak,grade); longest=Math.Max(longest,radius);
                     }
                     Head=slot+1;
                 }
@@ -356,8 +363,20 @@ namespace Crossing
                     return dx*dx+dy*dy<=(long)Limit*Limit;
                 }
 
-                internal bool Reaches(int x,int y) =>
-                    RidgeSpan(x,y,Math.Clamp(x,Left,Right),Math.Clamp(y,Top,Bottom))<=(long)Limit*Limit;
+                // The longest optics and highest ground can belong to
+                // different eyes. Their combination is an upper bound for
+                // this exact target. It can reject, never grant sight.
+                internal long ReachSquared(Duel game,int x,int y,ref int grade)
+                {
+                    long closest=RidgeSpan(x,y,Math.Clamp(x,Left,Right),Math.Clamp(y,Top,Bottom));
+                    long outer=(long)Limit*Limit;
+                    if(closest>outer) return -1;
+                    if(Limit==longest) return outer;
+                    if(grade==int.MinValue) grade=RidgeTactics.SightGrade(game.layout,x,y);
+                    int reach=RidgeTactics.GradedSight(game.Config,peak,grade,longest);
+                    long bound=(long)reach*reach;
+                    return closest<=bound ? bound : -1;
+                }
             }
 
             // No visibility result survives a refresh. The masks address
@@ -533,7 +552,9 @@ namespace Crossing
                         if((owners&mark)==0) { pair=default; owners|=mark; }
                         ref var group=ref (inputs[slot].Exposure==generation ? ref pair.Changed : ref pair.Still);
                         next[slot]=group.Head;
-                        group.Add(xs[slot],ys[slot],RidgeTactics.MaximumSight(game.Config,radius[slot]),slot);
+                        int r=radius[slot],limit=RidgeTactics.MaximumSight(game.Config,r);
+                        int grade=RidgeTactics.SightGrade(game.layout,xs[slot],ys[slot]);
+                        group.Add(xs[slot],ys[slot],r,grade,limit,slot);
                     }
                 }
                 return owners;
@@ -784,6 +805,7 @@ namespace Crossing
                         return game.ActiveMask&~remaining;
                     }
                 }
+                int grade=int.MinValue;
                 var scan=new CellScan(cx,cy,a,b,first,last,tiled,support);
                 for(int cell=scan.Next(width);cell>=0 && remaining!=0;cell=scan.Next(width))
                 {
@@ -800,7 +822,9 @@ namespace Crossing
                         for(int passIndex=0;passIndex<passes && (viewers[seat]&remaining)!=0;passIndex++)
                         {
                             ref readonly var group=ref (passIndex==0 ? ref pair.Changed : ref pair.Still);
-                            if(group.Head==0 || !group.Reaches(x,y)) continue;
+                            if(group.Head==0) continue;
+                            long bound=group.ReachSquared(game,x,y,ref grade);
+                            if(bound<0) continue;
                             for(int i=group.Head-1;i>=0;i=next[i]-1)
                             {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
@@ -809,7 +833,7 @@ namespace Crossing
 #endif
                                 if((prior&(1<<seat))!=0 && witnessesForTarget[seat]==i+1) continue;
                                 int ox=xs[i],oy=ys[i];
-                                if(RidgeSpan(ox,oy,x,y)>(long)group.Limit*group.Limit) continue;
+                                if(RidgeSpan(ox,oy,x,y)>bound) continue;
                                 var eye=new SensorOrigin(ox,oy,radius[i]);
                                 // GroupEyes admitted only live eyes in this cut.
                                 // FillOrigins clears geometry on map/rule changes.

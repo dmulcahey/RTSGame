@@ -9,6 +9,58 @@ namespace Crossing
     {
         private sealed partial class CandidateGrid
         {
+            // Exercise the same bounds used by the ordered point search.
+            // One eye has an exact answer before terrain occlusion. Mixed
+            // groups may overestimate, but must never lose a reachable row.
+            internal static void CheckGradeEnvelope(Duel game)
+            {
+                var rules=game.Config;
+                var map=game.layout;
+                int toe=RidgeLayout.OriginX+RidgeLayout.InnerToe;
+                int crest=RidgeLayout.OriginX+RidgeLayout.InnerCrest;
+                int range=crest-toe;
+                int outer=RidgeTactics.MaximumSight(rules,range);
+                int rejected=0;
+                foreach(int y in new[]{RidgeLayout.SouthY,RidgeLayout.MinY,map.ShelfTop,map.Top})
+                foreach(int x in new[]{toe,crest})
+                {
+                    EyeGroup group=default;
+                    group.Add(x,y,range,RidgeTactics.SightGrade(map,x,y),outer,0);
+                    foreach(int offset in new[]{range-1,range,range+1,outer,outer+1})
+                    foreach(int sign in new[]{-1,1})
+                    {
+                        int tx=x+sign*offset;
+                        int grade=int.MinValue;
+                        long bound=group.ReachSquared(game,tx,y,ref grade);
+                        int exact=RidgeTactics.Elevated(rules,map,x,y,tx,y,range);
+                        if((bound>=0)!=(exact>=offset) || bound>=0 && bound!=(long)exact*exact)
+                            throw new InvalidOperationException("Single-eye grade boundary disagrees with terrain.");
+                        if(bound<0 && offset<=outer) rejected++;
+                    }
+                }
+                if((outer>range)!=(rejected>0))
+                    throw new InvalidOperationException("Missed the level-ground rejection control.");
+
+                int row=RidgeLayout.SouthY;
+                int eye=toe+range/2,shorter=range-1;
+                foreach(bool split in new[]{false,true})
+                foreach(bool reverse in new[]{false,true})
+                {
+                    EyeGroup group=default;
+                    void Add(int x,int radius,int slot) => group.Add(x,row,radius,
+                        RidgeTactics.SightGrade(map,x,row),RidgeTactics.MaximumSight(rules,radius),slot);
+                    int lowRange=split ? range : shorter, highRange=split ? shorter : range;
+                    int downhill=RidgeTactics.MaximumSight(rules,highRange);
+                    if(reverse) Add(eye,lowRange,1);
+                    Add(crest,highRange,0);
+                    if(!reverse) Add(eye,lowRange,1);
+                    int grade=int.MinValue;
+                    long bound=group.ReachSquared(game,crest-downhill,row,ref grade);
+                    if(bound<(long)downhill*downhill)
+                        throw new InvalidOperationException("A second eye shortened the first eye's downhill range.");
+                }
+            }
+
             internal int Resumed;
             partial void CheckResumedHint(int id,int observer)
             {
@@ -17,6 +69,8 @@ namespace Crossing
                 ++Resumed;
             }
         }
+
+        internal void CheckGradeEnvelope() => CandidateGrid.CheckGradeEnvelope(this);
 
         // Use the candidate controls' offset-slice owner. Route 64-bit
         // membership separately so a bad sighting block cannot fail earlier
@@ -789,6 +843,12 @@ namespace Crossing
             IndependentKnowledge();
             DenseKnowledge();
             MatchedSightDensity();
+            var high=RidgeConfig.WorldSetting(GridField("highSight"));
+            var coast=RidgeMap.Generate(68231).WithFrontier(true,true).WithCoast().WithBights();
+            foreach(var survey in new[]{RidgeMap.Generate(68231,extended:false),RidgeMap.Generate(68231,true),
+                RidgeMap.Generate(68231),coast})
+            foreach(int value in new[]{high.Min,high.Initial,high.Max,high.Initial})
+                CapacityGame(CapacityRules(("highSight",value)),false,survey).CheckGradeEnvelope();
             RemappedSightings();
             var live=Duel.RidgeVolleyFixture(repair:true,scaled:true);
             var plain=Duel.RidgeVolleyFixture(repair:true,scaled:true);

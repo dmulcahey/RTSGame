@@ -55,18 +55,25 @@ namespace Crossing
             }
         }
 
+        // A non-extended board uses the original east-west terrain even
+        // at a shore. Extended inland ground south of the shelf is identical
+        // to Ground. Both ends of the ray sample the same immutable survey.
+        internal static int SightGrade(RidgeMap map,int x,int y) =>
+            map.Extended ? map.Grade(x,y) : Ground(x);
+
+        internal static int GradedSight(RidgeConfig c,int high,int low,int sight) =>
+            Raised(c,sight,Math.Clamp(high-low,0,FirstRise));
+
         public static int Downhill(RidgeConfig c,int x,int tx,int sight)
         {
-            int rise=Math.Clamp(Ground(x)-Ground(tx),0,FirstRise);
-            return Raised(c,sight,rise);
+            return GradedSight(c,Ground(x),Ground(tx),sight);
         }
         public static int Sight(DuelView v,Contact observer,int tx,int ty) =>
             Elevated(v.Config,v.Layout,observer.X,observer.Y,tx,ty,RidgeAdvance.Sight(v,observer));
         public static int Elevated(RidgeConfig cfg,RidgeMap layout,int x,int y,int tx,int ty,int sight)
         {
             if(!layout.Extended || !layout.Flanks && Math.Min(y,ty)>=MinY) return Downhill(cfg,x,tx,sight);
-            int rise=Math.Clamp(layout.Grade(x,y)-layout.Grade(tx,ty),0,FirstRise);
-            return Raised(cfg,sight,rise);
+            return GradedSight(cfg,layout.Grade(x,y),layout.Grade(tx,ty),sight);
         }
         public static int Sector(int fx,int fy,int x,int y)
         {
