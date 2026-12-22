@@ -26,7 +26,17 @@ namespace Crossing
             {
                 Debug.LogWarning("Candidate processor unavailable. " + error.Message);
             }
-            bool ready=Kernel.BindPlayer(processor);
+            Kernel.WindowProcessor? windows=null;
+            try
+            {
+                if(BurstCompiler.IsEnabled)
+                    windows=BurstCompiler.CompileFunctionPointer<Kernel.WindowProcessor>(Windows).Invoke;
+            }
+            catch(Exception error)
+            {
+                Debug.LogWarning("Sight window processor unavailable. " + error.Message);
+            }
+            bool ready=Kernel.BindPlayer(processor,windows);
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             if(Environment.GetEnvironmentVariable("CROSSING_CANDIDATE_TRACE")=="1")
             {
@@ -42,10 +52,62 @@ namespace Crossing
         {
             Debug.Log(Kernel.Platform.ToString());
             Debug.Log(Kernel.Platform.BatchTrace());
+            Debug.Log(Kernel.Platform.WindowTrace());
         }
 #endif
         [BurstDiscard]
         private static void Managed(ref int compiled) => compiled=0;
+
+        [BurstCompile(CompileSynchronously=true,FloatMode=FloatMode.Strict)]
+        [AOT.MonoPInvokeCallback(typeof(Kernel.WindowProcessor))]
+        private static int Windows(in Kernel.Column x,in Kernel.Column y,in Kernel.WindowGrid grid,
+            ref Kernel.WindowBlock output)
+        {
+            int compiled=Kernel.Width;
+            Managed(ref compiled);
+            if(!IsNeonSupported || compiled==0) return 0;
+            Project(x.A,y.A,grid,ref output.A);
+            Project(x.B,y.B,grid,ref output.B);
+            Project(x.C,y.C,grid,ref output.C);
+            Project(x.D,y.D,grid,ref output.D);
+            Project(x.E,y.E,grid,ref output.E);
+            Project(x.F,y.F,grid,ref output.F);
+            Project(x.G,y.G,grid,ref output.G);
+            Project(x.H,y.H,grid,ref output.H);
+            return compiled;
+        }
+
+        private static v128 Cells(v128 p,int origin,int last,in Kernel.WindowGrid grid)
+        {
+            var start=new v128(origin);
+            var d=vsubq_u32(vmaxq_s32(p,start),start);
+            var multiplier=new v64(grid.Scale);
+            var lo=vmull_u32(vget_low_u32(d),multiplier);
+            var hi=vmull_u32(vget_high_u32(d),multiplier);
+            var q=vcombine_u32(vshrn_n_u64(lo,32),vshrn_n_u64(hi,32));
+            var pitch=new v128(grid.Pitch);
+            var remainder=vsubq_u32(d,vmulq_u32(q,pitch));
+            q=vsubq_u32(q,vcgeq_u32(remainder,pitch));
+            return vminq_u32(q,new v128(last));
+        }
+
+        private static void Project(in Kernel.Quad x,in Kernel.Quad y,in Kernel.WindowGrid grid,
+            ref Kernel.WindowQuad output)
+        {
+            var u=new v128(x.A,x.B,x.C,x.D);
+            var v=new v128(y.A,y.B,y.C,y.D);
+            var reach=new v128(grid.Sight);
+            var c=Cells(u,grid.Left,grid.MaxC,grid);
+            var r=Cells(v,grid.Top,grid.MaxR,grid);
+            var a=Cells(vqsubq_s32(u,reach),grid.Left,grid.MaxC,grid);
+            var b=Cells(vqaddq_s32(u,reach),grid.Left,grid.MaxC,grid);
+            var first=Cells(vqsubq_s32(v,reach),grid.Top,grid.MaxR,grid);
+            var last=Cells(vqaddq_s32(v,reach),grid.Top,grid.MaxR,grid);
+            output.A=new Kernel.SightWindow(c.SInt0,r.SInt0,a.SInt0,b.SInt0,first.SInt0,last.SInt0);
+            output.B=new Kernel.SightWindow(c.SInt1,r.SInt1,a.SInt1,b.SInt1,first.SInt1,last.SInt1);
+            output.C=new Kernel.SightWindow(c.SInt2,r.SInt2,a.SInt2,b.SInt2,first.SInt2,last.SInt2);
+            output.D=new Kernel.SightWindow(c.SInt3,r.SInt3,a.SInt3,b.SInt3,first.SInt3,last.SInt3);
+        }
 
         [BurstCompile(CompileSynchronously=true,FloatMode=FloatMode.Strict)]
         [AOT.MonoPInvokeCallback(typeof(Kernel.Processor))]

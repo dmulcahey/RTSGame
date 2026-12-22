@@ -35,6 +35,24 @@ namespace Crossing.Editor
                 Marshal.OffsetOf<RidgeMetalPose>(nameof(RidgeMetalPose.NormalY)).ToInt32()==4*words &&
                 Marshal.OffsetOf<RidgeMetalPose>(nameof(RidgeMetalPose.PreviousX)).ToInt32()==11*words,
                 "Interpolation aliased normal or prior-pose storage.");
+            // Compare the entire shader row to an independent fresh pack.
+            // Translation and clock changes never preserve old endpoints.
+            RidgeMetalPose Pack(Matrix4x4 matrix,float tick,in RidgeMetalPose cached,bool adjacent,out bool reused) =>
+                new RidgeMetalPose(matrix,1,tick,1,0,default,default,default,default,
+                    Matrix4x4.identity,new Vector4(1,1,0,tick),default,default,default,default,
+                    new RidgeMotion.Interval(Vector3.left,Vector3.right,tick),cached,adjacent,out reused);
+            var basis=Matrix4x4.TRS(Vector3.zero,Quaternion.Euler(5,20,10),new Vector3(1,2,3));
+            var prior=Pack(basis,.25f,default,false,out _);
+            basis.m03=3;
+            basis.m23=9;
+            var fresh=new[]{Pack(basis,.5f,default,false,out _)};
+            var copied=new[]{Pack(basis,.5f,prior,true,out bool copiedInverse)};
+            Check(copiedInverse && MemoryMarshal.AsBytes(fresh.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(copied.AsSpan())),
+                "Reused inverse changed the packed shader row.");
+            Pack(basis,.5f,prior,false,out bool afterCut);
+            basis.m00*=2;
+            Pack(basis,.5f,prior,true,out bool afterScale);
+            Check(!afterCut && !afterScale,"A cut or changed basis retained an old inverse.");
             int levels = RidgeLod.Maximum;
             int n = sizeof(uint)*8+1;
             int first = 2*levels;
@@ -112,7 +130,9 @@ namespace Crossing.Editor
             uint colors = (1u << levels)-1;
             for (int i = 0; i < n; ++i)
             {
-                var row = projection.GpuInput(sample,i,actors[i],false);
+                var row = projection.GpuInput(sample,i,actors[i],false,out bool primaryColor,out var bounds);
+                Check(primaryColor == ((row.DirectMask & colors) != 0) && bounds.Equals(projection.WorldBounds(i)),
+                    "The shared projection changed motion eligibility or world bounds.");
                 reference[i] = row;
                 if (row.DirectMask != row.MirrorMask) different++;
                 if ((row.DirectMask & colors) != 0) { other = omit; omit = i; }
@@ -136,7 +156,7 @@ namespace Crossing.Editor
                 positions[i]=new Vector2(current.x,current.z);
                 packed[i]=new RidgeMetalPose(Matrix4x4.Translate(current),i,0,0,0,default,default,default,default,
                     default,new Vector4(0,0,0,-1),default,default,default,default,
-                    t==0 ? default : new RidgeMotion.Interval(from,to,t));
+                    t==0 ? default : new RidgeMotion.Interval(from,to,t),default,false,out _);
             }
             poses.SetData(packed);
             using (var shortPoses=new GraphicsBuffer(structured,n-1,RidgeMetalPose.Bytes))

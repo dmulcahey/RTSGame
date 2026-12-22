@@ -24,7 +24,7 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
         internal long TailMarkers,LateInvalidations;
         internal long NativeMirrors,ReleasedMirrors,NativeRows,NativeDirtyRows;
-        internal long DensePublishes,DenseExtraRows,SparsePublishes,StablePublishes;
+        internal long DensePublishes,DenseExtraRows,DenseExtraBytes,DenseTrimmedBytes,SparsePublishes,StablePublishes;
 #endif
 #if UNITY_EDITOR
         internal int? InspectionFrame;
@@ -412,6 +412,11 @@ namespace Crossing
             int shared=Math.Min(count,data.Valid);
             var source=MemoryMarshal.AsBytes(rows.AsReadOnlySpan().Slice(0,shared));
             var previous=MemoryMarshal.AsBytes(data.Prior.AsReadOnlySpan().Slice(0,shared));
+            // The completed page, not the report or tick, defines residency.
+            // On an exact match avoid rebuilding the entire dirty bitset.
+            // Publish still retires a removed suffix, even with a clean prefix.
+            data.Ranges.Clear();
+            if (shared==count && source.SequenceEqual(previous)) return 0;
             var dirty=data.Dirty;
             // Overwrite every live bit, including previously cleared rows
             // that became visible again. Never read outside the valid prefix.
@@ -430,8 +435,6 @@ namespace Crossing
             }
             if (shared<count) dirty.SetBits(shared,true,count-shared);
             int changed=dirty.CountBits(0,count);
-            data.Ranges.Clear();
-            if (changed==0) return 0;
             if (changed==count) data.Ranges.AddNoResize(new UploadRange(0,count));
             else
             {
@@ -447,13 +450,15 @@ namespace Crossing
                         if ((bits & (1UL<<bit))!=0)
                         {
                             if (first>=0) continue;
-                            // A single run is already one transfer. For split
-                            // dense edits, cap the full upload at twice the
-                            // changed payload and avoid a call per dirty slot.
+                            // Coalesce split dense edits once as before, but
+                            // keep both clean ends resident on this page.
                             if (data.Ranges.Length!=0 && changed>=(count+1)/2)
                             {
+                                int begin=data.Ranges[0].Start, end=count;
+                                while (end>=width && dirty.GetBits(end-width,width)==0) end-=width;
+                                while (!dirty.IsSet(end-1)) end--;
                                 data.Ranges.Clear();
-                                data.Ranges.AddNoResize(new UploadRange(0,count));
+                                data.Ranges.AddNoResize(new UploadRange(begin,end-begin));
                                 return changed;
                             }
                             first=start+bit;
@@ -488,10 +493,13 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             owner.NativeRows+=count;
             owner.NativeDirtyRows+=changed;
-            if (data.Ranges.Length==1 && data.Ranges[0].Length==count)
+            if (data.Ranges.Length==1 && (changed==count || data.Ranges[0].Length>changed))
             {
+                int transferred=data.Ranges[0].Length;
                 owner.DensePublishes++;
-                owner.DenseExtraRows+=count-changed;
+                owner.DenseExtraRows+=transferred-changed;
+                owner.DenseExtraBytes+=(long)(transferred-changed)*stride;
+                owner.DenseTrimmedBytes+=(long)(count-transferred)*stride;
             }
             else if (changed!=0 || count<data.Valid) owner.SparsePublishes++;
             else owner.StablePublishes++;

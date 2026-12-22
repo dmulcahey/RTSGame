@@ -11,6 +11,10 @@ namespace Crossing
         // are staged. Movement, visibility, orders and damage run normally.
         internal int StageScaleActor(int seat,Hull kind,(int X,int Y) position,int heading=0,bool hold=false)
         {
+            // Owner packets and Stance reject a fire policy on unarmed hulls.
+            // Fail before opening a fixture edit or allocating an actor ID.
+            if(hold && !RidgeStanding.Armed(kind))
+                throw new ArgumentException($"{kind} cannot hold fire.",nameof(hold));
             using var edit=new Scenario.Edit(this);
             var actor=RidgeAdd(seat,kind,position,heading:heading);
             if(hold) actor.Fire=FirePolicy.Hold;
@@ -209,7 +213,7 @@ namespace Crossing
                 const int gap=10500;
                 int heading=kind==Hull.Tower ? 0 : 370;
                 var lot=ScaleLot(d,kind,gap,heading);
-                int target=d.StageScaleActor(1,kind,(lot.X,lot.Y),heading,true);
+                int target=d.StageScaleActor(1,kind,(lot.X,lot.Y),heading,hold:RidgeStanding.Armed(kind));
                 int gun=d.StageScaleActor(0,Hull.Patrol,lot.ToWorld(-lot.LocalHalfX-gap,0));
                 Require(d.Apply(0,new Directive(Maneuver.Attack,gun,target,flags:OrderFlags.Direct)),
                     $"Approach order on {kind}");
@@ -299,9 +303,22 @@ namespace Crossing
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Tower sight deployment");
             d.StageScaleDuel();
             d.Step();
-            int tower=d.StageScaleActor(0,Hull.Tower,(-27000,-45000),320,true);
+            var position=(-27000,-45000);
+            var before=MatchRecording.Fingerprint(d);
+            int? inputs=d.Recording?.InputCount;
+            try
+            {
+                d.StageScaleActor(0,Hull.Scout,position,hold:true);
+                throw new InvalidOperationException("Staged hold fire on an unarmed scout");
+            }
+            catch(ArgumentException error) when(error.ParamName=="hold") { }
+            Require(inputs==d.Recording?.InputCount && before.SequenceEqual(MatchRecording.Fingerprint(d)),
+                "Rejected stance changed the fixture or its recording");
+            int tower=d.StageScaleActor(0,Hull.Tower,position,320,true);
             int heavy=d.StageScaleActor(1,Hull.Heavy,(-13240,-35695),320,true);
             var v=d.View(0);
+            SeatPacket(v,out var owner);
+            Require(owner.ReportedContact(tower)!.Fire==FirePolicy.Hold,"Tower lost hold fire on the owner wire");
             var gun=v.Units.Single(c=>c.Id==tower);
             var target=v.Units.Single(c=>c.Id==heavy);
             var line=RidgeTargeting.Shot(gun,target);

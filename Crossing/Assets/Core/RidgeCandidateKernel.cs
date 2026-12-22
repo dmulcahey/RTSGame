@@ -38,6 +38,197 @@ namespace Crossing
         public delegate ulong Processor(in Column x,in Column y,in Column nextX,in Column nextY,
             in Bounds bounds,ulong lanes,out int compiledWords);
 
+        // One existing column word per synchronous call. Inputs and outputs
+        // borrow complete, nonoverlapping slices of the current generation.
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SightWindow
+        {
+            public int C,R,A,B,First,Last;
+            public SightWindow(int c,int r,int a,int b,int first,int last)
+            { C=c; R=r; A=a; B=b; First=first; Last=last; }
+            internal bool Same(in SightWindow other) => C==other.C && R==other.R && A==other.A &&
+                B==other.B && First==other.First && Last==other.Last;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct WindowQuad { public SightWindow A,B,C,D; }
+        [StructLayout(LayoutKind.Sequential)]
+        public struct WindowBlock { public WindowQuad A,B,C,D,E,F,G,H; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public readonly struct WindowGrid
+        {
+            public readonly int Left,Top,Pitch,MaxC,MaxR,Sight;
+            public readonly uint Scale;
+            internal WindowGrid(int left,int top,int pitch,int width,int height,int sight)
+            {
+                Left=left; Top=top; Pitch=pitch; MaxC=width-1; MaxR=height-1; Sight=sight;
+                // For any unsigned distance d the high half of d*Scale is
+                // floor(d/Pitch) or one less. Scale is within one of 2^32/Pitch
+                // and d < 2^32. Correct once if the remainder reaches Pitch.
+                Scale=uint.MaxValue/(uint)pitch;
+            }
+
+            private int Cell(long value,int origin,int last)
+            {
+                long point=Math.Min(int.MaxValue,Math.Max(int.MinValue,value));
+                return (int)Math.Min(last,Math.Max(0L,point-origin)/Pitch);
+            }
+
+            internal SightWindow Exact(int x,int y) => new SightWindow(
+                Cell(x,Left,MaxC),Cell(y,Top,MaxR),
+                Cell((long)x-Sight,Left,MaxC),Cell((long)x+Sight,Left,MaxC),
+                Cell((long)y-Sight,Top,MaxR),Cell((long)y+Sight,Top,MaxR));
+        }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate int WindowProcessor(in Column x,in Column y,in WindowGrid grid,ref WindowBlock output);
+        private readonly WindowProcessor? windows;
+        private int windowFailed;
+        private long windowCalls,windowRows,burstRows,vectorRows,scalarRows,checkedRows;
+        internal bool WindowFailed => Volatile.Read(ref windowFailed)!=0;
+        internal long WindowBurstRows => Interlocked.Read(ref burstRows);
+        internal long WindowVectorRows => Interlocked.Read(ref vectorRows);
+        internal long WindowScalarRows => Interlocked.Read(ref scalarRows);
+        internal long WindowCheckedRows => Interlocked.Read(ref checkedRows);
+
+        public string WindowTrace() =>
+            $"Candidate windows serial={Serial} ready={windows!=null && !WindowFailed} failed={WindowFailed} " +
+            $"calls={Interlocked.Read(ref windowCalls)} rows={Interlocked.Read(ref windowRows)} " +
+            $"burstCalls={WindowBurstRows/Width} burstRows={WindowBurstRows} vectorRows={WindowVectorRows} " +
+            $"scalarRows={WindowScalarRows} checkedRows={WindowCheckedRows}";
+
+        private bool ProbeWindows()
+        {
+            Span<int> xs=stackalloc int[2*Width],ys=stackalloc int[2*Width];
+            for(int i=0;i<xs.Length;i++)
+            {
+                xs[i]=i*3-Width;
+                ys[i]=Width*2-i*5;
+            }
+            xs[Width]=ys[2*Width-1]=int.MinValue;
+            ys[Width]=xs[2*Width-1]=int.MaxValue;
+            Span<WindowBlock> output=stackalloc WindowBlock[1];
+            var rows=MemoryMarshal.Cast<WindowBlock,SightWindow>(output);
+            if(rows.Length!=Width || MemoryMarshal.Cast<int,Column>(xs).Length!=2) return false;
+            var x=xs.Slice(Width); var y=ys.Slice(Width);
+            return DispatchWindows(x,y,new WindowGrid(-Width,-Width,3,Width,Width+1,4),rows,true)==Width &&
+                DispatchWindows(x,y,new WindowGrid(int.MinValue,-1,1,int.MaxValue,Width,int.MaxValue),rows,true)==Width;
+        }
+
+        private static bool Matches(ReadOnlySpan<int> x,ReadOnlySpan<int> y,in WindowGrid grid,
+            ReadOnlySpan<SightWindow> rows,int start,int count)
+        {
+            for(int i=start;i<start+count;i++)
+                if(!grid.Exact(x[i],y[i]).Same(rows[i])) return false;
+            return true;
+        }
+
+        private int DispatchWindows(ReadOnlySpan<int> x,ReadOnlySpan<int> y,in WindowGrid grid,
+            Span<SightWindow> output,bool verify)
+        {
+            var xs=MemoryMarshal.Cast<int,Column>(x);
+            var ys=MemoryMarshal.Cast<int,Column>(y);
+            var blocks=MemoryMarshal.Cast<SightWindow,WindowBlock>(output);
+            int done=0;
+            try
+            {
+                for(int i=0;i<blocks.Length;i++)
+                {
+                    // Even identical consecutive cuts must write every row.
+                    if(verify)
+                        for(int j=done;j<done+Width;j++) output[j].C=-1;
+                    if(windows!(in xs[i],in ys[i],in grid,ref blocks[i])!=Width ||
+                        verify && !Matches(x,y,grid,output,done,Width)) break;
+                    done+=Width;
+                }
+            }
+            catch(Exception error) when(error is not OutOfMemoryException) { }
+            if(done!=blocks.Length*Width) Interlocked.Exchange(ref windowFailed,1);
+            return done;
+        }
+
+#if NET7_0_OR_GREATER
+        private static Vector128<int> Cells(Vector128<int> p,int origin,int last,in WindowGrid grid)
+        {
+            var start=Vector128.Create(origin);
+            var d=(Vector128.Max(p,start)-start).AsUInt32();
+            var multiplier=Vector128.Create((ulong)grid.Scale);
+            var q=Vector128.Narrow((Vector128.WidenLower(d)*multiplier)>>32,
+                (Vector128.WidenUpper(d)*multiplier)>>32);
+            var pitch=Vector128.Create((uint)grid.Pitch);
+            q-=Vector128.GreaterThanOrEqual(d-q*pitch,pitch);
+            return Vector128.Min(q,Vector128.Create((uint)last)).AsInt32();
+        }
+
+        private static int VectorWindows(ReadOnlySpan<int> x,ReadOnlySpan<int> y,in WindowGrid grid,
+            Span<SightWindow> output)
+        {
+            var reach=Vector128.Create(grid.Sight);
+            var low=Vector128.Create(int.MinValue+grid.Sight);
+            var high=Vector128.Create(int.MaxValue-grid.Sight);
+            int i=0;
+            for(;i<=x.Length-Vector128<int>.Count;i+=Vector128<int>.Count)
+            {
+                var u=Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(x),(nuint)i);
+                var v=Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(y),(nuint)i);
+                var c=Cells(u,grid.Left,grid.MaxC,grid);
+                var r=Cells(v,grid.Top,grid.MaxR,grid);
+                var a=Cells(Vector128.Max(u,low)-reach,grid.Left,grid.MaxC,grid);
+                var b=Cells(Vector128.Min(u,high)+reach,grid.Left,grid.MaxC,grid);
+                var first=Cells(Vector128.Max(v,low)-reach,grid.Top,grid.MaxR,grid);
+                var last=Cells(Vector128.Min(v,high)+reach,grid.Top,grid.MaxR,grid);
+                for(int j=0;j<Vector128<int>.Count;j++)
+                    output[i+j]=new SightWindow(c[j],r[j],a[j],b[j],first[j],last[j]);
+            }
+            return i;
+        }
+#endif
+
+        internal void SightWindows(ReadOnlySpan<int> x,ReadOnlySpan<int> y,int left,int top,int pitch,
+            int width,int height,int sight,Span<SightWindow> output)
+        {
+            if(pitch<=0) throw new ArgumentOutOfRangeException(nameof(pitch));
+            if(width<=0) throw new ArgumentOutOfRangeException(nameof(width));
+            if(height<=0) throw new ArgumentOutOfRangeException(nameof(height));
+            if(sight<0) throw new ArgumentOutOfRangeException(nameof(sight));
+            if(x.Length!=y.Length || x.Length!=output.Length)
+                throw new ArgumentException("Sight window ranges must match.");
+            if(x.IsEmpty) return;
+            var memory=MemoryMarshal.Cast<SightWindow,int>(output);
+            if(x.Overlaps(memory) || y.Overlaps(memory))
+                throw new ArgumentException("Sight windows overlap input columns.");
+            var grid=new WindowGrid(left,top,pitch,width,height,sight);
+            int packed=0,vector=0;
+            if(!Serial && !WindowFailed)
+            {
+                if(windows!=null)
+                    packed=DispatchWindows(x,y,grid,output,trace);
+#if NET7_0_OR_GREATER
+                else if(Vector128.IsHardwareAccelerated)
+                {
+                    vector=VectorWindows(x,y,grid,output);
+                    if(trace && !Matches(x,y,grid,output,0,vector))
+                    {
+                        Interlocked.Exchange(ref windowFailed,1);
+                        vector=0;
+                    }
+                }
+#endif
+            }
+            // A short/failed block may have written part of its destination.
+            // Overwrite the entire unverified suffix before returning it.
+            int done=packed+vector;
+            for(int i=done;i<x.Length;i++) output[i]=grid.Exact(x[i],y[i]);
+            if(!trace) return;
+            Interlocked.Increment(ref windowCalls);
+            Interlocked.Add(ref windowRows,x.Length);
+            Interlocked.Add(ref burstRows,packed);
+            Interlocked.Add(ref vectorRows,vector);
+            Interlocked.Add(ref scalarRows,x.Length-done);
+            Interlocked.Add(ref checkedRows,done);
+        }
+
         private readonly Processor? native;
         private readonly bool trace;
         internal readonly bool Serial;
@@ -69,17 +260,20 @@ namespace Crossing
         private static bool Control(string key) =>
             Environment.GetEnvironmentVariable("CROSSING_CANDIDATE_"+key)=="1";
 
-        public static bool BindPlayer(Processor? processor)
+        public static bool BindPlayer(Processor? processor,WindowProcessor? windows)
         {
-            Platform=new RidgeCandidateKernel(processor,Control("SERIAL"),Control("TRACE"));
+            Platform=new RidgeCandidateKernel(processor,Control("SERIAL"),Control("TRACE"),windows);
             return !Platform.Serial && processor!=null && !Platform.Failed;
         }
 
-        internal RidgeCandidateKernel(Processor? processor,bool serial,bool trace)
+        internal RidgeCandidateKernel(Processor? processor,bool serial,bool trace,WindowProcessor? windows=null)
         {
             Serial=serial;
             this.trace=trace;
-            if(serial || processor==null) return;
+            if(serial) return;
+            this.windows=windows;
+            if(windows!=null && !ProbeWindows()) windowFailed=1;
+            if(processor==null) return;
             native=processor;
             // Refuse managed fallbacks and incomplete lanes before a live
             // cut. The diagnostic execution counters exclude these controls.

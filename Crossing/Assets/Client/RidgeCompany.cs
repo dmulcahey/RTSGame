@@ -196,6 +196,7 @@ namespace Crossing
             projection = new RidgeProjectionJobs(instances.Length);
         }
 
+        private bool repeatedReport;
         private RidgePresentationFrame frame;
         public void Begin(Camera lens, Camera mirror, in RidgePresentationFrame sample)
         {
@@ -205,6 +206,9 @@ namespace Crossing
                 sample.Session==frame.Session && sample.Sequence<=frame.Sequence))
                 throw new InvalidOperationException("Stale company presentation.");
             if(collecting || !sample.Follows(frame)) Clear();
+            // An adjacent presentation of the very same authorized report.
+            // The continuity gate above clears frame on a cut or viewer change.
+            repeatedReport=ReferenceEquals(frame.Report,sample.Report);
             frame=sample;
             collecting = true;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
@@ -430,9 +434,9 @@ namespace Crossing
 
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             internal int RetiredRows => Math.Max(0,priorCount - count);
+#endif
             internal bool SameSlot(int index) => index < priorCount &&
                 previous[index].Actor.Equals(Current[index].Actor);
-#endif
 
             internal void Clear()
             {
@@ -674,7 +678,7 @@ namespace Crossing
                     receiveShadows = true, lightProbeUsage = LightProbeUsage.Off
                 };
 
-            internal RidgeMetalPose Pack(int index,bool primary)
+            internal RidgeMetalPose Pack(int index,bool primary,in RidgeMetalPose cached,bool sameSlot,out bool reused)
             {
                 ref readonly var walker = ref instances[index];
                 var old = MotionHistory.Frame.Cut(walker.Pose);
@@ -688,7 +692,7 @@ namespace Crossing
                 }
                 return new RidgeMetalPose(walker.Pose,walker.Serial,walker.Stride,walker.Motion,walker.Loss,
                     walker.Deck,walker.Plane,walker.Flight,default,
-                    old.Pose,old.Gait,old.Deck,old.Plant,old.Swing,old.Support,walker.Interpolation);
+                    old.Pose,old.Gait,old.Deck,old.Plant,old.Swing,old.Support,walker.Interpolation,cached,sameSlot,out reused);
             }
 
             internal void Draw()

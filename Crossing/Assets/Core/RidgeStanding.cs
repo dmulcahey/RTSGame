@@ -329,9 +329,10 @@ namespace Crossing
         // Knowledge is current seat sight, never another player's targets,
         // the private opening draw or an omniscient traffic graph.
         private bool SafeTrip(Unit u,Stack<(int X,int Y)>? path) => SafeTrip(u,path,u.MapX,u.MapY);
-        private bool SafeTrip(Unit u,Stack<(int X,int Y)>? path,int x,int y)
+        private bool SafeTrip(Unit u,Stack<(int X,int Y)>? path,int x,int y) =>
+            path!=null && SafeTrip(u,(RouteSteps)path,x,y);
+        private bool SafeTrip(Unit u,RouteSteps path,int x,int y)
         {
-            if(path==null) return false;
             var index=ThreatIndex();
             using var origins=new RidgeCapacity.Scratch<uint>(index?.Words ?? 0);
             var eyes=new MapSight(index,origins.Items);

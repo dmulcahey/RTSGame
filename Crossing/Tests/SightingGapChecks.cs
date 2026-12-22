@@ -25,9 +25,16 @@ namespace Crossing
         {
             internal readonly GridAllocator Store=new();
             internal int Origins,Journal,Contacts,Masks;
-            internal bool ShortMask;
-            public IActorList<T> AllocateList<T>(int capacity) where T:unmanaged =>
-                new WorkRows<T>(Allocate<T>(capacity));
+            internal bool ShortMask,ShortRetirements;
+            public IActorList<T> AllocateList<T>(int capacity) where T:unmanaged
+            {
+                if(typeof(T)==typeof(int) && ShortRetirements)
+                {
+                    ShortRetirements=false;
+                    capacity--;
+                }
+                return new WorkRows<T>(Allocate<T>(capacity));
+            }
             public IActorColumn<T> Allocate<T>(int length,bool bits=false) where T:unmanaged
             {
                 if(typeof(T)==typeof(EyeState)) Origins++;
@@ -115,6 +122,141 @@ namespace Crossing
         }
 
         internal long KnowledgeUpdates(int seat) => sightings![seat]!.Updates;
+
+        // A writer can retire multiple rows and move a survivor before
+        // publishing. In particular the packed last row may already occupy
+        // an earlier physical slot by the time knowledge sees the edit.
+        internal void LoseEyes(params int[] ranks)
+        {
+            using var edit=new Scenario.Edit(this);
+            foreach(int rank in ranks)
+            {
+                var actor=units[rank];
+                if(!RidgeStats.Mobile(actor.Kind)) throw new InvalidOperationException("Expected mobile eye.");
+                actor.Health=0;
+            }
+            if(units.RetireDead()!=ranks.Length) throw new InvalidOperationException("Wrong retirement set.");
+            RefreshBuildings();
+        }
+
+        internal int ReturnEye(Contact prior)
+        {
+            using var edit=new Scenario.Edit(this);
+            var actor=RidgeAdd(prior.Seat,prior.Kind,(prior.X,prior.Y));
+            if(ConflictRows(actor,actor.X,actor.Y,false,default,null)!=null)
+                throw new InvalidOperationException("Blocked replacement eye.");
+            return actor.Id;
+        }
+
+        internal int EyeRank(int id) => units.Hot.Rank(Find(id)!.Row);
+        internal void NudgeEye(int rank)
+        {
+            using var edit=new Scenario.Edit(this);
+            units[rank].X++;
+        }
+
+        // Reuse the same swept lanes across all ownership and seat cases.
+        // Reserve a millimetre for each rounded movement, cold then warm.
+        private const int DensityMoves=2;
+        internal (Hull Kind,int X,int Y,int Sight)[] DensityLanes(bool sparse)
+        {
+            var kinds=new[]{Hull.Worker,Hull.Patrol};
+            int gap=kinds.Max(a=>kinds.Max(b=>Scale.Gap(a,b)))+DensityMoves;
+            int pitch=sparse ? 2*gap : gap;
+            var lanes=new List<(Hull,int,int,int)>();
+            int active=CandidateGrid.MinRoster*RidgeMap.Banks;
+            // One complete mirrored column fills a candidate word.
+            for(int offset=RidgeLayout.Bank+gap;offset<RidgeLayout.InnerToe && lanes.Count<active;offset+=pitch)
+            for(int row=0;row<RidgeCandidateKernel.Width/RidgeMap.Banks && lanes.Count<active;row++)
+            {
+                int y=layout.MiddleY+(row%2==0 ? row/2 : -(row+1)/2)*pitch;
+                var kind=kinds[lanes.Count/RidgeMap.Banks%kinds.Length];
+                int left=RidgeLayout.OriginX-offset,right=RidgeLayout.OriginX+offset;
+                if(!layout.Contains(left,y) || !layout.Contains(right+DensityMoves,y) ||
+                    !ClearWatchLane(0,kind,left,y,left+DensityMoves,y) ||
+                    !ClearWatchLane(0,kind,right,y,right+DensityMoves,y)) continue;
+                int radius=RidgeTactics.Ambient(Config,Tick,Config.Sight(kind));
+                lanes.Add((kind,left,y,radius));
+                lanes.Add((kind,right,y,radius));
+            }
+            if(lanes.Count!=active) throw new InvalidOperationException("No matched sight lanes.");
+            return lanes.ToArray();
+        }
+
+        internal (int Target,int Eye) StageDensity((Hull Kind,int X,int Y,int Sight)[] lanes,int owners,bool spread)
+        {
+            using var edit=new Scenario.Edit(this);
+            units.RemoveAll(u=>RidgeStats.Mobile(u.Kind));
+            int target=0,eye=0;
+            for(int i=0;i<lanes.Length;i++)
+            {
+                var lane=lanes[i];
+                int bank=i%RidgeMap.Banks,rank=i/RidgeMap.Banks;
+                // Concentrated ranks exchange one forward observer, keeping
+                // both populations equal and exercising real hostile rays.
+                int seat=spread ? (rank+bank)%owners : rank==0 ? 1-bank : bank;
+                if(!RidgeConvoy.Fits(CurrentPassages,lane.Kind,lane.X,lane.Y) ||
+                    !ClearWatchLane(seat,lane.Kind,lane.X,lane.Y,lane.X+DensityMoves,lane.Y))
+                    throw new InvalidOperationException("Matched sight lane obstructed.");
+                var actor=RidgeAdd(seat,lane.Kind,(lane.X,lane.Y));
+                if(RidgeStanding.Armed(actor.Kind)) actor.Fire=FirePolicy.Hold;
+                if(FieldSight(actor)!=lane.Sight || ConflictRows(actor,actor.X,actor.Y,false,default,null)!=null)
+                    throw new InvalidOperationException("Mismatched sensor or overlapping body.");
+                if(i==0) target=actor.Id;
+                if(i==RidgeMap.Banks) eye=actor.Id;
+            }
+            var groups=units.Where(u=>RidgeStats.Mobile(u.Kind)).GroupBy(u=>u.Seat).ToArray();
+            if(units.Count!=lanes.Length+SeatCount || units.Any(u=>!ObserverEligible(u)) ||
+                groups.Length!=owners || groups.Any(group=>group.Count()!=lanes.Length/owners || group.Count()>Config.Capacity))
+                throw new InvalidOperationException("Unmatched active sight population.");
+            InvalidateDerived();
+            RefreshBuildings();
+            PrepareKnowledge();
+            CheckKnowledgeRows();
+            return (target,eye);
+        }
+
+        internal long DensityCut(int active,bool warm,string label)
+        {
+            var index=dependencies.Knowledge!;
+            var before=KnowledgeWork;
+            var start=KnowledgeRegions;
+            var initial=index.Publication.Totals;
+            long origins=KnowledgeIndexWork.Origins;
+            using var edit=new Scenario.Edit(this);
+            foreach(var actor in units)
+                if(RidgeStats.Mobile(actor.Kind)) actor.X++;
+            PrepareKnowledge();
+            var after=KnowledgeWork;
+            var end=KnowledgeRegions;
+            var q=index.Publication.Totals;
+            long touched=end.Touched-start.Touched,scanned=end.Scanned-start.Scanned;
+            long candidates=end.Candidates-start.Candidates,pruned=end.Pruned-start.Pruned;
+            long hints=q.HintRows-initial.HintRows,rays=q.Probes+q.HintTests-initial.Probes-initial.HintTests;
+            long tests=after.Tests-before.Tests;
+            if(!index.SharedPoints || before.Full!=after.Full || after.Local-before.Local!=SeatCount ||
+                KnowledgeIndexWork.Origins-origins!=active || tests!=active ||
+                touched<=0 || scanned<0 || candidates<0 || pruned<0 ||
+                (warm ? hints<=0 : scanned==0 || candidates==0 || rays==0))
+                throw new InvalidOperationException($"Unmatched sight cut {label} warm={warm}, rows={tests}, cells={touched}, bins={scanned}, candidates={candidates}, hints={hints}, rays={rays}.");
+            CheckKnowledgeRows();
+            if(warm && hints>=active && SeatCount>RidgeCapacity.PairedSeats &&
+                pruned==0 && scanned>0 && candidates==0)
+                throw new InvalidOperationException("Redundant scan after warm localized sight lookup.");
+            Console.WriteLine($"EX03 {label} active={active} warm={warm} visits={after.Visits-before.Visits} tests={tests} cells={touched} bins={scanned} pointCandidates={candidates} pruned={pruned} allCandidates={q.Candidates-initial.Candidates} hints={hints} rays={rays}");
+            return touched;
+        }
+
+        internal void RecoverDensitySight(int seat,Contact eye)
+        {
+            using var edit=new Scenario.Edit(this);
+            var fresh=RidgeAdd(seat,eye.Kind,(eye.X,eye.Y));
+            if(!RidgeConvoy.Fits(CurrentPassages,eye.Kind,eye.X,eye.Y) ||
+                ConflictRows(fresh,fresh.X,fresh.Y,false,default,null)!=null)
+                throw new InvalidOperationException("Vacated observer lane is no longer clear.");
+            PrepareKnowledge();
+            CheckKnowledgeRows();
+        }
 
         internal (long Visits,long Tests,long Rays) CheckDenseSight(int target,int x,bool independent,bool warmed=false,bool mixed=false)
         {
@@ -413,6 +555,161 @@ namespace Crossing
             Console.WriteLine($"PASS knowledge work (visits, tests, full, local) start={old} quiet={quiet} local={local} dense={dense}");
         }
 
+        private static void RemappedSightings()
+        {
+            const int seats=RidgeCapacity.Participants,width=Duel.PublicationWidth;
+            (Duel Game,int Target,int Eye) Setup()
+            {
+                var d=MatchFixtures.Create(seats);
+                Scenario.Audience(d);
+                CommitRoster(d);
+                var pair=d.StageDensity(d.DensityLanes(false),RidgeCapacity.PairedSeats,false);
+                return (d,pair.Target,pair.Eye);
+            }
+            var (game,target,eye)=Setup();
+            var oracle=Setup().Game;
+            var allocator=new Duel.SightAllocator();
+            Duel.WorldGeneration held;
+            byte[] original;
+            using(game.OwnActorColumns(allocator))
+            {
+                var publish=game.LivePublisher();
+                held=publish(0);
+                original=SeatPacket(oracle.WatchReport(1));
+                var marker=Actor(game,0,target);
+                var survivor=Actor(game,1,eye);
+                var prefix=game.KnowledgePageVersion(0,0);
+                var shifted=game.KnowledgePageVersion(0,1);
+                long local=0,full=0;
+                void Compare(Action<Duel> edit)
+                {
+                    var before=game.KnowledgeWork;
+                    var initial=oracle.KnowledgeWork;
+                    long origins=game.KnowledgeIndexWork.Origins;
+                    edit(game);
+                    edit(oracle);
+                    game.PrepareKnowledge();
+                    oracle.CheckUnpublished(scan:true);
+                    var a=game.KnowledgeWork;
+                    var b=oracle.KnowledgeWork;
+                    Require(before.Full==a.Full && a.Local-before.Local==seats &&
+                        b.Full-initial.Full==seats && game.KnowledgeIndexWork.Origins-origins==game.ActorMembership.Field &&
+                        a.Tests-before.Tests<b.Tests-initial.Tests,
+                        $"Roster edit rebuilt every seat {before} -> {a} vs {initial} -> {b}.");
+                    local+=a.Tests-before.Tests;
+                    full+=b.Tests-initial.Tests;
+                    game.CheckKnowledgeRows();
+                    var cut=publish(0);
+                    for(int seat=0;seat<seats;seat++)
+                    {
+                        var actual=cut.View(seat);
+                        var expected=oracle.WatchReport(seat);
+                        Require(SeatPacket(actual).SequenceEqual(SeatPacket(expected)) &&
+                            actual.Exploration!.SameCoverage(expected.Exploration) &&
+                            actual.Units.Zip(expected.Units,(x,y)=>x.SameSighting(y)).All(s=>s),
+                            $"Remapped disclosure or cue differs for {seat}.");
+                    }
+                }
+
+                // Cross bit 63 and retire the partial final page. Leave
+                // the first page intact and exercise an edit on a survivor.
+                int tail=game.ActorMembership.Field-2*width;
+                var drops=Enumerable.Range(2*width-tail/2,tail-2).Prepend(width+2).Prepend(width).ToArray();
+                Compare(d=>{ d.NudgeEye(width+1); d.LoseEyes(drops); });
+                Require(game.ActorMembership.Field==2*width && game.KnowledgePageVersion(0,0)==prefix &&
+                    game.KnowledgePageVersion(0,1)!=shifted && survivor.SameSighting(Actor(game,1,eye)),
+                    "Wrong page retired or unrelated survivor lost its mark.");
+                Compare(d=>d.StageObservedTransfer(1,target));
+                var replaced=Actor(game,0,target);
+                Require(!marker.SameSighting(replaced),"Recycled ID retained its observer cue.");
+                Compare(d=>d.StageObservedTransfer(2,target));
+                var transferred=Actor(game,0,target);
+                Require(transferred.Seat==2 && !replaced.SameSighting(transferred) &&
+                    !game.KnowsActor(1,eye),"Losing the final local eye left an old-owner disclosure.");
+                Compare(d=>d.LoseEyes(d.EyeRank(target)));
+                Require(!game.KnowsActor(0,target),"Retired identity remained visible.");
+                Compare(d=>d.ReturnEye(marker));
+                Require(!survivor.SameSighting(Actor(game,1,eye)),"Returning eye revived a stale cue.");
+
+                // Force native retirement-list growth. A rejected storage
+                // span must not expose half-remapped membership on retry.
+                game.LoseEyes(Enumerable.Range(width,tail+1).ToArray());
+                allocator.ShortRetirements=true;
+                try { game.PrepareKnowledge(); throw new Exception("Accepted short retirement list."); }
+                catch(InvalidOperationException e) when(e.Message=="Invalid phase list storage.") { }
+                Require(!allocator.ShortRetirements,"Wrong remap allocation failed.");
+                game.PrepareKnowledge();
+                game.CheckKnowledgeRows();
+                Console.WriteLine($"PASS sight remap localTests={local} forcedFullTests={full}");
+            }
+            Require(allocator.Store.Live==0 && original.SequenceEqual(SeatPacket(held.View(1))),
+                "Native storage leak or deferred reader inherited a later rank.");
+        }
+
+        private static void MatchedSightDensity()
+        {
+            const int pair=RidgeCapacity.PairedSeats,all=RidgeCapacity.Participants,viewer=2;
+            Duel Open(int seats,bool grant=false)
+            {
+                var people=MatchFixtures.People(seats);
+                if(seats==all)
+                {
+                    var p=people[viewer];
+                    people[viewer]=new RidgeParticipant(p.Id,people[0].Team,p.Faction,p.Controller,p.Bank,
+                        sight:grant ? 1<<0 : 0);
+                }
+                var game=new Duel(new RidgeDeployment(new RidgeRoster(people),RidgeMap.Reference,MatchFixtures.Rules(all)));
+                CommitRoster(game);
+                return game;
+            }
+
+            // Vary seat count without redistributing a sensor, then vary
+            // distribution without changing the number or range of sensors.
+            // Two-seat matches require opposing teams, so only the matched
+            // eight-seat pair can toggle the unilateral grant.
+            long dense=0;
+            foreach(bool sparse in new[]{false,true})
+            {
+                var source=Open(all);
+                var lanes=source.DensityLanes(sparse);
+                long baseline=0,warmed=0;
+                foreach(var (seats,owners,spread,grant) in new[]{
+                    (all,pair,false,false),(pair,pair,false,false),
+                    (pair,pair,true,false),(all,pair,true,false),(all,all,true,false),
+                    (all,pair,false,true)})
+                {
+                    var game=baseline==0 ? source : Open(seats,grant);
+                    var (target,eye)=game.StageDensity(lanes,owners,spread);
+                    string label=$"sparse={sparse} seats={seats} owners={owners} spread={spread} grant={grant}";
+                    var first=game.DensityCut(lanes.Length,false,label);
+                    var next=game.DensityCut(lanes.Length,true,label);
+                    if(baseline==0) { baseline=first; warmed=next; }
+                    Require(first==baseline && next==warmed,
+                        $"Seat or owner count changed the physical sight footprint {label}.");
+                    if(seats!=all || spread) continue;
+                    Require(!game.CanSeeThrough(0,viewer) && game.CanSeeThrough(viewer,0)==grant &&
+                        game.KnowsActor(viewer,target)==grant,"Missing unilateral sight control.");
+                    if(!grant) continue;
+                    var held=game.View(viewer);
+                    var frozen=SeatPacket(held);
+                    var donor=Actor(game,viewer,eye);
+                    var seen=Actor(game,viewer,target);
+                    Require(game.Apply(0,new Directive(Maneuver.Concede)) && game.Winner<0,
+                        "Observer surrender did not leave an active contest.");
+                    game.PrepareKnowledge();
+                    game.CheckKnowledgeRows();
+                    Require(!game.CanSeeThrough(viewer,0) && !game.KnowsActor(viewer,target),
+                        "Departed donor retained a private sighting.");
+                    game.Step();
+                    game.RecoverDensitySight(viewer,donor);
+                    Require(!game.CanSeeThrough(viewer,0) && !seen.SameSighting(Actor(game,viewer,target)) &&
+                        frozen.SequenceEqual(SeatPacket(held)),"Reacquisition revived borrowed history.");
+                }
+                if(!sparse) dense=baseline;
+                else Require(baseline>dense,$"Sparse and dense coverage did not separate {baseline} vs {dense}.");
+            }
+        }
+
         private static void DenseKnowledge()
         {
             CheckDenseKnowledge(false);
@@ -491,6 +788,8 @@ namespace Crossing
         {
             IndependentKnowledge();
             DenseKnowledge();
+            MatchedSightDensity();
+            RemappedSightings();
             var live=Duel.RidgeVolleyFixture(repair:true,scaled:true);
             var plain=Duel.RidgeVolleyFixture(repair:true,scaled:true);
             RecycledKnowledge(live);
@@ -534,6 +833,17 @@ namespace Crossing
             edge.CheckUnpublished(edit:true);
             Order(edge,1,Maneuver.Signal,hidden,0);
             Order(edge,1,Maneuver.Signal,jammer,1);
+            // Removing a live emitter must invalidate the hidden target
+            // even for a seat that could never borrow the emitter's eyes.
+            var loss=Duel.RestoreState(edge.SaveState(),edge.Scale);
+            loss.PrepareKnowledge();
+            Require(!loss.KnowsActor(0,hidden),"Missing active jammer control.");
+            long full=loss.KnowledgeWork.Full;
+            loss.LoseEyes(loss.EyeRank(jammer));
+            loss.PrepareKnowledge();
+            loss.CheckKnowledgeRows();
+            Require(loss.KnowledgeWork.Full==full && loss.KnowsActor(0,hidden),
+                "Retired jammer footprint was lost or forced a global survey.");
             Order(edge,1,Maneuver.Signal,jammer,0);
             var after=Actor(edge,0,hidden);
             Require(before.Sighting>0 && !before.SameSighting(after),

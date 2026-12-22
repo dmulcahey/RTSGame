@@ -100,7 +100,7 @@ namespace Crossing
             CapacityStart(d);
             var lot=ScaleLot(d,Hull.Depot,gap,137,rival);
             int depot=d.StageScaleActor(rival,Hull.Depot,(lot.X,lot.Y),lot.Heading);
-            int scout=d.StageScaleActor(seat,Hull.Scout,lot.ToWorld(-lot.LocalHalfX-gap,0),hold:true);
+            int scout=d.StageScaleActor(seat,Hull.Scout,lot.ToWorld(-lot.LocalHalfX-gap,0));
             int builder=Own(d,seat,Hull.Worker).Id;
             var spot=new Directive(Maneuver.Operate,scout,(int)FieldOp.Service);
             var leave=new Directive(Maneuver.Operate,scout,(int)FieldOp.StandDown);

@@ -66,6 +66,7 @@ namespace Crossing
                 // must never be credited to the simulation's spatial work.
                 Console.Error.WriteLine(end.CandidateKernel);
                 Console.Error.WriteLine(end.CandidateKernel.BatchTrace());
+                Console.Error.WriteLine(end.CandidateKernel.WindowTrace());
             }
             using var receipt=new MemoryStream();
             using (var writer=new BinaryWriter(receipt,System.Text.Encoding.UTF8,true))

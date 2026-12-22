@@ -189,6 +189,7 @@ namespace Crossing
         private sealed partial class ControllerBatch
         {
             internal readonly RidgeOpponent.Columns Single=new();
+            internal readonly ScoutBatch Scouts=new();
             private readonly PhaseList<int> seats=new(ColumnUse.Planning);
             private Work?[] work=Array.Empty<Work?>();
 
@@ -436,7 +437,7 @@ namespace Crossing
             if(prepared==null) scratch.Begin(this,input);
             try
             {
-                if(!input.Patrol) opponent.Think(view,Issue,scratch,prepared?.Plan);
+                if(!input.Patrol) opponent.Think(view,Issue,scratch,prepared?.Plan,new ScoutWriter(this));
                 else if(prepared==null) RidgeOpponent.React(view,scratch,Issue);
                 else foreach(var pick in scratch.Picks.Span.Slice(0,prepared.Reactions))
                     Issue(view.Seat,pick.Order);
@@ -444,6 +445,71 @@ namespace Crossing
             finally { if(prepared==null) scratch.End(); }
             // React and Think may change memory even when no order was issued.
             recording?.Decision(view.Seat);
+        }
+
+        // Scout orders are settled by one writer after every seat has joined.
+        // Only the writer can rent space and prime the ordinary route solver.
+        // No route result or authoritative actor is returned to the planner.
+        private readonly struct ScoutWriter
+        {
+            private readonly Duel? game;
+            internal ScoutWriter(Duel game) => this.game=game;
+
+            internal ScoutBatch? Open(int scouts,int sites)
+            {
+                if(game==null || scouts<2) return null;
+                var batch=game.controllerScratch.Scouts;
+#if CROSSING_CHECKS
+                if(batch.Serial) return null;
+#endif
+                batch.Begin(game,scouts,sites);
+                return batch;
+            }
+
+            internal void Prepare(int seat,ReadOnlySpan<Directive> orders) =>
+                game!.BeginPreparedMarch(seat,orders);
+            internal void Finish() => game!.EndPreparedMarch();
+        }
+
+        private sealed class ScoutBatch
+        {
+            internal struct Choice
+            {
+                internal int Goal,Slot;
+                internal bool Reset,Blocked;
+            }
+
+            internal struct Lookout
+            {
+                internal int X,Y;
+                internal bool Known,Blocked;
+            }
+
+            internal readonly PhaseColumn<Choice> Choices=new(ColumnUse.Planning);
+            internal readonly PhaseColumn<Lookout> Sites=new(ColumnUse.Planning);
+            internal readonly PhaseList<Directive> Orders=new(ColumnUse.Planning);
+            internal readonly HashSet<int> Claims=new();
+            private bool active;
+#if CROSSING_CHECKS
+            internal bool Serial { get; set; }
+            internal int Batches,Hints,Revisions;
+            internal bool Retired => !active && Orders.Count==0 && Claims.Count==0;
+#endif
+            internal void Begin(Duel game,int scouts,int sites)
+            {
+                if(active) throw new InvalidOperationException("Overlapping scout orders.");
+                Choices.Reserve(game,scouts);
+                Sites.Reserve(game,sites).Clear();
+                Orders.Begin(game,scouts);
+                active=true;
+            }
+
+            internal void End()
+            {
+                Claims.Clear();
+                Orders.Clear();
+                active=false;
+            }
         }
 
         // One per planning seat. The only match inputs are the same filtered
@@ -580,7 +646,8 @@ namespace Crossing
                 return count;
             }
 
-            internal void Think(DuelView view,Func<int,Directive,bool> apply,Columns? scratch=null,Decision? prepared=null)
+            internal void Think(DuelView view,Func<int,Directive,bool> apply,Columns? scratch=null,Decision? prepared=null,
+                ScoutWriter writer=default)
             {
                 int seat = view.Seat;
                 int homeBank = view.BankOf(seat);
@@ -597,8 +664,6 @@ namespace Crossing
                 Contact[] workers=plan.Workers, scouts=plan.Scouts, army=plan.Army;
                 bool OnBank(Contact c) => HomeBank(homeBank, c.X);
                 bool severed = view.Layout.OpenMask == 0;
-                bool Across(Contact c, int x) => severed &&
-                    (c.X < RidgeLayout.OriginX) != (x < RidgeLayout.OriginX);
                 bool raid = plan.Raid();
                 bool Exposed(int x,int y,int buffer=0)=>plan.UnderFire(x,y,buffer);
                 bool ReadyWorks(Contact c) => c.BuildTicks == 0 && RidgeStanding.Producer(c.Kind);
@@ -1266,19 +1331,7 @@ namespace Crossing
                     fielded >= view.Config.Capacity ||
                     !producer || (!incoming && !CanPay(Hull.Patrol) && !ours.Any(c => c.Queued > 0))) advancing = true;
                 Survey(view, seen);
-                HashSet<int>? claimed=scouts.Length>1 ? new HashSet<int>() : null;
-                foreach (var scout in scouts)
-                {
-                    if (free && WatchCrossing(plan,scout,seen,apply)) continue;
-                    int next = Destination(view, scout, claimed);
-                    if(next<0) { claimed?.Clear(); next=Destination(view,scout); }
-                    if(next<0) continue;
-                    claimed?.Add(next);
-                    var point = Lookout(view, scout, next, 0);
-                    if (!Across(scout, point.X) && (scout.TargetX != point.X || scout.TargetY != point.Y) &&
-                        !apply(seat, new Directive(Maneuver.March, scout.Id, point.X, point.Y)) && free)
-                        search[next].RetryAfter=view.Tick+view.Config.ThinkTicks;
-                }
+                ScoutOrders(plan,scouts,apply,writer);
                 int objective = Destination(view, null);
                 int reservePad = threatened?.Pad ?? (holdFront ? reserve : holdYard ? yard : home);
                 // Keep a screen at the working supply line. A straggler on our
@@ -1334,16 +1387,140 @@ namespace Crossing
 
                     // Form up at both mouths, covering the exposed north haul.
                     // A lead stays near the workshops while replacements exist.
-                    var point = !defend ? Lookout(view, unit, objective, i)
+                    bool blocked=false;
+                    var point = !defend ? Lookout(view, unit, objective, i,out blocked)
                         : free ? GuardPoint(view, unit, guard ? baseWorks ?? screenSite : screenSite, i)
                         : guard ? view.Layout.StartAt(homeBank, home, 0)
                         : Reserve(view, reservePad, i);
+                    if(blocked) Retry(view,objective);
                     if (defend && free && unit.State==Work.Idle && unit.Kind is Hull.Patrol or Hull.Heavy &&
                         unit.TargetX==point.X && unit.TargetY==point.Y && !unit.Detail.Deployed)
                         Operate(view,unit,FieldOp.Deploy,0,apply);
-                    if (!Across(unit, point.X) && (unit.TargetX != point.X || unit.TargetY != point.Y))
+                    if (Reposition(view,unit,point.X,point.Y))
                         apply(seat, new Directive(Maneuver.March, unit.Id, point.X, point.Y));
                 }
+            }
+
+            private static bool Reposition(DuelView view,Contact unit,int x,int y) =>
+                (view.Layout.OpenMask!=0 || (unit.X<RidgeLayout.OriginX)==(x<RidgeLayout.OriginX)) &&
+                (unit.TargetX!=x || unit.TargetY!=y);
+
+            // Only ordinary scouting trips are predictable. Crossing duties
+            // and receipts can change the next choice. Submit them normally,
+            // rebuild subsequent claims on the first divergence and let the
+            // solver validate every proposed trip against live terrain.
+            private void ScoutOrders(Decision plan,Contact[] scouts,Func<int,Directive,bool> apply,ScoutWriter writer)
+            {
+                var view=plan.View;
+                bool free=view.Layout.FreePlacement;
+                var batch=writer.Open(scouts.Length,free ? search.Count : inspected.Length);
+                bool prepared=false;
+                try
+                {
+                    var claims=batch?.Claims ?? (scouts.Length>1 ? new HashSet<int>() : null);
+                    var choices=batch==null ? default : batch.Choices.Span;
+                    var sites=batch==null ? default : batch.Sites.Span;
+                    if(batch!=null)
+                    {
+                        for(int i=0;i<scouts.Length;i++)
+                        {
+                            var step=ScoutChoice(view,scouts[i],claims,sites,out var order);
+                            if(step.Slot>=0)
+                            {
+                                step.Slot=batch.Orders.Count;
+                                batch.Orders.Add(order);
+                            }
+                            choices[i]=step;
+                        }
+                        claims!.Clear();
+                        if(batch.Orders.Count>1)
+                        {
+                            writer.Prepare(view.Seat,batch.Orders.Rows);
+                            prepared=true;
+#if CROSSING_CHECKS
+                            batch.Batches++;
+                            batch.Hints+=batch.Orders.Count;
+#endif
+                        }
+                    }
+
+                    var orders=batch==null ? default : batch.Orders.Rows;
+                    bool changed=batch==null;
+                    for(int i=0;i<scouts.Length;i++)
+                    {
+                        var scout=scouts[i];
+                        if(free && WatchCrossing(plan,scout,plan.Seen,apply))
+                        {
+                            changed=true;
+                            continue;
+                        }
+                        ScoutBatch.Choice step;
+                        Directive order;
+                        if(changed)
+                        {
+                            step=ScoutChoice(view,scout,claims,sites,out order);
+#if CROSSING_CHECKS
+                            if(batch!=null) batch.Revisions++;
+#endif
+                        }
+                        else
+                        {
+                            step=choices[i];
+                            if(step.Reset) claims!.Clear();
+                            if(step.Goal>=0) claims!.Add(step.Goal);
+                            order=step.Slot<0 ? default : orders[step.Slot];
+                        }
+                        if(step.Blocked)
+                        {
+                            Retry(view,step.Goal);
+                            changed=true;
+                        }
+                        if(step.Slot>=0 && !apply(view.Seat,order) && free)
+                        {
+                            Retry(view,step.Goal);
+                            changed=true;
+                        }
+                    }
+                }
+                finally
+                {
+                    try { if(prepared) writer.Finish(); }
+                    finally { batch?.End(); }
+                }
+            }
+
+            private ScoutBatch.Choice ScoutChoice(DuelView view,Contact scout,HashSet<int>? claimed,
+                Span<ScoutBatch.Lookout> sites,out Directive order)
+            {
+                order=default;
+                int next=Destination(view,scout,claimed);
+                bool reset=next<0;
+                if(reset)
+                {
+                    claimed?.Clear();
+                    next=Destination(view,scout);
+                }
+                var choice=new ScoutBatch.Choice { Goal=next,Reset=reset,Slot=-1 };
+                if(next<0) return choice;
+                claimed?.Add(next);
+
+                // Scouts use formation index zero and the same effective
+                // sight for this seat and tick. A blocked fallback depends
+                // on the individual position. Never cache that position.
+                var site=sites.IsEmpty ? default : sites[next];
+                if(!site.Known)
+                {
+                    var point=Lookout(view,scout,next,0,out site.Blocked);
+                    if(!site.Blocked) (site.X,site.Y)=point;
+                    site.Known=true;
+                    if(!sites.IsEmpty) sites[next]=site;
+                }
+                choice.Blocked=site.Blocked;
+                int x=site.Blocked ? scout.X : site.X, y=site.Blocked ? scout.Y : site.Y;
+                if(!Reposition(view,scout,x,y)) return choice;
+                order=new Directive(Maneuver.March,scout.Id,x,y);
+                choice.Slot=0;
+                return choice;
             }
 
             // Every neutral bay has the same public geometry, occupied or not.
@@ -1395,8 +1572,12 @@ namespace Crossing
                 return view.Layout.Blocked(x, y) ? view.Layout.Muster(pad, index) : (x, y);
             }
 
-            private (int X, int Y) Lookout(DuelView view, Contact unit, int objective, int index)
+            private void Retry(DuelView view,int objective) =>
+                search[objective].RetryAfter=view.Tick+view.Config.ThinkTicks;
+
+            private (int X, int Y) Lookout(DuelView view, Contact unit, int objective, int index,out bool blocked)
             {
+                blocked=false;
                 // Public sightlines only. Look from outside a footprint,
                 // spread arrivals and use the opposite approach when obstructed.
                 if (objective<0) return (unit.X,unit.Y);
@@ -1422,7 +1603,7 @@ namespace Crossing
                 if (!view.Layout.Blocked(p.X,p.Y)) return p;
                 // A blocked scouting destination is not an empty sighting.
                 // Defer this inspection so a different area can be checked.
-                search[objective].RetryAfter=view.Tick+view.Config.ThinkTicks;
+                blocked=true;
                 return (unit.X,unit.Y);
             }
 

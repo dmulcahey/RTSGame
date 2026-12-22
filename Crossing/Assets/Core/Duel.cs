@@ -4,6 +4,39 @@ using System.Collections.Generic;
 
 namespace Crossing
 {
+    // Route validation walks both transient plans and actor-owned turns in
+    // travel order. This value enumerator never exposes the writable storage.
+    internal struct RouteSteps : IEnumerator<(int X,int Y)>
+    {
+        private Stack<(int X,int Y)>.Enumerator planned;
+        private readonly bool temporary;
+        private readonly (int X,int Y) goal;
+        private readonly (int X,int Y)[]? turns;
+        private int remaining;
+
+        public static implicit operator RouteSteps(Stack<(int X,int Y)> path) =>
+            new RouteSteps(path.GetEnumerator());
+        private RouteSteps(Stack<(int X,int Y)>.Enumerator source)
+        {
+            this=default;
+            temporary=true;
+            planned=source;
+        }
+        internal RouteSteps((int X,int Y) goal,(int X,int Y)[]? turns,int count)
+        {
+            this=default;
+            this.goal=goal;
+            this.turns=turns;
+            remaining=count;
+        }
+        public RouteSteps GetEnumerator()=>this;
+        public bool MoveNext()=>temporary ? planned.MoveNext() : --remaining>=0;
+        public (int X,int Y) Current=>temporary ? planned.Current : remaining==0 ? goal : turns![remaining-1];
+        object System.Collections.IEnumerator.Current=>Current;
+        public void Dispose() { if(temporary) planned.Dispose(); }
+        void System.Collections.IEnumerator.Reset()=>throw new NotSupportedException();
+    }
+
     public sealed partial class Duel
     {
         public const int Rate = 30;
@@ -133,18 +166,33 @@ namespace Crossing
                 }
                 else (report.Path??=new Route(this)).Replace(plan);
             }
+            internal void SetPreparedPath(ReadOnlySpan<(int X,int Y)> plan) =>
+                (report.Path??=new Route(this)).Replace(plan);
+
+            // The destination is inline. Further waypoints are packed in
+            // reverse travel order, so consuming a turn only decrements count.
             internal sealed class Route : IEnumerable<(int X,int Y)>
             {
                 private readonly Unit actor;
-                private readonly Stack<(int X,int Y)> points;
-                internal Route(Unit actor) : this(actor,new()) { }
-                private Route(Unit actor,Stack<(int X,int Y)> points)
-                { this.actor=actor; this.points=points; }
+                private (int X,int Y) goal;
+                private (int X,int Y)[]? turns;
+                private int count;
+                internal Route(Unit actor) => this.actor=actor;
 
                 internal static void Transfer(MatchStream stream,Unit actor,ref ReportValues row)
                 {
-                    var decoded=stream.Path(row.Path?.points);
-                    if(stream.Reading) row.Path=decoded==null ? null : new Route(actor,decoded);
+                    var route=row.Path;
+                    if(!stream.Flag(route!=null)) { row.Path=null; return; }
+                    int n=stream.Count(route?.Count ?? 0);
+                    if(stream.Reading)
+                    {
+                        route=new Route(actor);
+                        route.Reserve(n);
+                        for(int i=n-1;i>=0;i--) route.Put(i,stream.Point(default));
+                        route.count=n;
+                        row.Path=route;
+                    }
+                    else foreach(var point in route!) stream.Point(point);
                 }
 
                 internal bool OwnedBy(Unit owner) => actor==owner;
@@ -152,52 +200,64 @@ namespace Crossing
                 {
                     if(actor.Path==this) actor.RouteChanged();
                 }
-                internal int Count => points.Count;
-                internal (int X,int Y) Peek() => points.Peek();
-                public Stack<(int X,int Y)>.Enumerator GetEnumerator() => points.GetEnumerator();
+                internal int Count => count;
+                internal (int X,int Y) Peek() => count>1 ? turns![count-2] : count==1 ? goal :
+                    throw new InvalidOperationException("Empty route.");
+                public RouteSteps GetEnumerator() => new RouteSteps(goal,turns,count);
                 IEnumerator<(int X,int Y)> IEnumerable<(int X,int Y)>.GetEnumerator() => GetEnumerator();
                 System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
-                internal (int X,int Y)[] ToArray() => points.ToArray();
-                internal bool SafeTrip(Duel game,Unit mover) => game.SafeTrip(mover,points);
+                internal (int X,int Y)[] ToArray()
+                {
+                    var result=new (int,int)[count];
+                    int n=0;
+                    foreach(var step in this) result[n++]=step;
+                    return result;
+                }
+                internal bool SafeTrip(Duel game,Unit mover) =>
+                    game.SafeTrip(mover,GetEnumerator(),mover.MapX,mover.MapY);
                 internal bool SafeNorth(in FrontierCampus.Survey survey) =>
-                    survey.Safe(actor.Speed,actor.X,actor.Y,points);
+                    survey.Safe(actor.Speed,actor.X,actor.Y,GetEnumerator());
 
-                // Preserve stack order and reuse the actor's storage. Reading
-                // the plan must not consume a shared route. A straight leg
-                // needs no scratch and no mutable source remains attached.
+                private void Reserve(int length)
+                {
+                    if(length>1 && (turns==null || turns.Length<length-1))
+                        turns=new (int,int)[length-1];
+                }
+                private void Put(int index,(int X,int Y) point)
+                {
+                    if(index==0) goal=point;
+                    else turns![index-1]=point;
+                }
                 internal void Replace(Stack<(int X,int Y)> plan)
                 {
-                    if(plan.Count<=1)
-                    {
-                        points.Clear();
-                        if(plan.Count==1) points.Push(plan.Peek());
-                    }
-                    else
-                    {
-                        using var reversed=new RidgeCapacity.Scratch<(int X,int Y)>(plan.Count);
-                        var steps=reversed.Items;
-                        int i=steps.Length;
-                        foreach(var step in plan) steps[--i]=step;
-                        points.Clear();
-                        foreach(var step in steps) points.Push(step);
-                    }
+                    Reserve(plan.Count);
+                    int i=plan.Count;
+                    foreach(var point in plan) Put(--i,point);
+                    count=plan.Count;
                     Changed();
                 }
-
+                internal void Replace(ReadOnlySpan<(int X,int Y)> plan)
+                {
+                    Reserve(plan.Length);
+                    for(int i=0;i<plan.Length;i++) Put(plan.Length-1-i,plan[i]);
+                    count=plan.Length;
+                    Changed();
+                }
                 internal void Push((int X,int Y) point)
                 {
-                    points.Push(point);
-                    if(points.Count==1) Changed();
+                    if(count>0 && (turns==null || turns.Length<count)) Array.Resize(ref turns,count);
+                    Put(count++,point);
+                    if(count==1) Changed();
                 }
                 internal void Pop()
                 {
-                    points.Pop();
-                    if(points.Count==0) Changed();
+                    if(count==0) throw new InvalidOperationException("Empty route.");
+                    if(--count==0) Changed();
                 }
                 internal void Clear()
                 {
-                    if(points.Count==0) return;
-                    points.Clear();
+                    if(count==0) return;
+                    count=0;
                     Changed();
                 }
             }

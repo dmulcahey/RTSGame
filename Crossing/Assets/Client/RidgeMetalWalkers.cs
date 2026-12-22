@@ -4,7 +4,6 @@ using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Args = UnityEngine.GraphicsBuffer.IndirectDrawIndexedArgs;
-using Pass = Crossing.RidgeProjectionJobs.Pass;
 
 namespace Crossing
 {
@@ -66,7 +65,11 @@ namespace Crossing
             public long ConstantWrites, Witnesses;
             public long NativeSelections, NativeMirrors, ReleasedMirrors, NativeRows, NativeDirtyRows;
             public long DensePublishes, SparsePublishes, StablePublishes;
-            public long DenseExtraRows, Interpolated, VerifiedPositions, PositionMismatches;
+            public long DenseExtraRows, DenseExtraBytes, DenseTrimmedBytes, Interpolated, VerifiedPositions, PositionMismatches;
+            public long RepeatedFrames, RepeatedFallbacks, RepeatedSelections, RepeatedEnrolled, RepeatedInterpolated;
+            public long RepeatedInversesReused;
+            public long RepeatedPoseBytes, RepeatedSweepBytes, RepeatedStablePublishes, RepeatedDirtyRows;
+            public long RepeatedDenseExtraBytes, RepeatedDenseTrimmedBytes;
             public int PageDepth;
             public long TailMarkers, LateInvalidations;
         }
@@ -125,6 +128,7 @@ namespace Crossing
             private RidgeMetalMaterials? materials;
             private readonly MaterialPropertyBlock props = new();
             private int retained;
+            private ulong lastSubmitted;
             internal bool Active { get; private set; }
 #if UNITY_EDITOR
             internal int Depth => owner.Depth;
@@ -173,11 +177,12 @@ namespace Crossing
                 }
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 data.NativeSelections += company.projection.Count;
+                if (company.repeatedReport) data.RepeatedSelections += company.projection.Count;
 #endif
                 if (!any) { Clear(); return; }
                 Active = owner.TryBegin(company.frame);
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-                if (!Active) data.Fallbacks++;
+                if (!Active) Refused(company);
 #endif
             }
 
@@ -193,9 +198,13 @@ namespace Crossing
                 int count = projection.Count;
                 var sample = company.frame;
                 Family cu = default, fs = default;
+                var poseRows = packed.AsSpan();
+                bool adjacent = company.repeatedReport && sample.Sequence == lastSubmitted + 1;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                long startBytes = owner.BytesUploaded, startStable = owner.StablePublishes;
+                long startDirty = owner.NativeDirtyRows, startExtra = owner.DenseExtraBytes, startTrim = owner.DenseTrimmedBytes;
                 int omitted = -1;
-                int interpolated = 0;
+                int interpolated = 0, reusedInverses = 0;
 #endif
                 for (int i = 0; i < count; i++)
                 {
@@ -204,17 +213,19 @@ namespace Crossing
                         if (inputs[i].ExtentSide.w!=0)
                         {
                             inputs[i] = default;
-                            packed[i] = default;
+                            poseRows[i] = default;
                         }
                         continue;
                     }
                     ref readonly var row = ref company.rows.Current[i];
+                    // Only a successful adjacent submission can supply cached
+                    // normals. Holes, reorder, busy fallback and cuts invalidate it.
+                    bool sameSlot = adjacent && company.rows.SameSlot(i) && inputs[i].ExtentSide.w != 0;
                     ref var family = ref (row.Actor.Faction == Side.FarShore ? ref fs : ref cu);
-                    family.Add(projection.WorldBounds(i));
-                    var result = projection.Read(company.frame,i,row.Actor,false);
-                    bool primary = result.Pass is Pass.Color or Pass.Inspection;
-                    bool promoted = result.Pass == Pass.Inspection && row.Direct == 0;
-                    inputs[i] = projection.GpuInput(company.frame,i,row.Actor,promoted);
+                    // One sealed sweep supplies its draw bounds and motion eligibility.
+                    // Input applies the ordered detail promotion only to inspection candidates.
+                    inputs[i] = projection.GpuInput(sample,i,row.Actor,row.Direct == 0,out bool primary,out var bounds);
+                    family.Add(bounds);
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                     // Drop an otherwise visible actor from the compute input,
                     // not from the expected commands or the simulation.
@@ -224,8 +235,10 @@ namespace Crossing
                         primary = false;
                     }
 #endif
-                    packed[i] = company.main.Pack(i,primary);
+                    var pose = company.main.Pack(i,primary,poseRows[i],sameSlot,out bool reused);
+                    poseRows[i] = pose;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                    if (reused) reusedInverses++;
                     if (company.instances[i].Interpolation.Fraction>0) interpolated++;
 #endif
                 }
@@ -238,8 +251,9 @@ namespace Crossing
                 if (!arguments.TryOutput(commands,sample,out var args) ||
                     !visible.TryOutput(MetalVisibleRows(count,commands),sample,out var indices) ||
                     !poses.TryUpload(packed,count,sample,out var poseBuffer))
-                    return Refused();
+                    return Refused(company);
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                long poseEnd = owner.BytesUploaded;
                 var original = omitted < 0 ? default : inputs[omitted];
                 if (omitted >= 0) inputs[omitted] = default;
 #endif
@@ -247,7 +261,7 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 if (omitted >= 0) inputs[omitted] = original;
 #endif
-                if (!uploaded) return Refused();
+                if (!uploaded) return Refused(company);
 
                 var paints = materials ??= new RidgeMetalMaterials();
                 int first = 0;
@@ -292,21 +306,39 @@ namespace Crossing
 #if UNITY_EDITOR
                 if (company.InspectMetal != null) owner.CompleteInspection();
 #endif
+                lastSubmitted = sample.Sequence;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 data.Frames++;
                 data.Enrolled += cu.Count + fs.Count;
                 data.Sequence = company.frame.Sequence;
                 data.Session = sample.Session;
                 data.Interpolated += interpolated;
+                // Count actual submissions separately from busy-page fallbacks.
+                // A repeated report can still change pose, camera, LOD or motion
+                // history. Bytes include zeros retired on the acquired physical page.
+                if (company.repeatedReport)
+                {
+                    data.RepeatedFrames++;
+                    data.RepeatedEnrolled += cu.Count + fs.Count;
+                    data.RepeatedInterpolated += interpolated;
+                    data.RepeatedInversesReused += reusedInverses;
+                    data.RepeatedPoseBytes += poseEnd - startBytes;
+                    data.RepeatedSweepBytes += owner.BytesUploaded - poseEnd;
+                    data.RepeatedStablePublishes += owner.StablePublishes - startStable;
+                    data.RepeatedDirtyRows += owner.NativeDirtyRows - startDirty;
+                    data.RepeatedDenseExtraBytes += owner.DenseExtraBytes - startExtra;
+                    data.RepeatedDenseTrimmedBytes += owner.DenseTrimmedBytes - startTrim;
+                }
                 if (Verify) cameras.Issue(Time.frameCount,company.main.Lens,company.reflecting ? company.river.Lens : null);
 #endif
                 return true;
             }
 
-            private bool Refused()
+            private bool Refused(RidgeCompany company)
             {
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 data.Fallbacks++;
+                if (company.repeatedReport) data.RepeatedFallbacks++;
 #endif
                 return false;
             }
@@ -319,6 +351,7 @@ namespace Crossing
                 packed.AsSpan().Slice(0,retained).Clear();
                 Selected.Clear();
                 retained = 0;
+                lastSubmitted = 0;
                 props.Clear();
                 var held = materials;
                 materials = null;
@@ -367,6 +400,8 @@ namespace Crossing
                     result.NativeDirtyRows = owner.NativeDirtyRows;
                     result.DensePublishes = owner.DensePublishes;
                     result.DenseExtraRows = owner.DenseExtraRows;
+                    result.DenseExtraBytes = owner.DenseExtraBytes;
+                    result.DenseTrimmedBytes = owner.DenseTrimmedBytes;
                     result.VerifiedPositions = compute.VerifiedPositions;
                     result.PositionMismatches = compute.PositionMismatches;
                     result.SparsePublishes = owner.SparsePublishes;

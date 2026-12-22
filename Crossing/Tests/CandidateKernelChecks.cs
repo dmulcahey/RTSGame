@@ -39,6 +39,155 @@ namespace Crossing
 
         internal static Kernel PackedControl() => new Kernel(new Callback().Filter,false,true);
 
+        // Independent form of CandidateGrid.Column/Row. Saturate endpoints
+        // before translating them, then truncate a clamped double quotient.
+        private static Kernel.SightWindow Reference(int x,int y,in Kernel.WindowGrid g)
+        {
+            static int Index(long p,int origin,int pitch,int max) =>
+                (int)Math.Clamp(((double)Math.Clamp(p,int.MinValue,int.MaxValue)-origin)/pitch,0,max);
+            return new Kernel.SightWindow(Index(x,g.Left,g.Pitch,g.MaxC),Index(y,g.Top,g.Pitch,g.MaxR),
+                Index((long)x-g.Sight,g.Left,g.Pitch,g.MaxC),Index((long)x+g.Sight,g.Left,g.Pitch,g.MaxC),
+                Index((long)y-g.Sight,g.Top,g.Pitch,g.MaxR),Index((long)y+g.Sight,g.Top,g.Pitch,g.MaxR));
+        }
+
+        private enum Fault { None,Managed,Short,Skip,Throw,Stale }
+        private sealed class WindowCallback
+        {
+            internal Fault Failure;
+            internal int FailAt,Calls;
+            private Kernel.WindowGrid prior;
+            internal int Run(in Kernel.Column x,in Kernel.Column y,in Kernel.WindowGrid grid,ref Kernel.WindowBlock output)
+            {
+                var failure=++Calls>FailAt ? Failure : Fault.None;
+                var input=failure==Fault.Stale ? prior : grid;
+                prior=grid;
+                var a=x; var b=y;
+                var xs=MemoryMarshal.Cast<Kernel.Column,int>(MemoryMarshal.CreateReadOnlySpan(ref a,1));
+                var ys=MemoryMarshal.Cast<Kernel.Column,int>(MemoryMarshal.CreateReadOnlySpan(ref b,1));
+                var rows=MemoryMarshal.Cast<Kernel.WindowBlock,Kernel.SightWindow>(MemoryMarshal.CreateSpan(ref output,1));
+                for(int i=0;i<Kernel.Width;i++)
+                {
+                    if(i==Kernel.Width/2 && failure==Fault.Skip) continue;
+                    rows[i]=Reference(xs[i],ys[i],input);
+                    if(failure==Fault.Throw) throw new InvalidOperationException("Interrupted window block.");
+                }
+                return failure==Fault.Managed ? 0 : failure==Fault.Short ? Kernel.Width-1 : Kernel.Width;
+            }
+        }
+
+        private static void SightWindows()
+        {
+            const int w=Kernel.Width;
+            var rng=new Random(2727);
+            var xs=new int[2*w+5]; var ys=new int[xs.Length];
+            for(int i=0;i<xs.Length;i++)
+            {
+                xs[i]=(int)rng.NextInt64(int.MinValue,(long)int.MaxValue+1);
+                ys[i]=(int)rng.NextInt64(int.MinValue,(long)int.MaxValue+1);
+            }
+            xs[1]=ys[2]=int.MinValue; xs[2]=ys[1]=int.MaxValue;
+            var output=new Kernel.SightWindow[xs.Length];
+            var guard=new Kernel.SightWindow(-1,-1,-1,-1,-1,-1);
+            var host=new Kernel(null,false,true);
+            var serial=new Kernel(null,true,true,new WindowCallback { Failure=Fault.Throw }.Run);
+            var callback=new WindowCallback();
+            var packed=new Kernel(null,false,true,callback.Run);
+            void Check(Kernel kernel,int n,int left,int top,int pitch,int width,int height,int sight)
+            {
+                Array.Fill(output,guard);
+                kernel.SightWindows(xs.AsSpan(1,n),ys.AsSpan(1,n),left,top,pitch,width,height,sight,output.AsSpan(1,n));
+                var input=new Kernel.WindowGrid(left,top,pitch,width,height,sight);
+                if(!output[0].Same(guard) || !output[n+1].Same(guard))
+                    throw new InvalidOperationException("Sight preparation escaped its slice");
+                for(int i=1;i<=n;i++)
+                    if(!output[i].Same(Reference(xs[i],ys[i],input)))
+                        throw new InvalidOperationException($"Wrong cell bounds at {i}/{n}, pitch {pitch}, sight {sight}");
+            }
+            var quietWorker=new WindowCallback();
+            var quiet=new Kernel(null,false,false,quietWorker.Run);
+            int before=quietWorker.Calls;
+            Check(quiet,w+1,-w,w,3,w,w,w);
+            if(quietWorker.Calls!=before+1 || quiet.WindowFailed || quiet.WindowCheckedRows!=0 ||
+                quiet.WindowScalarRows!=0 || quiet.WindowBurstRows!=0)
+                throw new InvalidOperationException("Untraced window dispatch or counters changed");
+            long full=0,vectors=0,total=0;
+            foreach(int n in new[] { 0,1,3,4,w-1,w,w+1,xs.Length-2 })
+            foreach(int pitch in new[] { 1,2,3,w-1,w,w+1,int.MaxValue })
+            foreach(int reach in new[] { 0,1,int.MaxValue })
+            {
+                foreach(var kernel in new[] { serial,host,packed })
+                    Check(kernel,n,int.MinValue,-w,pitch,int.MaxValue,w,reach);
+                full+=n/w*w;
+                vectors+=n/Vector128<int>.Count*Vector128<int>.Count;
+                total+=n;
+            }
+            if(!Vector128.IsHardwareAccelerated) vectors=0;
+            if(packed.WindowFailed || packed.WindowBurstRows!=full || packed.WindowCheckedRows!=full ||
+                packed.WindowScalarRows!=total-full || host.WindowFailed || host.WindowVectorRows!=vectors ||
+                host.WindowScalarRows!=total-vectors || host.WindowCheckedRows!=vectors ||
+                serial.WindowScalarRows!=total || serial.WindowFailed || serial.WindowCheckedRows!=0)
+                throw new InvalidOperationException("Wrong direct window, scalar tail or serial attribution");
+
+            // The effective reach belongs to this cut. Reuse the same input
+            // columns and kernel through increases, decreases and restoration.
+            int field=RidgeConfig.IndexOf("Scout.sightMm");
+            var spec=RidgeConfig.WorldSetting(field);
+            var rules=RidgeConfig.Standard;
+            int original=rules[field],cell=rules.Sight(Hull.Scout);
+            for(int i=1;i<=w;i++) { xs[i]=(i-1)*cell; ys[i]=xs[i]-1; }
+            int Reach(int value) => rules.TrySet(field,value,out var next) ? next.Sight(Hull.Scout) :
+                throw new InvalidOperationException("Rejected declared sight setting");
+            foreach(int value in new[] { original,spec.Max,spec.Min,original })
+            {
+                foreach(var kernel in new[] { serial,host,packed })
+                    Check(kernel,w,0,-cell,cell,w,w,Reach(value));
+            }
+            if(rules.TrySet(field,spec.Max+1,out _) || rules[field]!=original)
+                throw new InvalidOperationException("Invalid sight edit changed the source");
+            foreach(var fault in new[] { Fault.Managed,Fault.Short,Fault.Skip,Fault.Throw })
+            {
+                if(!new Kernel(null,false,true,new WindowCallback { Failure=fault }.Run).WindowFailed)
+                    throw new InvalidOperationException($"Accepted {fault} window processor");
+                var test=new WindowCallback();
+                var kernel=new Kernel(null,false,true,test.Run);
+                test.Failure=fault;
+                test.FailAt=test.Calls+1;
+                Check(kernel,xs.Length-2,0,-cell,cell,w,w,cell);
+                int calls=test.Calls;
+                test.Failure=Fault.None;
+                Check(kernel,w,0,-cell,cell,w,w,cell);
+                if(!kernel.WindowFailed || kernel.WindowBurstRows!=w || kernel.WindowScalarRows!=xs.Length-2 ||
+                    kernel.WindowCheckedRows!=w || calls!=test.Calls)
+                    throw new InvalidOperationException($"Credited or reused {fault} window processor");
+            }
+            var stale=new WindowCallback();
+            var warmed=new Kernel(null,false,true,stale.Run);
+            Check(warmed,w,0,-cell,cell,w,w,Reach(spec.Min));
+            stale.Failure=Fault.Stale;
+            Check(warmed,w,0,-cell,cell,w,w,Reach(spec.Max));
+            if(!warmed.WindowFailed || warmed.WindowBurstRows!=w || warmed.WindowScalarRows!=w)
+                throw new InvalidOperationException("Admitted stale sight windows");
+
+            void Reject(Action attempt)
+            {
+                Array.Fill(output,guard);
+                int calls=callback.Calls;
+                try { attempt(); throw new InvalidOperationException("Admitted invalid sight range"); }
+                catch(ArgumentException) { }
+                if(calls!=callback.Calls || output.Any(row=>!row.Same(guard)))
+                    throw new InvalidOperationException("Invalid window request touched the result");
+            }
+            Reject(()=>packed.SightWindows(xs,ys,0,0,0,w,w,cell,output));
+            Reject(()=>packed.SightWindows(xs,ys,0,0,1,0,w,cell,output));
+            Reject(()=>packed.SightWindows(xs,ys,0,0,1,w,0,cell,output));
+            Reject(()=>packed.SightWindows(xs,ys,0,0,1,w,w,-1,output));
+            Reject(()=>packed.SightWindows(xs,ys.AsSpan(1),0,0,1,w,w,cell,output));
+            Reject(()=>packed.SightWindows(xs,ys,0,0,1,w,w,cell,output.AsSpan(1)));
+            Reject(()=>packed.SightWindows(MemoryMarshal.Cast<Kernel.SightWindow,int>(output).Slice(0,ys.Length),
+                ys,0,0,1,w,w,cell,output));
+            Console.WriteLine($"Direct host windows {host.WindowTrace()}");
+        }
+
         private static void Pairs()
         {
             const int w=Kernel.Width;
@@ -93,6 +242,7 @@ namespace Crossing
         internal static void Run()
         {
             Pairs();
+            SightWindows();
             var scalar=new Kernel(null,true,true);
             var automatic=new Kernel(null,false,true);
             var rng=new Random(37183);

@@ -68,15 +68,22 @@ namespace Crossing
             const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
             var stack=typeof(Stack<(int X,int Y)>);
             var owner=route.GetField("actor",fields);
-            var points=route.GetField("points",fields);
+            var goal=route.GetField("goal",fields);
+            var turns=route.GetField("turns",fields);
+            var count=route.GetField("count",fields);
+            var pair=typeof((int,int));
             if(route.DeclaringType!=unit || route.Name!="Route" || !route.IsSealed ||
                 path==null || !path.CanRead || path.CanWrite || path.PropertyType!=route ||
-                route.GetFields(fields).Length!=2 ||
+                route.GetFields(fields).Length!=4 ||
                 owner==null || !owner.IsPrivate || !owner.IsInitOnly || owner.FieldType!=unit ||
-                points==null || !points.IsPrivate || !points.IsInitOnly || points.FieldType!=stack ||
-                route.GetMethods(fields|BindingFlags.Static).Any(m=>m.ReturnType==stack))
+                goal==null || !goal.IsPrivate || goal.FieldType!=pair ||
+                turns==null || !turns.IsPrivate || turns.FieldType!=pair.MakeArrayType() ||
+                count==null || !count.IsPrivate || count.FieldType!=typeof(int) ||
+                route.GetMethods(fields|BindingFlags.Static).Any(m=>m.ReturnType==stack ||
+                    m.ReturnType==typeof(Span<(int,int)>) || m.ReturnType==pair.MakeArrayType() && m.Name!="ToArray"))
                 throw new InvalidOperationException("Review actor route ownership and persistence.");
-            return points.FieldType;
+            // CheckActorPathCodec compares the logical stack grammar byte for byte.
+            return stack;
         }
 
         internal static void Check()

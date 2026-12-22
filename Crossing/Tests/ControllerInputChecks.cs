@@ -81,7 +81,7 @@ namespace Crossing
             internal int Discards;
             internal RidgePreparation.Sample Schedule;
             partial void Joined() => Schedule=RidgePreparation.Last;
-            internal bool Retired => !active && seats.Count==0 && work.All(item=>item==null ||
+            internal bool Retired => !active && seats.Count==0 && Scouts.Retired && work.All(item=>item==null ||
                 item.Input.Rules==null && item.Plan==null && item.Reactions==0 && !item.Ready);
 
             partial void Prepared(int seat,Work item) => Inspect?.Invoke(seat,item);
@@ -243,7 +243,20 @@ namespace Crossing
                     report.Units.Count(c=>c.Seat!=seat));
             }).ToArray();
             if(reverse) Array.Reverse(inputs);
-            foreach(var input in inputs) RidgeThink(input);
+            controllerScratch.Scouts.Serial=true;
+            try { foreach(var input in inputs) RidgeThink(input); }
+            finally { controllerScratch.Scouts.Serial=false; }
+        }
+
+        internal (int Batches,int Hints,int Revisions) CheckScoutScratch(bool serial)
+        {
+            var batch=controllerScratch.Scouts;
+            if(!batch.Retired) throw new Exception("Scout orders escaped their lease");
+            batch.Serial=serial;
+            // Poison the retired goal, including its cached-miss flag. A
+            // legal change of sight or a different seat must not see it.
+            batch.Sites.Span.Fill(new ScoutBatch.Lookout { Known=true,Blocked=true });
+            return (batch.Batches,batch.Hints,batch.Revisions);
         }
 
         internal void CheckControllerReacquisition(int seat,Contact origin)
@@ -309,6 +322,82 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        private static bool SameReceipt(in MatchInput a,in MatchInput b) =>
+            a.Tick==b.Tick && a.Seat==b.Seat && a.Origin==b.Origin && a.Accepted==b.Accepted &&
+            a.Order.Equals(b.Order) && (a.Data??Array.Empty<byte>()).SequenceEqual(b.Data??Array.Empty<byte>());
+
+        // Exercise a packed, moving roster. The first scout has a real
+        // crossing duty, so an unconditionally issued preview would be wrong.
+        private static void ScoutCommandBatches()
+        {
+            int sight=GridField("Scout.sightMm");
+            var field=RidgeConfig.WorldSetting(sight);
+            int interval=RidgeConfig.WorldSetting(GridField("thinkTicks")).Min;
+            var rules=CapacityRules(("thinkTicks",interval),("capacity",2*RidgeCapacity.InitialMobile));
+            var map=RidgeMap.Generate(ScenarioRules.DefaultSeed,false).WithFrontier(true,true).WithWilds();
+            var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,rules,true,map);
+            CapacityStart(game);
+            game.StageWatchRoster(game.SeatCount*rules.Capacity,true);
+            int eye=Own(game,0,Hull.Scout).Id;
+            Order(game,0,Maneuver.Stop,eye);
+            Order(game,0,Maneuver.Operate,eye,(int)FieldOp.Service);
+            var serial=Duel.RestoreState(game.SaveState(),game.Scale);
+            serial.CheckScoutScratch(true);
+            var allocator=new Duel.PlanningAllocator();
+            using(var lease=game.OwnActorColumns(allocator))
+            using(var log=Scenario.Record(game,watch:true))
+            using(var reference=Scenario.Record(serial,watch:true))
+            {
+                int compared=0,first=0;
+                byte[]? moved=null;
+                foreach(int value in new[]{rules[sight],field.Max,field.Min,rules[sight]})
+                {
+                    if(compared!=0)
+                    {
+                        for(int i=1;i<interval;i++) { game.Step(); serial.Step(); }
+                        foreach(var side in new[]{game,serial})
+                        {
+                            var edit=new Directive(Maneuver.Tune,sight,value,side.ConfigRevision);
+                            Require(side.Apply(0,edit),"Live scout sight edit refused");
+                            var before=side.SaveState();
+                            Require(!side.Apply(0,edit) && before.SequenceEqual(side.SaveState()),
+                                "Stale sight edit changed a prepared match");
+                        }
+                    }
+                    Require(rules.PlanDue(game.Tick) && game.Config[sight]==value,"Missed scout planning boundary");
+                    bool reverse=value==field.Min;
+                    game.WatchTick(reverse);
+                    serial.WatchTick(reverse);
+                    Require(log.InputCount==reference.InputCount && game.SaveState().SequenceEqual(serial.SaveState()),
+                        "Scout batch changed receipts or first movement");
+                    for(int i=compared;i<log.InputCount;i++)
+                        Require(SameReceipt(log.Input(i),reference.Input(i)),$"Scout order or refusal changed at {i}");
+                    // A solo bot is a private observer, never a network player.
+                    for(int seat=0;seat<game.SeatCount;seat++)
+                        Require(ObservationBytes(game.View(seat)).SequenceEqual(ObservationBytes(serial.View(seat))),
+                            "Prepared route changed private disclosure");
+                    if(compared==0) { moved=game.SaveState(); first=game.Tick; }
+                    compared=log.InputCount;
+                    game.CheckScoutScratch(false);
+                }
+                var work=game.CheckScoutScratch(false);
+                var routes=game.PreparedMarchWork;
+                Require(work.Batches>0 && work.Hints>work.Batches && work.Revisions>0 && routes.Used>0 &&
+                    serial.CheckScoutScratch(true).Batches==0 && serial.PreparedMarchWork.Used==0,
+                    "Missing scout batch, route consumption, revision or serial control");
+                Console.WriteLine($"Scout batches={work.Batches} hints={work.Hints} revised={work.Revisions} used={routes.Used}");
+                var history=log.Capture();
+                history.Verify();
+                reference.Capture().Verify();
+                var cursor=history.Open(game.Tick);
+                cursor.Seek(first);
+                Require(cursor.Game.SaveState().SequenceEqual(moved!),"Scout seek lost first movement");
+                cursor.Seek(game.Tick);
+                Require(cursor.Game.SaveState().SequenceEqual(game.SaveState()),"Scout seek lost live sight edits");
+            }
+            Require(allocator.Storage.Live==0,"Native scout storage survived its owner");
+        }
+
         internal static void ControllerInputs()
         {
             static void Compare(Duel source,bool reverse,int workers,bool invert,bool fail=false)
@@ -336,8 +425,7 @@ namespace Crossing
                     {
                         var a=log.Input(i);
                         var b=reference.Input(i);
-                        Require(a.Tick==b.Tick && a.Seat==b.Seat && a.Origin==b.Origin && a.Accepted==b.Accepted &&
-                            a.Order.Equals(b.Order) && (a.Data??Array.Empty<byte>()).SequenceEqual(b.Data??Array.Empty<byte>()),
+                        Require(SameReceipt(a,b),
                             $"Controller command, refusal or memory changed at input {i}");
                         if(a.Origin==InputOrigin.Decision) decisions++;
                         if(a.Accepted && a.Origin==InputOrigin.Controller && a.Order.Action==Maneuver.Attack) attacks++;
@@ -367,6 +455,7 @@ namespace Crossing
             PatrolContact(patrol,0);
             Compare(patrol,false,2,true,true);
             patrol.CheckControllerReacquisition(0,home);
+            ScoutCommandBatches();
             Console.WriteLine("PASS committed controller inputs, private references, ordered attacks, memory and replay");
         }
     }

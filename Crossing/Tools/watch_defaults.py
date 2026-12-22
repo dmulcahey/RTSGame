@@ -363,6 +363,52 @@ def _candidate_batches(row):
     return batch
 
 
+WINDOW_COUNTS = "calls rows burstCalls burstRows vectorRows scalarRows checkedRows"
+WINDOW_VECTOR_WIDTH = 128 // 32  # Vector128<int>.Count
+
+
+def _candidate_windows(window, serial, host):
+    _candidate_counts(window, WINDOW_COUNTS)
+    require(type(serial) is bool and type(host) is bool and window.get("serial") is serial
+            and window.get("ready") is (not serial and not host) and window.get("failed") is False,
+            "Wrong sight window execution mode")
+    calls, rows = window["calls"], window["rows"]
+    burst, vector, scalar = window["burstRows"], window["vectorRows"], window["scalarRows"]
+    require(bool(calls) == bool(rows) and calls <= rows == burst + vector + scalar
+            and burst == CANDIDATE_WIDTH * window["burstCalls"] and window["checkedRows"] == burst + vector
+            and (not burst or window["ready"]) and (not vector or host and not serial)
+            and vector % WINDOW_VECTOR_WIDTH == 0, "Inconsistent sight window counts")
+    # Each nonempty range has at most one short tail. Calls without
+    # a full block consume at least one of those scalar rows.
+    if window["ready"] or vector:
+        width = WINDOW_VECTOR_WIDTH if host else CANDIDATE_WIDTH
+        require(scalar <= (width - 1) * calls and calls <= scalar + (burst + vector) // width,
+                "Impossible sight window tails")
+    return window
+
+
+def native_candidate_windows(text, serial, *, host=False):
+    """Read one process total. A valid idle or scalar run proves no acceleration."""
+    window, = probes(text, "Candidate windows ", "serial ready failed " + WINDOW_COUNTS)
+    numbers(window, WINDOW_COUNTS.split())
+    for key in ("serial", "ready", "failed"):
+        require(window[key] in ("True", "False"), "Invalid sight window flag")
+        window[key] = window[key] == "True"
+    return _candidate_windows(window, serial, host)
+
+
+def require_candidate_windows(native, *, expected_rows=None):
+    """Require live, verified Burst output independently of sight-mask consumption."""
+    row = native.get("candidates")
+    _candidate_words(row, False)
+    _candidate_batches(row)
+    window = _candidate_windows(row.get("windows"), False, False)
+    require(window["burstRows"] > 0, "No compiled sight windows")
+    if expected_rows is not None:
+        require(type(expected_rows) is int and window["rows"] == expected_rows,
+                "Sight window rows disagree with the requested ranges")
+
+
 def native_candidates(text, serial):
     ready, = probes(text, "Candidate processor Burst ", "ready")
     row, = probes(text, "candidate ", "serial failed " + CANDIDATE_WORDS)
@@ -377,6 +423,9 @@ def native_candidates(text, serial):
         numbers(batch, CANDIDATE_BATCHES.split())
         row["batches"] = batch
         _candidate_batches(row)
+    if re.search(r"^Candidate windows\b", text, re.M):
+        require("batches" in row, "Missing candidate batches alongside sight windows")
+        row["windows"] = native_candidate_windows(text, serial)
     return row
 
 
@@ -460,7 +509,8 @@ def native_traces(text, overrides, cycles):
     if candidates == "1":
         result["candidates"] = native_candidates(text, serial == "1")
     else:
-        require(not re.search(r"^(?:candidate |Candidate processor Burst |Candidate batches\b)", text, re.M), "Unrequested candidate trace")
+        require(not re.search(r"^(?:candidate |Candidate processor Burst |Candidate (?:batches|windows)\b)", text, re.M),
+                "Unrequested candidate trace")
     if projection in ("1", "managed"):
         result["projection"] = native_projection(text, projection)
     else:

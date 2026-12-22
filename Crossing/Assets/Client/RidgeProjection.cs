@@ -530,15 +530,17 @@ namespace Crossing
 #endif
 
         internal RidgeWalkerCompute.Input GpuInput(in RidgePresentationFrame sample,int index,
-                                                   in RidgeActorKey actor,bool promoted)
+                                                   in RidgeActorKey actor,bool detail,out bool primaryColor,out Bounds bounds)
         {
             if (actor.Kind != Hull.Worker || actor.Host != 0 || actor.Slot != 0)
                 throw new ArgumentException("Only unmounted workers enter the indirect stream.");
             var primary = Read(sample,index,actor,false);
             var reflected = reflecting ? Read(sample,index,actor,true) : default;
             var row = rows[index];
-            return new RidgeWalkerCompute.Input(actor,row.Bounds,row.Breadth,row.Policy.Count,row.Policy.Shadow,
-                row.Direct,row.Mirror,primary,reflected,promoted);
+            bounds = row.Bounds;
+            primaryColor = primary.Pass is Pass.Color or Pass.Inspection;
+            return new RidgeWalkerCompute.Input(actor,bounds,row.Breadth,row.Policy.Count,row.Policy.Shadow,
+                row.Direct,row.Mirror,primary,reflected,detail);
         }
 
         internal void Clear()

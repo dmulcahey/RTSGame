@@ -69,13 +69,190 @@ namespace Crossing
                 return RouteResult(u,RidgeRouteSignal.DestinationInvalid,false);
             if (u.TargetX == x && u.TargetY == y && (u.Path?.Count > 0 || Distance2(u, x, y) < .000001))
                 return RouteResult(u,RidgeRouteSignal.Cached,true);
-            var route = FieldRoute(u, x, y);
-            if (route == null) return RouteResult(u,RidgeRouteSignal.Failed,false);
-            u.SetPath(route);
+            if(!Navigation.Marches.Install(this,u.Id,x,y,out bool success))
+            {
+                var route = FieldRoute(u, x, y);
+                if (route == null) return RouteResult(u,RidgeRouteSignal.Failed,false);
+                u.SetPath(route);
+            }
+            else if(!success) return RouteResult(u,RidgeRouteSignal.Failed,false);
             u.TargetX = x;
             u.TargetY = y;
             u.Retry = u.Stalled = u.AvoidId = u.Turn = 0;
             return RouteResult(u,RidgeRouteSignal.Planned,true);
+        }
+
+        // Hints can be missing, stale or refused. Only the normal command
+        // path owns validation, application, observations and recording.
+        internal void BeginPreparedMarch(int seat,ReadOnlySpan<Directive> hints) =>
+            Navigation.Marches.Begin(this,seat,hints);
+        internal void EndPreparedMarch() => Navigation.Marches.End();
+
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+        public struct MarchWork
+        {
+            public long Hints,Groups,Prepared,Guides,Guided,Scans,ReverseRows,Turns,Used,Stale;
+        }
+        public MarchWork PreparedMarchWork => Navigation.Marches.Work;
+#endif
+
+        // One private seat and immutable authorized map per lease. Numeric
+        // request and output ranges borrow the host's typed phase storage.
+        // Only the issuer reads the completed cut, in original command order.
+        internal sealed class RouteBatch
+        {
+            private struct Request
+            {
+                internal int Slot,X,Y,Next,GroupSize,Offset,Count;
+                internal ulong Generation;
+                internal Hull Kind;
+                internal OrderFlags Flags;
+                internal double SX,SY;
+            }
+            private readonly PhaseColumn<Request> requests=new(ColumnUse.Routing);
+            private readonly PhaseColumn<(int X,int Y)> turns=new(ColumnUse.Routing);
+            private readonly Dictionary<(int X,int Y,int Wall),int> groups=new();
+            private readonly Dictionary<int,int> actors=new();
+            private RidgeMap? layer;
+            private int seat,tick;
+            private bool open,ready;
+            private readonly Stack<(int X,int Y)> working=new();
+            internal Stack<(int X,int Y)> Working=>open && !ready ? working :
+                throw new InvalidOperationException("March scratch retired.");
+            internal int Remaining,Samples;
+            internal long Forward;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+            internal MarchWork Work;
+#endif
+            internal void Guided(bool built,int nodes)
+            {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                Work.Guided++;
+                if(built) { Work.Guides++; Work.ReverseRows+=(long)nodes*nodes; }
+#endif
+            }
+
+            internal void Charge(int scans)
+            {
+                Forward+=scans;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                Work.Scans+=scans;
+#endif
+            }
+
+            internal void Begin(Duel game,int owner,ReadOnlySpan<Directive> hints)
+            {
+                if(open) throw new InvalidOperationException("March preparation already leased.");
+                open=true;
+                try
+                {
+                    if(hints.Length<2 || !game.Player(owner) || !game.layout.WorldScale) return;
+                    seat=owner;
+                    tick=game.Tick;
+                    var map=game.TravelFor(owner);
+                    layer=map;
+                    var rows=requests.Reserve(game,hints.Length);
+                    int count=0;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    Work.Hints+=hints.Length;
+#endif
+                    foreach(var order in hints)
+                    {
+                        if(order.Action!=Maneuver.March || (order.Flags&OrderFlags.Append)!=0 ||
+                           !map.Contains(order.X,order.Y) || actors.ContainsKey(order.Unit)) continue;
+                        var u=game.Find(order.Unit);
+                        if(u==null || u.Seat!=owner || u.Health<=0 || u.Speed<=0 || !RidgeStats.Mobile(u.Kind) ||
+                           RidgeStats.Marine(u.Kind) || RidgeConvoy.Large(u.Kind)) continue;
+                        // Keep the directional crossing planner and a worker's
+                        // private warning exception on their original paths.
+                        double sx=u.X,sy=u.Y;
+                        if(!map.FreeSpans && CrossingDirection(sx,order.X)!=0 ||
+                           (order.Flags&OrderFlags.Direct)==0 && game.PassagePlan(owner,sx,sy)!=map) continue;
+                        var key=(order.X,order.Y,map.Scale.Wall(u.Kind));
+                        bool found=groups.TryGetValue(key,out int prev);
+                        rows[count]=new Request { Slot=u.Key.Slot,Generation=u.Generation,Kind=u.Kind,Flags=order.Flags,
+                            SX=sx,SY=sy,X=order.X,Y=order.Y,Next=found ? prev : -1,
+                            GroupSize=found ? rows[prev].GroupSize+1 : 1 };
+                        actors.Add(u.Id,count);
+                        groups[key]=count++;
+                    }
+                    int used=0;
+                    foreach(var group in groups)
+                    {
+                        int head=group.Value;
+                        if(rows[head].GroupSize<2) continue;
+                        var geometry=map.ConvoyWalls(rows[head].Kind);
+                        int wall=group.Key.Wall;
+                        Remaining=rows[head].GroupSize;
+                        Forward=Samples=0;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                        Work.Groups++;
+#endif
+                        for(int i=head;i>=0;i=rows[i].Next)
+                        {
+                            ref var r=ref rows[i];
+                            var path=Battlefield.Route(r.SX,r.SY,r.X,r.Y,null,map,geometry.Boxes,
+                                halfX:wall,halfY:wall,index:geometry.Index,game:game,batch:this);
+                            Remaining--;
+                            Samples++;
+                            r.Offset=used;
+                            r.Count=path?.Count ?? -1;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                            Work.Prepared++;
+                            Work.Turns+=path?.Count ?? 0;
+#endif
+                            if(path==null) continue;
+                            int required=checked(used+path.Count);
+                            if(used==0 || required>turns.Length)
+                                turns.Reserve(game,Math.Max(required,used==0 ? count : checked(used*2)),used);
+                            var dst=turns.Span;
+                            foreach(var p in path) dst[used++]=p;
+                        }
+                    }
+                    ready=true;
+                }
+                catch { End(); throw; }
+            }
+
+            internal bool Install(Duel game,int actor,int x,int y,out bool success)
+            {
+                success=false;
+                if(!ready || game.Phase!=RidgePhase.Command || !actors.TryGetValue(actor,out int i)) return false;
+                ref readonly var r=ref requests.Span[i];
+                if(r.Count==0) return false;
+                var u=game.Find(actor);
+                if(u==null || u.Seat!=seat || u.Key.Slot!=r.Slot || u.Generation!=r.Generation || u.Kind!=r.Kind ||
+                   tick!=game.Tick || u.Flags!=r.Flags || r.X!=x || r.Y!=y ||
+                   u.X!=r.SX || u.Y!=r.SY || game.PassagePlan(u,u.X,u.Y)!=layer)
+                {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    Work.Stale++;
+#endif
+                    return false;
+                }
+                actors.Remove(actor);
+                success=r.Count>0;
+                if(success) u.SetPreparedPath(turns.Span.Slice(r.Offset,r.Count));
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                Work.Used++;
+#endif
+                return true;
+            }
+
+            internal void End()
+            {
+                ready=open=false;
+                layer=null;
+                actors.Clear();
+                groups.Clear();
+                working.Clear();
+            }
+        }
+
+        private static int CrossingDirection(double sx,int x)
+        {
+            const int centre=RidgeLayout.OriginX,bank=RidgeLayout.Bank;
+            return sx<=centre-bank && x>=centre+bank ? 1 : sx>=centre+bank && x<=centre-bank ? -1 : 0;
         }
 
         // Never direct a new trip into a known collapse warning. A unit already
@@ -110,8 +287,7 @@ namespace Crossing
         {
             const int centre = RidgeLayout.OriginX, bank = RidgeLayout.Bank;
             const int laneEnd = bank - 3000;
-            int dir = sx <= centre - bank && x >= centre + bank ? 1 :
-                sx >= centre + bank && x <= centre - bank ? -1 : 0;
+            int dir = CrossingDirection(sx,x);
             if (dir == 0 || map.FreeSpans || map.Wilds && RidgeConvoy.Clear(map,kind,sx,sy,x,y))
                 return RidgeConvoy.Plan(game,map,kind,sx,sy,x,y);
             if (map.OpenMask == 0) return null;

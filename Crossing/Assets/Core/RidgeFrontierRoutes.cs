@@ -106,7 +106,7 @@ namespace Crossing
             internal Survey(RidgeMap layout,RidgeConfig config,int bank,int hostiles,DuelView.ContactList units)
             { Layout=layout; Config=config; Bank=bank; Hostiles=hostiles; Units=units; }
             internal Survey(DuelView v):this(v.Layout,v.Config,v.BankOf(v.Seat),v.HostileMask,v.Units) { }
-            internal bool Safe(int speed,double x,double y,Stack<(int X,int Y)> path) =>
+            internal bool Safe(int speed,double x,double y,RouteSteps path) =>
                 FrontierCampus.Safe(Layout,Config,Hostiles,Units,speed,x,y,path);
         }
 
@@ -114,7 +114,7 @@ namespace Crossing
             new Survey(view).Safe(speed,x,y,path);
 
         internal static bool Safe(RidgeMap layout,RidgeConfig config,int hostiles,DuelView.ContactList contacts,
-            int speed,double x,double y,Stack<(int X,int Y)> path,Duel? harvest=null)
+            int speed,double x,double y,RouteSteps path,Duel? harvest=null)
         {
             foreach(var p in path)
             {

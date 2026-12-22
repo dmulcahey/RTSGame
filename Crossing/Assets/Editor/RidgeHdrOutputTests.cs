@@ -95,7 +95,7 @@ namespace Crossing.Editor
         {
             var linear = Read(graded);
             Require(linear[0].r < linear[1].r && linear[1].r < linear[2].r && linear[2].r < linear[3].r,
-                "SDR ramp did not survive ACES.");
+                $"SDR ramp did not survive ACES ({linear[0].r},{linear[1].r},{linear[2].r},{linear[3].r}).");
             GL.sRGBWrite = true;
             Graphics.Blit(graded, srgb);
             GL.sRGBWrite = false;
@@ -154,6 +154,8 @@ namespace Crossing.Editor
             var objects = new List<Object>();
             T Own<T>(T resource) where T : Object { objects.Add(resource); return resource; }
             var previous = RenderTexture.active;
+            int scaleId = Shader.PropertyToID("_RTHandleScale");
+            var previousScale = Shader.GetGlobalVector(scaleId);
             bool asynchronous = ShaderUtil.allowAsyncCompilation, write = GL.sRGBWrite;
             try
             {
@@ -192,6 +194,15 @@ namespace Crossing.Editor
                 final.EnableKeyword("_HDR_OVERLAY");
                 SetGrade(build,post,grade,Own(ScriptableObject.CreateInstance<ColorCurves>()),lut);
                 Draw(build,source,lut);
+                // UberPost clamps against the last camera's RTHandle scale.
+                // A standalone editor has no camera. Show that an empty
+                // viewport loses the ramp, then cover our full target.
+                Shader.SetGlobalVector(scaleId, Vector4.zero);
+                Draw(post,scene,graded);
+                var clipped = Read(graded);
+                Require(clipped[0].r == clipped[3].r, "An empty viewport retained the ramp.");
+                Debug.Log($"HDR CONTROL priorScale={previousScale} empty={clipped[0].r},{clipped[3].r}");
+                Shader.SetGlobalVector(scaleId, Vector4.one);
                 Draw(post,scene,graded);
                 Export(graded,export);
 
@@ -241,6 +252,7 @@ namespace Crossing.Editor
             }
             finally
             {
+                Shader.SetGlobalVector(scaleId, previousScale);
                 RenderTexture.active = previous;
                 GL.sRGBWrite = write;
                 ShaderUtil.allowAsyncCompilation = asynchronous;

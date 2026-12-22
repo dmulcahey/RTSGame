@@ -4,6 +4,12 @@ using System.Linq;
 
 namespace Crossing
 {
+    public sealed partial class Duel
+    {
+        // A negotiated load is not yet cargo. It must survive until the final tick.
+        internal int ScopedGatherLoad(int worker) => Find(worker)!.GatherLoad;
+    }
+
     public static partial class DuelChecks
     {
         private static void ChangeActor(Duel d, int id, string key, int value)
@@ -79,7 +85,148 @@ namespace Crossing
             }
             FutureQueue();
             ScopedDonor();
+            LiveHarvestTerms();
+            LiveScoutSight();
             Console.WriteLine("PASS personal wounded worker, shelter, type reset, competitive denial, future quote order and retained donor identity");
+        }
+
+        private static void LiveHarvestTerms()
+        {
+            int opening=GridField("startAlloy");
+            var limits=RidgeConfig.WorldSetting(opening);
+            foreach(int amount in new[]{limits.Min,limits.Max})
+            {
+                var fresh=CapacityGame(CapacityRules((limits.Key,amount)));
+                using var journal=Scenario.Record(fresh);
+                CapacityStart(fresh);
+                var initial=MatchRecording.Fingerprint(fresh);
+                Require(fresh.View(0).Stock==amount && fresh.View(1).Stock==amount &&
+                    !fresh.Apply(0,new Directive(Maneuver.Tune,opening,limits.Initial,fresh.ConfigRevision)) &&
+                    initial.SequenceEqual(MatchRecording.Fingerprint(fresh)),"Opening stock changed after admission");
+            }
+
+            var game=CapacityGame();
+            using var record=Scenario.Record(game);
+            CapacityStart(game);
+            var start=game.View(0);
+            int worker=Own(game,0,Hull.Worker).Id, node=RidgeLayout.HomeNode(start.HomePad);
+            var fields=new[]{"gatherTicks","alloyLoad","gatherPercent","yieldPercent"}.Select(GridField).ToArray();
+            void Begin(RidgeConfig? stale=null)
+            {
+                Order(game,0,Maneuver.Gather,worker,node);
+                Until(game,game.Config.GatherTicks,()=>Actor(game,0,worker).WorkTicks>0,"Home pickup");
+                var actor=ShelterPacket(game,0).ReportedContact(worker)!;
+                bool Matches(RidgeConfig cfg) => actor.WorkTicks==cfg.GatherTicks-1 &&
+                    game.ScopedGatherLoad(worker)==cfg.Load(false);
+                Require(Matches(game.Config) && (stale==null || !Matches(stale)) && actor.Cargo==0,
+                    $"Stale extraction terms at revision {game.ConfigRevision}");
+            }
+            void Change(Func<RidgeSetting,int> value,bool restart)
+            {
+                var prior=game.Config;
+                foreach(int field in fields)
+                    Adjust(game,field,value(RidgeConfig.WorldSetting(field).AtScale(game.Scale.Profile)));
+                Require(Actor(game,0,worker).WorkTicks==prior.GatherTicks-1 &&
+                    game.ScopedGatherLoad(worker)==prior.Load(false),"Live edit rewrote committed work");
+                if(!restart) return;
+                Order(game,0,Maneuver.Stop,worker);
+                Begin(prior);
+            }
+
+            Begin();
+            Change(f=>f.Max,true);
+            int timer=GridField("gatherTicks"), revision=game.ConfigRevision;
+            var time=RidgeConfig.WorldSetting(timer);
+            var state=MatchRecording.Fingerprint(game);
+            Require(!game.Apply(0,new Directive(Maneuver.Tune,timer,time.Min,revision-1)) &&
+                !game.Apply(0,new Directive(Maneuver.Tune,timer,time.Max+time.Step,revision)) &&
+                state.SequenceEqual(MatchRecording.Fingerprint(game)),"Invalid edit disturbed an active extraction");
+            Change(f=>f.Min,true);
+            int duration=game.Config.GatherTicks, load=game.Config.Load(false);
+            Change(f=>start.Config[GridField(f.Key)],false);
+            Advance(game,duration-1);
+            var end=ShelterPacket(game,0);
+            Require(end.Config.Equals(start.Config) && end.Stock==start.Config.StartAlloy &&
+                end.ReportedContact(worker)!.Cargo==load && game.ScopedGatherLoad(worker)==0 &&
+                end.Remaining[node]==start.Remaining[node]-load && game.View(1).Stock==start.Stock,
+                "Restored rules repriced the active load, paid early or changed rival stock");
+            CapacityReplay(record,game);
+            Console.WriteLine("PASS fresh opening budgets and default, maximum, minimum and restored extraction contracts");
+        }
+
+        private static void LiveScoutSight()
+        {
+            int field=GridField("Scout.sightMm");
+            var rules=CapacityRules(("fog",1),("weatherTicks",0),("highSight",0),
+                ("sightPercent",RidgeConfig.WorldSetting(GridField("sightPercent")).Min));
+            var game=CapacityGame(rules);
+            using var record=Scenario.Record(game);
+            CapacityStart(game);
+            game.StageSensorReserve();
+            var limit=RidgeConfig.WorldSetting(field).AtScale(game.Scale.Profile);
+            Require(rules.TrySet(field,limit.Max,out var raised),"Missing scout sight ceiling");
+            int gap=(rules.Sight(Hull.Scout)+raised.Sight(Hull.Scout))/2;
+            var lot=ScaleLot(game,Hull.Depot,gap);
+            // Neither actor is armed. Hold fire is not a legal owner order for either.
+            int house=game.StageScaleActor(1,Hull.Depot,(lot.X,lot.Y));
+            int eye=game.StageScaleActor(0,Hull.Scout,lot.ToWorld(-lot.LocalHalfX-gap,0));
+            int gun=Own(game,0,Hull.Patrol).Id;
+            var attack=new Directive(Maneuver.Attack,gun,house);
+            Order(game,0,Maneuver.Pause,1);
+            var publish=game.NetworkPublisher();
+            int tick=game.Tick;
+            var cuts=new System.Collections.Generic.List<(int Applied,byte[] State,byte[] Packet)>();
+            // Read held and current generations with the same membership test.
+            bool Sees(DuelView view) => view.ReportedContact(house)!=null;
+            DuelView Check(bool live)
+            {
+                var cut=publish(game.Participants.All);
+                var owner=cut.View(0);
+                var scan=CompareSensors(game,0);
+                game.CheckKnowledgeRows();
+                Require(game.Tick==tick && owner.Config.Equals(game.Config) && Sees(owner)==live &&
+                    Sees(scan)==live && (RidgeAdvance.Sight(owner,owner.ReportedContact(eye)!)>=gap)==live &&
+                    Sees(cut.View(1)) && game.Apply(0,attack)==live,
+                    $"Stale private sight or command at revision {game.ConfigRevision}");
+                var packet=SeatPacket(game.View(0),out var decoded);
+                Require(Sees(decoded)==live && decoded.ReportedContact(gun)!.AttackId==(live?house:-1),
+                    "Lost focus or retained a hidden target");
+                cuts.Add((record.InputCount,MatchRecording.Fingerprint(game),packet));
+                return owner;
+            }
+            var missed=Check(false);
+            Adjust(game,field,limit.Max);
+            var exposed=Check(true);
+            int revision=game.ConfigRevision;
+            var state=MatchRecording.Fingerprint(game);
+            Require(!game.Apply(0,new Directive(Maneuver.Tune,field,limit.Min,revision-1)) &&
+                !game.Apply(1,new Directive(Maneuver.Tune,field,limit.Min,revision)) &&
+                !game.Apply(0,new Directive(Maneuver.Tune,field,limit.Max+limit.Step,revision)) &&
+                !game.Apply(0,new Directive(Maneuver.TuneFuture,field,limit.Min,revision)) &&
+                !game.Apply(0,new Directive(Maneuver.TuneActor,eye,RidgeScope.Pack(field,limit.Min),revision)) &&
+                state.SequenceEqual(MatchRecording.Fingerprint(game)),"Invalid sight edit changed authority");
+            Adjust(game,field,limit.Min);
+            var lost=Check(false);
+            Adjust(game,field,limit.Max);
+            var reacquired=Check(true);
+            Require(!exposed.ReportedContact(house)!.SameSighting(reacquired.ReportedContact(house)),
+                "A private sighting spanned an intervening loss at the same tick");
+            Adjust(game,field,rules[field]);
+            Check(false);
+            Require(!Sees(missed) && Sees(exposed) && !Sees(lost) &&
+                !missed.Layout.Structures.Any(s=>s.Id==house) && lost.Layout.Structures.Any(s=>s.Id==house),
+                "A retained report changed, or the hidden building lost its authorized history");
+            var history=record.Capture();
+            history.Verify();
+            var cursor=history.Open(tick,cuts[0].Applied);
+            foreach(var cut in cuts.Concat(cuts.AsEnumerable().Reverse()))
+            {
+                cursor.Seek(tick,cut.Applied);
+                Require(cut.State.SequenceEqual(MatchRecording.Fingerprint(cursor.Game)) &&
+                    cut.Packet.SequenceEqual(SeatPacket(cursor.Game.View(0))),
+                    $"Paused sight diverged at input {cut.Applied}");
+            }
+            Console.WriteLine("PASS paused scout sight, direct scan, private host cuts, focus, rejection and rewind");
         }
 
         private static void FutureQueue()

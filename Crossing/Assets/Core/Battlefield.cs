@@ -202,6 +202,7 @@ namespace Crossing
 
         internal sealed class RouteStorage
         {
+            internal readonly Duel.RouteBatch Marches=new();
             internal readonly CornerRows[] Tables=new CornerRows[CornerRows.Tables];
             internal readonly Duel.RouteColumn<Corner> Search=new();
             internal readonly Duel.RouteColumn<uint> Closed=new(bits:true);
@@ -277,6 +278,7 @@ namespace Crossing
 
         static partial void RouteWork(bool reusedEdge);
         static partial void RoutePass(bool limited, int candidates);
+        static partial void ForwardScans(int scans);
         static partial void RouteCopied();
         static partial void RestoredCorners();
         static partial void RouteGuided(bool built);
@@ -537,7 +539,8 @@ namespace Crossing
         internal static Stack<(int X, int Y)>? Route(double x, double y, int tx, int ty,
             List<(int L, int T, int R, int B)>? parked, RidgeMap? survey,
             (int L,int T,int R,int B)[] geometry, RidgeCoast? sea = null,
-            int halfX=-1,int halfY=-1,RidgeSite[]? piers=null,WallIndex? index=null,Duel? game=null)
+            int halfX=-1,int halfY=-1,RidgeSite[]? piers=null,WallIndex? index=null,Duel? game=null,
+            Duel.RouteBatch? batch=null)
         {
             if (survey == null && sea == null) throw new ArgumentNullException(nameof(survey));
             var oriented=halfX>=0 && halfY>=0 && survey?.WorldScale==true && sea==null ? survey : null;
@@ -552,7 +555,10 @@ namespace Crossing
                 parked.CopyTo(combined, walls.Length);
                 walls = combined;
             }
-            var route = new Stack<(int, int)>();
+            // A batch copies every completed path into its private output
+            // range before the next search. Detached callers own their result.
+            var route = batch?.Working ?? new Stack<(int, int)>();
+            route.Clear();
             route.Push((tx, ty));
             bool Free(double ax,double ay,double bx,double by)
             {
@@ -679,9 +685,16 @@ namespace Crossing
                     shared=cache.Destination??=new SharedDestination();
                     shared.Reset(tx,ty,walls.AsSpan(fixedWalls));
                 }
-                if(shared.Scans>=points.Length*points.Length)
+                // With a known same-goal group, even the next requests at
+                // the observed average cost can pay for all N squared rows.
+                // A miss on the estimate only changes work, never eligibility.
+                long projected=batch==null || batch.Samples==0 ? 0 :
+                    batch.Forward*batch.Remaining/batch.Samples;
+                if(shared.Guided || shared.Scans>=points.Length*points.Length ||
+                    projected>=points.Length*points.Length)
                 {
                     RouteGuided(!shared.Guided);
+                    batch?.Guided(!shared.Guided,points.Length);
                     if(!shared.Guided)
                     {
                         Distances(points,cache.Distance.Reserve(game,points.Length));
@@ -813,6 +826,8 @@ namespace Crossing
                     x=nodes[from].X; y=nodes[from].Y;
                     source=nodes[from].Row;
                 }
+                ForwardScans(scans);
+                batch?.Charge(scans);
                 if(shared!=null && guide.IsEmpty) shared.Scans+=scans;
                 if(from==0)
                 {

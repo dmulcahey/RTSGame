@@ -99,6 +99,8 @@ namespace Crossing.Editor
                 var x = new float[] { 0,32,6,38,16 };
                 var coordinates = new float[2];
                 bool hold = false, retained = false;
+                float fraction=.5f, seconds=0;
+                DuelView? previousReport=null;
                 company.InspectMetal = (draw,mesh,rows,visible,commands,index,count) =>
                 {
                     if (hold && index == 0) held.Enqueue(company.HoldMetalInspection());
@@ -122,8 +124,8 @@ namespace Crossing.Editor
                         int id = (int)poses[0].State.w+1;
                         visible.GetData(coordinates,0,positions+2*(int)ids[0],2);
                         var row=poses[0];
-                        Check(row.WorldX.w==x[id-1]-1 && row.NormalX.w==x[id-1]+1 &&
-                            row.WorldZ.w==-1 && row.NormalZ.w==3 && row.NormalY.w==.5f &&
+                        Check(row.WorldX.w==x[id-1]-2*fraction && row.NormalX.w==x[id-1]+2*(1-fraction) &&
+                            row.WorldZ.w==1-4*fraction && row.NormalZ.w==1+4*(1-fraction) && row.NormalY.w==fraction &&
                             coordinates[0]==x[id-1] && coordinates[1]==1,
                             "A primary, reflection or shadow bin missed the shared GPU position.");
                         Check(seen.Add((id,reflection,caster)),"Repeated worker in one pass.");
@@ -136,26 +138,33 @@ namespace Crossing.Editor
                 };
                 ulong sequence = 0;
                 void Present(bool previous,int seat = 0,int viewer = 0,bool reorder = false,bool fallback = false,
-                    bool mixed = false)
+                    bool mixed = false,bool repeat = false,bool freeze = false,bool turn = false)
                 {
                     retained = previous;
                     seen.Clear();
                     cpu = 0;
-                    var units = new Contact[5];
-                    for (int i = 0; i < units.Length; i++)
-                        units[i] = new Contact { Id=i+1,Kind=Hull.Worker,Health=1,Maximum=1,Sighting=1,
-                            Seat=i == 0 ? seat : i % 2 };
-                    var report = new DuelView { Seat=viewer,Units=units }.PairedView(Side.Custodians,
-                        mixed ? Side.FarShore : Side.Custodians);
+                    if (!repeat)
+                    {
+                        var contacts = new Contact[5];
+                        for (int i = 0; i < contacts.Length; i++)
+                            contacts[i] = new Contact { Id=i+1,Kind=Hull.Worker,Health=1,Maximum=1,Sighting=1,
+                                Seat=i == 0 ? seat : i % 2 };
+                        previousReport = new DuelView { Seat=viewer,Units=contacts }.PairedView(Side.Custodians,
+                            mixed ? Side.FarShore : Side.Custodians);
+                    }
+                    var report=previousReport!;
+                    var units=report.Units;
                     company.InspectionFrame++;
-                    var sample=new RidgePresentationFrame(report,++sequence,1,sequence,1);
+                    if (!freeze) seconds++;
+                    var sample=new RidgePresentationFrame(report,++sequence,1,seconds,freeze ? 0 : 1);
                     company.Begin(main,mirror,sample);
                     for (int i = 0; i < units.Length; i++)
                     {
                         int j = reorder ? units.Length-1-i : i;
                         Vector3 current=new(x[j],0,1), delta=new(1,0,2);
-                        company.Add(new RidgeActorKey(report,units[j]),current,Quaternion.identity,i,1,Vector4.one,false,
-                            interpolation:new RidgeMotion.Interval(current-delta,current+delta,.5f));
+                        var heading=turn && j==0 ? Quaternion.Euler(0,10,0) : Quaternion.identity;
+                        company.Add(new RidgeActorKey(report,units[j]),current,heading,i,1,Vector4.one,false,
+                            interpolation:new RidgeMotion.Interval(current-delta*(2*fraction),current+delta*(2*(1-fraction)),fraction));
                     }
                     company.Draw();
                     Reject<InvalidOperationException>(()=>company.Begin(main,mirror,sample));
@@ -164,8 +173,9 @@ namespace Crossing.Editor
                         Check(seen.Count == 0 && cpu == 4,"Busy page partially dispatched or dropped a draw.");
                         return;
                     }
-                    Check(cpu == 0 && seen.SetEquals(new[] { (1,false,false),(2,true,false),
-                        (3,false,true),(4,true,true) }),"Primary, reflected or caster coverage changed.");
+                    Check(cpu == 0 && seen.SetEquals(mirror.enabled ?
+                        new[] { (1,false,false),(2,true,false),(3,false,true),(4,true,true) } :
+                        new[] { (1,false,false),(3,false,true) }),"Primary, reflected or caster coverage changed.");
                 }
 
                 Present(false);
@@ -174,8 +184,50 @@ namespace Crossing.Editor
                     native.NativeDirtyRows==native.NativeRows && native.NativeMirrors==2 &&
                     native.DensePublishes==2 && native.SparsePublishes==0 && native.Interpolated==5,
                     "The sweep and pose columns did not both reach Metal.");
+                // Same report, first motion history, then two identical input tables.
+                Present(true,repeat:true,freeze:true);
+                var firstHistory=company.Metal;
+                Check(firstHistory.RepeatedFrames==1 && firstHistory.RepeatedPoseBytes>0 &&
+                    firstHistory.RepeatedPoseBytes+firstHistory.RepeatedSweepBytes==firstHistory.BytesUploaded-native.BytesUploaded,
+                    "New motion history on the same report did not reach Metal.");
+                Present(true,repeat:true,freeze:true);
+                var stable=company.Metal;
+                Check(stable.RepeatedFrames==2 && stable.RepeatedEnrolled==2*native.Enrolled &&
+                    stable.RepeatedSelections==2*native.NativeSelections && stable.RepeatedInterpolated==2*native.Interpolated &&
+                    stable.RepeatedInversesReused==stable.RepeatedEnrolled &&
+                    stable.RepeatedStablePublishes-firstHistory.RepeatedStablePublishes==2 &&
+                    stable.BytesUploaded==firstHistory.BytesUploaded && stable.Dispatches>firstHistory.Dispatches,
+                    "Stable inputs were uploaded again or suppressed the draws.");
+                // Independently vary interpolation, camera membership and history time.
+                fraction=.25f;
+                Present(true,repeat:true,freeze:true);
+                var moving=company.Metal;
+                Check(moving.RepeatedPoseBytes-stable.RepeatedPoseBytes==native.Enrolled*RidgeMetalPose.Bytes &&
+                    moving.RepeatedSweepBytes==stable.RepeatedSweepBytes,
+                    "Changed interpolation missed a pose or dirtied the static sweep.");
+                mirror.enabled=false;
+                Present(true,repeat:true,freeze:true);
+                Check(company.Metal.RepeatedSweepBytes>moving.RepeatedSweepBytes,
+                    "Disabling reflection inherited a previous camera selection.");
+                mirror.enabled=true;
+                fraction=.5f;
+                Present(true,repeat:true);
+                var advancing=company.Metal;
+                Present(true,repeat:true);
+                Check(company.Metal.RepeatedPoseBytes>advancing.RepeatedPoseBytes,
+                    "Motion time stopped advancing on a repeated report.");
+                var straight=company.Metal;
+                Present(true,repeat:true,turn:true);
+                Check(company.Metal.RepeatedInversesReused-straight.RepeatedInversesReused==native.Enrolled-1,
+                    "A turn reused its previous normal matrix.");
+                var turned=company.Metal;
+                Present(true,repeat:true,reorder:true);
+                Check(company.Metal.RepeatedInversesReused-turned.RepeatedInversesReused==1,
+                    "The reversed five-row roster reused another actor's slot.");
+                long repeats=company.Metal.RepeatedFrames;
                 Present(true,reorder:true);
                 Present(false,seat:1);
+                Check(company.Metal.RepeatedFrames==repeats,"A same-tick replacement was mistaken for the same report.");
                 Present(false,mixed:true);
                 Present(true,mixed:true,reorder:true);
                 Present(false,seat:1,viewer:1);
@@ -183,15 +235,26 @@ namespace Crossing.Editor
                 int depth = company.MetalDepth;
                 for (int i = 0; i < depth; i++) Present(true,seat:1,viewer:1);
                 hold = false;
-                Present(true,seat:1,viewer:1,fallback:true);
-                Check(held.Count == depth && company.Metal.Busy > 0,"No table pressure reached.");
+                var full=company.Metal;
+                Present(true,seat:1,viewer:1,fallback:true,repeat:true);
+                Check(held.Count == depth && company.Metal.Busy > 0 &&
+                    company.Metal.RepeatedFallbacks==full.RepeatedFallbacks+1 &&
+                    company.Metal.RepeatedFrames==full.RepeatedFrames && company.Metal.BytesUploaded==full.BytesUploaded,
+                    "Busy fallback was counted as repeated GPU work.");
                 held.Dequeue()(false);
-                Present(true,seat:1,viewer:1);
+                Present(true,repeat:true);
+                Check(company.Metal.RepeatedInversesReused==full.RepeatedInversesReused,
+                    "A busy frame supplied a stale inverse after recovery.");
                 company.ReclaimMetal();
                 while (held.Count != 0) held.Dequeue()(false);
                 Check(company.Metal.Pending == 0 && company.Metal.NativeMirrors==company.Metal.ReleasedMirrors,
                     "A released holder still owns graphics or native storage.");
-                Present(true,seat:1,viewer:1);
+                var reclaimed=company.Metal;
+                Present(true,repeat:true);
+                Check(company.Metal.RepeatedInversesReused==reclaimed.RepeatedInversesReused &&
+                    company.Metal.RepeatedPoseBytes>reclaimed.RepeatedPoseBytes &&
+                    company.Metal.RepeatedSweepBytes>reclaimed.RepeatedSweepBytes,
+                    "Reclamation retained stale CPU or GPU state.");
                 foreach (var invalid in new[] { new DuelView(),new DuelView
                 {
                     Units = new[] { new Contact { Id=1,Kind=Hull.Worker,Health=1,Seat=0,Sighting=2 } }

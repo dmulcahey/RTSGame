@@ -40,7 +40,21 @@ namespace Crossing
 
             Check(null);
             Check(new());
+            Check(new Stack<(int X,int Y)>(new[]{(2,3)}));
             Check(StagedTurns());
+            var words=StagedTurns().ToArray();
+            source.SetPreparedPath(words);
+            words[0]=default;
+            var saved=source.Path!.ToArray();
+            saved[0]=default;
+            if(!source.Path!.SequenceEqual(StagedTurns())) throw new InvalidOperationException("Route borrowed scratch");
+            var reused=source.Path!;
+            reused.Clear();
+            reused.Push((1,2));
+            reused.Push((3,4));
+            reused.Pop();
+            if(reused.Peek()!=(1,2)) throw new InvalidOperationException("Inline goal overwritten");
+            source.SetPreparedPath(StagedTurns().ToArray());
             var held=target.Path;
             try
             {

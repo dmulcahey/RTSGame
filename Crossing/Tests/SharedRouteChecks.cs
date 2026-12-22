@@ -12,6 +12,48 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal static void PreparedMarchOrders()
+        {
+            // The geometric plan owns no clock. Actual movement must see
+            // current personal and type speed even after planning completes.
+            int speed=GridField("Worker.speedMm");
+            var setting=RidgeConfig.WorldSetting(speed);
+            int custom=setting.Min+setting.Step;
+            var game=CapacityGame(CapacityRules((setting.Key,custom)),survey:RidgeMap.Reference);
+            CapacityStart(game);
+            int a=game.StageScaleActor(0,Hull.Worker,(26000,7000));
+            int b=game.StageScaleActor(0,Hull.Worker,(23000,7000));
+            var orders=new[]{new Directive(Maneuver.March,a,49000,7000),
+                new Directive(Maneuver.March,b,49000,7000)};
+            game.Inherit(true,game.SourceSeed);
+            int start=game.Config[speed];
+            using(var record=Scenario.Record(game,1,1))
+            {
+                game.BeginPreparedMarch(0,orders);
+                try
+                {
+                    ChangeActor(game,a,"Worker.speedMm",setting.Min);
+                    FutureTerm(game,"Worker.speedMm",setting.Max);
+                    foreach(var order in orders) Scenario.Order(game,0,order);
+                }
+                finally { game.EndPreparedMarch(); }
+                Require(game.PreparedMarchWork.Used==orders.Length && Actor(game,0,a).Speed==setting.Min &&
+                    Actor(game,0,b).Speed==start && !game.View(1).Units.Any(c=>c.Id==a && c.ActorStats!=null),
+                    "Prepared route redirected an actor edit, leaked terms or missed its commit");
+                game.Step();
+                Adjust(game,speed,setting.Max);
+                Require(Actor(game,0,a).Speed==setting.Max && Actor(game,0,b).Speed==setting.Max,
+                    "An active march retained stale velocity");
+                game.Step();
+                Adjust(game,speed,start);
+                Require(Actor(game,0,a).Speed==start && Actor(game,0,b).Speed==start,
+                    "Restored velocity missing on an active march");
+                game.Step();
+                CapacityReplay(record,game);
+            }
+            game.CheckRouteLease(orders);
+        }
+
         internal static void BerthOrders()
         {
             var chart=RidgeMap.Generate(68231,true).WithFrontier(true,true).WithWilds().WithCoast();
@@ -59,6 +101,54 @@ namespace Crossing
 
     public sealed partial class Duel
     {
+        internal void CheckRouteLease(Directive[] orders)
+        {
+            foreach(var order in orders) Scenario.Order(this,0,new Directive(Maneuver.Stop,order.Unit));
+            long prepared=PreparedMarchWork.Prepared;
+            BeginPreparedMarch(0,orders.AsSpan(0,1));
+            EndPreparedMarch();
+            Require(PreparedMarchWork.Prepared==prepared,"A singleton allocated a group");
+            using(var held=new Battlefield.RouteStorage.Lease(Navigation))
+                RequireOwnedRoute(()=>BeginPreparedMarch(0,orders),"Prepared march");
+            BeginPreparedMarch(0,orders);
+            try
+            {
+                bool refused=false;
+                try { BeginPreparedMarch(0,orders); }
+                catch(InvalidOperationException) { refused=true; }
+                Require(refused,"Overlapping route batch accepted");
+                var first=orders[0];
+                var u=Find(first.Unit)!;
+                var old=reports[0];
+                var map=TravelFor(0);
+                var site=new RidgeSite(true,u.Id,0,Hull.Tower,(first.X+u.MapX)/2,first.Y,scale:map.Scale);
+                var changed=map.WithSites(map.Structures.Append(site).ToArray(),map.Supports);
+                long stale=PreparedMarchWork.Stale;
+                try
+                {
+                    reports[0]=changed;
+                    var priorPath=FieldRoute(u,first.X,first.Y,map);
+                    var expected=FieldRoute(u,first.X,first.Y,changed);
+                    Require(priorPath!=null && (expected==null || !expected.SequenceEqual(priorPath)),
+                        "Obstruction failed to distinguish the stale route");
+                    Require(Apply(0,first)==(expected!=null) && PreparedMarchWork.Stale==stale+1 &&
+                        (expected==null || u.Path!.SequenceEqual(expected)),
+                        "New obstruction admitted an old turn range");
+                }
+                finally { reports[0]=old; }
+                var b=Find(orders[1].Unit)!;
+                ulong prior=b.Generation;
+                Require(units.Remove(b),"Could not detach march actor");
+                units.Add(b);
+                Require(b.Generation!=prior && Apply(0,orders[1]) && PreparedMarchWork.Stale==stale+2,
+                    "A retired identity reused a prepared route");
+            }
+            finally { EndPreparedMarch(); }
+            Scenario.Order(this,0,new Directive(Maneuver.Stop,orders[0].Unit));
+            long used=PreparedMarchWork.Used;
+            Require(Apply(0,orders[0]) && PreparedMarchWork.Used==used,"Retired march range remained readable");
+        }
+
         private static void RequireOwnedRoute(Action search,string label)
         {
             try { search(); }
@@ -162,6 +252,8 @@ namespace Crossing
             }
         }
 
+        internal (int X,int Y)[] DeliveredTurns(int id)=>Find(id)!.Path!.ToArray();
+
         internal void CheckDeliveryRoutes(int id,(int X,int Y) goal)
         {
             var worker=Find(id)!;
@@ -221,6 +313,8 @@ namespace Crossing
 
     public static partial class Battlefield
     {
+        [ThreadStatic] internal static long ForwardRows;
+        static partial void ForwardScans(int scans)=>ForwardRows+=scans;
         [ThreadStatic] internal static int RouteCopies,RouteBuilds,RouteUses;
         [ThreadStatic] internal static int SectorBuilds,SectorUses,PortalCount;
         static partial void PortalVisits(int visits) => PortalCount+=visits;
@@ -260,6 +354,8 @@ internal static class SharedRouteChecks
             Invalidation(map);
             Passages();
             Scenario.Isolated(()=>OwnedRoutes(map));
+            Scenario.Isolated(DuelChecks.PreparedMarchOrders);
+            Scenario.Isolated(MarchGroups);
             Scenario.Isolated(DuelChecks.OwnedSkimmerRoute);
             DuelChecks.BerthOrders();
         }
@@ -269,8 +365,9 @@ internal static class SharedRouteChecks
 
     // No previous edges, paths or distance fields can help the reference.
     // Mutate every returned path as a mover would, including on a cache hit.
-    private static void Pair(string label,int count,Func<int,Path?> query)
+    private static (long Cold,long Warm) Pair(string label,int count,Func<int,Path?> query)
     {
+        long start=Battlefield.ForwardRows;
         var expected=new Path?[count];
         for(int i=0;i<count;i++)
         {
@@ -278,6 +375,7 @@ internal static class SharedRouteChecks
             expected[i]=query(i);
         }
         Battlefield.ColdRoutes();
+        long cut=Battlefield.ForwardRows;
         for(int i=0;i<count;i++)
         {
             var actual=query(i);
@@ -285,6 +383,7 @@ internal static class SharedRouteChecks
                 $"Changed ordered path for {label} request {i}");
             actual?.Clear();
         }
+        return (cut-start,Battlefield.ForwardRows-cut);
     }
 
     private static void Batches(RidgeMap map)
@@ -294,7 +393,9 @@ internal static class SharedRouteChecks
         Path? Travel(int i,int y=0,List<Box>? traffic=null) =>
             Battlefield.Route(X-7100+(i%3)*.25,i*19-600,X+6500,y,traffic,map,walls,halfX:0,halfY:0);
         const int batch=64;
-        Pair("common",batch,i=>Travel(i));
+        var scans=Pair("common",batch,i=>Travel(i));
+        int n=1+4*walls.Length;
+        Require(scans.Warm+(long)n*n<scans.Cold,"Guidance failed to repay its directed distance pass");
         Require(Battlefield.RouteBuilds==1 && Battlefield.RouteUses>1 && Battlefield.RouteCopies==0,
             "Common goal did not reuse its reverse distances");
         Pair("repeat",batch,i=>Travel(i%3));
@@ -360,6 +461,54 @@ internal static class SharedRouteChecks
         Array.Fill(boxes,(X-8,-20,X+8,20));
         Require(Go(10,map)?.Peek().Y==-28 && Battlefield.SectorUses==uses,
             "Revised terrain reused a sector with no local turn");
+    }
+
+    private static void MarchGroups()
+    {
+        var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+        var commit=new Directive(Maneuver.Commit,1);
+        Require(game.Apply(0,commit) && game.Apply(1,commit),"Shared march admission");
+        const int count=RidgeFormation.RegionalMinimum;
+        var orders=new Directive[count];
+        var expected=new Path?[count];
+        var board=game.View(1).Layout;
+        for(int i=0;i<count;i++)
+        {
+            int y=7000+i;
+            int id=game.StageScaleActor(1,Hull.Worker,(26000,y));
+            orders[i]=new Directive(Maneuver.March,id,49000,7000+i%2);
+            Battlefield.ColdRoutes();
+            expected[i]=Duel.FieldRoute(26000,y,orders[i].X,orders[i].Y,board);
+        }
+        var lease=new Duel.GridAllocator();
+        using(game.OwnActorColumns(lease))
+        {
+            game.BeginPreparedMarch(1,orders);
+            try
+            {
+                for(int i=0;i<count;i++)
+                    Require(expected[i]!=null && game.Apply(1,orders[i]) &&
+                        game.DeliveredTurns(orders[i].Unit).SequenceEqual(expected[i]!),
+                        $"Interleaved prepared route changed at {i}");
+            }
+            finally { game.EndPreparedMarch(); }
+            var work=game.PreparedMarchWork;
+            Require(work.Groups==2 && work.Prepared==count && work.Used==count && work.Turns>count,
+                "Interleaved goals bypassed group preparation or ordered consumption");
+            game.BeginPreparedMarch(1,orders);
+            game.EndPreparedMarch();
+            int blocks=lease.Issued;
+            game.BeginPreparedMarch(1,orders);
+            game.EndPreparedMarch();
+            Require(lease.Issued==blocks,"Repeated march grew settled ranges");
+        }
+        Require(lease.Live==0,"March ranges survived allocator retirement");
+        try
+        {
+            game.BeginPreparedMarch(1,orders);
+            throw new InvalidOperationException("Accessed retired march columns");
+        }
+        catch(ObjectDisposedException) { }
     }
 
     private static void OwnedRoutes(RidgeMap map)

@@ -400,7 +400,8 @@ namespace Crossing
             {
                 if (!RidgeConvoy.Clear(map,Hull.Heavy,x,y,x+10000,y) ||
                     !RidgeConvoy.Fits(map,Hull.Worker,x,y-gap) || !RidgeConvoy.Fits(map,Hull.Worker,x,y+gap)) continue;
-                int Add(Hull kind,int dx,int dy)=>d.StageScaleActor(0,kind,(x+dx,y+dy),hold:true);
+                int Add(Hull kind,int dx,int dy)=>
+                    d.StageScaleActor(0,kind,(x+dx,y+dy),hold:RidgeStanding.Armed(kind));
                 moves.Add((Add(Hull.Heavy,0,0),Add(Hull.Worker,gap,0),x,y));
                 Add(Hull.Worker,0,-gap);
                 Add(Hull.Worker,0,gap);

@@ -81,8 +81,9 @@ namespace Crossing.Editor
             edit[0]=7;
             edit[2]=11;
             edit[3]=9;
-            Publish(rows.Length,rows.Length,0,1);
-            Check(owner.DenseExtraRows==2,"Dense transfer lost clean-row overhead.");
+            Publish(rows.Length,rows.Length-1,0,1);
+            Check(owner.DenseExtraRows==1 && owner.DenseExtraBytes==sizeof(uint) &&
+                owner.DenseTrimmedBytes==sizeof(uint),"Dense transfer included its clean suffix or missed the gap.");
             Publish(1,0,rows.Length-1,1);
             CheckRows(original,7,0,0,0,0);
             Publish(rows.Length,rows.Length-1,0,1);
@@ -147,7 +148,20 @@ namespace Crossing.Editor
             Publish(length-1,0,1);
             for (int i=0;i<length-1;i+=2) edit[i]++;
             Publish(length-1,word,1);
-            Check(owner.DenseExtraRows==length-alternating+word,"Half-density edits did not coalesce.");
+            Check(owner.DenseExtraRows==length-alternating+word-1 && owner.DenseTrimmedBytes==sizeof(uint),
+                "Half-density edits did not coalesce to their dirty endpoints.");
+            // Grow into the last slot, then leave both ends untouched. Read
+            // back the whole prefix to catch a clean middle slot overwritten
+            // with a shifted source, or a clipped dirty boundary.
+            Publish(length,1,1);
+            for (int i=1;i<=word;i++) edit[i]++;
+            edit[word+2]++;
+            long before=owner.BytesUploaded;
+            Publish(length,word+1,1);
+            Check(owner.BytesUploaded-before==(word+2)*sizeof(uint) &&
+                owner.DenseTrimmedBytes==(1+length-(word+2))*sizeof(uint),
+                "A split dense transfer recopied the clean ends.");
+            Publish(length,0,0);
             owner.Dispose();
             Check(owner.NativeMirrors==owner.ReleasedMirrors,"Unreleased native mirror after recovery.");
         }

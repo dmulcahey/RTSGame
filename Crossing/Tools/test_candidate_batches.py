@@ -11,8 +11,70 @@ BATCH = ("Candidate batches combatPairs=2 sightPairs=2 readCombat=1 readSight=2 
          "burstPairs=4 vectorPairs=0 burstCalls=5 burstLanes=100\n")
 
 
+def windows(*, calls=2, rows=67, burstCalls=2, burstRows=64, vectorRows=0, scalarRows=3, checkedRows=64,
+            serial=False, ready=True, failed=False):
+    return (f"Candidate windows serial={serial} ready={ready} failed={failed} calls={calls} rows={rows} "
+            f"burstCalls={burstCalls} burstRows={burstRows} vectorRows={vectorRows} scalarRows={scalarRows} "
+            f"checkedRows={checkedRows}\n")
+
+
 def native(text, serial=False):
     return {"candidates": wd.native_candidates(text, serial)}
+
+
+class CandidateWindows(TestCase):
+    def test_activation_requires_verified_player_rows_from_the_requested_ranges(self):
+        proof = native(WORDS + BATCH + windows())
+        wd.require_candidate_windows(proof, expected_rows=67)
+        wd.require_candidate_batches(proof, crossfire=True)
+        for expected in (66, 68, 67.0):
+            with self.assertRaisesRegex(ValueError, "requested ranges"):
+                wd.require_candidate_windows(proof, expected_rows=expected)
+        for trace in (WORDS, WORDS + BATCH):
+            with self.assertRaises(ValueError):
+                wd.require_candidate_windows(native(trace))
+        with self.assertRaisesRegex(ValueError, "Unrequested"):
+            wd.native_traces(windows(), {}, 0)
+        with self.assertRaisesRegex(ValueError, "Missing candidate batches"):
+            native(WORDS + windows())
+
+    def test_nonempty_tail_limits_and_idle(self):
+        for calls, rows in ((0, 0), (1, wd.CANDIDATE_WIDTH-1), (2, wd.CANDIDATE_WIDTH)):
+            trace = windows(calls=calls, rows=rows, burstCalls=0, burstRows=0, scalarRows=rows, checkedRows=0)
+            proof = native(WORDS + BATCH + trace)
+            with self.assertRaisesRegex(ValueError, "No compiled"):
+                wd.require_candidate_windows(proof)
+        exact = windows(calls=1, rows=64, scalarRows=0)
+        wd.require_candidate_windows(native(WORDS + BATCH + exact))
+        for calls, rows in ((0, 1), (1, 0), (1, wd.CANDIDATE_WIDTH)):
+            with self.assertRaises(ValueError):
+                native(WORDS + BATCH + windows(calls=calls, rows=rows, burstCalls=0,
+                                                burstRows=0, scalarRows=rows, checkedRows=0))
+
+    def test_wrong_mode_omitted_duplicate_and_corrupt_rows(self):
+        for line in (windows() * 2, windows().replace("rows=67 ", ""), windows(failed=True), windows(ready=False),
+                     windows(serial=True), windows(checkedRows=63), windows(burstCalls=1), windows(burstRows=63),
+                     windows(burstCalls=0, burstRows=0, vectorRows=64), windows(scalarRows=-1), windows(rows=68),
+                     windows(calls=6), windows(calls=0), windows(ready=1)):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                native(WORDS + BATCH + line)
+        for key, value in (("serial", True), ("ready", 1), ("checkedRows", 64.0), ("scalarRows", True),
+                           ("failed", True), ("burstCalls", 0)):
+            proof = native(WORDS + BATCH + windows())
+            proof["candidates"]["windows"][key] = value
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                wd.require_candidate_windows(proof)
+
+    def test_nativeaot_and_serial_cannot_substitute_for_burst(self):
+        vector = windows(ready=False, burstCalls=0, burstRows=0, vectorRows=64)
+        scalar = windows(ready=False, serial=True, burstCalls=0, burstRows=0, scalarRows=67, checkedRows=0)
+        self.assertEqual(wd.native_candidate_windows(vector, False, host=True)["vectorRows"], 64)
+        self.assertEqual(wd.native_candidate_windows(scalar, True)["scalarRows"], 67)
+        for line, serial, host in ((vector, False, False), (vector, True, True), (windows(), False, True),
+                                   (scalar, False, False), (scalar, False, True),
+                                   (vector.replace("vectorRows=64", "vectorRows=63"), False, True)):
+            with self.subTest(line=line, serial=serial, host=host), self.assertRaises(ValueError):
+                wd.native_candidate_windows(line, serial, host=host)
 
 
 class CandidateBatches(TestCase):
