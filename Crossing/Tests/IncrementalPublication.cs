@@ -740,6 +740,13 @@ namespace Crossing
             }
         }
 
+        private static void RequireReadOnly(Action overwrite)
+        {
+            try { overwrite(); }
+            catch(InvalidOperationException) { return; }
+            throw new InvalidOperationException("A published report accepted a write");
+        }
+
         internal static void IncrementalPublication()
         {
             QueueIdentity<Directive>(values=>new Contact { Orders=values });
@@ -788,41 +795,34 @@ namespace Crossing
             var original=first[1].ReportedContact(id)!;
             var privateBytes=SeatPacket(first[owner+1]);
             var held=first[owner+1].WithEvents(first[owner+1].Events);
-            static void Blocked(Action overwrite)
-            {
-                try { overwrite(); }
-                catch(InvalidOperationException) { return; }
-                throw new InvalidOperationException("A published report accepted a write");
-            }
-
             var worker=first[0].Units.First(c=>c.Kind==Hull.Worker);
             var own=first[worker.Seat+1];
             int index=own.ReportedPosition(worker.Id);
             var counts=own.WatchCounts;
             var lens=own.WithEvents(own.Events);
-            Blocked(()=>lens.Contacts[index].Kind=Hull.Scout);
-            Blocked(()=>own.Units[index]=original);
-            Blocked(()=>worker.Detail=default);
-            Blocked(()=>worker.Health--);
-            Blocked(()=>worker.State=Work.Board);
-            Blocked(()=>own.Units=Array.Empty<Contact>());
-            Blocked(()=>lens.Seat=recipient);
-            Blocked(()=>lens.HomePads[0]=-1);
-            Blocked(()=>lens.Remaining[0]=-1);
-            Blocked(()=>lens.Participants[0]=default);
-            Blocked(()=>lens.Events=Array.Empty<BattleEvent>());
+            RequireReadOnly(()=>lens.Contacts[index].Kind=Hull.Scout);
+            RequireReadOnly(()=>own.Units[index]=original);
+            RequireReadOnly(()=>worker.Detail=default);
+            RequireReadOnly(()=>worker.Health--);
+            RequireReadOnly(()=>worker.State=Work.Board);
+            RequireReadOnly(()=>own.Units=Array.Empty<Contact>());
+            RequireReadOnly(()=>lens.Seat=recipient);
+            RequireReadOnly(()=>lens.HomePads[0]=-1);
+            RequireReadOnly(()=>lens.Remaining[0]=-1);
+            RequireReadOnly(()=>lens.Participants[0]=default);
+            RequireReadOnly(()=>lens.Events=Array.Empty<BattleEvent>());
             var history=new[]{new BattleEvent { Source=worker.Id }};
             var withBatch=lens.WithEvents(history);
             history[0]=default;
-            Blocked(()=>withBatch.Events[0]=default);
+            RequireReadOnly(()=>withBatch.Events[0]=default);
             var detached=own.Units.ToArray();
             detached[index]=original;
             Require(withBatch.Events[0].Source==worker.Id && lens.Contacts[index]==worker &&
                 worker.Kind==Hull.Worker && own.WatchCounts==counts,
                 "A detached array or lens edit escaped to shared storage");
             var synchronous=new RidgeWatch(game).Observe(worker.Seat);
-            Blocked(()=>synchronous.Units[index]=original);
-            Blocked(()=>synchronous.Contacts[index].Kind=Hull.Scout);
+            RequireReadOnly(()=>synchronous.Units[index]=original);
+            RequireReadOnly(()=>synchronous.Contacts[index].Kind=Hull.Scout);
 
             var quiet=publish();
             Require(quiet[worker.Seat+1].WatchCounts==counts && quiet[0].ReportedContact(worker.Id)==worker &&
@@ -875,13 +875,13 @@ namespace Crossing
                 order[recipient+1].ReportedContact(id)!.Orders.Single().Heading==0 &&
                 assigned.Orders.Single().Heading==1 && revision[1].ReportedContact(id)==order[1].ReportedContact(id),
                 "Private queue update rebuilt public data or rewrote a held order");
-            Blocked(()=>assigned.Orders[0]=default);
-            Blocked(()=>assigned.Orders=Array.Empty<Directive>());
+            RequireReadOnly(()=>assigned.Orders[0]=default);
+            RequireReadOnly(()=>assigned.Orders=Array.Empty<Directive>());
             var jobs=new[]{new Job { Id=id }};
             var producer=new Contact { Jobs=jobs };
             producer.Close();
             jobs[0]=default;
-            Blocked(()=>producer.Jobs[0]=default);
+            RequireReadOnly(()=>producer.Jobs[0]=default);
             Require(producer.Jobs[0].Id==id,"A job queue retained writable source storage");
             game.StageProjection(id,true,assigned.Heading==0 ? 1 : 0);
             var rotated=publish();

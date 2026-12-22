@@ -183,11 +183,14 @@ namespace Crossing
                 Actor(d, 1, other).Health == d.Config.Hits(Hull.Worker) &&
                 Actor(d, 1, hq).Health == d.Config.Hits(Hull.Base) - damage, "Siege hit mismatch");
             shot.Damage=0;
-            events[shotIndex]=shot;
-            Require(d.View(0).Events.Single(e => e.Serial == shot.Serial).Damage == damage,
+            RequireReadOnly(()=>events[shotIndex]=shot);
+            Require(events[shotIndex].Damage == damage &&
+                d.View(0).Events.Single(e => e.Serial == shot.Serial).Damage == damage,
                 "Snapshot mutated event history");
             Advance(d, BattleEvent.RetentionTicks);
             Require(!d.View(0).Events.Any(e => e.Serial == shot.Serial), "Expired fire cue retained");
+            Require(events[shotIndex].Serial == shot.Serial && events[shotIndex].Damage == damage,
+                "Expired fire cue changed a held snapshot");
             if (!finish)
                 Require(Actor(d, 1, site.Id).BuildTicks == site.BuildTicks, "Scaffold lost before the HQ siege");
             Until(d, 2400, () => !d.View(1).Units.Any(u => u.Id == hq), "Enemy HQ survived siege");

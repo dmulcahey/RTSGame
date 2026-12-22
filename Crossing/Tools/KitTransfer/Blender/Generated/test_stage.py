@@ -27,9 +27,16 @@ class Staging(unittest.TestCase):
             probe = (project/'Assets/Valley/GeneratedShapes.cs').read_text()
             self.assertCountEqual(re.findall(r'\bCollect\(\s*"([^"]+)"', probe), KEYS)
             self.assertEqual(projections.check(project, cache=False)[1], 'verified')
-            (project/'Diagnostics/Probe.cs').unlink()
-            with self.assertRaisesRegex(ValueError, 'missing or linked reader Crossing/Diagnostics/Probe.cs'):
-                projections.check(project, cache=False)
+            for name in ('Server/HostCadence.cs', 'Diagnostics/Probe.cs'):
+                with self.subTest(reader=name):
+                    reader = project/name
+                    data = (stage.ROOT/'Crossing'/name).read_bytes()
+                    self.assertEqual(reader.read_bytes(), data)
+                    reader.unlink()
+                    with self.assertRaisesRegex(ValueError, re.escape('missing or linked reader Crossing/'+name)):
+                        projections.check(project, cache=False)
+                    reader.write_bytes(data)
+            self.assertEqual(projections.check(project, cache=False)[1], 'verified')
 
 
 if __name__ == '__main__':

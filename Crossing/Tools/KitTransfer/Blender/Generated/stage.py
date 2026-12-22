@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+from runpy import run_path
 import shutil
 import subprocess
 import sys
@@ -118,11 +119,17 @@ def stage(base, destination):
     """Only the disposable copy receives the probe and batch instrumentation."""
     kit_editor.copy_project(base,destination)
     project=destination/'Crossing'
-    # The scale preflight also validates the capacity readers outside Assets.
+    # Use the registry from this source revision. Unity already copied Assets.
+    source=base/'Crossing'
+    readers=run_path(str(source/'Tools/capacity_contract.py'))['SOURCES']
+    outside=(Path(key).relative_to('Crossing') for key in readers
+             if not key.startswith('Crossing/Assets/'))
     for name in ('Tools/projections.py','Tools/scale.py','Tools/capacity_contract.py',
-                 'Rules/RidgeScale.json','Tests/Checks.csproj','Diagnostics/Probe.cs'):
-        (project/name).parent.mkdir(exist_ok=True)
-        shutil.copyfile(base/'Crossing'/name,project/name)
+                 'Rules/RidgeScale.json','Tests/Checks.csproj',*outside):
+        original=source/name
+        require(original.is_file() and not original.is_symlink(), 'Missing or linked staging input '+str(name))
+        (project/name).parent.mkdir(parents=True,exist_ok=True)
+        shutil.copyfile(original,project/name)
     instrument(project)
     return project
 
