@@ -116,7 +116,7 @@ namespace Crossing
 
         internal long KnowledgeUpdates(int seat) => sightings![seat]!.Updates;
 
-        internal (long Visits,long Tests,long Rays) CheckDenseSight(int target,int x,bool independent)
+        internal (long Visits,long Tests,long Rays) CheckDenseSight(int target,int x,bool independent,bool warmed=false,bool mixed=false)
         {
             var index=dependencies.Knowledge!;
             index.IndependentPoints=independent;
@@ -125,13 +125,16 @@ namespace Crossing
             var counters=candidates??=new CandidateGrid();
             using var edit=new Scenario.Edit(this);
             foreach(var actor in units)
-                if(actor.Kind==Hull.Patrol) actor.X=actor.Id==target ? x : actor.X+1;
+                if(actor.Kind==Hull.Patrol && (!mixed || actor.Seat<2 || actor.Id==target))
+                    actor.X=actor.Id==target ? x : actor.X+1;
             int rays;
             counters.Probes=0;
             try { PrepareKnowledge(); rays=counters.Probes; }
             finally { counters.Probes=-1; }
             var after=KnowledgeWork;
             var done=index.Publication.Totals;
+            if(warmed && done.HintRows==initial.HintRows)
+                throw new InvalidOperationException("Continuing dense sight discarded all live witness hints.");
             long searches=done.Probes+done.HintTests-initial.Probes-initial.HintTests;
             Console.WriteLine($"Dense sight independent={independent} observer probes={searches} exact tests={rays}");
             if(index.SharedPoints==independent || after.Full!=before.Full || after.Local-before.Local!=SeatCount)
@@ -412,6 +415,12 @@ namespace Crossing
 
         private static void DenseKnowledge()
         {
+            CheckDenseKnowledge(false);
+            CheckDenseKnowledge(true);
+        }
+
+        private static void CheckDenseKnowledge(bool partial)
+        {
             // Seat 1 may borrow seat 0. The reverse is deliberately absent.
             (Duel Game,int Target) Setup()
             {
@@ -443,12 +452,15 @@ namespace Crossing
                 int near=centre+live.Scale.Gap(Hull.Patrol,Hull.Patrol);
                 foreach(int x in new[]{near+1,centre+RidgeLayout.InnerToe,near})
                 {
-                    var a=live.CheckDenseSight(target,x,false);
-                    var b=reference.CheckDenseSight(other,x,true);
+                    bool mixed=partial && x!=near+1;
+                    var a=live.CheckDenseSight(target,x,false,warmed:x!=near+1,mixed:mixed);
+                    var b=reference.CheckDenseSight(other,x,true,mixed:mixed);
                     // A deliberate independent rescan must fail the same
                     // work bound, with identical marks, cue order and land.
                     long limit=(long)live.ActorMembership.Field*live.SeatCount/2;
-                    Require(a.Tests<limit && b.Tests>=limit && a.Visits<b.Visits,
+                    // Only the all-moving fixture covers the whole roster.
+                    // Mixed edits already prune unrelated seats in the oracle.
+                    Require(a.Tests<b.Tests && a.Visits<b.Visits && (mixed || a.Tests<limit && b.Tests>=limit),
                         $"Dense search did not remove repeated rows {a} vs {b}, bound {limit}");
 #if !CROSSING_SPATIAL_SHADOW
                     // The reserve deliberately has coincident eyes on each
