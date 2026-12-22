@@ -52,7 +52,8 @@ namespace Crossing
         internal static bool IsPoint(Hull kind) =>
             !RidgeDesigns.Added(kind) && !RidgeStats.Marine(kind) && RidgeStats.Mobile(kind);
 
-        internal static RidgeBody From(Contact c) => From(c.Kind,c.X,c.Y,c.Heading,c.FaceX,c.FaceY,c.Faction,c.Scale);
+        internal static RidgeBody From(Contact c,Side? faction=null) =>
+            From(c.Kind,c.X,c.Y,c.Heading,c.FaceX,c.FaceY,faction??c.Faction,c.Scale);
 
         // Forward in this frame is local -Y. Moving hulls turn with their
         // travelling axes. A stationary building keeps its placed heading.
@@ -226,8 +227,8 @@ namespace Crossing
         public static bool Within(RidgeMap map,Contact source,int x,int y,int reach) =>
             PointLine(source,x,y).Within(map,reach);
 
-        internal static RidgeShotLine PointLine(Contact source,int x,int y) =>
-            source.WorldScale && !RidgeBody.IsPoint(source.Kind) ? RidgeBody.From(source).To(RidgeBody.Point(x,y)) :
+        internal static RidgeShotLine PointLine(Contact source,int x,int y,Side? faction=null) =>
+            source.WorldScale && !RidgeBody.IsPoint(source.Kind) ? RidgeBody.From(source,faction).To(RidgeBody.Point(x,y)) :
                 new RidgeShotLine(source.X,source.Y,x,y);
 
         internal static RidgeShotLine WorksLine(RidgeMap map,RidgeBody gun,CampusReport works,int seat,Side side)

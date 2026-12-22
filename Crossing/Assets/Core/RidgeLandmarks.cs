@@ -324,7 +324,7 @@ namespace Crossing
 
         private bool PadReserved(RidgeSite site, int except = 0)
         {
-            foreach (var c in units)
+            foreach (var c in units.Sites)
                 if (AssemblyStarted(c,out var area) && RidgeFabrication.Intersects(area,site)) return true;
             if (layout.WorldScale) return false;
             foreach (var lift in houseLifts)
@@ -337,7 +337,7 @@ namespace Crossing
         // discover the physical conflict at the actual bank handoff.
         private bool ReservedLanding(int y)
         {
-            foreach (var c in units)
+            foreach (var c in units.Sites)
                 if (AssemblyStarted(c,out var area) && RidgeMap.MeetsLanding(y,area)) return true;
             if (layout.WorldScale) return false;
             foreach (var lift in houseLifts)

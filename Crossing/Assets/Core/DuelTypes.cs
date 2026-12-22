@@ -402,20 +402,28 @@ namespace Crossing
             FiringAt==other.FiringAt;
 
         private bool projected;
-        private Contact Expose(in Exposure value) => new Contact(Scale)
+        private Contact Expose(in Exposure value,bool transfer=false)
         {
-            projected=true, body=this.body, FiringAt=this.FiringAt, Detail=value.Detail, Pad=value.Pad,
-            TargetX=value.TargetX,TargetY=value.TargetY,Bay=value.Bay,Fabricated=value.Fabricated,
-            PlannedX=value.PlannedX,PlannedY=value.PlannedY,PlannedHeading=value.PlannedHeading
-        };
+            // Only a newly observed template, still owned exclusively by
+            // this writer, can be completed in place. Never modify a prior
+            // owner's sealed row or transfer its facts to another viewer.
+            var row=transfer && projected && !published && facts==null ? this :
+                new Contact(Scale) { projected=true, body=this.body, FiringAt=this.FiringAt };
+            row.Detail=value.Detail; row.Pad=value.Pad;
+            row.TargetX=value.TargetX; row.TargetY=value.TargetY;
+            row.Bay=value.Bay; row.Fabricated=value.Fabricated;
+            row.PlannedX=value.PlannedX; row.PlannedY=value.PlannedY; row.PlannedHeading=value.PlannedHeading;
+            return row;
+        }
 
         // The template is writer-private. A target must still pass the
         // receiving selection's membership test before this row can escape.
         internal static Contact Observe(RidgeScaleSnapshot scale,in Presentation common,
-            int pad,int firing,in FieldDetail posture,Contact? prior)
+            int pad,int firing,in FieldDetail posture,Contact? prior,bool owner)
         {
             bool reuse=prior!=null && prior.Scale==scale && prior.body.Data.Same(common);
-            if(reuse && prior!.FiringAt==firing && prior.Pad==pad && SameDetail(prior.Detail,posture))
+            if(reuse && prior!.FiringAt==firing && (prior.HasOwnerFacts ? owner :
+                prior.Pad==pad && SameDetail(prior.Detail,posture)))
                 return prior;
             return new Contact(scale)
             {
@@ -424,8 +432,35 @@ namespace Crossing
             };
         }
 
-        internal Exposure Visible => new Exposure { Detail=Detail,Pad=Pad,TargetX=X,TargetY=Y };
-        internal Contact Assembly(in Exposure value) => Matches(value) ? this : Expose(value);
+        // FieldDetail.Observed is intentionally lossy. Apply it exactly
+        // once, whether the retained source has an owner or is public only.
+        internal Exposure Visible => new Exposure
+        {
+            Detail=HasOwnerFacts ? Detail.Observed(Kind) : Detail,
+            Pad=RidgeStats.Mobile(Kind) ? -1 : Pad,TargetX=X,TargetY=Y
+        };
+        internal bool SamePublic(Contact other)
+        {
+            if(!SharesPresentation(other) || FiringAt!=other.FiringAt) return false;
+            var a=Visible;
+            var b=other.Visible;
+            return a.Pad==b.Pad && SameDetail(a.Detail,b.Detail);
+        }
+        internal Contact Assembly(in Exposure value) => !HasOwnerFacts && Matches(value) ? this : Expose(value);
+
+        // The only source shared across audiences is the public body.
+        // Never put an owner's contact or a fork of it in a foreign slot.
+        internal Contact Foreign(in Exposure value,Contact? prior,long serial,int since,int after)
+        {
+            if(prior!=null && !prior.HasOwnerFacts && prior.Sighting==serial &&
+                prior.SeenFrom==since && prior.SeenAfter==after && SharesPresentation(prior) &&
+                prior.FiringAt==FiringAt && prior.Matches(value)) return prior;
+            var row=Expose(value);
+            row.Sighting=serial;
+            row.SeenFrom=since;
+            row.SeenAfter=after;
+            return row;
+        }
         internal bool SharesPrivate(Contact other) => ReferenceEquals(facts,other.facts);
         internal Contact ForOwner(in Exposure value,in OwnerValues input,RidgeConfig? stats,
             ReportRows<Directive> orders,ReportRows<Job> jobs,Contact? prior)
@@ -434,7 +469,7 @@ namespace Crossing
             bool same=previous!=null && previous.Same(input,stats,orders);
             if(same && SharesPresentation(prior!) && prior!.FiringAt==FiringAt &&
                 prior.Matches(value) && Equal(jobs,prior.Jobs)) return prior;
-            var row=Expose(value);
+            var row=Expose(value,transfer:true);
             row.facts=same ? previous : new OwnerFacts { Values=input, ActorStats=stats, Orders=orders };
             row.Jobs=jobs;
             return row;
@@ -788,12 +823,8 @@ namespace Crossing
             private readonly object? basis;
             private readonly WatchTally counts;
             internal bool Materialized => array!=null;
-            private readonly ContactRows? priorSelection;
-            private readonly bool projecting;
-            internal ContactRows(Contact[] rows,int? count=null,bool watch=false,ContactRows? previous=null) : base(count ?? rows.Length)
+            internal ContactRows(Contact[] rows,int? count=null) : base(count ?? rows.Length)
             {
-                projecting=watch;
-                priorSelection=previous;
                 Count=count ?? rows.Length;
                 array=rows;
             }
@@ -971,37 +1002,13 @@ namespace Crossing
                 return pages==null ? array![i] : pages[i/Width][i%Width];
             }
 
-            internal void Stamp(int i,long serial,int since,int after,int? position=null)
+            internal void Stamp(int i,long serial,int since,int after)
             {
-                var rows=Writer;
-                var row=rows[i];
-                if(projecting)
-                {
-                    // The shared base has never carried a viewer identity.
-                    // A moved selection can fall back to a fresh projection.
-                    int priorIndex=position??i;
-                    if(priorSelection!=null && priorIndex<priorSelection.Count)
-                    {
-                        var prior=priorSelection.At(priorIndex);
-                        if(!prior.HasOwnerFacts && prior.Sighting==serial && prior.SeenFrom==since && prior.SeenAfter==after &&
-                            row.SharesPresentation(prior) && row.SameExposure(prior))
-                        {
-                            rows[i]=prior;
-                            return;
-                        }
-                    }
-                    rows[i]=row=row.Fork();
-#if CROSSING_CHECKS
-                    Stamps++;
-#endif
-                }
+                var row=Writer[i];
                 row.Sighting=serial;
                 row.SeenFrom=since;
                 row.SeenAfter=after;
             }
-#if CROSSING_CHECKS
-            internal int Stamps;
-#endif
 
             internal Contact[] Writer => !Closed && pages==null ? array! :
                 throw new InvalidOperationException("A sealed Watch selection cannot be edited.");

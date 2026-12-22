@@ -23,17 +23,25 @@ namespace Crossing
 #if CROSSING_CHECKS
             internal int Builds,Changes;
 #endif
-            // Each stable slot owns two independent links, one for its current
-            // destination and one for a retained pickup. Positive links are
-            // one-based. A negative previous link names the bucket head.
+            // Both users share the same slot and bucket machinery. Keep
+            // their dirty queues independent. Most matches need only lanes.
+            private readonly bool service;
+            private const int Destination=0, Berth=1, LaneWidth=Berth+1;
+            private const int Repair=0, Delivery=1, Source=2, ServiceWidth=Source+1;
+            private int Width => service ? ServiceWidth : LaneWidth;
+
+            // Positive links are one-based. A negative previous link names
+            // the bucket head.
             private struct Link
             {
                 internal int Previous,Next;
             }
 
-            internal LaneReservations(Duel game)
+            internal LaneReservations(Duel game,bool service=false)
             {
                 owner=game.units.Hot;
+                this.service=service;
+                if(service) return;
                 // Every blocking pair lies in the queried cell or a neighbour.
                 // Use the actual scale and both of the game's spacing policies.
                 for(Hull a=0;a<=RidgeDesigns.Last;a++)
@@ -42,7 +50,7 @@ namespace Crossing
             }
 
             // Called on attachment, just before release and on changes to
-            // TargetX/Y, NodeId or Slot. No span or actor outlives this call.
+            // TargetX/Y, NodeId, Slot, service claims or a reserved Receiver.
             internal void Changed(ActorColumns columns,Unit actor)
             {
                 if(!ready) return;
@@ -70,10 +78,11 @@ namespace Crossing
                 int pages=CandidateWords(size);
                 dirty.Reserve(game,pages).Clear();
                 pending.Begin(game,pages);
-                heads.Reserve(game,checked(size+game.SeatCount)).Clear();
+                heads.Reserve(game,service ? size : checked(size+2*game.SeatCount)).Clear();
                 generation.Reserve(game,size).Clear();
-                links.Reserve(game,checked(2*size)).Clear();
-                hints.Reserve(game,checked(game.SeatCount*game.remaining.Length*RidgeLayout.SlotCount)).Clear();
+                links.Reserve(game,checked(Width*size)).Clear();
+                if(!service)
+                    hints.Reserve(game,checked(game.SeatCount*game.remaining.Length*RidgeLayout.SlotCount)).Clear();
                 foreach(var u in game.units)
                 {
                     generation[u.Key.Slot]=u.Key.Generation;
@@ -96,8 +105,7 @@ namespace Crossing
                     while(bits!=0)
                     {
                         int slot=(word<<5)+RidgeBits.TakeBit(ref bits);
-                        Remove(2*slot);
-                        Remove(2*slot+1);
+                        for(int i=0;i<Width;i++) Remove(Width*slot+i);
                         var u=Resolve(slot);
                         if(u!=null) Insert(u);
 #if CROSSING_CHECKS
@@ -138,12 +146,28 @@ namespace Crossing
 
             private void Insert(Unit u)
             {
+                int row=Width*u.Key.Slot;
+                // Static workshops can also service a moving unit. Claims
+                // use the live target id, independent of its current slot.
+                if(service)
+                {
+                    if(u.RepairId>=0) Add(row+Repair,ServiceHead(u.RepairId));
+                    if(u.ResupplyId>0)
+                    {
+                        Add(row+Delivery,ServiceHead(u.ResupplyId));
+                        if(u.Receiver>0) Add(row+Source,ServiceHead(u.Receiver));
+                    }
+                    return;
+                }
                 if(!RidgeStats.Mobile(u.Kind)) return;
-                int row=2*u.Key.Slot;
-                Add(row,Bucket(u.Seat,Cell(u.TargetX),Cell(u.TargetY)));
+                Add(row+Destination,Bucket(u.Seat,Cell(u.TargetX),Cell(u.TargetY)));
                 // A returning worker keeps its berth even when its destination
                 // is far away. Cross-bank lanes can share a receiving face.
-                if(u.Kind==Hull.Worker && u.NodeId>=0 && u.Slot>=0) Add(row+1,capacity+u.Seat);
+                if(u.Kind==Hull.Worker && u.NodeId>=0 && u.Slot>=0) Add(row+Berth,PickupHead(u.Seat));
+                // A remote vessel can hold a slip even after a redirect.
+                // Loading skimmers also reserve the course back from sea.
+                else if(RidgeStats.Marine(u.Kind) && (u.Receiver>0 || u.Kind==Hull.Skimmer && u.NodeId>=0))
+                    Add(row+Berth,MarineHead(u.Seat));
             }
 
             private Unit? Resolve(int slot) => owner.Resolve(new ActorKey(owner,slot,generation[slot]));
@@ -160,14 +184,24 @@ namespace Crossing
                 private readonly LaneReservations index;
                 private readonly int seat,x,y;
                 private int cell,link;
-                internal Candidates(LaneReservations index,int seat,int x,int y,bool pickup)
+                // A keyed lookup has no position, physical cell or pitch.
+                internal Candidates(LaneReservations index,int seat,int head)
+                {
+                    this.index=index;
+                    this.seat=seat;
+                    x=y=0;
+                    cell=9;
+                    link=index.heads[head];
+                }
+
+                internal Candidates(LaneReservations index,int seat,int x,int y)
                 {
                     this.index=index;
                     this.seat=seat;
                     this.x=index.Cell(x);
                     this.y=index.Cell(y);
-                    cell=pickup ? 9 : 0;
-                    link=pickup ? index.heads[index.capacity+seat] : 0;
+                    cell=0;
+                    link=0;
                 }
 
                 internal Unit? Next()
@@ -182,21 +216,27 @@ namespace Crossing
                         }
                         int row=link-1;
                         link=index.links[row].Next;
-                        var u=index.Resolve(row>>1) ??
+                        var u=index.Resolve(index.service ? row/ServiceWidth : row/LaneWidth) ??
                             throw new InvalidOperationException("Stale destination reservation.");
                         if(u.Seat==seat) return u;
                     }
                 }
             }
 
-            internal Candidates Near(int seat,int x,int y) => new Candidates(this,seat,x,y,false);
-            internal Candidates Pickups(int seat) => new Candidates(this,seat,0,0,true);
+            private int PickupHead(int seat) => capacity+2*seat;
+            private int ServiceHead(int target) => (int)((uint)target%(uint)capacity);
+            internal Candidates Service(int seat,int target) => new Candidates(this,seat,ServiceHead(target));
+            private int MarineHead(int seat) => PickupHead(seat)+1;
+            internal Candidates Near(int seat,int x,int y) => new Candidates(this,seat,x,y);
+            internal Candidates Pickups(int seat) => new Candidates(this,seat,PickupHead(seat));
+            internal Candidates Marine(int seat) => new Candidates(this,seat,MarineHead(seat));
         }
 
-        private LaneReservations? PreparedLanes()
+        private LaneReservations? PreparedLanes(bool service=false)
         {
             if(units.Count<CandidateGrid.MinRoster || candidates?.Blockers==false) return null;
-            var lanes=units.Reservations??=new LaneReservations(this);
+            ref var active=ref (service ? ref units.Services : ref units.Reservations);
+            var lanes=active??=new LaneReservations(this,service);
             lanes.Prepare(this);
             return lanes;
         }

@@ -44,7 +44,17 @@ namespace Crossing
         internal ReportRows<Wreck> Wrecks => game!=null ? game.RuleWrecks(Seat) : view!.Wrecks;
         internal Contact? Contact(int id) => game!=null ? game.RuleContact(Seat,id) : view!.ReportedContact(id);
 
-        internal enum Selection : byte { Visible, Owned, Sites }
+        internal bool RepairClaimed(int target)
+        {
+            if(game!=null) return game.VisibleRepairClaim(Seat,target);
+            foreach(var c in OwnContacts)
+                if(c.Seat==Seat && c.RepairId==target) return true;
+            return false;
+        }
+
+        internal enum Selection : byte { Visible, Owned, Sites, Claims, Bays }
+        internal Rows Construction => new Rows(this,Selection.Claims);
+        internal Rows Bays => new Rows(this,Selection.Bays);
         internal Rows Visible => new Rows(this,Selection.Visible);
         internal Rows OwnContacts => new Rows(this,Selection.Owned);
         internal Rows OwnSites => new Rows(this,Selection.Sites);
@@ -76,8 +86,13 @@ namespace Crossing
                 while(position<rows.Length)
                 {
                     var c=rows[position++];
-                    if(selection!=Selection.Visible && c.Seat!=query.Seat ||
-                        selection==Selection.Sites && RidgeStats.Mobile(c.Kind)) continue;
+                    if(selection==Selection.Bays)
+                    {
+                        if(c.Bay==0) continue;
+                    }
+                    else if(selection!=Selection.Visible && c.Seat!=query.Seat ||
+                        selection==Selection.Sites && RidgeStats.Mobile(c.Kind) ||
+                        selection==Selection.Claims && RidgeStats.Mobile(c.Kind) && !c.Placement) continue;
                     current=c;
                     return true;
                 }
@@ -110,19 +125,39 @@ namespace Crossing
 
         internal Contact? NextRuleContact(int seat,RuleQuery.Selection select,ref int index,ref bool budget)
         {
+            // Test the producer and queue before performing foreign sight or
+            // redaction. The producer and its door have separate disclosure.
+            bool bays=select==RuleQuery.Selection.Bays;
+            bool claims=select==RuleQuery.Selection.Claims;
             var source=select==RuleQuery.Selection.Owned ? units.ForSeat(seat).Actors :
-                select==RuleQuery.Selection.Sites ? units.Sites : null;
+                claims || select==RuleQuery.Selection.Sites ? units.ForSeat(seat).Sites :
+                bays ? units.Sites : null;
             while(index<(source?.Count ?? units.Count))
             {
                 var actor=source==null ? units[index++] : source[index++];
-                if(select==RuleQuery.Selection.Sites && actor.Seat!=seat || !RuleVisible(seat,actor)) continue;
-                return RuleRow(seat,actor,ref budget);
+                if(bays && (RidgeFabrication.Product(actor.Kind)==default || actor.Training.Count==0 ||
+                    actor.Training.Peek().Bay==0)) continue;
+                if(!RuleVisible(seat,actor)) continue;
+                var row=RuleRow(seat,actor,ref budget);
+                if(!bays || row.Bay!=0) return row;
+            }
+            if(claims && layout.FreePlacement)
+            {
+                int cursor=index-source!.Count;
+                while(units.Hot.NextBuilding(ref cursor) is Unit worker)
+                {
+                    index=source.Count+cursor;
+                    if(worker.Seat==seat && worker.Kind==Hull.Worker && worker.Health>0)
+                        return RuleRow(seat,worker,ref budget);
+                }
             }
             return null;
         }
 
+        partial void RuleRowVisited();
         private Contact RuleRow(int seat,Unit u,ref bool budget)
         {
+            RuleRowVisited();
             var c=DescribeActor(u,seat);
             bool Missing(int id) => id>=0 && !(Find(id) is Unit target && RuleVisible(seat,target));
             if(c.FiringAt>=0 || c.AttackId>=0 || c.RepairId>=0)

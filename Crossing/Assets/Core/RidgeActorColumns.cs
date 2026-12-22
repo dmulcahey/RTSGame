@@ -437,7 +437,7 @@ namespace Crossing
                 internal readonly Column<int> FaceY, EscortId;
                 internal readonly Column<Work> State;
 
-                internal readonly Column<uint> Knowledge, Report;
+                internal readonly Column<uint> Knowledge, Report, Building, Escort;
 
                 internal Storage(int size,int count,Storage? old,IActorAllocator? allocator)
                 {
@@ -500,6 +500,10 @@ namespace Crossing
                         Knowledge.Span.Slice(CandidateWords(count)).Clear();
                         Report=Create<uint>(old?.Report ?? default,CandidateWords(size),CandidateWords(count),true);
                         Report.Span.Slice(CandidateWords(count)).Clear();
+                        Building=Create<uint>(old?.Building ?? default,CandidateWords(size),CandidateWords(count),true);
+                        Building.Span.Slice(CandidateWords(count)).Clear();
+                        Escort=Create<uint>(old?.Escort ?? default,CandidateWords(size),CandidateWords(count),true);
+                        Escort.Span.Slice(CandidateWords(count)).Clear();
                     }
                     catch { Dispose(); throw; }
                 }
@@ -697,7 +701,13 @@ namespace Crossing
                 if(Write(actor,data.Slot.Span,value)) owner.Reservations?.Changed(this,actor);
             }
             internal ReadOnlySpan<int> Receiver => data.Receiver.Span.Slice(0,count);
-            internal void SetReceiver(Unit actor,int value) => Write(actor,data.Receiver.Span,value);
+            internal void ClaimChanged(Unit actor) => owner.Services?.Changed(this,actor);
+            internal void SetReceiver(Unit actor,int value)
+            {
+                if(!Write(actor,data.Receiver.Span,value)) return;
+                if(RidgeStats.Marine(actor.Kind)) owner.Reservations?.Changed(this,actor);
+                if(actor.ResupplyId>0) ClaimChanged(actor);
+            }
             internal ReadOnlySpan<int> ServiceAt => data.ServiceAt.Span.Slice(0,count);
             internal void SetServiceAt(Unit actor,int value) => Write(actor,data.ServiceAt.Span,value);
             internal ReadOnlySpan<int> GatherLoad => data.GatherLoad.Span.Slice(0,count);
@@ -723,16 +733,50 @@ namespace Crossing
                 DirtyReport(row);
             }
             internal ReadOnlySpan<int> EscortId => data.EscortId.Span.Slice(0,count);
-            internal void SetEscortId(Unit actor,int value) => Write(actor,data.EscortId.Span,value);
+            internal void SetEscortId(Unit actor,int value)
+            {
+                if(Write(actor,data.EscortId.Span,value)) Mark(data.Escort.Span,actor.Row,value!=0);
+            }
             internal ReadOnlySpan<Work> State => data.State.Span.Slice(0,count);
             internal void SetState(Unit actor,Work value)
             {
                 int row=Live(actor);
                 ref var current=ref data.State.Span[row];
                 if(current==value) return;
+                if(current==Work.Build || value==Work.Build) MarkBuilding(row,value);
                 current=value;
                 DirtyKnowledge(row);
                 DirtyReport(row);
+            }
+
+            // Physical membership is suitable for counts and overlap checks.
+            // No ordered assignment may use this instead of roster order.
+            private void MarkBuilding(int row,Work state) => Mark(data.Building.Span,row,state==Work.Build);
+
+            private static void Mark(Span<uint> words,int row,bool active)
+            {
+                ref var word=ref words[row>>5];
+                uint bit=1u<<(row&31);
+                if(active) word|=bit;
+                else word&=~bit;
+            }
+
+            internal Unit? NextBuilding(ref int row) => NextMarked(data.Building.Span,ref row);
+            internal Unit? NextEscort(ref int row) => NextMarked(data.Escort.Span,ref row);
+            private Unit? NextMarked(ReadOnlySpan<uint> words,ref int row)
+            {
+                while(row<count)
+                {
+                    int page=row>>5;
+                    uint bits=words[page] & (uint.MaxValue<<(row&31));
+                    if(bits!=0)
+                    {
+                        row=(page<<5)+RidgeBits.TakeBit(ref bits);
+                        return At(row++);
+                    }
+                    row=(page+1)<<5;
+                }
+                return null;
             }
 
             internal void Reserve(int size)
@@ -825,6 +869,7 @@ namespace Crossing
                 if(Resolve(key)!=actor || packed[row]!=actor)
                     throw new InvalidOperationException("Stale actor removal.");
                 owner.Reservations?.Changed(this,actor);
+                owner.Services?.Changed(this,actor);
                 actor.Leave(retain);
                 slots[key.Slot]=null;
                 free[key.Slot]=firstFree;
@@ -842,6 +887,8 @@ namespace Crossing
                 else ReportVersion++;
                 data.Report.Span[last>>5]&=~(1u<<(last&31));
                 Knowledge[last>>5]&=~(1u<<(last&31));
+                Mark(data.Building.Span,last,false);
+                Mark(data.Escort.Span,last,false);
                 packed[last]=null;
             }
 
@@ -860,6 +907,8 @@ namespace Crossing
                 data.LoadNode.Span[i]=seed.LoadNode; data.Slot.Span[i]=seed.Slot; data.Receiver.Span[i]=seed.Receiver;
                 data.ServiceAt.Span[i]=seed.ServiceAt; data.GatherLoad.Span[i]=seed.GatherLoad; data.FaceX.Span[i]=seed.FaceX;
                 data.FaceY.Span[i]=seed.FaceY; data.EscortId.Span[i]=seed.EscortId; data.State.Span[i]=seed.State;
+                MarkBuilding(i,seed.State);
+                Mark(data.Escort.Span,i,seed.EscortId!=0);
             }
 
             internal void Read(int i,out ValuesRow seed)
@@ -896,6 +945,8 @@ namespace Crossing
                 data.Receiver.Span[to]=data.Receiver.Span[from]; data.ServiceAt.Span[to]=data.ServiceAt.Span[from];
                 data.GatherLoad.Span[to]=data.GatherLoad.Span[from]; data.FaceX.Span[to]=data.FaceX.Span[from]; data.FaceY.Span[to]=data.FaceY.Span[from];
                 data.EscortId.Span[to]=data.EscortId.Span[from]; data.State.Span[to]=data.State.Span[from];
+                MarkBuilding(to,data.State.Span[to]);
+                Mark(data.Escort.Span,to,data.EscortId.Span[to]!=0);
             }
         }
     }

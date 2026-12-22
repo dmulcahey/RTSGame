@@ -209,14 +209,38 @@ namespace Crossing
         private bool HullConflict(Unit other,double x,double y,double tx,double ty)=>
             RidgeFleet.Obstructs(other.X,other.Y,x,y,tx,ty,layout.Marine.Separation);
 
-        private bool SeaLaunch(Unit dock,ShoreSite site)
+        // Launch checks the physical lane, including unseen hulls. A
+        // planner sees only its own fleet and currently disclosed rivals.
+        private bool BlockedApproach(ShoreSite site,Unit? owner=null,Unit? newborn=null,
+            (int X,int Y)? turn=null)
         {
-            var a=site.Berth;var b=site.Exit;
-            if(!RidgeFleet.CanLaunch(CurrentPassages,site,dock.Seat)) return false;
-            foreach(var u in units)
-                if(u.Health>0 && RidgeStats.Marine(u.Kind) && HullConflict(u,a.X,a.Y,b.X,b.Y)) return false;
-            return true;
+            var a=site.Berth; var b=site.Exit;
+            var grid=PositionCandidates();
+            Span<uint> rows=stackalloc uint[grid?.Words??0];
+            if(grid!=null)
+            {
+                // Both swept segments share the mouth. A centre strictly
+                // inside the spacing disc rounds into this closed square.
+                var c=turn??b;
+                int dx=Math.Max(Math.Abs(a.X-b.X),Math.Abs(c.X-b.X));
+                int dy=Math.Max(Math.Abs(a.Y-b.Y),Math.Abs(c.Y-b.Y));
+                grid.Targets(rows,b.X,b.Y,Math.Max(dx,dy)+site.Marine.Separation);
+            }
+            var scan=new CandidateRows(rows,units.Count);
+            for(int i=scan.Next();i>=0;i=scan.Next())
+            {
+                BerthBodyVisited();
+                var other=units[i];
+                if(other==owner || other==newborn || other.Health<=0 || !RidgeStats.Marine(other.Kind)) continue;
+                if(!RidgeFleet.InApproach(site,other.X,other.Y) &&
+                    !(turn is { } p && HullConflict(other,b.X,b.Y,p.X,p.Y))) continue;
+                if(owner==null || other.Seat==owner.Seat || RidgeVisible(owner.Seat,other)) return true;
+            }
+            return false;
         }
+
+        private bool SeaLaunch(Unit dock,ShoreSite site) =>
+            RidgeFleet.CanLaunch(CurrentPassages,site,dock.Seat) && !BlockedApproach(site);
 
         private bool LandOrder(Unit u,Directive order)
         {

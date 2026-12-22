@@ -128,7 +128,6 @@ namespace Crossing
             int seat=owner.Seat;
             int separation=site.Marine.Separation;
             var map=TravelFor(seat);
-            var a=site.Berth;
             var b=site.Exit;
             if(!RidgeFleet.CanLaunch(map,site,seat)) return false;
             // A manual launch rally is exact. Hold the paid order if the
@@ -155,15 +154,21 @@ namespace Crossing
                         if(RidgeSiting.TryShore(map,building,out var slip) &&
                            RidgeFleet.InApproach(slip,p.X,p.Y)) return false;
                 }
-                foreach(var other in units)
+                if(BlockedApproach(site,owner,newborn,turn)) return false;
+                var parking=new VesselPlans(this,seat,p);
+                for(var other=parking.Next();other!=null;other=parking.Next())
                 {
+                    BerthPlanVisited();
                     if(other==owner || other==newborn || other.Health<=0 || !RidgeStats.Marine(other.Kind)) continue;
-                    if(other.Seat!=seat && !RidgeVisible(seat,other)) continue;
-                    if(HullConflict(other,a.X,a.Y,b.X,b.Y) || HullConflict(other,b.X,b.Y,turn.X,turn.Y)) return false;
-                    if(other.Seat!=seat) continue;
                     if(RidgeFleet.Obstructs(p.X,p.Y,other.TargetX,other.TargetY,other.TargetX,other.TargetY,separation)) return false;
-                    if(ordered || other.Kind!=Hull.Skimmer || other.NodeId<0 ||
-                       other.State is not (Work.Gather or Work.Return)) continue;
+                }
+                if(ordered) return true;
+                var trips=new VesselPlans(this,seat);
+                for(var other=trips.Next();other!=null;other=trips.Next())
+                {
+                    BerthPlanVisited();
+                    if(other==owner || other==newborn || other.Health<=0 || other.Kind!=Hull.Skimmer ||
+                       other.NodeId<0 || other.State is not (Work.Gather or Work.Return)) continue;
                     // Do not park across a working boat's next approach,
                     // even if it is still loading while this ship launches.
                     var source=layout.Site(other.NodeId);

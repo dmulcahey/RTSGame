@@ -79,29 +79,49 @@ namespace Crossing
             return Distance2(boat,site.Exit.X,site.Exit.Y)<=reach*reach;
         }
 
-        // A path can still contain both Exit and Berth when already too
-        // close to admit another ship. An offshore trip holds no launch.
-        private bool SkimmerInbound(Unit producer,ShoreSite site)
+        partial void BerthSiteVisited();
+        partial void BerthPlanVisited();
+        partial void BerthBodyVisited();
+
+        // Reservation checks are existential. Only a vessel's own seat can
+        // consult its assignment or destination. The two independent links
+        // cover remote trips and nearby parking places respectively.
+        private struct VesselPlans
         {
-            foreach(var boat in units)
-                if(boat.Kind==Hull.Skimmer && boat.Health>0 && boat.Seat==producer.Seat &&
-                   boat.Returning && boat.Receiver==producer.Id && NearMouth(boat,site)) return true;
-            return false;
+            private LaneReservations.Candidates claims;
+            private readonly List<Unit>? actors;
+            private int cursor;
+
+            internal VesselPlans(Duel game,int seat,(int X,int Y)? parking=null)
+            {
+                var lanes=game.PreparedLanes();
+                actors=lanes==null ? game.units.ForSeat(seat).Actors : null;
+                claims=lanes==null ? default : parking is { } p ? lanes.Near(seat,p.X,p.Y) : lanes.Marine(seat);
+                cursor=0;
+            }
+
+            internal Unit? Next() => actors==null ? claims.Next() : cursor<actors.Count ? actors[cursor++] : null;
         }
 
-        private bool OccupiedBerth(Unit boat,int dock,ShoreSite site)
+        // A returning hull holds the berth irrespective of its destination
+        // coordinates. Only a skimmer near the mouth delays a new ticket.
+        private bool BerthClaimed(Unit owner,int dock,ShoreSite site,bool launching)
         {
-            foreach(var other in units)
+            var plans=new VesselPlans(this,owner.Seat);
+            for(var u=plans.Next();u!=null;u=plans.Next())
             {
-                if(other==boat || other.Health<=0 || !RidgeStats.Marine(other.Kind)) continue;
-                if(other.Seat==boat.Seat && other.Returning && other.Receiver==dock) return true;
-                // A moving hull still occupies the slip through its turn.
-                // Only a visible rival's body can reserve it, never its plan.
-                if(RidgeFleet.InApproach(site,other.X,other.Y) &&
-                   (other.Seat==boat.Seat || RidgeVisible(boat.Seat,other))) return true;
+                BerthPlanVisited();
+                if(u==owner || u.Health<=0 || !u.Returning || u.Receiver!=dock) continue;
+                if(launching ? u.Kind==Hull.Skimmer && NearMouth(u,site) : RidgeStats.Marine(u.Kind)) return true;
             }
             return false;
         }
+
+        private bool SkimmerInbound(Unit producer,ShoreSite site) =>
+            BerthClaimed(producer,producer.Id,site,launching:true);
+
+        private bool OccupiedBerth(Unit boat,int dock,ShoreSite site) =>
+            BerthClaimed(boat,dock,site,launching:false) || BlockedApproach(site,boat);
 
         // Choose by the route the vessel will sail, including the approach.
         // Only our active docks, current contacts and own reservations matter.
@@ -116,9 +136,10 @@ namespace Crossing
             Stack<(int X,int Y)>? best=null;
             double length=double.PositiveInfinity;
             bool hasDock=false;
-            foreach(var dock in units)
+            foreach(var dock in units.ForSeat(boat.Seat).Sites)
             {
-                if(dock.Seat!=boat.Seat || dock.Kind!=Hull.Dock || dock.Health<=0 || dock.BuildTicks>0 ||
+                BerthSiteVisited();
+                if(dock.Kind!=Hull.Dock || dock.Health<=0 || dock.BuildTicks>0 ||
                    !map.Coast!.TryDock(dock.MapX,dock.MapY,out var site,heading:dock.Heading)) continue;
                 hasDock=true;
                 var berth=site.Berth;

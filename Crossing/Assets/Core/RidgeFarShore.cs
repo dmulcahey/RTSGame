@@ -170,8 +170,7 @@ namespace Crossing
                     if(shop.Phase is not (SitePhase.Cold or SitePhase.Moving) &&
                         !(shop.Phase==SitePhase.Disabled && shop.Committed))
                         return "Use the folded shop or the surviving cold workshop.";
-                    foreach(var c in v.OwnContacts)
-                        if(c.Seat==v.Seat && c.RepairId==actor.Id) return "Another crew is repairing this Thimble.";
+                    if(v.RepairClaimed(actor.Id)) return "Another crew is repairing this Thimble.";
                     return "";
                 }
                 if(shop.Phase!=SitePhase.Disabled || !shop.Committed) return "The kiln must be down on its foundation.";
@@ -195,8 +194,7 @@ namespace Crossing
                     return "Choose a damaged stationary ground crew.";
                 if(!AtFarSite(v.Layout,actor.Kind,actor.X,actor.Y,other.Kind,other.X,other.Y))
                     return "Park at a workshop door.";
-                foreach(var c in v.OwnContacts)
-                    if(c.Seat==v.Seat && c.RepairId==target) return "A crew has already claimed this repair.";
+                if(v.RepairClaimed(target)) return "A crew has already claimed this repair.";
                 return v.Stock>=cfg.RepairCost ? "" : "More alloy is needed for this patch.";
             }
             return other.Kind==Hull.Radiator && AtFarSite(v.Layout,other.Kind,other.X,other.Y,actor.Kind,actor.X,actor.Y)
@@ -422,19 +420,22 @@ namespace Crossing
 
         private bool FarContested(Unit crew)
         {
-            foreach(var other in units)
+            var cells=PositionCandidates();
+            Span<uint> rows=stackalloc uint[cells?.Words??0];
+            if(cells!=null) cells.Targets(rows,crew.MapX,crew.MapY,Config.CloseDetect);
+            var scan=new CandidateRows(rows,units.Count);
+            for(int i=scan.Next();i>=0;i=scan.Next())
+            {
+                var other=units[i];
                 if(other.Seat!=crew.Seat && other.Health>0 && RidgeStats.Mobile(other.Kind) &&
                    RidgeSees(crew,other.MapX,other.MapY,Config.CloseDetect)) return true;
+            }
             return false;
         }
 
         private bool CoolingStop(Unit u)
         {
-            if(u.Path?.Count>0) return false;
-            foreach(var other in units)
-                if(other.Seat==u.Seat && other.Health>0 && other.RepairId==u.Id &&
-                    (other.Detail.Mode==FieldOp.Service || other.State==Work.Repair && other.WorkTicks>0)) return false;
-            return true;
+            return !(u.Path?.Count>0) && !RepairClaimed(u.Seat,u.Id,RepairClaim.Working);
         }
 
         private void FarService(Unit u)

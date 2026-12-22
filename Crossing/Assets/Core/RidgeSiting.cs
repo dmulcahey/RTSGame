@@ -68,7 +68,7 @@ namespace Crossing
         internal static int Count(RuleQuery v,Hull kind,int exceptWorker=0)
         {
             int used=kind is Hull.Workshop or Hull.Radiator ? RidgeActions.InTransit(v,kind) : 0;
-            foreach(var c in v.OwnContacts)
+            foreach(var c in RidgeStats.Mobile(kind) ? v.OwnContacts : v.Construction)
                 if(c.Seat==v.Seat && c.Health>0 && (c.Kind==kind ||
                     c.Placement && c.FoundationId==0 && c.PlannedKind==kind && c.Id!=exceptWorker)) used++;
             return used;
@@ -203,7 +203,7 @@ namespace Crossing
             checkedSite=site;
             int worker=crew.Id;
             if(RidgeBridgePermit.ReservesGround(v,worker,site)) return "Conflicts with a bridge crew.";
-            foreach(var c in v.OwnContacts)
+            foreach(var c in v.Construction)
             {
                 if(c.Seat!=v.Seat || c.Id==worker || !c.Placement || c.FoundationId!=0) continue;
                 var other=Site(v.Layout,0,v.Seat,c.PlannedKind,c.PlannedX,c.PlannedY,c.PlannedHeading,v.BankOf(v.Seat));
@@ -221,7 +221,7 @@ namespace Crossing
             var crew=Worker(v,worker);
             if(crew==null || !v.Layout.FreePlacement) return "Select a worker.";
             Contact? foundation=null;
-            foreach(var c in v.OwnContacts)
+            foreach(var c in v.Construction)
             {
                 if(c.Seat!=v.Seat || c.Health<=0) continue;
                 if(c.Id==id && c.BuildTicks>0 && !RidgeStats.Mobile(c.Kind)) foundation=c;
@@ -504,10 +504,34 @@ namespace Crossing
 
         // Alternate work positions change only the worker's approach. A
         // moving unit never reserves its future destination against the crew.
-        private bool OccupiedFace(Unit worker,int x,int y)
+        private int FaceRadius(Unit worker,CandidateGrid? grid)
         {
-            foreach(var other in units)
+            int radius=0;
+            if(grid!=null)
+                for(Hull kind=0;kind<=RidgeDesigns.Last;kind++)
+                    if(!RidgeStats.Marine(kind)) radius=Math.Max(radius,Scale.Gap(worker.Kind,kind));
+            return radius;
+        }
+
+        private bool BuilderBlocked(Unit worker)
+        {
+            var grid=PositionCandidates();
+            Span<uint> rows=stackalloc uint[grid?.Words??0];
+            return OccupiedFace(worker,worker.TargetX,worker.TargetY,grid,rows,FaceRadius(worker,grid));
+        }
+
+        private bool OccupiedFace(Unit worker,int x,int y,CandidateGrid? grid,Span<uint> rows,int radius)
+        {
+            if(grid!=null)
             {
+                // The centre grid rounds positions. A strict distance below
+                // an integer gap cannot round outside its closed square.
+                grid.Targets(rows,x,y,radius);
+            }
+            var scan=new CandidateRows(rows,units.Count);
+            for(int i=scan.Next();i>=0;i=scan.Next())
+            {
+                var other=units[i];
                 if(other==worker || other.Health<=0 || other.Speed<=0 ||
                    RidgeStats.Marine(other.Kind) || !Waiting(other)) continue;
                 int gap=Gap(worker,other);
@@ -521,9 +545,14 @@ namespace Crossing
         {
             var map=PassagePlan(worker,worker.X,worker.Y);
             var faces=new List<(int X,int Y,double D)>(RidgeSite.Faces);
+            // The roster is stable until the first route attempt. Borrow its
+            // grid once and reuse selection storage for the whole frontage.
+            var grid=PositionCandidates();
+            Span<uint> rows=stackalloc uint[grid?.Words??0];
+            int radius=FaceRadius(worker,grid);
             foreach(var p in RidgeSiting.WorkFaces(map,site))
             {
-                if(layout.WorldScale ? !OccupiedFace(worker,p.X,p.Y) : !Assigned(worker,p.X,p.Y))
+                if(layout.WorldScale ? !OccupiedFace(worker,p.X,p.Y,grid,rows,radius) : !Assigned(worker,p.X,p.Y))
                     faces.Add((p.X,p.Y,Distance2(worker,p.X,p.Y)));
             }
             faces.Sort((a,b)=>a.D!=b.D?a.D.CompareTo(b.D):a.X!=b.X?a.X.CompareTo(b.X):a.Y.CompareTo(b.Y));

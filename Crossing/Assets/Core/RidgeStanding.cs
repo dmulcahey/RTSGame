@@ -214,12 +214,28 @@ namespace Crossing
 
         // All producers count the same live and paid units, including the
         // tail of a queue. RidgeEnqueue commits at most one payment.
-        private Standby MaintainStrength(Unit p)
+        private Standby MaintainStrength(Unit p,ref int prepared)
         {
-            var roster=Recruitment(p.Seat);
+            // No crew enters, leaves or changes kind during Standing.
+            // Commit successful tickets in roster order and use the live
+            // budget for every purchase. The next pass starts without a cut.
+            int seat=p.Seat;
+            ref var roster=ref units.ForSeat(seat).Standing;
+            int bit=1<<seat;
+            if((prepared&bit)==0)
+            {
+                roster=Recruitment(seat);
+                prepared|=bit;
+#if CROSSING_CHECKS
+                dueWork.StrengthBuilds++;
+#endif
+            }
             if(roster.Strength(p.Product)>=p.Maintain) return Standby.Enough;
             if(p.Training.Count>0) return p.State==Work.Blocked ? Standby.Stalled : Standby.Paid;
-            return RidgeEnqueue(p,p.Product,0,roster,out _,keepAlloy[p.Seat],keepRare[p.Seat]);
+            roster.Plan(stock[seat],rare[seat],study[seat].Site);
+            var status=RidgeEnqueue(p,p.Product,0,roster,out _,keepAlloy[seat],keepRare[seat]);
+            if(status==Standby.Paid) roster.AddJob(p.Product);
+            return status;
         }
 
         private bool SupplyKnown(int seat,int id)
@@ -440,6 +456,7 @@ namespace Crossing
         private void StandingStep()
         {
             ServiceJobs? jobs=null;
+            int prepared=0;
             var posts=dueWork.Select(this,RidgePhase.Standing);
             for(int i=posts.Next();i>=0;i=posts.Next())
             {
@@ -448,7 +465,7 @@ namespace Crossing
                 if(u.BuildTicks>0 || u.Health<=0 || (u.Duty==Duty.Off && u.Maintain==0) || Tick<u.CheckAt) continue;
                 u.CheckAt=Tick+Math.Max(1,Rate/2);
                 if(u.Duty!=Duty.Service || u.Maintain>0) jobs?.ForgetDanger();
-                if(u.Maintain>0) { u.Standby=MaintainStrength(u); continue; }
+                if(u.Maintain>0) { u.Standby=MaintainStrength(u,ref prepared); continue; }
                 if(u.Duty==Duty.ReturnOnContact)
                 {
                     if(u.Standby==Standby.Returning && u.Path?.Count>0) continue;

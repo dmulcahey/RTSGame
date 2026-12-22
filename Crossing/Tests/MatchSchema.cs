@@ -31,7 +31,7 @@ namespace Crossing
             // movement storage are reconstructed on the next consumer cut.
             if (owner==typeof(Duel) && field is "dueWork" or "controllerScratch" or "routeStorage" or "WorkVisits" or "StandingVisits" or "FarVisits" or
                 "dependencies" or "idleObstacles" or "repairCells" or "ammunitionCells" or "serviceCandidates" or
-                "ReportConstructions" or "pendingThreat" or "threatRules" or "threatRadius" or "threatCandidates") return true;
+                "ReportConstructions" or "RuleRowsVisited" or "pendingThreat" or "threatRules" or "threatRadius" or "threatCandidates") return true;
             // Cold attack counts only select when to build the observer index.
             // Both searches validate current sight and a restore starts cold.
             if (owner == typeof(Duel) && field is "attackTick" or "coldAttacks") return true;
@@ -105,12 +105,17 @@ namespace Crossing
                     var parked=typeof(Duel).GetNestedType("ValuesRow",BindingFlags.NonPublic)!;
                     var fields=parked.GetFields(local);
                     var storage=hot.GetNestedType("Storage",BindingFlags.NonPublic)!;
-                    var arrays=storage.GetFields(local).Where(f=>f.Name is not ("owned" or "Knowledge" or "Report")).ToArray();
+                    // Rebuilt membership and dirty words never encode a second
+                    // mutable copy of the serialized state.
+                    var words=new[]{"Knowledge","Report","Building","Escort"};
+                    var arrays=storage.GetFields(local).Where(f=>f.Name!="owned" && !words.Contains(f.Name)).ToArray();
                     var column=hot.GetNestedType("Column`1",BindingFlags.NonPublic)!;
-                    if(storage.GetField("Knowledge",local)?.FieldType!=column.MakeGenericType(typeof(uint)) ||
-                       storage.GetField("Report",local)?.FieldType!=column.MakeGenericType(typeof(uint)))
-                        throw new InvalidOperationException("Missing resident knowledge or publication change words.");
-                    if(arrays.Length!=fields.Length) throw new InvalidOperationException("Unmapped live actor column.");
+                    foreach(var name in words)
+                        if(storage.GetField(name,local)?.FieldType!=column.MakeGenericType(typeof(uint)))
+                            throw new InvalidOperationException($"Missing resident {name} words.");
+                    foreach(var array in arrays)
+                        if(!fields.Any(f=>f.Name==array.Name))
+                            throw new InvalidOperationException($"Unmapped live actor column {array.Name}.");
                     foreach(var field in fields)
                     {
                         var property=type.GetProperty(field.Name,local);
@@ -173,9 +178,12 @@ namespace Crossing
                     {
                         var rows = stored.GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)
                             .Where(f => f.Name is not ("byId" or "scanOnly" or "screens" or "arrivals" or "links" or "teams" or "sites" or "grouped" or
-                                "Hot" or "Reservations" or "Staging" or "MembershipVersion" or "SignalVersion")).ToArray();
+                                "Hot" or "Reservations" or "Services" or "Staging" or "MembershipVersion" or "SignalVersion")).ToArray();
                         var row=stored.GetProperty("Item")?.PropertyType;
-                        if(rows.Length!=0 || row==null || row.Name!="Unit" || row.DeclaringType!=type ||
+                        var links=type.GetNestedType("LaneReservations",BindingFlags.NonPublic);
+                        if(links==null || stored.GetField("Reservations",BindingFlags.Instance|BindingFlags.NonPublic)?.FieldType!=links ||
+                            stored.GetField("Services",BindingFlags.Instance|BindingFlags.NonPublic)?.FieldType!=links ||
+                            rows.Length!=0 || row==null || row.Name!="Unit" || row.DeclaringType!=type ||
                             stored.GetField("Hot",BindingFlags.Instance|BindingFlags.NonPublic)?.FieldType.Name!="ActorColumns")
                             throw new InvalidOperationException("Review the actor roster persistence contract.");
                         stored=typeof(List<>).MakeGenericType(row);

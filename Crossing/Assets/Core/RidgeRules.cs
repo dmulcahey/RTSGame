@@ -845,7 +845,7 @@ namespace Crossing
                 }
                 else if(layout.WorldScale && worker.RouteHeld) RetryBuilding(worker);
                 else if(layout.WorldScale && worker.Stalled>=Rate && worker.Path?.Count>0 &&
-                        OccupiedFace(worker,worker.TargetX,worker.TargetY))
+                        BuilderBlocked(worker))
                 {
                     RidgeStop(worker);
                     HoldRoute(worker);
@@ -966,7 +966,7 @@ namespace Crossing
 
         // A dirty or dependent row is compared exactly before any viewer
         // uses it, including changes made without a clock advance.
-        private Contact CommonRow(Unit actor,Contact? previous,SurveyCost? cost=null)
+        private Contact CommonRow(Unit actor,Contact? previous,SurveyCost? cost=null,bool owner=false)
         {
             var common=new Contact.Presentation
             {
@@ -976,7 +976,7 @@ namespace Crossing
                 BuildTicks=actor.BuildTicks,FieldStage=FieldStatus(actor,cost)
             };
             int pad=RidgeStats.Mobile(actor.Kind) ? -1 : actor.Pad;
-            return Contact.Observe(Scale,common,pad,actor.FiringAt,actor.Detail.Observed(actor.Kind),previous);
+            return Contact.Observe(Scale,common,pad,actor.FiringAt,actor.Detail.Observed(actor.Kind),previous,owner);
         }
 
         private static ReportRows<Directive> ReportOrders(Queue<Directive>? queue,ReportRows<Directive>? prior)
@@ -1283,17 +1283,38 @@ namespace Crossing
             private readonly struct Actor
             {
                 internal readonly ulong Attachment;
-                internal readonly Contact Public,Private;
-                internal Actor(Duel game,Unit actor,in Actor prior,bool owner,SurveyCost? cost)
+                internal readonly Contact Source;
+                internal Actor(Duel game,Unit actor,in Actor prior,bool owner,SurveyCost? cost,ref long created)
                 {
                     Attachment=actor.Generation;
-                    bool reuse=Attachment==prior.Attachment;
-                    Public=game.CommonRow(actor,reuse ? prior.Public : null,cost);
-                    Private=owner ? game.OwnerRow(actor,Public,
-                        reuse && prior.Private!=prior.Public ? prior.Private : null,cost:cost) : Public;
-                    Public.Close();
-                    Private.Close();
+                    var old=Attachment==prior.Attachment ? prior.Source : null;
+                    var common=game.CommonRow(actor,old,cost,owner);
+                    Source=owner ? game.OwnerRow(actor,common,old?.HasOwnerFacts==true ? old : null,cost:cost) : common;
+                    // Count each distinct object produced before target/grid
+                    // edits, including any intermediate writer template.
+                    if(common!=old) created++;
+                    if(Source!=common && Source!=old) created++;
+                    Source.Close();
                 }
+            }
+
+            // Append assigns a strictly increasing attachment. Removal
+            // compacts ranks without reordering survivors. Match against
+            // that order, not the physical slot, report rank or external
+            // ID. Unrequested network rows have attachment zero. Lookup
+            // can only supply a comparison basis, never authorize a row.
+            private Actor Survivor(ulong attachment,int rank,ref int cursor,ref long probes)
+            {
+                cursor=Math.Max(cursor,rank);
+                while(cursor<count)
+                {
+                    probes++;
+                    ref readonly var candidate=ref pages[cursor/Width][cursor%Width];
+                    if(candidate.Attachment>attachment) break;
+                    cursor++;
+                    if(candidate.Attachment==attachment) return candidate;
+                }
+                return default;
             }
 
             // Count physical rows visited, authorized payload reads, and
@@ -1304,6 +1325,9 @@ namespace Crossing
                 internal QueryWork Refresh,Projection;
                 internal long WorldVisits,KnowledgeVisits,DisclosureVisits,SelectionVisits,VisibilityTests,AssemblyChecks;
                 internal long Normalizations,OwnerRows,AggregateVisits,ReviewPages;
+                // Actual source replacements and newly stamped foreign
+                // contacts. Grid/target edits are separate from these counts.
+                internal long Sources,ForeignRows,RankProbes,Rematched,PriorLookups;
                 internal long OriginRefreshes,BucketInsertions;
                 internal long GridSites,LedgerDepots,LoadSlots,MapRows,BuilderRows,HostRows,ResidentRows;
                 internal long SightScratchBytes,DeltaScratchBytes,SpecialSites,ClinicPlans,GridRequests,Rooms,GuestChecks;
@@ -1316,7 +1340,7 @@ namespace Crossing
                 // The first four terms count actor page work. Grid sites,
                 // housed actors and candidate observer rows are additional
                 // traversals, not new actors or extra normalizations.
-                internal long ActorVisits => WorldVisits+KnowledgeVisits+DisclosureVisits+SelectionVisits+
+                internal long ActorVisits => WorldVisits+KnowledgeVisits+DisclosureVisits+SelectionVisits+RankProbes+PriorLookups+
                     Refresh.ActorVisits+Projection.ActorVisits+GridSites+SpecialSites+BuilderRows+HostRows+ResidentRows+SwitchRows;
                 // LedgerDepots is included in Projection.LinkRows. Observer
                 // candidates and probes are the projection subset, not sums
@@ -1333,7 +1357,7 @@ namespace Crossing
             private readonly QueryWork priorRefresh;
             private readonly (long Origins,long Inserts) indexWork;
             private readonly bool transport;
-            private static readonly int ActorBytes=sizeof(ulong)+2*IntPtr.Size;
+            private static readonly int ActorBytes=sizeof(ulong)+IntPtr.Size;
             private const int MarkBytes=sizeof(long)+2*sizeof(int);
 
             internal struct Delta
@@ -1604,7 +1628,7 @@ namespace Crossing
                             work.DisclosureVisits++;
                             var u=game.units[rank];
                             if(!game.AssemblyLot(u,out var lot)) continue;
-                            var value=world.pages[rank/Width][rank%Width].Public.Visible;
+                            var value=world.pages[rank/Width][rank%Width].Source.Visible;
                             AssemblyExposure(ref value,lot,Map.WorldScale,false,u.Training.Peek(),u.QueueTicks);
                             (Jobs??=new()).Add((rank,lot.X,lot.Y,value));
                         }
@@ -1732,7 +1756,7 @@ namespace Crossing
                         foreach(ref readonly var actor in page.AsSpan())
                         {
                             Rows++;
-                            var u=actor.Private;
+                            var u=actor.Source;
                             int owner=u.Seat;
                             if((grants&(1<<owner))==0 || personal && owner!=seat ||
                                 u.Health<=0 || u.BuildTicks!=0) continue;
@@ -1826,7 +1850,7 @@ namespace Crossing
                 internal readonly RidgeExploration? Exploration;
                 internal readonly ReportRows<BattleEvent> Events;
                 internal readonly int Serial;
-                internal readonly Dictionary<int,Contact>? Assemblies;
+                internal readonly Dictionary<int,Contact.Exposure>? Assemblies;
                 internal readonly long Visits,AssemblyChecks,Rebuilt,Copied;
                 internal readonly ulong[]? Changed;
                 internal readonly bool Dense;
@@ -1855,11 +1879,9 @@ namespace Crossing
                                 if((Pages[p].Foreign&(1UL<<k))==0) continue;
                                 AssemblyChecks++;
                                 if(!eyes.Point(entry.X,entry.Y)) continue;
-                                var common=world.pages[p][k].Public;
-                                var value=common.Assembly(entry.Values);
-                                if(value==common) continue;
-                                value.Close();
-                                (Assemblies??=new Dictionary<int,Contact>()).Add(common.Id,value);
+                                var common=world.pages[p][k].Source;
+                                if(entry.Values.Bay!=0)
+                                    (Assemblies??=new Dictionary<int,Contact.Exposure>()).Add(common.Id,entry.Values);
                             }
                     }
                     Updates=Count;
@@ -1910,7 +1932,7 @@ namespace Crossing
                                 for(ulong visible=mask;visible!=0;)
                                 {
                                     int k=Take(ref visible);
-                                    var actor=world.pages[p][k].Public;
+                                    var actor=world.pages[p][k].Source;
                                     Visits++;
                                     if(actor.Seat==seat) continue;
                                     foreign|=1UL<<k;
@@ -1953,15 +1975,17 @@ namespace Crossing
                         {
                             int p=index/Width, k=index%Width;
                             if((Pages[p].Foreign&(1UL<<k))==0) continue;
-                            var actor=world.pages[p][k].Public;
-                            var value=game.ViewAssembly(game.units[index],seat,actor,sight);
+                            var actor=world.pages[p][k].Source;
+                            var value=actor.Visible;
+                            game.ObserveAssembly(game.units[index],ref value,seat,sight);
                             Visits++;
                             AssemblyChecks++;
-                            if(value==actor) continue;
+                            if(value.Bay==0) continue;
                             if(old?.Assemblies==null || !old.Assemblies.TryGetValue(actor.Id,out var prior) ||
-                                !prior.SameExposure(value)) Dense=true;
-                            value.Close();
-                            (Assemblies??=new Dictionary<int,Contact>()).Add(actor.Id,value);
+                                prior.Bay!=value.Bay || prior.Fabricated!=value.Fabricated ||
+                                prior.PlannedX!=value.PlannedX || prior.PlannedY!=value.PlannedY ||
+                                prior.PlannedHeading!=value.PlannedHeading) Dense=true;
+                            (Assemblies??=new Dictionary<int,Contact.Exposure>()).Add(actor.Id,value);
                         }
                     }
                     if(Assemblies?.Count!=old?.Assemblies?.Count || Prior?.Count!=Count || Updates==Count) Dense=true;
@@ -2058,6 +2082,8 @@ namespace Crossing
                 var priorReview=patch ? previous!.review : null;
                 review=priorReview??new Review[pages.Length];
                 List<Unit>? builders=null;
+                int survivorCursor=0;
+                bool remap=previous!=null && previous.membership!=membership;
                 for(int p=0;p<pages.Length;p++)
                 {
                     int size=Math.Min(Width,count-p*Width);
@@ -2136,17 +2162,24 @@ namespace Crossing
                         if(unit.Training.Count!=0 || owner && (unit.Orders!=null || unit.Crew!=null ||
                             unit.Room!=null)) mask.Nested|=bit;
                         if(unit.Kind is Hull.Scout or Hull.Depot) mask.Dependent|=bit;
-                        var prior=old!=null && k<old.Length ? old[k] : default;
+                        var occupant=old!=null && k<old.Length ? old[k] : default;
+                        var prior=occupant;
+                        if(remap && unit.Generation!=occupant.Attachment)
+                        {
+                            prior=previous!.Survivor(unit.Generation,index,ref survivorCursor,ref work.RankProbes);
+                            if(prior.Attachment!=0) work.Rematched++;
+                        }
                         work.Normalizations++;
                         if(owner) work.OwnerRows++;
                         var queries=unit.Kind is Hull.Depot or Hull.Scout
                             ? (costs[unit.Seat+1]??=new SurveyCost()) : null;
-                        var actor=new Actor(game,unit,prior,owner,queries);
-                        if(sameSize && actor.Attachment==prior.Attachment &&
-                            actor.Public==prior.Public && actor.Private==prior.Private) continue;
-                        if(actor.Public!=prior.Public) delta.Public|=bit;
-                        if(actor.Private!=prior.Private) delta.Private|=bit;
-                        if(prior.Public==null || prior.Public.Id!=actor.Public.Id) delta.Rekey|=bit;
+                        var actor=new Actor(game,unit,prior,owner,queries,ref work.Sources);
+                        if(sameSize && actor.Source==occupant.Source) continue;
+                        // Deltas are positional. A shifted survivor still
+                        // invalidates its destination, even on exact reuse.
+                        if(occupant.Source==null || !actor.Source.SamePublic(occupant.Source)) delta.Public|=bit;
+                        if(actor.Source!=occupant.Source) delta.Private|=bit;
+                        if(actor.Attachment!=occupant.Attachment) delta.Rekey|=bit;
                         if(page==old)
                         {
                             page=(Actor[])page.Clone();
@@ -2156,8 +2189,8 @@ namespace Crossing
                         page[k]=actor;
                         work.PageBytes+=ActorBytes;
 #if CROSSING_CHECKS
-                        if(prior.Public==null || !actor.Public.SharesPresentation(prior.Public)) presentations++;
-                        if(prior.Private==null || !actor.Private.SharesPrivate(prior.Private)) privateRows++;
+                        if(prior.Source==null || !actor.Source.SharesPresentation(prior.Source)) presentations++;
+                        if(prior.Source==null || !actor.Source.SharesPrivate(prior.Source)) privateRows++;
 #endif
                     }
                     pages[p]=page;
@@ -2302,11 +2335,13 @@ namespace Crossing
                         rows=size==0 ? Array.Empty<Contact>() : System.Buffers.ArrayPool<Contact>.Shared.Rent(size);
                         if(!lens.Dense)
                             positions=size==0 ? Array.Empty<int>() : System.Buffers.ArrayPool<int>.Shared.Rent(size);
-                        ready=Project(lens,pov,rows,positions);
+                        ready=Project(lens,pov,rows,positions,out int stamped,out long probes);
                         lens.Prior=null;
                         lock(accounting)
                         {
                             work.Reports++;
+                            work.ForeignRows+=stamped;
+                            work.PriorLookups+=probes;
                             if(lens.Dense) work.Dense++;
                             work.SelectionVisits+=size;
                             work.SelectionPages+=ready.Selection.RebuiltPages;
@@ -2327,11 +2362,14 @@ namespace Crossing
                 }
             }
 
-            private DuelView Project(Perspective lens,int pov,Contact[] contacts,int[]? positions)
+            private DuelView Project(Perspective lens,int pov,Contact[] contacts,int[]? positions,
+                out int stamped,out long probes)
             {
                 bool all=pov==RidgeWatch.All;
                 int seat=all ? 0 : pov;
-                int dst=0,prefix=0;
+                int dst=0,prefix=0,shift=0;
+                stamped=0;
+                probes=0;
                 for(int p=0;lens.Updates!=0 && p<pages.Length;p++)
                 {
                     var page=pages[p];
@@ -2341,15 +2379,52 @@ namespace Crossing
                         int k=Take(ref mask);
                         ref readonly var row=ref page[k];
                         if(positions!=null) positions[dst]=prefix+Rank(members&((1UL<<k)-1));
-                        contacts[dst++]=all || row.Public.Seat==seat ? row.Private :
-                            lens.Assemblies!=null && lens.Assemblies.TryGetValue(row.Public.Id,out var assembly)
-                            ? assembly : row.Public;
+                        var source=row.Source;
+                        if(all || source.Seat==seat)
+                        {
+                            contacts[dst++]=source;
+                            continue;
+                        }
+                        ref readonly var knowledge=ref lens.Pages[p];
+                        ulong bit=1UL<<k;
+                        if((knowledge.Foreign&bit)==0)
+                            throw new InvalidOperationException("Missing foreign disclosure.");
+                        var seen=knowledge.Marks![facts!=null ? k : Rank(knowledge.Foreign&(bit-1))];
+                        Contact? prior=null;
+                        if(lens.Prior!=null)
+                        {
+                            int expected=positions?[dst]??dst+shift;
+                            if((uint)expected<(uint)lens.Prior.Count)
+                            {
+                                probes++;
+                                prior=lens.Prior.At(expected);
+                            }
+                            if(prior?.Id!=source.Id && lens.Dense)
+                            {
+                                // A dense change may have added or removed
+                                // contacts anywhere. Only ask this audience's
+                                // own index and validate body plus cue below.
+                                int at=lens.Prior.Position(source.Id);
+                                if(at>=0)
+                                {
+                                    shift=at-dst;
+                                    probes++;
+                                    prior=lens.Prior.At(at);
+                                }
+                                else prior=null;
+                            }
+                        }
+                        var visible=lens.Assemblies!=null && lens.Assemblies.TryGetValue(source.Id,out var assembly)
+                            ? assembly : source.Visible;
+                        var foreign=source.Foreign(visible,prior,seen.Serial,seen.Since,seen.After);
+                        if(foreign!=prior) stamped++;
+                        contacts[dst++]=foreign;
                     }
                     prefix+=Rank(members);
                 }
                 if(dst!=lens.Updates) throw new InvalidOperationException("Inconsistent perspective membership.");
                 var report=ledgers[seat].Open(clock,all);
-                var selection=new DuelView.ContactRows(contacts,dst,true,lens.Prior);
+                var selection=new DuelView.ContactRows(contacts,dst);
                 report.Select(selection);
                 report.RedactTargets(true,lens.Dense ? null : lens.Prior);
                 lens.Ground.Apply(report,clock);
@@ -2358,24 +2433,8 @@ namespace Crossing
                 report.Events=lens.Events;
                 report.EventSerial=lens.Serial;
                 if(all) report.EffectsThrough=0;
-                else if(dst!=0)
-                {
-                    int i=0;
-                    for(int p=0;p<lens.Pages.Length;p++)
-                    {
-                        ref readonly var page=ref lens.Pages[p];
-                        for(ulong bits=lens.Dense ? page.Members : lens.Changed![p];bits!=0;i++)
-                        {
-                            int k=Take(ref bits);
-                            ulong bit=1UL<<k;
-                            if((page.Foreign&bit)==0) continue;
-                            var seen=page.Marks![facts!=null ? k : Rank(page.Foreign&(bit-1))];
-                            selection.Stamp(i,seen.Serial,seen.Since,seen.After,positions?[i]);
-                        }
-                    }
-                }
 #if CROSSING_CHECKS
-                report.ProjectionWork=(all ? presentations : 0,all ? privateRows : 0,selection.Stamps);
+                report.ProjectionWork=(all ? presentations : 0,all ? privateRows : 0,stamped);
 #endif
                 report.Publish(new DuelView.ContactRows(lens.Prior,contacts,lens.Count,seat,positions,dst));
                 return report;

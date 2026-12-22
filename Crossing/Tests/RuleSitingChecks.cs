@@ -5,6 +5,12 @@ using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
+    public sealed partial class Duel
+    {
+        internal long RuleRowsVisited;
+        partial void RuleRowVisited() => RuleRowsVisited++;
+    }
+
     public static partial class DuelChecks
     {
         internal static void RuleSitingChecks()
@@ -55,6 +61,25 @@ namespace Crossing
             var query=new RuleQuery(lots,0);
             Require(RidgeCapacity.SiteCount(query)==RidgeCapacity.SiteCount(after) &&
                 RidgeSiting.Count(query,Hull.Depot)==RidgeSiting.Count(after,Hull.Depot),"Pending site count changed");
+
+            // A query about an assembly bay must not disclose an unrelated
+            // actor or project every visible soldier merely to ignore it.
+            foreach(Hull kind in Enum.GetValues(typeof(Hull)))
+                if(RidgeFabrication.Product(kind)!=default)
+                    Require(!RidgeStats.Mobile(kind),"Mobile producer omitted by the site index");
+            int claims=after.Units.Count(c=>c.Seat==0 && (!RidgeStats.Mobile(c.Kind) || c.Placement));
+            long start=lots.RuleRowsVisited;
+            Require(RidgeCapacity.SiteCount(query,id)==RidgeCapacity.SiteCount(after,id) &&
+                lots.RuleRowsVisited-start==claims,"Capacity enumerated unrelated mobiles");
+            var footprint=RidgeSiting.Site(after.Layout,0,0,Hull.Depot,lot.X,lot.Y);
+            start=lots.RuleRowsVisited;
+            Require(!RidgeFabrication.Reserved(query,footprint) && lots.RuleRowsVisited==start,
+                "Empty assembly query described non-producers");
+            foreach(var actor in query.Visible) Require(actor.Health>0,"Invalid disclosure control");
+            Require(lots.RuleRowsVisited-start>claims,"Full rule scan failed to expose excess work");
+            Require(Submit(lots,new Directive(Maneuver.Stop,id)) &&
+                RidgeCapacity.SiteCount(new RuleQuery(lots,0))==RidgeCapacity.SiteCount(before),
+                "Cancelled site still reserved");
 
             var shop=LotGame(0,false,3);
             var report=shop.View(0);

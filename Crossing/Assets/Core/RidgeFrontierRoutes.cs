@@ -114,7 +114,7 @@ namespace Crossing
             new Survey(view).Safe(speed,x,y,path);
 
         internal static bool Safe(RidgeMap layout,RidgeConfig config,int hostiles,DuelView.ContactList contacts,
-            int speed,double x,double y,Stack<(int X,int Y)> path)
+            int speed,double x,double y,Stack<(int X,int Y)> path,Duel? harvest=null)
         {
             foreach(var p in path)
             {
@@ -129,7 +129,11 @@ namespace Crossing
                     if(layout.WorldScale)
                     {
                         int px=(int)Math.Round(x+fraction*dx),py=(int)Math.Round(y+fraction*dy);
-                        if(RidgeTargeting.Within(layout,enemy,px,py,radius)) return false;
+                        // The shared threat cut deliberately has no faction.
+                        // Industrial trips retain the firing body used by their
+                        // seat preview without mutating a borrowed contact.
+                        var line=RidgeTargeting.PointLine(enemy,px,py,harvest?.RuleSide(enemy.Seat));
+                        if(line.Within(layout,radius)) return false;
                         continue;
                     }
                     a-=fraction*dx; b-=fraction*dy;
@@ -206,6 +210,7 @@ namespace Crossing
         {
             private readonly SensorStamp sensors;
             private readonly ulong concealment, signals;
+            private readonly ulong? economy;
             private readonly int viewer, sight, hostile;
             internal readonly Contact[] Units;
 
@@ -214,6 +219,7 @@ namespace Crossing
                 sensors=new SensorStamp(game);
                 concealment=game.dependencies.Concealment;
                 signals=game.units.SignalVersion;
+                economy=game.Phase==RidgePhase.Economy ? game.units.Hot.KnowledgeVersion : null;
                 viewer=seat;
                 sight=game.SightMask(seat);
                 hostile=game.HostileMask(seat);
@@ -222,7 +228,8 @@ namespace Crossing
 
             internal bool Matches(Duel game,int seat) => viewer==seat && sensors.Matches(game) &&
                 concealment==game.dependencies.Concealment && signals==game.units.SignalVersion &&
-                sight==game.SightMask(seat) && hostile==game.HostileMask(seat);
+                sight==game.SightMask(seat) && hostile==game.HostileMask(seat) &&
+                (game.Phase==RidgePhase.Economy ? economy==game.units.Hot.KnowledgeVersion : !economy.HasValue);
         }
 
         partial void BuiltNorthWeapons(int seat);
@@ -472,7 +479,7 @@ namespace Crossing
         private Contact[] AuthorizedWeapons(int seat)
         {
             if(!BothReady || candidates?.Sensors==false ||
-                Phase is not (RidgePhase.Command or RidgePhase.Work or RidgePhase.Travel or
+                Phase is not (RidgePhase.Command or RidgePhase.Work or RidgePhase.Travel or RidgePhase.Economy or
                     RidgePhase.Intents or RidgePhase.Idle)) return NorthWeapons(seat,null);
             // Borrow the idle pursuit grid. The collision grid still owns the
             // sequential swept pass, including parked traffic and ramps.
@@ -483,11 +490,17 @@ namespace Crossing
             ref var entry=ref views[seat];
             if(!entry.Matches(this,seat))
             {
-                var sensors=Phase==RidgePhase.Travel ? null : PrepareSensors(redirect:true);
+                // Economy can turn a hull in place between settlement and
+                // collection. Rebuild observer geometry on a changed cut.
+                var sensors=Phase==RidgePhase.Travel ? null : PrepareSensors(redirect:Phase!=RidgePhase.Economy);
                 entry=new WeaponProjection(this,seat,NorthWeapons(seat,sensors));
             }
             return entry.Units;
         }
+
+        internal bool HarvestSafe(int seat,RidgeMap roads,int speed,int x,int y,Stack<(int X,int Y)> path) =>
+            !roads.Frontier || layout.FreePlacement && !BothReady ||
+            FrontierCampus.Safe(roads,Config,HostileMask(seat),AuthorizedWeapons(seat),speed,x,y,path,this);
 
         private FrontierCampus.Survey NorthReport(Unit worker,RidgeMap? roads=null) =>
             new FrontierCampus.Survey(roads ?? TravelFor(worker.Seat),Config,BankOf(worker.Seat),

@@ -206,7 +206,14 @@ namespace Crossing
             internal int Scrap { get => report.Scrap; set => SetReport(ref report.Scrap,value); }
             internal int Rounds { get => report.Rounds; set => SetReport(ref report.Rounds,value); }
             internal int AmmoPack { get => report.AmmoPack; set => SetReport(ref report.AmmoPack,value); }
-            internal int ResupplyId { get => report.ResupplyId; set => SetReport(ref report.ResupplyId,value); }
+            private void SetServiceClaim(ref int field,int value)
+            {
+                if(field==value) return;
+                field=value;
+                ReportChanged();
+                columns?.ClaimChanged(this);
+            }
+            internal int ResupplyId { get => report.ResupplyId; set => SetServiceClaim(ref report.ResupplyId,value); }
             internal int AimSite { get => report.AimSite; set => SetReport(ref report.AimSite,value); }
             internal bool Capturing { get => report.Capturing; set => SetReport(ref report.Capturing,value); }
             internal Quarters? Room { get => report.Room; set => SetReport(ref report.Room,value); }
@@ -219,7 +226,7 @@ namespace Crossing
             internal int PlannedX { get => report.PlannedX; set => SetReport(ref report.PlannedX,value); }
             internal int PlannedY { get => report.PlannedY; set => SetReport(ref report.PlannedY,value); }
             internal Hull PlannedKind { get => report.PlannedKind; set => SetReport(ref report.PlannedKind,value); }
-            internal int RepairId { get => report.RepairId; set => SetReport(ref report.RepairId,value); }
+            internal int RepairId { get => report.RepairId; set => SetServiceClaim(ref report.RepairId,value); }
             internal bool HasRally { get => report.HasRally; set => SetReport(ref report.HasRally,value); }
             internal bool DropOnly { get => report.DropOnly; set => SetReport(ref report.DropOnly,value); }
             internal FirePolicy Fire { get => report.Fire; set => SetReport(ref report.Fire,value); }

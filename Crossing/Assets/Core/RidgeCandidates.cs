@@ -290,6 +290,16 @@ namespace Crossing
             private struct SightLine
             {
                 internal int Slot,X,Y,TX,TY,Radius;
+
+                // This certifies only a geometric ray, never membership,
+                // owner, concealment or a previous viewer's permission.
+                internal bool Covers(in SensorOrigin eye,int x,int y) =>
+                    Radius>0 && Radius<=eye.Sight && X==eye.X && Y==eye.Y && TX==x && TY==y;
+
+                internal void Remember(in SensorOrigin eye,int x,int y)
+                {
+                    X=eye.X; Y=eye.Y; TX=x; TY=y; Radius=eye.Sight;
+                }
             }
             private readonly PhaseColumn<SightLine> hints=new(ColumnUse.Spatial);
             private RidgeMap? ground;
@@ -511,14 +521,13 @@ namespace Crossing
 #endif
                 if(!LiveObserver(game,seat,slot)) return false;
                 var eye=Origin(slot);
-                if(line.Radius<=0 || line.Radius>eye.Sight || line.X!=eye.X || line.Y!=eye.Y ||
-                    line.TX!=x || line.TY!=y)
+                if(!line.Covers(eye,x,y))
                 {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     if(cost!=null) cost.Queries.HintTests++;
 #endif
                     if(!game.GroundSight(eye,x,y)) return false;
-                    line.X=eye.X; line.Y=eye.Y; line.TX=x; line.TY=y; line.Radius=eye.Sight;
+                    line.Remember(eye,x,y);
                 }
                 if(target.Kind!=Hull.Scout) return true;
                 // Both scan modes include this inner radius. Concealed
@@ -1412,6 +1421,21 @@ namespace Crossing
         }
 
         private static bool FitsCandidateGrid(int count) => (uint)count<=RidgeCapacity.Contacts;
+
+        // Live body queries borrow a complete centre grid, never a seat's
+        // filtered observations or a travel index with passenger rows. The
+        // caller owns its selection words and rechecks exact live geometry.
+        private CandidateGrid? PositionCandidates()
+        {
+            if(!layout.WorldScale || units.Count<CandidateGrid.MinRoster ||
+                !FitsCandidateGrid(units.Count) || candidates?.Blockers==false ||
+                Phase is RidgePhase.Pursuit or RidgePhase.Travel or RidgePhase.Combat) return null;
+            if(sightings?[0] is Sightings known && !known.Pending(this))
+                return dependencies.Knowledge!.Grid;
+            var grid=candidates??=new CandidateGrid();
+            if(!grid.SharedOrigins(this)) grid.BuildSensors(this,null);
+            return grid;
+        }
 
         private CandidateGrid? PrepareBookings()
         {

@@ -116,6 +116,30 @@ namespace Crossing
 
         internal long KnowledgeUpdates(int seat) => sightings![seat]!.Updates;
 
+        internal (long Visits,long Tests,long Rays) CheckDenseSight(int target,int x,bool independent)
+        {
+            var index=dependencies.Knowledge!;
+            index.IndependentPoints=independent;
+            var before=KnowledgeWork;
+            var initial=index.Publication.Totals;
+            var counters=candidates??=new CandidateGrid();
+            using var edit=new Scenario.Edit(this);
+            foreach(var actor in units)
+                if(actor.Kind==Hull.Patrol) actor.X=actor.Id==target ? x : actor.X+1;
+            int rays;
+            counters.Probes=0;
+            try { PrepareKnowledge(); rays=counters.Probes; }
+            finally { counters.Probes=-1; }
+            var after=KnowledgeWork;
+            var done=index.Publication.Totals;
+            long searches=done.Probes+done.HintTests-initial.Probes-initial.HintTests;
+            Console.WriteLine($"Dense sight independent={independent} observer probes={searches} exact tests={rays}");
+            if(index.SharedPoints==independent || after.Full!=before.Full || after.Local-before.Local!=SeatCount)
+                throw new InvalidOperationException("Dense movement did not exercise the selected local path.");
+            CheckKnowledgeRows();
+            return (after.Visits-before.Visits,after.Tests-before.Tests,rays);
+        }
+
         // Scheduled edits use the same rounded pose writers as Travel.
         // Check the committed masks against the uncached exact oracle.
         internal void KnowledgePose(int actor,int x,int y)
@@ -386,9 +410,75 @@ namespace Crossing
             Console.WriteLine($"PASS knowledge work (visits, tests, full, local) start={old} quiet={quiet} local={local} dense={dense}");
         }
 
+        private static void DenseKnowledge()
+        {
+            // Seat 1 may borrow seat 0. The reverse is deliberately absent.
+            (Duel Game,int Target) Setup()
+            {
+                var people=MatchFixtures.People(RidgeCapacity.Participants,teamSize:2);
+                var p=people[1];
+                people[1]=new RidgeParticipant(p.Id,p.Team,p.Faction,p.Controller,p.Bank,sight:1<<0);
+                var game=MatchFixtures.Open(new RidgeRoster(people));
+                CommitRoster(game);
+                game.StageSensorReserve();
+                game.StageRosterGun(0,0);
+                int gap=game.Scale.Gap(Hull.Patrol,Hull.Patrol);
+                int target=game.StageRosterGun(2,gap);
+                // A cluster outside maximum sight can still occupy a cell
+                // in the rectangular sensor query. The oracle checks misses.
+                int edge=RidgeTactics.MaximumSight(game.Config,game.Config.Sight(Hull.Patrol));
+                for(int seat=3;seat<game.SeatCount;seat++)
+                    game.StageRosterGun(seat,-edge-(seat-2)*gap);
+                game.PrepareKnowledge();
+                game.CheckKnowledgeRows();
+                return (game,target);
+            }
+            var (live,target)=Setup();
+            var (reference,other)=Setup();
+            var prior=live.KnownSighting(1,target);
+            var allocator=new Duel.SightAllocator();
+            using(live.OwnActorColumns(allocator))
+            {
+                int centre=RidgeLayout.OriginX;
+                int near=centre+live.Scale.Gap(Hull.Patrol,Hull.Patrol);
+                foreach(int x in new[]{near+1,centre+RidgeLayout.InnerToe,near})
+                {
+                    var a=live.CheckDenseSight(target,x,false);
+                    var b=reference.CheckDenseSight(other,x,true);
+                    // A deliberate independent rescan must fail the same
+                    // work bound, with identical marks, cue order and land.
+                    long limit=(long)live.ActorMembership.Field*live.SeatCount/2;
+                    Require(a.Tests<limit && b.Tests>=limit && a.Visits<b.Visits,
+                        $"Dense search did not remove repeated rows {a} vs {b}, bound {limit}");
+#if !CROSSING_SPATIAL_SHADOW
+                    // The reserve deliberately has coincident eyes on each
+                    // bank. Count actual calls, independently of query totals.
+                    // A second oracle scan is part of the shadow build only.
+                    Require(a.Rays>0 && a.Rays<=b.Rays,
+                        $"Repeated clear sight lines in the shared search {a.Rays} vs {b.Rays}");
+#endif
+                    for(int seat=0;seat<live.SeatCount;seat++)
+                    {
+                        var actual=live.View(seat);
+                        var expected=reference.View(seat);
+                        Require(SeatPacket(actual).SequenceEqual(SeatPacket(expected)) &&
+                            actual.Exploration!.SameCoverage(expected.Exploration) &&
+                            actual.Units.Zip(expected.Units,(row,otherRow)=>row.SameSighting(otherRow)).All(s=>s),
+                            $"Shared point search changed disclosure at {x} for seat {seat}.");
+                    }
+                    if(x==near+1) Require(live.KnownSighting(1,target)==prior,"Continuing sight restarted.");
+                    else if(x==near) Require(live.KnownSighting(1,target).Serial>prior.Serial,"Reacquisition kept a stale cue.");
+                    else Require(!live.KnowsActor(1,target),"A stale shared witness disclosed a departed target.");
+                    Console.WriteLine($"PASS dense sight (visits, tests, rays) shared={a} independent={b}");
+                }
+            }
+            Require(allocator.Store.Live==0,"Dense sight retained a native lease.");
+        }
+
         internal static void SightingGapChecks()
         {
             IndependentKnowledge();
+            DenseKnowledge();
             var live=Duel.RidgeVolleyFixture(repair:true,scaled:true);
             var plain=Duel.RidgeVolleyFixture(repair:true,scaled:true);
             RecycledKnowledge(live);

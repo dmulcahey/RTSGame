@@ -8,6 +8,8 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        static partial void OrderedActorRead(ActorRoster roster);
+
         // A crew on a ferry, a resident, a refit donor or a packed building
         // has another owner. It re-enters this list on release. Dead actors
         // stay addressable until the casualty pass removes them.
@@ -18,13 +20,20 @@ namespace Crossing
             internal const int IndexFrom = 32;
             private Dictionary<int,ActorKey>? byId;
             internal readonly ActorColumns Hot;
-            internal LaneReservations? Reservations;
+            internal LaneReservations? Reservations, Services;
             internal readonly ParkedActor Staging=new();
             internal ulong MembershipVersion, SignalVersion;
             private bool scanOnly;
 
             public int Count => Hot.Count;
-            public Unit this[int index] => Hot.At(Hot.RosterRow(index));
+            public Unit this[int index]
+            {
+                get
+                {
+                    OrderedActorRead(this); // Enumerator.Current reads through the same indexer.
+                    return Hot.At(Hot.RosterRow(index));
+                }
+            }
             public Enumerator GetEnumerator() => new Enumerator(this);
             IEnumerator<Unit> IEnumerable<Unit>.GetEnumerator() => GetEnumerator();
             IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
@@ -68,6 +77,9 @@ namespace Crossing
                 internal readonly List<Unit> Actors=new(), Sites=new(), Depots=new(), Clinics=new(), Wards=new(),
                     Parasols=new(), Thimbles=new(), Industrial=new(), Landmarks=new(), Civic=new();
 
+                // Valid only for the owning StandingStep after its first
+                // producer. Never used for a later pass or a manual order.
+                internal RidgeRecruitment Standing;
                 private readonly List<Unit> emitters=new();
                 private bool changed;
 
@@ -286,6 +298,7 @@ namespace Crossing
                     throw new InvalidOperationException($"Invalid or duplicate actor {actor.Id}.");
                 Hot.Add(actor);
                 Reservations?.Changed(Hot,actor);
+                Services?.Changed(Hot,actor);
                 Staging.Values=default;
                 MembershipVersion++;
                 if(grouped) Include(actor);
@@ -360,6 +373,7 @@ namespace Crossing
                 {
                     Hot.Add(row);
                     Reservations?.Changed(Hot,row);
+                    Services?.Changed(Hot,row);
                 }
                 MembershipVersion++;
                 Rebuild();

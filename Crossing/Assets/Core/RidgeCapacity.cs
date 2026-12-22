@@ -132,7 +132,7 @@ namespace Crossing
         {
             int used = RidgeActions.InTransit(view, Hull.Workshop) +
                 RidgeActions.InTransit(view, Hull.Radiator);
-            foreach (var c in view.OwnContacts)
+            foreach (var c in view.Construction)
                 if (c.Seat == view.Seat && c.Health > 0 && (!RidgeStats.Mobile(c.Kind) ||
                     c.Placement && c.FoundationId == 0 && c.Id != exceptWorker)) used++;
             return used;

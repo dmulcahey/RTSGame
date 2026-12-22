@@ -125,6 +125,18 @@ namespace Crossing
                 throw new InvalidOperationException("A retained queue bypassed publication or changed history");
         }
 
+        // Put a whole page after a visible row so a single retirement
+        // shifts both page-local indices and the following page boundary.
+        internal int StageShiftedRows(int owner,int front)
+        {
+            using var edit=new Scenario.Edit(this);
+            var first=Find(front)!;
+            int tail=0;
+            for(int i=0;i<PublicationWidth;i++)
+                tail=RidgeAdd(owner,Hull.Worker,(first.MapX,first.MapY)).Id;
+            return tail;
+        }
+
         internal void StageDensePresentation()
         {
             using var edit=new Scenario.Edit(this);
@@ -208,6 +220,7 @@ namespace Crossing
             }
             foreach(int seats in new[]{RidgeCapacity.PairedSeats,RidgeCapacity.Participants})
             {
+                ShiftedPublication(seats);
                 PublicationCosts(seats);
                 NetworkCuts(seats);
             }
@@ -347,6 +360,58 @@ namespace Crossing
                 $"brokenDepots={broken.Workload.Projection.LinkRows}");
         }
 
+        private static void ShiftedPublication(int seats)
+        {
+            const int owner=1,observer=0;
+            // The paired control is hostile. The larger roster shares
+            // vision with this owner but never its private queue.
+            var game=MatchFixtures.Create(seats,teamSize:seats/2,sight:true);
+            Scenario.Audience(game);
+            CommitRoster(game);
+            int first=game.StageObservedTransfer(owner);
+            int tail=game.StageShiftedRows(owner,first);
+            game.StageProjection(tail,false,1);
+            game.StageColdDetail(tail,7);
+            var read=game.LivePublisher();
+            var before=read(observer);
+            var exposed=before.View(observer);
+            var full=before.View(RidgeWatch.All);
+            var prior=full.ReportedContact(tail)!;
+            var stranger=exposed.ReportedContact(tail)!;
+            var bytes=SeatPacket(game.WatchReport(owner));
+            Require(before.Workload.Sources==full.Units.Length &&
+                before.Workload.ForeignRows==exposed.WatchCounts.Seen &&
+                !stranger.HasOwnerFacts && stranger.Orders.Length==0 && stranger.Detail.Charge==0 &&
+                prior.Orders.Single().Heading==1 && prior.Detail.Charge==7 &&
+                prior.SharesPresentation(stranger) && prior!=stranger,
+                "Cold publication duplicated a template or exposed an owner payload");
+            game.StageObservedTransfer(owner,first);
+            var after=read(observer);
+            var filtered=after.View(observer);
+            var whole=after.View(RidgeWatch.All);
+            var work=after.Workload;
+            Require(work.WorldDense && work.Rematched==Duel.PublicationWidth &&
+                work.RankProbes==Duel.PublicationWidth+1 && work.Sources==1 && work.ForeignRows==1 &&
+                whole.ReportedContact(tail)==prior && filtered.ReportedContact(tail)==stranger &&
+                filtered.ReportedContact(first)!=exposed.ReportedContact(first) &&
+                !filtered.ReportedContact(first)!.SameSighting(exposed.ReportedContact(first)) &&
+                !whole.ReportedContact(first)!.SharesPresentation(full.ReportedContact(first)!) &&
+                SeatPacket(filtered).SequenceEqual(SeatPacket(game.WatchReport(observer))),
+                "Rank shift rebuilt surviving sources or reused a recycled actor");
+            game.StageObservedTransfer(observer,tail);
+            var changed=read(observer);
+            var incoming=changed.View(observer).ReportedContact(tail)!;
+            var outgoing=changed.View(owner).ReportedContact(tail)!;
+            Require(incoming.HasOwnerFacts && incoming.Orders.Length==0 &&
+                !incoming.SharesPresentation(prior) && !outgoing.HasOwnerFacts && outgoing.Orders.Length==0 &&
+                SeatPacket(before.View(owner)).SequenceEqual(bytes) && before.View(owner).ReportedContact(tail)==prior &&
+                SeatPacket(changed.View(owner)).SequenceEqual(SeatPacket(game.WatchReport(owner))) &&
+                SeatPacket(changed.View(observer)).SequenceEqual(SeatPacket(game.WatchReport(observer))),
+                "An inactive reader saw the successor or the successor inherited a private queue");
+            Console.WriteLine($"projection seats={seats} rankProbes={work.RankProbes} rematched={work.Rematched} "+
+                $"sources={work.Sources} stamped={work.ForeignRows} previousReads={work.PriorLookups}");
+        }
+
         private static void PublicationCosts(int seats)
         {
             var game=MatchFixtures.Create(seats,teamSize:seats/2,sight:true);
@@ -365,7 +430,8 @@ namespace Crossing
                 var w=generation.Workload;
                 Console.WriteLine($"publication seats={seats} {label} reports={w.Reports} visits={w.ActorVisits} "+
                     $"world={w.WorldVisits} normalized={w.Normalizations} aggregate={w.AggregateVisits} "+
-                    $"worldDense={w.WorldDense} reviewPages={w.ReviewPages} ownerRows={w.OwnerRows} "+
+                    $"sources={w.Sources} stamped={w.ForeignRows} rematched={w.Rematched} rankProbes={w.RankProbes} "+
+                    $"previousReads={w.PriorLookups} worldDense={w.WorldDense} reviewPages={w.ReviewPages} ownerRows={w.OwnerRows} "+
                     $"origins={w.OriginRefreshes} inserts={w.BucketInsertions} gridSites={w.GridSites} "+
                     $"ledgerDepots={w.LedgerDepots} specialSites={w.SpecialSites} gridRequests={w.GridRequests} "+
                     $"linkRows={w.Projection.LinkRows} labRows={w.Projection.LabRows} groupRows={w.Projection.GroupRows} "+
@@ -403,6 +469,8 @@ namespace Crossing
                 cold.Workload.BucketInsertions==game.ActorMembership.Field &&
                 cold.Workload.WorldDense && cold.Workload.WorldVisits==game.ActorMembership.Field &&
                 cold.Workload.Normalizations==cold.Workload.WorldVisits &&
+                cold.Workload.Sources==cold.Workload.Normalizations &&
+                cold.Workload.ForeignRows==baseline.WatchCounts.Seen &&
                 cold.Workload.Dense==1 && cold.Workload.SelectionVisits==baseline.Units.Length &&
                 cold.Workload.Pages>0 && cold.Workload.PageBytes>0,"Missing cold projection work");
             var checkpoint=game.SaveState();
@@ -411,6 +479,7 @@ namespace Crossing
             var steady=Read(quiet,"quiet");
             Require(!quiet.Workload.WorldDense && quiet.Workload.WorldVisits==0 &&
                 quiet.Workload.Normalizations==0 && quiet.Workload.AggregateVisits==0 &&
+                quiet.Workload.Sources==0 && quiet.Workload.ForeignRows==0 &&
                 quiet.Workload.Dense==0 && quiet.Workload.SelectionVisits==0 &&
                 quiet.Workload.DisclosureVisits==0 && quiet.Workload.VisibilityTests==0 &&
                 quiet.Workload.Pages==0 && quiet.Workload.PageBytes==0 && quiet.Workload.ScratchBytes==0 &&
@@ -439,7 +508,7 @@ namespace Crossing
             var moved=Read(local,"local");
             Require(local.Workload.OriginRefreshes<cold.Workload.OriginRefreshes &&
                 local.Workload.BucketInsertions==0 && !local.Workload.WorldDense &&
-                local.Workload.Normalizations>0 &&
+                local.Workload.Normalizations>0 && local.Workload.Sources==1 && local.Workload.ForeignRows==0 &&
                 local.Workload.WorldVisits<cold.Workload.WorldVisits &&
                 local.Workload.Dense==0 && local.Workload.SelectionVisits==1 &&
                 local.Workload.ActorPages==1 && local.Workload.SelectionPages==1 &&
@@ -451,6 +520,8 @@ namespace Crossing
             var changed=Read(dense,"dense");
             Require(dense.Workload.BucketInsertions==0 &&
                 dense.Workload.Normalizations==game.ActorMembership.Field &&
+                dense.Workload.Sources==dense.Workload.Normalizations &&
+                dense.Workload.ForeignRows==changed.WatchCounts.Seen &&
                 dense.Workload.Dense==1 && dense.Workload.SelectionVisits==changed.Units.Length &&
                 dense.Workload.ActorPages>0 && dense.Workload.SelectionPages>0 &&
                 changed.ReportedContact(id)!.Health!=moved.ReportedContact(id)!.Health,

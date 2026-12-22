@@ -99,6 +99,60 @@ namespace Crossing
         partial void CountServiceRow(bool roster);
         partial void CountServiceCandidate();
 
+        // A hash collision only adds an exact, same-seat check. Decisions
+        // made in standing-order sequence still use their phase's claims.
+        private struct ServiceCandidates
+        {
+            private readonly ActorRoster? fallback;
+            private readonly int seat;
+            private int next;
+            private LaneReservations.Candidates rows;
+
+            internal ServiceCandidates(Duel game,int seat,int target)
+            {
+                var lanes=game.PreparedLanes(service:true);
+                fallback=lanes==null ? game.units : null;
+                rows=lanes?.Service(seat,target) ?? default;
+                this.seat=seat;
+                next=0;
+            }
+
+            internal Unit? Next()
+            {
+                if(fallback==null) return rows.Next();
+                while(next<fallback.Count)
+                {
+                    var actor=fallback[next++];
+                    if(actor.Seat==seat) return actor;
+                }
+                return null;
+            }
+        }
+
+        private enum RepairClaim { Reserved, Visible, Working }
+
+        internal bool VisibleRepairClaim(int seat,int target) =>
+            Find(target) is Unit actor && RuleVisible(seat,actor) &&
+            RepairClaimed(seat,target,RepairClaim.Visible);
+
+        private bool RepairClaimed(int seat,int target,RepairClaim query)
+        {
+            var claims=new ServiceCandidates(this,seat,target);
+            for(var u=claims.Next();u!=null;u=claims.Next())
+            {
+                if(u.RepairId!=target) continue;
+                if(query==RepairClaim.Reserved) return true;
+                if(query==RepairClaim.Visible)
+                {
+                    if(RuleVisible(seat,u)) return true;
+                    continue;
+                }
+                if(u.Health>0 && (u.Detail.Mode==FieldOp.Service ||
+                    u.State==Work.Repair && u.WorkTicks>0)) return true;
+            }
+            return false;
+        }
+
         private bool RidgeRepair(Unit worker, int id, ServiceJobs? jobs = null)
         {
             var target = Find(id);
@@ -111,9 +165,7 @@ namespace Crossing
             {
                 if (jobs.Repairs.Contains(id)) return false;
             }
-            else
-                foreach (var other in units)
-                    if (other.Seat == worker.Seat && other.RepairId == id) return false;
+            else if (RepairClaimed(worker.Seat,id,RepairClaim.Reserved)) return false;
 
             if (!RepairApproach(worker, target, jobs != null)) return false;
             ReleaseTask(worker);
@@ -146,8 +198,9 @@ namespace Crossing
         private bool ClaimedGun(Unit worker, int id, ServiceJobs? jobs)
         {
             if (jobs != null) return jobs.Deliveries.Contains(id);
-            foreach (var other in units)
-                if (other != worker && other.Seat == worker.Seat && other.ResupplyId == id)
+            var claims=new ServiceCandidates(this,worker.Seat,id);
+            for(var other=claims.Next();other!=null;other=claims.Next())
+                if (other != worker && other.ResupplyId == id)
                     return true;
             return false;
         }
@@ -156,8 +209,9 @@ namespace Crossing
         {
             if (site.AmmoPack == 0) return false;
             if (jobs != null) return !jobs.Pickups.Contains(site.Id);
-            foreach (var other in units)
-                if (other != worker && other.Seat == worker.Seat && other.ResupplyId > 0 &&
+            var claims=new ServiceCandidates(this,worker.Seat,site.Id);
+            for(var other=claims.Next();other!=null;other=claims.Next())
+                if (other != worker && other.ResupplyId > 0 &&
                     other.Receiver == site.Id && other.Escrow == 0) return false;
             return true;
         }
@@ -189,7 +243,7 @@ namespace Crossing
                     (automatic ? keepAlloy[worker.Seat] : 0);
                 var missing = Standby.NoReceiver;
                 List<(Unit Site, int Fee, double Distance)>? choices = null;
-                IReadOnlyList<Unit> sites = jobs != null ? jobs.Producers : units;
+                IReadOnlyList<Unit> sites = jobs != null ? jobs.Producers : units.ForSeat(worker.Seat).Sites;
                 for (int i = 0; i < sites.Count; i++)
                 {
                     var site = sites[i];

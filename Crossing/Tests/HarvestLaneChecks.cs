@@ -119,6 +119,67 @@ namespace Crossing
                 owner.RepairId=-1;
                 owner.TargetX=point.X;
                 if(!Blocked()) throw new InvalidOperationException("Restored endpoint missing");
+                // Approach reserves the target but does not interrupt cooling.
+                // The work clock and service mode change without a new target.
+                owner.RepairId=worker.Id;
+                if(!CoolingStop(worker) || !VisibleRepairClaim(0,worker.Id) ||
+                    VisibleRepairClaim(1,worker.Id)) throw new InvalidOperationException("Repair disclosure or approach");
+                owner.State=Work.Repair;
+                owner.WorkTicks=1;
+                if(CoolingStop(worker)) throw new InvalidOperationException("Repair failed to pause cooling");
+                var saved=SaveState();
+                var restored=RestoreState(saved,Scale);
+                if(restored.units.Services!=null || restored.CoolingStop(restored.Find(worker.Id)!) ||
+                    restored.units.Services==null || !saved.SequenceEqual(restored.SaveState()))
+                    throw new InvalidOperationException("Service index must rebuild from the saved order alone");
+                restored.Find(owner.Id)!.RepairId=-1;
+                if(!restored.CoolingStop(restored.Find(worker.Id)!) || CoolingStop(worker))
+                    throw new InvalidOperationException("Service claims crossed restored world ownership");
+                owner.WorkTicks=0;
+                if(!CoolingStop(worker)) throw new InvalidOperationException("Idle repair blocked cooling");
+                owner.FieldMode=FieldOp.Service;
+                if(CoolingStop(worker)) throw new InvalidOperationException("Service lost the active claim");
+                owner.FieldMode=FieldOp.None;
+                owner.State=Work.Idle;
+                owner.RepairId=-1;
+                owner.ResupplyId=worker.Id;
+                worker.AmmoPack=1;
+                owner.Receiver=worker.Id;
+                if(!ClaimedGun(worker,worker.Id,null) || ClaimedGun(owner,worker.Id,null) ||
+                    StoredPack(worker,worker,null)) throw new InvalidOperationException("Missing delivery or stock claim");
+                owner.Escrow=1;
+                if(!StoredPack(worker,worker,null)) throw new InvalidOperationException("Escrow consumed existing stock");
+                owner.Escrow=0;
+                owner.Receiver=-1;
+                if(!StoredPack(worker,worker,null)) throw new InvalidOperationException("Released store remained reserved");
+                owner.ResupplyId=0;
+                worker.AmmoPack=0;
+                if(ClaimedGun(worker,worker.Id,null)) throw new InvalidOperationException("Released gun remained reserved");
+#if !CROSSING_PROBE && !CROSSING_ROSTER_SHADOW
+                using(var reads=new OrderReads(this))
+                {
+                    if(!CoolingStop(worker) || reads.Rows!=0) throw new InvalidOperationException("Indexed cooling scanned roster");
+                    UseCandidateScans(true,false);
+                    if(!CoolingStop(worker) || reads.Rows!=units.Count)
+                        throw new InvalidOperationException("Missing full-scan cooling control");
+                    UseCandidateScans(false,false);
+                }
+#endif
+                owner.RepairId=worker.Id;
+                owner.FieldMode=FieldOp.Service;
+                if(CoolingStop(worker)) throw new InvalidOperationException("Reacquired service missing");
+                // Changing every unrelated destination cannot flush those
+                // edits through a service-only query, or lose them later.
+                var services=units.Services!;
+                var destinations=PreparedLanes()!;
+                int laneEdits=destinations.Changes,claimEdits=services.Changes;
+                foreach(var u in units) if(u.Seat!=worker.Seat) u.TargetY++;
+                if(CoolingStop(worker) || services.Changes!=claimEdits ||
+                    destinations.Changes!=laneEdits)
+                    throw new InvalidOperationException("Service drained unrelated lane changes");
+                PreparedLanes();
+                if(destinations.Changes-laneEdits!=units.Count-2)
+                    throw new InvalidOperationException("Deferred lane changes were lost");
                 // A pending write followed by death compacts an unrelated
                 // dense row. Reuse the exact stable slot for a different seat.
                 int slot=owner.Key.Slot,issued=storage.Issued;
@@ -126,6 +187,8 @@ namespace Crossing
                 owner.Health=0;
                 if(units.RetireDead()!=1) throw new InvalidOperationException("Reservation casualty setup");
                 var replacement=RidgeAdd(1,Hull.Worker,point);
+                if(!CoolingStop(worker) || VisibleRepairClaim(0,worker.Id))
+                    throw new InvalidOperationException("New slot occupant inherited a service claim");
                 if(replacement.Key.Slot!=slot || Blocked() || lanes.Builds!=builds || storage.Issued!=issued)
                     throw new InvalidOperationException("Stale destination or whole-index rebuild after compaction");
                 units.Remove(replacement);
@@ -152,6 +215,23 @@ namespace Crossing
                     throw new InvalidOperationException("Reattaching a carrier lost its new claim");
             }
             if(storage.Live!=0) throw new InvalidOperationException("Reservation columns outlived the match");
+        }
+
+        internal int CheckRepeatedRefusals(int id,int node,bool scan)
+        {
+            var actor=Find(id)??throw new InvalidOperationException("Missing carrier");
+            var order=new Directive(Maneuver.Gather,id,node,flags:OrderFlags.Direct);
+            // Prime the lane that was released and reclaimed, then require
+            // actual command refusals to reuse every unobstructed slot.
+            pickupHits=pickupSearches=0;
+            if(Apply(actor.Seat,order)) throw new InvalidOperationException("Reclaimed lane was still open");
+            int expected=(pickupHits+pickupSearches)*CandidateGrid.MinRoster;
+            pickupHits=pickupSearches=0;
+            for(int i=0;i<CandidateGrid.MinRoster;i++)
+                if(Apply(actor.Seat,order)) throw new InvalidOperationException("Repeated refusal accepted");
+            if(expected==0 || pickupHits!=(scan ? 0 : expected) || pickupSearches!=(scan ? expected : 0))
+                throw new InvalidOperationException($"Refusal work changed, scan={scan}, hits={pickupHits}, searches={pickupSearches}");
+            return CandidateGrid.MinRoster+1;
         }
 
         internal void CheckLoadedPickup(int id,int node)
@@ -195,8 +275,9 @@ namespace Crossing
                     Require(first>0 && rejected>1 && Gather(first) && !Gather(last),"Full yard changed prior orders");
                     Require(game.Apply(0,new Directive(Maneuver.Stop,first)) && Gather(last),
                         "Released pickup was not reclaimed");
+                    int repeated=game.CheckRepeatedRefusals(first,node,scan);
                     var history=record.Capture();
-                    Require(history.Inputs.Count(i=>!i.Accepted && i.Order.Action==Maneuver.Gather)==rejected+1,
+                    Require(history.Inputs.Count(i=>!i.Accepted && i.Order.Action==Maneuver.Gather)==rejected+1+repeated,
                         "Refused Gather commands disappeared from the recording");
                     bytes=history.Encode();
                     CapacityReplay(record,game);

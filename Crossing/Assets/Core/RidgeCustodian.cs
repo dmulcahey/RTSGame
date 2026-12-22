@@ -358,7 +358,7 @@ namespace Crossing
             if (site.Detail.Left > 0 && --site.FieldLeft > 0) return;
             if (site.Detail.Deployed)
             {
-                var patient = CivicPatient(site, site.Detail.Mode, 0);
+                var patient = CivicPatient(site, site.Detail.Mode, false, out _);
                 if (patient != null && !CivicPatch(worker, patient, worker.RepairTerms ?? Config, site))
                 {
                     site.FieldLeft = 1;
@@ -373,17 +373,39 @@ namespace Crossing
 
         // A treatment shift restores a depleted crew. The repair shift can
         // mend its chassis afterwards, or fix a neighbouring building.
-        private Unit? CivicPatient(Unit site, FieldOp mode, int skip)
+        private Unit? CivicPatient(Unit site, FieldOp mode, bool dual, out Unit? second)
         {
             Unit? choice = null;
-            foreach (var p in units)
+            second=null;
+            var cells=PositionCandidates();
+            Span<uint> rows=stackalloc uint[cells?.Words??0];
+            if(cells!=null)
             {
-                if (p.Seat != site.Seat || p == site || p.Id == skip || p.Health <= 0 || p.Health >= p.Maximum ||
+                // CivicReach measures from each building's face or mobile
+                // radius. Bound both contributions before its exact test.
+                int radius=(int)Math.Min(int.MaxValue,(long)Config.RelaySight+2L*Scale.MaximumBodyExtent);
+                cells.Targets(rows,site.MapX,site.MapY,radius);
+            }
+            var scan=new CandidateRows(rows,units.Count);
+            for(int i=scan.Next();i>=0;i=scan.Next())
+            {
+                var p=units[i];
+                if (p.Seat != site.Seat || p == site || p.Health <= 0 || p.Health >= p.Maximum ||
                     p.BuildTicks != 0 || RidgeStats.Marine(p.Kind) || p.Kind == Hull.Dock ||
                     RidgeStats.Mobile(p.Kind) && !Stationary(p)) continue;
                 if (mode == FieldOp.Treat && CrewStatus(p).Members >= CrewInfo.Complement(p.Kind)) continue;
-                if (choice != null && (long)p.Health * choice.Maximum >= (long)choice.Health * p.Maximum) continue;
-                if (CivicClose(site, p, Config.RelaySight)) choice = p;
+                // Stable best two in roster order. A tie never displaces
+                // an earlier patient with the same remaining health ratio.
+                bool first=choice==null || (long)p.Health*choice.Maximum < (long)choice.Health*p.Maximum;
+                if(!first && (!dual || second!=null &&
+                    (long)p.Health*second.Maximum >= (long)second.Health*p.Maximum)) continue;
+                if(!CivicClose(site,p,Config.RelaySight)) continue;
+                if(first)
+                {
+                    if(dual) second=choice;
+                    choice=p;
+                }
+                else second=p;
             }
             return choice;
         }
@@ -453,8 +475,7 @@ namespace Crossing
                 ward.FieldDeployed = true;
             }
             bool dual = DualTriage(ward);
-            var patient = CivicPatient(ward, FieldOp.Treat, 0);
-            var second = dual && patient != null ? CivicPatient(ward, FieldOp.Treat, patient.Id) : null;
+            var patient = CivicPatient(ward, FieldOp.Treat, dual, out var second);
             if (patient == null)
             {
                 ward.FieldLeft = ward.FieldTotal = ward.FieldTarget = ward.FieldPartner = 0;

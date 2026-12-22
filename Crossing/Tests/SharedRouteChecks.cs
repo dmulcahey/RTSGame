@@ -12,6 +12,37 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal static void BerthOrders()
+        {
+            var chart=RidgeMap.Generate(68231,true).WithFrontier(true,true).WithWilds().WithCoast();
+            var config=CapacityRules(("fog",1),("capacity",Duel.IndexedRoster));
+            byte[] Run(bool scan)
+            {
+                const int seat=1;
+                var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,config,survey:chart);
+                CapacityStart(game);
+                var site=FleetShore(game.View(seat).Layout,seat);
+                int dock=game.FleetActor(seat,Hull.Dock,(site.X,site.Y));
+                int boat=game.FleetActor(seat,Hull.Skimmer,site.At(35000),loaded:true);
+                game.StageMarchingLines(Duel.IndexedRoster,false);
+                game.UseCandidateScans(scan,scan);
+                int node=game.StageBerthLoad(boat);
+                byte[] journal;
+                using(var record=Scenario.Record(game))
+                {
+                    game.CheckBerthOrder(boat,node,dock,scan);
+                    Order(game,seat,Maneuver.Stop,boat);
+                    game.CheckBerthOrder(boat,node,dock,scan);
+                    game.Step();
+                    CapacityReplay(record,game);
+                    journal=record.Capture().Encode();
+                }
+                Scenario.Isolated(()=>game.CheckBerthChanges(boat,dock,site));
+                return journal;
+            }
+            Require(Run(true).SequenceEqual(Run(false)),"Berth indexing changed recorded commands or movement");
+        }
+
         internal static void OwnedSkimmerRoute()
         {
             // Reuse the clear approach and bank from FleetChecks.
@@ -33,6 +64,86 @@ namespace Crossing
             try { search(); }
             catch(InvalidOperationException ex) when(ex.Message=="A route search still owns the match columns.") { return; }
             throw new InvalidOperationException(label+" silently used detached route storage");
+        }
+
+        [ThreadStatic] private static int berthSites,berthPlans,berthBodies;
+        partial void BerthSiteVisited() => ++berthSites;
+        partial void BerthPlanVisited() => ++berthPlans;
+        partial void BerthBodyVisited() => ++berthBodies;
+
+        internal int StageBerthLoad(int id)
+        {
+            var boat=Find(id)!;
+            boat.LoadNode=layout.DrySites+BankOf(boat.Seat);
+            Inherit(true,SourceSeed);
+            return boat.LoadNode;
+        }
+
+        internal void CheckBerthOrder(int id,int node,int dock,bool scan)
+        {
+            var boat=Find(id)!;
+            var team=units.ForSeat(boat.Seat);
+            berthSites=berthPlans=berthBodies=0;
+            Require(Apply(boat.Seat,new Directive(Maneuver.Gather,id,node)) && boat.Receiver==dock &&
+                boat.Path is { Count:>0 } && berthSites==team.Sites.Count &&
+                berthPlans==(scan ? team.Actors.Count : 1) &&
+                (scan ? berthBodies==units.Count : berthBodies>0 && berthBodies<units.Count),
+                $"Berth work (scan={scan}), sites={berthSites}, plans={berthPlans}, bodies={berthBodies}/{units.Count}");
+        }
+
+        internal void CheckBerthChanges(int id,int dock,ShoreSite site)
+        {
+            var ship=Find(id)!;
+            var pier=Find(dock)!;
+            int seat=ship.Seat;
+            ReleaseTask(ship);
+            var remote=layout.Coast!.Shoals[^1];
+            var owner=RidgeAdd(seat,Hull.Skimmer,remote);
+            bool Occupied() => OccupiedBerth(ship,dock,site);
+            Require(!Occupied(),"Unassigned boat claimed a berth");
+            owner.Returning=true;
+            owner.Receiver=dock;
+            Require(Occupied() && !SkimmerInbound(pier,site),"Remote reservation or inbound distance changed");
+            owner.Receiver=ship.Id;
+            Require(!Occupied(),"Retarget kept the old berth");
+            owner.Receiver=dock;
+            Require(Occupied(),"Lost repeated claim");
+            owner.Receiver=-1;
+            Require(!Occupied(),"Release without movement left a claim");
+            int spacing=site.Marine.Separation;
+            owner.X=site.Exit.X+spacing;
+            owner.Y=site.Exit.Y;
+            Require(!Occupied(),"Exact hull spacing occupied the slip");
+            owner.X-=.25;
+            Require(Occupied(),"Rounded position hid a sub-millimetre intrusion");
+            owner.Receiver=dock;
+            Require(SkimmerInbound(pier,site),"Near inbound claim missed");
+            owner.Health=0;
+            Require(!Occupied() && !SkimmerInbound(pier,site),"Dead hull held a berth");
+            units.Remove(owner);
+            ship.X=ship.TargetX=remote.X;
+            ship.Y=ship.TargetY=remote.Y;
+            Require(SeaLaunch(pier,site),"Empty approach did not admit a launch");
+            Require(Departure(pier,site,out var parking) && parking!=site.Exit,"Missing open departure");
+            var other=RidgeAdd(1-seat,Hull.Ferry,site.At(site.Pier.ExitDistance+spacing-1));
+            Require(!RidgeVisible(seat,other) && !Occupied() && !SeaLaunch(pier,site),
+                "Undisclosed hull influenced planning or was ignored by physical launch");
+            ship.X=site.Exit.X;
+            ship.Y=site.Exit.Y;
+            Require(RidgeVisible(seat,other) && Occupied(),"Disclosed hull did not block the approach");
+            other.X=remote.X;
+            other.Y=remote.Y;
+            other.Receiver=dock;
+            other.Returning=true;
+            other.TargetX=parking.X;
+            other.TargetY=parking.Y;
+            ship.X=remote.X;
+            ship.Y=remote.Y;
+            Require(!Occupied() && Departure(pier,site,out var goal) && goal==parking,
+                "Foreign receiver or destination leaked into a berth choice");
+            ship.TargetX=parking.X;
+            ship.TargetY=parking.Y;
+            Require(Departure(pier,site,out goal) && goal!=parking,"Owner's parking claim was ignored");
         }
 
         internal void CheckSkimmerRoute(int id,int dock,ShoreSite slip)
@@ -150,6 +261,7 @@ internal static class SharedRouteChecks
             Passages();
             Scenario.Isolated(()=>OwnedRoutes(map));
             Scenario.Isolated(DuelChecks.OwnedSkimmerRoute);
+            DuelChecks.BerthOrders();
         }
         finally { Battlefield.ColdRoutes(); }
         Console.WriteLine("PASS sector corridors, exact retries, forward ties, private stacks and authorized geometry");

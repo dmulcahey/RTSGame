@@ -54,7 +54,7 @@ namespace Crossing
 
         internal static bool Reserved(RuleQuery view,RidgeSite site)
         {
-            foreach(var c in view.Visible)
+            foreach(var c in view.Bays)
                 if(Started(c) && Intersects(Lot(c),site)) return true;
             return false;
         }
@@ -199,7 +199,7 @@ namespace Crossing
             if(!AssemblyLot(producer,out var area)) return false;
             if(!RidgeConvoy.Fits(CurrentPassages,area.Kind,area.X,area.Y,area.Heading) ||
                 !WorksClear(area) || MeetsActiveBridge(area)) return false;
-            foreach(var other in units)
+            foreach(var other in units.Sites)
                 if(other!=producer && AssemblyStarted(other,out var lot) && area.Overlaps(lot)) return false;
             return true;
         }

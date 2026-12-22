@@ -28,7 +28,7 @@ namespace Crossing
         internal readonly bool Observed, Closed;
         private readonly DuelView.ContactList contacts;
         private readonly Duel? live;
-        private readonly Stand[]? stands;
+        private readonly List<Stand>? stands;
         private readonly int count, hostiles;
         private readonly Contact? carrier;
 
@@ -46,24 +46,27 @@ namespace Crossing
         }
 
         internal RidgeHarvestFacts(int seat,int bank,int hostileMask,Side own,RidgeMap layout,RidgeConfig config,int pad,
-            bool closed,int warnings,bool observed,int amount,Stand[] positions,Duel game,Contact? target,Contact[] threats)
+            bool closed,int warnings,bool observed,int amount,List<Stand>? positions,Duel game,Contact? target)
         {
             hostiles=hostileMask;
             Seat=seat; Bank=bank; Own=own; Layout=layout; Config=config; HomePad=pad; Closed=closed;
             Warnings=warnings; Observed=observed; Amount=amount;
-            stands=positions; count=positions.Length; live=game; carrier=target; contacts=threats;
+            stands=positions; count=positions?.Count ?? 0; live=game; carrier=target; contacts=default;
         }
 
         internal Contact? Carrier(int id)
         {
-            if(stands!=null) return carrier?.Id==id ? carrier : null;
+            if(live!=null) return carrier?.Id==id ? carrier : null;
             foreach(var c in contacts)
                 if(c.Id==id && c.Seat==Seat && c.Kind==Hull.Thimble && c.Health>0) return c;
             return null;
         }
 
+        // Failed jobs and direct trips need no weapon projection. Live
+        // quotes borrow the same authorized cut as other route consumers.
         internal bool Safe(int speed,int x,int y,Stack<(int X,int Y)> path) =>
-            FrontierCampus.Safe(Layout,Config,hostiles,contacts,speed,x,y,path);
+            live!=null ? live.HarvestSafe(Seat,Layout,speed,x,y,path) :
+                FrontierCampus.Safe(Layout,Config,hostiles,contacts,speed,x,y,path);
 
         internal Stack<(int X,int Y)>? Approach(RidgeMap board,Contact mover,Contact? source,int x,int y,
             List<(int L,int T,int R,int B)>? traffic)
@@ -178,21 +181,9 @@ namespace Crossing
             var roads=ReportedPassages(seat,false,null,null,out int warnings);
             List<RidgeHarvestFacts.Stand>? stands=null;
             Contact? target=null;
-            List<Contact>? threats=null;
-            foreach(var u in units)
+            foreach(var u in units.ForSeat(seat).Actors)
             {
                 if(u.Health<=0) continue;
-                if(u.Seat!=seat)
-                {
-                    if(Hostile(seat,u.Seat) && !opening && roads.Frontier && u.BuildTicks==0 && Config.Damage(u.Kind)>0 && RidgeVisible(seat,u))
-                        (threats??=new List<Contact>()).Add(new Contact
-                        {
-                            Seat=u.Seat, Kind=u.Kind, X=u.MapX, Y=u.MapY, Health=u.Health,
-                            WorldScale=layout.WorldScale, Scale=Scale, Heading=u.Heading, Faction=sides[u.Seat],
-                            FaceX=u.FaceX, FaceY=u.FaceY
-                        });
-                    continue;
-                }
                 if(u.Id==carrier && u.Kind==Hull.Thimble) target=HarvestContact(u);
                 if(RidgeHarvestFacts.Stand.Receiver(u.Kind,u.BuildTicks,u.Health))
                     (stands??=new()).Add(new RidgeHarvestFacts.Stand(u.Id,u.Kind,u.MapX,u.MapY,u.Heading));
@@ -204,8 +195,7 @@ namespace Crossing
             }
             return new RidgeHarvestFacts(seat,BankOf(seat),HostileMask(seat),sides[seat],roads,Config,homePads[seat],
                 RidgeActions.KilnClosed(works[seat]),warnings,observed,amount,
-                stands?.ToArray() ?? Array.Empty<RidgeHarvestFacts.Stand>(),this,target,
-                threats?.ToArray() ?? Array.Empty<Contact>());
+                stands,this,target);
         }
     }
 }

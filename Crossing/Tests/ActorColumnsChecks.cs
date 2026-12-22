@@ -33,6 +33,18 @@ namespace Crossing
             while(units.Count<2*ActorRoster.IndexFrom) RidgeAdd(actor.Seat,Hull.Worker,(actor.MapX,actor.MapY));
             Verify();
             var tail=units[units.Count-1];
+            int Builders()
+            {
+                int count=0,cursor=0;
+                while(hot.NextBuilding(ref cursor) is Unit found)
+                {
+                    Check(found.State==Work.Build && found.Row==cursor-1,"stale builder row");
+                    count++;
+                }
+                return count;
+            }
+            int builders=Builders();
+            Check(builders==units.Count(x=>x.State==Work.Build),"initial construction selection");
             var previous=tail.Key;
             var priorOrder=units.Skip(1).Select(a=>a.Id).ToArray();
             int row=tail.Row;
@@ -64,6 +76,8 @@ namespace Crossing
             hot.ClearReportDirty();
             tail.Heading++;
             Check(hot.KnowledgeDirty[row>>5]==(1u<<(row&31)),"heading change missed its reader");
+            tail.State=Work.Build;
+            Check(Builders()==builders+1,"dispatched builder missing");
             var iter=units.GetEnumerator();
             Check(iter.MoveNext(),"empty roster");
             Check(units.Remove(actor) && units.MembershipVersion!=version && hot.Resolve(first)==null,"removed key survived");
@@ -81,6 +95,9 @@ namespace Crossing
             var replacement=RidgeAdd(actor.Seat,Hull.Worker,(actor.MapX,actor.MapY));
             Check(replacement.Key.Slot==first.Slot && replacement.Generation!=first.Generation &&
                 hot.Resolve(first)==null && replacement.EscortId==0 && replacement.GatherLoad==0,"slot reuse or stale seed");
+            Check(Builders()==builders+1,"compaction or reuse duplicated worker");
+            tail.State=Work.Idle;
+            Check(Builders()==builders,"cancelled builder still reserved");
             actor.X++; actor.Health--;
             Check(hot.X[tail.Row]==x && replacement.Health==replacement.Maximum,"detached write reached a live row");
             units.Add(actor);

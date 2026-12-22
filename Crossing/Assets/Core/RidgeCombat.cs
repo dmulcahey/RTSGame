@@ -349,12 +349,12 @@ namespace Crossing
         // Pursuit and final review each build their own observer cut.
         // A scout can stop in cover while earlier attacks are resolved.
         // Share the observer positions but recheck detection on every query.
-        private bool FocusVisible(int seat,Unit target,ref CandidateGrid? focus)
+        private bool FocusVisible(int seat,Unit target,ref CandidateGrid? focus,bool review=false)
         {
             if(!Hostile(seat,target.Seat) || target.Health<=0) return false;
             bool scout=target.Kind==Hull.Scout;
             if(!Config.Fog || scout && !layout.WorldScale ||
-                Phase is not (RidgePhase.Pursuit or RidgePhase.Combat) ||
+                !review && Phase is not (RidgePhase.Pursuit or RidgePhase.Combat) ||
                 units.Count<CandidateGrid.MinRoster ||
                 !FitsCandidateGrid(units.Count) || candidates?.Sensors==false)
                 return RidgeVisible(seat,target);
@@ -1121,13 +1121,13 @@ namespace Crossing
                 if (tuning && u.FiringAt > 0)
                 {
                     var aimed = Find(u.FiringAt);
-                    if (aimed == null || !Hostile(u.Seat,aimed.Seat) || !RidgeVisible(u.Seat,aimed))
+                    if (aimed == null || !FocusVisible(u.Seat,aimed,ref focus,review:true))
                         u.FiringAt = -1;
                     else if(!InFireRange(u,aimed)) u.FiringAt=-1;
                 }
                 if (u.AttackId <= 0) continue;
                 var target = Find(u.AttackId);
-                if (target == null || !FocusVisible(u.Seat,target,ref focus))
+                if (target == null || !FocusVisible(u.Seat,target,ref focus,review:true))
                     RidgeEndAttack(u);
                 else if (tuning)
                 {

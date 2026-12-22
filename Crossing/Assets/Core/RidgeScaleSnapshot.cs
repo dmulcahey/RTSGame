@@ -82,6 +82,9 @@ namespace Crossing
         private readonly RidgeSize[,] roles = new RidgeSize[(int)Side.FarShore+1,(int)Hull.Mover+1];
         private readonly int[] sweeps = new int[(int)Hull.Mover+1];
         private readonly Lazy<int[][]> gaps;
+        // Conservative centre-query bound. Sites use their sweep and
+        // mobile units use either clearance or the convoy turning radius.
+        internal int MaximumBodyExtent { get; } = RidgeLayout.Clearance;
         private readonly int[] turning = new int[(int)Hull.Mover+1];
         public IReadOnlyList<RidgeSize> All { get; }
         public IReadOnlyList<RidgeScaleFit> Fits { get; }
@@ -129,6 +132,7 @@ namespace Crossing
             gaps = new Lazy<int[][]>(BuildGaps);
             for (int k=0; k<sweeps.Length; ++k)
             {
+                MaximumBodyExtent = Math.Max(MaximumBodyExtent,Math.Max(sweeps[k],turning[k]));
                 if (!RidgeScaleData.Shared((Hull)k)) continue;
                 var a = roles[0,k]; var b = roles[1,k];
                 if (a.Width == 0 || a.Width != b.Width || a.Depth != b.Depth)

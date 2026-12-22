@@ -30,7 +30,7 @@ namespace Crossing
             }
 #if CROSSING_CHECKS
             internal bool Scan;
-            internal int Rebuilds;
+            internal int Rebuilds,StrengthBuilds;
 #endif
 
             internal void Begin(Duel game)

@@ -7,6 +7,41 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+#if !CROSSING_PROBE && !CROSSING_ROSTER_SHADOW
+        // Count only the synchronous writer during this batch. Other readers
+        // cannot race the count. The partial call disappears entirely from
+        // the diagnostic worker, player, server and forced-shadow builds.
+        [ThreadStatic] private static OrderReads? counting;
+
+        static partial void OrderedActorRead(ActorRoster roster)
+        {
+            if(counting is not OrderReads work) return;
+            if(roster==work.Game.units) ++work.Rows;
+            else if(roster==work.Oracle?.units) ++work.OracleRows;
+        }
+
+        internal sealed class OrderReads : IDisposable
+        {
+            internal readonly Duel Game;
+            internal readonly Duel? Oracle;
+            internal long Rows, OracleRows;
+
+            internal OrderReads(Duel game,Duel? oracle=null)
+            {
+                if(counting!=null) throw new InvalidOperationException("Nested roster sampling");
+                Game=game;
+                Oracle=oracle;
+                counting=this;
+            }
+
+            // One shared ordered pass is admissible for a batch on a stable,
+            // indexed field. Apply this exact bound to the forced scan too.
+            internal bool SharedPass(long rows) =>
+                Game.ActorMembership.Field<ActorRoster.IndexFrom || rows<=Game.ActorMembership.Field;
+            public void Dispose() => counting=null;
+        }
+#endif
+
         internal bool RosterMatches()
         {
             if (!GroupsMatch()) return false;
@@ -338,12 +373,20 @@ namespace Crossing
             for (int seat=0; seat<RidgeCapacity.PairedSeats; ++seat)
             {
                 var view = game.View(seat);
+#if !CROSSING_PROBE && !CROSSING_ROSTER_SHADOW
+                using var work=new Duel.OrderReads(game,scan);
+#endif
                 foreach (var actor in view.Units.Where(u => u.Seat == seat && RidgeStats.Mobile(u.Kind)))
                 {
                     var order = new Directive(Maneuver.Stop,actor.Id);
                     Require(game.Apply(seat,order) && scan.Apply(seat,order), "Lost mobile order " + actor.Id);
                     ++commands;
                 }
+#if !CROSSING_PROBE && !CROSSING_ROSTER_SHADOW
+                Require(work.SharedPass(work.Rows) && !work.SharedPass(work.OracleRows),
+                    $"Stop traversal, seat {seat}, indexed {work.Rows}, scan {work.OracleRows}");
+                Console.WriteLine($"ROSTER stop seat={seat} indexedReads={work.Rows} scanReads={work.OracleRows}");
+#endif
             }
             Require(commands == Limit.Walkers && scan.ActorMembership == (Limit.Contacts,0) &&
                 scan.RosterMatches() && scan.SaveState().SequenceEqual(game.SaveState()), "Ordered scan diverged");

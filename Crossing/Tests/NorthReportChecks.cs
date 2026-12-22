@@ -91,6 +91,79 @@ namespace Crossing
                 throw new InvalidOperationException("Weapon projection survived the next clock boundary");
         }
 
+        internal void CheckHarvestSurveys()
+        {
+            EnterPhase(RidgePhase.Command);
+            units.Clear();
+            var bridge=(X:OriginX,Y:layout.MainY);
+            var remote=(X:OriginX-layout.Margin/2,Y:layout.MainY);
+            var collector=RidgeAdd(0,Hull.Sluice,remote);
+            var eye=RidgeAdd(0,Hull.Patrol,bridge);
+            var gun=RidgeAdd(1,Hull.Cutter,bridge);
+            gun.FaceX=1;
+            gun.FaceY=0;
+            while(units.Count<CandidateGrid.MinRoster) RidgeAdd(0,Hull.Worker,remote);
+            var path=new Stack<(int X,int Y)>();
+            path.Push(bridge);
+            var actor=HarvestContact(collector);
+            northConstructions=0;
+            for(int i=0;i<CandidateGrid.MinRoster;i++)
+                if(RidgeActions.CargoQuote(HarvestFacts(0),actor,FieldOp.Unload,0,out var order)!="Gather a load first." ||
+                    order.Path!=null || northConstructions!=0)
+                    throw new InvalidOperationException("An empty delivery priced a route or surveyed guns");
+
+            void Check(bool threatened,int expected)
+            {
+                // Independent sight walk, preserving the faction-specific
+                // hull which the industrial route used before sharing.
+                var known=DirectNorth(0);
+                foreach(var c in known) c.Faction=sides[c.Seat];
+                if(known.Length!=(threatened ? 1 : 0)) throw new InvalidOperationException("Harvest sight fixture");
+                var facts=HarvestFacts(0);
+                bool preview=FrontierCampus.Safe(facts.Layout,Config,HostileMask(0),known,
+                    actor.Speed,bridge.X,bridge.Y,path);
+                if(!facts.Layout.Frontier || preview==threatened)
+                    throw new InvalidOperationException("Harvest threat fixture");
+                for(int i=0;i<CandidateGrid.MinRoster;i++)
+                    if(HarvestFacts(0).Safe(actor.Speed,bridge.X,bridge.Y,path)!=preview ||
+                        northConstructions!=expected || !SameWeapons(NorthReport(collector).Units,known) ||
+                        northConstructions!=expected)
+                        throw new InvalidOperationException($"Stale or repeated harvest survey during {Phase}");
+            }
+
+            Check(true,1);
+            var north=NorthReport(collector);
+            var borrowed=north.Units;
+            // Probe west along the unobstructed deck. The east reach
+            // ends inside a terrain wall. Prove the weapon can fire at
+            // this exact boundary before testing either route consumer.
+            var disclosed=DirectNorth(0)[0];
+            disclosed.Faction=sides[gun.Seat];
+            var tip=RidgeBody.From(disclosed).Nearest(remote.X,bridge.Y);
+            int reach=Config.Range(gun.Kind),edge=tip.X-reach;
+            var exact=RidgeTargeting.PointLine(disclosed,edge,tip.Y);
+            var anonymous=RidgeTargeting.PointLine(borrowed[0],edge,tip.Y);
+            if(exact.Square!=(long)reach*reach || anonymous.Square<=exact.Square ||
+                !exact.Within(north.Layout,reach) || !exact.Within(HarvestFacts(0).Layout,reach))
+                throw new InvalidOperationException($"Invalid cutter boundary at {edge},{tip.Y}, range {reach}, squared distances {exact.Square}/{anonymous.Square}");
+            var rim=new Stack<(int X,int Y)>();
+            rim.Push((edge,tip.Y));
+            if(!north.Safe(0,edge,tip.Y,rim) || HarvestFacts(0).Safe(0,edge,tip.Y,rim))
+                throw new InvalidOperationException("Harvest and northern surveys lost distinct hull sizes");
+            eye.X=remote.X;
+            Check(false,2);
+            if(borrowed.Length!=1 || borrowed[0].Faction!=null)
+                throw new InvalidOperationException("Harvest pricing rewrote the earlier northern survey");
+            EnterPhase(RidgePhase.Economy);
+            eye.X=bridge.X;
+            Check(true,3);
+            gun.FaceY++;
+            Check(true,4);
+            gun.Health=0;
+            Check(false,5);
+            EnterPhase(RidgePhase.Idle);
+        }
+
         internal void CheckNorthReport(bool shared)
         {
             // Only the ally can see the bridge. Co-locate the guns there
@@ -225,6 +298,15 @@ namespace Crossing
                 var game=CapacityGame(CapacityRules(("fog",1),("capacity",count)),solo:false);
                 CapacityStart(game);
                 game.CheckInterleavedTravel();
+            });
+            Scenario.Isolated(()=>
+            {
+                var cutter=RidgeScale.For(Side.FarShore,Hull.Cutter);
+                var scale=RidgeScale.Resolve(new RidgeScaleEdit(cutter.Key,depth:cutter.Depth+2));
+                var game=CapacityGame(CapacityRules(("fog",1)),solo:false,
+                    survey:RidgeMap.Generate(68231).WithFrontier(true,true).WithScale(scale));
+                CapacityStart(game);
+                game.CheckHarvestSurveys();
             });
             foreach(bool shared in new[]{false,true})
                 Scenario.Isolated(()=>

@@ -119,11 +119,20 @@ namespace Crossing
                 var orders = PlanRow.Read(reader).Single().Orders;
                 Require(orders.SequenceEqual(plan.Orders) && reader.BaseStream.Position == bytes.Length,
                     "Full plan changed a destination or lost a member");
+#if !CROSSING_PROBE && !CROSSING_ROSTER_SHADOW
+                using (var work=new Duel.OrderReads(game))
+                {
+#endif
                 foreach (var order in orders)
                 {
                     Scenario.Order(game,seat,order);
                     accepted++;
                 }
+#if !CROSSING_PROBE && !CROSSING_ROSTER_SHADOW
+                    Require(work.SharedPass(work.Rows), $"March traversal, seat {seat}, ordered reads {work.Rows}");
+                    Console.WriteLine($"ROSTER march seat={seat} orderedReads={work.Rows}");
+                }
+#endif
                 ActiveHistoryPacket(game.View(seat));
             }
 

@@ -140,6 +140,10 @@ namespace Crossing
 
             var south = site.Exit(3);
             int rear = d.StageLandmarkActor(rival, Hull.Worker, south.X, south.Y);
+            var bayLot=RidgeFabrication.Lot(held);
+            Require(RidgeFabrication.Reserved(new RuleQuery(d,seat),bayLot) &&
+                !RidgeFabrication.Reserved(new RuleQuery(d,rival),bayLot),
+                $"{Context()} reservation must be private to the visible assembly");
             var partial = Producer(ShelterPacket(d, rival));
             Require(!d.SurveyedNorth(rival, door.X, door.Y) && partial.Bay == 0 && partial.Fabricated == 0,
                 $"{Context()} seeing only the producer disclosed the hidden bay");

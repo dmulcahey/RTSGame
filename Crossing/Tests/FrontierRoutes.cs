@@ -142,7 +142,10 @@ namespace Crossing
             int a=OriginX+dir*149000,b=OriginX+dir*129000;
             int y=Enumerable.Range(0,(MaxY-MinY)/1000+1).Select(i=>MinY+1000*i)
                 .First(z=>map.Clear(a,z,b,z) && map.FireLine(a,z,b,z));
-            var eye=Own(d,seat,Hull.Patrol);
+            // Stage sight changes on a detached observer. The poll keeps its original report.
+            var patrol=Own(d,seat,Hull.Patrol);
+            var reported=(patrol.X,patrol.Y,patrol.Health,patrol.BuildTicks);
+            var eye=patrol.Fork();
             v.Units=new[]{eye};
             eye.X=a; eye.Y=y;
             Require(RidgeVision.Current(v,b,y),"Downhill sight lost");
@@ -166,6 +169,8 @@ namespace Crossing
             eye.Health=health;
             eye.BuildTicks=1;
             Require(!RidgeVision.Current(v,b,y),"Uncommissioned observer saw terrain");
+            Require(!eye.SharesPresentation(patrol) && reported==(patrol.X,patrol.Y,patrol.Health,patrol.BuildTicks),
+                "Staged survey changed the reported patrol");
             eye.BuildTicks=0;
             Require(RidgeVision.Current(v,b,y),"Reinstated observer did not recover on the same tick");
             eye.X=b;

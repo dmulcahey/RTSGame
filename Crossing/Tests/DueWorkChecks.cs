@@ -22,6 +22,8 @@ namespace Crossing
             dueWork.Scan=scan;
         }
 
+        internal int StrengthBuilds => dueWork.StrengthBuilds;
+
         internal void CheckTickGraph()
         {
             bool blocked=false;
@@ -206,6 +208,25 @@ namespace Crossing
         internal static void DueWorkChecks()
         {
             PreparationGraph();
+            // Two producers enter on the same tick. A stale count would
+            // double-pay. Per-producer rebuilding would mask that bug.
+            for(int seat=0;seat<2;seat++)
+            {
+                var game=Match();
+                int home=Own(game,seat,Hull.Base).Id, yard=game.ExtraWorks(seat);
+                var view=game.View(seat);
+                int goal=RidgeRecruitment.From(view).Strength(Hull.Patrol)+1;
+                int before=game.StrengthBuilds;
+                Order(game,seat,Maneuver.Maintain,home,(int)Hull.Patrol,goal);
+                Order(game,seat,Maneuver.Maintain,yard,(int)Hull.Patrol,goal);
+                game.Step();
+                var now=game.View(seat);
+                Require(game.StrengthBuilds-before==1 &&
+                    RidgeRecruitment.From(now).Strength(Hull.Patrol)==goal &&
+                    now.Stock==view.Stock-view.Config.Price(Hull.Patrol) &&
+                    Actor(game,seat,home).Queued==1 && Actor(game,seat,yard).Queued==0,
+                    "Standing orders repeated a roster or paid twice");
+            }
             // Compare identical orders, every mark, the replay and actor
             // state. Include a blocked-off interval between duty deadlines,
             // a paid spawn and a cooling cycle that becomes inactive.

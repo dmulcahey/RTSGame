@@ -46,8 +46,11 @@ namespace Crossing
         // A donor can leave the roster in the order phase, before a tick.
         private void EscortLost(int id)
         {
-            foreach (var u in units)
-                if (u.EscortId == id) EscortHold(u, Standby.NoWork);
+            // Independent cancellations have no tie order. EscortStep still
+            // applies the remaining movement decisions in roster order.
+            int row=0;
+            while(units.Hot.NextEscort(ref row) is Unit u)
+                if(u.EscortId==id) EscortHold(u,Standby.NoWork);
         }
 
         private void EscortStep()

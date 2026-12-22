@@ -297,9 +297,9 @@ namespace Crossing
         {
             var roster = new RidgeRecruitment(seat, Config, study[seat].Siege, study[seat].Site,
                 stock[seat], rare[seat]);
-            foreach (var u in units)
+            foreach (var u in units.ForSeat(seat).Actors)
             {
-                if (u.Seat != seat || u.Health <= 0) continue;
+                if (u.Health <= 0) continue;
                 roster.AddActor(u.Id, u.Kind, u.BuildTicks);
                 if (u.Lab.Id != 0) roster.AddStudy(u.Id);
                 foreach (var ticket in u.Training) roster.AddJob(ticket.Kind);

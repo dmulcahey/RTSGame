@@ -311,6 +311,219 @@ namespace Crossing
 
         private sealed partial class CandidateGrid
         {
+            // The knowledge writer owns these rows for a single committed
+            // cut. Group a touched cell once by sensor owner. Its live bounds
+            // reject distant clusters before opening any individual ray.
+            private struct EyeGroup
+            {
+                internal int Left,Top,Right,Bottom,Limit,Head;
+                internal void Add(int x,int y,int limit,int slot)
+                {
+                    if(Head==0) { Left=Right=x; Top=Bottom=y; Limit=limit; }
+                    else
+                    {
+                        Left=Math.Min(Left,x); Right=Math.Max(Right,x);
+                        Top=Math.Min(Top,y); Bottom=Math.Max(Bottom,y);
+                        Limit=Math.Max(Limit,limit);
+                    }
+                    Head=slot+1;
+                }
+
+                internal bool Reaches(int x,int y) =>
+                    RidgeSpan(x,y,Math.Clamp(x,Left,Right),Math.Clamp(y,Top,Bottom))<=(long)Limit*Limit;
+            }
+
+            // No visibility result survives a refresh. The masks address
+            // occupied cells and roster rows, including an uneven last word.
+            private sealed class PointWorkspace
+            {
+                internal readonly PhaseColumn<uint> Grouped=new(ColumnUse.Knowledge,bits:true);
+                internal readonly PhaseColumn<uint> Updates=new(ColumnUse.Knowledge,bits:true);
+                internal readonly PhaseColumn<int> CellOwners=new(ColumnUse.Knowledge);
+                internal readonly PhaseColumn<EyeGroup> Groups=new(ColumnUse.Knowledge);
+                internal readonly PhaseColumn<int> NextEye=new(ColumnUse.Knowledge);
+                internal readonly PhaseColumn<int> Detected=new(ColumnUse.Knowledge);
+                internal readonly PhaseColumn<int> Witnesses=new(ColumnUse.Knowledge);
+            }
+            private PointWorkspace? points;
+            internal Span<uint> PointRows(int seat) => points!.Updates.Span.Slice(seat*Words,Words);
+            internal bool ResolvedPoint(int i) => points!.Detected[i]>=0;
+
+            internal void PlanPoints(Duel game,KnowledgeIndex index,ReadOnlySpan<EyeState> inputs,
+                ReadOnlySpan<SightChange> changes,int rim)
+            {
+                int cells=checked(width*height),count=positionCount,seats=game.SeatCount;
+                var pass=points??=new PointWorkspace();
+                pass.Grouped.Reserve(game,CandidateWords(cells)).Clear();
+                var changesBySeat=pass.Updates.Reserve(game,checked(Words*seats));
+                changesBySeat.Clear();
+                pass.CellOwners.Reserve(game,cells);
+                pass.Groups.Reserve(game,checked(cells*seats));
+                pass.NextEye.Reserve(game,count);
+                var physical=pass.Detected.Reserve(game,count);
+                pass.Witnesses.Reserve(game,checked(count*seats));
+
+                // Reverse the actual grants once, including self only for
+                // active seats. A teammate need not grant reciprocal sight.
+                Span<int> viewers=stackalloc int[seats];
+                viewers.Clear();
+                Span<ulong> members=stackalloc ulong[seats];
+                for(int seat=0;seat<seats;seat++)
+                {
+                    uint grants=(uint)game.SightMask(seat);
+                    while(grants!=0) viewers[RidgeBits.TakeBit(ref grants)]|=1<<seat;
+                }
+
+                // The union is indexed by changed origins and targets. Emit
+                // transitions in roster order. Continuing point contacts have
+                // no site memory or new cue. Moved sources still survey land.
+                var rows=new CandidateRows(KnowledgeRows(game,null,changes,rim),count);
+                int page=-1;
+                for(int i=rows.Next();i>=0;i=rows.Next())
+                {
+                    index.Work.Visits++;
+                    ref readonly var eye=ref inputs[i];
+                    var actor=game.units[i];
+                    uint affected;
+                    if(eye.Alive && RidgeBody.IsPoint(actor.Kind) && !game.Concealed(actor))
+                    {
+                        index.Work.Tests++;
+                        if(i/PublicationWidth!=page)
+                        {
+                            page=i/PublicationWidth;
+                            for(int seat=0;seat<seats;seat++) members[seat]=game.KnownMembers(seat,page);
+                        }
+                        int previous=0;
+                        ulong bit=1UL<<(i%PublicationWidth);
+                        for(int seat=0;seat<seats;seat++) if((members[seat]&bit)!=0) previous|=1<<seat;
+                        int direct=viewers[actor.Seat];
+                        int visible=PointViewers(game,i,actor.Id,eye.X,eye.Y,direct,viewers,out physical[i]);
+#if CROSSING_SPATIAL_SHADOW
+                        for(int seat=0;seat<seats;seat++)
+                            if(((visible&(1<<seat))!=0)!=game.RidgeVisible(seat,actor))
+                                throw new InvalidOperationException($"Shared sight mismatch for {actor.Id}, seat {seat}.");
+#endif
+                        affected=(uint)((previous^visible)|(eye.Exposure==index.Generation ? direct : 0));
+                    }
+                    else
+                    {
+                        // Keep the complete existing detector for bodies,
+                        // concealment, jamming and loss of a live actor.
+                        physical[i]=-1;
+                        affected=(1u<<seats)-1;
+                    }
+                    while(affected!=0)
+                    {
+                        int seat=RidgeBits.TakeBit(ref affected);
+                        Include(changesBySeat.Slice(seat*Words,Words),i>>5,1u<<(i&31));
+                    }
+                }
+            }
+
+            private int GroupEyes(Duel game,int cell,Span<EyeGroup> bins,Span<int> next)
+            {
+                int owners=0,link=heads[cell];
+                var entries=links.Span;
+                var traits=originTraits.Span;
+                var radius=ranges.Span;
+                var xs=X; var ys=Y;
+                while(link!=0)
+                foreach(ref readonly var entry in Range(entries,ref link))
+                {
+                    uint bits=entry.Bits;
+                    while(bits!=0)
+                    {
+                        int slot=(entry.Word<<5)+RidgeBits.TakeBit(ref bits);
+                        if(radius[slot]<0) continue;
+                        int owner=traits[slot].Seat,mark=1<<owner;
+                        ref var group=ref bins[cell*game.SeatCount+owner];
+                        if((owners&mark)==0) { group=default; owners|=mark; }
+                        next[slot]=group.Head;
+                        group.Add(xs[slot],ys[slot],RidgeTactics.MaximumSight(game.Config,radius[slot]),slot);
+                    }
+                }
+                return owners;
+            }
+
+            // For an unconcealed point on a roster map the physical test
+            // depends on the observer, never on who can borrow that eye.
+            // Visit the local cell first and retire an owner on its first
+            // success. Keep the exact grade and terrain test at the endpoint.
+            private int PointViewers(Duel game,int index,int id,int x,int y,int direct,ReadOnlySpan<int> viewers,
+                out int found)
+            {
+                found=0;
+                int remaining=game.ActiveMask&~direct;
+                int first=Row(y-sight),last=Row(y+sight),a=Column(x-sight),b=Column(x+sight);
+                int cx=Column(x),cy=Row(y);
+                var pass=points!;
+                var bins=pass.Groups.Span;
+                var next=pass.NextEye.Span;
+                var witnessesForTarget=pass.Witnesses.Span.Slice(index*game.SeatCount,game.SeatCount);
+                var ready=pass.Grouped.Span;
+                var masks=pass.CellOwners.Span;
+                ref var line=ref hints[id%hints.Length];
+                var xs=X; var ys=Y;
+                var radius=ranges.Span;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                var cost=game.RefreshCost;
+#endif
+                // Each cell appears once. In particular the centre probe
+                // is never repeated on a miss.
+                for(int r=first-1;r<=last && remaining!=0;r++)
+                for(int c=r<first ? cx : a;c<=(r<first ? cx : b) && remaining!=0;c++)
+                {
+                    if(r==cy && c==cx) continue;
+                    int cell=(r<first ? cy : r)*width+c;
+                    ref uint word=ref ready[cell>>5];
+                    uint bit=1u<<(cell&31);
+                    if((word&bit)==0)
+                    {
+                        masks[cell]=GroupEyes(game,cell,bins,next);
+                        word|=bit;
+                    }
+                    uint pending=(uint)masks[cell];
+                    while(pending!=0)
+                    {
+                        int seat=RidgeBits.TakeBit(ref pending);
+                        if((viewers[seat]&remaining)==0) continue;
+                        ref readonly var group=ref bins[cell*game.SeatCount+seat];
+                        if(!group.Reaches(x,y)) continue;
+                        for(int i=group.Head-1;i>=0;i=next[i]-1)
+                        {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                            if(cost!=null) cost.Queries.Candidates++;
+#endif
+                            int ox=xs[i],oy=ys[i];
+                            if(RidgeSpan(ox,oy,x,y)>(long)group.Limit*group.Limit) continue;
+                            var eye=new SensorOrigin(ox,oy,radius[i]);
+                            // GroupEyes admitted only live eyes in this cut.
+                            // FillOrigins clears geometry on map/rule changes.
+                            if(!line.Covers(eye,x,y))
+                            {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                                if(cost!=null) cost.Queries.Probes++;
+#endif
+                                if(!game.GroundSight(eye,x,y)) continue;
+                                line.Remember(eye,x,y);
+                            }
+                            witnessesForTarget[seat]=i+1;
+                            found|=1<<seat;
+                            remaining&=~viewers[seat];
+                            break;
+                        }
+                    }
+                }
+                return game.ActiveMask&~remaining;
+            }
+
+            internal int PointWitness(Duel game,int index,int grants)
+            {
+                var pass=points!;
+                uint available=(uint)(pass.Detected[index]&grants);
+                return available==0 ? 0 : pass.Witnesses[index*game.SeatCount+RidgeBits.TakeBit(ref available)];
+            }
+
             // The long-lived knowledge index owns ordinary linked cells.
             // Reuse removed links, keeping one entry at most per actor.
             private int spare,knowledgeVisit;
@@ -374,7 +587,7 @@ namespace Crossing
                 }
             }
 
-            internal Span<uint> KnowledgeRows(Duel game,int seat,ReadOnlySpan<SightChange> changes,int rim)
+            internal Span<uint> KnowledgeRows(Duel game,int? seat,ReadOnlySpan<SightChange> changes,int rim)
             {
                 var rows=Selection();
                 rows.Slice(0,roots==0 ? summary : roots).Clear();
@@ -388,7 +601,7 @@ namespace Crossing
                     var b=change.After;
                     if(a.Alive!=b.Alive || game.Config.Fog) Include(rows,i>>5,1u<<(i&31));
                     if(!game.Config.Fog || !a.Optics(b)) continue;
-                    if(game.CanSeeThrough(seat,game.units[i].Seat))
+                    if(!seat.HasValue || game.CanSeeThrough(seat.Value,game.units[i].Seat))
                     {
                         if(a.Radius>=0) Affected(rows,cells,a,RidgeTactics.MaximumSight(game.Config,a.Radius)+rim);
                         if(b.Radius>=0) Affected(rows,cells,b,RidgeTactics.MaximumSight(game.Config,b.Radius)+rim);
@@ -419,6 +632,10 @@ namespace Crossing
             internal ulong Generation { get; private set; }
             internal (long Visits,long Tests,long Full,long Local) Work;
             internal long OriginRefreshes,BucketInsertions;
+            internal bool SharedPoints;
+#if CROSSING_CHECKS
+            internal bool IndependentPoints;
+#endif
             // Snapshots can outlive all actors and their native lease. Keep
             // only this identity token, never a reference to the directory.
             internal readonly object Directory=new();
@@ -582,6 +799,14 @@ namespace Crossing
                 var sensors=game.Config.Fog && game.layout.WorldScale && Grid.Sensors ? Grid : null;
                 var eyes=new MapSight(sensors,stackalloc uint[sensors?.Words??0]);
                 var active=journal.Rows;
+                // A sparse edit keeps the existing per-seat witness path.
+                // Paired relays and shops are not roster observers.
+                SharedPoints=!full && !opening && sensors!=null && !game.Participants.Paired &&
+                    active.Length>=CandidateGrid.MinRoster;
+#if CROSSING_CHECKS
+                SharedPoints&=!IndependentPoints;
+#endif
+                if(SharedPoints) Grid.PlanPoints(game,this,inputs,active,rim);
                 foreach(var viewer in game.sightings!) viewer!.Update(game,eyes,this,inputs,active,rim,full);
                 hot.ClearKnowledgeDirty();
             }
@@ -908,7 +1133,8 @@ namespace Crossing
                         index.Work.Local++;
                         var revisions=pages.Span;
                         var selected=members.Span;
-                        var rows=index.Grid.KnowledgeRows(game,seat,changes,rim);
+                        var rows=index.SharedPoints ? index.Grid.PointRows(seat) :
+                            index.Grid.KnowledgeRows(game,seat,changes,rim);
                         var selection=new CandidateRows(rows,game.units.Count);
                         for(int i=selection.Next();i>=0;i=selection.Next()) Include(game,index,eyes,i,false,revisions,selected,inputs[i]);
                     }
@@ -932,11 +1158,29 @@ namespace Crossing
                 ulong bit=1UL<<(i%PublicationWidth);
                 bool own=actor.Seat==seat;
                 bool was=(selected[page]&bit)!=0;
+                bool present=(!opening || own) && actor.Health>0;
+                bool point=!full && index.SharedPoints && index.Grid.ResolvedPoint(i);
+                int witness=0;
+                if(point)
+                {
+                    bool source=(grants&(1<<actor.Seat))!=0;
+                    if(!source && grants!=0)
+                        witness=index.Grid.PointWitness(game,i,grants);
+                    present=source || witness!=0;
+                    // Identity and membership changes force a full cut.
+                    // A continuing mobile contact has no building memory
+                    // or new cue. Only a moved authorized source paints land.
+                    if(was==present)
+                    {
+                        if(source && eye.Exposure==index.Generation)
+                            Survey.Observe(game,seat,actor,eye,true);
+                        return;
+                    }
+                }
                 Disclosure seen=default;
                 bool retained=!own && Current.TryGetValue(actor.Id,out seen) &&
                     seen.Owner==actor.Seat && seen.Kind==actor.Kind && seen.Generation==actor.Generation;
-                bool present=(!opening || own) && actor.Health>0;
-                if(present)
+                if(present && !point)
                 {
                     index.Work.Tests++;
                     if(retained && seen.Observer!=0) eyes.Grid?.ResumeHint(actor.Id,seen.Observer);
@@ -957,7 +1201,7 @@ namespace Crossing
                 if(!retained) seen=new Disclosure { Id=actor.Id, Owner=actor.Seat, Kind=actor.Kind, Generation=actor.Generation,
                     Serial=checked(++Serial), Since=game.Tick, After=Through };
                 if(full || !retained) RecordCue(i,(seen.Serial,seen.Since,seen.After));
-                seen.Observer=eyes.Grid?.ObserverHint(game,seat,actor)??0;
+                seen.Observer=point ? witness : eyes.Grid?.ObserverHint(game,seat,actor)??0;
                 (full ? next : Current).Put(game,seen);
             }
 
