@@ -7,7 +7,7 @@ struct RidgeWalkerRow
 {
     float4 WorldX, WorldY, WorldZ;
     float4 NormalX, NormalY, NormalZ;
-    float4 State, Deck, Plant, Swing, Support;
+    float4 State, Deck, Plant, Swing;
     float4 PreviousX, PreviousY, PreviousZ;
     float4 PreviousGait, PreviousDeck, PreviousPlant, PreviousSwing, PreviousSupport;
 };
@@ -369,8 +369,8 @@ void PoseWalker(inout float3 p, inout float3 n, float4 joint)
     float weight = _RidgeWalkerMotionClass == 2 ? 0 : row.State.y;
     float4 gait = float4(row.State.x,weight,row.State.z,_FieldTime);
     float4 deck = _RidgeWalkerMotionClass == 1 ? row.Deck : 0;
-    float4 support = _RidgeWalkerMotionClass == 2 ? 0 : row.Support;
-    PoseWalkerAt(p,n,joint,gait,deck,support,row.Plant,row.Swing);
+    // EligibleForMetal keeps ramp contact on the CPU draw path.
+    PoseWalkerAt(p,n,joint,gait,deck,0,row.Plant,row.Swing);
 #else
     float4 gait = float4(UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _Stride),
                          UNITY_ACCESS_INSTANCED_PROP(WalkerInstance, _Motion),

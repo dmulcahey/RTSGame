@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Buffers;
+using System.Threading;
 using System.Collections.Generic;
 
 namespace Crossing
@@ -231,6 +232,7 @@ namespace Crossing
         {
             private readonly T[]? rental;
             internal readonly Span<T> Items;
+            internal SearchRows(Span<T> rows) { rental=null; Items=rows; }
             internal SearchRows(Duel? game,Duel.RouteColumn<T>? store,int count)
             {
                 rental=store==null ? ArrayPool<T>.Shared.Rent(count) : null;
@@ -363,6 +365,29 @@ namespace Crossing
                 return id;
             }
 
+            // All valid ids occur as a source in their own clearance
+            // test during graph construction. The writer has therefore
+            // sized every addressable row before publishing this table.
+            // Distinct directed edges may share a word. Publish a completed
+            // exact answer once, retaining any concurrently learned bits.
+            internal bool AllowsShared(RidgeMap survey,WallIndex? index,int from,int to,
+                double x,double y,int tx,int ty)
+            {
+                int shift=(to&15)*2;
+                ref int word=ref System.Runtime.InteropServices.MemoryMarshal.Cast<uint,int>(cells.Span)[from*RowWords+(to>>4)];
+                int before=Volatile.Read(ref word);
+                int value=(before>>shift)&3;
+                if(value!=0) { RouteWork(true); return value==1; }
+                bool free=Clear(walls!,x,y,tx,ty,survey:survey,halfX:halfX,halfY:halfY,index:index);
+                int bits=(free ? 1 : 2)<<shift;
+                for(;;)
+                {
+                    int prior=Interlocked.CompareExchange(ref word,before|bits,before);
+                    if(prior==before || (prior&bits)!=0) return free;
+                    before=prior;
+                }
+            }
+
             internal bool Allows(Duel? game,RidgeMap survey,WallIndex? index,int from,int to,double x,double y,int tx,int ty)
             {
                 if(from>=rows)
@@ -382,6 +407,7 @@ namespace Crossing
             }
         }
 
+        internal const int SmallGraph=32;
         private const double Discount=255.0/256;
         private static double Length(double dx,double dy) => Math.Sqrt(dx*dx+dy*dy);
         private static double LocalLimit(double dx,double dy) => Length(dx,dy)*1.5+1;
@@ -400,14 +426,15 @@ namespace Crossing
             private double left,right,top,bottom,west,east,north,south;
             private int count=-1;
 
+            internal void Reset() => count=-1;
             internal ReadOnlySpan<ushort> Select(Duel? game,Duel.RouteColumn<ushort> field,
-                double x,double y,int tx,int ty,ReadOnlySpan<Turn> points)
+                double x,double y,int tx,int ty,ReadOnlySpan<Turn> points,bool reserved=false)
             {
                 if(count>=0 && x>=left && x<=right && y>=top && y<=bottom &&
                     tx>=west && tx<=east && ty>=north && ty<=south)
                 {
                     bool build=count==0;
-                    var portals=field.Reserve(game,points.Length,count);
+                    var portals=reserved ? field.Span : field.Reserve(game,points.Length,count);
                     if(build)
                     {
                         // The furthest pair bounds every local search ceiling.
@@ -536,11 +563,29 @@ namespace Crossing
 
         // The rescue's two-aperture lane planner cannot route around several
         // independent obstacles. Search just their corners when a new order arrives.
+        // Called under the writer's navigation lease. Bind one verified
+        // static layer for the whole cut. Stop at the original graph limit
+        // and let ordinary forward searches handle oversize surveys.
+        internal static CornerRows? MarchGraph(Duel game,RidgeMap map,RidgeMap.ClearanceLayer layer,
+            int tx,int ty,Duel.RouteBatch.Lane scratch)
+        {
+            int wall=layer.HalfX;
+            var table=CornerRows.Get(game,map,layer.Boxes,wall,wall) ??
+                CornerRows.Get(game,map,layer.Boxes,wall,wall);
+            if(table==null) return null;
+            if(table.Prepared==0)
+                Route(tx,ty,tx,ty,null,map,layer.Boxes,halfX:wall,halfY:wall,index:layer.Index,
+                    game:game,batch:scratch,prime:table);
+            if(table.Prepared==0) return null;
+            table.Corners.Reserve(game,table.Prepared,table.Prepared);
+            return table;
+        }
+
         internal static Stack<(int X, int Y)>? Route(double x, double y, int tx, int ty,
             List<(int L, int T, int R, int B)>? parked, RidgeMap? survey,
             (int L,int T,int R,int B)[] geometry, RidgeCoast? sea = null,
             int halfX=-1,int halfY=-1,RidgeSite[]? piers=null,WallIndex? index=null,Duel? game=null,
-            Duel.RouteBatch? batch=null)
+            Duel.RouteBatch.Lane? batch=null,CornerRows? prime=null)
         {
             if (survey == null && sea == null) throw new ArgumentNullException(nameof(survey));
             var oriented=halfX>=0 && halfY>=0 && survey?.WorldScale==true && sea==null ? survey : null;
@@ -569,17 +614,21 @@ namespace Crossing
                             return false;
                 return true;
             }
-            if (Free(x,y,tx,ty)) return route;
-            if ((oriented!=null || piers!=null) && !Free(tx,ty,tx,ty)) return null;
+            if(prime==null)
+            {
+                if (Free(x,y,tx,ty)) return route;
+                if ((oriented!=null || piers!=null) && !Free(tx,ty,tx,ty)) return null;
+            }
 
             // Only static tests between known map corners are cacheable.
             // Dynamic boxes follow the static walls, with the same indexes
             // and clipping rules as the ordinary combined scan.
-            using var lease=new RouteStorage.Lease(game?.Navigation);
-            var cache=oriented!=null && piers==null
-                ? CornerRows.Get(game,oriented,geometry,halfX,halfY) : null;
+            var frozen=batch?.Graph;
+            using var lease=new RouteStorage.Lease(frozen!=null || prime!=null ? null : game?.Navigation);
+            var cache=frozen ?? prime ?? (oriented!=null && piers==null
+                ? CornerRows.Get(game,oriented,geometry,halfX,halfY) : null);
             int fixedWalls=geometry.Length;
-            var shared=cache?.Destination;
+            var shared=frozen!=null ? batch!.Goal : prime==null ? cache?.Destination : null;
             if(shared!=null && !shared.Matches(tx,ty,walls.AsSpan(fixedWalls))) shared=null;
             if(shared!=null && shared.Copy(x,y,route))
             {
@@ -590,6 +639,7 @@ namespace Crossing
             bool Edge(int a,int b,double ax,double ay,int bx,int by)
             {
                 if(a<0 || b<0) return Free(ax,ay,bx,by);
+                if(frozen!=null) return frozen.AllowsShared(oriented!,index,a,b,ax,ay,bx,by);
                 return cache!.Allows(game,oriented!,index,a,b,ax,ay,bx,by) &&
                     (fixedWalls==walls.Length || Clear(walls,ax,ay,bx,by,survey:oriented,
                         halfX:halfX,halfY:halfY,first:fixedWalls));
@@ -645,7 +695,8 @@ namespace Crossing
             // beyond that envelope so rounding cannot hide an equal route.
             // Index zero is supplied by this request, including in reverse
             // searches. Borrow the immutable rows without a per-actor copy.
-            ReadOnlySpan<Turn> points=prepared==0 ? corners!.Items : cache!.Corners.Reserve(game,prepared,prepared);
+            ReadOnlySpan<Turn> points=prepared==0 ? corners!.Items :
+                frozen!=null ? frozen.Corners.Span.Slice(0,prepared) : cache!.Corners.Reserve(game,prepared,prepared);
             double extent=0;
             if(prepared!=0) extent=cache!.Extent;
             else
@@ -661,28 +712,29 @@ namespace Crossing
                     cache.Prepared=points.Length;
                 }
             }
+            if(prime!=null) return null;
             extent=Math.Max(extent,Math.Max(Math.Abs(x),Math.Abs(y)));
             extent=Math.Max(extent,Math.Max(Math.Abs((double)tx),Math.Abs((double)ty)));
             bool estimate=4*extent*points.Length<=(1L<<38);
-            using var search=new SearchRows<Corner>(game,game?.Navigation.Search,points.Length);
+            using var search=frozen!=null ? new SearchRows<Corner>(batch!.Search.Span.Slice(0,points.Length)) :
+                new SearchRows<Corner>(game,game?.Navigation.Search,points.Length);
             var nodes=search.Items;
             // A route through a corner is at least the sum of its distances
             // to the two endpoints. On large graphs, try a local ellipse
             // first. A goal settled below the ceiling cannot be improved or
             // tied outside it. Preserve insertion order and retry the whole
             // graph on a miss. The tuning here changes work only.
-            const int smallGraph=32;
             // A reverse pass scans at most N rows of N candidates. Wait
             // until forward queries for this exact destination have already
             // scanned that much. Short local searches, changing reports and
             // isolated goals keep the ordinary forward estimate. The cache's
             // existing row limit bounds both scratch space and retained data.
-            if(cache!=null && estimate && points.Length>smallGraph &&
+            if(cache!=null && estimate && points.Length>SmallGraph &&
                 points.Length<=CornerRows.Limit && walls.Length<=CornerRows.Limit)
             {
                 if(shared==null)
                 {
-                    shared=cache.Destination??=new SharedDestination();
+                    shared=frozen!=null ? batch!.Goal : (cache.Destination??=new SharedDestination());
                     shared.Reset(tx,ty,walls.AsSpan(fixedWalls));
                 }
                 // With a known same-goal group, even the next requests at
@@ -697,13 +749,15 @@ namespace Crossing
                     batch?.Guided(!shared.Guided,points.Length);
                     if(!shared.Guided)
                     {
-                        Distances(points,cache.Distance.Reserve(game,points.Length));
+                        Distances(points,frozen!=null ? batch!.Distance.Span.Slice(0,points.Length) :
+                            cache.Distance.Reserve(game,points.Length));
                         shared.Guided=true;
                     }
                 }
             }
             else shared=null;
-            ReadOnlySpan<double> guide=shared?.Guided==true ? cache!.Distance.Reserve(game,points.Length,points.Length) : default;
+            ReadOnlySpan<double> guide=shared?.Guided!=true ? default :
+                frozen!=null ? batch!.Distance.Span.Slice(0,points.Length) : cache!.Distance.Reserve(game,points.Length,points.Length);
             // Relax incoming edges in the original direction. Distances
             // only tighten the discounted lower bound. Reversing a successor
             // chain would change equal-cost paths and even their first step.
@@ -711,7 +765,9 @@ namespace Crossing
             {
                 distance.Fill(double.PositiveInfinity);
                 distance[0]=0;
-                using var closedCorners=new SearchRows<uint>(game,game?.Navigation.Closed,(graph.Length+31)>>5);
+                int words=(graph.Length+31)>>5;
+                using var closedCorners=frozen!=null ? new SearchRows<uint>(batch!.Closed.Span.Slice(0,words)) :
+                    new SearchRows<uint>(game,game?.Navigation.Closed,words);
                 var closed=closedCorners.Items;
                 closed.Clear();
                 for(int j=0;j>=0;)
@@ -734,10 +790,11 @@ namespace Crossing
                 }
             }
             double startX=x,startY=y;
-            double bound=estimate && points.Length>smallGraph ? LocalLimit(x-tx,y-ty) : double.PositiveInfinity;
+            double bound=estimate && points.Length>SmallGraph ? LocalLimit(x-tx,y-ty) : double.PositiveInfinity;
             ReadOnlySpan<ushort> corridor=default;
             if(shared!=null && prepared!=0)
-                corridor=(cache!.Field??=new SectorField()).Select(game,cache.Portals,x,y,tx,ty,points);
+                corridor=frozen!=null ? batch!.Field.Select(null,batch.Portals,x,y,tx,ty,points,reserved:true) :
+                    (cache!.Field??=new SectorField()).Select(game,cache.Portals,x,y,tx,ty,points);
             // On an unrestricted retry, a destination may be sealed off by
             // parked traffic even though the start reaches most of the map.
             // Trace incoming edges in their forward direction. Only an
@@ -788,7 +845,7 @@ namespace Crossing
                         Row=point.Row,X=point.X,Y=point.Y,Remaining=remaining };
                 }
                 RoutePass(limited,count);
-                if(!limited && count>smallGraph && Enclosed(nodes.Slice(0,count),startX,startY)) break;
+                if(!limited && count>SmallGraph && Enclosed(nodes.Slice(0,count),startX,startY)) break;
                 int from=-1, source=-1, scans=0;
                 x=startX; y=startY;
                 double cost=0;

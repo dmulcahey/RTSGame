@@ -23,8 +23,14 @@ namespace Crossing
             CapacityStart(game);
             int a=game.StageScaleActor(0,Hull.Worker,(26000,7000));
             int b=game.StageScaleActor(0,Hull.Worker,(23000,7000));
-            var orders=new[]{new Directive(Maneuver.March,a,49000,7000),
-                new Directive(Maneuver.March,b,49000,7000)};
+            var orders=new Directive[RidgeFormation.RegionalMinimum];
+            orders[0]=new Directive(Maneuver.March,a,49000,7000);
+            orders[1]=new Directive(Maneuver.March,b,49000,7000);
+            for(int i=2;i<orders.Length;i++)
+            {
+                int id=game.StageScaleActor(0,Hull.Worker,(26000,7000+i));
+                orders[i]=new Directive(Maneuver.March,id,49000,7000+i%2);
+            }
             game.Inherit(true,game.SourceSeed);
             int start=game.Config[speed];
             using(var record=Scenario.Record(game,1,1))
@@ -51,7 +57,7 @@ namespace Crossing
                 game.Step();
                 CapacityReplay(record,game);
             }
-            game.CheckRouteLease(orders);
+            game.CheckRouteLease(orders.AsSpan(0,2).ToArray());
         }
 
         internal static void BerthOrders()
@@ -101,6 +107,20 @@ namespace Crossing
 
     public sealed partial class Duel
     {
+        internal sealed partial class RouteBatch
+        {
+            internal Action<int>? OnGroup;
+            partial void FinishedGroup(int block) => OnGroup?.Invoke(block);
+        }
+
+        internal int MarchGraphSize(int seat,int tx,int ty)
+        {
+            var map=TravelFor(seat);
+            using var lease=new Battlefield.RouteStorage.Lease(Navigation);
+            return Battlefield.MarchGraph(this,map,map.ConvoyWalls(Hull.Worker),tx,ty,
+                new RouteBatch.Lane())?.Prepared ?? 0;
+        }
+
         internal void CheckRouteLease(Directive[] orders)
         {
             foreach(var order in orders) Scenario.Order(this,0,new Directive(Maneuver.Stop,order.Unit));
@@ -468,33 +488,127 @@ internal static class SharedRouteChecks
         var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
         var commit=new Directive(Maneuver.Commit,1);
         Require(game.Apply(0,commit) && game.Apply(1,commit),"Shared march admission");
-        const int count=RidgeFormation.RegionalMinimum;
+        var board=game.View(1).Layout;
+        int edge=OriginX+board.Margin;
+        int target=edge-board.Scale.Wall(Hull.Worker)-1;
+        const int start=26000,y=7000;
+        int nodes=game.MarchGraphSize(1,target,y);
+        Require(nodes>Battlefield.SmallGraph,"March fixture has no eligible directed graph");
+        // The linked lists are visited tail first. Price each leading
+        // query cold, then size the two groups so the next start pays for
+        // the real graph's full reverse pass under the production rule.
+        int size=RidgeFormation.RegionalMinimum/2;
+        for(int j=0;j<2;j++)
+        {
+            Battlefield.ColdRoutes();
+            long before=Battlefield.ForwardRows;
+            var path=Duel.FieldRoute(start,y+j,target,y+j,board);
+            long scans=Battlefield.ForwardRows-before;
+            Require(path?.Count>1 && scans>0,"Missing long prepared march control");
+            size=Math.Max(size,1+(int)(((long)nodes*nodes+scans-1)/scans));
+        }
+        const int blocked=2;
+        int moving=2*size,count=moving+blocked;
         var orders=new Directive[count];
         var expected=new Path?[count];
-        var board=game.View(1).Layout;
         for(int i=0;i<count;i++)
         {
-            int y=7000+i;
-            int id=game.StageScaleActor(1,Hull.Worker,(26000,y));
-            orders[i]=new Directive(Maneuver.March,id,49000,7000+i%2);
+            int sy=y+(moving-2-i/2*2)+i%2;
+            int id=game.StageScaleActor(1,Hull.Worker,(start,sy));
+            orders[i]=i<moving ? new Directive(Maneuver.March,id,target,y+i%2) :
+                new Directive(Maneuver.March,id,edge,y);
             Battlefield.ColdRoutes();
-            expected[i]=Duel.FieldRoute(26000,y,orders[i].X,orders[i].Y,board);
+            expected[i]=Duel.FieldRoute(start,sy,orders[i].X,orders[i].Y,board);
+            Require((expected[i]!=null)==(i<moving),"Map edge failed to distinguish a blocked march");
         }
+        nodes=game.MarchGraphSize(1,target,y);
+        (long Guides,long Guided,long Rows,long Scans,long Turns,long NoPath)? reference=null;
         var lease=new Duel.GridAllocator();
         using(game.OwnActorColumns(lease))
         {
-            game.BeginPreparedMarch(1,orders);
-            try
+            var batch=game.Navigation.Marches;
+            bool eligible=Environment.ProcessorCount>1 && !game.CandidateKernel.Serial;
+            void Compare(int workers,bool reverse=false,bool retry=false)
             {
-                for(int i=0;i<count;i++)
-                    Require(expected[i]!=null && game.Apply(1,orders[i]) &&
-                        game.DeliveredTurns(orders[i].Unit).SequenceEqual(expected[i]!),
-                        $"Interleaved prepared route changed at {i}");
+                using var policy=RidgePreparation.Control(workers,reverse);
+                var before=game.PreparedMarchWork;
+                if(before.Used>0)
+                    foreach(var order in orders.AsSpan(0,moving))
+                        Require(game.Apply(1,new Directive(Maneuver.Stop,order.Unit)),"Reset interleaved goal");
+                game.BeginPreparedMarch(1,orders);
+                try
+                {
+                    var work=game.PreparedMarchWork;
+                    bool scheduled=eligible && workers>1;
+                    const int groups=3;
+                    Require(work.Groups-before.Groups==groups && work.Prepared-before.Prepared==count &&
+                        work.Scheduled-before.Scheduled==(scheduled ? groups : 0) &&
+                        work.Retries-before.Retries==(retry ? 1 : 0),"Group scheduling, recovery or counters");
+                    var delta=(Guides:work.Guides-before.Guides,Guided:work.Guided-before.Guided,
+                        Rows:work.ReverseRows-before.ReverseRows,Scans:work.Scans-before.Scans,
+                        Turns:work.Turns-before.Turns,NoPath:work.NoPath-before.NoPath);
+                    long least=Battlefield.SmallGraph+1;
+                    Require(delta.Guides==2 && delta.Guided>=delta.Guides &&
+                        delta.Rows>=delta.Guides*least*least && delta.Rows==delta.Guides*nodes*nodes &&
+                        delta.Scans>0 && delta.Turns==expected.Sum(path=>path?.Count??0) &&
+                        delta.NoPath==blocked && work.Overflows==before.Overflows,
+                        $"Incomplete march accounting {delta} on {nodes} nodes");
+                    reference??=delta;
+                    Require(reference.Value==delta,$"Joined march work {delta} differs from {reference}");
+                    if(scheduled && !retry)
+                    {
+                        var joined=RidgePreparation.Last;
+                        Require(joined.Requested==2 && joined.Completed==groups && joined.Peak>0 && !joined.Failed &&
+                            (batch.OnGroup==null || joined.Lanes==1 || joined.Peak==2 && joined.Threads==2),
+                            "Independent march groups failed to join");
+                    }
+                    for(int i=0;i<moving;i++)
+                        Require(expected[i]!=null && game.Apply(1,orders[i]) &&
+                            game.DeliveredTurns(orders[i].Unit).SequenceEqual(expected[i]!),
+                            $"Interleaved prepared route changed at {i}");
+                    Require(game.PreparedMarchWork.Used-before.Used==moving,"March bypassed ordered installation");
+                }
+                finally { game.EndPreparedMarch(); }
             }
-            finally { game.EndPreparedMarch(); }
-            var work=game.PreparedMarchWork;
-            Require(work.Groups==2 && work.Prepared==count && work.Used==count && work.Turns>count,
-                "Interleaved goals bypassed group preparation or ordered consumption");
+            // Hold the first completed group until its peer also completes.
+            // A contended global budget can still admit just one lane.
+            using(var joined=new System.Threading.CountdownEvent(2))
+            {
+                if(eligible) batch.OnGroup=block=>
+                {
+                    if(block>=2) return;
+                    joined.Signal();
+                    joined.Wait(TimeSpan.FromSeconds(10));
+                };
+                try { Compare(2); }
+                finally { batch.OnGroup=null; }
+            }
+            Compare(1);
+            Compare(2,true);
+            if(eligible)
+            {
+                bool injected=false;
+                batch.OnGroup=block=>
+                {
+                    if(block!=0 || injected) return;
+                    injected=true;
+                    throw new InvalidOperationException("Discard this prepared route");
+                };
+                Compare(2,true,true);
+                Require(injected,"Missing group failure control");
+                using var policy=RidgePreparation.Control(2);
+                batch.OnGroup=_=>throw new InvalidOperationException("Retry refused");
+                try
+                {
+                    game.BeginPreparedMarch(1,orders);
+                    throw new InvalidOperationException("Failed retry published results");
+                }
+                catch(InvalidOperationException e) when(e.Message=="Retry refused") { }
+                finally { batch.OnGroup=null; }
+                Require(!batch.Install(game,orders[0].Unit,orders[0].X,orders[0].Y,out _),
+                    "A failed group left a published range");
+                Compare(2);
+            }
             game.BeginPreparedMarch(1,orders);
             game.EndPreparedMarch();
             int blocks=lease.Issued;

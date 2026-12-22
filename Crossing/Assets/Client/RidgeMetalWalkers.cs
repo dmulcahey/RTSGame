@@ -65,6 +65,7 @@ namespace Crossing
             public long ConstantWrites, Witnesses;
             public long NativeSelections, NativeMirrors, ReleasedMirrors, NativeRows, NativeDirtyRows;
             public long DensePublishes, SparsePublishes, StablePublishes;
+            public long DenseSplits, DenseInteriorBytes;
             public long DenseExtraRows, DenseExtraBytes, DenseTrimmedBytes, Interpolated, VerifiedPositions, PositionMismatches;
             public long RepeatedFrames, RepeatedFallbacks, RepeatedSelections, RepeatedEnrolled, RepeatedInterpolated;
             public long RepeatedInversesReused;
@@ -402,6 +403,8 @@ namespace Crossing
                     result.DenseExtraRows = owner.DenseExtraRows;
                     result.DenseExtraBytes = owner.DenseExtraBytes;
                     result.DenseTrimmedBytes = owner.DenseTrimmedBytes;
+                    result.DenseSplits = owner.DenseSplits;
+                    result.DenseInteriorBytes = owner.DenseInteriorBytes;
                     result.VerifiedPositions = compute.VerifiedPositions;
                     result.PositionMismatches = compute.PositionMismatches;
                     result.SparsePublishes = owner.SparsePublishes;

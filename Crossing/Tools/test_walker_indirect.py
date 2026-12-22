@@ -29,7 +29,7 @@ def check(binding, pose, surface, shader, compute, dispatch, draws, company, fie
                 for name in fields.replace(' ', '').split(',')]
 
     fields = layout(binding, 'RidgeMetalPose', 'Vector4')
-    if not fields or fields != layout(pose, 'RidgeWalkerRow', 'float4'):
+    if not fields or 'Support' in fields or fields != layout(pose, 'RidgeWalkerRow', 'float4'):
         raise ValueError('Mismatched walker buffer layout')
     require(binding, '[StructLayout(LayoutKind.Sequential)]', f'Bytes={len(fields)}*4*sizeof(float)',
             'State=new Vector4(stride,weight,loss,serial)', 'Matrix4x4.Inverse3DAffine(pose,ref inverse)',
@@ -37,11 +37,16 @@ def check(binding, pose, surface, shader, compute, dispatch, draws, company, fie
     for i, axis in enumerate('XYZ'):
         require(binding, f'World{axis}=pose.GetRow({i})', f'Normal{axis}=inverse.GetRow({i})',
                 f'Previous{axis}=valid ? previousPose.GetRow({i}) : default')
-    for name in ('Deck', 'Plant', 'Swing', 'Support'):
+    for name in ('Deck', 'Plant', 'Swing'):
         require(binding, f'{name}={name.lower()};', f'Previous{name}=valid ? previous{name} : default;')
+    require(binding, 'PreviousSupport=valid ? previousSupport : default;')
 
     require(field, 'interpolation:pose.Interpolation')
-    require(company, 'Interpolation=interpolation', 'old.Swing,old.Support,walker.Interpolation)')
+    require(company, 'Interpolation=interpolation',
+            'walker.Deck,walker.Plane,walker.Flight,old.Pose,old.Gait,old.Deck,old.Plant,old.Swing,old.Support,walker.Interpolation',
+            'if (item.direct?.Near(local,item.deployed) == true || item.reflection?.Near(local,item.deployed) == true) return false;',
+            'data.Support[n] = support ? company.Contact(walker,hull,mirror) : default;',
+            'vectors.Record(previous!,i,n,walker,hull,data.Motion[n],data.Support[n],shared)')
     require(binding, 'NormalX.w=interpolation.To.x', 'NormalZ.w=interpolation.To.y',
             'NormalY.w=interpolation.Fraction', 'WorldX.w=interpolation.From.x', 'WorldZ.w=interpolation.From.y',
             'positions=RidgeWalkerCompute.PositionBase(visible.count,count)')
@@ -73,7 +78,7 @@ def check(binding, pose, surface, shader, compute, dispatch, draws, company, fie
             'return mul(float3x4(row.WorldX,row.WorldY,row.WorldZ),float4(local,1))',
             'mul(local,float3x3(row.NormalX.xyz,row.NormalY.xyz,row.NormalZ.xyz))',
             '_RidgeWalkerMotionClass==2 ? 0 : row.State.y', '_RidgeWalkerMotionClass==1 ? row.Deck : 0',
-            'float4(row.State.x,weight,row.State.z,_FieldTime)', 'PoseWalkerAt(p,n,joint,gait,deck,support,row.Plant,row.Swing)')
+            'float4(row.State.x,weight,row.State.z,_FieldTime)', 'PoseWalkerAt(p,n,joint,gait,deck,0,row.Plant,row.Swing)')
     require(surface, 'input.joint.w>1.5 ? 0 : WalkerSerial()', 'input.joint.x==0 ? WalkerLoss() : 0')
 
     passes = dict(re.findall(r'Name "([^"]+)".*?HLSLPROGRAM(.*?)ENDHLSL', shader, re.S))
@@ -101,11 +106,25 @@ class WalkerIndirect(unittest.TestCase):
     def test_published_channels(self):
         check(**self.files)
 
+    def test_reject_matching_stale_layout(self):
+        stale = self.files.copy()
+        for key in ('binding', 'pose'):
+            self.assertIn('Plant, Swing;', stale[key])
+            stale[key] = stale[key].replace('Plant, Swing;', 'Plant, Swing, Support;', 1)
+        stale['binding'] = stale['binding'].replace('Bytes=18*4', 'Bytes=19*4')
+        with self.assertRaisesRegex(ValueError, 'layout'):
+            check(**stale)
+
     def test_reject_misbound_pass_or_actor(self):
         for source, before, after in (
                 ('pose', 'WorldX, WorldY', 'WorldY, WorldX'),
                 ('binding', 'stride,weight,loss,serial', 'stride,weight,serial,loss'),
                 ('binding', 'valid ? previousDeck : default', 'previousDeck'),
+                ('binding', 'valid ? previousSupport : default', 'default'),
+                ('company', 'old.Swing,old.Support', 'old.Swing,default'),
+                ('company', 'item.reflection?.Near(local,item.deployed) == true', 'false'),
+                ('pose', 'deck,0,row.Plant', 'deck,row.PreviousSupport,row.Plant'),
+                ('shader', 'row.PreviousDeck,row.PreviousSupport', 'row.PreviousDeck,0'),
                 ('binding', 'SetBuffer(Visible,visible)', 'SetBuffer(Visible,poses)'),
                 ('field', 'interpolation:pose.Interpolation', 'interpolation:default'),
                 ('company', 'old.Support,walker.Interpolation', 'old.Support,default'),

@@ -92,6 +92,10 @@ namespace Crossing
         public struct MarchWork
         {
             public long Hints,Groups,Prepared,Guides,Guided,Scans,ReverseRows,Turns,Used,Stale;
+            // Prepared includes negative answers. NoPath is the subset
+            // with zero turns, distinct from an unprepared overflow.
+            public long Scheduled,Retries,Overflows,NoPath;
+            public int Peak;
         }
         public MarchWork PreparedMarchWork => Navigation.Marches.Work;
 #endif
@@ -99,11 +103,13 @@ namespace Crossing
         // One private seat and immutable authorized map per lease. Numeric
         // request and output ranges borrow the host's typed phase storage.
         // Only the issuer reads the completed cut, in original command order.
-        internal sealed class RouteBatch
+        internal sealed partial class RouteBatch
         {
+            private enum Plan : byte { Pending, Serial, Joined }
             private struct Request
             {
                 internal int Slot,X,Y,Next,GroupSize,Offset,Count;
+                internal Plan Preparation;
                 internal ulong Generation;
                 internal Hull Kind;
                 internal OrderFlags Flags;
@@ -116,28 +122,212 @@ namespace Crossing
             private RidgeMap? layer;
             private int seat,tick;
             private bool open,ready;
-            private readonly Stack<(int X,int Y)> working=new();
-            internal Stack<(int X,int Y)> Working=>open && !ready ? working :
-                throw new InvalidOperationException("March scratch retired.");
-            internal int Remaining,Samples;
-            internal long Forward;
+            private readonly Lane serial=new();
+            private Lane[] lanes=Array.Empty<Lane>();
+            private readonly PhaseColumn<int> heads=new(ColumnUse.Routing);
+            private RidgeMap.ClearanceLayer? surface;
+            private readonly Action<int,int> solve;
+            private readonly Action discard;
+            private int width;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
             internal MarchWork Work;
 #endif
-            internal void Guided(bool built,int nodes)
+            internal RouteBatch() { solve=Solve; discard=Discard; }
+
+            internal sealed class Lane
+            {
+                internal readonly Stack<(int X,int Y)> Working=new();
+                internal Battlefield.CornerRows? Graph;
+                internal readonly Battlefield.SharedDestination Goal=new();
+                internal readonly Battlefield.SectorField Field=new();
+                internal readonly RouteColumn<Battlefield.Corner> Search=new();
+                internal readonly RouteColumn<uint> Closed=new(bits:true);
+                internal readonly RouteColumn<double> Distance=new();
+                internal readonly RouteColumn<ushort> Portals=new();
+
+                internal void Bind(Duel game,Battlefield.CornerRows graph)
+                {
+                    int n=graph.Prepared;
+                    Search.Reserve(game,n);
+                    Closed.Reserve(game,(n+31)>>5);
+                    Distance.Reserve(game,n);
+                    Portals.Reserve(game,n);
+                    Graph=graph;
+                }
+
+                internal void Reset()
+                {
+                    Working.Clear();
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    Work=default;
+#endif
+                }
+
+                internal int Remaining,Samples;
+                internal long Forward;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                internal MarchWork Work;
+#endif
+                internal void Guided(bool built,int nodes)
+                {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    Work.Guided++;
+                    if(built) { Work.Guides++; Work.ReverseRows+=(long)nodes*nodes; }
+#endif
+                }
+
+                internal void Charge(int scans)
+                {
+                    Forward+=scans;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    Work.Scans+=scans;
+#endif
+                }
+            }
+
+            private void Collect(Lane lane)
             {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
-                Work.Guided++;
-                if(built) { Work.Guides++; Work.ReverseRows+=(long)nodes*nodes; }
+                var work=lane.Work;
+                Work.Groups+=work.Groups;
+                Work.Prepared+=work.Prepared;
+                Work.Guides+=work.Guides;
+                Work.Guided+=work.Guided;
+                Work.Scans+=work.Scans;
+                Work.ReverseRows+=work.ReverseRows;
+                Work.NoPath+=work.NoPath;
+                Work.Turns+=work.Turns;
+                Work.Overflows+=work.Overflows;
 #endif
             }
 
-            internal void Charge(int scans)
+            // The matched opening used at most 19 turns. Round to a
+            // power-of-two reservation, never a path limit. A longer
+            // result leaves the command on the ordinary exact resolver.
+            private const int TurnStride=32;
+
+            // Authorize a layer and bind all native columns once on the
+            // writer. Never split a common goal across lanes. Sparse or
+            // uncacheable groups keep the original packed serial path.
+            private bool Schedule(Duel game,int first,int count)
             {
-                Forward+=scans;
+                int wall=layer!.Scale.Wall(requests[first].Kind);
+                var blocks=heads.Reserve(game,groups.Count);
+                int n=0,total=0;
+                foreach(var pair in groups)
+                {
+                    int size=requests[pair.Value].GroupSize;
+                    if(pair.Key.Wall!=wall || size<2) continue;
+                    requests[pair.Value].Preparation=Plan.Serial;
+                    blocks[n++]=pair.Value;
+                    total+=size;
+                }
+                // Use the existing regional cutoff on the aggregate, not
+                // each goal. An opening typically has many small goals.
+                int wanted=RidgePreparation.Lanes(n);
+                if(wanted<2 || total<RidgeFormation.RegionalMinimum) return false;
+                using var lease=new Battlefield.RouteStorage.Lease(game.Navigation);
+                ref readonly var r=ref requests[first];
+                var geometry=layer.ConvoyWalls(r.Kind);
+                var graph=Battlefield.MarchGraph(game,layer,geometry,r.X,r.Y,serial);
+                if(graph==null) return false;
+                turns.Reserve(game,checked(count*TurnStride));
+                if(lanes.Length<wanted) Array.Resize(ref lanes,wanted);
+                surface=geometry;
+                width=wanted;
+                try
+                {
+                    for(int i=0;i<width;i++)
+                    {
+                        var lane=lanes[i]??=new Lane();
+                        lane.Bind(game,graph);
+                        lane.Reset();
+                    }
+                    RidgePreparation.RunBlocks(n,width,solve,discard,PreparationSite.Routes);
+                    for(int i=0;i<width;i++) Collect(lanes[i]);
+                    foreach(int head in blocks.Slice(0,n)) requests[head].Preparation=Plan.Joined;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
-                Work.Scans+=scans;
+                    var sample=RidgePreparation.Last;
+                    Work.Scheduled+=n;
+                    Work.Peak=Math.Max(Work.Peak,sample.Peak);
+                    if(sample.Retried) Work.Retries++;
 #endif
+                    return true;
+                }
+                finally
+                {
+                    for(int i=0;i<width;i++)
+                        if(lanes[i] is { } lane) { lane.Graph=null; lane.Reset(); }
+                    surface=null;
+                    width=0;
+                }
+            }
+
+            private void Discard()
+            {
+                // RunBlocks joined all lanes before retry. Every owned
+                // request gets a fresh count and offset on the ordered pass.
+                // Completed static clearance facts remain valid.
+                for(int i=0;i<width;i++) lanes[i].Reset();
+            }
+
+            partial void FinishedGroup(int block);
+
+            private void Solve(int lane,int block)
+            {
+                int unused=0;
+                Group(lanes[lane],heads[block],surface!,null,ref unused);
+                FinishedGroup(block);
+            }
+
+            private void Group(Lane lane,int head,RidgeMap.ClearanceLayer geometry,Duel? writer,ref int used)
+            {
+                var rows=requests.Span;
+                int wall=geometry.HalfX;
+                lane.Remaining=rows[head].GroupSize;
+                lane.Forward=lane.Samples=0;
+                if(writer==null)
+                {
+                    lane.Goal.Reset(rows[head].X,rows[head].Y,default);
+                    lane.Field.Reset();
+                }
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                lane.Work.Groups++;
+#endif
+                for(int i=head;i>=0;i=rows[i].Next)
+                {
+                    ref var r=ref rows[i];
+                    var path=Battlefield.Route(r.SX,r.SY,r.X,r.Y,null,layer,geometry.Boxes,
+                        halfX:wall,halfY:wall,index:geometry.Index,game:writer,batch:lane);
+                    lane.Remaining--;
+                    lane.Samples++;
+                    r.Count=path?.Count ?? -1;
+                    r.Offset=writer==null ? i*TurnStride : used;
+                    if(writer==null && r.Count>TurnStride)
+                    {
+                        r.Count=0;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                        lane.Work.Overflows++;
+#endif
+                        continue;
+                    }
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    lane.Work.Prepared++;
+                    if(path==null) lane.Work.NoPath++;
+                    else lane.Work.Turns+=path.Count;
+#endif
+                    if(path==null) continue;
+                    int end=checked(r.Offset+path.Count);
+                    if(writer!=null)
+                    {
+                        if(used==0 || end>turns.Length)
+                            turns.Reserve(writer,Math.Max(end,used==0 ? actors.Count : checked(used*2)),used);
+                        used=end;
+                    }
+                    var dst=turns.Span.Slice(r.Offset,path.Count);
+                    int k=0;
+                    foreach(var p in path) dst[k++]=p;
+                }
             }
 
             internal void Begin(Duel game,int owner,ReadOnlySpan<Directive> hints)
@@ -177,38 +367,26 @@ namespace Crossing
                         groups[key]=count++;
                     }
                     int used=0;
+                    serial.Reset();
+                    // Group by resolved clearance within this seat. Finish
+                    // parallel cuts before appending any serial remainder.
+                    if(count>=RidgeFormation.RegionalMinimum && RidgePreparation.Lanes(groups.Count)>1 &&
+                       !game.CandidateKernel.Serial && count<=int.MaxValue/TurnStride)
+                    {
+                        foreach(var group in groups)
+                        {
+                            ref readonly var head=ref rows[group.Value];
+                            if(head.GroupSize>=2 && head.Preparation==Plan.Pending &&
+                               Schedule(game,group.Value,count)) used=count*TurnStride;
+                        }
+                    }
                     foreach(var group in groups)
                     {
                         int head=group.Value;
-                        if(rows[head].GroupSize<2) continue;
-                        var geometry=map.ConvoyWalls(rows[head].Kind);
-                        int wall=group.Key.Wall;
-                        Remaining=rows[head].GroupSize;
-                        Forward=Samples=0;
-#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
-                        Work.Groups++;
-#endif
-                        for(int i=head;i>=0;i=rows[i].Next)
-                        {
-                            ref var r=ref rows[i];
-                            var path=Battlefield.Route(r.SX,r.SY,r.X,r.Y,null,map,geometry.Boxes,
-                                halfX:wall,halfY:wall,index:geometry.Index,game:game,batch:this);
-                            Remaining--;
-                            Samples++;
-                            r.Offset=used;
-                            r.Count=path?.Count ?? -1;
-#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
-                            Work.Prepared++;
-                            Work.Turns+=path?.Count ?? 0;
-#endif
-                            if(path==null) continue;
-                            int required=checked(used+path.Count);
-                            if(used==0 || required>turns.Length)
-                                turns.Reserve(game,Math.Max(required,used==0 ? count : checked(used*2)),used);
-                            var dst=turns.Span;
-                            foreach(var p in path) dst[used++]=p;
-                        }
+                        if(rows[head].GroupSize>=2 && rows[head].Preparation!=Plan.Joined)
+                            Group(serial,head,map.ConvoyWalls(rows[head].Kind),game,ref used);
                     }
+                    Collect(serial);
                     ready=true;
                 }
                 catch { End(); throw; }
@@ -245,7 +423,7 @@ namespace Crossing
                 layer=null;
                 actors.Clear();
                 groups.Clear();
-                working.Clear();
+                serial.Reset();
             }
         }
 

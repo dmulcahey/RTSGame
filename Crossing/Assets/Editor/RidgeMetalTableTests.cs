@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Runtime.InteropServices;
 using Unity.Collections;
 using UnityEngine;
 
@@ -164,6 +165,70 @@ namespace Crossing.Editor
             Publish(length,0,0);
             owner.Dispose();
             Check(owner.NativeMirrors==owner.ReleasedMirrors,"Unreleased native mirror after recovery.");
+        }
+
+        private static void DensePoses()
+        {
+            using var owner=new RidgeMetalFrame();
+            var input=new RidgeMetalTable<RidgeMetalPose>(owner);
+            const int word=sizeof(ulong)*8, count=6*word, hole=2*word+3, stride=RidgeMetalPose.Bytes;
+            using var rows=new NativeArray<RidgeMetalPose>(count,Allocator.Temp);
+            var actual=new RidgeMetalPose[count];
+            ulong sequence=0;
+
+            // Tag rows uniquely. Preserve the first and last slots and up
+            // to two interior gaps, deliberately misaligned to mask words.
+            void Edit(int length,bool earlier=false)
+            {
+                var words=MemoryMarshal.Cast<RidgeMetalPose,float>(rows.AsSpan());
+                for (int i=1;i<count-1;i++)
+                {
+                    if (i>=hole && i<hole+length || earlier && i>=3 && i<3+word) continue;
+                    words[i*(stride/sizeof(float))]+=i+1;
+                }
+            }
+
+            GraphicsBuffer Publish(int changed,int transferred,int ranges)
+            {
+                long dirty=owner.NativeDirtyRows, bytes=owner.BytesUploaded, writes=owner.DirtyRanges;
+                var sample=Sample(++sequence);
+                Check(owner.TryBegin(sample),"No pose page.");
+                Check(input.TryUpload(rows,count,sample,out var buffer),"Pose upload failed.");
+                Check(owner.NativeDirtyRows-dirty==changed && owner.BytesUploaded-bytes==transferred*stride &&
+                    owner.DirtyRanges-writes==ranges,"Incorrect dense pose volume or transfer count.");
+                buffer.GetData(actual);
+                Check(MemoryMarshal.AsBytes(rows.AsReadOnlySpan()).SequenceEqual(MemoryMarshal.AsBytes(actual.AsSpan())),
+                    "Dense pose transfer shifted or lost a slot.");
+                owner.CompleteInspection();
+                owner.End();
+                return buffer;
+            }
+
+            Edit(0);
+            var original=Publish(count,count,1);
+            Edit(word+1,true);
+            Publish(count-2-word-(word+1),count-2-(word+1),2);
+            Check(owner.DenseSplits==1 && owner.DenseInteriorBytes==(word+1)*stride &&
+                owner.DenseTrimmedBytes==2*stride && owner.DenseExtraRows==word && owner.DenseExtraBytes==word*stride,
+                "The largest clean interior was missed or double counted.");
+            Check(Publish(0,0,0)==original,"A stable pose mirror was replaced.");
+            Edit(word-1);
+            Publish(count-2-(word-1),count-2,1);
+            Edit(word);
+            Publish(count-2-word,count-2-word,2);
+            Check(owner.DenseSplits==2 && owner.DenseInteriorBytes==(2*word+1)*stride,
+                "The clean-word boundary changed.");
+            Edit(word);
+            input.InspectTransfer=start=>{
+                if (start==hole+word) throw new ArgumentException("Injected second pose range failure.");
+            };
+            var partial=Sample(++sequence);
+            Check(owner.TryBegin(partial) && !input.TryUpload(rows,count,partial,out _) && !original.IsValid(),
+                "A partial dense pose page survived a failed second transfer.");
+            owner.End();
+            input.InspectTransfer=null;
+            Publish(count,count,1);
+            Publish(0,0,0);
         }
 
         private static void LastReader()
@@ -349,6 +414,7 @@ namespace Crossing.Editor
         {
             Transfers();
             NativeRangePlan();
+            DensePoses();
             LastReader();
             RecoverLastCamera();
             FailedLastFrame();

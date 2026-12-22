@@ -134,6 +134,7 @@ namespace Crossing
         private Duel.ActorLease? lease;
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
         private Duel.PreparationMetrics start;
+        private Duel.PreparationMetrics[] before=Array.Empty<Duel.PreparationMetrics>();
 #endif
         internal RidgeNativeActors? Storage { get; private set; }
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
@@ -161,7 +162,7 @@ namespace Crossing
             }
             catch { next.Dispose(); throw; }
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-            start=Duel.PreparationSnapshot();
+            before=Duel.PreparationProfile(out start);
 #endif
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             Review=review;
@@ -191,7 +192,10 @@ namespace Crossing
             finally
             {
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                Debug.Log($"preparation {Duel.PreparationSnapshot().Since(start)}");
+                var after=Duel.PreparationProfile(out var total);
+                Debug.Log($"preparation {total.Since(start)}");
+                for(int i=0;i<after.Length;i++)
+                    Debug.Log($"dispatch {(PreparationSite)i} {after[i].Since(before[i])}");
                 static string Uses(Duel.ColumnUse uses) => uses.ToString().Replace(", ", "|");
                 Debug.Log($"Watch native actors playback={playback} worlds={old.Worlds} rows={old.Rows} positionWrites={old.PositionWrites} vitalWrites={old.VitalWrites} allocations={storage.Allocations} releases={storage.Releases} peakBytes={storage.PeakBytes} liveBytes={storage.LiveBytes} bitSets={storage.BitSets} nativeLists={storage.Lists} appends={storage.Appends} columns={(int)old.AttachedColumns} writtenLists={(int)old.WrittenLists} phaseCopyBytes={old.PhaseCopyBytes} attachedUses={Uses(old.AttachedColumns)} appendedUses={Uses(old.WrittenLists)}");
 #endif

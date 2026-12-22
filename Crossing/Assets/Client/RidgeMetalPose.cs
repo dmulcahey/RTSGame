@@ -14,10 +14,10 @@ namespace Crossing
     [StructLayout(LayoutKind.Sequential)]
     internal readonly struct RidgeMetalPose
     {
-        internal const int Bytes=19*4*sizeof(float);
+        internal const int Bytes=18*4*sizeof(float);
         internal readonly Vector4 WorldX, WorldY, WorldZ;
         internal readonly Vector4 NormalX, NormalY, NormalZ;
-        internal readonly Vector4 State, Deck, Plant, Swing, Support;
+        internal readonly Vector4 State, Deck, Plant, Swing;
         internal readonly Vector4 PreviousX, PreviousY, PreviousZ;
         internal readonly Vector4 PreviousGait, PreviousDeck, PreviousPlant, PreviousSwing, PreviousSupport;
 
@@ -29,7 +29,7 @@ namespace Crossing
             BitConverter.SingleToInt32Bits(a.z)==BitConverter.SingleToInt32Bits(b.z);
 
         internal RidgeMetalPose(Matrix4x4 pose,float serial,float stride,float weight,float loss,
-            Vector4 deck,Vector4 plant,Vector4 swing,Vector4 support,
+            Vector4 deck,Vector4 plant,Vector4 swing,
             Matrix4x4 previousPose,Vector4 previousGait,Vector4 previousDeck,
             Vector4 previousPlant,Vector4 previousSwing,Vector4 previousSupport,in RidgeMotion.Interval interpolation,
             in RidgeMetalPose cached,bool sameSlot,out bool reused)
@@ -74,7 +74,6 @@ namespace Crossing
             Deck=deck;
             Plant=plant;
             Swing=swing;
-            Support=support;
             // A cut must remove the outgoing data from the actual upload,
             // even on a reused slot or a draw without a motion pass.
             bool valid=previousGait.w>=0;
@@ -85,6 +84,7 @@ namespace Crossing
             PreviousDeck=valid ? previousDeck : default;
             PreviousPlant=valid ? previousPlant : default;
             PreviousSwing=valid ? previousSwing : default;
+            // A primary CPU draw on a ramp can precede an indirect draw.
             PreviousSupport=valid ? previousSupport : default;
         }
     }

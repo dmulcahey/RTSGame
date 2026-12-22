@@ -33,16 +33,23 @@ namespace Crossing.Editor
             int words=4*sizeof(float);
             Check(Marshal.SizeOf<RidgeMetalPose>()==RidgeMetalPose.Bytes &&
                 Marshal.OffsetOf<RidgeMetalPose>(nameof(RidgeMetalPose.NormalY)).ToInt32()==4*words &&
-                Marshal.OffsetOf<RidgeMetalPose>(nameof(RidgeMetalPose.PreviousX)).ToInt32()==11*words,
+                Marshal.OffsetOf<RidgeMetalPose>(nameof(RidgeMetalPose.PreviousX)).ToInt32()==10*words &&
+                Marshal.OffsetOf<RidgeMetalPose>(nameof(RidgeMetalPose.PreviousGait)).ToInt32()==13*words &&
+                Marshal.OffsetOf<RidgeMetalPose>(nameof(RidgeMetalPose.PreviousSupport)).ToInt32()==17*words,
                 "Interpolation aliased normal or prior-pose storage.");
             // Compare the entire shader row to an independent fresh pack.
             // Translation and clock changes never preserve old endpoints.
-            RidgeMetalPose Pack(Matrix4x4 matrix,float tick,in RidgeMetalPose cached,bool adjacent,out bool reused) =>
-                new RidgeMetalPose(matrix,1,tick,1,0,default,default,default,default,
-                    Matrix4x4.identity,new Vector4(1,1,0,tick),default,default,default,default,
+            var pads=new Vector4(1,2,3,4);
+            RidgeMetalPose Pack(Matrix4x4 matrix,float tick,in RidgeMetalPose cached,bool adjacent,out bool reused,bool cut=false) =>
+                new RidgeMetalPose(matrix,1,tick,1,0,default,default,default,
+                    Matrix4x4.identity,new Vector4(1,1,0,cut ? -1 : tick),default,default,default,pads,
                     new RidgeMotion.Interval(Vector3.left,Vector3.right,tick),cached,adjacent,out reused);
             var basis=Matrix4x4.TRS(Vector3.zero,Quaternion.Euler(5,20,10),new Vector3(1,2,3));
             var prior=Pack(basis,.25f,default,false,out _);
+            var cutPose=Pack(basis,.25f,prior,true,out _,cut:true);
+            Check(prior.PreviousSupport.Equals(pads) && cutPose.PreviousSupport.Equals(Vector4.zero) &&
+                cutPose.PreviousGait.w<0 && cutPose.PreviousX.Equals(Vector4.zero),
+                "Ramp history was lost on handoff or retained across a motion cut.");
             basis.m03=3;
             basis.m23=9;
             var fresh=new[]{Pack(basis,.5f,default,false,out _)};
@@ -154,11 +161,16 @@ namespace Crossing.Editor
                 float t=(i%4)*.25f;
                 var current=Vector3.Lerp(from,to,t);
                 positions[i]=new Vector2(current.x,current.z);
-                packed[i]=new RidgeMetalPose(Matrix4x4.Translate(current),i,0,0,0,default,default,default,default,
+                packed[i]=new RidgeMetalPose(Matrix4x4.Translate(current),i,0,0,0,default,default,default,
                     default,new Vector4(0,0,0,-1),default,default,default,default,
                     t==0 ? default : new RidgeMotion.Interval(from,to,t),default,false,out _);
             }
             poses.SetData(packed);
+            using (var stale=new GraphicsBuffer(structured,n,RidgeMetalPose.Bytes+4*sizeof(float)))
+            {
+                Reject(()=>compute.Dispatch(projection,body,Side.Custodians,false,source,stale,visible,args,n,0));
+                Reject(()=>RidgeMetalMaterials.Bind(new MaterialPropertyBlock(),stale,visible,0,0,n));
+            }
             using (var shortPoses=new GraphicsBuffer(structured,n-1,RidgeMetalPose.Bytes))
                 Reject(()=>compute.Dispatch(projection,body,Side.Custodians,false,source,shortPoses,visible,args,n,0));
             Reject(()=>compute.Dispatch(projection,body,Side.Custodians,false,source,source,visible,args,n,0));

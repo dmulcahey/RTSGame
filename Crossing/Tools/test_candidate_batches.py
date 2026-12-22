@@ -44,16 +44,32 @@ class CandidateWindows(TestCase):
             proof = native(WORDS + BATCH + trace)
             with self.assertRaisesRegex(ValueError, "No compiled"):
                 wd.require_candidate_windows(proof)
-        exact = windows(calls=1, rows=64, scalarRows=0)
+        exact = windows(calls=1, rows=64, scalarRows=0, burstCalls=1)
         wd.require_candidate_windows(native(WORDS + BATCH + exact))
         for calls, rows in ((0, 1), (1, 0), (1, wd.CANDIDATE_WIDTH)):
             with self.assertRaises(ValueError):
                 native(WORDS + BATCH + windows(calls=calls, rows=rows, burstCalls=0,
                                                 burstRows=0, scalarRows=rows, checkedRows=0))
 
+    def test_adjacent_windows_require_one_verified_dispatch(self):
+        # Equal totals can describe two sparse words or one contiguous pair.
+        sparse = native(WORDS + BATCH + windows())
+        wd.require_candidate_windows(sparse)
+        with self.assertRaisesRegex(ValueError, "No paired"):
+            wd.require_candidate_windows(sparse, paired=True)
+        pair = native(WORDS + BATCH + windows(calls=1, burstCalls=1))
+        wd.require_candidate_windows(pair, paired=True, expected_rows=67)
+        w = wd.CANDIDATE_WIDTH
+        uneven = windows(calls=1, rows=3*w+3, burstCalls=2, burstRows=3*w, checkedRows=3*w)
+        wd.require_candidate_windows(native(WORDS + BATCH + uneven), paired=True)
+        for bad in (windows(calls=1), windows(calls=1, burstCalls=0),
+                    uneven.replace("burstCalls=2", "burstCalls=1"), windows(calls=5, burstCalls=1)):
+            with self.subTest(trace=bad), self.assertRaises(ValueError):
+                native(WORDS + BATCH + bad)
+
     def test_wrong_mode_omitted_duplicate_and_corrupt_rows(self):
         for line in (windows() * 2, windows().replace("rows=67 ", ""), windows(failed=True), windows(ready=False),
-                     windows(serial=True), windows(checkedRows=63), windows(burstCalls=1), windows(burstRows=63),
+                     windows(serial=True), windows(checkedRows=63), windows(burstCalls=3), windows(burstRows=63),
                      windows(burstCalls=0, burstRows=0, vectorRows=64), windows(scalarRows=-1), windows(rows=68),
                      windows(calls=6), windows(calls=0), windows(ready=1)):
             with self.subTest(line=line), self.assertRaises(ValueError):
@@ -78,6 +94,24 @@ class CandidateWindows(TestCase):
 
 
 class CandidateBatches(TestCase):
+    def test_dispatch_scopes_cannot_borrow_overlap(self):
+        fields = ("batches=2 blocks=7 completed=7 requested=6 lanes=5 threads=4 peak=3 "
+                  "smallest=2 largest=4 nested=0 retries=0 failures=0 contended=1 "
+                  "busyTicks=19 elapsedTicks=15 frequency=1000")
+        empty = " ".join(k+"=0" for k in wd.PREPARATION.split()[:-1]) + " frequency=1000"
+        data = "".join(f"dispatch {name} {fields if name == 'Targets' else empty}\n"
+                       for name in wd.DISPATCH_SITES)
+        totals = wd.native_preparation(("preparation " + fields + "\n") * 2, 1)
+        native = dict(preparation=totals, dispatch=wd.native_dispatches(data * 2, totals))
+        wd.require_parallel_dispatch(native, "Targets")
+        with self.assertRaises(ValueError):
+            wd.require_parallel_dispatch(native, "Survey")
+        for invalid in (data, data * 3, data.replace("peak=3", "peak=2") * 2,
+                        data.replace("frequency=1000", "frequency=10") * 2,
+                        data.replace("Survey", "Targets") * 2):
+            with self.assertRaises(ValueError):
+                wd.native_dispatches(invalid, totals)
+
     def test_preparation_requires_first_attempt_overlap_and_active_consumers(self):
         trace = ("preparation batches=2 blocks=7 completed=7 requested=6 lanes=5 threads=4 peak=3 "
                  "smallest=2 largest=4 nested=0 retries=0 failures=0 contended=1 "

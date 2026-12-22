@@ -108,6 +108,7 @@ namespace Crossing.Editor
                     bool caster = draw.shadowCastingMode == ShadowCastingMode.ShadowsOnly;
                     Check((reflection || draw.camera == main) && draw.material.IsKeywordEnabled(RidgeMetalMaterials.Keyword),
                         "Wrong camera or procedural material.");
+                    Check(rows.stride==RidgeMetalPose.Bytes,"Stale walker pose stride reached the draw.");
                     Check(draw.matProps!.GetInteger("_RidgeWalkerFirst") == index*count,"Visibility offset mismatch.");
                     int positions=draw.matProps.GetInteger("_RidgeWalkerPositions");
                     Check(positions==RidgeWalkerCompute.PositionBase(visible.count,count),"Wrong sample base.");
@@ -133,7 +134,8 @@ namespace Crossing.Editor
                         Check((poses[0].PreviousGait.w >= 0) == history,"Wrong motion owner.");
                         if (history) Check(row.PreviousX.w==x[id-1] && row.PreviousZ.w==1,
                             "Previous motion inherited an endpoint instead of the displayed pose.");
-                        if (!history) Check(poses[0].PreviousX.Equals(Vector4.zero),"Previous pose crossed a cut.");
+                        if (!history) Check(row.PreviousX.Equals(Vector4.zero) && row.PreviousSupport.Equals(Vector4.zero),
+                            "Previous pose or ramp support crossed a cut.");
                     }
                 };
                 ulong sequence = 0;

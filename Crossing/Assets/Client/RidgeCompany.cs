@@ -691,7 +691,7 @@ namespace Crossing
                     rows.Current[index].Motion = index;
                 }
                 return new RidgeMetalPose(walker.Pose,walker.Serial,walker.Stride,walker.Motion,walker.Loss,
-                    walker.Deck,walker.Plane,walker.Flight,default,
+                    walker.Deck,walker.Plane,walker.Flight,
                     old.Pose,old.Gait,old.Deck,old.Plant,old.Swing,old.Support,walker.Interpolation,cached,sameSlot,out reused);
             }
 

@@ -60,12 +60,20 @@ namespace Crossing
 
         [BurstCompile(CompileSynchronously=true,FloatMode=FloatMode.Strict)]
         [AOT.MonoPInvokeCallback(typeof(Kernel.WindowProcessor))]
-        private static int Windows(in Kernel.Column x,in Kernel.Column y,in Kernel.WindowGrid grid,
+        private static int Windows(in Kernel.Column x,in Kernel.Column y,in Kernel.Column nextX,in Kernel.Column nextY,
+            in Kernel.WindowGrid grid,int count,ref Kernel.WindowBlock output,ref Kernel.WindowBlock nextOutput)
+        {
+            int compiled=count;
+            Managed(ref compiled);
+            if(!IsNeonSupported || (compiled!=Kernel.Width && compiled!=2*Kernel.Width)) return 0;
+            WindowWord(x,y,grid,ref output);
+            if(compiled==2*Kernel.Width) WindowWord(nextX,nextY,grid,ref nextOutput);
+            return compiled;
+        }
+
+        private static void WindowWord(in Kernel.Column x,in Kernel.Column y,in Kernel.WindowGrid grid,
             ref Kernel.WindowBlock output)
         {
-            int compiled=Kernel.Width;
-            Managed(ref compiled);
-            if(!IsNeonSupported || compiled==0) return 0;
             Project(x.A,y.A,grid,ref output.A);
             Project(x.B,y.B,grid,ref output.B);
             Project(x.C,y.C,grid,ref output.C);
@@ -74,7 +82,6 @@ namespace Crossing
             Project(x.F,y.F,grid,ref output.F);
             Project(x.G,y.G,grid,ref output.G);
             Project(x.H,y.H,grid,ref output.H);
-            return compiled;
         }
 
         private static v128 Cells(v128 p,int origin,int last,in Kernel.WindowGrid grid)

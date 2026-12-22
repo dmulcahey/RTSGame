@@ -25,7 +25,7 @@ namespace Crossing
                 foreach(int x in new[]{toe,crest})
                 {
                     EyeGroup group=default;
-                    group.Add(x,y,range,RidgeTactics.SightGrade(map,x,y),outer,0);
+                    group.Add(x,y,range,RidgeTactics.SightGrade(map,x,y),outer);
                     foreach(int offset in new[]{range-1,range,range+1,outer,outer+1})
                     foreach(int sign in new[]{-1,1})
                     {
@@ -47,13 +47,13 @@ namespace Crossing
                 foreach(bool reverse in new[]{false,true})
                 {
                     EyeGroup group=default;
-                    void Add(int x,int radius,int slot) => group.Add(x,row,radius,
-                        RidgeTactics.SightGrade(map,x,row),RidgeTactics.MaximumSight(rules,radius),slot);
+                    void Add(int x,int radius) => group.Add(x,row,radius,
+                        RidgeTactics.SightGrade(map,x,row),RidgeTactics.MaximumSight(rules,radius));
                     int lowRange=split ? range : shorter, highRange=split ? shorter : range;
                     int downhill=RidgeTactics.MaximumSight(rules,highRange);
-                    if(reverse) Add(eye,lowRange,1);
-                    Add(crest,highRange,0);
-                    if(!reverse) Add(eye,lowRange,1);
+                    if(reverse) Add(eye,lowRange);
+                    Add(crest,highRange);
+                    if(!reverse) Add(eye,lowRange);
                     int grade=int.MinValue;
                     long bound=group.ReachSquared(game,crest-downhill,row,ref grade);
                     if(bound<(long)downhill*downhill)
@@ -62,6 +62,18 @@ namespace Crossing
             }
 
             internal int Resumed;
+            internal int FailPointBlock=-1;
+            internal int CompletedPointBlocks;
+            partial void AfterPointBlock(int block)
+            {
+                System.Threading.Interlocked.Increment(ref CompletedPointBlocks);
+                if(block==FailPointBlock)
+                {
+                    FailPointBlock=-1;
+                    throw new InvalidOperationException("Deliberate fault after writing point witnesses.");
+                }
+            }
+
             partial void CheckResumedHint(int id,int observer)
             {
                 if(hints[id%hints.Length].Slot!=observer || observer<=0)
@@ -311,6 +323,10 @@ namespace Crossing
             PrepareKnowledge();
             CheckKnowledgeRows();
         }
+
+        internal void FaultPoints() => dependencies.Knowledge!.Grid.FailPointBlock=0;
+        internal bool RetriedPoints => dependencies.Knowledge!.Grid.FailPointBlock<0 &&
+            dependencies.Knowledge.Grid.CompletedPointBlocks>=3;
 
         internal (long Visits,long Tests,long Rays) CheckDenseSight(int target,int x,bool independent,bool warmed=false,bool mixed=false)
         {
@@ -795,6 +811,7 @@ namespace Crossing
             }
             var (live,target)=Setup();
             var (reference,other)=Setup();
+            var (retry,failed)=Setup();
             var prior=live.KnownSighting(1,target);
             var allocator=new Duel.SightAllocator();
             using(live.OwnActorColumns(allocator))
@@ -806,6 +823,11 @@ namespace Crossing
                     bool mixed=partial && x!=near+1;
                     var a=live.CheckDenseSight(target,x,false,warmed:x!=near+1,mixed:mixed);
                     var b=reference.CheckDenseSight(other,x,true,mixed:mixed);
+                    bool fail=x==near+1;
+                    if(fail) retry.FaultPoints();
+                    using(RidgePreparation.Control(fail ? 2 : 1,reverse:true))
+                        retry.CheckDenseSight(failed,x,false,mixed:mixed);
+                    if(fail) Require(retry.RetriedPoints,"Deliberate point failure never exercised the joined retry.");
                     // A deliberate independent rescan must fail the same
                     // work bound, with identical marks, cue order and land.
                     long limit=(long)live.ActorMembership.Field*live.SeatCount/2;
@@ -824,6 +846,11 @@ namespace Crossing
                     {
                         var actual=live.View(seat);
                         var expected=reference.View(seat);
+                        var recovered=retry.View(seat);
+                        Require(SeatPacket(recovered).SequenceEqual(SeatPacket(expected)) &&
+                            recovered.Exploration!.SameCoverage(expected.Exploration) &&
+                            recovered.Units.Zip(expected.Units,(row,otherRow)=>row.SameSighting(otherRow)).All(s=>s),
+                            $"Partial point cut survived worker retry at {x} for seat {seat}.");
                         Require(SeatPacket(actual).SequenceEqual(SeatPacket(expected)) &&
                             actual.Exploration!.SameCoverage(expected.Exploration) &&
                             actual.Units.Zip(expected.Units,(row,otherRow)=>row.SameSighting(otherRow)).All(s=>s),

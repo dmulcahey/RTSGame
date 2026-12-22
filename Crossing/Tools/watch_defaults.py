@@ -375,14 +375,20 @@ def _candidate_windows(window, serial, host):
     calls, rows = window["calls"], window["rows"]
     burst, vector, scalar = window["burstRows"], window["vectorRows"], window["scalarRows"]
     require(bool(calls) == bool(rows) and calls <= rows == burst + vector + scalar
-            and burst == CANDIDATE_WIDTH * window["burstCalls"] and window["checkedRows"] == burst + vector
+            and burst % CANDIDATE_WIDTH == 0 and window["checkedRows"] == burst + vector
             and (not burst or window["ready"]) and (not vector or host and not serial)
             and vector % WINDOW_VECTOR_WIDTH == 0, "Inconsistent sight window counts")
+    # A successful Burst call returns one or two whole words. Each
+    # contiguous range can have at most one unpaired word.
+    dispatches = window["burstCalls"]
+    pairs = burst // CANDIDATE_WIDTH - dispatches
+    require(0 <= pairs <= dispatches and dispatches - pairs <= calls,
+            "Impossible sight window dispatches")
     # Each nonempty range has at most one short tail. Calls without
     # a full block consume at least one of those scalar rows.
     if window["ready"] or vector:
         width = WINDOW_VECTOR_WIDTH if host else CANDIDATE_WIDTH
-        require(scalar <= (width - 1) * calls and calls <= scalar + (burst + vector) // width,
+        require(scalar <= (width - 1) * calls and calls <= scalar + dispatches + vector // width,
                 "Impossible sight window tails")
     return window
 
@@ -397,13 +403,16 @@ def native_candidate_windows(text, serial, *, host=False):
     return _candidate_windows(window, serial, host)
 
 
-def require_candidate_windows(native, *, expected_rows=None):
+def require_candidate_windows(native, *, expected_rows=None, paired=False):
     """Require live, verified Burst output independently of sight-mask consumption."""
     row = native.get("candidates")
     _candidate_words(row, False)
     _candidate_batches(row)
     window = _candidate_windows(row.get("windows"), False, False)
     require(window["burstRows"] > 0, "No compiled sight windows")
+    if paired:
+        require(window["burstRows"] > CANDIDATE_WIDTH * window["burstCalls"],
+                "No paired sight window dispatch")
     if expected_rows is not None:
         require(type(expected_rows) is int and window["rows"] == expected_rows,
                 "Sight window rows disagree with the requested ranges")
@@ -475,6 +484,41 @@ def native_preparation(text, cycles):
     return rows
 
 
+DISPATCH_SITES = ("Other", "Windows", "Targets", "Survey", "Routes")
+
+
+def native_dispatches(text, totals):
+    """Reconcile joined counters before crediting any phase with concurrency."""
+    profiles = {}
+    for name in DISPATCH_SITES:
+        rows = profiles[name] = probes(text, "dispatch " + name + " ", PREPARATION)
+        require(len(rows) == len(totals), "Mismatched dispatch lifetimes")
+        for row, total in zip(rows, totals):
+            numbers(row, row)
+            require(row["frequency"] == total["frequency"] > 0, "Dispatch clock mismatch")
+            require(row["peak"] <= row["threads"] <= row["lanes"] <= row["requested"] <= row["blocks"]
+                    and row["completed"] <= row["blocks"] and row["contended"] <= row["batches"]
+                    and (row["batches"] > 0 or not any(v for k, v in row.items() if k != "frequency")),
+                    "Impossible dispatch counters")
+    for index, total in enumerate(totals):
+        for key, value in total.items():
+            if key != "frequency":
+                require(sum(rows[index][key] for rows in profiles.values()) == value,
+                        "Dispatch scopes disagree with the joined " + key)
+    return profiles
+
+
+def require_parallel_dispatch(native, name):
+    """Only for a focused workload known to have eligible independent batches."""
+    rows = native.get("dispatch", {}).get(name)
+    require(rows and len(rows) == len(native.get("preparation", ())), "Missing dispatch evidence")
+    for row in rows:
+        require(row["peak"] > row["batches"] > 0 and row["blocks"] == row["completed"]
+                and row["retries"] == row["failures"] == row["nested"] == 0
+                and row["busyTicks"] > 0 and row["elapsedTicks"] > 0,
+                "No successful overlapping first attempt for " + name)
+
+
 def require_preparation(native):
     """Require first-attempt completion and overlap within each focused lifetime.
 
@@ -519,6 +563,7 @@ def native_traces(text, overrides, cycles):
         result["actors"] = native_actors(text, cycles)
         if re.search(r"^preparation ", text, re.M):
             result["preparation"] = native_preparation(text, cycles)
+            result["dispatch"] = native_dispatches(text, result["preparation"])
     return result
 
 

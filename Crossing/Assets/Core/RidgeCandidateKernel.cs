@@ -38,7 +38,7 @@ namespace Crossing
         public delegate ulong Processor(in Column x,in Column y,in Column nextX,in Column nextY,
             in Bounds bounds,ulong lanes,out int compiledWords);
 
-        // One existing column word per synchronous call. Inputs and outputs
+        // Pair adjacent full words within one caller range. Inputs and outputs
         // borrow complete, nonoverlapping slices of the current generation.
         [StructLayout(LayoutKind.Sequential)]
         public struct SightWindow
@@ -82,11 +82,13 @@ namespace Crossing
         }
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        public delegate int WindowProcessor(in Column x,in Column y,in WindowGrid grid,ref WindowBlock output);
+        public delegate int WindowProcessor(in Column x,in Column y,in Column nextX,in Column nextY,
+            in WindowGrid grid,int count,ref WindowBlock output,ref WindowBlock nextOutput);
         private readonly WindowProcessor? windows;
         private int windowFailed;
-        private long windowCalls,windowRows,burstRows,vectorRows,scalarRows,checkedRows;
+        private long windowCalls,windowRows,windowBurstCalls,burstRows,vectorRows,scalarRows,checkedRows;
         internal bool WindowFailed => Volatile.Read(ref windowFailed)!=0;
+        internal long WindowBurstCalls => Interlocked.Read(ref windowBurstCalls);
         internal long WindowBurstRows => Interlocked.Read(ref burstRows);
         internal long WindowVectorRows => Interlocked.Read(ref vectorRows);
         internal long WindowScalarRows => Interlocked.Read(ref scalarRows);
@@ -95,7 +97,7 @@ namespace Crossing
         public string WindowTrace() =>
             $"Candidate windows serial={Serial} ready={windows!=null && !WindowFailed} failed={WindowFailed} " +
             $"calls={Interlocked.Read(ref windowCalls)} rows={Interlocked.Read(ref windowRows)} " +
-            $"burstCalls={WindowBurstRows/Width} burstRows={WindowBurstRows} vectorRows={WindowVectorRows} " +
+            $"burstCalls={WindowBurstCalls} burstRows={WindowBurstRows} vectorRows={WindowVectorRows} " +
             $"scalarRows={WindowScalarRows} checkedRows={WindowCheckedRows}";
 
         private bool ProbeWindows()
@@ -108,12 +110,18 @@ namespace Crossing
             }
             xs[Width]=ys[2*Width-1]=int.MinValue;
             ys[Width]=xs[2*Width-1]=int.MaxValue;
-            Span<WindowBlock> output=stackalloc WindowBlock[1];
-            var rows=MemoryMarshal.Cast<WindowBlock,SightWindow>(output);
-            if(rows.Length!=Width || MemoryMarshal.Cast<int,Column>(xs).Length!=2) return false;
-            var x=xs.Slice(Width); var y=ys.Slice(Width);
-            return DispatchWindows(x,y,new WindowGrid(-Width,-Width,3,Width,Width+1,4),rows,true)==Width &&
-                DispatchWindows(x,y,new WindowGrid(int.MinValue,-1,1,int.MaxValue,Width,int.MaxValue),rows,true)==Width;
+            Span<WindowBlock> output=stackalloc WindowBlock[3];
+            var all=MemoryMarshal.Cast<WindowBlock,SightWindow>(output);
+            if(all.Length!=3*Width || MemoryMarshal.Cast<int,Column>(xs).Length!=2) return false;
+            var guard=new SightWindow(-1,-1,-1,-1,-1,-1);
+            all.Fill(guard);
+            var rows=all.Slice(1,Width);
+            if(DispatchWindows(xs.Slice(Width),ys.Slice(Width),new WindowGrid(-Width,-Width,3,Width,Width+1,4),
+                rows,true,out int calls)!=Width || calls!=1 || !all[0].Same(guard) || !all[Width+1].Same(guard))
+                return false;
+            rows=all.Slice(1,2*Width);
+            return DispatchWindows(xs,ys,new WindowGrid(int.MinValue,-1,1,int.MaxValue,Width,int.MaxValue),
+                rows,true,out calls)==2*Width && calls==1 && all[0].Same(guard) && all[2*Width+1].Same(guard);
         }
 
         private static bool Matches(ReadOnlySpan<int> x,ReadOnlySpan<int> y,in WindowGrid grid,
@@ -125,22 +133,33 @@ namespace Crossing
         }
 
         private int DispatchWindows(ReadOnlySpan<int> x,ReadOnlySpan<int> y,in WindowGrid grid,
-            Span<SightWindow> output,bool verify)
+            Span<SightWindow> output,bool verify,out int calls)
         {
             var xs=MemoryMarshal.Cast<int,Column>(x);
             var ys=MemoryMarshal.Cast<int,Column>(y);
             var blocks=MemoryMarshal.Cast<SightWindow,WindowBlock>(output);
             int done=0;
+            calls=0;
             try
             {
-                for(int i=0;i<blocks.Length;i++)
+                // Pass each word by its own valid reference. Neither the
+                // marshaller nor Burst has to infer adjacent memory. The
+                // unused odd-word destination never aliases the live result.
+                WindowBlock spare=default;
+                if(verify) spare.A.A.C=spare.H.D.C=-1;
+                for(int i=0;i<blocks.Length;i+=2)
                 {
-                    // Even identical consecutive cuts must write every row.
-                    if(verify)
-                        for(int j=done;j<done+Width;j++) output[j].C=-1;
-                    if(windows!(in xs[i],in ys[i],in grid,ref blocks[i])!=Width ||
-                        verify && !Matches(x,y,grid,output,done,Width)) break;
-                    done+=Width;
+                    bool pair=i+1<blocks.Length;
+                    int next=pair ? i+1 : i;
+                    int count=pair ? 2*Width : Width;
+                    ref var other=ref (pair ? ref blocks[next] : ref spare);
+                    if(verify) output.Slice(done,count).Fill(new SightWindow(-1,-1,-1,-1,-1,-1));
+                    int written=windows!(in xs[i],in ys[i],in xs[next],in ys[next],in grid,count,
+                        ref blocks[i],ref other);
+                    if(written!=count || verify && (spare.A.A.C!=-1 || spare.H.D.C!=-1 ||
+                        !Matches(x,y,grid,output,done,count))) break;
+                    done+=written;
+                    if(verify) calls++;
                 }
             }
             catch(Exception error) when(error is not OutOfMemoryException) { }
@@ -199,11 +218,11 @@ namespace Crossing
             if(x.Overlaps(memory) || y.Overlaps(memory))
                 throw new ArgumentException("Sight windows overlap input columns.");
             var grid=new WindowGrid(left,top,pitch,width,height,sight);
-            int packed=0,vector=0;
+            int packed=0,vector=0,calls=0;
             if(!Serial && !WindowFailed)
             {
                 if(windows!=null)
-                    packed=DispatchWindows(x,y,grid,output,trace);
+                    packed=DispatchWindows(x,y,grid,output,trace,out calls);
 #if NET7_0_OR_GREATER
                 else if(Vector128.IsHardwareAccelerated)
                 {
@@ -223,6 +242,7 @@ namespace Crossing
             if(!trace) return;
             Interlocked.Increment(ref windowCalls);
             Interlocked.Add(ref windowRows,x.Length);
+            Interlocked.Add(ref windowBurstCalls,calls);
             Interlocked.Add(ref burstRows,packed);
             Interlocked.Add(ref vectorRows,vector);
             Interlocked.Add(ref scalarRows,x.Length-done);

@@ -5,6 +5,10 @@ using System.Threading.Tasks;
 
 namespace Crossing
 {
+    // A job may execute several batches on one thread. Attribute the
+    // existing joined sample to its caller, never to the worker identity.
+    public enum PreparationSite : byte { Other, Windows, Targets, Survey, Routes }
+
     // The writer freezes the inputs until Run returns. Workers own disjoint
     // output ranges. Only the caller can validate and commit ordered effects.
     internal static class RidgePreparation
@@ -148,15 +152,17 @@ namespace Crossing
             return wanted;
         }
 
-        internal static void Run(int count,Action<int> prepare,Action discard) =>
-            Schedule(count,Lanes(count),prepare,null,discard);
+        internal static void Run(int count,Action<int> prepare,Action discard,
+            PreparationSite site=PreparationSite.Other) =>
+            Schedule(count,Lanes(count),prepare,null,discard,site);
 
         // The caller sizes persistent scratch by Lanes, but owns output by
         // logical block. Lane numbers never enter a tie-break or a commit.
-        internal static void RunBlocks(int blocks,int lanes,Action<int,int> prepare,Action discard) =>
-            Schedule(blocks,lanes,null,prepare,discard);
+        internal static void RunBlocks(int blocks,int lanes,Action<int,int> prepare,Action discard,
+            PreparationSite site=PreparationSite.Other) =>
+            Schedule(blocks,lanes,null,prepare,discard,site);
 
-        private static void Schedule(int blocks,int lanes,Action<int>? one,Action<int,int>? split,Action discard)
+        private static void Schedule(int blocks,int lanes,Action<int>? one,Action<int,int>? split,Action discard,PreparationSite site)
         {
             if(blocks<0 || lanes<0 || blocks>0 && lanes==0) throw new ArgumentOutOfRangeException(nameof(blocks));
             if(blocks==0) return;
@@ -177,7 +183,7 @@ namespace Crossing
                 return;
             }
             var batch=writer??=new Batch();
-            batch.Execute(blocks,Math.Min(lanes,Lanes(blocks)),one,split,discard);
+            batch.Execute(blocks,Math.Min(lanes,Lanes(blocks)),one,split,discard,site);
         }
 
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
@@ -210,7 +216,7 @@ namespace Crossing
 #endif
             internal Batch() => dispatch=Lane;
 
-            internal void Execute(int count,int wanted,Action<int>? single,Action<int,int>? ranges,Action discard)
+            internal void Execute(int count,int wanted,Action<int>? single,Action<int,int>? ranges,Action discard,PreparationSite site)
             {
                 blocks=count;
                 one=single;
@@ -288,7 +294,7 @@ namespace Crossing
                     }
                     if(sample.Threads==0) sample.Smallest=0;
                     latest=sample;
-                    Duel.RecordPreparation(sample);
+                    Duel.RecordPreparation(sample,site);
 #endif
                 }
             }

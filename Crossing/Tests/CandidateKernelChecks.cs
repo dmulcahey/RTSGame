@@ -50,17 +50,30 @@ namespace Crossing
                 Index((long)y-g.Sight,g.Top,g.Pitch,g.MaxR),Index((long)y+g.Sight,g.Top,g.Pitch,g.MaxR));
         }
 
-        private enum Fault { None,Managed,Short,Skip,Throw,Stale }
+        private enum Fault { None,Managed,Short,Skip,Throw,Stale,DropSecond,Stray }
         private sealed class WindowCallback
         {
             internal Fault Failure;
-            internal int FailAt,Calls;
+            internal int FailAt,Calls,Pairs;
             private Kernel.WindowGrid prior;
-            internal int Run(in Kernel.Column x,in Kernel.Column y,in Kernel.WindowGrid grid,ref Kernel.WindowBlock output)
+            internal int Run(in Kernel.Column x,in Kernel.Column y,in Kernel.Column nextX,in Kernel.Column nextY,
+                in Kernel.WindowGrid grid,int count,ref Kernel.WindowBlock output,ref Kernel.WindowBlock nextOutput)
             {
                 var failure=++Calls>FailAt ? Failure : Fault.None;
                 var input=failure==Fault.Stale ? prior : grid;
                 prior=grid;
+                Fill(x,y,input,ref output,failure);
+                if(count==2*Kernel.Width)
+                {
+                    Pairs++;
+                    if(failure!=Fault.DropSecond) Fill(nextX,nextY,input,ref nextOutput,failure);
+                }
+                else if(failure==Fault.Stray) nextOutput.A.A.C=0;
+                return failure==Fault.Managed ? 0 : failure==Fault.Short ? count-1 : count;
+            }
+            private static void Fill(in Kernel.Column x,in Kernel.Column y,in Kernel.WindowGrid input,
+                ref Kernel.WindowBlock output,Fault failure)
+            {
                 var a=x; var b=y;
                 var xs=MemoryMarshal.Cast<Kernel.Column,int>(MemoryMarshal.CreateReadOnlySpan(ref a,1));
                 var ys=MemoryMarshal.Cast<Kernel.Column,int>(MemoryMarshal.CreateReadOnlySpan(ref b,1));
@@ -71,7 +84,6 @@ namespace Crossing
                     rows[i]=Reference(xs[i],ys[i],input);
                     if(failure==Fault.Throw) throw new InvalidOperationException("Interrupted window block.");
                 }
-                return failure==Fault.Managed ? 0 : failure==Fault.Short ? Kernel.Width-1 : Kernel.Width;
             }
         }
 
@@ -79,7 +91,7 @@ namespace Crossing
         {
             const int w=Kernel.Width;
             var rng=new Random(2727);
-            var xs=new int[2*w+5]; var ys=new int[xs.Length];
+            var xs=new int[4*w+5]; var ys=new int[xs.Length];
             for(int i=0;i<xs.Length;i++)
             {
                 xs[i]=(int)rng.NextInt64(int.MinValue,(long)int.MaxValue+1);
@@ -110,19 +122,23 @@ namespace Crossing
             if(quietWorker.Calls!=before+1 || quiet.WindowFailed || quiet.WindowCheckedRows!=0 ||
                 quiet.WindowScalarRows!=0 || quiet.WindowBurstRows!=0)
                 throw new InvalidOperationException("Untraced window dispatch or counters changed");
-            long full=0,vectors=0,total=0;
-            foreach(int n in new[] { 0,1,3,4,w-1,w,w+1,xs.Length-2 })
+            int startCalls=callback.Calls,startPairs=callback.Pairs;
+            long full=0,vectors=0,total=0,dispatches=0,pairs=0;
+            foreach(int n in new[] { 0,1,3,4,w-1,w,w+1,2*w-1,2*w,2*w+1,3*w+1,xs.Length-2 })
             foreach(int pitch in new[] { 1,2,3,w-1,w,w+1,int.MaxValue })
             foreach(int reach in new[] { 0,1,int.MaxValue })
             {
                 foreach(var kernel in new[] { serial,host,packed })
                     Check(kernel,n,int.MinValue,-w,pitch,int.MaxValue,w,reach);
                 full+=n/w*w;
+                pairs+=n/(2*w);
+                dispatches+=(n/w+1)/2;
                 vectors+=n/Vector128<int>.Count*Vector128<int>.Count;
                 total+=n;
             }
             if(!Vector128.IsHardwareAccelerated) vectors=0;
-            if(packed.WindowFailed || packed.WindowBurstRows!=full || packed.WindowCheckedRows!=full ||
+            if(packed.WindowBurstCalls!=dispatches || callback.Calls-startCalls!=dispatches ||
+                callback.Pairs-startPairs!=pairs || pairs==0 || packed.WindowFailed || packed.WindowBurstRows!=full || packed.WindowCheckedRows!=full ||
                 packed.WindowScalarRows!=total-full || host.WindowFailed || host.WindowVectorRows!=vectors ||
                 host.WindowScalarRows!=total-vectors || host.WindowCheckedRows!=vectors ||
                 serial.WindowScalarRows!=total || serial.WindowFailed || serial.WindowCheckedRows!=0)
@@ -144,7 +160,7 @@ namespace Crossing
             }
             if(rules.TrySet(field,spec.Max+1,out _) || rules[field]!=original)
                 throw new InvalidOperationException("Invalid sight edit changed the source");
-            foreach(var fault in new[] { Fault.Managed,Fault.Short,Fault.Skip,Fault.Throw })
+            foreach(var fault in new[] { Fault.Managed,Fault.Short,Fault.Skip,Fault.Throw,Fault.DropSecond })
             {
                 if(!new Kernel(null,false,true,new WindowCallback { Failure=fault }.Run).WindowFailed)
                     throw new InvalidOperationException($"Accepted {fault} window processor");
@@ -156,10 +172,12 @@ namespace Crossing
                 int calls=test.Calls;
                 test.Failure=Fault.None;
                 Check(kernel,w,0,-cell,cell,w,w,cell);
-                if(!kernel.WindowFailed || kernel.WindowBurstRows!=w || kernel.WindowScalarRows!=xs.Length-2 ||
-                    kernel.WindowCheckedRows!=w || calls!=test.Calls)
+                if(!kernel.WindowFailed || kernel.WindowBurstRows!=2*w || kernel.WindowScalarRows!=xs.Length-2-w ||
+                    kernel.WindowCheckedRows!=2*w || kernel.WindowBurstCalls!=1 || calls!=test.Calls)
                     throw new InvalidOperationException($"Credited or reused {fault} window processor");
             }
+            if(!new Kernel(null,false,true,new WindowCallback { Failure=Fault.Stray }.Run).WindowFailed)
+                throw new InvalidOperationException("Admitted a write beyond the final unpaired word");
             var stale=new WindowCallback();
             var warmed=new Kernel(null,false,true,stale.Run);
             Check(warmed,w,0,-cell,cell,w,w,Reach(spec.Min));
