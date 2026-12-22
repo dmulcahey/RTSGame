@@ -198,6 +198,9 @@ def prepare(request, source):
         marker = result.get('original', {}).get('Staged', False)
         require(type(marker) is bool and (not marker or 'cursor' in result)
                 and (staged is None or marker == staged), f'{name} inconsistent fixture provenance')
+        # Staged inspection opens the recording through RidgeWatch even
+        # for seat-only shots. Played matches can replay a private seat.
+        require(not marker or audience is not False, f'{name} staged inspection requires a recorded audience')
         staged = marker
         require(integers(cursor, ('tick','first','last','inputs','applied','pov')) and
                 cursor['sourceSha256'] == source and cursor['tick'] >= 0 and -1 <= cursor['pov'] < count and

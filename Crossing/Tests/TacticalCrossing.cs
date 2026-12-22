@@ -30,7 +30,9 @@ namespace Crossing
             // Original v2 bridge IDs, widths and weather ticks are part of this recording.
             var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map,freePlacement:true,worldScale:false);
             // The rain checkpoint precedes the rejected attack and the detour.
-            using var recording=Scenario.Record(d,snapshotEvery:cfg.WeatherTicks);
+            // The staged crossing also supplies offscreen inspection of the
+            // breach, collapse and repair. Enroll its audience before staging.
+            using var recording=Scenario.Record(d,snapshotEvery:cfg.WeatherTicks,watch:true);
             const int link=2, goods=7;
             int sign=bank*2-1, rival=1-bank, y=map.MainY-12437;
             int builder, other, gun, enemy, guard, load, exposed;
@@ -236,6 +238,7 @@ namespace Crossing
                 archive.Inputs.Any(i=>i.Tick==rain.Home.Tick && i.Order.Action==Maneuver.Attack && !i.Accepted),
                 $"Crossing {bank} lost staging, seed or rejected rain order");
             var original=archive.Open(archive.EndTick);
+            Require(original.Game.CanWatch,"Crossing recording lost its inspection audience");
             Require(original.Game.SaveState().SequenceEqual(d.SaveState()),$"Crossing {bank} reopening changed");
             original.Seek(loadTick);
             int checkpoint=original.RestoredTick;

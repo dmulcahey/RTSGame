@@ -111,6 +111,17 @@ class StopTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ready(dict(self.spec,expected=['west']))
 
+    def test_staged_seat_inspection_requires_a_recorded_audience(self):
+        def prepare(staged, audience):
+            receipt = dict(cursor=self.cursor, Tick=2, Applied=6, fingerprint='f'*64,
+                           original=dict(Staged=staged, CanWatch=audience))
+            return self.ready(dict(self.spec, shots=[dict(self.shot, cursor=receipt)]))
+
+        with self.assertRaisesRegex(ValueError, 'requires a recorded audience'):
+            prepare(True, False)
+        self.assertTrue(prepare(True, True)['staged'])
+        self.assertNotIn('staged', prepare(False, False))
+
     def test_staged_marker_requires_consistent_complete_receipts(self):
         self.assertNotIn('staged', self.ready())
         receipt = dict(cursor=self.cursor, Tick=2, Applied=6, fingerprint='f'*64,
