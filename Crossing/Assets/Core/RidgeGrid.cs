@@ -132,13 +132,16 @@ namespace Crossing
             budget.Reset();
             bool preferred=false, clinics=false;
             int count=0, depotPower=0;
-            using var sites = new RidgeCapacity.Scratch<GridLoad>(Math.Min(units.Sites.Count,RidgeCapacity.Sites));
+            // Ownership partitions retain global roster order. All budgets
+            // together traverse the sites once, including a Watch cut.
+            var owned=units.ForSeat(seat).Sites;
+            using var sites = new RidgeCapacity.Scratch<GridLoad>(Math.Min(owned.Count,RidgeCapacity.Sites));
             var loads = sites.Items;
             if(cost!=null) cost.LoadSlots+=loads.Length;
-            foreach (var u in units.Sites)
+            foreach (var u in owned)
             {
                 if(cost!=null) cost.GridSites++;
-                if (u.Seat!=seat || u.Health<=0 || u.BuildTicks!=0) continue;
+                if (u.Health<=0 || u.BuildTicks!=0) continue;
                 if (u.Kind==Hull.Base)
                 {
                     budget.PowerSupply+=Config.BasePower;
@@ -162,7 +165,7 @@ namespace Crossing
                 {
                     // Unusual staged rosters can exceed the installed site
                     // envelope. Never truncate a valid load or grow the stack.
-                    var expanded=new GridLoad[units.Sites.Count];
+                    var expanded=new GridLoad[owned.Count];
                     if(cost!=null) cost.LoadSlots+=expanded.Length;
                     loads.CopyTo(expanded);
                     loads=expanded;

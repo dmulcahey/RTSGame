@@ -10,6 +10,7 @@
 #include <pthread.h>
 #include <time.h>
 #include <cstdint>
+#include <os/signpost.h>
 
 struct Request {
     void *color, *depth, *motion, *output;
@@ -195,8 +196,8 @@ static void UNITY_INTERFACE_API record(int code,void *pointer) {
         }
     }
 }
-// Ordinary tags only attach completion handlers. The opt-in, offscreen
-// sensitivity control also encodes into the tagged buffer. Unity owns commit.
+// Camera tags only attach completion handlers. The diagnostic frame probes
+// and isolated sensitivity control encode work as well. Unity owns commit.
 namespace GpuClock {
 static double hostSeconds() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)*1.e-9; }
 // Immutable serial is also the opaque plugin-event payload. A generation cannot
@@ -207,8 +208,13 @@ struct Reply {
     int32_t result, status, error, unityQueue, mainThread, encoder;
     uint64_t cpuNs;
     uint32_t load, threads, gpuRounds, cpuRounds, first, last, cpuHash, reserved;
+    // Frame probes have their own stream. A camera completion alone never
+    // populates these fields or establishes a complete frame.
+    uint64_t firstTick, lastTick, anchorGpu, anchorCpu, anchorLowNs, anchorHighNs, signpost;
+    uint32_t witness;
+    int32_t probe;
 };
-static_assert(sizeof(Reply)==128 && sizeof(void*)==8);
+static_assert(sizeof(Reply)==192 && sizeof(void*)==8);
 static constexpr uint64_t capacity=4096;
 enum Phase:uint64_t { queued=1, attaching, submitted, ready };
 struct Slot { std::atomic<uint64_t> state{0}; Reply row{}; };
@@ -289,6 +295,70 @@ static id<MTLBuffer> pulse(id<MTLCommandBuffer> cb,Reply& row) {
     } @finally { [encoder endEncoding]; }
     return output;
 }
+// Bracket the complete offscreen Watch submission on Unity's queue, not
+// individual buffers. Each edge owns its event, sample pair and witness up
+// to completion. Signal/wait orders preceding and following queue work even
+// when a driver overlaps command buffers. There is no CPU wait or commit.
+enum Edge : uint32_t { openFrame=cpuLoad+1, closeFrame };
+static os_log_t traceLog() {
+    static os_log_t log=os_log_create("com.crossing.watch","Metal");
+    return log;
+}
+static void correlate(id<MTLDevice> device,Reply& row) {
+    MTLTimestamp cpu=0,gpu=0;
+    row.anchorLowNs=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    [device sampleTimestamps:&cpu gpuTimestamp:&gpu];
+    row.anchorHighNs=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    row.anchorGpu=gpu;
+    row.anchorCpu=cpu;
+}
+static id<MTLCounterSet> clockSet(id<MTLDevice> device) {
+    for(id<MTLCounterSet> item in device.counterSets)
+        if([item.name isEqualToString:MTLCommonCounterSetTimestamp]) return item;
+    return nil;
+}
+static int bracket(id<MTLCommandBuffer> cb,Reply& row,
+                   id<MTLCounterSampleBuffer> __strong& stamps,id<MTLBuffer> __strong& witness) {
+    id<MTLDevice> device=cb.device;
+    if(![device supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary]) return -1;
+    id<MTLCounterSet> set=clockSet(device);
+    if(!set) return -2;
+    auto *descriptor=[MTLCounterSampleBufferDescriptor new];
+    descriptor.counterSet=set;
+    descriptor.storageMode=MTLStorageModeShared;
+    descriptor.sampleCount=2;
+    stamps=[device newCounterSampleBufferWithDescriptor:descriptor error:nullptr];
+    if(!stamps) return -3;
+    id<MTLEvent> event=[device newEvent];
+    witness=[device newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];
+    if(!event || !witness) return -4;
+    if(row.load==openFrame) correlate(device,row);
+    auto *pass=[MTLBlitPassDescriptor blitPassDescriptor];
+    pass.sampleBufferAttachments[0].sampleBuffer=stamps;
+    pass.sampleBufferAttachments[0].startOfEncoderSampleIndex=0;
+    pass.sampleBufferAttachments[0].endOfEncoderSampleIndex=1;
+    [cb encodeSignalEvent:event value:1];
+    [cb encodeWaitForEvent:event value:1];
+    id<MTLBlitCommandEncoder> encoder=[cb blitCommandEncoderWithDescriptor:pass];
+    if(!encoder) return -5;
+    @try {
+        encoder.label=row.load==openFrame?@"Watch frame begin":@"Watch frame end";
+        [encoder fillBuffer:witness range:NSMakeRange(0,sizeof(uint32_t)) value:uint8_t(1+row.serial%255)];
+    } @finally { [encoder endEncoding]; }
+    [cb encodeSignalEvent:event value:2];
+    [cb encodeWaitForEvent:event value:2];
+    return 1;
+}
+static void resolveFrame(id<MTLCounterSampleBuffer> stamps,id<MTLBuffer> witness,Reply& row) {
+    if(row.load==closeFrame) correlate(witness.device,row);
+    NSData *data=[stamps resolveCounterRange:NSMakeRange(0,2)];
+    if(data.length!=2*sizeof(MTLCounterResultTimestamp)) { row.probe=-6; return; }
+    const auto *ticks=static_cast<const MTLCounterResultTimestamp*>(data.bytes);
+    row.firstTick=ticks[0].timestamp;
+    row.lastTick=ticks[1].timestamp;
+    row.witness=*static_cast<const uint32_t*>(witness.contents);
+    if(!row.firstTick || row.lastTick<row.firstTick || row.lastTick==MTLCounterErrorValue) row.probe=-7;
+}
 static void UNITY_INTERFACE_API tag(int code,void *payload) {
     const auto serial=reinterpret_cast<uintptr_t>(payload);
     if(!serial || !attach(serial)) return;
@@ -301,7 +371,7 @@ static void UNITY_INTERFACE_API tag(int code,void *payload) {
     @autoreleasepool {
         @try {
             auto *api=metal.load();
-            if(code<token+1 || code>token+1+int(cpuLoad) || !api) {row.result=-1;publish(row);return;}
+            if(code<token+1 || code>token+1+int(closeFrame) || !api) {row.result=-1;publish(row);return;}
             row.load=uint32_t(code-token-1);
             Encoding scope;
             if(row.load && scope.begin(api)!=0) {row.result=-8;publish(row);return;}
@@ -316,8 +386,19 @@ static void UNITY_INTERFACE_API tag(int code,void *payload) {
             row.buffer=reinterpret_cast<uintptr_t>((__bridge void *)cb)^salt;
             row.status=int(cb.status);
             if(row.status>=int(MTLCommandBufferStatusCommitted)) {row.result=-4;publish(row);return;}
-            id<MTLBuffer> output=row.load ? pulse(cb,row) : nil;
-            if(row.load && !output) {row.result=-9;publish(row);return;}
+            id<MTLBuffer> output=nil;
+            id<MTLCounterSampleBuffer> stamps=nil;
+            if(row.load>=openFrame) {
+                row.probe=bracket(cb,row,stamps,output);
+                if(os_signpost_enabled(traceLog())) {
+                    row.signpost=os_signpost_id_generate(traceLog());
+                    os_signpost_interval_begin(traceLog(),row.signpost,"Watch edge to callback",
+                        "ticket=%{public}llu edge=%{public}u",static_cast<unsigned long long>(row.serial),row.load);
+                }
+            } else if(row.load) {
+                output=pulse(cb,row);
+                if(!output) {row.result=-9;publish(row);return;}
+            }
             slots[serial%capacity].state.store(serial*8+submitted);
             [cb addCompletedHandler:^(id<MTLCommandBuffer> finished) {
                 Reply done=row;
@@ -330,12 +411,18 @@ static void UNITY_INTERFACE_API tag(int code,void *payload) {
                 else if(!(done.gpuStart>0 && done.gpuEnd>done.gpuStart && std::isfinite(done.gpuEnd))) done.result=-7;
                 else {
                     done.result=1;
-                    if(output) {
+                    if(row.probe==1) {
+                        @try { resolveFrame(stamps,output,done); }
+                        @catch(NSException *) { done.probe=-8; }
+                    } else if(output && row.load<openFrame) {
                         const auto *words=static_cast<const uint32_t*>(output.contents);
                         done.first=words[0];
                         done.last=words[done.threads-1];
                     }
                 }
+                if(done.signpost)
+                    os_signpost_interval_end(traceLog(),done.signpost,"Watch edge to callback",
+                        "ticket=%{public}llu status=%{public}d",static_cast<unsigned long long>(done.serial),done.result);
                 publish(done);
             }];
         } @catch(NSException *) {
@@ -350,7 +437,7 @@ void UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API UnityPluginLoad(IUnityInterfaces
     auto *g=u->Get<IUnityGraphics>();
     if(g && g->GetRenderer()==kUnityGfxRendererMetal) {
         arc4random_buf(&GpuClock::salt,sizeof(GpuClock::salt));
-        token=g->ReserveEventIDRange(2+int(GpuClock::cpuLoad));
+        token=g->ReserveEventIDRange(2+int(GpuClock::closeFrame));
         metal.store(u->Get<IUnityGraphicsMetalV2>());
     }
 }

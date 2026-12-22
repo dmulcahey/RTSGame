@@ -226,9 +226,9 @@ namespace Crossing
                 bool changed = true;
                 while (true)
                 {
-                    // Finish private capture before the final report can trigger
-                    // disposal of this short-lived host by the session owner.
-                    if (game.Winner != RidgeOutcome.Playing) recording?.Dispose();
+                    // Pin the immutable recording prefix before the final
+                    // report. Its write drains during host teardown.
+                    if (game.Winner != RidgeOutcome.Playing) recording?.Seal();
                     if (!Publish(cadence, clock, changed)) { changed = true; continue; }
                     if (game.Winner != RidgeOutcome.Playing) return;
                     long left = cadence.Next - clock.ElapsedTicks;
@@ -547,7 +547,12 @@ namespace Crossing
             internal long SentBytes, SentFrames, LastSend, MaxAge, MaxEventAge, DrainTicks;
             private long offered, acknowledged, resetThrough;
             internal long SentChanges;
-            internal int SightingVisits { get; private set; }
+            internal int EncodedRows { get; private set; }
+            internal int EncodedBytes { get; private set; }
+            internal int SharedBytes { get; private set; }
+            internal int CopiedBytes { get; private set; }
+            internal long ComparedBytes { get; private set; }
+            internal int SkippedBytes { get; private set; }
             internal bool Queued => views.Reader.TryPeek(out _);
             internal long Acknowledged => Interlocked.Read(ref acknowledged);
             internal bool Acknowledge(long revision)
@@ -755,10 +760,8 @@ namespace Crossing
             private async Task WriteViews(Stream stream, bool gzip, ReportPolicy? policy)
             {
                 using var output = new MemoryStream();
-                using var encoded = gzip ? new MemoryStream() : null;
                 using var changes = gzip ? new ReportChanges(policy) : null;
-                using var sightings = new DuelTransport.SightingRows();
-                using var writer = new BinaryWriter(output);
+                using var body = new DuelTransport.ReportBody();
                 using var deadline = new CancellationTokenSource();
                 try
                 {
@@ -767,8 +770,8 @@ namespace Crossing
                     {
                         if (failed != 0) break;
                         output.SetLength(0);
-                        bool replaceable = false;
-                        if (view == null) writer.Write(DuelWire.Waiting);
+                        var frame = output;
+                        if (view == null) output.WriteByte(DuelWire.Waiting);
                         else
                         {
                             var packet = Batch(view, generation, through, out var events, out var decisions);
@@ -776,15 +779,10 @@ namespace Crossing
                             bool cut = audience?.Changed(packet) == true;
                             if (cut) changes?.Revoke();
                             audience = new DuelTransport.Audience(packet);
-                            replaceable = !cut && events.Length == 0 && decisions.Length == 0 && packet.Winner == -1;
-                            DuelTransport.WriteReport(writer, Epoch, SentFrames + 1, packet, events, through, decisions,
-                                source == 0 ? null : sightings, source);
-                        }
-                        var frame = output;
-                        if (view != null)
-                        {
-                            if (changes != null)
-                                frame = changes.Select(output, encoded!, Epoch, view.Seat, SentFrames + 1, Acknowledged, replaceable);
+                            bool replaceable = !cut && events.Length == 0 && decisions.Length == 0 && packet.Winner == -1;
+                            var image = body.Build(Epoch, SentFrames + 1, packet, events, through, decisions, source);
+                            if (changes == null) image.WriteTo(output);
+                            else frame = changes.Select(image, output, Epoch, view.Seat, SentFrames + 1, Acknowledged, replaceable);
                             Volatile.Write(ref offered, SentFrames + 1);
                         }
                         deadline.CancelAfter(5000);
@@ -796,7 +794,12 @@ namespace Crossing
                         if (view != null)
                         {
                             if (frame.GetBuffer()[0] == DuelTransport.Changes) Interlocked.Increment(ref SentChanges);
-                            SightingVisits = sightings.Visited;
+                            EncodedRows = body.Visited;
+                            EncodedBytes = body.EncodedBytes;
+                            SharedBytes = body.SharedBytes;
+                            CopiedBytes = body.CopiedBytes;
+                            ComparedBytes = changes?.ComparedBytes ?? 0;
+                            SkippedBytes = changes?.ReusedBytes ?? 0;
                             lock (pending)
                             {
                                 while (pending.Count != 0 && pending.Peek().Event.Serial <= view.EventSerial)

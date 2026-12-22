@@ -46,15 +46,23 @@ namespace Crossing
         private RidgeMap TravelFor(int seat) => reports[seat] ?? layout;
         private bool PassageHazard(int seat, int span) => lastSpan[seat, span]?.Warning > 0;
 
+        private static (int X,int Y) SpanPoint(RidgeMap physical,int i,int edge)
+        {
+            int x=OriginX+edge*RidgeMap.GapHalf(i);
+            return (x,edge==0 ? physical.SpanY(i) : Round(physical.SpanYAt(i,x)));
+        }
+
         private bool SeeSpan(int seat,int i,MapSight sight)
         {
             // The visible edge of the missing section suffices, even at
             // minimum sight. Water is impassable but does not occlude it.
             if(layout.Wilds && i>=2 && (CurrentPassages.BuiltMask&(1<<i))==0) return !Config.Fog;
-            int y=CurrentPassages.SpanY(i),r=RidgeMap.GapHalf(i);
-            return SeesPoint(seat,OriginX,y,sight) ||
-                SeesPoint(seat,OriginX-r,Round(CurrentPassages.SpanYAt(i,OriginX-r)),sight) ||
-                SeesPoint(seat,OriginX+r,Round(CurrentPassages.SpanYAt(i,OriginX+r)),sight);
+            for(int k=0;k<3;k++)
+            {
+                var p=SpanPoint(CurrentPassages,i,k==2 ? 1 : -k);
+                if(SeesPoint(seat,p.X,p.Y,sight)) return true;
+            }
+            return false;
         }
 
         private RidgePassage SurveySpan(int i, bool seen)
@@ -438,20 +446,15 @@ namespace Crossing
             ReportRows<RidgeFeature>? features,out int warnings,MapSight sight=default)
         {
             var map=all ? CurrentPassages : TravelFor(seat);
-            int mask=0,built=0,cables=0;
             warnings=0;
-            Span<int> sites=stackalloc int[layout.SpanCount];
-            Span<int> farSites=stackalloc int[layout.FreeSpans ? layout.SpanCount : 0];
-            for (int i = 0; i < layout.SpanCount; i++)
+            var survey=new PassageSurvey(stackalloc int[layout.SpanCount],
+                stackalloc int[layout.FreeSpans ? layout.SpanCount : 0]);
+            for(int i=0;i<layout.SpanCount;i++)
             {
                 var info=ReportedSpan(seat,i,all,sight);
-                if(passages!=null) passages[i] = info;
+                survey.Put(i,info);
+                if(passages!=null) passages[i]=info;
                 if(info.Warning>0) warnings|=1<<i;
-                if (info.Open) mask|=1<<i;
-                if (info.Built) built|=1<<i;
-                if (info.Cable) cables|=1<<i;
-                sites[i]=info.Y;
-                if(layout.FreeSpans) farSites[i]=info.FarY;
             }
             ulong cleared=map.ClearedMask;
             if(layout.Wilds)
@@ -465,7 +468,34 @@ namespace Crossing
                     if((features!=null ? features[id] : ReportedFeature(seat,all,id,sight)).Health==0)
                         cleared|=1UL<<id;
                 }
-            return map.WithReportedWorks(mask,sites,built,cleared,cables,farSites);
+            return survey.Apply(map,cleared);
+        }
+
+        // Live and frozen reports accumulate the same bounded bridge masks
+        // while selecting each span. No second passage array or traversal.
+        private ref struct PassageSurvey
+        {
+            private readonly Span<int> sites,farSites;
+            private int mask,built,cables;
+
+            internal PassageSurvey(Span<int> sites,Span<int> farSites)
+            {
+                this.sites=sites;
+                this.farSites=farSites;
+                mask=built=cables=0;
+            }
+
+            internal void Put(int i,in RidgePassage info)
+            {
+                if(info.Open) mask|=1<<i;
+                if(info.Built) built|=1<<i;
+                if(info.Cable) cables|=1<<i;
+                sites[i]=info.Y;
+                if(!farSites.IsEmpty) farSites[i]=info.FarY;
+            }
+
+            internal RidgeMap Apply(RidgeMap map,ulong cleared) =>
+                map.WithReportedWorks(mask,sites,built,cleared,cables,farSites);
         }
 
         private RidgePassage ReportedSpan(int seat,int i,bool all,MapSight sight)
@@ -514,29 +544,36 @@ namespace Crossing
                 // the same tick. Seeing a worker does not let its proposal
                 // overwrite a footing already known to this recipient.
                 if (ConflictingBridge(terrain,u)) continue;
+                var row=new BuilderFact(u,OtherEnd(u));
                 var info=passages[u.Span];
-                if (!all && u.Seat != seat)
-                {
-                    // The seat view has already filtered this worker by
-                    // sight. Also require the span itself and actual work.
-                    if (info.Builder == 0 && u.WorkTicks < u.ConstructionTicks &&
-                        (info.Seen || layout.Wilds && u.Span>=2 && SeesPoint(seat,OriginX,u.SpanSite+(OtherEnd(u)-u.SpanSite)/2,sight)))
-                    {
-                        info.Seen=true;
-                        info.LastSeen=Tick;
-                        info.Y=u.SpanSite; info.FarY=OtherEnd(u);
-                        info.Side = u.Seat;
-                        info.Builder = u.Id;
-                        passages[u.Span]=info;
-                    }
-                    continue;
-                }
-                info.Y=u.SpanSite; info.FarY=OtherEnd(u);
-                info.Side = u.Seat;
-                info.Builder = u.Id;
-                info.Left = u.WorkTicks;
-                info.Total = u.ConstructionTicks;
+                bool own=all || u.Seat==seat;
+                bool seen=own || info.Seen || layout.Wilds && u.Span>=2 && row.Started &&
+                    info.Builder==0 && SeesPoint(seat,OriginX,row.Middle,sight);
+                row.Apply(ref info,own,seen,Tick);
                 passages[u.Span]=info;
+            }
+        }
+
+        private readonly struct BuilderFact
+        {
+            internal readonly int Id,Seat,Span,Y,Far,Left,Total;
+            internal BuilderFact(Unit u,int far)
+            {
+                Id=u.Id; Seat=u.Seat; Span=u.Span; Y=u.SpanSite; Far=far;
+                Left=u.WorkTicks; Total=u.ConstructionTicks;
+            }
+            internal bool Started => Left<Total;
+            internal int Middle => Y+(Far-Y)/2;
+            internal void Apply(ref RidgePassage info,bool own,bool seen,int tick)
+            {
+                if(!own)
+                {
+                    if(info.Builder!=0 || !Started || !seen) return;
+                    info.Seen=true;
+                    info.LastSeen=tick;
+                }
+                else { info.Left=Left; info.Total=Total; }
+                info.Y=Y; info.FarY=Far; info.Side=Seat; info.Builder=Id;
             }
         }
     }

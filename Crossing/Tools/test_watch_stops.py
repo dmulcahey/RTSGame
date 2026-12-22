@@ -87,8 +87,8 @@ class StopTests(unittest.TestCase):
                 stops.backend_inputs(self.out)
 
     def test_watch_overlay_requires_every_staged_source(self):
-        from Atlas.inspection.stage import WATCH_SOURCES
-        expected = {'Assets/'+source: self.source for source in WATCH_SOURCES}
+        from Atlas.inspection.stage import watch_paths
+        expected = dict.fromkeys(watch_paths(lod=True), self.source)
         player = self.out/'player'
         player.write_bytes(b'fixture')
         receipt = self.out/'AtlasInspection/staged.json'
@@ -656,8 +656,8 @@ class StopTests(unittest.TestCase):
         player = project/'Diagnostics.app/Contents/MacOS/The Crossing'
         managed = player.parents[1]/'Resources/Data/Managed'
         overlays = {}
-        from Atlas.inspection.stage import WATCH_SOURCES
-        for path in (*WATCH_SOURCES, 'Client/WatchDiagnostics.cs', 'Client/WatchReplayDiagnostics.cs',
+        from Atlas.inspection.stage import WATCH_SOURCES, WATCH_SHADERS
+        for path in (*WATCH_SOURCES, *WATCH_SHADERS, 'Client/WatchDiagnostics.cs', 'Client/WatchReplayDiagnostics.cs',
                      'Client/WatchReadbacks.cs', 'Client/WatchReadbackOrder.cs'):
             f = project/'Crossing/Assets'/path
             f.parent.mkdir(parents=True, exist_ok=True)

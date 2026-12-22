@@ -485,17 +485,187 @@ namespace Crossing
             return false;
         }
 
-        private void RidgeMove(Unit u,ReadOnlySpan<(double X,double Y)> before,int index)
+        // The same arithmetic feeds prepared movement and any order that
+        // changes after the cut. Keep continuous centres through the sweep.
+        private readonly struct Stride
+        {
+            internal readonly double X,Y,VX,VY,Distance;
+            internal readonly bool End;
+            internal Stride(double x,double y,(int X,int Y) p,int speed)
+            {
+                double dx=p.X-x,dy=p.Y-y;
+                Distance=Math.Sqrt(dx*dx+dy*dy);
+                if(Distance<.001) { X=x; Y=y; VX=VY=0; End=true; return; }
+                double step=Math.Min(Distance,(double)speed/Rate);
+                VX=dx/Distance; VY=dy/Distance;
+                End=step==Distance;
+                X=End ? p.X : x+step*VX;
+                Y=End ? p.Y : y+step*VY;
+            }
+        }
+
+        private sealed partial class CandidateGrid
+        {
+            // Workers may reject a clearance shortcut but cannot grant
+            // passage through another mover. Only unchanging rectangle
+            // separation applies across a whole ordered travel pass.
+            internal readonly struct MarchProof
+            {
+                internal readonly bool Clear,Ground,CheckedTraffic,Alone;
+                internal MarchProof(bool clear,bool ground,bool traffic,bool alone)
+                { Clear=clear; Ground=ground; CheckedTraffic=traffic; Alone=alone; }
+            }
+
+            internal MarchProof Propose(Span<uint> rows,int slot,Hull kind,int heading,
+                (double X,double Y) from,in Stride step)
+            {
+                var map=routeMap!;
+                ref readonly var box=ref routes[slot];
+                bool onRoute=box.Contains(step.X,step.Y);
+                bool ground=onRoute && (box.Terrain==Clearance.Clear || box.Terrain==Clearance.Unknown &&
+                    map.OpenTravel(kind,box.L,box.T,box.R,box.B));
+                bool clear=ground || RidgeConvoy.Clear(map,kind,from.X,from.Y,step.X,step.Y,heading);
+                bool traffic=clear && onRoute && CheckRoute(rows,slot);
+                bool alone=traffic;
+                if(traffic)
+                {
+                    var scan=new CandidateRows(rows,marchCount+Passengers,OtherMedium(false));
+                    for(int i=scan.Next();i>=0 && i<marchCount;i=scan.Next())
+                    {
+                        if(i==slot) continue;
+                        ref readonly var other=ref routes[i];
+                        int gap=map.Scale.Gap(kind,other.Kind)+1;
+                        if(SeparateBoxes(box,other,gap)) continue;
+                        alone=false;
+                        break;
+                    }
+                }
+                return new MarchProof(clear,ground,traffic,alone);
+            }
+
+            internal void AcceptProof(int slot,in MarchProof proof)
+            {
+                ref var box=ref routes[slot];
+                box.Terrain=proof.Ground ? Clearance.Clear : Clearance.Check;
+                // Leaving any box invalidates every pending traffic proof.
+                // Ramp passengers always take the ordered live check.
+                if(trafficReady && proof.CheckedTraffic)
+                    box.Traffic=proof.Alone ? Clearance.Clear : Clearance.Check;
+            }
+        }
+
+        private sealed partial class MarchBatch
+        {
+            private readonly struct Leg
+            {
+                internal readonly int Slot,Id,Speed,Heading;
+                internal readonly Hull Kind;
+                internal readonly (int X,int Y) Goal;
+                internal Leg(int slot,Unit u,(int X,int Y) goal)
+                {
+                    Slot=slot; Id=u.Id; Kind=u.Kind; Speed=u.Speed;
+                    Heading=TravelHeading(u); Goal=goal;
+                }
+            }
+
+            private readonly PhaseList<Leg> legs=new(ColumnUse.Movement);
+            private readonly PhaseColumn<int> offsets=new(ColumnUse.Movement);
+            private readonly PhaseColumn<(Stride Step,CandidateGrid.MarchProof Proof)> steps=new(ColumnUse.Movement);
+            private readonly PhaseColumn<uint> scratch=new(ColumnUse.Movement,bits:true);
+            private PhaseColumn<(double X,double Y)> origins=null!;
+            private CandidateGrid? grid;
+            private RidgeMap? map;
+            private readonly Action<int,int> evaluate;
+            private readonly Action discard;
+            internal MarchBatch() { evaluate=Evaluate; discard=Discard; }
+
+            internal void Begin(Duel game,PhaseColumn<(double X,double Y)> before)
+            {
+                legs.Begin(game,game.units.Count);
+                origins=before;
+            }
+            internal void Add(int slot,Unit u,(int X,int Y) goal) => legs.Add(new Leg(slot,u,goal));
+
+            internal void Prepare(Duel game)
+            {
+                if(legs.Count<CandidateGrid.MinRoster || game.candidates?.Ready(game,RidgePhase.Travel)!=true) return;
+                int blocks=(legs.Count+CandidateGrid.MinRoster-1)/CandidateGrid.MinRoster;
+                int lanes=game.CandidateKernel.Serial ? 1 : RidgePreparation.Lanes(blocks);
+                grid=game.candidates!;
+                map=game.CurrentPassages;
+                steps.Reserve(game,legs.Count);
+                offsets.Reserve(game,game.units.Count).Fill(-1);
+                scratch.Reserve(game,checked(lanes*grid.Words));
+                RidgePreparation.RunBlocks(blocks,lanes,evaluate,discard);
+            }
+
+            partial void PreparedBlock(int block);
+
+            private void Evaluate(int lane,int block)
+            {
+                var index=grid!;
+                var rows=scratch.Span.Slice(lane*index.Words,index.Words);
+                var jobs=legs.Rows;
+                ReadOnlySpan<(double X,double Y)> from=origins.Span;
+                var results=steps.Span;
+                var slots=offsets.Span;
+                int first=block*CandidateGrid.MinRoster;
+                int end=Math.Min(jobs.Length,first+CandidateGrid.MinRoster);
+                for(int i=first;i<end;i++)
+                {
+                    ref readonly var job=ref jobs[i];
+                    var p=from[job.Slot];
+                    var step=new Stride(p.X,p.Y,job.Goal,job.Speed);
+                    results[i]=(step,step.Distance<.001 ? default :
+                        index.Propose(rows,job.Slot,job.Kind,job.Heading,p,step));
+                    slots[job.Slot]=i;
+                }
+                PreparedBlock(block);
+            }
+
+            // Sparse offsets need no full-roster clear. A valid lookup
+            // round-trips through a leg actually scheduled in this pass.
+            internal bool TryStep(Duel game,int slot,Unit actor,(int X,int Y) goal,
+                out Stride step,out CandidateGrid.MarchProof proof)
+            {
+                step=default; proof=default;
+                if(grid==null || grid!=game.candidates || map!=game.CurrentPassages ||
+                    !grid.Ready(game,RidgePhase.Travel)) return false;
+                int i=offsets[slot];
+                var jobs=legs.Rows;
+                if((uint)i>=(uint)jobs.Length) return false;
+                ref readonly var leg=ref jobs[i];
+                if(leg.Slot!=slot || leg.Goal!=goal || leg.Id!=actor.Id || leg.Kind!=actor.Kind ||
+                    leg.Speed!=actor.Speed || leg.Heading!=TravelHeading(actor) ||
+                    origins[slot]!=(actor.X,actor.Y)) return false;
+                (step,proof)=steps[i];
+                return true;
+            }
+
+            private void Discard() => steps.Span.Slice(0,legs.Count).Clear();
+            internal void Release()
+            {
+                grid=null; map=null; origins=null!;
+                legs.Clear();
+            }
+        }
+
+        private readonly PhaseColumn<(double X,double Y)> travelOrigins=new(ColumnUse.Movement);
+        private MarchBatch? marchBatch;
+
+        private void RidgeMove(Unit u,ReadOnlySpan<(double X,double Y)> before,int index,MarchBatch? plans)
         {
             if (u.Health <= 0 || u.Speed <= 0 || u.Path == null || u.Path.Count == 0) return;
             var p = u.Path.Peek();
             // A graph corner may be inside a parked footprint. Avoid the
             // corner before entering the wedge between that unit and a wall.
-            double dx = p.X - u.X, dy = p.Y - u.Y;
-            double distance = Math.Sqrt(dx * dx + dy * dy);
+            Stride stride=default;
+            CandidateGrid.MarchProof proof=default;
+            bool prepared=plans!=null && plans.TryStep(this,index,u,p,out stride,out proof);
+            if(!prepared) stride=new Stride(u.X,u.Y,p,u.Speed);
+            double distance=stride.Distance;
             if (distance < .001) { u.Path.Pop(); return; }
-            double speed = (double)u.Speed / Rate, step = Math.Min(distance, speed);
-            double vx = dx / distance, vy = dy / distance;
+            double speed=(double)u.Speed/Rate,vx=stride.VX,vy=stride.VY;
             if (u.Retry <= Tick && searches > 0)
             {
                 bool sea=RidgeStats.Marine(u.Kind);
@@ -504,16 +674,16 @@ namespace Crossing
                 if (distance > look && (Tick + u.Id) % 6 == 0 &&
                     ParkedAhead(u,u.X+look*vx,u.Y+look*vy)) return;
             }
-            double x = step == distance ? p.X : u.X + step * vx;
-            double y = step == distance ? p.Y : u.Y + step * vy;
+            double x=stride.X,y=stride.Y;
             var march=candidates?.Ready(this,RidgePhase.Travel)==true && candidates.OnRoute(index,u,x,y)
                 ? candidates : null;
-            bool open=march?.OpenGround(index)==true;
+            if(prepared) march?.AcceptProof(index,proof);
+            bool open=prepared ? proof.Clear : march?.OpenGround(index)==true;
 #if CROSSING_SPATIAL_SHADOW
-            if(open && !Walkable(u,x,y))
+            if((open || prepared) && open!=Walkable(u,x,y))
                 throw new InvalidOperationException($"Terrain mismatch for {u.Id} at {Tick}.");
 #endif
-            if (!open && !Walkable(u, x, y))
+            if (!open && (prepared || !Walkable(u, x, y)))
             {
                 // Only contact with the actual gap can stop an order based
                 // on stale information. Never inspect a hidden future step.
@@ -557,7 +727,7 @@ namespace Crossing
             u.X = x;
             u.Y = y;
             u.Stalled = u.Turn = u.AvoidId = 0;
-            if (step == distance && x == p.X && y == p.Y) { u.Path.Pop(); }
+            if (stride.End && x == p.X && y == p.Y) { u.Path.Pop(); }
         }
 
         partial void CheckNorthMove(Unit actor);
@@ -575,10 +745,23 @@ namespace Crossing
             // This scratch span exists only during movement. Boarding,
             // deployment and casualty removal occur outside the loop.
             int count=layout.WorldScale ? units.Count : 0;
-            using var origins = new RidgeCapacity.Scratch<(double X,double Y)>(count);
-            var before = origins.Items;
-            int moving=units.PrepareTravel(before);
-            PrepareCandidates(RidgePhase.Travel,moving);
+            var plans=count>=CandidateGrid.MinRoster && candidates?.Blockers!=false ?
+                (marchBatch??=new MarchBatch()) : null;
+            try
+            {
+                var before=travelOrigins.Reserve(this,count);
+                plans?.Begin(this,travelOrigins);
+                int moving=units.PrepareTravel(before,plans);
+                PrepareCandidates(RidgePhase.Travel,moving);
+                plans?.Prepare(this);
+                CommitTravel(before,plans);
+            }
+            catch { focusLines?.Release(); throw; }
+            finally { plans?.Release(); }
+        }
+
+        private void CommitTravel(ReadOnlySpan<(double X,double Y)> before,MarchBatch? plans)
+        {
             // Rotate the first mover across the current live roster. Avoidance
             // belongs to the unit, so a casualty never changes another retry.
             for (int i = 0; i < units.Count; i++)
@@ -589,7 +772,7 @@ namespace Crossing
                 ulong beforeMove=units.Hot.PositionVersion;
                 bool stationaryScout=u.Kind==Hull.Scout && Stationary(u);
                 if(layout.Frontier) ReviewNorth(u);
-                if (!FerryCrossing(u) && !IntentHold(u) && !EscortRegroup(u)) RidgeMove(u,before,index);
+                if (!FerryCrossing(u) && !IntentHold(u) && !EscortRegroup(u)) RidgeMove(u,before,index,plans);
                 bool sea=RidgeStats.Marine(u.Kind);
                 if(u.X!=x || u.Y!=y)
                 {

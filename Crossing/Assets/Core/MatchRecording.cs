@@ -455,35 +455,36 @@ namespace Crossing
 
         // Recovery never certifies the half-applied step that raised an
         // exception. Trim any operations after the last sealed fingerprint.
-        internal RecordedMatch LastValid()
+        internal MatchTimeline LastValidPrefix()
         {
             var last = marks[marks.Count - 1];
-            return new RecordedMatch(Snapshot(inputs.Prefix.Slice(0,last.Applied)), marks.Prefix.ToArray(),
-                interval, frequency, seed, stagedAtStart, scale:game.Scale, knowledge:knowledge);
+            return Prefix(last.Tick,last.Applied,last.Hash);
         }
+        internal RecordedMatch LastValid() => LastValidPrefix().Export();
+
+        private MatchTimeline Prefix(int tick,int count,byte[]? hash=null) =>
+            new MatchTimeline(identity,inputs.Prefix.Slice(0,count),marks.Prefix,tick,game.StagedSource,
+                seed,game.Scale,knowledge,interval,frequency,packed:true,openingStaged:stagedAtStart,finalHash:hash);
 
         // Call on the producer at the publication boundary, after complete
         // operations. Overflow closes the journal without certifying its tail.
-        internal MatchTimeline? PublishTimeline() => closed || Error!=null ? null :
-            new MatchTimeline(identity,inputs.Prefix,marks.Prefix,game.Tick,game.StagedSource,
-                seed,game.Scale,knowledge,interval,frequency,packed:true);
+        internal MatchTimeline? PublishTimeline() => closed || Error!=null ? null : Prefix(game.Tick,inputs.Count);
 
-        public RecordedMatch Capture()
+        // The producer alone can certify the current cut. Expansion of packed
+        // controller history and all archive work can run after handoff, even
+        // after this recorder has grown, stopped, or been disposed.
+        internal MatchTimeline Freeze()
         {
             if (Error != null) throw new InvalidOperationException(Error);
             if (closed) throw new ObjectDisposedException(nameof(MatchRecording));
-            var saved = marks.Prefix.ToArray();
-            var last = saved[saved.Length - 1];
+            var last = marks[marks.Count - 1];
             var current = Fingerprint(game);
-            if (last.Tick != game.Tick || last.Applied != inputs.Count)
-            {
-                Array.Resize(ref saved, saved.Length + 1);
-                saved[saved.Length - 1] = new MatchMark(game.Tick, inputs.Count, current, null);
-            }
-            else if (!System.Linq.Enumerable.SequenceEqual(last.Hash, current))
+            if (last.Tick == game.Tick && last.Applied == inputs.Count && !last.Hash.AsSpan().SequenceEqual(current))
                 throw new InvalidDataException($"Unrecorded edit at tick {game.Tick}, operation {inputs.Count}.");
-            return new RecordedMatch(Snapshot(inputs.Prefix), saved, interval, frequency, seed, stagedAtStart, scale:game.Scale, knowledge:knowledge);
+            return Prefix(game.Tick,inputs.Count,current);
         }
+
+        public RecordedMatch Capture() => Freeze().Export();
 
         // Implemented only by the checks assembly for explicitly scoped runs.
         partial void Closing();

@@ -110,6 +110,11 @@ namespace Crossing.Editor
             motion.Advance(end,valley,.5f/Duel.Rate,0,false);
             var pose=motion[1];
             Check(pose.Position.x>x && pose.Position.x<x+1 && pose.Travel>0,"Walker failed to interpolate.");
+            var window=pose.Interpolation;
+            Check(window.From.x==x && window.To.x==RidgeField.World(end.Units[0].X,Map.MainY,Map.Station).x &&
+                window.Fraction>0 && window.Fraction<1 &&
+                Vector2.Lerp(window.From,window.To,window.Fraction).Equals(new Vector2(pose.Position.x,pose.Position.z)),
+                "Metal endpoints lost the pick's authorized samples or clock.");
             var owner=new GameObject("Sampled walker pick");
             try
             {
@@ -127,6 +132,7 @@ namespace Crossing.Editor
                 var ramp=new RidgeMotion.Passenger { Pose=pose };
                 ramp.Pose.Position+=Vector3.right;
                 motion.Disembark(1,ramp);
+                Check(motion[1].Interpolation.Fraction==0,"The ramp reused a ground interpolation.");
                 Check(lens.WorldToScreenPoint(ramp.Pose.Position+Vector3.up*pose.Height)==Pixel(),"Pick missed the ramp override.");
                 motion.Advance(end,valley,0,0,false);
                 Check(pose.Position==motion[1].Position,"Override changed the interpolation track.");
@@ -148,7 +154,7 @@ namespace Crossing.Editor
             Check(!motion.Visible(view,next),"Previous body supplied a pick.");
             Sample(view);
             Check(motion.Visible(view,next) && motion.Actor(1) is RidgeActorKey key && key.Equals(new RidgeActorKey(view,next)) &&
-                motion[1].Travel==0 && motion[1].ContactPlane==Vector4.zero,
+                motion[1].Travel==0 && motion[1].ContactPlane==Vector4.zero && motion[1].Interpolation.Fraction==0,
                 $"Stale stride after owner {owner}, {kind}, sighting {sighting}, gap {gap}.");
         }
 

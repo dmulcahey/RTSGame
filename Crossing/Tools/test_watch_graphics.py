@@ -38,12 +38,15 @@ class GraphicsReceipt(unittest.TestCase):
                 check_shutdown(ok + message)
 
     def test_gpu_proof_requires_completed_distinct_readers(self):
-        data = dict(Mode="verify", Pending=0, Errors=0, Dispatches=12, Commands=20, Witnesses=4,
+        from test_watch import walker_snapshot
+        data = dict(walker_snapshot(2, 1), Mode="verify", Dispatches=12, Commands=20, Witnesses=4,
+                    VerifiedPositions=8,
                     Verified=4, Mismatches=0, Omissions=0, Frames=2, Enrolled=8, Readbacks=8,
                     BytesUploaded=128, BytesRead=64, MainRendered=2, MirrorRendered=2,
                     MainCamera="main", MirrorCamera="river")
         graphics.witness(data, "verify")
         for key, bad in (("Errors", 1), ("Pending", 1), ("Mode", "omit"), ("Witnesses", 3),
+                         ("VerifiedPositions", 7), ("PositionMismatches", 1), ("ReleasedMirrors", 3),
                          ("BytesRead", 0), ("Commands", 0), ("Dispatches", 1), ("Enrolled", True),
                          ("MainRendered", 0), ("MirrorCamera", "main"), ("Verified", 2)):
             with self.subTest(key=key), self.assertRaises(ValueError):
@@ -55,6 +58,24 @@ class GraphicsReceipt(unittest.TestCase):
                 graphics.witness(changed, "omit")
         with self.assertRaises(ValueError):
             graphics.witness(dict(data, Mode="reference"), "reference")
+
+
+    def test_resident_interval_excludes_warmup_and_permits_retained_pages(self):
+        from test_watch import walker_snapshot
+        start, end = walker_snapshot(4, 1), walker_snapshot(6, 2)
+        measured = graphics.residency(end, start)
+        self.assertEqual((measured["Readbacks"], measured["NativeRows"], measured["NativeMirrors"]), (2, 16, 0))
+        # An unchanged publication uses existing rows, with no extra transfers.
+        quiet = dict(end, **{k:start[k] for k in ("NativeDirtyRows", "DirtyRanges", "BytesUploaded",
+                                                 "BytesCopied", "DensePublishes")}, StablePublishes=8)
+        self.assertEqual(graphics.residency(quiet, start)["BytesUploaded"], 0)
+        for key in ("Readbacks", "NativeRows", "BytesUploaded", "BytesCopied", "DirtyRanges", "StablePublishes"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                graphics.residency(dict(end, **{key:start[key]}), start)
+        with self.assertRaises(ValueError):
+            graphics.residency(dict(end, NativeDirtyRows=None), start)
+        with self.assertRaises(ValueError):
+            graphics.residency(start, end)
 
 
 class MetalClock(unittest.TestCase):
@@ -72,6 +93,22 @@ class MetalClock(unittest.TestCase):
         self.environment = {"CROSSING_GPU_TAGS": "1"}
         self.frames = [(0, 30), (1, 61), (1, 62)]
         self.unity = {}
+        self.info.update(frameScope=graphics.FRAME_SCOPE, frameEdges=6)
+        self.boundaries = []
+        # Deliberately distinct GPU (kHz) and CPU (MHz) timebases.
+        for j, (cycle, frame) in enumerate(self.frames):
+            for end in (False, True):
+                tick = (9900, 10100, 19890, 20130, 20170, 21100)[2*j+end]
+                cameras = (0, 2, 2, 6, 6, 8)[2*j+end]
+                ticket = cameras + 2*j + end + 1
+                anchor = 30 if end else 3
+                self.boundaries.append(dict(ticket=ticket, cycle=cycle, i=int(j==2), frame=frame, edge=4+end,
+                    tick=frame if end else -1, cameras=cameras, order=(21 if j==1 else 1) if end else 0,
+                    result=1, status=4, error=0, unityQueue=1, buffer=77+ticket, registry=4, issued=2, event=3,
+                    gpuStart=(tick-1)/1000, gpuEnd=(tick+2)/1000, complete=29, probe=-1,
+                    firstTick=tick, lastTick=tick+1, anchorGpu=anchor*1000, anchorCpu=anchor*10**6,
+                    anchorLowNs=anchor*10**9, anchorHighNs=anchor*10**9,
+                    witness=(1+ticket%255)*0x01010101, signpost=0, setPass=24, allocated=-1, memory=5000))
         self.rows = []
         for cycle, poll, frame, camera in ((0, 0, 30, "primary"), (1, 0, 61, "mirror"),
                                            (1, 0, 61, "primary"), (1, 1, 62, "primary")):
@@ -88,12 +125,19 @@ class MetalClock(unittest.TestCase):
 
     def verify(self):
         request = dict(command=["player", "-batchmode", "-force-metal"], environment=self.environment)
+        if hasattr(self, "clock"):
+            request["hostClock"] = self.clock
         (self.folder / "invocation.json").write_text(json.dumps(request))
         with (self.folder / "frames.csv").open("w", newline="") as f:
             writer = csv.writer(f)
-            writer.writerow(("cycle", "pollFrame", "stamp", "firstSubmitStamp", "completeStamp", "gpuMs", "gpuEvidence"))
+            writer.writerow(("cycle", "pollFrame", "tick", "stamp", "firstSubmitStamp", "completeStamp", "gpuMs", "gpuEvidence"))
             for cycle, frame in self.frames:
-                writer.writerow((cycle, frame, *self.unity.get(frame, (0, 0, 0, 0, "Missing"))))
+                writer.writerow((cycle, frame, frame, *self.unity.get(frame, (0, 0, 0, 0, "Missing"))))
+        if not self.info.get("triplet"):
+            with (self.folder / "frame-gpu.csv").open("w", newline="") as f:
+                edges = csv.DictWriter(f, fieldnames=graphics.FRAME_COLUMNS)
+                edges.writeheader()
+                edges.writerows(self.boundaries)
         (self.folder / "gpu-info.json").write_text(json.dumps(self.info))
         with (self.folder / "metal.csv").open("w", newline="") as f:
             extra = graphics.CONTROL_COLUMNS if self.info.get("triplet") else []
@@ -101,6 +145,83 @@ class MetalClock(unittest.TestCase):
             writer.writeheader()
             writer.writerows(self.rows)
         return graphics.clock(self.folder, self.player, 1)
+
+    def test_probe_callbacks_are_paired_separately_from_gameplay_lenses(self):
+        previous = self.verify()
+        self.assertIsNone(previous["probePairs"])
+        for count in (0, 6):
+            self.info.update(probeBegins=count, probeEnds=count)
+            self.assertEqual(self.verify(), dict(previous, probePairs=count))
+        for invalid in (dict(probeBegins=6), dict(probeEnds=0), dict(probeBegins=6, probeEnds=5),
+                        dict(probeBegins=-1, probeEnds=-1), dict(probeBegins=True, probeEnds=1)):
+            self.info.pop("probeBegins", None)
+            self.info.pop("probeEnds", None)
+            self.info.update(invalid)
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "reflection probe"):
+                self.verify()
+
+    def test_frame_clock_requires_complete_independent_edges(self):
+        unavailable = self.verify()["queueFrames"]
+        self.assertEqual(unavailable["status"], "inconclusive")
+        self.assertIsNone(unavailable["queueElapsedMs"])
+        for row in self.boundaries:
+            row["probe"] = 1
+        result = self.verify()
+        self.assertIsNone(result["fullFrameGpuMs"])
+        clock = result["queueFrames"]
+        self.assertEqual((clock["status"], clock["completeFrames"]), ("verified", 2))
+        self.assertAlmostEqual(clock["queueElapsedMs"]["total"], 239+929)
+        self.assertIsNone(clock["gpuBusyMs"])
+        self.assertEqual(clock["profiler"]["samples"], dict(setPass=2, memory=2, allocated=0))
+        self.assertEqual(clock["signposts"]["emittedEdges"], 0)
+        tail = self.boundaries[-1]
+        tail["probe"] = -7
+        self.assertIsNone(self.verify()["queueFrames"]["queueElapsedMs"])
+        tail["probe"] = 1
+        for key, bad in dict(ticket=3, cycle=0, i=0, frame=61, edge=4, tick=0, cameras=7, order=21,
+                             result=-1, status=0, error=2, unityQueue=0, registry=5, witness=0, event=1,
+                             firstTick=20000, lastTick=0, anchorGpu=0, anchorCpu=0, anchorLowNs=0,
+                             gpuEnd=21.099, memory=-2).items():
+            before, tail[key] = tail[key], bad
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.verify()
+            tail[key] = before
+        self.boundaries.pop()
+        with self.assertRaisesRegex(ValueError, "Missing Watch frame edge"):
+            self.verify()
+
+    def test_mach_step_needs_both_clocks_and_does_not_hide_stale_buffers(self):
+        # A command buffer ending one host sample before the last stage
+        # stamp. The counters are nanoseconds on a 125/3 ns grid.
+        hz = 24_000_000
+        for row in self.boundaries:
+            row["probe"] = 1
+            for key in ("firstTick", "lastTick", "anchorGpu"):
+                row[key] *= 10**6
+            row["anchorCpu"] = row["anchorGpu"]
+        tail = self.boundaries[-1]
+        at = round(tail["lastTick"] * hz / 10**9)
+        tail["gpuEnd"] = (at - 1) / hz
+        with self.assertRaisesRegex(ValueError, "outside its completed buffer"):
+            self.verify()
+        self.clock = dict(implementation="mach_absolute_time()", resolution=1 / hz)
+        self.assertEqual(self.verify()["queueFrames"]["commonClockFramesIncludingWarmup"], 3)
+        for key, bad in (("gpuEnd", (at - 2) / hz), ("anchorCpu", tail["anchorCpu"] + 1),
+                         ("firstTick", tail["firstTick"] + 1), ("gpuEnd", (at - .5) / hz)):
+            before, tail[key] = tail[key], bad
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "outside its completed buffer"):
+                self.verify()
+            tail[key] = before
+        self.clock["resolution"] = float("inf")
+        with self.assertRaisesRegex(ValueError, "host clock"):
+            self.verify()
+
+    def test_camera_must_execute_inside_frame_even_if_tags_are_valid(self):
+        for row in self.boundaries:
+            row["probe"] = 1
+        self.rows[-1].update(gpuStart=22, gpuEnd=23, complete=24)
+        with self.assertRaisesRegex(ValueError, "Stale camera"):
+            self.verify()
 
     def test_reused_buffers_and_split_edges(self):
         result = self.verify()
@@ -130,6 +251,7 @@ class MetalClock(unittest.TestCase):
     def test_release_finished_intervals_at_next_issue(self):
         self.info["ring"] = 2
         # Same address may be reused exactly when its previous interval ends.
+        self.boundaries[-1].update(issued=20.25, event=20.25)
         self.rows[-1].update(issued=20.25, event=20.25, gpuStart=20.25, gpuEnd=21.25)
         result = self.verify()
         self.assertEqual((3, 1500.), (result["uniqueTaggedBuffers"], result["observedUnionMs"]))
@@ -157,7 +279,7 @@ class MetalClock(unittest.TestCase):
     def controls(self, polls=graphics._PROOF_POLLS):
         self.environment["CROSSING_GPU_CONTROL"] = "triplet"
         self.frames = [(0, 1)] + [(1, i+2) for i in range(polls)]
-        self.info.update(triplet=True, events=2*len(self.frames), polls=len(self.frames), mirrors=0)
+        self.info.update(triplet=True, frameEdges=0, events=2*len(self.frames), polls=len(self.frames), mirrors=0)
         prototype, self.rows = self.rows[0], []
         for cycle, frame in self.frames:
             i = max(0, frame-2)

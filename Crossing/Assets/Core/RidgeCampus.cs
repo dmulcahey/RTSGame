@@ -192,6 +192,11 @@ namespace Crossing
                 }
                 if(!seen) return default;
             }
+            return PublicWorks(k);
+        }
+
+        private static CampusReport PublicWorks(CampusReport k)
+        {
             return new CampusReport {Phase=k.Pending?SitePhase.Cold:k.Phase,Radial=k.Radial,Max=k.Max,Health=k.Health,X=k.X,Y=k.Y,
                 Committed=k.Committed,Independent=k.Independent,Heading=k.Heading,WorldScale=k.WorldScale,Scale=k.Scale};
         }

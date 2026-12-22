@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.IO;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 
 namespace Crossing
@@ -16,8 +17,19 @@ namespace Crossing
         private readonly BinaryReader input;
         private readonly TextWriter replies, notices;
         private Task<(long Through, string? Title, PlanRow[] Draft, int Tick, int Revision)?>? request;
-        private Task? writing;
-        private (string Title, RecordedMatch Frozen)? completed;
+        // One ordered private pipe. Apart from the active writer, allow
+        // one pinned save. Until a slot reopens only a request descriptor
+        // may be read ahead, never another copy of the match.
+        private readonly Channel<(string? Title,MatchTimeline? Frozen,PlanRow[] Draft,bool PositionOnly)> saves=
+            Channel.CreateBounded<(string?,MatchTimeline?,PlanRow[],bool)>(new BoundedChannelOptions(1)
+        {
+            SingleReader=true, SingleWriter=true, FullMode=BoundedChannelFullMode.Wait,
+            AllowSynchronousContinuations=false
+        });
+        private readonly Task writing;
+        private Task<bool>? admission;
+        internal int WaitingWrites => saves.Reader.Count;
+        private (string Title, Lazy<RecordedMatch> Frozen)? completed;
         private MatchRecording? capture;
         private bool warned, stopped;
 
@@ -80,6 +92,7 @@ namespace Crossing
                     Restored.Tick == 0 || !Restored.BothReady || Restored.Winner != -1)
                     throw new InvalidDataException();
             }
+            writing=WriteSaves();
             if (solo) request = Task.Run(Next);
         }
 
@@ -98,7 +111,7 @@ namespace Crossing
                 };
             }
             catch (IOException) { return null; }
-            catch (InvalidDataException) { Reply("ERROR"); return null; }
+            catch (InvalidDataException) { return (-1,null,Array.Empty<PlanRow>(),-1,-1); }
         }
 
         private void Reply(string result)
@@ -114,64 +127,72 @@ namespace Crossing
         internal void Poll(Duel game, long received)
         {
             Pressure();
-            if (request == null || !request.IsCompleted || writing is { IsCompleted: false }) return;
+            if (request == null || !request.IsCompleted || admission is { IsCompleted:false }) return;
+            if(admission!=null && !admission.GetAwaiter().GetResult()) return;
             var next = request.GetAwaiter().GetResult();
             if (next == null) { request = null; return; }
             var (through, title, draft, tick, revision) = next.Value;
             if (through > received) return;
-            request = Task.Run(Next);
-            if (!game.Solo || !game.BothReady || game.Tick == 0 || game.Winner != -1 ||
-                title == null && (!game.Paused || game.StepPending || through != received ||
-                    game.Tick != tick || game.ConfigRevision != revision || game.Recording == null))
+            request = through<0 ? null : Task.Run(Next);
+            bool positionOnly=game.Recording==null;
+            MatchTimeline? frozen=null;
+            if(through>=0 && game.Solo && game.BothReady && game.Tick>0 && game.Winner==RidgeOutcome.Playing &&
+                (title!=null || game.Paused && !game.StepPending && through==received &&
+                    game.Tick==tick && game.ConfigRevision==revision && !positionOnly))
             {
-                Reply("ERROR");
-                return;
+                try { frozen=Freeze(game); }
+                catch(Exception e) when(HostRecordings.OptionalCaptureError(e)) { }
             }
-            // Only this simulation thread may freeze the state. Compression
-            // and disk I/O use the immutable snapshot away from the clock.
-            RecordedMatch frozen;
-            bool positionOnly = game.Recording == null;
-            try { frozen = Freeze(game); }
-            catch (Exception e) when (HostRecordings.OptionalCaptureError(e)) { Reply("ERROR"); return; }
-            writing = Task.Run(() =>
+            // Errors share the FIFO so replies cannot pass an earlier save.
+            if(!saves.Writer.TryWrite((title,frozen,draft,positionOnly)))
+                throw new InvalidOperationException("Lost private save admission.");
+            admission=saves.Writer.WaitToWriteAsync().AsTask();
+        }
+
+        private async Task WriteSaves()
+        {
+            await foreach(var (title,frozen,draft,positionOnly) in saves.Reader.ReadAllAsync().ConfigureAwait(false))
             {
                 try
                 {
-                    if (title == null) Reply(Library.StageIssue(frozen));
+                    if(frozen==null) Reply("ERROR");
+                    else if (title == null) Reply(Library.StageIssue(frozen.Export()));
                     else { Library.Store(title, frozen, draft); Reply(positionOnly ? "POSITION" : "SAVED"); }
                 }
                 catch (MatchLibrary.InsufficientSpace) { Reply("SPACE"); }
                 catch (ArgumentException) { Reply("TITLE"); }
                 catch (Exception e) when (HostRecordings.OptionalCaptureError(e)) { Reply("ERROR"); }
-            });
+            }
+            if(completed is { } result)
+            {
+                completed=null;
+                try { Library.Store(result.Title,result.Frozen.Value); }
+                catch(Exception e) when(HostRecordings.OptionalCaptureError(e)) { Warn(DuelSession.ReplayUnavailable); }
+            }
         }
 
-        internal static RecordedMatch Freeze(Duel game)
+        internal static MatchTimeline Freeze(Duel game)
         {
-            if (game.Recording != null) return game.Recording.Capture();
+            if (game.Recording != null) return game.Recording.Freeze();
             // After exhaustion a manual solo save can still preserve the
             // exact current position. Do not splice in an unrecorded gap.
             if (!game.Solo || !game.BothReady || game.Tick == 0 || game.Winner != -1)
                 throw new InvalidOperationException("A position save requires an active solo game.");
             using var current = game.Record();
-            return current.Capture();
+            return current.Freeze();
         }
 
         // The recorder seals before the final peer report. The owning
         // session outlives Play, so a slow or unavailable player library
         // cannot hold that report. Reuse the same immutable capture.
-        internal void AfterResult(string title, RecordedMatch frozen) => completed = (title, frozen);
+        internal void AfterResult(string title, Lazy<RecordedMatch> frozen) => completed = (title, frozen);
 
         public void Dispose()
         {
             // The next pipe read can remain blocked until this host exits.
             // Drain the admitted manual write before committing the replay.
-            writing?.GetAwaiter().GetResult();
-            if (completed == null) return;
-            var (title, frozen) = completed.Value;
-            completed = null;
-            try { Library.Store(title, frozen); }
-            catch (Exception e) when (HostRecordings.OptionalCaptureError(e)) { Warn(DuelSession.ReplayUnavailable); }
+            saves.Writer.TryComplete();
+            writing.GetAwaiter().GetResult();
         }
     }
 }

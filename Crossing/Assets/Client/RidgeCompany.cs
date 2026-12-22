@@ -201,6 +201,9 @@ namespace Crossing
         {
             if (disposed) throw new ObjectDisposedException(nameof(RidgeCompany));
             if(sample.Report==null) throw new InvalidOperationException("Missing authorized sample.");
+            if(frame.Report!=null && (sample.Session<frame.Session ||
+                sample.Session==frame.Session && sample.Sequence<=frame.Sequence))
+                throw new InvalidOperationException("Stale company presentation.");
             if(collecting || !sample.Follows(frame)) Clear();
             frame=sample;
             collecting = true;
@@ -239,7 +242,7 @@ namespace Crossing
 
         public void Add(in RidgeActorKey actor, Vector3 position, Quaternion heading, float distance, float weight,
                         Vector4 deck, bool heavy, Vector4 plane=default, Vector4 flight=default, float loss=0,
-                        bool worldScale=false,RidgeScaleSnapshot? snapshot=null)
+                        bool worldScale=false,RidgeScaleSnapshot? snapshot=null,RidgeMotion.Interval interpolation=default)
         {
             if (!collecting) throw new InvalidOperationException("No active company sample.");
             int id=actor.Id;
@@ -263,7 +266,7 @@ namespace Crossing
                 Mathf.Abs(pose.m20) * size.x + Mathf.Abs(pose.m21) * size.y + Mathf.Abs(pose.m22) * size.z));
             int index = rows.Add(actor,body,out var last);
             var current = new Walker { Body = body, Deck = deck, Plane = plane, Flight = flight, Pose = pose,
-                Serial = id - 1, Prior = main.Continuous ? last.Motion : -1,
+                Serial = id - 1, Prior = main.Continuous ? last.Motion : -1, Interpolation = interpolation,
                 Stride = distance / fit.Stride, Motion = weight, Loss = loss };
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             audit?.Add(index,rows.SameSlot(index),instances[index],current);
@@ -469,6 +472,7 @@ namespace Crossing
         private struct Walker
         {
             internal Matrix4x4 Pose;
+            internal RidgeMotion.Interval Interpolation;
             internal Chassis Body;
             internal int Serial, Prior;
             internal Vector4 Deck, Plane, Flight;
@@ -684,7 +688,7 @@ namespace Crossing
                 }
                 return new RidgeMetalPose(walker.Pose,walker.Serial,walker.Stride,walker.Motion,walker.Loss,
                     walker.Deck,walker.Plane,walker.Flight,default,
-                    old.Pose,old.Gait,old.Deck,old.Plant,old.Swing,old.Support);
+                    old.Pose,old.Gait,old.Deck,old.Plant,old.Swing,old.Support,walker.Interpolation);
             }
 
             internal void Draw()

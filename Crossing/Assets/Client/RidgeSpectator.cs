@@ -61,7 +61,11 @@ namespace Crossing
             if (watch==null) return;
             // The owner joins even a faulted producer before retiring its
             // columns. Disposing a recorder only unlinks the sealed journal.
-            try { watch=null; }
+            try
+            {
+                try { if(!watch.Playback) watch.ReturnLive(); }
+                finally { watch=null; }
+            }
             catch(Exception e) { Notice(e.Message); }
             finally
             {
@@ -69,7 +73,8 @@ namespace Crossing
                 audienceCapture=null;
             }
             writingReplay=null; // Retire still drains any pending save.
-            seeking=false;
+            seeking=continuousReview=false;
+            PauseReview();
             watchNote="";
             activeLedger=default;
             secondLedger=null;
@@ -163,7 +168,7 @@ namespace Crossing
             if(handled || watch.Playback && KeyboardInput()) return;
             if(keys.Down(RidgeKey.Cancel)) { ExitWatch(); return; }
             var pointer=Pointer;
-            if (watch.Playback && ReplayInput(pointer)) return;
+            if (ReplayInput(pointer)) return;
             if (sliding)
             {
                 if (Input.GetMouseButton(0) || Input.GetMouseButtonUp(0)) DragWatch(pointer.x/Scale);
@@ -223,7 +228,7 @@ namespace Crossing
             // second bank disappear atomically when leaving the audience view.
             var identity=new Rect(FieldMargin,HeaderY,194,HeaderHeight);
             ui.Surface(identity);
-            string result=v.Winner<0 ? (watch.Playback ? "Replay " : "Live ")+ElapsedPlay(v.Tick) : v.Outcome.Finish==RidgeFinish.Draw ? "Draw" : SeatName(v.Outcome.Seat)+" wins";
+            string result=v.Winner<0 ? (watch.Playback ? "Replay " : watch.Reviewing ? "Review " : "Live ")+ElapsedPlay(v.Tick) : v.Outcome.Finish==RidgeFinish.Draw ? "Draw" : SeatName(v.Outcome.Seat)+" wins";
             ui.Fit(new Rect(21,16,121,25),result,17,Mint,true);
             ui.Fit(new Rect(21,40,121,21),v.Winner>=0 ? ElapsedPlay(v.Tick) :
                 watchPov<0 ? "Full vision" : SeatName(watchPov)+" sight only",14,White);
@@ -248,9 +253,23 @@ namespace Crossing
                 if(dx>8) Divider(cell);
                 CommandKey(cell,name,key,()=>SwitchReport(bank),enabled:watch.CanObserve(bank),active:watchPov==bank);
             }
-            Lens(RidgeWatch.All,8,148,Shortcut(RidgeKey.FullMap),"Full map");
-            Lens(0,156,110,Shortcut(RidgeKey.WestView),SeatName(0));
-            Lens(1,266,110,Shortcut(RidgeKey.EastView),SeatName(1));
+            if(watch.SeatCount==RidgeCapacity.PairedSeats)
+            {
+                Lens(RidgeWatch.All,8,148,Shortcut(RidgeKey.FullMap),"Full map");
+                Lens(0,156,110,Shortcut(RidgeKey.WestView),SeatName(0));
+                Lens(1,266,110,Shortcut(RidgeKey.EastView),SeatName(1));
+            }
+            else
+            {
+                Lens(RidgeWatch.All,8,80,Shortcut(RidgeKey.FullMap),"All");
+                float width=(pov.width-96)/watch.SeatCount;
+                for(int i=0;i<watch.SeatCount;++i)
+                {
+                    int seat=i;
+                    ui.Button(new Rect(left+88+i*width,y-18,width-1,45),SeatName(seat),()=>SwitchReport(seat),
+                        enabled:watch.CanObserve(seat),active:watchPov==seat,size:14);
+                }
+            }
 
             int speed=watch.SpeedTenths;
             ui.Text(new Rect(playback.x+12,playback.y+2,96,24),"Requested",15,Quiet);
@@ -277,15 +296,17 @@ namespace Crossing
             ui.Fill(new Rect(RailLeft+fill-6,y-13,12,26),White);
             ui.Block(new Rect(RailLeft-17,y-23,RailWidth+34,46),()=>{sliding=true; DragWatch(ui.PressPoint.x);});
             StepSpeed(1011,1,"+",speed<RidgeWatch.Maximum);
+            bool review=watch.Reviewing || watch.ReviewPending;
             if(watch.Playback) DrawTimeline(left,ui.H-176);
+            else if(review) DrawReview(left,ui.H-176);
             if(watchNote.Length!=0 && Time.unscaledTime<watchNoteUntil) survey=watchNote;
             if(survey!=null)
             {
-                var tip=new Rect(left,ui.H-(watch.Playback ? 214 : 135),1066,32);
+                var tip=new Rect(left,ui.H-(watch.Playback || review ? 214 : 135),1066,32);
                 ui.Surface(tip);
                 ui.Fit(tip,survey,16,White,align:TextAnchor.MiddleCenter);
             }
-            if(!watch.Playback) DrawLiveIssue(v);
+            if(!watch.Playback && !review) DrawLiveIssue(v);
         }
 
         private void DrawLiveIssue(DuelView v)
@@ -293,6 +314,8 @@ namespace Crossing
             // Below the left header, clear of the inset and both speed rails.
             if (library!=null && !watch!.Finished) IssueButtons(FieldMargin,HeaderY+HeaderHeight+8,v);
             if (issueDraft!=null) DrawIssue(issueDraft);
+            else if(watch!.CanReview)
+                ui.Button(new Rect(FieldMargin,HeaderY+HeaderHeight+58,134,41),"Review match",()=>InspectLive(false),size:14);
         }
     }
 }

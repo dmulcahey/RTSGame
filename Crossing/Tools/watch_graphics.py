@@ -1,11 +1,12 @@
 """Validate the real offscreen player after Unity exits."""
 from collections import Counter
+from contextlib import nullcontext
 import csv
 from functools import lru_cache
 from heapq import heappop, heappush
 from itertools import groupby, islice, zip_longest
 import json
-from math import isfinite
+from math import isfinite, ulp
 import re
 from statistics import median
 
@@ -59,6 +60,43 @@ def retained(folder, log, identity):
     return runtime(log, case.get("graphics"), backend)["features"]
 
 
+# Each successful submission publishes one pose and one sweep per input slot.
+# Separate the two native input tables from indirect outputs and callback reads.
+RESIDENT_COUNTERS = ("Frames Enrolled NativeSelections NativeMirrors ReleasedMirrors NativeRows NativeDirtyRows "
+                     "DensePublishes DenseExtraRows SparsePublishes StablePublishes DirtyRanges "
+                     "BytesCopied BytesUploaded BytesRead Interpolated Readbacks Fences Waits "
+                     "TailMarkers LateInvalidations PositionMismatches VerifiedPositions").split()
+
+
+def residency(row, previous=None):
+    """Admit work from this interval only. A retained mirror can span several cycles."""
+    for item in (row,) if previous is None else (previous, row):
+        require(all(type(item.get(k)) is int and 0 <= item[k] < 2**63 for k in RESIDENT_COUNTERS),
+                "Missing or inconsistent Metal residency counters")
+    delta = {k: row[k] - (previous[k] if previous is not None else 0) for k in RESIDENT_COUNTERS}
+    require(min(delta.values()) >= 0, "Metal residency counters moved backwards")
+    frames = delta["Frames"]
+    rows = delta["NativeRows"]
+    tables = delta["DensePublishes"] + delta["SparsePublishes"] + delta["StablePublishes"]
+    require(0 <= row["ReleasedMirrors"] <= row["NativeMirrors"]
+            and delta["NativeDirtyRows"] + delta["DenseExtraRows"] <= rows
+            and 2 * delta["Enrolled"] <= rows <= 2 * delta["NativeSelections"]
+            and tables == 2 * frames and rows % 2 == 0
+            and delta["Interpolated"] <= delta["Enrolled"] and row["PositionMismatches"] == 0,
+            "Inconsistent native walker publication")
+    if frames:
+        require(row["NativeMirrors"] > 0 and delta["Enrolled"] >= frames
+                and delta["Readbacks"] + delta["Fences"] >= frames,
+                "Missing Metal storage or completion markers")
+    if delta["NativeDirtyRows"]:
+        require(min(delta[k] for k in ("DirtyRanges", "BytesUploaded", "BytesCopied")) > 0,
+                "Unaccounted Metal row transfers")
+    if row["Mode"] in ("verify", "omit"):
+        require(rows > 0 and 2 * delta["VerifiedPositions"] == rows,
+                "Missing GPU position verification")
+    return delta
+
+
 def witness(data, mode):
     require(isinstance(data, dict) and data.get("Mode") == mode, "Unexpected Metal submission path")
     def read(key):
@@ -80,6 +118,7 @@ def witness(data, mode):
         if read("MirrorRendered"):
             require(data.get("MirrorCamera") and data["MainCamera"] != data["MirrorCamera"],
                     "Duplicate walker camera identity")
+        residency(data)
     return data
 
 
@@ -242,9 +281,181 @@ class _TaggedBuffers:
             self.distinct += 1
 
 
+FRAME_COLUMNS = ("ticket,cycle,i,frame,edge,tick,cameras,order,result,status,error,unityQueue,buffer,registry,"
+                 "issued,event,gpuStart,gpuEnd,complete,probe,firstTick,lastTick,anchorGpu,anchorCpu,anchorLowNs,"
+                 "anchorHighNs,witness,signpost,setPass,allocated,memory").split(",")
+FRAME_SCOPE = "Watch update through end of frame on Unity Metal queue"
+PROBE_FAILURES = {-1: "stage sampling unavailable", -2: "timestamp counter absent",
+                  -3: "counter allocation failed", -4: "event or witness allocation failed",
+                  -5: "blit encoder unavailable", -6: "counter resolve failed",
+                  -7: "invalid GPU timestamp", -8: "counter read failed"}
+
+
+def _mach_quantum(clock, start, end):
+    """Use a host step only on a proved common timestamp grid.
+
+    Seconds from the command buffer and integer nanoseconds from the blit
+    can be adjacent Mach samples. A nanosecond field does not give the
+    resolution. Keep independent Metal timebases on the paired calibration.
+    """
+    if clock is None:
+        return 0.
+    require(isinstance(clock, dict) and isinstance(clock.get("implementation"), str)
+            and type(clock.get("resolution")) is float and isfinite(clock["resolution"])
+            and 1e-9 <= clock["resolution"] < 1, "Invalid recorded host clock")
+    if clock["implementation"] != "mach_absolute_time()":
+        return 0.
+    step = clock["resolution"]
+    hz = round(1 / step)
+    if abs(step - 1 / hz) > ulp(step):
+        return 0.
+    for edge in (start, end):
+        if not edge["anchorLowNs"] <= edge["anchorCpu"] == edge["anchorGpu"] <= edge["anchorHighNs"]:
+            return 0.
+        for key in ("anchorLowNs", "anchorHighNs", "anchorGpu", "firstTick", "lastTick"):
+            ns = edge[key]
+            # Invert the floor conversion to integer nanoseconds exactly.
+            if ((ns * hz + 10**9 - 1) // 10**9) * 10**9 // hz != ns:
+                return 0.
+        for key in ("gpuStart", "gpuEnd"):
+            stamp = edge[key]
+            if abs(stamp - round(stamp * hz) / hz) > ulp(stamp):
+                return 0.
+    return step
+
+
+class _QueueFrames:
+    """An ordered GPU clock for the complete Watch render. Never sum tagged durations."""
+
+    def __init__(self, stream, info, clock):
+        self.clock = clock
+        self.shared = 0
+        self.rows = csv.DictReader(stream)
+        require(self.rows.fieldnames == FRAME_COLUMNS and info.get("frameScope") == FRAME_SCOPE and
+                type(info.get("frameEdges")) is int and info["frameEdges"] == 2 * info["polls"],
+                "Incomplete Watch frame clock contract")
+        self.count = self.measured = self.valid = self.cameras = 0
+        self.last = self.last_event = self.signposts = 0
+        self.gaps = Counter()
+        self.counters = {n: 0 for n in ("setPass", "allocated", "memory")}
+        self.total = self.maximum = self.uncertainty = self.brackets = 0.
+        self.minimum = None
+
+    def _edge(self, cycle, poll, frame, tick, end, order, registry):
+        source = next(self.rows, None)
+        require(source and None not in source and all(source.values()), "Missing Watch frame edge")
+        row = {k: float(v) if k in CLOCK_TIMES else int(v) for k, v in source.items()}
+        ticket = 2 * self.count + self.cameras + 1 + int(end)
+        require((row["cycle"], row["i"], row["frame"], row["tick"], row["edge"], row["order"],
+                 row["ticket"], row["cameras"]) ==
+                (cycle, poll, frame, tick if end else -1, 5 if end else 4, order, ticket, self.cameras),
+                "Stale or partial Watch frame association")
+        require(row["registry"] == registry and row["buffer"] > 0 and row["unityQueue"] == 1 and
+                (row["result"], row["status"], row["error"]) == (1, 4, 0) and
+                all(isfinite(row[k]) for k in CLOCK_TIMES) and
+                0 < row["issued"] <= row["event"] <= row["gpuStart"] < row["gpuEnd"] <= row["complete"]
+                and row["event"] >= self.last_event, "Unproved Watch frame completion")
+        self.last_event = row["event"]
+        require(0 <= row["signpost"] < 2**64, "Invalid Watch signpost")
+        self.signposts += row["signpost"] != 0
+        if end and cycle:
+            for key in self.counters:
+                require(row[key] >= -1, "Invalid profiler reading")
+                self.counters[key] += row[key] >= 0
+        code = row["probe"]
+        if code != 1:
+            require(code in PROBE_FAILURES, "Unknown Watch frame probe")
+            self.gaps[PROBE_FAILURES[code]] += 1
+            return row
+        require(row["witness"] == (1 + ticket % 255) * 0x01010101 and
+                0 < row["firstTick"] <= row["lastTick"] < 2**64 - 1 and
+                row["firstTick"] > self.last, "Missing or stale GPU frame witness")
+        self.last = row["lastTick"]
+        require(0 < row["anchorLowNs"] <= row["anchorHighNs"] and
+                0 < row["anchorCpu"] < 2**64 - 1 and 0 < row["anchorGpu"] < 2**64 - 1 and
+                (row["anchorGpu"] >= row["lastTick"] and row["anchorLowNs"] >= row["complete"] * 1e9 - 1
+                 if end else row["anchorGpu"] <= row["firstTick"] and
+                 row["event"] * 1e9 - 1 <= row["anchorLowNs"] <= row["anchorHighNs"] <= row["gpuStart"] * 1e9 + 1),
+                "Unbounded Watch frame calibration")
+        return row
+
+    def observe(self, cycle, poll, frame, tick, pair):
+        start = self._edge(cycle, poll, frame, tick, False, 0, pair[0]["registry"])
+        self.cameras += len(pair)
+        order = int("".join("1" if row["camera"] == "primary" else "2" for row in pair[::2]))
+        end = self._edge(cycle, poll, frame, tick, True, order, pair[0]["registry"])
+        require(all(start["issued"] <= row["issued"] <= end["issued"] and
+                    start["event"] <= row["event"] <= end["event"] for row in pair),
+                "Camera outside Watch frame boundary")
+        self.count += 1
+        self.measured += cycle > 0
+        if start["probe"] != 1 or end["probe"] != 1:
+            return
+        # Metal timestamps are device ticks. Two paired samples bound exactly
+        # this frame. Use uptime brackets around sampleTimestamps rather than
+        # assuming either a nanosecond GPU clock or a CPU Mach timebase.
+        ticks = end["anchorGpu"] - start["anchorGpu"]
+        low = end["anchorLowNs"] - start["anchorHighNs"]
+        high = end["anchorHighNs"] - start["anchorLowNs"]
+        require(ticks > 0 and 0 < low <= high and end["anchorCpu"] > start["anchorCpu"],
+                "Invalid Watch frame calibration span")
+        scale = (low + high) / (2e6 * ticks)
+        # A fresh serial is insufficient: it must be possible to place both
+        # samples in the independently completed command buffer, allowing
+        # the calibration bracket and one timestamp quantum.
+        def bounds(stamp):
+            part = (stamp - start["anchorGpu"]) / ticks
+            return tuple(((1 - part) * start[key] + part * end[key]) / 1e9
+                         for key in ("anchorLowNs", "anchorHighNs"))
+        host_step = _mach_quantum(self.clock, start, end)
+        self.shared += bool(host_step)
+        quantum = max(scale / 1000., host_step)
+        for edge in (start, end):
+            if host_step:
+                # Compare the native ticks directly. Interpolation in absolute
+                # seconds can move an exact one-step boundary by a double ULP.
+                hz = round(1 / host_step)
+                first = (edge["firstTick"] * hz + 10**9 - 1) // 10**9
+                last = (edge["lastTick"] * hz + 10**9 - 1) // 10**9
+                inside = round(edge["gpuStart"] * hz) <= first + 1 and round(edge["gpuEnd"] * hz) >= last - 1
+            else:
+                inside = (edge["gpuStart"] <= bounds(edge["firstTick"])[1] + quantum and
+                          edge["gpuEnd"] >= bounds(edge["lastTick"])[0] - quantum)
+            require(inside, "Watch GPU counter outside its completed buffer")
+        begin = bounds(start["lastTick"])[0] - quantum
+        finish = bounds(end["firstTick"])[1] + quantum
+        require(all(r["gpuEnd"] >= begin and r["gpuStart"] <= finish for r in pair),
+                "Stale camera buffer outside Watch frame")
+        elapsed = (end["firstTick"] - start["lastTick"]) * scale
+        require(elapsed > 0, "Nonpositive Watch frame GPU interval")
+        if cycle:
+            self.valid += 1
+            self.total += elapsed
+            self.maximum = max(self.maximum, elapsed)
+            self.minimum = elapsed if self.minimum is None else min(self.minimum, elapsed)
+            self.uncertainty = max(self.uncertainty, elapsed * (high - low) / (high + low) + 2e3 * host_step)
+            self.brackets += sum((r["lastTick"] - r["firstTick"]) * scale for r in (start, end))
+
+    def finish(self):
+        require(next(self.rows, None) is None and self.count and self.measured, "Extra or missing Watch frame")
+        complete = self.valid == self.measured and not self.gaps
+        return dict(scope=FRAME_SCOPE, status="verified" if complete else "inconclusive",
+                    completeFrames=self.valid, measuredFrames=self.measured, gaps=dict(self.gaps),
+                    hostClock=self.clock, commonClockFramesIncludingWarmup=self.shared,
+                    queueElapsedMs=dict(min=self.minimum, max=self.maximum, mean=self.total/self.valid,
+                                        total=self.total, maxCalibrationHalfWidthMs=self.uncertainty,
+                                        probeBlitsMs=self.brackets) if complete else None,
+                    includesIdle=True, includesSynchronization=True, gpuBusyMs=None, presentation="untested",
+                    profiler=dict(scope="latest observable at tail, source frame unknown", samples=self.counters),
+                    signposts=dict(emittedEdges=self.signposts, instrumentsCapture="untested"))
+
+
 def clock(folder, player, cycles):
     """Match each live Watch poll to its submitted camera pairs in bounded space."""
     info = json.loads(read(folder / "gpu-info.json"), object_pairs_hook=unique)
+    if "probeBegins" in info or "probeEnds" in info:
+        require(all(type(info.get(k)) is int and info[k] >= 0 for k in ("probeBegins", "probeEnds"))
+                and info["probeBegins"] == info["probeEnds"], "Unpaired reflection probe callbacks")
     counters = ("events", "polls", "mirrors", "failed", "pending", "ring", "renderWidth", "renderHeight")
     require(all(type(info.get(k)) is int and info[k] >= 0 for k in counters) and info["ring"] > 0 and
             info.get("requested") is True and info.get("sealedTrace") is True and info["failed"] == info["pending"] == 0,
@@ -276,8 +487,14 @@ def clock(folder, player, cycles):
     controls = []
     later = multi = measured_polls = 0
     completed = callback_lag = 0.
+    ledger = folder / "frame-gpu.csv"
+    require(not ledger.is_symlink() and (not ledger.exists() and info.get("frameEdges") == 0
+                                          if controlled else ledger.is_file()),
+            "Missing or unexpected Watch frame ledger")
     with (paths[0].open(encoding="utf-8-sig", newline="") as frames,
-          paths[1].open(encoding="utf-8-sig", newline="") as markers):
+          paths[1].open(encoding="utf-8-sig", newline="") as markers,
+          (nullcontext() if controlled else ledger.open(encoding="utf-8-sig", newline="")) as stream):
+        queue = None if controlled else _QueueFrames(stream, info, invocation.get("hostClock"))
         groups = groupby(_markers(csv.DictReader(markers), controlled), lambda r: (r["name"], r["stage"], r["i"], r["frame"]))
         for sample, group in zip_longest(measure.fresh_stamps(csv.DictReader(frames)), groups):
             require(sample is not None and group is not None, "Missing or unexpected Metal poll")
@@ -311,6 +528,8 @@ def clock(folder, player, cycles):
                 buffers.observe(r)
                 if cycle:
                     measured.observe(r)
+            if queue is not None:
+                queue.observe(cycle, poll, frame, int(row["tick"]), pair)
             for a, b in zip(pair[::2], pair[1::2], strict=True):
                 require((a["edge"], b["edge"]) == ("before", "after") and
                         all(a[k] == b[k] for k in ("camera", "width", "height")), "Unmatched Metal camera edges")
@@ -323,6 +542,7 @@ def clock(folder, player, cycles):
             shared += bool(previous & current)
             previous = current
             last_cycle, last_frame = cycle, frame
+        queue_result = queue.finish() if queue is not None else None
     require(last_cycle == cycles and events > 0 and (events, polls, mirrors) ==
             (info["events"], info["polls"], info["mirrors"]), "Incomplete Metal trace counts")
     buffers.advance(float("inf"))
@@ -333,7 +553,7 @@ def clock(folder, player, cycles):
     sample = dict(controlled=controlled, polls=measured_polls, distinctBuffers=None if ambiguous else measured.distinct,
                   unionMs=measured.union*1000, overlapMs=max(0., measured.sum-measured.union)*1000,
                   taggedMsPerPoll=None if controlled or ambiguous or not measured_polls else measured.union*1000/measured_polls)
-    return dict(events=events, polls=polls, cyclesIncludingWarmup=last_cycle+1, mirrors=mirrors,
+    return dict(probePairs=info.get("probeEnds"), queueFrames=queue_result, events=events, polls=polls, cyclesIncludingWarmup=last_cycle+1, mirrors=mirrors,
                 multipleBufferPolls=multi, repeatedIntervals=buffers.repeated,
                 callbacksPastNextPoll=later, maxCallbackLagMs=callback_lag*1000,
                 unityGpuEvidence=dict(unity), measured=sample,

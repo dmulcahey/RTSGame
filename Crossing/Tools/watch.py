@@ -390,6 +390,14 @@ def check_ordinary(folder, args, fields, seats, recordings):
     return rows
 
 
+def live_history(log):
+    checks = re.findall(r"^Live history verified held=(\d+) rewind=(\d+) live=(\d+) viewer=(\d+)$", log, re.M)
+    require(len(checks) == 1, "Missing or repeated live history control")
+    held, rewind, live, viewer = map(int, checks[0])
+    require(held == rewind + 1 and live > held and viewer == 0, "Incorrect historical perspective or stalled live simulation")
+    return dict(held=held, rewind=rewind, live=live, viewer=viewer)
+
+
 def live_result(folder, args, player):
     lines = (folder / "player.txt").read_text().splitlines()
     pairs = re.findall(r"\b(\w+)=(\S+)", "\n".join(lines))
@@ -418,6 +426,11 @@ def live_result(folder, args, player):
     trace = result["device"]["overrides"].get("CROSSING_GPU_TAGS")
     require(trace in (None, "0", "1"), "Invalid Metal trace request")
     files = ("gpu-info.json", "metal.csv")
+    if trace == "1" and "CROSSING_GPU_CONTROL" not in result["device"]["overrides"]:
+        files += ("frame-gpu.csv",)
+    else:
+        require(not (folder / "frame-gpu.csv").exists() and not (folder / "frame-gpu.csv").is_symlink(),
+                "Unexpected Watch frame ledger")
     for name in files:
         evidence = folder / name
         require(not evidence.is_symlink() and
@@ -425,6 +438,9 @@ def live_result(folder, args, player):
                 f"Missing or unexpected Metal trace file {name}")
     if trace == "1":
         result["taggedBuffers"] = watch_graphics.clock(folder, lines, args.cycles)
+        frame_clock = result["taggedBuffers"].pop("queueFrames", None)
+        if frame_clock is not None:
+            result["queueFrames"] = frame_clock
         raw.extend(files)
     result.update(player=lines, seats=seats, playerSha256=player, harness=harness())
     if args.record:
@@ -447,6 +463,7 @@ def live_result(folder, args, player):
     result["configurationComparison"]["inputs"] = inputs
     if args.verify_live_issues:
         log = (folder / "unity.log").read_text(errors="replace")
+        result["history"] = live_history(log)
         receipts = re.findall(r"^Live issue panel verified tick=(\d+) applied=(\d+) viewer=(-?\d+) "
                               r"test=(True|False) frames=(\d+) id=([a-f0-9]{32})$", log, re.M)
         require([(int(v), test == "True") for _, _, v, test, _, _ in receipts] ==
@@ -1030,6 +1047,12 @@ def harness():
 
 
 def batch(opts):
+    with isolation.output_producer("watch-batch", opts.output) as owner:
+        owner["result"] = _batch(opts)
+        return owner["result"]
+
+
+def _batch(opts):
     from scenario import atomic
     if not opts.retry and isolation._inherited():
         owner = isolation._authenticate()
@@ -1145,6 +1168,11 @@ def main():
     args = parse_case()
     if hasattr(args, "batch"):
         return batch(args)
+    with isolation.output_producer("watch", args.verify_sequence or args.output):
+        return _single(args)
+
+
+def _single(args):
     if args.verify_sequence:
         folder = Path(args.verify_sequence).resolve(strict=True)
         result = stops.recheck(folder, digest(Path(args.replay)))

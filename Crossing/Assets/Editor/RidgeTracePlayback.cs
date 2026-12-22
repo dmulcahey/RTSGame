@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using Unity.Collections;
 using UnityEngine;
 using UnityEditor;
 using Object = UnityEngine.Object;
@@ -11,7 +12,7 @@ namespace Crossing.Editor
         readonly GameObject parent = new GameObject("Ridge trace technical check") { layer = 8 };
         readonly RenderTexture target = new RenderTexture(256,256,24,RenderTextureFormat.ARGB32);
         readonly Texture2D colors = new Texture2D(256,256,TextureFormat.RGBA32,false);
-        readonly RidgeTraceSample[] samples = new RidgeTraceSample[RidgeEffects.TracePool.BatchLimit];
+        NativeArray<RidgeTraceSample> samples = new(RidgeEffects.TracePool.BatchLimit, Allocator.Persistent);
         readonly Bounds box = new Bounds(Vector3.zero,new Vector3(5,3,1));
         // The lens covers y = [-4, 4]. Include the offscreen prefix and the
         // visible last slot in the published world bounds during reactivation.
@@ -129,6 +130,7 @@ namespace Crossing.Editor
         {
             EditorApplication.update -= Next;
             sink?.Dispose();
+            if (samples.IsCreated) samples.Dispose();
             lens.targetTexture=null;
             Object.DestroyImmediate(parent);
             target.Release();

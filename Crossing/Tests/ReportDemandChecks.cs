@@ -11,6 +11,7 @@ internal static partial class NetworkChecks
     internal static void ReportDemandChecks()
     {
         PrivateRows();
+        IncrementalReports();
         StalledSeat();
         LostGrant();
         QueuedGrant();
@@ -52,7 +53,7 @@ internal static partial class NetworkChecks
         }
         public override void Return(byte[] array,bool clearArray=false)
         {
-            Require(clearArray,"uncleared private marks returned to pool");
+            Require(clearArray,"uncleared private bytes returned to pool");
             Array.Clear(array,0,array.Length);
             Returned++;
         }
@@ -75,12 +76,15 @@ internal static partial class NetworkChecks
             var report=cut.View(seat);
             Require(writer.Send(report,cut.Number),"immutable private handoff rejected");
             Sent(writer,++revision);
-            Require(writer.SightingVisits==(visits<0 ? report.Units.Length : visits),
-                $"sighting work {writer.SightingVisits} at {cut.Number}, expected {visits}");
+            Require(writer.EncodedRows==(visits<0 ? report.Units.Length : visits),
+                $"actor work {writer.EncodedRows} at {cut.Number}, expected {visits}");
+            long start=oracle.Length;
             DuelTransport.WriteReport(direct,writer.Epoch,revision,report,Array.Empty<BattleEvent>(),0,
                 Array.Empty<(long,RidgeOrderResult)>());
+            Require(writer.EncodedBytes+writer.CopiedBytes+writer.SharedBytes==oracle.Length-start &&
+                (visits!=0 || writer.SharedBytes>0 && writer.CopiedBytes==0),"duplicated or missing body bytes");
             Require(stream.Length==oracle.Length && stream.GetBuffer().AsSpan(0,(int)stream.Length)
-                .SequenceEqual(oracle.GetBuffer().AsSpan(0,(int)oracle.Length)),"private mark bytes or length changed");
+                .SequenceEqual(oracle.GetBuffer().AsSpan(0,(int)oracle.Length)),"private report bytes or length changed");
             return report;
         }
 
@@ -114,36 +118,42 @@ internal static partial class NetworkChecks
             var recovery=publish(1<<seat);
             var recovered=Deliver(recovery,-1);
             var pool=new MarkPool();
-            using (var marks=new DuelTransport.SightingRows(pool))
+            using var retained=new ReportChanges();
+            using (var body=new DuelTransport.ReportBody(pool))
             {
-                using var sink=new BinaryWriter(Stream.Null);
-                marks.Write(sink,writer.Epoch,start.Number,first);
+                var events=Array.Empty<BattleEvent>();
+                var none=Array.Empty<(long,RidgeOrderResult)>();
+                body.Build(writer.Epoch,1,first,events,0,none,start.Number);
                 bool closedForWrites=false;
-                try { _=((IBufferWriter<byte>)marks).GetMemory(1); }
+                try { _=((IBufferWriter<byte>)body).GetMemory(1); }
                 catch (InvalidDataException) { closedForWrites=true; }
-                Require(closedForWrites,"mutable sighting storage escaped the writer");
+                Require(closedForWrites,"mutable report storage escaped the writer");
                 void Reject(int epoch,long number,DuelView view)
                 {
-                    try { marks.Write(sink,epoch,number,view); }
+                    try { body.Build(epoch,2,view,events,0,none,number); }
                     catch (InvalidDataException) { return; }
-                    throw new InvalidOperationException("foreign or stale mark reference");
+                    throw new InvalidOperationException("foreign or stale report reference");
                 }
                 Reject(writer.Epoch,start.Number,first);
                 Reject(writer.Epoch,skipped.Number,foreign);
                 Reject(writer.Epoch==1 ? 2 : 1,quiet.Number,quiet.View(seat));
-                using var closed=new MemoryStream();
-                using var failed=new BinaryWriter(closed);
-                closed.Dispose();
+                // A malformed final reply fails after the shared actor pages
+                // were borrowed. Neither directory may survive this failure.
+                var bad=new RidgeOrderResult(first.Tick,ally,0,RidgeOrderStage.Refused,RidgeReason.Unavailable);
                 bool stopped=false;
-                try { marks.Write(failed,writer.Epoch,quiet.Number,quiet.View(seat)); }
-                catch (ObjectDisposedException) { stopped=true; }
-                Require(stopped && pool.Rented>0 && pool.Returned==pool.Rented,"failed mark write retained a lease");
-                marks.Write(sink,writer.Epoch,quiet.Number,quiet.View(seat));
-                Require(marks.Dense,"abandoned bytes reused as a baseline");
-                marks.Write(sink,writer.Epoch,recovery.Number,recovered);
-                Require(marks.Dense,"skipped generation silently reused stale bytes");
+                try { body.Build(writer.Epoch,2,quiet.View(seat),events,1,new[]{(1L,bad)},quiet.Number); }
+                catch (InvalidDataException) { stopped=true; }
+                Require(stopped && pool.Rented>0 && pool.Returned==pool.Rented,"failed report retained a lease");
+                body.Build(writer.Epoch,2,quiet.View(seat),events,0,none,quiet.Number);
+                Require(body.Dense,"abandoned bytes reused as a baseline");
+                var image=body.Build(writer.Epoch,3,recovered,events,0,none,recovery.Number);
+                Require(body.Dense,"skipped generation silently reused stale bytes");
+                using var packed=new MemoryStream();
+                retained.Select(image,packed,writer.Epoch,seat,3,0,true);
             }
-            Require(pool.Returned==pool.Rented,"private mark lease survived writer shutdown");
+            Require(pool.Returned<pool.Rented,"writer shutdown released a retained baseline");
+            retained.Revoke();
+            Require(pool.Returned==pool.Rented,"private page lease survived history revocation");
             game.StageObservedTransfer(seat,id);
             var owned=publish(1<<seat);
             var converted=Deliver(owned,-1);
@@ -165,7 +175,86 @@ internal static partial class NetworkChecks
         }
         Require(prior!=null && !prior.InPlay(ally) && prior.Controls(seat) && prior.ReportedContact(id)?.Seat==seat &&
             stream.Position==stream.Length && writer.Failure.Length==0,"private receiver or retirement mismatch");
-        Console.WriteLine("PASS private marks cold, quiet, one changed row, missed generation, transfer, revoke and failed lease");
+        Console.WriteLine("PASS private body cold, quiet, one changed row, missed generation, transfer, revoke and failed lease");
+    }
+
+    private static void IncrementalReports()
+    {
+        var game=DuelChecks.DemandRoster();
+        int id=game.StageObservedTransfer(0);
+        var publish=game.NetworkPublisher();
+        var writer=new DuelHost.ViewWriter();
+        var policy=new ReportPolicy(ReportPolicy.DefaultDepth,ReportPolicy.FullPercent);
+        var rx=new DuelTransport.Receiver(policy);
+        var control=new DuelTransport.Receiver();
+        DuelView? directView=null;
+        using var stream=new MemoryStream();
+        writer.Start(stream,true,policy);
+        DuelView? prior=null;
+        long revision=0;
+        int pos=0,lastSize=0;
+
+        byte[] Full(DuelView view)
+        {
+            using var output=new MemoryStream();
+            using var direct=new BinaryWriter(output);
+            DuelTransport.WriteReport(direct,writer.Epoch,revision,view,Array.Empty<BattleEvent>(),0,
+                Array.Empty<(long,RidgeOrderResult)>());
+            return output.ToArray();
+        }
+
+        DuelView Deliver(bool delta,int visits,int resize=0,bool acknowledge=true)
+        {
+            var view=Offer(writer,game,0,publish) ?? throw new InvalidOperationException("missing private demand");
+            Sent(writer,++revision);
+            int count=checked((int)stream.Length-pos);
+            using var input=new BinaryReader(new MemoryStream(stream.GetBuffer(),pos,count,false));
+            pos+=count;
+            byte tag=input.ReadByte();
+            Require((tag==DuelTransport.Changes)==delta && writer.EncodedRows==(visits<0 ? view.Units.Length : visits),
+                $"unexpected report {revision} tag {tag}, actor work {writer.EncodedRows}");
+            var decoded=tag switch
+            {
+                DuelTransport.Gzip=>rx.Unpack(input,prior,out _),
+                DuelTransport.Changes=>rx.Update(input,prior),
+                _=>throw new InvalidDataException("expected a recoverable private frame")
+            } ?? throw new InvalidDataException("missing retained page");
+            byte[] raw=Full(view);
+            using var plain=new BinaryReader(new MemoryStream(raw,false));
+            Require(plain.ReadByte()==DuelTransport.Report,"independent frame tag");
+            directView=control.Read(plain,directView,out _);
+            Require(Full(directView).SequenceEqual(Full(decoded)) && input.BaseStream.Position==count &&
+                writer.EncodedBytes+writer.CopiedBytes+writer.SharedBytes==raw.Length &&
+                (lastSize==0 || raw.Length-lastSize==resize),"incorrect private body or length");
+            if(delta && visits==0)
+                Require(writer.CopiedBytes==0 && writer.SkippedBytes>0 && writer.ComparedBytes<raw.Length &&
+                    writer.SharedBytes==writer.SkippedBytes,"unchanged actor body traversed again");
+            if(acknowledge) Require(rx.Acknowledge==revision && writer.Acknowledge(revision),"acknowledgement lost");
+            prior=decoded;
+            lastSize=raw.Length;
+            return decoded;
+        }
+
+        try
+        {
+            var first=Deliver(false,-1);
+            Deliver(true,0,acknowledge:false);
+            Console.WriteLine($"Quiet network cut encoded {writer.EncodedBytes} of {lastSize} bytes, " +
+                $"shared {writer.SharedBytes}, compared {writer.ComparedBytes}, skipped {writer.SkippedBytes}");
+            var actor=first.ReportedContact(id)!;
+            game.StageProjection(id,true,actor.Heading==0 ? 1 : 0);
+            Deliver(true,1); // still using the first acknowledged body
+            game.StageProjection(id,false,1);
+            Deliver(true,1,DirectiveCodec.Size);
+            Require(game.Apply(0,new Directive(Maneuver.Stop,id)),"stop failed to clear queued order");
+            Deliver(true,1,-DirectiveCodec.Size);
+            Require(writer.Acknowledge(0) && writer.Acknowledge(revision) && writer.Acknowledged==0,
+                "late pulse undid a recovery request");
+            Deliver(false,0);
+            Deliver(true,0);
+        }
+        finally { writer.Complete(); }
+        Require(writer.Failure.Length==0,"sparse delivery failed");
     }
 
     private static void StalledSeat()
@@ -313,6 +402,7 @@ internal static partial class NetworkChecks
             Sent(writer,1);
             Require(writer.Acknowledge(1) && Offer(writer,game,seat,publish)!=null,"lost deferred authorization cut");
             Sent(writer,2);
+            Require(writer.SharedBytes==0 && writer.SkippedBytes==0,"revocation retained an old page");
             Require(writer.Acknowledge(1) && Offer(writer,game,seat,publish)!=null,"late acknowledgement refused");
             Sent(writer,3);
             Require(writer.Acknowledge(3) && Offer(writer,game,seat,publish)!=null,"missing post-cut reference");

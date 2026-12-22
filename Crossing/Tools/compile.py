@@ -342,6 +342,11 @@ def main(argv=None):
     cli.add_argument('--source', type=source, action='append', default=[], help='extra Unity source, e.g. Client=fixture.cs')
     args = cli.parse_args(argv)
     project = args.project.resolve(strict=True)
+    with isolation.producer('preflight', project):
+        return _compile(args, cli, project)
+
+
+def _compile(args, cli, project):
     targets = args.target or ['all']
     if len(set(targets)) != len(targets) or ('all' in targets and len(targets) != 1):
         cli.error('Duplicate compilation target')

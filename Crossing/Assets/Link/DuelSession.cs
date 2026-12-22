@@ -14,11 +14,12 @@ namespace Crossing
         // Startup and save requests use only the launching process's pipes.
         // A player invite grants no access to this channel.
         internal const string LibraryPipe = "CROSSING_MATCH_PIPE";
+        internal const string DeveloperRecordingDirectory = "CROSSING_RECORD_DIR";
         internal const int LibraryPipeVersion = 3;
         internal const byte SaveRequest = 1, IssueRequest = 2;
         internal const string RecordingLow = "RECORDING_LOW", RecordingStopped = "RECORDING_STOPPED",
             ReplayUnavailable = "REPLAY_UNAVAILABLE";
-        private readonly bool localLibrary, restoring;
+        private readonly bool localLibrary, restoring, drainingReplay;
         private readonly object state = new object();
         private volatile Task? save;
         private volatile string saveStatus = "";
@@ -56,6 +57,7 @@ namespace Crossing
             if (map != Arena.Ridge) throw new ArgumentOutOfRangeException(nameof(map));
             this.solo = solo;
             localLibrary = library != null;
+            drainingReplay=localLibrary || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(DeveloperRecordingDirectory));
             restoring = resumeId != null;
             if (practiceTick < -1 || practiceApplied < -1 || (practiceApplied >= 0 && practiceTick < 0) ||
                 (practiceTick >= 0 && !restoring) || (restoring && (!solo || !localLibrary || string.IsNullOrEmpty(resumeId))))
@@ -242,7 +244,7 @@ namespace Crossing
         private void StopHost()
         {
             if (host == null) return;
-            if (!host.Stop(Link == null ? 0 : localLibrary ? 2000 : 250))
+            if (!host.Stop(Link == null ? 0 : drainingReplay ? 2000 : 250))
                 throw new TimeoutException("Match server did not exit.");
         }
     }

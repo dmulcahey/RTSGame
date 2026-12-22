@@ -953,10 +953,15 @@ namespace Crossing
             if(all && site.Type==0 && !AssignedSeam(node) ||
                 opening && site.Seat!=BankOf(seat)) return -1;
             observed=all || SeesPoint(seat,site.X,site.Y,sight);
-            if(observed) return remaining[node];
-            if(site.Seat!=BankOf(seat) || layout.CoastNode(node)) return -1;
-            return layout.Active(Config,node) && (site.Type!=0 ||
-                node==RidgeLayout.HomeNode(homePads[seat])) ? layout.Deposit(Config,node) : 0;
+            return observed ? remaining[node] : UnseenSeam(layout,Config,node,BankOf(seat),homePads[seat]);
+        }
+
+        private static int UnseenSeam(RidgeMap layout,RidgeConfig rules,int node,int bank,int pad)
+        {
+            var site=layout.Site(node);
+            if(site.Seat!=bank || layout.CoastNode(node)) return -1;
+            return layout.Active(rules,node) && (site.Type!=0 ||
+                node==RidgeLayout.HomeNode(pad)) ? layout.Deposit(rules,node) : 0;
         }
 
         // A dirty or dependent row is compared exactly before any viewer
@@ -1217,6 +1222,13 @@ namespace Crossing
                 return true;
             }
 
+            internal GroundSurvey((CampusReport,int)[] homes,int[] amounts,ulong seen,RidgeFeature[] details,
+                RidgePassage[] spans,RidgeMap terrain,Resident[] residents,Wreck[] wrecks)
+            {
+                Homes=homes; this.amounts=amounts; observed=seen; features=details; passages=spans;
+                this.terrain=terrain; this.residents=residents; this.wrecks=wrecks;
+            }
+
             internal GroundSurvey(Duel game,int seat,bool all,bool opening,MapSight sight)
             {
                 terrain=game.layout;
@@ -1297,13 +1309,15 @@ namespace Crossing
                 internal long SightScratchBytes,DeltaScratchBytes,SpecialSites,ClinicPlans,GridRequests,Rooms,GuestChecks;
                 internal int Ledgers,Lenses,Surveys;
                 internal long ActorPages,KnowledgePages,SelectionPages,PageBytes,ScratchBytes;
+                internal long CuePages,CueBytes,SwitchRows,SwitchTests,SwitchBytes;
+                internal int Deferred;
                 internal bool WorldDense;
                 internal int Reports,Dense;
                 // The first four terms count actor page work. Grid sites,
                 // housed actors and candidate observer rows are additional
                 // traversals, not new actors or extra normalizations.
                 internal long ActorVisits => WorldVisits+KnowledgeVisits+DisclosureVisits+SelectionVisits+
-                    Refresh.ActorVisits+Projection.ActorVisits+GridSites+SpecialSites+BuilderRows+HostRows+ResidentRows;
+                    Refresh.ActorVisits+Projection.ActorVisits+GridSites+SpecialSites+BuilderRows+HostRows+ResidentRows+SwitchRows;
                 // LedgerDepots is included in Projection.LinkRows. Observer
                 // candidates and probes are the projection subset, not sums
                 // over the separate authority refresh.
@@ -1450,6 +1464,8 @@ namespace Crossing
             {
                 internal readonly ulong Version,Members,Foreign;
                 internal readonly (long Serial,int Since,int After)[]? Marks;
+                internal Knowledge(ulong version,ulong members,ulong foreign,(long,int,int)[]? marks)
+                { Version=version; Members=members; Foreign=foreign; Marks=marks; }
                 internal Knowledge(ulong version,ulong members,ulong foreign,ReadOnlySpan<(long,int,int)> marks,
                     in Knowledge old)
                 {
@@ -1461,6 +1477,347 @@ namespace Crossing
                 }
             }
 
+            // The writer records one set of physical and remembered facts.
+            // No inactive viewer tests the ground, builds a survey, gathers
+            // observers or traverses a roster. A later switch borrows only
+            // these facts and the immutable presentation pages of this cut.
+            private sealed class SwitchFacts
+            {
+                internal readonly Knowledge[][] Pages;
+                internal readonly ReportRows<BattleEvent>[] Events;
+                internal readonly RidgeExploration?[] Land;
+                internal readonly int[] Serial;
+                internal readonly long CueBytes,CuePages;
+                internal readonly List<(int Rank,int X,int Y,Contact.Exposure Values)>? Jobs;
+                private readonly List<(int Rank,BuilderFact Fact)>? crews;
+                internal readonly RidgeMap Map,Physical;
+                internal readonly RidgeMap[] Routes;
+                internal readonly CampusReport[] Works;
+                internal readonly int[] Fit,Pads,Discovered,Remaining,Damage;
+                internal readonly bool[] Linked;
+                private readonly int[,] witnessed;
+                private readonly RidgePassage?[,] remembered;
+                private readonly RidgePassage[] spans,original;
+                private readonly ulong present,unassigned;
+                private readonly Wreck[] wrecks;
+                private readonly Resident[] residents;
+                private readonly int[]? hosts;
+                internal readonly bool Opening;
+
+                internal SwitchFacts(Duel game,WorldGeneration world,SwitchFacts? prior,
+                    List<int>? active,List<Unit>? builders,SurveyCost cost)
+                {
+                    int seats=game.SeatCount;
+                    var index=game.dependencies.Knowledge!.Grid;
+                    ref var work=ref world.work;
+                    Pages=new Knowledge[seats][];
+                    Events=new ReportRows<BattleEvent>[seats+1];
+                    Serial=new int[seats+1];
+                    Land=new RidgeExploration?[seats];
+                    Fit=new int[seats]; Linked=new bool[seats]; Routes=new RidgeMap[seats];
+                    for(int i=0;i<Events.Length;i++)
+                    {
+                        Events[i]=game.audience![i].Snapshot();
+                        Serial[i]=game.WatchSerial(i-1);
+                    }
+                    for(int i=0;i<seats;i++)
+                    {
+                        var viewer=game.sightings![i]!;
+                        Land[i]=viewer.Explored;
+                        Fit[i]=game.study[i].Fit;
+                        Linked[i]=game.study[i].Linked && world.ledgers[i].Ready;
+                        Routes[i]=game.TravelFor(i);
+                        var old=prior?.Pages[i];
+                        int length=world.pages.Length;
+                        var pages=old!=null && old.Length==length ? old : new Knowledge[length];
+                        for(int p=0;p<length;p++)
+                        {
+                            ulong version=viewer.Page(p);
+                            if(old!=null && p<old.Length && old[p].Version==version)
+                            {
+                                if(pages!=old)
+                                {
+                                    pages[p]=old[p];
+                                    work.PageBytes+=3*sizeof(ulong)+IntPtr.Size;
+                                }
+                                continue;
+                            }
+                            if(pages==old)
+                            {
+                                pages=(Knowledge[])pages.Clone();
+                                work.PageBytes+=(long)length*(3*sizeof(ulong)+IntPtr.Size);
+                            }
+                            ulong members=viewer.Members(p),foreign=members&~index.PublicationOwners(i,p);
+                            pages[p]=new Knowledge(version,members,foreign,foreign==0 ? null :
+                                viewer.FreezeCues(game,p,ref work.DisclosureVisits));
+                            work.KnowledgePages++;
+                            work.PageBytes+=3*sizeof(ulong)+IntPtr.Size;
+                        }
+                        Pages[i]=pages;
+                        CuePages+=viewer.CopiedCuePages;
+                        CueBytes+=viewer.CopiedCueBytes;
+                    }
+                    work.CuePages=CuePages-(prior?.CuePages??0);
+                    work.CueBytes=CueBytes-(prior?.CueBytes??0);
+                    Map=game.layout;
+                    Physical=game.CurrentPassages;
+                    Opening=Map.FreePlacement && !game.BothReady;
+                    Works=(CampusReport[])game.works.Clone();
+                    Pads=(int[])game.homePads.Clone();
+                    Discovered=(int[])game.discovered.Clone();
+                    Damage=(int[])game.siteHits.Clone();
+                    Remaining=(int[])game.remaining.Clone();
+                    witnessed=(int[,])game.witnessed.Clone();
+                    remembered=(RidgePassage?[,])game.lastSpan.Clone();
+                    spans=new RidgePassage[Map.SpanCount];
+                    original=new RidgePassage[spans.Length];
+                    for(int i=0;i<spans.Length;i++)
+                    {
+                        spans[i]=game.SurveySpan(i,true);
+                        original[i]=game.SurveySpan(i,false);
+                    }
+                    for(int i=0;i<Damage.Length;i++)
+                        if(game.HasFeature(i)) present|=1UL<<i;
+                    for(int i=0;i<Remaining.Length;i++)
+                        if(Map.Site(i).Type==0 && !game.AssignedSeam(i)) unassigned|=1UL<<i;
+                    wrecks=game.wrecks.ToArray();
+                    residents=game.quarters.Count==0 ? Array.Empty<Resident>() : game.ShelterRows(0,true,cost);
+                    if(residents.Length!=0)
+                    {
+                        hosts=new int[residents.Length];
+                        for(int i=0;i<hosts.Length;i++)
+                        {
+                            hosts[i]=game.Find(residents[i].Host)!.Seat;
+                            cost.Hosts++;
+                        }
+                    }
+                    if(builders!=null)
+                        foreach(var u in builders)
+                        {
+                            cost.Builders++;
+                            (crews??=new()).Add((game.units.Hot.Rank(u.Row),new BuilderFact(u,game.OtherEnd(u))));
+                        }
+                    if(active!=null)
+                        foreach(int rank in active)
+                        {
+                            work.AggregateVisits++;
+                            work.DisclosureVisits++;
+                            var u=game.units[rank];
+                            if(!game.AssemblyLot(u,out var lot)) continue;
+                            var value=world.pages[rank/Width][rank%Width].Public.Visible;
+                            AssemblyExposure(ref value,lot,Map.WorldScale,false,u.Training.Peek(),u.QueueTicks);
+                            (Jobs??=new()).Add((rank,lot.X,lot.Y,value));
+                        }
+                    // Payload byte counts are exclusive of array headers,
+                    // reference-bearing campus rows and existing event batches.
+                    work.SwitchBytes+=(long)(Pads.Length+Discovered.Length+Remaining.Length+Damage.Length+
+                        witnessed.Length+Fit.Length+(hosts?.Length??0)+Serial.Length)*sizeof(int)+
+                        (long)(Routes.Length+Land.Length+Pages.Length+Events.Length)*IntPtr.Size+Linked.Length+
+                        System.Runtime.InteropServices.MemoryMarshal.AsBytes(spans.AsSpan()).Length*2L+
+                        System.Runtime.InteropServices.MemoryMarshal.AsBytes(wrecks.AsSpan()).Length;
+                }
+
+                internal GroundSurvey Resolve(int seat,bool all,SwitchSight eyes)
+                {
+                    int bank=eyes.Clock.Participants[seat].Bank;
+                    var rules=eyes.Clock.Rules;
+                    var homes=new (CampusReport,int)[Works.Length];
+                    for(int i=0;i<homes.Length;i++)
+                    {
+                        bool own=i==seat;
+                        var works=Works[i];
+                        if(!all && !own)
+                        {
+                            if(Opening) works=default;
+                            else if(works.Phase!=SitePhase.None)
+                                works=!rules.Fog || eyes.Campus(i) ? PublicWorks(works) : default;
+                        }
+                        homes[i]=(works,own || all || !Opening && !rules.Fog ? Pads[i] :
+                            !Opening && eyes.Clock.Participants.Paired ? Discovered[seat] : -1);
+                    }
+                    var amounts=new int[Remaining.Length];
+                    ulong observed=0;
+                    for(int i=0;i<amounts.Length;i++)
+                    {
+                        var p=Map.Site(i);
+                        if(all ? (unassigned&(1UL<<i))!=0 : Opening && p.Seat!=bank) amounts[i]=-1;
+                        else if(all || eyes.Point(p.X,p.Y)) { observed|=1UL<<i; amounts[i]=Remaining[i]; }
+                        else amounts[i]=UnseenSeam(Map,rules,i,bank,Pads[seat]);
+                    }
+                    var terrain=all ? Physical : Routes[seat];
+                    ulong cleared=terrain.ClearedMask;
+                    var features=new RidgeFeature[Damage.Length];
+                    for(ulong bits=present;bits!=0;)
+                    {
+                        int i=Take(ref bits);
+                        bool visible=all || eyes.Feature(i);
+                        int hits=visible ? Damage[i] : witnessed[seat,i];
+                        features[i]=new RidgeFeature { Seen=visible,Health=Math.Max(0,RidgeFeature.Strength(rules,i)-hits) };
+                        if(i>=RidgeFeature.Fixed && features[i].Health==0) cleared|=1UL<<i;
+                    }
+                    var rows=new RidgePassage[spans.Length];
+                    var layout=Map;
+                    var survey=new PassageSurvey(stackalloc int[layout.SpanCount],
+                        stackalloc int[layout.FreeSpans ? layout.SpanCount : 0]);
+                    for(int i=0;i<rows.Length;i++)
+                    {
+                        bool visible=all || eyes.Span(i);
+                        rows[i]=visible ? spans[i] : remembered[seat,i]??original[i];
+                        rows[i].Seen=visible;
+                        survey.Put(i,rows[i]);
+                    }
+                    terrain=survey.Apply(terrain,cleared);
+                    if(crews!=null)
+                        foreach(var entry in crews)
+                        {
+                            var row=entry.Fact;
+                            eyes.Cost.Builders++;
+                            bool own=all || row.Seat==seat;
+                            if(!own && (Pages[seat][entry.Rank/Width].Members&(1UL<<(entry.Rank%Width)))==0 ||
+                                ConflictingBridge(terrain,row.Span,row.Y,row.Far)) continue;
+                            ref var info=ref rows[row.Span];
+                            bool visible=own || info.Seen || Map.Wilds && row.Span>=2 && row.Started &&
+                                info.Builder==0 && eyes.Point(RidgeLayout.OriginX,row.Middle);
+                            row.Apply(ref info,own,visible,eyes.Clock.Tick);
+                        }
+                    List<Resident>? inside=null;
+                    List<Wreck>? found=null;
+                    if(!all)
+                    {
+                        for(int i=0;i<residents.Length;i++)
+                        {
+                            eyes.Cost.Residents++;
+                            if(hosts![i]==seat) (inside??=new()).Add(residents[i]);
+                        }
+                        foreach(var mark in wrecks)
+                            if(eyes.Point(mark.X,mark.Y)) (found??=new()).Add(mark);
+                    }
+                    eyes.Cost.MapRows+=homes.Length+amounts.Length+features.Length+rows.Length+wrecks.Length;
+                    return new GroundSurvey(homes,amounts,observed,features,rows,terrain,
+                        all ? residents : inside?.ToArray()??Array.Empty<Resident>(),
+                        all ? wrecks : found?.ToArray()??Array.Empty<Wreck>());
+                }
+            }
+
+            // Switches can happen with the simulation worker inside combat.
+            // The one-time reader packs only its authorized origins. It never
+            // borrows the live grid or the next generation's proposal map.
+            private sealed class SwitchSight : IDisposable
+            {
+                internal readonly SurveyCost Cost=new SurveyCost();
+                internal readonly WorldClock Clock;
+                private readonly SwitchFacts source;
+                private readonly SensorOrigin[] eyes;
+                private readonly int grants,seat;
+                private readonly int count;
+                private readonly bool personal;
+                internal long Rows,Tests;
+
+                internal SwitchSight(WorldGeneration world,int pov)
+                {
+                    Clock=world.clock;
+                    source=world.facts!;
+                    seat=pov;
+                    if(seat==RidgeWatch.All || !Clock.Rules.Fog || (Clock.Active&(1<<seat))==0)
+                    {
+                        eyes=Array.Empty<SensorOrigin>();
+                        return;
+                    }
+                    grants=Clock.Participants.SightMask(seat)&Clock.Active;
+                    personal=source.Opening && Clock.Tick==0;
+                    eyes=System.Buffers.ArrayPool<SensorOrigin>.Shared.Rent(world.count);
+                    try
+                    {
+                        foreach(var page in world.pages)
+                        foreach(ref readonly var actor in page.AsSpan())
+                        {
+                            Rows++;
+                            var u=actor.Private;
+                            int owner=u.Seat;
+                            if((grants&(1<<owner))==0 || personal && owner!=seat ||
+                                u.Health<=0 || u.BuildTicks!=0) continue;
+                            int range=RidgeAdvance.Sight(Clock.Rules,Clock.Participants[owner].Faction,u.Kind,source.Fit[owner],
+                                source.Linked[owner],u.Detail.Deployed);
+                            eyes[count++]=new SensorOrigin(u.X,u.Y,RidgeTactics.Ambient(Clock.Rules,Clock.Tick,range));
+                        }
+                        Cost.SightBytes=(long)world.count*3*sizeof(int);
+                    }
+                    catch { Dispose(); throw; }
+                }
+
+                public void Dispose()
+                {
+                    if(eyes.Length>0) System.Buffers.ArrayPool<SensorOrigin>.Shared.Return(eyes);
+                }
+
+                private bool Test(int x,int y,int feature=-1,int campus=-1)
+                {
+                    if((Clock.Active&(1<<seat))==0) return false;
+                    if(!Clock.Rules.Fog) return true;
+                    var line=personal && campus<0 ? source.Routes[seat] : source.Physical;
+                    for(int i=0;i<count;i++)
+                    {
+                        var o=eyes[i];
+                        if(feature>=0) (x,y)=RidgeFeature.Point(source.Map,feature,o.X,o.Y);
+                        if(campus>=0) (x,y)=source.Works[campus].Face(source.Map,campus,
+                            Clock.Participants[campus].Faction,o.X,o.Y);
+                        Tests++;
+                        if(GroundLine(Clock.Rules,source.Map,line,o,x,y,int.MaxValue,out _)) return true;
+                    }
+                    return false;
+                }
+
+                internal bool Campus(int owner) => Test(0,0,campus:owner);
+
+                internal bool Feature(int id)
+                {
+                    if(RidgeFeature.Relay(id))
+                        for(uint bits=(uint)grants;bits!=0;)
+                            if(id==RidgeFeature.Service(Clock.Participants[RidgeBits.TakeBit(ref bits)].Bank)) return true;
+                    return Test(0,0,id);
+                }
+
+                internal bool Point(int x,int y)
+                {
+                    if(Test(x,y)) return true;
+                    if(!Clock.Participants.Paired) return false;
+                    for(uint bits=(uint)grants;bits!=0;)
+                    {
+                        int owner=RidgeBits.TakeBit(ref bits);
+                        var person=Clock.Participants[owner];
+                        var line=personal ? source.Routes[owner] : source.Physical;
+                        int bank=person.Bank;
+                        int id=RidgeFeature.Service(bank);
+                        if(source.Damage[id]<RidgeFeature.Strength(Clock.Rules,id))
+                        {
+                            int reach=RidgeTactics.Ambient(Clock.Rules,Clock.Tick,Clock.Rules.RelaySight);
+                            var p=source.Map.ServicePoint(bank);
+                            Tests++;
+                            if(RidgeSpan(p.X,p.Y,x,y)<=(long)reach*reach && line.FireLine(p.X,p.Y,x,y)) return true;
+                        }
+                        int radius=RidgeActions.ShopVision(person.Faction,source.Works[owner],Clock.Rules,Clock.Tick);
+                        if(radius==0) continue;
+                        var center=source.Works[owner].Point(source.Map,bank);
+                        Tests++;
+                        if(RidgeActions.FarNear(x,y,center.X,center.Y,radius) &&
+                            line.FireLine(center.X,center.Y,x,y)) return true;
+                    }
+                    return false;
+                }
+
+                internal bool Span(int i)
+                {
+                    if(source.Map.Wilds && i>=2 && (source.Physical.BuiltMask&(1<<i))==0) return !Clock.Rules.Fog;
+                    for(int k=0;k<3;k++)
+                    {
+                        var p=SpanPoint(source.Physical,i,k==2 ? 1 : -k);
+                        if(Point(p.X,p.Y)) return true;
+                    }
+                    return false;
+                }
+            }
+
+            private readonly SwitchFacts? facts;
             private sealed class Perspective
             {
                 internal GroundSurvey Ground;
@@ -1476,12 +1833,44 @@ namespace Crossing
                 internal DuelView.ContactRows? Prior;
                 internal DuelView? Opened;
 
+                internal Perspective(WorldGeneration world,int pov,SwitchSight eyes)
+                {
+                    var frozen=world.facts!;
+                    bool all=pov==RidgeWatch.All;
+                    int seat=all ? 0 : pov;
+                    Events=frozen.Events[pov+1]; Serial=frozen.Serial[pov+1];
+                    Exploration=all ? null : frozen.Land[seat];
+                    Ground=frozen.Resolve(seat,all,eyes);
+                    Pages=all ? Array.Empty<Knowledge>() : frozen.Pages[seat];
+                    Dense=true;
+                    if(all) Count=world.count;
+                    else
+                    {
+                        foreach(var page in Pages) Count+=Rank(page.Members);
+                        if(frozen.Jobs!=null)
+                            foreach(var entry in frozen.Jobs)
+                            {
+                                int p=entry.Rank/Width,k=entry.Rank%Width;
+                                Visits++;
+                                if((Pages[p].Foreign&(1UL<<k))==0) continue;
+                                AssemblyChecks++;
+                                if(!eyes.Point(entry.X,entry.Y)) continue;
+                                var common=world.pages[p][k].Public;
+                                var value=common.Assembly(entry.Values);
+                                if(value==common) continue;
+                                value.Close();
+                                (Assemblies??=new Dictionary<int,Contact>()).Add(common.Id,value);
+                            }
+                    }
+                    Updates=Count;
+                }
+
                 internal Perspective(Duel game,WorldGeneration world,int pov,MapSight sight,
                     WorldGeneration? previous,ReadOnlySpan<Delta> deltas,List<int>? assemblies)
                 {
                     bool all=pov==RidgeWatch.All;
                     int seat=all ? 0 : pov;
-                    var old=previous?.lenses[pov+1];
+                    var old=previous==null ? null : System.Threading.Volatile.Read(ref previous.lenses[pov+1]);
                     Prior=old==null ? null : System.Threading.Volatile.Read(ref old.Opened)?.Selection;
                     Ground=new GroundSurvey(game,seat,all,!all && game.layout.FreePlacement && !game.BothReady,sight);
                     Events=world.transport ? (ReportRows<BattleEvent>)Array.Empty<BattleEvent>() :
@@ -1492,9 +1881,10 @@ namespace Crossing
                         grid.HasSalvage && !Ground.SameWrecks(old!.Ground);
                     Exploration=all ? null : game.Exploration(seat);
                     var priorPages=old?.Pages;
+                    var frozen=all ? null : world.facts?.Pages[seat];
                     int length=world.pages.Length;
-                    var directory=all ? Array.Empty<Knowledge>() :
-                        priorPages!=null && priorPages.Length==length ? priorPages : new Knowledge[length];
+                    var directory=frozen??(all ? Array.Empty<Knowledge>() :
+                        priorPages!=null && priorPages.Length==length ? priorPages : new Knowledge[length]);
                     Span<(long,int,int)> marks=stackalloc (long,int,int)[Width];
                     for(int p=0;p<length;p++)
                     {
@@ -1511,7 +1901,8 @@ namespace Crossing
                             var prior=priorPages!=null && p<priorPages.Length ? priorPages[p] : default;
                             ulong version=game.KnowledgePageVersion(seat,p);
                             var page=prior;
-                            if(priorPages==null || p>=priorPages.Length || prior.Version!=version)
+                            if(frozen!=null) page=frozen[p];
+                            else if(priorPages==null || p>=priorPages.Length || prior.Version!=version)
                             {
                                 ulong mask=game.KnownMembers(seat,p);
                                 ulong foreign=0;
@@ -1534,7 +1925,7 @@ namespace Crossing
                                 Rebuilt++;
                                 if(page.Marks!=prior.Marks) Copied+=(long)used*MarkBytes;
                             }
-                            if(priorPages==null || priorPages.Length!=length || prior.Version!=version)
+                            if(frozen==null && (priorPages==null || priorPages.Length!=length || prior.Version!=version))
                             {
                                 directory[p]=page;
                                 Copied+=3*sizeof(ulong)+IntPtr.Size;
@@ -1595,15 +1986,22 @@ namespace Crossing
 #endif
 
             internal WorldGeneration(Duel game,WorldGeneration? previous,bool? parallel,
-                int? requested=null,bool full=true,bool transport=false)
+                int? requested=null,bool full=true,bool transport=false,int? primary=null)
             {
+                if(!primary.HasValue && !requested.HasValue && full) primary=RidgeWatch.All;
+                if(primary.HasValue)
+                {
+                    RidgeWatch.Index(primary.Value,game.SeatCount);
+                    if(!full || requested.HasValue || transport) throw new InvalidOperationException("Not a local Watch cut.");
+                    requested=primary==RidgeWatch.All ? 0 : 1<<primary.Value;
+                }
                 int seats=requested??game.Participants.All;
                 if((seats&~game.Participants.All)!=0 || seats==0 && !full)
                     throw new ArgumentOutOfRangeException(nameof(requested));
                 if(full && (transport || game.audience==null))
                     throw new InvalidOperationException("Missing audience.");
                 this.transport=transport;
-                int balances=seats|(full ? 1 : 0);
+                int balances=primary.HasValue ? game.Participants.All : seats|(full ? 1 : 0);
                 var hot=game.units.Hot;
                 identity=hot.ReportIdentity;
                 if(previous?.identity!=identity) previous=null;
@@ -1783,7 +2181,7 @@ namespace Crossing
                     var cost=costs[seat+1]??=new SurveyCost();
                     // A quiet cut preserves roster identity, eligibility
                     // and depot pads. Only use a previously prepared ledger.
-                    if(!depend && (previous!.lenses[seat+1]!=null || seat==0 && previous.lenses[0]!=null))
+                    if(!depend && (previous!.facts!=null || previous.lenses[seat+1]!=null || seat==0 && previous.lenses[0]!=null))
                     {
                         cost.CheckedLinks|=1<<seat;
                         if(previous.ledgers[seat].Ready) cost.ReadyLinks|=1<<seat;
@@ -1793,6 +2191,11 @@ namespace Crossing
                 }
                 if(full && SeatCount==RidgeCapacity.PairedSeats)
                     SecondStock=(balances&2)!=0 ? ledgers[1].Stock : game.WatchStock(1);
+                if(primary.HasValue)
+                {
+                    var cost=costs[0]=new SurveyCost();
+                    facts=new SwitchFacts(game,this,previous?.facts,assemblies,builders,cost);
+                }
                 void Prepare(int seat)
                 {
                     if((seats&(1<<seat))==0) return;
@@ -1809,9 +2212,9 @@ namespace Crossing
                 if((parallel ?? (sensors!=null && Environment.ProcessorCount>1)) && (seats&(seats-1))!=0)
                     RidgePreparation.Run(SeatCount,Prepare,()=>Array.Clear(lenses,1,SeatCount));
                 else for(uint bits=(uint)seats;bits!=0;) Prepare(RidgeBits.TakeBit(ref bits));
-                if(full)
+                if(full && (!primary.HasValue || primary==RidgeWatch.All))
                 {
-                    var cost=costs[0]=new SurveyCost();
+                    var cost=costs[0]??=new SurveyCost();
                     var survey=new MapSight(null,default,cost:cost);
                     lenses[0]=new Perspective(game,this,RidgeWatch.All,survey,previous,deltas,null);
                 }
@@ -1858,8 +2261,34 @@ namespace Crossing
 
             internal DuelView View(int pov)
             {
-                var lens=lenses[RidgeWatch.Index(pov,SeatCount)] ??
-                    throw new InvalidOperationException("This perspective was not requested.");
+                int index=RidgeWatch.Index(pov,SeatCount);
+                var lens=System.Threading.Volatile.Read(ref lenses[index]);
+                if(lens==null)
+                {
+                    if(facts==null) throw new InvalidOperationException("This perspective was not requested.");
+                    lock(lenses)
+                    {
+                        lens=lenses[index];
+                        if(lens==null)
+                        {
+                            using var eyes=new SwitchSight(this,pov);
+                            lens=new Perspective(this,pov,eyes);
+                            lock(accounting)
+                            {
+                                work.Lenses++; work.Surveys++; work.Deferred++;
+                                work.SwitchRows+=eyes.Rows;
+                                work.SwitchTests+=eyes.Tests;
+                                work.DisclosureVisits+=lens.Visits;
+                                work.AssemblyChecks+=lens.AssemblyChecks;
+                                work.MapRows+=eyes.Cost.MapRows;
+                                work.ResidentRows+=eyes.Cost.Residents;
+                                work.BuilderRows+=eyes.Cost.Builders;
+                                work.SightScratchBytes+=eyes.Cost.SightBytes;
+                            }
+                            System.Threading.Volatile.Write(ref lenses[index],lens);
+                        }
+                    }
+                }
                 var ready=System.Threading.Volatile.Read(ref lens.Opened);
                 if(ready!=null) return ready;
                 lock(lens)
@@ -1940,7 +2369,7 @@ namespace Crossing
                             int k=Take(ref bits);
                             ulong bit=1UL<<k;
                             if((page.Foreign&bit)==0) continue;
-                            var seen=page.Marks![Rank(page.Foreign&(bit-1))];
+                            var seen=page.Marks![facts!=null ? k : Rank(page.Foreign&(bit-1))];
                             selection.Stamp(i,seen.Serial,seen.Since,seen.After,positions?[i]);
                         }
                     }

@@ -35,12 +35,12 @@ namespace Crossing
             // Cold attack counts only select when to build the observer index.
             // Both searches validate current sight and a restore starts cold.
             if (owner == typeof(Duel) && field is "attackTick" or "coldAttacks") return true;
-            // Target origin and engagement scratch are rebuilt before each
+            // Movement proposals, pursuit rays and target scratch are rebuilt before each
             // query or volley. The selected SIMD processor and its counters
             // belong to this process. A restore uses the current processor.
             if (owner == typeof(Duel)) return field is "stagedSource" or "recordedSeed" or "recording" or "intactEdge" or "siteBuffer" or
                 "<CandidateKernel>k__BackingField" or
-                "candidates" or "focusOrigins" or "impacts" or "engagements" or "sightings" or "observedIds" or
+                "candidates" or "focusOrigins" or "travelOrigins" or "marchBatch" or "focusLines" or "impacts" or "engagements" or "sightings" or "observedIds" or
                 "gridPreview" or "civicTeams" or "clinicForecast";
             // restoreCoast remembers an unsaved editor toggle. The board
             // version already encodes the deployed shoreline profile.

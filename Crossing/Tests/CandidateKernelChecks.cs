@@ -13,25 +13,86 @@ namespace Crossing
         // These controls cannot certify a player Burst invocation.
         private sealed class Callback
         {
-            internal bool Omit,Throw,Managed;
-            internal uint Filter(in Kernel.Column xs,in Kernel.Column ys,in Kernel.Bounds bounds,out int compiled)
+            internal bool Omit,Throw,Managed,Short,DropHigh;
+            internal ulong Filter(in Kernel.Column xs,in Kernel.Column ys,in Kernel.Column nextX,in Kernel.Column nextY,
+                in Kernel.Bounds bounds,ulong lanes,out int compiled)
             {
                 if(Throw) throw new InvalidOperationException("Injected worker failure");
-                compiled=Managed ? 0 : 1;
+                bool pair=lanes>uint.MaxValue;
+                compiled=Managed ? 0 : pair && !Short ? 2 : 1;
+                ulong mask=Word(xs,ys,bounds);
+                if(pair && !DropHigh) mask|=(ulong)Word(nextX,nextY,bounds)<<Kernel.Width;
+                return lanes & (Omit ? mask&~1UL : mask);
+            }
+
+            private static uint Word(in Kernel.Column xs,in Kernel.Column ys,in Kernel.Bounds bounds)
+            {
                 var x=xs; var y=ys;
                 var a=MemoryMarshal.Cast<Kernel.Column,int>(MemoryMarshal.CreateReadOnlySpan(ref x,1));
                 var b=MemoryMarshal.Cast<Kernel.Column,int>(MemoryMarshal.CreateReadOnlySpan(ref y,1));
                 uint mask=0;
                 for(int i=0;i<Kernel.Width;i++)
                     if(bounds.Contains(a[i],b[i])) mask|=1u<<i;
-                return Omit ? mask&~1u : mask;
+                return mask;
             }
         }
 
         internal static Kernel PackedControl() => new Kernel(new Callback().Filter,false,true);
 
+        private static void Pairs()
+        {
+            const int w=Kernel.Width;
+            const ulong bits=(1UL<<63)|(7UL<<w)|0x80000003u;
+            // Two nonadjacent, unaligned words, a poisoned gap and a tail.
+            var xs=new int[3*w+5]; var ys=new int[xs.Length];
+            var x=xs.AsSpan(1,xs.Length-2); var y=ys.AsSpan(1,x.Length);
+            x.Slice(w,w).Fill(int.MaxValue);
+            x[1]=int.MinValue; y[w-1]=int.MaxValue;
+            x[2*w]=-1; y[2*w+1]=2; x[2*w+2]=1;
+            var box=new Kernel.Bounds(0,0,1);
+            var reference=new Kernel(null,true,true);
+            var vector=new Kernel(null,false,true);
+            var kernel=PackedControl();
+            const ulong expected=1UL|(5UL<<w)|(1UL<<63);
+            if(reference.SelectBatch(x,y,0,2,box,bits,true)!=expected ||
+                vector.SelectBatch(x,y,0,2,box,bits,true)!=expected ||
+                kernel.SelectBatch(x,y,0,2,box,bits,false)!=expected ||
+                kernel.Failed || kernel.BurstSightWords!=2 || kernel.BurstPairs!=1 ||
+                kernel.BurstCalls!=1 || kernel.BurstLanes!=7 || reference.BurstPairs!=0 ||
+                vector.VectorPairs!=(Vector128.IsHardwareAccelerated ? 1 : 0))
+                throw new InvalidOperationException("Incomplete, displaced or unbatched candidate pair");
+            foreach(var (first,next,lanes) in new[] { (2,0,bits), (0,0,bits), (0,3,bits),
+                (0,2,(1UL<<w)|3UL), (0,2,(3UL<<w)|1UL) })
+            {
+                try
+                {
+                    kernel.SelectBatch(x,y,first,next,box,lanes,true);
+                    throw new InvalidOperationException("Invalid or partial pair admitted");
+                }
+                catch(ArgumentOutOfRangeException error) when(error.ParamName=="next") { }
+            }
+            if(!new Kernel(new Callback { Short=true }.Filter,false,true).Failed ||
+                !new Kernel(new Callback { DropHigh=true }.Filter,false,true).Failed)
+                throw new InvalidOperationException("Incomplete pair accepted during enrollment");
+            for(int failure=0;failure<3;failure++)
+            {
+                var callback=new Callback();
+                var faulty=new Kernel(callback.Filter,false,true);
+                callback.Short=failure==0;
+                callback.DropHigh=failure==1;
+                callback.Throw=failure==2;
+                if(faulty.SelectBatch(x,y,0,2,box,bits,true)!=expected || !faulty.Failed ||
+                    faulty.BurstPairs!=0 || faulty.BurstWords!=0 || faulty.BurstCalls!=0)
+                    throw new InvalidOperationException("Partial result credited or returned after failure");
+                callback.Short=callback.DropHigh=callback.Throw=false;
+                if(faulty.SelectBatch(x,y,0,2,box,bits,true)!=expected || faulty.BurstCalls!=0)
+                    throw new InvalidOperationException("Used a retired candidate processor");
+            }
+        }
+
         internal static void Run()
         {
+            Pairs();
             var scalar=new Kernel(null,true,true);
             var automatic=new Kernel(null,false,true);
             var rng=new Random(37183);
@@ -183,6 +244,45 @@ namespace Crossing
             catch { lease.Dispose(); throw; }
         }
 
+        internal void CheckOrderedBatch(Kernel kernel,bool callback)
+        {
+            const int w=Kernel.Width;
+            using var edit=new Scenario.Edit(this);
+            units.Clear();
+            int x=RidgeLayout.OriginX,y=layout.MainY;
+            for(int i=0;i<3*w+3;i++)
+                RidgeAdd(0,i==1 ? Hull.Base : Hull.Patrol,(x+(i&1),y));
+            CandidateKernel=kernel;
+            var grid=new CandidateGrid();
+            grid.Build(this,RidgePhase.Combat);
+            var rows=grid.Selection();
+            grid.Targets(rows,x,y,int.MaxValue);
+            var excluded=new uint[CandidateWords(units.Count)];
+            excluded[1]=uint.MaxValue; // separated words in one summary
+            excluded[2]=1u;
+            var early=new CandidateRows(rows,units.Count,excluded,new CandidateWindow(grid,x,y,0,true));
+            if(early.Next()!=0 || kernel.CombatWords!=2 || kernel.ReadCombat!=0)
+                throw new InvalidOperationException("Early exit counted an unused high word");
+            foreach(bool combat in new[] { true,false })
+            {
+                var scan=new CandidateRows(rows,units.Count,excluded,new CandidateWindow(grid,x,y,0,combat));
+                for(int i=0;i<units.Count;i++)
+                {
+                    if(i>=w && i<=2*w) continue;
+                    if((i&1)==0 || (combat && i==1)) // combat retains the base surface
+                        if(scan.Next()!=i) throw new InvalidOperationException($"Lost ordered candidate {i}");
+                }
+                if(scan.Next()!=-1 || !scan.OccupiedCells)
+                    throw new InvalidOperationException("Duplicate candidate or missing occupancy");
+            }
+            var misses=new CandidateRows(rows,units.Count,excluded,new CandidateWindow(grid,x,y+1,0,false));
+            int burst=callback ? 4 : 0;
+            int vectors=!callback && !kernel.Serial && Vector128.IsHardwareAccelerated ? 4 : 0;
+            if(misses.Next()!=-1 || !misses.OccupiedCells || kernel.BurstPairs!=burst || kernel.BurstCalls!=burst ||
+                kernel.VectorPairs!=vectors || kernel.ReadCombat!=1 || kernel.ReadSight!=2 || kernel.Failed)
+                throw new InvalidOperationException("Paired misses, partial tail or high-word consumption changed");
+        }
+
         internal void CheckRangeBoundary()
         {
             using var edit=new Scenario.Edit(this);
@@ -257,6 +357,15 @@ namespace Crossing
             lease.Dispose();
             Require(allocator.Live==0,"Candidate columns survived the last reader");
             MatchFixtures.Create(4).CheckRangeBoundary();
+            var orderedVector=new Kernel(null,false,true);
+            foreach(var kernel in new[] { new Kernel(null,true,true), orderedVector, CandidateKernelChecks.PackedControl() })
+            {
+                var ordered=MatchFixtures.Create(4);
+                using(ordered.OwnActorColumns(allocator))
+                    ordered.CheckOrderedBatch(kernel,!kernel.Serial && kernel!=orderedVector);
+                Require(allocator.Live==0,"Paired scan retained a grid column");
+            }
+            Console.WriteLine($"Ordered host scan {orderedVector.BatchTrace()}");
             Console.WriteLine($"PASS Real candidate masks, signed edges, tail, worker recovery, serial match and views. {actual}");
         }
     }

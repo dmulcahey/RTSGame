@@ -37,6 +37,9 @@ namespace Crossing.Editor
                 Check(actual[i]==expected[i],"Wrong walker row at "+i);
         }
 
+        private static RidgePresentationFrame Sample(ulong sequence,ulong session=1) =>
+            new(new DuelView(),sequence,session,0,0);
+
         private static void Transfers()
         {
             using var owner=new RidgeMetalFrame();
@@ -46,17 +49,21 @@ namespace Crossing.Editor
                 owner,GraphicsBuffer.Target.Structured|GraphicsBuffer.Target.IndirectArguments);
             using var rows=new NativeArray<uint>(new uint[]{1,2,3,4,5},Allocator.Temp);
             const ulong session=7;
+            ulong sequence=0;
             GraphicsBuffer Publish(int count,int changed,int cleared,int ranges)
             {
                 long bytes=owner.BytesUploaded,copied=owner.BytesCopied,writes=owner.DirtyRanges;
-                Check(owner.TryBegin(session),"Completed page was not reusable.");
-                Check(!input.TryUpload(default,count,session,out _) &&
-                    !input.TryUpload(rows,count,session+1,out _) &&
-                    !input.TryUpload(rows,rows.Length+1,session,out _),"Foreign session or short source admitted.");
-                Check(input.TryUpload(rows,count,session,out var buffer),"Walker upload failed.");
-                Check(!input.TryUpload(rows,count,session,out _),"The same active slot was overwritten.");
-                Check(output.TryOutput(count,session,out var visible) && visible!=buffer &&
-                    commands.TryOutput(1,session,out var args) && args.stride==GraphicsBuffer.IndirectDrawIndexedArgs.size,
+                var sample=Sample(++sequence,session);
+                Check(owner.TryBegin(sample),"Completed page was not reusable.");
+                Check(!input.TryUpload(default,count,sample,out _) &&
+                    !input.TryUpload(rows,count,Sample(sequence,session+1),out _) &&
+                    !input.TryUpload(rows,count,Sample(sequence,session),out _) &&
+                    !input.TryUpload(rows,count,new RidgePresentationFrame(sample.Report,sequence-1,session,0,0),out _) &&
+                    !input.TryUpload(rows,rows.Length+1,sample,out _),"Foreign session or short source admitted.");
+                Check(input.TryUpload(rows,count,sample,out var buffer),"Walker upload failed.");
+                Check(!input.TryUpload(rows,count,sample,out _),"The same active slot was overwritten.");
+                Check(output.TryOutput(count,sample,out var visible) && visible!=buffer &&
+                    commands.TryOutput(1,sample,out var args) && args.stride==GraphicsBuffer.IndirectDrawIndexedArgs.size,
                     "GPU output storage aliased an input or changed its layout.");
                 Check(owner.BytesUploaded-bytes==(changed+cleared)*sizeof(uint) &&
                     owner.BytesCopied-copied==changed*sizeof(uint) && owner.DirtyRanges-writes==ranges,
@@ -64,7 +71,8 @@ namespace Crossing.Editor
                 CheckRows(buffer,rows.AsReadOnlySpan().Slice(0,count));
                 owner.CompleteInspection();
                 owner.End();
-                Check(!input.TryUpload(rows,count,session,out _),"Write after submission succeeded.");
+                Check(!input.TryUpload(rows,count,sample,out _) && !owner.TryBegin(sample),
+                    "A stale report was replayed after submission.");
                 return buffer;
             }
             var original=Publish(rows.Length,rows.Length,0,1);
@@ -73,14 +81,15 @@ namespace Crossing.Editor
             edit[0]=7;
             edit[2]=11;
             edit[3]=9;
-            Publish(rows.Length,3,0,2);
+            Publish(rows.Length,rows.Length,0,1);
+            Check(owner.DenseExtraRows==2,"Dense transfer lost clean-row overhead.");
             Publish(1,0,rows.Length-1,1);
             CheckRows(original,7,0,0,0,0);
             Publish(rows.Length,rows.Length-1,0,1);
-            Check(owner.TryBegin(session+1) && !original.IsValid(),"A viewer cut inherited another session's buffer.");
-            Check(!input.TryUpload(rows,1,session,out _),"A late writer entered the new viewer.");
+            Check(owner.TryBegin(Sample(0,session+1)) && !original.IsValid(),"A viewer cut inherited another session's buffer.");
+            Check(!input.TryUpload(rows,1,Sample(0,session),out _),"A late writer entered the new viewer.");
             owner.End();
-            Check(!owner.TryBegin(session),"A stale session replaced the new viewer.");
+            Check(!owner.TryBegin(Sample(++sequence,session)),"A stale session replaced the new viewer.");
             Check(owner.Pending==0,"Empty frame acquired a GPU reader.");
         }
 
@@ -92,12 +101,14 @@ namespace Crossing.Editor
             using var rows=new NativeArray<uint>(length,Allocator.Temp);
             var edit=rows.AsSpan();
             edit.Fill(1);
+            ulong sequence=0;
 
             GraphicsBuffer Publish(int count,int dirty,int ranges)
             {
                 long prior=owner.NativeDirtyRows,writes=owner.DirtyRanges;
-                Check(owner.TryBegin(1),"No native range page.");
-                Check(input.TryUpload(rows,count,1,out var buffer),"Native range upload failed.");
+                var sample=Sample(++sequence);
+                Check(owner.TryBegin(sample),"No native range page.");
+                Check(input.TryUpload(rows,count,sample,out var buffer),"Native range upload failed.");
                 Check(owner.NativeDirtyRows-prior==dirty && owner.DirtyRanges-writes==ranges,
                     "Dirty rows or contiguous ranges disagree with the edits.");
                 CheckRows(buffer,rows.AsReadOnlySpan().Slice(0,count));
@@ -112,11 +123,14 @@ namespace Crossing.Editor
                 "Growth inherited a previous mirror or leaked the smaller page.");
             for (int i=0;i<length;i+=2) edit[i]++;
             int alternating=(length+1)/2;
-            Publish(length,alternating,alternating);
+            Publish(length,alternating,1);
+            Check(owner.DenseExtraRows==length-alternating,"Dense publication obscured the true edit count.");
+            for (int i=0;i<length-1;i+=2) edit[i]++;
+            Publish(length,alternating-1,alternating-1);
             for (int i=word-1;i<=word+1;i++) edit[i]++;
             Publish(length,3,1);
             Publish(length,0,0);
-            Check(owner.DensePublishes==2 && owner.SparsePublishes==2 && owner.StablePublishes==1,
+            Check(owner.DensePublishes==3 && owner.SparsePublishes==2 && owner.StablePublishes==1,
                 "Dense, sparse and unchanged publications were not distinguished.");
 
             edit[0]++;
@@ -124,11 +138,16 @@ namespace Crossing.Editor
             input.InspectTransfer=start=>{
                 if (start==length-1) throw new ArgumentException("Injected partial upload.");
             };
-            Check(owner.TryBegin(1) && !input.TryUpload(rows,length,1,out _) &&
+            var partial=Sample(++sequence);
+            Check(owner.TryBegin(partial) && !input.TryUpload(rows,length,partial,out _) &&
                 !grown.IsValid() && owner.ReleasedMirrors==2,"A partial upload survived rejection.");
             owner.End();
             input.InspectTransfer=null;
             Publish(length,length,1);
+            Publish(length-1,0,1);
+            for (int i=0;i<length-1;i+=2) edit[i]++;
+            Publish(length-1,word,1);
+            Check(owner.DenseExtraRows==length-alternating+word,"Half-density edits did not coalesce.");
             owner.Dispose();
             Check(owner.NativeMirrors==owner.ReleasedMirrors,"Unreleased native mirror after recovery.");
         }
@@ -137,15 +156,17 @@ namespace Crossing.Editor
         {
             var owner=new RidgeMetalFrame();
             var inputs=new RidgeMetalTable<uint>(owner);
+            ulong sequence=0;
             var live=new GraphicsBuffer[owner.Depth];
             var readers=new Action<bool>[owner.Depth];
             try
             {
                 Action<bool> Issue(int ordinal,ulong session)
                 {
-                    Check(owner.TryBegin(session),"Failed to acquire a free walker slot.");
+                    var sample=Sample(++sequence,session);
+                    Check(owner.TryBegin(sample),"Failed to acquire a free walker slot.");
                     using var rows=new NativeArray<uint>(new[]{(uint)ordinal},Allocator.Temp);
-                    Check(inputs.TryUpload(rows,1,session,out live[ordinal]),"Missing walker row.");
+                    Check(inputs.TryUpload(rows,1,sample,out live[ordinal]),"Missing walker row.");
                     CheckRows(live[ordinal],rows.AsReadOnlySpan());
                     var ticket=owner.HoldReadback();
                     owner.CompleteInspection();
@@ -153,13 +174,13 @@ namespace Crossing.Editor
                     return ticket;
                 }
                 for (int i=0;i<live.Length;i++) readers[i]=Issue(i,1);
-                Check(owner.Pending==live.Length && !owner.TryBegin(1) && owner.Busy==1 && owner.Waits==0,
+                Check(owner.Pending==live.Length && !owner.TryBegin(Sample(++sequence)) && owner.Busy==1 && owner.Waits==0,
                     "A full queue blocked or reused in-flight storage.");
                 Check(owner.Readbacks==0 && owner.MarkerBytes==0 && owner.Witnesses==live.Length,
                     "External leases were counted as GPU marker transfers.");
                 int cuts=0,releases=0;
                 owner.Clear(()=>cuts++);
-                Check(cuts==0 && !owner.TryBegin(2) && owner.ReleasedMirrors==0 &&
+                Check(cuts==0 && !owner.TryBegin(Sample(++sequence,2)) && owner.ReleasedMirrors==0 &&
                     owner.NativeMirrors==live.Length,"Pressure freed an occupied slot.");
                 var old=live[0];
                 readers[0](false);
@@ -178,7 +199,7 @@ namespace Crossing.Editor
                     owner.NativeMirrors==owner.ReleasedMirrors,
                     "The last reader did not release all shared resources.");
                 rejected=false;
-                try { owner.TryBegin(3); } catch(ObjectDisposedException) { rejected=true; }
+                try { owner.TryBegin(Sample(++sequence,3)); } catch(ObjectDisposedException) { rejected=true; }
                 Check(rejected,"A disposed frame returned graphics storage.");
             }
             finally { owner.Dispose(); }
@@ -194,9 +215,10 @@ namespace Crossing.Editor
             long Markers() => owner.Fences+owner.Readbacks;
             GraphicsBuffer Issue(uint row)
             {
-                Check(owner.TryBegin(1),"Could not acquire a camera page.");
+                var sample=Sample(row);
+                Check(owner.TryBegin(sample),"Could not acquire a camera page.");
                 using var rows=new NativeArray<uint>(new[]{row},Allocator.Temp);
-                Check(input.TryUpload(rows,1,1,out var buffer),"Missing camera row.");
+                Check(input.TryUpload(rows,1,sample,out var buffer),"Missing camera row.");
                 CheckRows(buffer,row);
                 owner.End();
                 return buffer;
@@ -252,9 +274,10 @@ namespace Crossing.Editor
         {
             using var owner=new RidgeMetalFrame();
             var input=new RidgeMetalTable<uint>(owner);
-            Check(owner.TryBegin(1),"Missing final walker page.");
+            var sample=Sample(1);
+            Check(owner.TryBegin(sample),"Missing final walker page.");
             using var rows=new NativeArray<uint>(new uint[]{9},Allocator.Temp);
-            Check(input.TryUpload(rows,1,1,out var buffer),"Missing final walker row.");
+            Check(input.TryUpload(rows,1,sample,out var buffer),"Missing final walker row.");
             CheckRows(buffer,9);
             var failed=owner.HoldReadback();
             var older=owner.HoldReadback();
@@ -281,9 +304,10 @@ namespace Crossing.Editor
         {
             using var owner=new RidgeMetalFrame();
             var input=new RidgeMetalTable<uint>(owner);
-            Check(owner.TryBegin(1),"Could not acquire a walker page.");
+            var sample=Sample(1);
+            Check(owner.TryBegin(sample),"Could not acquire a walker page.");
             using var rows=new NativeArray<uint>(new uint[]{7},Allocator.Temp);
-            Check(input.TryUpload(rows,1,1,out var buffer),"Walker upload failed.");
+            Check(input.TryUpload(rows,1,sample,out var buffer),"Walker upload failed.");
             CheckRows(buffer,7);
             var older=owner.HoldReadback();
             int attempts=0,releases=0;

@@ -89,10 +89,12 @@ class Views(unittest.TestCase):
         target.mkdir()
         request = stops.canonical(spec)
         sequence = stops.canonical(stops.prepare(spec,capture.source))
+        identity = json.loads((capture.out/'identity.json').read_bytes())
+        identity.update(request=stops.sha(request), sequence=stops.sha(sequence))
         files = {'request.json':request, 'sequence.json':sequence,
+                 'case.json':(capture.out/'case.json').read_bytes(),
                  'unity.log':(capture.out/'unity.log').read_bytes(),
-                 'identity.json':stops.canonical(dict(source=capture.source, request=stops.sha(request),
-                                                     sequence=stops.sha(sequence))),
+                 'identity.json':stops.canonical(identity),
                  'progress.jsonl':stops.canonical(dict(acknowledgement='completed',pending='',
                                                       lastStep=spec['expected'][-1], tick=2,applied=6))}
         for name,contents in files.items():
@@ -122,7 +124,7 @@ class Views(unittest.TestCase):
         result = views.inspect(target,*views.read_capture(target),seed,expected,*call)
         self.assertEqual([t['levels'] for t in result['transitions']],[[0,1],[1,0]])
         log = target/'unity.log'
-        log.write_bytes(files['unity.log']*2)
+        log.write_bytes(files['unity.log'] + b'Ridge readback sync\n')
         with self.assertRaisesRegex(ValueError, 'ambiguous Watch readback'):
             views.read_capture(target)
         log.write_bytes(files['unity.log'])

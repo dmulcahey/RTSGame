@@ -59,6 +59,10 @@ When several cases fail, group them by the first failing assertion and its input
 
 For the retained paid-order case, resolve `cases.solo.released` from the original checkout’s private `design/review/ridge-foundry/waves/tools17/case24/receipt.json` relative to `tools17`. Run `Tools/scenario.sh replay "$match" --at 671 --applied 32`. Confirm `cursor.tick` 671 and `cursor.applied` 32, then compare `--at 698`. Recheck payment, obstruction and single deployment against the original assertions. Report missing fixtures.
 
+Use `HISTORY_HOST` to compare an eight-seat recording with the native server. It checks the final state and each seat’s packet digest, then requires rejection of a corrupted recording. Match the server and player capacity profiles before comparing larger workloads.
+
+Use `TIMELINE` and `ARCHIVE_ASYNC` for historical views and asynchronous save boundaries. Pair `WORLD_PUBLICATION` with `REPORT_DEMAND` to check work and perspective isolation. For live controls, follow [the Watch procedure](../../../Crossing/Tools/Watch.md#ordinary-live-matches).
+
 For independent failures inspect `causes` in the check summary or `failureGroups` in a Watch batch. Distinguish scheduler admission (`queue_s`) from execution (`run_s`). Discard a proposed reduction if it changes the failure signature, viewer or command legality. Preserve the original input.
 
 ## Decide what passed

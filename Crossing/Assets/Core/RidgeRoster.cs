@@ -65,7 +65,7 @@ namespace Crossing
             // capture, boarding or release changes the roster itself.
             internal sealed class Team
             {
-                internal readonly List<Unit> Actors=new(), Depots=new(), Clinics=new(), Wards=new(),
+                internal readonly List<Unit> Actors=new(), Sites=new(), Depots=new(), Clinics=new(), Wards=new(),
                     Parasols=new(), Thimbles=new(), Industrial=new(), Landmarks=new(), Civic=new();
 
                 private readonly List<Unit> emitters=new();
@@ -116,6 +116,7 @@ namespace Crossing
                 internal void Include(Unit u)
                 {
                     Actors.Add(u);
+                    if(!RidgeStats.Mobile(u.Kind)) Sites.Add(u);
                     if(u.Emitting) { emitters.Add(u); placed=false; }
                     switch(u.Kind)
                     {
@@ -133,7 +134,7 @@ namespace Crossing
                 internal void Clear()
                 {
                     emitters.Clear(); changed=placed=false;
-                    Actors.Clear(); Depots.Clear(); Clinics.Clear(); Wards.Clear();
+                    Actors.Clear(); Sites.Clear(); Depots.Clear(); Clinics.Clear(); Wards.Clear();
                     Parasols.Clear(); Thimbles.Clear(); Industrial.Clear(); Landmarks.Clear(); Civic.Clear();
                 }
             }
@@ -206,7 +207,7 @@ namespace Crossing
             private readonly Dictionary<int,int> screens=new(), arrivals=new();
             private readonly List<(int Index,int Next)> links=new();
 
-            internal int PrepareTravel(Span<(double X,double Y)> origins)
+            internal int PrepareTravel(Span<(double X,double Y)> origins,MarchBatch? plans=null)
             {
                 screens.Clear();
                 arrivals.Clear();
@@ -220,7 +221,13 @@ namespace Crossing
                     if(!origins.IsEmpty)
                     {
                         origins[i]=(Hot.X[row],Hot.Y[row]);
-                        if(Hot.At(row).Path?.Count>0) ++moving;
+                        var actor=Hot.At(row);
+                        if(actor.Path?.Count>0)
+                        {
+                            ++moving;
+                            if(plans!=null && actor.Speed>0 && actor.Health>0 && !RidgeStats.Marine(actor.Kind))
+                                plans.Add(i,actor,actor.Path.Peek());
+                        }
                     }
                     int guard=Hot.EscortId[row];
                     if(guard>0) Link(screens,guard,i);

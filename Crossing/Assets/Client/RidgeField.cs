@@ -265,6 +265,21 @@ namespace Crossing
             return probe;
         }
 
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+        internal Camera? ProbeCapture { get; private set; }
+#endif
+
+        private bool RenderProbe(Camera capture, RenderTexture texture)
+        {
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            ProbeCapture=capture;
+            try { return capture.RenderToCubemap(texture); }
+            finally { ProbeCapture=null; }
+#else
+            return capture.RenderToCubemap(texture);
+#endif
+        }
+
         private void CaptureDeck(int count)
         {
             // OnAwake probes stay empty without a drawable. Render the
@@ -287,7 +302,7 @@ namespace Crossing
                 capture.nearClipPlane = probe.nearClipPlane;
                 capture.farClipPlane = probe.farClipPlane;
                 capture.cullingMask = probe.cullingMask;
-                if (texture.Create() && capture.RenderToCubemap(texture))
+                if (texture.Create() && RenderProbe(capture,texture))
                 {
                     texture.GenerateMips();
                     radiance[i] = texture;
@@ -772,7 +787,7 @@ namespace Crossing
                     var deck = roles.Add(c,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,aim);
                     Company.Add(new RidgeActorKey(match,c),pose.Position,rotation,pose.Travel,pose.Weight,deck,
                         RidgeCompany.Armoured(c.Kind,pose.Faction),pose.ContactPlane,pose.Flight,RidgeCondition.Loss(c),
-                        worldScale:c.WorldScale,snapshot:layout.Scale);
+                        worldScale:c.WorldScale,snapshot:layout.Scale,interpolation:pose.Interpolation);
                 }
                 fleet.Riders(match,Company,roles);
                 Company.Draw();

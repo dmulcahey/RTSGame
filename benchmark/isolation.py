@@ -1,6 +1,6 @@
 """Fair per-user scheduler for isolated builds, functional runs and exclusive timings."""
 import argparse
-from contextlib import contextmanager, redirect_stdout, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout, suppress
 from datetime import datetime
 import fcntl
 import hashlib
@@ -579,22 +579,52 @@ def _calibration_ready(state, lease, wait):
     return True
 
 
-@contextmanager
-def _workspace(project, job, receipt):
-    # Inherited functional and measurement slots reuse their owner. Trial
-    # children run entirely inside calibration, where maintenance is excluded.
-    if job.get('trial'):
-        yield
-        return
+def _lifecycle():
     if str(TOOLS) not in sys.path:
         sys.path.insert(0, str(TOOLS))
     import workspace_lifecycle
-    token = workspace_lifecycle.attach(Path(project or ROOT), job['resource'])
-    try:
-        yield
-    finally:
-        if token is not None:
-            workspace_lifecycle.release(token, receipt['result'])
+    return workspace_lifecycle
+
+
+def producer(workload, project=None):
+    """Pin inputs through preparation, all child slots and final verification.
+
+    This is a workspace reader, not a scheduler admission. An inherited timing
+    or calibration window already excludes retirement for its entire duration.
+    """
+    if _inherited():
+        owner = _authenticate()
+        if owner['resource'] in EXCLUSIVE or owner.get('trial'):
+            return nullcontext({})
+    return _lifecycle().consumer(Path(project or ROOT), workload)
+
+
+def output_producer(workload, output):
+    """Pin the source and any separately managed parent before creating outputs."""
+    path = Path(output).resolve()
+    return producer(workload, next(p for p in (path, *path.parents) if p.exists()))
+
+
+@contextmanager
+def producers(workload):
+    """Hold each selected project once across a multi-project run."""
+    with ExitStack() as stack:
+        held = {}
+        def retain(project):
+            path = Path(project).resolve(strict=True)
+            if path not in held:
+                held[path] = stack.enter_context(producer(workload, path))
+            return held[path]
+        outcome = retain(ROOT)
+        yield retain, outcome
+        for receipt in held.values():
+            receipt['result'] = outcome.get('result', 0)
+
+
+def _workspace(project, job, receipt):
+    if job.get('trial'):
+        return nullcontext()
+    return _lifecycle().consumer(Path(project or ROOT), job['resource'], receipt)
 
 
 @contextmanager

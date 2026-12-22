@@ -98,8 +98,7 @@ namespace Crossing
         }
 
         internal static void WriteReport(BinaryWriter w, int epoch, long revision, DuelView view,
-            BattleEvent[] events, long through, (long Sequence, RidgeOrderResult Result)[] outcomes,
-            SightingRows? sightings = null, long source = 0)
+            BattleEvent[] events, long through, (long Sequence, RidgeOrderResult Result)[] outcomes)
         {
             if (outcomes.Length > DuelOrders.OutcomeLimit) throw new InvalidDataException();
             if (view.Layout.WorldScale && view.Layout.Scale.PhysicalRevision != RidgeScale.Default.PhysicalRevision)
@@ -112,17 +111,7 @@ namespace Crossing
             DuelWire.WriteView(w, view, -1, events);
             // The filtered roster defines the order and length. No hidden
             // actor or index from the authoritative roster crosses this link.
-            if (sightings != null) sightings.Write(w, epoch, source, view);
-            else
-            {
-                Span<byte> mark = stackalloc byte[MarkBytes];
-                foreach (var actor in view.Contacts)
-                    if (!view.Reports(actor))
-                    {
-                        WriteMark(mark, view, actor);
-                        w.Write(mark);
-                    }
-            }
+            WriteRows(w,view,Section.Sighting);
             foreach (var (sequence, result) in outcomes)
             {
                 if (result.Seat != view.Seat) throw new InvalidDataException();
@@ -149,129 +138,264 @@ namespace Crossing
             BinaryPrimitives.WriteInt32LittleEndian(mark.Slice(sizeof(long) + sizeof(int)), actor.SeenAfter);
         }
 
-        // A single connection's pump owns this projection and its pooled
-        // buffers. Offsets name positions in the compact private selection,
-        // never slots in the world. The existing report stream consumes the
-        // exact written prefix before any subsequent generation can edit it.
-        internal sealed class SightingRows : IBufferWriter<byte>, IDisposable
+        internal enum Section { Contact, Roster, Detail, Sighting }
+
+        // The independent codec and the incremental sender use the same
+        // section order, validation, redaction and per-contact encoding.
+        internal static void WriteRows(BinaryWriter writer,DuelView view,Section section)
         {
+            if(writer.BaseStream is ReportBody body) body.Rows(view,section);
+            else foreach(var actor in view.Contacts) WriteRow(writer,view,section,actor);
+        }
+
+        private static void WriteRow(BinaryWriter writer,DuelView view,Section section,Contact actor)
+        {
+            switch(section)
+            {
+                case Section.Contact: DuelWire.WriteContact(writer,view,actor); break;
+                case Section.Roster: DuelWire.WriteMember(writer,view,actor); break;
+                case Section.Detail: DuelWire.WriteActorOperations(writer,view,actor); break;
+                case Section.Sighting:
+                    if(view.Reports(actor)) break;
+                    if(writer.BaseStream is IBufferWriter<byte> target)
+                    {
+                        WriteMark(target.GetSpan(MarkBytes),view,actor);
+                        target.Advance(MarkBytes);
+                    }
+                    else
+                    {
+                        Span<byte> mark=stackalloc byte[MarkBytes];
+                        WriteMark(mark,view,actor);
+                        writer.Write(mark);
+                    }
+                    break;
+                default: throw new InvalidDataException();
+            }
+        }
+
+        // One connection, one writer. The immutable page directory follows
+        // the exact wire order. Metadata between contact blocks is encoded
+        // once. A linked block borrows untouched pages and copies clean rows
+        // only inside a modified page. History entries pin the same pages.
+        internal sealed class ReportBody : Stream, IBufferWriter<byte>
+        {
+            private const int Width=sizeof(ulong)*8;
             private readonly ArrayPool<byte> pool;
-            private byte[]? bytes;
-            private int[]? offsets;
-            private int position, length, size, session, viewer = -1, tick, serial;
-            private long generation;
+            private readonly BinaryWriter writer;
+            private ReportImage? current, staging;
+            private ReportImage.Part? part;
             private DuelView.ContactRows? previous;
+            private RidgeConfig? rules;
             private Audience audience;
-            private bool disposed, producing;
+            private ulong[]? dirty;
+            private long generation, published;
+            private int session, viewer=-1, tick, serial, pages, capacity;
+            private bool scaled, solo, disposed;
+            internal DuelWire.SiteLedger? Sites { get; set; }
             internal int Visited { get; private set; }
+            internal int EncodedBytes { get; private set; }
+            internal int SharedBytes { get; private set; }
+            internal int CopiedBytes { get; private set; }
             internal bool Dense { get; private set; }
 
-            internal SightingRows(ArrayPool<byte>? pool = null) => this.pool = pool ?? ArrayPool<byte>.Shared;
-
-            Memory<byte> IBufferWriter<byte>.GetMemory(int sizeHint) => Reserve(sizeHint);
-            Span<byte> IBufferWriter<byte>.GetSpan(int sizeHint) => Reserve(sizeHint).Span;
-            private Memory<byte> Reserve(int hint)
+            internal ReportBody(ArrayPool<byte>? pool=null)
             {
-                if (!producing || hint < 0 || Math.Max(1,hint) > size - position || bytes == null)
-                    throw new InvalidDataException("Sighting buffer outside its reservation.");
-                return bytes.AsMemory(position, size - position);
+                this.pool=pool??ArrayPool<byte>.Shared;
+                writer=new BinaryWriter(this,System.Text.Encoding.UTF8,true);
             }
 
-            void IBufferWriter<byte>.Advance(int count)
+            private bool Link(DuelView view,long source)
             {
-                if (!producing || (uint)count > size - position) throw new InvalidDataException("Sighting buffer overflow.");
-                position += count;
-            }
-
-            private static void Put(IBufferWriter<byte> target, DuelView view, Contact actor)
-            {
-                WriteMark(target.GetSpan(MarkBytes), view, actor);
-                target.Advance(MarkBytes);
-            }
-
-            private void Release()
-            {
-                if (bytes != null) pool.Return(bytes, clearArray:true);
-                if (offsets != null) ArrayPool<int>.Shared.Return(offsets, clearArray:true);
-                bytes = null;
-                offsets = null;
-                previous = null;
-                size = position = length = 0;
-            }
-
-            private void Rebuild(DuelView view)
-            {
-                var rows = view.Units;
-                if (rows.Length > MaxReport / MarkBytes) throw new InvalidDataException("Sighting count overflow.");
-                Release();
-                Dense = true;
-                Visited = rows.Length;
-                if (rows.Length == 0) return;
-                size = rows.Length * MarkBytes;
-                for (int i = 0; i < rows.Length; i++)
+                var rows=view.Units;
+                if(source==0 || source!=generation+1 || previous==null || current==null ||
+                    audience.Changed(view) || rules!=view.Config || scaled!=view.Layout.WorldScale ||
+                    solo!=view.Solo || previous.Length!=rows.Length) return false;
+                var changes=rows.ChangesFrom(previous);
+                if(changes.Dense) return false;
+                if(changes.Affected!=0)
                 {
-                    var actor = rows[i];
-                    if (view.Reports(actor)) continue;
-                    offsets ??= ArrayPool<int>.Shared.Rent(rows.Length);
-                    bytes ??= pool.Rent(size);
-                    offsets[i] = position;
-                    Put(this, view, actor);
+                    dirty=ArrayPool<ulong>.Shared.Rent(pages);
+                    dirty.AsSpan(0,pages).Clear();
+                    foreach(var range in changes)
+                        for(int i=range.Start;i<range.End;i++)
+                        {
+                            var actor=rows[i];
+                            var old=previous[i];
+                            // Reassignment or rekey can also change ownership,
+                            // the site ledger and the private sighting shape.
+                            if(actor.Id!=old.Id || actor.Seat!=old.Seat || actor.Kind!=old.Kind)
+                                return false;
+                            dirty[i/Width]|=1UL<<(i%Width);
+                        }
                 }
-                length = position;
-            }
-
-            private bool Patch(DuelView view)
-            {
-                var rows = view.Units;
-                if (previous == null || rows.Length != previous.Length) return false;
-                var changes = rows.ChangesFrom(previous);
-                if (changes.Dense) return false;
-                Dense = false;
-                Visited = changes.Affected;
-                foreach (var range in changes)
-                    for (int i = range.Start; i < range.End; i++)
-                    {
-                        var actor = rows[i];
-                        if (actor.Id != previous[i].Id || actor.Seat != previous[i].Seat) return false;
-                        if (view.Reports(actor)) continue;
-                        position = offsets![i];
-                        Put(this, view, actor);
-                    }
                 return true;
             }
 
-            internal void Write(BinaryWriter output, int epoch, long source, DuelView view)
+            internal ReportImage Build(int epoch,long revision,DuelView view,BattleEvent[] events,
+                long through,(long Sequence,RidgeOrderResult Result)[] outcomes,long source)
             {
-                if (disposed) throw new ObjectDisposedException(nameof(SightingRows));
-                if (producing || epoch <= 0 || source <= generation || view.PublicAudience || viewer != -1 &&
-                    (session != epoch || viewer != view.Seat || view.Tick < tick || view.EventSerial < serial))
-                    throw new InvalidDataException("Stale or foreign sighting projection.");
+                if(disposed) throw new ObjectDisposedException(nameof(ReportBody));
+                if(staging!=null || epoch<=0 || revision<=published || view.PublicAudience ||
+                    source<0 || (source!=0 || generation!=0) && source<=generation ||
+                    viewer!=-1 && (epoch!=session || viewer!=view.Seat || view.Tick<tick || view.EventSerial<serial))
+                    throw new InvalidDataException("Stale or foreign report body.");
                 try
                 {
-                    producing = true;
-                    if (source != generation + 1 || audience.Changed(view) || !Patch(view)) Rebuild(view);
-                    producing = false;
-                    if (length != 0) output.Write(bytes!, 0, length);
-                    previous = view.Units;
-                    generation = source;
-                    session = epoch;
-                    viewer = view.Seat;
-                    tick = view.Tick;
-                    serial = view.EventSerial;
-                    audience = new Audience(view);
+                    pages=(view.Units.Length+Width-1)/Width;
+                    Dense=!Link(view,source);
+                    if(Dense) Sites=null;
+                    Visited=EncodedBytes=SharedBytes=CopiedBytes=0;
+                    int pieces=checked(((int)Section.Sighting+1)*(pages+1)+1);
+                    staging=new ReportImage(pieces);
+                    Open(0);
+                    WriteReport(writer,epoch,revision,view,events,through,outcomes);
+                    ClosePart();
+                    if(staging.Count!=pieces) throw new InvalidDataException("Incomplete private report.");
+                    current?.Release();
+                    current=staging;
+                    staging=null;
+                    generation=source;
+                    published=revision;
+                    session=epoch;
+                    viewer=view.Seat;
+                    tick=view.Tick;
+                    serial=view.EventSerial;
+                    audience=new Audience(view);
+                    previous=source==0 ? null : view.Units;
+                    rules=view.Config;
+                    scaled=view.Layout.WorldScale;
+                    solo=view.Solo;
+                    return current;
                 }
                 catch
                 {
-                    producing = false;
-                    Release();
+                    // No partially overwritten directory can serve a retry.
+                    staging?.Release();
+                    staging=null;
+                    part=null;
+                    ResetBasis();
                     throw;
+                }
+                finally
+                {
+                    if(dirty!=null) ArrayPool<ulong>.Shared.Return(dirty,true);
+                    dirty=null;
                 }
             }
 
-            public void Dispose()
+            private void Open(int rows)
             {
-                Release();
-                disposed = true;
+                part=new ReportImage.Part(pool,rows);
+                staging!.Add(part);
+            }
+
+            private void ClosePart()
+            {
+                staging!.ClosePart();
+                part=null;
+                capacity=0;
+            }
+
+            internal void Rows(DuelView view,Section section)
+            {
+                ClosePart();
+                var image=staging!;
+                if(image.Count!=(int)section*(pages+1)+1) throw new InvalidDataException("Out of order wire section.");
+                for(int page=0;page<pages;page++)
+                {
+                    ulong bits=Dense ? ulong.MaxValue : dirty?[page]??0;
+                    var old=Dense ? null : current!.At(image.Count);
+                    if(bits==0)
+                    {
+                        SharedBytes+=old!.Length;
+                        image.Add(old!.Retain());
+                        image.ClosePart();
+                        continue;
+                    }
+                    int start=page*Width, rows=Math.Min(Width,view.Units.Length-start);
+                    Open(rows);
+                    for(int k=0;k<rows;k++)
+                    {
+                        if((bits&(1UL<<k))!=0)
+                        {
+                            // Count actual actors once, at the first of the
+                            // four sections, and bytes across every section.
+                            if(section==Section.Contact) Visited++;
+                            WriteRow(writer,view,section,view.Units[start+k]);
+                        }
+                        else
+                        {
+                            var bytes=old!.Row(k);
+                            Write(bytes);
+                            CopiedBytes+=bytes.Length;
+                            EncodedBytes-=bytes.Length;
+                        }
+                        part!.EndRow(k);
+                    }
+                    ClosePart();
+                }
+                Open(0);
+            }
+
+            private void ResetBasis()
+            {
+                current?.Release();
+                current=null;
+                previous=null;
+                rules=null;
+                Sites=null;
+            }
+
+            public Memory<byte> GetMemory(int sizeHint=0)
+            {
+                if(part==null || staging==null) throw new InvalidDataException("No open report.");
+                var memory=part.Reserve(sizeHint,MaxReport-staging.Length);
+                capacity=memory.Length;
+                return memory;
+            }
+
+            public Span<byte> GetSpan(int sizeHint=0) => GetMemory(sizeHint).Span;
+            public void Advance(int count)
+            {
+                if(part==null || (uint)count>capacity) throw new InvalidDataException("Report overflow.");
+                part.Advance(count);
+                EncodedBytes+=count;
+                capacity=0;
+            }
+
+            public override void Write(byte[] buffer,int offset,int count) => Write(buffer.AsSpan(offset,count));
+            public override void Write(ReadOnlySpan<byte> buffer)
+            {
+                if(buffer.IsEmpty) return;
+                buffer.CopyTo(GetSpan(buffer.Length));
+                Advance(buffer.Length);
+            }
+
+            public override void WriteByte(byte value)
+            {
+                GetSpan(1)[0]=value;
+                Advance(1);
+            }
+
+            public override bool CanRead => false;
+            public override bool CanSeek => false;
+            public override bool CanWrite => !disposed;
+            public override long Length => throw new NotSupportedException();
+            public override long Position { get=>throw new NotSupportedException(); set=>throw new NotSupportedException(); }
+            public override void Flush() { }
+            public override int Read(byte[] buffer,int offset,int count) => throw new NotSupportedException();
+            public override long Seek(long offset,SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+
+            protected override void Dispose(bool disposing)
+            {
+                if(disposing && !disposed)
+                {
+                    disposed=true;
+                    writer.Dispose();
+                    ResetBasis();
+                }
+                base.Dispose(disposing);
             }
         }
 
@@ -282,20 +406,29 @@ namespace Crossing
         }
 
         // Independent anchors also supply the next sparse change budget.
-        internal static MemoryStream Pack(MemoryStream body, MemoryStream encoded)
+        internal static MemoryStream Pack(MemoryStream body, MemoryStream encoded) =>
+            Pack(null,body,encoded) ? encoded : body;
+
+        internal static bool Pack(ReportImage body, MemoryStream encoded) => Pack(body,null,encoded);
+
+        private static bool Pack(ReportImage? body,MemoryStream? raw,MemoryStream encoded)
         {
-            if (body.Length > MaxReport) throw new InvalidDataException();
+            long length=body!=null ? body.Length : raw!.Length;
+            if (length > MaxReport) throw new InvalidDataException();
             encoded.SetLength(0);
             using var w = new BinaryWriter(encoded, System.Text.Encoding.UTF8, true);
             w.Write(Gzip);
-            w.Write((int)body.Length);
+            w.Write((int)length);
             w.Write(0);
             using (var zip = new GZipStream(encoded, CompressionLevel.Fastest, true))
-                body.WriteTo(zip);
-            if (encoded.Length >= body.Length) return body;
+            {
+                if(body!=null) body.WriteTo(zip);
+                else raw!.WriteTo(zip);
+            }
+            if (encoded.Length >= length) return false;
             encoded.Position = 1 + sizeof(int);
             w.Write((int)encoded.Length - 1 - 2 * sizeof(int));
-            return encoded;
+            return true;
         }
 
         // An audience cut must be independently decodable even if the

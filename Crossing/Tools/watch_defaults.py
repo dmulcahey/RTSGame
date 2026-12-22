@@ -63,8 +63,12 @@ def invocation(folder, argv, environment, backend, architecture):
     include = HOME | EXTRA | {"MERIDIAN_JOB_WORKERS", "CROSSING_METAL_WALKERS"}
     overrides = {key: value for key, value in environment.items()
                  if key.startswith("CROSSING_WATCH_") or key in include}
-    (folder / "invocation.json").write_bytes(canonical(dict(
-        command=list(map(str, argv)), environment=overrides, backend=backend, architecture=architecture)))
+    record = dict(command=list(map(str, argv)), environment=overrides, backend=backend, architecture=architecture)
+    if overrides.get("CROSSING_GPU_TAGS") == "1":
+        import time
+        clock = time.get_clock_info("monotonic")
+        record["hostClock"] = dict(implementation=clock.implementation, resolution=clock.resolution)
+    (folder / "invocation.json").write_bytes(canonical(record))
 
 
 def load(path):
@@ -74,7 +78,12 @@ def load(path):
 def launched(folder, args):
     config = load(folder / "case.json")
     run = load(folder / "invocation.json")
-    require(run.keys() == {"backend", "architecture", "command", "environment"} and
+    fields = {"backend", "architecture", "command", "environment"}
+    if "hostClock" in run:
+        fields.add("hostClock")
+        require(isinstance(run.get("environment"), dict) and run["environment"].get("CROSSING_GPU_TAGS") == "1",
+                "Unrequested Metal host clock")
+    require(run.keys() == fields and
             (run["backend"], run["architecture"]) in (("IL2CPP", "arm64"), ("Mono", "unknown")),
             "Missing live Watch invocation")
     env, argv = run["environment"], run["command"]
@@ -308,24 +317,77 @@ def native_actors(text, cycles):
                 "Invalid or unretired live native storage")
         row.update(cycle=cycle, playback=False)
         row["attachedUses"] = uses(row["attachedUses"], row["columns"], ACTIVE_COLUMNS | {"Combat", "Threats"})
-        lists = row["appendedUses"] = uses(row["appendedUses"], row["writtenLists"], ACTIVE_LISTS | {"Combat"})
+        lists = row["appendedUses"] = uses(row["appendedUses"], row["writtenLists"],
+                                             ACTIVE_LISTS | {"Combat", "Planning", "Movement"})
+        require(set(lists) <= set(row["attachedUses"]), "Native list write without attached storage")
         require(len(lists) <= min(row["nativeLists"], row["appends"]) and bool(lists) == bool(row["appends"]),
                 "Unattributed native list writes")
     return actors
 
 
-def native_candidates(text, serial):
-    ready, = probes(text, "Candidate processor Burst ", "ready")
-    fields = "scalarWords vectorWords burstWords combatWords sightWords burstCombatWords burstSightWords"
-    row, = probes(text, "candidate ", "serial failed " + fields)
-    numbers(row, fields.split())
-    require(row["failed"] == "False" and row["serial"] == str(serial) and ready["ready"] == str(not serial)
+CANDIDATE_WORDS = "scalarWords vectorWords burstWords combatWords sightWords burstCombatWords burstSightWords"
+CANDIDATE_BATCHES = "combatPairs sightPairs readCombat readSight burstPairs vectorPairs burstCalls burstLanes"
+CANDIDATE_WIDTH = 32  # RidgeCandidateKernel.Width, one uint of candidate bits.
+
+
+def _candidate_counts(row, fields):
+    require(isinstance(row, dict) and all(type(row.get(key)) is int and row[key] >= 0 for key in fields.split()),
+            "Missing or invalid candidate counters")
+
+
+def _candidate_words(row, serial):
+    _candidate_counts(row, CANDIDATE_WORDS)
+    require(row.get("failed") is False and row.get("serial") is serial and row.get("ready") is (not serial)
             and row["vectorWords"] == 0 and (not serial or row["burstWords"] == 0)
             and row["burstSightWords"] <= row["sightWords"] and row["burstCombatWords"] <= row["combatWords"]
             and row["burstWords"] == row["burstSightWords"] + row["burstCombatWords"]
             and row["sightWords"] + row["combatWords"] == row["burstWords"] + row["scalarWords"],
             "Failed or inconsistent candidate dispatch")
-    return dict(row, serial=serial, failed=False, ready=not serial)
+
+
+def _candidate_batches(row):
+    batch = row.get("batches")
+    _candidate_counts(batch, CANDIDATE_BATCHES)
+    serial = row["serial"]
+    combat = row["combatWords" if serial else "burstCombatWords"]
+    sight = row["sightWords" if serial else "burstSightWords"]
+    pairs = batch["combatPairs"] + batch["sightPairs"]
+    # A first-word hit can end the scan before the second result is read.
+    require(batch["readCombat"] <= batch["combatPairs"] <= combat // 2
+            and batch["readSight"] <= batch["sightPairs"] <= sight // 2
+            and batch["vectorPairs"] == 0 and batch["burstPairs"] == (0 if serial else pairs)
+            and batch["burstPairs"] <= batch["burstCalls"]
+            and batch["burstCalls"] + batch["burstPairs"] == row["burstWords"]
+            and 2 * row["burstWords"] <= batch["burstLanes"] <= CANDIDATE_WIDTH * row["burstWords"],
+            "Inconsistent candidate batches")
+    return batch
+
+
+def native_candidates(text, serial):
+    ready, = probes(text, "Candidate processor Burst ", "ready")
+    row, = probes(text, "candidate ", "serial failed " + CANDIDATE_WORDS)
+    numbers(row, CANDIDATE_WORDS.split())
+    require(row["failed"] == "False" and row["serial"] == str(serial) and ready["ready"] == str(not serial),
+            "Failed or inconsistent candidate dispatch")
+    row.update(serial=serial, failed=False, ready=not serial)
+    _candidate_words(row, serial)
+    # Archived word-only traces still describe their original execution.
+    if re.search(r"^Candidate batches\b", text, re.M):
+        batch, = probes(text, "Candidate batches ", CANDIDATE_BATCHES)
+        numbers(batch, CANDIDATE_BATCHES.split())
+        row["batches"] = batch
+        _candidate_batches(row)
+    return row
+
+
+def require_candidate_batches(native, *, crossfire=False):
+    """Require compiled pairs reaching the live ordered reader for each requested workload."""
+    row = native.get("candidates")
+    _candidate_words(row, False)
+    batch = _candidate_batches(row)
+    require(batch["readSight"] > 0, "No second compiled sight word consumed")
+    if crossfire:
+        require(batch["readCombat"] > 0, "No second compiled combat word consumed")
 
 
 def native_projection(text, mode):
@@ -352,6 +414,42 @@ def native_projection(text, mode):
     return dict(streams=dict(work, pending=False), checks=views)
 
 
+PREPARATION = ("batches blocks completed requested lanes threads peak smallest largest nested "
+               "retries failures contended busyTicks elapsedTicks frequency")
+
+
+def native_preparation(text, cycles):
+    rows = probes(text, "preparation ", PREPARATION)
+    require(len(rows) == cycles+1, "Missing or repeated preparation lifetime")
+    for row in rows:
+        numbers(row, row)
+    return rows
+
+
+def require_preparation(native):
+    """Require first-attempt completion and overlap within each focused lifetime.
+
+    Threads and peak are sums across independent joins. They cannot establish
+    core count, hardware utilization, throughput or the speedup of a phase.
+    """
+    rows = native.get("preparation")
+    require(rows and len(rows) == len(native.get("actors", ())) >= 2, "Missing preparation lifetimes")
+    for row, actor in zip(rows, native["actors"]):
+        require(set(row) == set(PREPARATION.split()) and all(type(n) is int and n >= 0 for n in row.values()),
+                "Invalid preparation counters")
+        require(row["failures"] == row["retries"] == row["nested"] == 0
+                and row["blocks"] == row["completed"]
+                and 0 < row["batches"] <= row["peak"] <= row["threads"] <= row["lanes"]
+                <= row["requested"] <= row["blocks"]
+                and row["batches"] <= row["smallest"] <= row["largest"] <= row["blocks"]
+                and row["contended"] <= min(row["batches"], row["requested"] - row["lanes"])
+                and bool(row["contended"]) == (row["requested"] != row["lanes"])
+                and min(row["busyTicks"], row["elapsedTicks"], row["frequency"]) > 0,
+                "Incomplete or inconsistent preparation")
+        require(row["peak"] > row["batches"], "No overlapping preparation lanes")
+        require({"Movement", "Planning"} <= set(actor["appendedUses"]), "Missing movement or planning work")
+
+
 def native_traces(text, overrides, cycles):
     candidates = overrides.get("CROSSING_CANDIDATE_TRACE")
     projection = overrides.get("CROSSING_PROJECTION_CHECK")
@@ -362,13 +460,15 @@ def native_traces(text, overrides, cycles):
     if candidates == "1":
         result["candidates"] = native_candidates(text, serial == "1")
     else:
-        require(not re.search(r"^(?:candidate |Candidate processor Burst )", text, re.M), "Unrequested candidate trace")
+        require(not re.search(r"^(?:candidate |Candidate processor Burst |Candidate batches\b)", text, re.M), "Unrequested candidate trace")
     if projection in ("1", "managed"):
         result["projection"] = native_projection(text, projection)
     else:
         require(not re.search(r"^PROJECTION ", text, re.M), "Unrequested projection trace")
     if result:
         result["actors"] = native_actors(text, cycles)
+        if re.search(r"^preparation ", text, re.M):
+            result["preparation"] = native_preparation(text, cycles)
     return result
 
 

@@ -38,20 +38,41 @@ namespace Crossing
         }
 
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-        private static void Report() => Debug.Log(Kernel.Platform.ToString());
+        private static void Report()
+        {
+            Debug.Log(Kernel.Platform.ToString());
+            Debug.Log(Kernel.Platform.BatchTrace());
+        }
 #endif
         [BurstDiscard]
         private static void Managed(ref int compiled) => compiled=0;
 
         [BurstCompile(CompileSynchronously=true,FloatMode=FloatMode.Strict)]
         [AOT.MonoPInvokeCallback(typeof(Kernel.Processor))]
-        private static uint Filter(in Kernel.Column x,in Kernel.Column y,in Kernel.Bounds b,out int compiled)
+        private static ulong Filter(in Kernel.Column x,in Kernel.Column y,in Kernel.Column nextX,
+            in Kernel.Column nextY,in Kernel.Bounds b,ulong lanes,out int compiled)
         {
-            compiled=1;
+            bool pair=lanes>uint.MaxValue;
+            compiled=pair ? 2 : 1;
             Managed(ref compiled);
             if(!IsNeonSupported) { compiled=0; return 0; }
-            return Four(x.A,y.A,b) | Four(x.B,y.B,b)<<4 | Four(x.C,y.C,b)<<8 | Four(x.D,y.D,b)<<12 |
-                Four(x.E,y.E,b)<<16 | Four(x.F,y.F,b)<<20 | Four(x.G,y.G,b)<<24 | Four(x.H,y.H,b)<<28;
+            ulong first=Word(x,y,b,(uint)lanes);
+            if(!pair) return first;
+            return first|((ulong)Word(nextX,nextY,b,(uint)(lanes>>Kernel.Width))<<Kernel.Width);
+        }
+
+        private static uint Word(in Kernel.Column x,in Kernel.Column y,in Kernel.Bounds b,uint lanes)
+        {
+            uint keep=0;
+            if((lanes&0x0000000Fu)!=0) keep|=Four(x.A,y.A,b);
+            if((lanes&0x000000F0u)!=0) keep|=Four(x.B,y.B,b)<<4;
+            if((lanes&0x00000F00u)!=0) keep|=Four(x.C,y.C,b)<<8;
+            if((lanes&0x0000F000u)!=0) keep|=Four(x.D,y.D,b)<<12;
+            if((lanes&0x000F0000u)!=0) keep|=Four(x.E,y.E,b)<<16;
+            if((lanes&0x00F00000u)!=0) keep|=Four(x.F,y.F,b)<<20;
+            if((lanes&0x0F000000u)!=0) keep|=Four(x.G,y.G,b)<<24;
+            if((lanes&0xF0000000u)!=0) keep|=Four(x.H,y.H,b)<<28;
+            return lanes&keep;
         }
 
         private static uint Four(in Kernel.Quad x,in Kernel.Quad y,in Kernel.Bounds b)

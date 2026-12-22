@@ -11,7 +11,7 @@ namespace Crossing
 
         partial void PreparedController(DuelView view);
 
-        private readonly RidgeOpponent.Columns controllerScratch=new();
+        private readonly ControllerBatch controllerScratch=new();
 
         // A controller consumes a committed rule input, never a live query
         // after the previous seat has submitted. The rules share DuelView's
@@ -97,22 +97,137 @@ namespace Crossing
         {
             if (Winner >= 0 || Paused && !StepPending || Tick != 0 && !Config.AIDue(Tick)) return;
             bool both = watch && Participants.Paired;
-            var inputs = Array.Empty<ControllerInput>();
-            int count = 0;
-            int total = selected?.Length ?? SeatCount;
-            for (int i = 0; i < total; i++)
+            int total=selected?.Length ?? SeatCount;
+            bool active=false;
+            try
             {
-                int seat = selected != null ? selected[i] : reversed ? SeatCount - 1 - i : i;
-                if (!InPlay(seat) || selected == null && !both && Participants[seat].Controller != RidgeController.Computer)
-                    continue;
-                if (Tick == 0) { Think(seat); continue; }
-                if (count == 0) inputs = new ControllerInput[SeatCount];
-                inputs[count++] = ControllerView(seat);
+                for(int i=0;i<total;i++)
+                {
+                    int seat=selected!=null ? selected[i] : reversed ? SeatCount-1-i : i;
+                    if(!InPlay(seat) || selected==null && !both && Participants[seat].Controller!=RidgeController.Computer)
+                        continue;
+                    if(Tick==0) { Think(seat); continue; }
+                    if(!active) { controllerScratch.Begin(this); active=true; }
+                    controllerScratch.Add(seat);
+                }
+                if(active) controllerScratch.Settle(this);
             }
-            for (int i = 0; i < count; i++) RidgeThink(inputs[i]);
+            finally { if(active) controllerScratch.End(); }
         }
 
-        private void RidgeThink(ControllerInput input)
+        // The writer owns the seat sequence, disclosure, allocation, memory
+        // and all submissions. A scheduled seat can read only its own cut.
+        // Its numeric columns transfer to the writer after the join.
+        private sealed partial class ControllerBatch
+        {
+            internal readonly RidgeOpponent.Columns Single=new();
+            private readonly PhaseList<int> seats=new(ColumnUse.Planning);
+            private Work?[] work=Array.Empty<Work?>();
+            private bool active;
+
+            internal sealed class Work
+            {
+                internal ControllerInput Input;
+                internal readonly RidgeOpponent.Columns Scratch=new();
+                internal RidgeOpponent.Decision? Plan;
+                internal int Reactions;
+                internal bool Ready;
+
+                internal void Prepare()
+                {
+                    if(Input.Patrol) Reactions=RidgeOpponent.React(Input.Rules,Scratch);
+                    else
+                    {
+                        Plan=new RidgeOpponent.Decision(Input.Rules,null,Scratch);
+                        Plan.Prepare();
+                    }
+                    Ready=true;
+                }
+
+                internal void Discard()
+                {
+                    Plan?.Dispose();
+                    Plan=null;
+                    Reactions=0;
+                    Ready=false;
+                }
+            }
+
+            internal void Begin(Duel game)
+            {
+                if(active) throw new InvalidOperationException("Overlapping controller preparation.");
+                if(work.Length==0) work=new Work?[game.SeatCount];
+                seats.Begin(game,game.SeatCount);
+                active=true;
+            }
+
+            internal void Add(int seat) => seats.Add(seat);
+
+            partial void Prepared(int seat,Work item);
+            partial void Discarded();
+            partial void Joined();
+
+            private void Prepare(int index)
+            {
+                int seat=seats.Rows[index];
+                var item=work[seat]!;
+                item.Prepare();
+                Prepared(seat,item);
+            }
+
+            private void Discard()
+            {
+                foreach(int seat in seats.Rows) work[seat]!.Discard();
+                Discarded();
+            }
+
+            internal void Settle(Duel game)
+            {
+                if(seats.Count==1)
+                {
+                    game.RidgeThink(game.ControllerView(seats.Rows[0]));
+                    return;
+                }
+                foreach(int seat in seats.Rows)
+                {
+                    var item=work[seat]??=new Work();
+                    item.Input=game.ControllerView(seat);
+                    item.Scratch.Begin(game,item.Input);
+                }
+                if(!game.CandidateKernel.Serial)
+                    RidgePreparation.Run(seats.Count,Prepare,Discard);
+                else for(int i=0;i<seats.Count;i++) Prepare(i);
+                Joined();
+                foreach(int seat in seats.Rows)
+                {
+                    var item=work[seat]!;
+                    if(!item.Ready || item.Input.Rules.Seat!=seat || item.Input.Rules.Tick!=game.Tick)
+                        throw new InvalidOperationException("Incomplete controller cut.");
+                }
+                foreach(int seat in seats.Rows)
+                {
+                    var item=work[seat]!;
+                    game.RidgeThink(item.Input,item);
+                    item.Discard();
+                }
+            }
+
+            internal void End()
+            {
+                foreach(int seat in seats.Rows)
+                {
+                    var item=work[seat];
+                    if(item==null || item.Input.Rules==null) continue;
+                    item.Discard();
+                    item.Input=default;
+                    item.Scratch.End();
+                }
+                seats.Clear();
+                active=false;
+            }
+        }
+
+        private void RidgeThink(ControllerInput input,ControllerBatch.Work? prepared=null)
         {
             var view=input.Rules;
             if (!view.Player(view.Seat)) throw new ArgumentOutOfRangeException(nameof(view));
@@ -131,13 +246,16 @@ namespace Crossing
 #endif
             // A shared tick runs one plan. An intervening patrol check cannot
             // spend stock, update raid memory or move the planning clock.
-            controllerScratch.Begin(this,input);
+            var scratch=prepared?.Scratch ?? controllerScratch.Single;
+            if(prepared==null) scratch.Begin(this,input);
             try
             {
-                if(input.Patrol) RidgeOpponent.React(view,Issue,controllerScratch);
-                else opponent.Think(view,Issue,controllerScratch);
+                if(!input.Patrol) opponent.Think(view,Issue,scratch,prepared?.Plan);
+                else if(prepared==null) RidgeOpponent.React(view,scratch,Issue);
+                else foreach(var pick in scratch.Picks.Span.Slice(0,prepared.Reactions))
+                    Issue(view.Seat,pick.Order);
             }
-            finally { controllerScratch.End(); }
+            finally { if(prepared==null) scratch.End(); }
             // React and Think may change memory even when no order was issued.
             recording?.Decision(view.Seat);
         }
@@ -146,10 +264,21 @@ namespace Crossing
         // snapshot and command validator used by a player. No live Unit refs.
         private sealed partial class RidgeOpponent
         {
-            // One seat at a time borrows numeric memory. No actor references
-            // or authority object cross into the planner through this lease.
+            // Picks are either the ordered patrol response or a provisional
+            // tactical choice. Only a committed attack may issue a directive.
+            internal readonly struct Pick
+            {
+                internal readonly int Unit,Foe;
+                internal readonly bool Defend;
+                internal Pick(int unit,int foe,bool defend)
+                { Unit=unit; Foe=foe; Defend=defend; }
+                internal Directive Order => new Directive(Maneuver.Attack,Unit,Foe);
+            }
+
+            // Every simultaneous preparation has a distinct lease.
             internal sealed class Columns
             {
+                internal readonly PhaseColumn<Pick> Picks=new(ColumnUse.Planning);
                 internal readonly PhaseColumn<byte> Tags=new(ColumnUse.Planning);
                 internal readonly PhaseColumn<uint> Areas=new(ColumnUse.Planning,bits:true);
                 internal readonly PhaseColumn<FireIndex.Branch> Branches=new(ColumnUse.Planning);
@@ -158,6 +287,7 @@ namespace Crossing
                 internal void Begin(Duel owner,ControllerInput input)
                 {
                     if(active) throw new InvalidOperationException("Controller scratch is already in use.");
+                    Picks.Reserve(owner,input.Rules.Contacts.Length-input.Foreign);
                     if(!input.Patrol)
                     {
                         Tags.Reserve(owner,input.Rules.Contacts.Length);
@@ -241,12 +371,12 @@ namespace Crossing
                 (unit.State is Work.Idle or Work.Attack ||
                     unit.State == Work.Move && HomeBank(view.BankOf(view.Seat), unit.TargetX));
 
-            internal static void React(DuelView view, Func<int, Directive, bool> apply,Columns scratch)
+            internal static int React(DuelView view,Columns scratch,Func<int,Directive,bool>? apply=null)
             {
-                int seat = view.Seat;
+                int seat=view.Seat,count=0;
                 var intruders = view.Units.FindAll(c => view.Hostile(c.Seat) && HomeBank(view.BankOf(seat), c.X) &&
                     RidgeStats.Mobile(c.Kind) && RidgeStanding.Armed(c.Kind) && !RidgeStats.Marine(c.Kind));
-                if (intruders.Length == 0) return;
+                if (intruders.Length == 0) return 0;
                 var search=new FireSearch { Scratch=scratch };
                 try
                 {
@@ -254,18 +384,23 @@ namespace Crossing
                     {
                         if (!HomePatrol(view, unit)) continue;
                         var foe = search.Target(unit,intruders,true,view);
-                        if (foe != null && unit.AttackId != foe.Id)
-                            apply(seat, new Directive(Maneuver.Attack, unit.Id, foe.Id));
+                        if(foe==null || unit.AttackId==foe.Id) continue;
+                        var pick=new Pick(unit.Id,foe.Id,true);
+                        if(apply==null) scratch.Picks[count++]=pick;
+                        else apply(seat,pick.Order);
                     }
                 }
                 finally { search.Dispose(); }
+                return count;
             }
 
-            internal void Think(DuelView view, Func<int, Directive, bool> apply,Columns? scratch=null)
+            internal void Think(DuelView view,Func<int,Directive,bool> apply,Columns? scratch=null,Decision? prepared=null)
             {
                 int seat = view.Seat;
                 int homeBank = view.BankOf(seat);
-                using var plan=new Decision(view,apply,scratch);
+                using var immediate=prepared==null ? new Decision(view,apply,scratch) : null;
+                var plan=prepared ?? immediate!;
+                prepared?.Bind(apply);
                 apply=plan.Issue;
                 Contact[] ours=plan.Team, seen=plan.Seen;
                 var threatened=Threatened(plan);
@@ -287,7 +422,7 @@ namespace Crossing
                 }
                 bool canPowerStudy = view.PowerSupply >= view.Config.StudyPower &&
                     view.ComputeSupply >= view.Config.StudyCompute;
-                bool canPowerTower = view.PowerSupply >= view.Config.TowerPower;
+                bool canPowerTower=plan.CanPowerTower;
                 int workforce = plan.Roster.LiveWorkers;
                 // Only refund an impossible project when its occupied lab is
                 // the last source of workers. Any other shortage can recover
@@ -341,7 +476,6 @@ namespace Crossing
                     var p = view.Layout.Pad(pad);
                     return OverrunAt(p.X,p.Y);
                 }
-                bool siege = army.Any(c => c.Kind == Hull.Heavy);
                 bool escort = army.Any(c => c.Kind != Hull.Lead);
 
                 // These are player orders. The same reported availability, sight and
@@ -940,11 +1074,7 @@ namespace Crossing
                 // Commit a wave by strength, never elapsed time. Losses on the
                 // approach do not send the survivors marching back and forth.
                 bool producer = baseWorks != null || depot != null;
-                // Count armed mobiles, including the lead. In the absence
-                // of a siege hull two extra guards fill out the wave.
-                int style=view.Config.AIStyle;
-                int shift=style==1?-2:style==2?2:0;
-                int strength = Math.Max(1,view.Config.AttackStrength + (siege ? 0 : 2)+shift);
+                int shift=plan.Shift,strength=plan.Strength;
                 if ((!escort || army.Length <= strength / 2) && incoming) advancing = false;
                 if (army.Length >= strength ||
                     fielded >= view.Config.Capacity ||
@@ -985,7 +1115,6 @@ namespace Crossing
                 bool hostileWorks=false;
                 for (int owner=0; owner<view.SeatCount; owner++)
                     if (view.Hostile(owner) && view.WorksFor(owner).Health>0) { hostileWorks=true; break; }
-                bool waitForPatrol = view.Config.ReactionTicks != 0 && !view.Config.PatrolDue(view.Tick);
                 for (int i = 0; i < army.Length; i++)
                 {
                     var unit = army[i];
@@ -995,9 +1124,9 @@ namespace Crossing
                     bool defend = guard || Array.IndexOf(screen,unit.Id)>=0 || (!advancing && OnBank(unit));
                     // A plan between patrol checks can reposition a guard.
                     // It cannot retarget or cancel its current engagement.
-                    bool wait = waitForPatrol && HomePatrol(view, unit);
+                    bool wait=plan.WaitForPatrol(unit);
                     if (wait && unit.AttackId > 0) continue;
-                    var foe = wait ? null : plan.Target(unit,defend);
+                    var foe=wait ? null : plan.SettledTarget(unit,defend);
                     if (foe != null)
                     {
                         if (unit.Kind==Hull.Eccentric && TrySweep(view,unit,foe,apply)) continue;

@@ -97,7 +97,7 @@ namespace Crossing
             selected=new RidgeWatchLedger(view,view.Seat,tally.Owner,
                 new RidgeSeatStock(view.Stock,view.Rare,view.AlloyFraction,view.RareFraction));
             second=compare ? new RidgeWatchLedger(view,1,tally.Second,
-                shown==null ? game.WatchStock(1) : shown.World.SecondStock) : null;
+                review!=null ? review.SecondStock : shown==null ? game.WatchStock(1) : shown.World.SecondStock) : null;
             return view;
         }
     }

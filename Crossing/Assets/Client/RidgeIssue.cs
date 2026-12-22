@@ -112,7 +112,8 @@ namespace Crossing
         // Only a played library entry or this desk's own AI recording can
         // supply a Watch cursor. A session never supplies an observer report.
         private bool WatchIssueSource(RidgeWatch player, DuelView v) =>
-            session==null && player.Tick==v.Tick && player.CanObserve(watchPov) &&
+            session==null && !player.Reviewing && !player.ReviewPending &&
+            player.Tick==v.Tick && player.CanObserve(watchPov) &&
             (player.Playback ? playingEntry?.CanWatch==true :
                 playingEntry==null && player.CanCaptureLiveIssue(audienceCapture)) &&
             (watchPov==RidgeWatch.All ? player.CanWatchAll && v.PublicAudience :
@@ -490,6 +491,55 @@ namespace Crossing
                     Debug.Log($"Live issue panel verified tick={tick} applied={applied} viewer={viewer} "+
                         $"test={test} frames={note.flight.Length} id={id:N}");
                 }
+                // Drive the actual history buttons, including the cut back to
+                // live. This runs outside timing and never edits a user save.
+                int frozen=player.Tick,inputs=player.Applied;
+                if(!player.CanReview || frozen<=player.StartTick) throw new InvalidDataException("Missing live prefix.");
+                Paint();
+                if(!ui.Hit(new Vector2(FieldMargin+65,HeaderY+HeaderHeight+78)*Scale,true))
+                    throw new InvalidDataException("Missing Watch history control.");
+                if(CanOpenIssue || !player.ReviewPending)
+                    throw new InvalidDataException("Pending review let a live issue through.");
+                double until=Time.realtimeSinceStartupAsDouble+20;
+                while(player.ReviewPending || player.Tick<=frozen)
+                {
+                    if(Time.realtimeSinceStartupAsDouble>until || !AdvanceWatch(step))
+                        throw new TimeoutException($"History did not advance live at {player.Tick}/{player.Applied}.");
+                    render();
+                    yield return null;
+                }
+                if(!player.Reviewing || view!.Tick!=frozen || player.DisplayApplied!=inputs ||
+                    CanOpenIssue || player.PlaybackPaused || player.Tick<=frozen)
+                    throw new InvalidDataException("Display did not hold the chosen live generation.");
+                void HitReview(int x)
+                {
+                    ui.Begin(Vector2.zero);
+                    DrawReview(WatchLeft,ui.H-176);
+                    if(!ui.Hit(new Vector2(WatchLeft+x,ui.H-144)*Scale,true))
+                        throw new InvalidDataException("Missing review action.");
+                }
+                HitReview(47);
+                while(player.ReviewPending)
+                {
+                    if(Time.realtimeSinceStartupAsDouble>until || !AdvanceWatch(step))
+                        throw new TimeoutException($"Historical rewind stalled at {player.Tick}/{player.Applied}.");
+                    render();
+                    yield return null;
+                }
+                SwitchReport(0);
+                if(view!.Tick!=frozen-1 || view.Seat!=0 || view.PublicAudience || CanOpenIssue)
+                    throw new InvalidDataException("Historical cut retained a live or foreign report.");
+                render();
+                yield return null;
+                if(actorOwner.Review==null || actorOwner.Review.Created==0)
+                    throw new InvalidDataException("Historical playback bypassed native storage.");
+                int reviewed=view.Tick,returned=player.Tick;
+                HitReview(961);
+                if(player.ReviewPending || player.Reviewing || view!.Tick!=returned || view.Seat!=0 ||
+                    view.PublicAudience || !CanOpenIssue || player.DisplayApplied!=player.Applied ||
+                    player.SpeedTenths!=speed || !ReferenceEquals(recorder,audienceCapture))
+                    throw new InvalidDataException("Return to live lost the writer or display cursor.");
+                Debug.Log($"Live history verified held={frozen} rewind={reviewed} live={returned} viewer={view.Seat}");
                 Paint();
                 WatchUpdate(OpenPoint(false));
                 if (issueDraft==null) throw new InvalidDataException("No live draft to cancel.");

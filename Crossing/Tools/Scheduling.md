@@ -56,6 +56,8 @@ Each outer reservation prints one `MERIDIAN_JOB` JSON record on stderr. Keep it 
 
 [Scenario batches](../Tests/SCENARIOS.md#run-a-verified-batch), [check profiles](../README.md#project-checks), multi-target preflight, [Watch](Watch.md) and [Atlas](Atlas/README.md) submit independent work in separate processes. Use `--jobs 1` for a serial control. A higher value bounds submissions. Each child still needs admission and its own mutable state. Run one command from a fresh shell, outside any existing reservation.
 
+Choose [workspace retention](dependencies/README.md#use-a-disposable-workspace) before submitting work. Keep the source and any separate output workspace available through final analysis and retries. Use held copies for independent commands that need the same input later.
+
 The check dispatcher propagates an explicit limit to the batches inside its documentation examples through `CROSSING_MAX_JOBS`. A child can request fewer submissions. Inherited functional and measurement reservations run one operation at a time. Calibration windows still admit each child separately. Multiple `workspace.py verify` readers can inspect the same sealed copy while writers, Editor sessions and cleanup retain exclusive access.
 
 For a controlled comparison use the existing calibration entry point. Give it absolute paths, a fresh report directory under `/private/tmp` and the runner's ordinary arguments after `--exercise`. The example uses two small managed suites. Use a prepared project, retain the same executable and alternate the order for a repeat.

@@ -69,6 +69,150 @@ namespace Crossing
                 v.Residents.SequenceEqual(full.Residents) && v.Wrecks.SequenceEqual(full.Wrecks);
         }
 
+        // Inject failure only after the requested seat has produced outputs.
+        // No worker can look up an authoritative actor or issue a command.
+        private sealed partial class ControllerBatch
+        {
+            internal Action<int,Work>? Inspect;
+            internal int Discards;
+            internal RidgePreparation.Sample Schedule;
+            partial void Joined() => Schedule=RidgePreparation.Last;
+            internal bool Retired => !active && seats.Count==0 && work.All(item=>item==null ||
+                item.Input.Rules==null && item.Plan==null && item.Reactions==0 && !item.Ready);
+
+            partial void Prepared(int seat,Work item) => Inspect?.Invoke(seat,item);
+            partial void Discarded()
+            {
+                foreach(int seat in seats.Rows)
+                {
+                    var item=work[seat]!;
+                    if(item.Plan!=null || item.Reactions!=0 || item.Ready)
+                        throw new Exception("Partial controller retained a result before retry");
+                }
+                Discards++;
+            }
+        }
+
+        internal sealed class PlanningAllocator : IActorAllocator
+        {
+            internal readonly GridAllocator Storage=new();
+            internal bool ShortPick;
+            internal int Picks;
+            public IActorList<T> AllocateList<T>(int capacity) where T:unmanaged =>
+                Storage.AllocateList<T>(capacity);
+
+            public IActorColumn<T> Allocate<T>(int length,bool bits=false) where T:unmanaged
+            {
+                if(typeof(T)==typeof(RidgeOpponent.Pick))
+                {
+                    Picks++;
+                    if(ShortPick) { ShortPick=false; length--; }
+                }
+                return Storage.Allocate<T>(length,bits);
+            }
+        }
+
+        internal void CheckPreparedControllers(PlanningAllocator allocator,bool reverse,int workers,bool invert,bool fail)
+        {
+            var full=Enumerable.Range(0,SeatCount).Select(View).ToArray();
+            int before=ReportConstructions;
+            var initial=SaveState();
+            int inputs=Recording!.InputCount;
+            var batch=controllerScratch;
+            var visits=new int[SeatCount];
+            var picks=new int[SeatCount];
+            int failures=0;
+            const string fault="Injected controller failure";
+            void Clean()
+            {
+                if(!batch.Retired || ReportConstructions!=before || Recording!.InputCount!=inputs ||
+                    !SaveState().SequenceEqual(initial))
+                    throw new Exception("Controller preparation leaked inputs, memory or tentative orders");
+            }
+            CandidateKernel=new RidgeCandidateKernel(null,false,false);
+            using var schedule=RidgePreparation.Control(workers,invert);
+            batch.Inspect=(seat,item)=>
+            {
+                var oracle=full[seat];
+                if(!RidgePreparation.InRange || !item.Ready || !SameController(item.Input,oracle))
+                    throw new Exception($"Wrong worker input for controller {seat}");
+                int count=item.Plan?.PreparedPicks ?? item.Reactions;
+                if(item.Plan!=null)
+                {
+                    try
+                    {
+                        item.Plan.Issue(seat,default);
+                        throw new Exception("A worker had access to the command path");
+                    }
+                    catch(InvalidOperationException e) when(e.Message=="Controller has not joined.") { }
+                }
+                foreach(var pick in item.Scratch.Picks.Span.Slice(0,count))
+                {
+                    if(oracle.ReportedContact(pick.Unit)?.Seat!=seat || pick.Foe!=0 &&
+                        (oracle.ReportedContact(pick.Foe) is not Contact target || !oracle.Hostile(target.Seat)))
+                        throw new Exception("Worker assigned a private, hidden or friendly target");
+                }
+                picks[seat]=count;
+                if(++visits[seat]<=failures && seat==SeatCount-1)
+                {
+                    item.Scratch.Picks.Span.Fill(new RidgeOpponent.Pick(-1,-1,true));
+                    item.Scratch.Areas.Span.Fill(uint.MaxValue);
+                    throw new InvalidOperationException(fault);
+                }
+            };
+            try
+            {
+                if(fail)
+                {
+                    allocator.ShortPick=true;
+                    try { ThinkControllers(true,reverse); throw new Exception("Short tactical storage was used"); }
+                    catch(InvalidOperationException e) when(e.Message=="Incomplete phase column.") { }
+                    Clean();
+                    failures=2;
+                    try { ThinkControllers(true,reverse); throw new Exception("A failed retry reached settlement"); }
+                    catch(InvalidOperationException e) when(e.Message==fault) { }
+                    Clean();
+                    if(visits[^1]!=2 || batch.Discards!=1) throw new Exception("Expected one ordered controller retry");
+                    Array.Clear(visits,0,visits.Length);
+                    failures=1;
+                }
+                ThinkControllers(true,reverse);
+                var sample=batch.Schedule;
+                if(sample.Nested!=0 || sample.Blocks!=SeatCount || sample.Requested!=RidgePreparation.Lanes(SeatCount) ||
+                    sample.Lanes<1 || sample.Lanes>workers || sample.Failed || sample.Retried!=fail ||
+                    !batch.Retired || ReportConstructions!=before || batch.Discards!=(fail ? 2 : 0) ||
+                    visits.Any(n=>n<1 || n>1+failures) || visits[^1]!=1+failures || picks.Sum()==0)
+                    throw new Exception("Controller batch was skipped, repeated or retained");
+                Console.WriteLine($"Controller blocks={sample.Blocks} lanes={sample.Lanes} threads={sample.Threads} " +
+                    $"reverse={reverse} inverted={invert} retry={sample.Retried} picks={picks.Sum()}");
+            }
+            finally { batch.Inspect=null; }
+        }
+
+        // A guard can be reassigned to the offensive wave after the economy
+        // settles. Its old home-only choice must never suppress the attack.
+        internal void CheckChangedRole()
+        {
+            var v=View(0);
+            int sign=v.BankOf(0)==0 ? -1 : 1;
+            int other=Enumerable.Range(0,SeatCount).First(v.Hostile);
+            var guard=new Contact(v.Layout.Scale) { Id=1,Seat=0,Kind=Hull.Patrol,
+                X=RidgeLayout.OriginX+sign,Y=v.Layout.MainY,Health=1 };
+            var intruder=new Contact(v.Layout.Scale) { Id=2,Seat=other,Kind=Hull.Patrol,
+                X=RidgeLayout.OriginX-sign,Y=v.Layout.MainY,Health=1 };
+            v.Units=new[]{guard,intruder};
+            var scratch=controllerScratch.Single;
+            scratch.Begin(this,new ControllerInput(v,false,1));
+            try
+            {
+                using var plan=new RidgeOpponent.Decision(v,null,scratch);
+                plan.Prepare();
+                if(plan.PreparedPicks!=1 || scratch.Picks[0].Foe!=0 || plan.SettledTarget(guard,false)!=intruder)
+                    throw new Exception("A stale defensive pick suppressed an attack");
+            }
+            finally { scratch.End(); }
+        }
+
         internal void ReferenceControllers(bool reverse)
         {
             var inputs=Enumerable.Range(0,SeatCount).Where(InPlay).Select(seat=>
@@ -103,14 +247,14 @@ namespace Crossing
                     if(SameController(input,full)) throw new Exception("Foreign target leak was accepted");
                     foreign.TargetX^=1;
                 }
-                controllerScratch.Begin(this,input);
+                controllerScratch.Single.Begin(this,input);
                 try
                 {
-                    try { controllerScratch.Begin(this,input); }
+                    try { controllerScratch.Single.Begin(this,input); }
                     catch(InvalidOperationException) { continue; }
                     throw new Exception("Overlapping controller scratch was accepted");
                 }
-                finally { controllerScratch.End(); }
+                finally { controllerScratch.Single.End(); }
             }
         }
     }
@@ -119,51 +263,60 @@ namespace Crossing
     {
         internal static void ControllerInputs()
         {
-            static void Compare(Duel source,bool reverse)
+            static void Compare(Duel source,bool reverse,int workers,bool invert,bool fail=false)
             {
                 var origin=source.SaveState();
                 var actual=Duel.RestoreState(origin,source.Scale);
                 var expected=Duel.RestoreState(origin,source.Scale);
-                using var log=Scenario.Record(actual,watch:true);
-                using var reference=Scenario.Record(expected,watch:true);
+                var allocator=new Duel.PlanningAllocator();
                 actual.CheckControllerInputs();
-                var denied=new Directive(Maneuver.Train,Own(actual,0,Hull.Base).Id,(int)Hull.Base);
-                int before=actual.ReportConstructions;
-                Require(!actual.Submit(0,denied,InputOrigin.Controller) &&
-                    !expected.Submit(0,denied,InputOrigin.Controller) && log.InputCount==1 && !log.Input(0).Accepted,
-                    "Missing denied purchase before the planning cut");
-                actual.ThinkControllers(watch:true,reversed:reverse);
-                Require(actual.ReportConstructions==before,"Decision requested a full player report");
-                expected.ReferenceControllers(reverse);
-                Require(log.InputCount==reference.InputCount && actual.SaveState().SequenceEqual(expected.SaveState()),
-                    "Controller changed the input count or resulting state");
-                int decisions=0,attacks=0;
-                for(int i=0;i<log.InputCount;i++)
+                var lease=actual.OwnActorColumns(allocator);
+                using(lease)
                 {
-                    var a=log.Input(i);
-                    var b=reference.Input(i);
-                    Require(a.Tick==b.Tick && a.Seat==b.Seat && a.Origin==b.Origin && a.Accepted==b.Accepted &&
-                        a.Order.Equals(b.Order) && (a.Data??Array.Empty<byte>()).SequenceEqual(b.Data??Array.Empty<byte>()),
-                        $"Controller command, refusal or memory changed at input {i}");
-                    if(a.Origin==InputOrigin.Decision) decisions++;
-                    if(a.Accepted && a.Origin==InputOrigin.Controller && a.Order.Action==Maneuver.Attack) attacks++;
+                    using var log=Scenario.Record(actual,watch:true);
+                    using var reference=Scenario.Record(expected,watch:true);
+                    var denied=new Directive(Maneuver.Train,Own(actual,0,Hull.Base).Id,(int)Hull.Base);
+                    Require(!actual.Submit(0,denied,InputOrigin.Controller) &&
+                        !expected.Submit(0,denied,InputOrigin.Controller) && log.InputCount==1 && !log.Input(0).Accepted,
+                        "Missing denied purchase before the planning cut");
+                    actual.CheckPreparedControllers(allocator,reverse,workers,invert,fail);
+                    expected.ReferenceControllers(reverse);
+                    Require(log.InputCount==reference.InputCount && actual.SaveState().SequenceEqual(expected.SaveState()),
+                        "Controller changed the input count or resulting state");
+                    int decisions=0,attacks=0;
+                    for(int i=0;i<log.InputCount;i++)
+                    {
+                        var a=log.Input(i);
+                        var b=reference.Input(i);
+                        Require(a.Tick==b.Tick && a.Seat==b.Seat && a.Origin==b.Origin && a.Accepted==b.Accepted &&
+                            a.Order.Equals(b.Order) && (a.Data??Array.Empty<byte>()).SequenceEqual(b.Data??Array.Empty<byte>()),
+                            $"Controller command, refusal or memory changed at input {i}");
+                        if(a.Origin==InputOrigin.Decision) decisions++;
+                        if(a.Accepted && a.Origin==InputOrigin.Controller && a.Order.Action==Maneuver.Attack) attacks++;
+                    }
+                    Require(decisions==actual.SeatCount && attacks>0,"Missing live planning or patrol attack");
+                    log.Capture().Verify();
+                    reference.Capture().Verify();
                 }
-                Require(decisions==actual.SeatCount && attacks>0,"Missing live planning or patrol attack");
-                log.Capture().Verify();
-                reference.Capture().Verify();
+                Require((lease.AttachedColumns&Duel.ColumnUse.Planning)!=0 &&
+                    (lease.WrittenLists&Duel.ColumnUse.Planning)!=0 && allocator.Picks>=source.SeatCount &&
+                    allocator.Storage.Live==0,"Missing or unreleased planning columns or seat list");
             }
 
             var match=ActiveRoster(100,RidgeCapacity.Participants,2);
             var multi=match.Fork(match.StartTick,0);
-            Compare(multi,false);
-            Compare(multi,true);
+            multi.CheckChangedRole();
+            Compare(multi,false,1,false);
+            Compare(multi,false,2,true,true);
+            Compare(multi,true,multi.SeatCount,false);
+            Compare(multi,true,1,true);
             var rules=Preset((GridField("thinkTicks"),30),(GridField("reactionTicks"),15),(GridField("fog"),1));
             var patrol=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,rules,true,worldScale:false);
             CapacityStart(patrol);
             Until(patrol,rules.ThinkTicks,()=>rules.PatrolDue(patrol.Tick) && !rules.PlanDue(patrol.Tick),
                 "Patrol did not reach its own decision boundary");
             PatrolContact(patrol,0);
-            Compare(patrol,false);
+            Compare(patrol,false,2,true,true);
             Console.WriteLine("PASS committed controller inputs, private references, ordered attacks, memory and replay");
         }
     }

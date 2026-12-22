@@ -22,13 +22,19 @@ namespace Crossing
                 internal readonly DuelView View;
                 internal readonly Contact[] Team, Seen, Workers, Scouts, Army, Guns, Producers;
                 internal readonly Contact? Base, Depot, Unfinished;
-                internal readonly int Works;
-                internal readonly bool Dock;
+                internal readonly int Works,Strength,Shift;
+                internal readonly bool Dock,CanPowerTower;
+                private readonly bool patrolWait;
                 private readonly HashSet<int>? harvesting;
                 private readonly Dictionary<int,int>? boarding;
                 internal RidgeRecruitment Roster;
                 internal int Alloy, Rare;
-                private readonly Func<int,Directive,bool> submit;
+                private Func<int,Directive,bool>? submit;
+                private bool? raid,tower;
+                private int prepared,cursor;
+#if CROSSING_CHECKS
+                internal int PreparedPicks => prepared;
+#endif
                 private readonly Columns? scratch;
                 private uint[]? localAreas;
                 private bool defended;
@@ -46,13 +52,14 @@ namespace Crossing
 
                 private static Contact[] Slots(int n) => n==0 ? Array.Empty<Contact>() : new Contact[n];
 
-                internal Decision(DuelView view,Func<int,Directive,bool> submit,Columns? scratch=null)
+                internal Decision(DuelView view,Func<int,Directive,bool>? submit,Columns? scratch=null)
                 {
                     View=view;
                     this.submit=submit;
                     this.scratch=scratch;
                     search.Scratch=scratch;
                     int team=0,seen=0,workers=0,scouts=0,army=0,guns=0,producers=0;
+                    bool siege=false;
                     var contacts=view.Units;
                     Span<Group> groups=scratch==null ? new Group[contacts.Length] :
                         MemoryMarshal.Cast<byte,Group>(scratch.Tags.Span.Slice(0,contacts.Length));
@@ -126,11 +133,71 @@ namespace Crossing
                         if((group&Group.Producer)!=0) Producers[--producers]=c;
                         if((group&Group.Worker)!=0) Workers[--workers]=c;
                         if((group&Group.Scout)!=0) Scouts[--scouts]=c;
-                        if((group&Group.Army)!=0) Army[--army]=c;
+                        if((group&Group.Army)!=0)
+                        {
+                            Army[--army]=c;
+                            siege|=c.Kind==Hull.Heavy;
+                        }
                     }
+                    // Wave size includes the lead. Two extra guards fill
+                    // out a wave that started without a siege hull.
+                    int style=view.Config.AIStyle;
+                    Shift=style==1 ? -2 : style==2 ? 2 : 0;
+                    Strength=Math.Max(1,view.Config.AttackStrength+(siege ? 0 : 2)+Shift);
+                    CanPowerTower=view.PowerSupply>=view.Config.TowerPower;
+                    patrolWait=view.Config.ReactionTicks!=0 && !view.Config.PatrolDue(view.Tick);
                     Roster=RidgeRecruitment.From(view);
                     Alloy=view.Stock;
                     Rare=view.Rare;
+                }
+
+                // A worker has no command callback and no controller memory.
+                // Precompute one likely role per actor from the current bank.
+                // Formation, escorts, boarding and accepted purchases still
+                // determine the actual assignment on the writer.
+                internal void Prepare()
+                {
+                    if(submit!=null || scratch==null) throw new InvalidOperationException("Unexpected live decision.");
+                    raid=Raid();
+                    if(CanPowerTower) tower=TowerContact();
+                    if(Seen.Length==0) return;
+                    var picks=scratch.Picks.Span;
+                    int bank=View.BankOf(View.Seat);
+                    foreach(var unit in Army)
+                    {
+                        if(unit.Detail.Mode==FieldOp.Sweep || WaitForPatrol(unit)) continue;
+                        bool defend=Army.Length<Strength && HomeBank(bank,unit.X);
+                        var foe=Target(unit,defend);
+                        picks[prepared++]=new Pick(unit.Id,foe?.Id ?? 0,defend);
+                    }
+                }
+
+                internal bool WaitForPatrol(Contact unit) => patrolWait && HomePatrol(View,unit);
+
+                internal void Bind(Func<int,Directive,bool> apply)
+                {
+                    if(submit!=null) throw new InvalidOperationException("Controller already committed.");
+                    submit=apply;
+                }
+
+                internal Contact? SettledTarget(Contact unit,bool defend)
+                {
+                    // Army filters preserve order. Skip removed units, and
+                    // never borrow a pick after its actor or role changed.
+                    if(cursor<prepared)
+                    {
+                        var picks=scratch!.Picks.Span;
+                        while(cursor<prepared)
+                        {
+                            var pick=picks[cursor++];
+                            if(pick.Unit!=unit.Id) continue;
+                            if(pick.Defend!=defend) break;
+                            if(pick.Foe==0) return null;
+                            return View.ReportedContact(pick.Foe) ??
+                                throw new InvalidOperationException("Target absent from controller input.");
+                        }
+                    }
+                    return Target(unit,defend);
                 }
 
                 internal Contact? Own(int id) =>
@@ -321,6 +388,7 @@ namespace Crossing
 
                 internal bool Raid()
                 {
+                    if(raid.HasValue) return raid.Value;
                     foreach(var c in Guns)
                         if(HomeBank(View.BankOf(View.Seat),c.X) && !RidgeStats.Marine(c.Kind)) return true;
                     if(View.Layout.FreePlacement && Guns.Length>0)
@@ -335,6 +403,7 @@ namespace Crossing
 
                 internal bool TowerContact()
                 {
+                    if(tower.HasValue) return tower.Value;
                     foreach(var site in Team)
                     {
                         if(site.Kind!=Hull.Tower || site.BuildTicks!=0 || Seen.Length==0) continue;
@@ -436,6 +505,7 @@ namespace Crossing
 
                 internal bool Issue(int seat,Directive order)
                 {
+                    if(submit==null) throw new InvalidOperationException("Controller has not joined.");
                     if(seat!=View.Seat || !submit(seat,order)) return false;
                     Priced=false;
                     if(order.Action==Maneuver.Train && order.Y==0)

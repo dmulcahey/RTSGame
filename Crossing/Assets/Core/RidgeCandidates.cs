@@ -396,7 +396,7 @@ namespace Crossing
             }
 
             private readonly PhaseColumn<AimClass> targets=new(ColumnUse.Spatial);
-            internal int AutomaticGuns { get; private set; }
+            internal int PreparedGuns { get; private set; }
             internal int FiringParts { get; private set; }
             internal ReadOnlySpan<int> Ids => originIds.Span.Slice(0,positionCount);
             internal ReadOnlySpan<AimClass> AimTypes => targets.Span.Slice(0,positionCount);
@@ -820,12 +820,14 @@ namespace Crossing
                 return true;
             }
 
+            private static bool SeparateBoxes(in TravelBox box,in TravelBox other,int gap) =>
+                box.L>other.R+gap || box.R+gap<other.L || box.T>other.B+gap || box.B+gap<other.T;
+
             internal bool Separated(int index,int i,int gap)
             {
                 ref var box=ref routes[index];
                 ref var other=ref routes[i];
-                if(box.L>other.R+gap || box.R+gap<other.L ||
-                    box.T>other.B+gap || box.B+gap<other.T) return true;
+                if(SeparateBoxes(box,other,gap)) return true;
                 box.Traffic=Clearance.Check;
                 return false;
             }
@@ -858,7 +860,7 @@ namespace Crossing
                 }
                 bool observe=!travel && BeginExpiry(game);
                 int fastest=0;
-                AutomaticGuns=FiringParts=0;
+                PreparedGuns=FiringParts=0;
                 // Travel excludes the other medium. Combat and observation
                 // resolve independent participant grants from the same rows.
                 if(travel) ResetMasks(2);
@@ -881,7 +883,7 @@ namespace Crossing
                         }
                         var classification=game.FiringClass(actor);
                         classifications[i]=classification;
-                        if((classification&AimClass.Automatic)!=0) AutomaticGuns++;
+                        if((classification&AimClass.PreparedGun)!=0) PreparedGuns++;
                         if((classification&AimClass.Point)!=0) points[i>>5]|=1u<<(i&31);
                         else if(classification!=AimClass.Dead) FiringParts+=RidgeBody.FiringParts(actor.Kind);
                         int bound=RidgeBody.Bound(actor.Kind,game.Scale);
@@ -1165,11 +1167,25 @@ namespace Crossing
 
             // A weapon can hit the near face of a body outside the centre
             // bounds. Only a point target is rejectable by centre in combat.
+            private uint Test(int word,uint bits) => combat ? bits & points[word] : bits;
+
+            internal bool Eligible(int word,uint bits) =>
+                RidgeCandidateKernel.Eligible(x.Length,word,Test(word,bits));
+
             internal uint Filter(int word,uint bits)
             {
-                uint test=combat ? bits & points[word] : bits;
+                uint test=Test(word,bits);
                 return (bits & ~test) | Kernel!.Select(x,y,word,box,test,combat);
             }
+
+            internal ulong FilterPair(int word,uint bits,int next,uint other)
+            {
+                ulong active=bits|((ulong)other<<RidgeCandidateKernel.Width);
+                ulong test=Test(word,bits)|((ulong)Test(next,other)<<RidgeCandidateKernel.Width);
+                return (active&~test)|Kernel!.SelectBatch(x,y,word,next,box,test,combat);
+            }
+
+            internal void Consume() => Kernel!.Consume(combat);
         }
 
         // Visit active words, then actors, in low-bit order regardless of
@@ -1180,7 +1196,8 @@ namespace Crossing
             private readonly CandidateWindow window;
             private readonly int count, summary, roots;
             private int offset, group, word;
-            private uint bits, present, occupied;
+            private uint bits, present, occupied, pendingBits;
+            private int pendingWord;
             internal bool OccupiedCells { get; private set; }
             internal CandidateRows(ReadOnlySpan<uint> rows,int count,ReadOnlySpan<uint> excluded=default,
                 CandidateWindow window=default)
@@ -1188,15 +1205,29 @@ namespace Crossing
                 this.rows=rows; this.count=count; this.excluded=excluded;
                 this.window=window;
                 OccupiedCells=false;
-                bits=present=occupied=0; offset=group=word=-1;
+                bits=present=occupied=pendingBits=0; offset=group=word=pendingWord=-1;
                 summary=CandidateHeader(CandidateWords(count),out roots);
             }
             internal int Next() => rows.IsEmpty ? (++offset<count ? offset : -1) : Selected();
+
+            private uint Included(int index)
+            {
+                uint value=rows[summary+index];
+                return excluded.IsEmpty ? value : value&~excluded[index];
+            }
 
             private int Selected()
             {
                 while (bits==0)
                 {
+                    if(pendingWord>=0)
+                    {
+                        word=pendingWord;
+                        bits=pendingBits;
+                        pendingWord=-1;
+                        window.Consume();
+                        continue;
+                    }
                     while (present==0)
                     {
                         if(roots==0)
@@ -1216,13 +1247,36 @@ namespace Crossing
                         present=rows[roots+group];
                     }
                     word=(group<<5)+RidgeBits.TakeBit(ref present);
-                    bits=rows[summary+word];
-                    if (!excluded.IsEmpty) bits&=~excluded[word];
+                    bits=Included(word);
                     if(bits!=0 && window.Kernel!=null)
                     {
                         // A range miss is not an empty broad phase. Keep
                         // its wake deadline due even for a one-mm miss.
                         OccupiedCells=true;
+                        // Pair at most the next occupied word in this
+                        // summary. Stop at a sparse or partial word. The
+                        // second result never changes the first word's order.
+                        if(present!=0 && window.Eligible(word,bits))
+                        {
+                            uint rest=present;
+                            int next;
+                            uint other;
+                            do
+                            {
+                                next=(group<<5)+RidgeBits.TakeBit(ref rest);
+                                other=Included(next);
+                                if(other==0) present=rest;
+                            } while(other==0 && rest!=0);
+                            if(other!=0 && window.Eligible(next,other))
+                            {
+                                ulong pair=window.FilterPair(word,bits,next,other);
+                                present=rest;
+                                bits=(uint)pair;
+                                pendingBits=(uint)(pair>>RidgeCandidateKernel.Width);
+                                pendingWord=next;
+                                continue;
+                            }
+                        }
                         bits=window.Filter(word,bits);
                     }
                 }

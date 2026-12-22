@@ -7,8 +7,129 @@ using System.Threading;
 
 namespace Crossing
 {
+    public sealed partial class RidgeWatch
+    {
+        internal bool DirectReview => review!=null && review.World.Workload is { Lenses:1,Deferred:0 };
+    }
+
     public static partial class DuelChecks
     {
+        private static void ReviewPressure()
+        {
+            var game=MatchFixtures.Create(4,teamSize:2,sight:true);
+            var watch=new RidgeWatch(game);
+            var live=new Duel.GridAllocator();
+            var history=new Duel.GridAllocator();
+            using var lease=watch.OwnActorColumns(live);
+            using var record=game.Record(1,1,watch:true);
+            CommitRoster(game);
+            int seat=game.SeatCount-1;
+            var opening=watch.Position;
+            var past=watch.Display(seat);
+            var pinned=watch.FreezeAfterBatch(record);
+            byte[] expected=record.Capture().BufferedArchive(out _);
+            using var entered=new ManualResetEventSlim();
+            using var resume=new ManualResetEventSlim();
+            var timeout=TimeSpan.FromSeconds(15);
+            int owner=Environment.CurrentManagedThreadId;
+            int started=0;
+            watch.ConfigureReview(()=>
+            {
+                if(owner==Environment.CurrentManagedThreadId) throw new InvalidOperationException("Desk owns seek");
+                Interlocked.Increment(ref started);
+                entered.Set();
+                if(!resume.Wait(timeout)) throw new TimeoutException("Held review");
+                return history;
+            });
+            void Read()
+            {
+                Require(SpinWait.SpinUntil(watch.PollReview,timeout) && watch.Reviewing &&
+                    !watch.ReviewPending && !watch.PollReview(),"Review was not published exactly once");
+            }
+            try
+            {
+                Require(watch.CanReview && !watch.Reviewing,"Missing live history");
+                watch.Rewind(opening.Tick);
+                Require(entered.Wait(timeout),"Missing worker ownership");
+                var concede=new Directive(Maneuver.Concede);
+                Require(game.Apply(seat-1,concede) && !game.Apply(seat-1,concede),"Missing historical input tail");
+                var tail=watch.Position;
+                game.Step();
+                for(int i=0;i<64;i++) watch.Rewind(game.Tick);
+                watch.Rewind(opening.Tick,opening.Applied);
+                Require(started==1 && watch.ReviewPending && !watch.PollReview() && !watch.PauseForIssue(record) &&
+                    watch.DisplayTick==game.Tick && watch.Tick>opening.Tick && !watch.Reviewing,
+                    "A held seek blocked live play, queued extra readers or leaked a speculative cut");
+                resume.Set();
+                Read();
+                var restored=watch.Display(seat);
+                Require(watch.DirectReview,"A private rewind prepared a different perspective");
+                Require(watch.DisplayPosition.Equals(opening) && history.Live>0 && live.Live>0 &&
+                    SeatPacket(restored).SequenceEqual(SeatPacket(past)) &&
+                    restored.Exploration!.SameCoverage(past.Exploration) &&
+                    restored.ActiveMask!=watch.Observe(seat).ActiveMask && !watch.PauseForIssue(record) &&
+                    watch.Display(RidgeWatch.All).PublicAudience && !watch.Display(0).PublicAudience &&
+                    pinned.Export().Encode().SequenceEqual(expected),"Mixed future inputs, authority or historical knowledge");
+                int readers=started;
+                watch.Rewind(tail.Tick,tail.Applied,continuous:true);
+                Read();
+                var selected=watch.Display(0);
+                Require(watch.DirectReview && selected.Seat==0 && !selected.PublicAudience,
+                    "Playback failed to follow the historical seat switch");
+                Require(watch.DisplayApplied==tail.Applied && watch.DisplayTick==opening.Tick &&
+                    watch.Display(seat).ActiveMask==watch.Observe(seat).ActiveMask,
+                    "Lost accepted or refused same-tick input");
+                long fraction=0;
+                int next=watch.NextReviewTick(long.MaxValue,ref fraction);
+                Require(next==game.Tick && fraction==0,"Review exceeded the live boundary");
+                watch.Rewind(next,continuous:true);
+                Read();
+                Require(started==readers && watch.DisplayTick==game.Tick &&
+                    watch.Display(seat).Seat==seat && watch.DirectReview,"Continuous playback discarded its cursor or lens");
+                Require(game.Apply(seat,concede) && watch.CanReview && watch.DisplayWinner!=watch.Winner,
+                    "Terminal live metadata leaked backwards");
+                watch.Rewind(game.Tick,continuous:true);
+                Read();
+                Require(watch.DisplayWinner==watch.Winner && history.Live==0 &&
+                    watch.Display(seat).Winner==game.Winner,"Final replay retained storage or missed a terminal operation");
+                watch.ReturnLive();
+                var current=watch.Display(seat);
+                Require(!watch.Reviewing && current.EffectsThrough==current.EventSerial,"Live cut repeated earlier effects");
+
+                // Return while an independent restore is still stalled. Even
+                // an immediate second seek must wait its turn, never reuse it.
+                entered.Reset();
+                resume.Reset();
+                watch.Rewind(opening.Tick);
+                Require(SpinWait.SpinUntil(()=>{ watch.PollReview(); return entered.IsSet; },timeout),
+                    "Lost queued seek during retirement");
+                watch.ReturnLive();
+                Require(!watch.ReviewPending && !watch.Reviewing && watch.DisplayWinner==game.Winner,
+                    "Return to live waited on the historical worker");
+                resume.Set();
+                watch.DrainReview();
+                Require(history.Live==0 && !watch.PollReview(),"Cancelled review survived teardown");
+
+                history.ShortMask=true;
+                watch.Rewind(opening.Tick,opening.Applied);
+                bool refused=false;
+                try { Read(); }
+                catch(InvalidOperationException e) when(e.InnerException is InvalidOperationException)
+                { refused=true; }
+                Require(refused && !watch.ReviewPending && !watch.Reviewing && history.Live==0,
+                    "Undersized review storage published or leaked a partial generation");
+                watch.Rewind(opening.Tick,opening.Applied);
+                Read();
+            }
+            finally
+            {
+                resume.Set();
+                watch.DrainReview();
+            }
+            Require(history.Live==0 && history.Issued>0 && live.Live>0 && lease.Worlds==1,
+                "Historical release detached the wrong actor columns");
+        }
+
         internal static void TimelineChecks() => Scenario.Isolated(() =>
         {
             static bool Reject(Action attempt)

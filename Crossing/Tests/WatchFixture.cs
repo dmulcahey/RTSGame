@@ -5,6 +5,7 @@ namespace Crossing
     {
         // Access the real clock's match only in the check assembly.
         internal Duel WatchFixture => game;
+        internal Duel.WorldGeneration DisplayedWorld => shown!.World;
 
         // The worker samples only complete steps. No shared clock, sleeps
         // or changes to the real diagnostic timestamps in a player.

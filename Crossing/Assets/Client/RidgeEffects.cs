@@ -75,8 +75,10 @@ namespace Crossing
 #endif
         private readonly AudioClip[] clips;
         private AudioSource? controls;
-        private DuelView? previous;
-        private int serial, retired, level;
+        private EventCursor cursor;
+        private DuelView? previous => cursor.Previous;
+        private int serial => cursor.Serial;
+        private int level;
         private bool audible, paused;
         private float elapsed;
 
@@ -91,11 +93,6 @@ namespace Crossing
             batched = Array.IndexOf(Environment.GetCommandLineArgs(), "-ridgeLineTracers") < 0;
 #endif
             lines = batched ? Array.Empty<LineRenderer>() : new LineRenderer[BattleEvent.Limit];
-            shots = new TracePool(batched);
-            if (batched) batch = new TraceBatch();
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-            Debug.Log("Ridge trace mesh " + (batch != null));
-#endif
             // Only fresh, authorized fire can draw over the screen-space
             // shroud. Keep service arcs, smoke, fractures and wakes separate.
             ink = new Material(glints);
@@ -119,9 +116,19 @@ namespace Crossing
             {
                 clips = Array.Empty<AudioClip>();
                 voices = Array.Empty<AudioSource>();
-                return;
             }
-            clips = new[]
+            else (clips, voices) = Audio();
+            shots = new TracePool(batched);
+            try { if (batched) batch = new TraceBatch(); }
+            catch { shots.Dispose(); throw; }
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            Debug.Log("Ridge trace mesh " + (batch != null));
+#endif
+        }
+
+        private (AudioClip[], AudioSource[]) Audio()
+        {
+            var clips = new[]
             {
                 FieldSounds.Signal("Discharge", .14f, .009f, .041f, 167, 106, 72),
                 FieldSounds.Signal("Armour", .092f, .004f, .028f, 1439, 781, 283),
@@ -129,7 +136,7 @@ namespace Crossing
             };
             // Two voices per class. A massed volley cannot consume the voices
             // reserved for losses or outrank the desk's order acknowledgements.
-            voices = new AudioSource[clips.Length * VoicesPerClass];
+            var voices = new AudioSource[clips.Length * VoicesPerClass];
             for (int i = 0; i < voices.Length; i++)
             {
                 var source = Child("Report").AddComponent<AudioSource>();
@@ -139,6 +146,7 @@ namespace Crossing
                 source.clip = clips[i / VoicesPerClass];
                 voices[i] = source;
             }
+            return (clips, voices);
         }
 
         private GameObject Child(string label)
@@ -286,9 +294,88 @@ namespace Crossing
             heldBounds.Clear();
         }
 
+        // One cursor per presentation. Reading the authorized report never
+        // advances transport, surface wear, replay, or another lens's reader.
+        internal struct EventCursor
+        {
+            internal DuelView? Previous { get; private set; }
+            internal int Serial { get; private set; }
+            internal int Retired { get; private set; }
+
+            internal void Cut(int through)
+            {
+                Previous = null;
+                Serial = through;
+                Retired = 0;
+            }
+
+            // Call before advancing even a paused effects clock. A discontinuity
+            // starts at the destination, with no births from the intervening tail.
+            internal bool Begin(DuelView view)
+            {
+                bool cut = Previous != null && (!RidgeSelection.SameSession(Previous, view) ||
+                    view.EventSerial < Previous.EventSerial);
+                if (cut) Cut(view.EventSerial);
+                if (view.EffectsThrough <= Retired) return cut;
+                Previous = null;
+                Retired = view.EffectsThrough;
+                Serial = Math.Max(Serial, Retired);
+                return true;
+            }
+
+            internal Receipt Unread(DuelView view, int window) => new(view, Serial, window);
+            internal void Accept(in Receipt receipt)
+            {
+                Previous = receipt.View;
+                Serial = receipt.Serial;
+            }
+        }
+
+        // Borrow the ordered suffix, without copying a seat's retained history.
+        // LastContacts peeks through this same filter before an outgoing kit is
+        // reused. Only Present accepts the receipt, including muted/stale rows.
+        internal ref struct Receipt
+        {
+            internal readonly DuelView View;
+            private readonly int window;
+            private int next;
+            internal int Serial { get; private set; }
+            internal Receipt(DuelView view, int after, int window)
+            {
+                View = view;
+                this.window = window;
+                Serial = Math.Max(after, view.EffectsThrough);
+                next = 0;
+                int lo = 0, hi = view.Events.Length;
+                if (Serial >= view.EventSerial) lo = hi;
+                while (lo < hi)
+                {
+                    int mid = lo + (hi - lo) / 2;
+                    if (view.Events[mid].Serial <= Serial) lo = mid + 1;
+                    else hi = mid;
+                }
+                next = lo;
+            }
+
+            internal bool Read(out BattleEvent action)
+            {
+                while (next < View.Events.Length)
+                {
+                    action = View.Events[next++];
+                    if (action.Serial > View.EventSerial || action.Tick > View.Tick) break;
+                    if (action.Serial <= Serial) continue;
+                    Serial = action.Serial;
+                    if (action.Tick >= 0 && View.Tick - action.Tick <= window && action.Target > 0) return true;
+                }
+                next = View.Events.Length;
+                action = default;
+                return false;
+            }
+        }
+
         internal void CutView(int through)
         {
-            Clear();
+            Clear(through);
             // Clear removes live marks but retains the native cone sequence.
             // A seek or viewpoint cut starts a new, independent observation.
             for (int i = 0; i < particles.Count; i++)
@@ -297,7 +384,6 @@ namespace Crossing
                 system.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
                 StartEmitter(system, i);
             }
-            serial = through;
         }
 
         // New work and site actions compare two fresh, compatible reports.
@@ -315,25 +401,15 @@ namespace Crossing
             window = Math.Min(BattleEvent.PresentationTicks, (FreshTicks*speed+RidgeWatch.Scale-1)/RidgeWatch.Scale);
             if (view == null || view.Map != Arena.Ridge)
             {
-                if (previous != null) Clear();
+                if (previous != null || serial != 0) Clear();
                 return;
             }
-            if (previous != null && (!RidgeSelection.SamePerspective(previous,view) ||
-                view.Tick == 0 && previous.Tick > 0)) Clear();
-            if (previous != null && view.Tick < previous.Tick) return;
+            if (cursor.Begin(view)) Retire();
             if (previous == null || previous.Layout.WorldScale != view.Layout.WorldScale)
             {
                 // The impulse shader retains LEqual against actual geometry.
                 // Neither the sight texture nor the observer's history changes.
                 ink.renderQueue = contact.renderQueue = view.Layout.WorldScale ? field.Survey.ExposureQueue : -1;
-            }
-            if (view.EffectsThrough > retired)
-            {
-                // Clear frozen traces and audio even if we never saw the intervening
-                // unlocked view. Keep the wire history and consume only newer cues.
-                retired = view.EffectsThrough;
-                serial = Math.Max(serial, retired);
-                Retire();
             }
             bool changed = level != Detail;
             if (changed)
@@ -356,9 +432,10 @@ namespace Crossing
             bool advancing = !paused || view.Tick != previous?.Tick;
             bool checkSight = view != previous && (now < lastTrace || emitters.Count != 0 || struck.Count != 0);
             if (checkSight) CullContacts(view);
+            var live = shots.Live;
             for (int i = 0; i < shots.Allocated; i++)
             {
-                ref readonly var trace = ref shots.Live[i];
+                ref readonly var trace = ref live[i];
                 if (trace.Until <= 0) continue;
                 bool retained = shots.Advance(i, now, advancing, checkSight ? continuous : null);
                 if (batch != null) continue;
@@ -395,11 +472,9 @@ namespace Crossing
             receiptLimit = Math.Max(1, BurstCapacity / Math.Max(1, received));
             // Each seat receives its own increasing serial stream. Consume even
             // stale and muted events once so a repeated history cannot replay them.
-            foreach (var action in view.Events)
+            var receipt = cursor.Unread(view, window);
+            while (receipt.Read(out var action))
             {
-                if (action.Serial <= serial || action.Tick > view.Tick) continue;
-                serial = action.Serial;
-                if (view.Tick - action.Tick > window || action.Target <= 0) continue;
                 if (action.Repaired != 0)
                 {
                     if (level > 0 && action.Repaired > 0 && action.Damage == 0 && !action.Lethal &&
@@ -408,9 +483,10 @@ namespace Crossing
                 }
                 else if (action.Damage > 0) Emit(view, action, now);
             }
+            lastContacts.Clear();
             HoldBursts();
             DrawTraces();
-            previous = view;
+            cursor.Accept(receipt);
         }
 
         // A destroyed actor may already be absent. Only look up its size and
@@ -639,10 +715,10 @@ namespace Crossing
                 !RidgeSelection.SamePerspective(old,view) || view.EffectsThrough!=old.EffectsThrough ||
                 view.Layout.Survey!=old.Layout.Survey || view.ConfigRevision!=old.ConfigRevision ||
                 view.Layout.Scale.PresentationRevision!=old.Layout.Scale.PresentationRevision) return;
-            foreach (var shot in view.Events)
+            var receipt = cursor.Unread(view, 0);
+            while (receipt.Read(out var shot))
             {
-                if (!shot.Lethal || shot.Damage<=0 || shot.Tick!=view.Tick || shot.Serial<=serial ||
-                    shot.Source<=0 || shot.Target<=0) continue;
+                if (!shot.Lethal || shot.Damage<=0 || shot.Source<=0 || shot.Repaired!=0) continue;
                 var actor=Shooter(view,shot);
                 if (actor==null) continue;
                 var prior=RidgeSelection.Find(old,shot.Source);
@@ -994,15 +1070,15 @@ namespace Crossing
             foreach (var voice in voices) voice.Stop();
         }
 
-        private void Clear()
+        private void Clear(int through = 0)
         {
-            serial = retired = 0;
+            cursor.Cut(through);
             Retire();
         }
 
         private void Retire()
         {
-            previous = null;
+            lastContacts.Clear();
             if (batch == null)
                 for (int i = 0; i < shots.Allocated; i++) lines[i].enabled = false;
             shots.Clear();
@@ -1028,11 +1104,15 @@ namespace Crossing
             ClearInfrastructureCues();
         }
 
+        private bool disposed;
         public void Dispose()
         {
+            if (disposed) return;
+            disposed = true;
             Clear();
             DisposeTraceAlternatives();
             batch?.Dispose();
+            shots.Dispose();
             if (root != null) Object.Destroy(root.gameObject);
             Object.Destroy(ink);
             Object.Destroy(contact);

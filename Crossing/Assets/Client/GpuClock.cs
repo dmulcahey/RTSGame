@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.Rendering;
+using Unity.Profiling;
 
 namespace Crossing
 {
@@ -24,6 +25,9 @@ namespace Crossing
             internal int result, status, error, unityQueue, mainThread, encoder;
             internal ulong cpuNs;
             internal uint load, threads, gpuRounds, cpuRounds, first, last, cpuHash, reserved;
+            internal ulong firstTick, lastTick, anchorGpu, anchorCpu, anchorLowNs, anchorHighNs, signpost;
+            internal uint witness;
+            internal int probe;
         }
         [DllImport("CrossingWindow")] private static extern IntPtr CrossingGpuEvent(out int token, int size, out int capacity);
         [DllImport("CrossingWindow")] private static extern int CrossingGpuReserve(ulong serial, out double host);
@@ -38,19 +42,23 @@ namespace Crossing
                 presentation="unobserved", coverage="camera request boundaries only";
             public bool requested=true, sealedTrace=false, triplet=false;
             public int ring, renderWidth, renderHeight, pending;
-            public long events, polls, mirrors, failed;
+            public long events, polls, mirrors, failed, frameEdges, probeBegins, probeEnds;
+            public string frameScope="Watch update through end of frame on Unity Metal queue";
         }
 
         private struct Tag
         {
             internal ulong serial;
             internal int frame, cycle, poll, width, height;
-            internal bool primary, after;
+            internal bool primary, after, boundary;
+            internal long cameras, setPass, allocated, memory;
+            internal int ordered, tick;
             internal double issued;
             internal Reply row;
         }
 
         private readonly Camera lens, mirror;
+        private readonly RidgeField field;
         private readonly string folder;
         private readonly Info info;
         private readonly CommandBuffer command;
@@ -60,15 +68,20 @@ namespace Crossing
         private readonly BlockingCollection<Tag> completed;
         private readonly Task writer;
         private int head, count, cycle, poll;
+        private int frame=-1, order, tick;
+        private Camera? expected, rendering;
+        private bool tail, disposed;
+        private string? failure;
+        private ProfilerRecorder setPass, allocated, memory;
 
-        internal static GpuClock? Open(string folder, Camera lens, Camera mirror)
+        internal static GpuClock? Open(string folder, RidgeField field)
         {
             string? control=Environment.GetEnvironmentVariable("CROSSING_GPU_CONTROL");
             bool requested=Environment.GetEnvironmentVariable("CROSSING_GPU_TAGS")=="1";
             if (control!=null && (!requested || control!="triplet" || !Application.isBatchMode))
                 throw new InvalidOperationException("Use the triplet control only with tagged offscreen Watch.");
             if (!requested) return null;
-            var target=lens.targetTexture;
+            var target=field.Lens.targetTexture;
             var info=new Info { triplet=control!=null, renderWidth=target.width, renderHeight=target.height, format=target.graphicsFormat.ToString() };
             try
             {
@@ -76,7 +89,7 @@ namespace Crossing
                 if (callback==IntPtr.Zero || info.ring<=0)
                     throw new InvalidOperationException("Metal command buffer diagnostics unavailable in this player.");
                 info.plugin="IUnityGraphicsMetalV2";
-                return new GpuClock(folder,lens,mirror,info,callback,token);
+                return new GpuClock(folder,field,info,callback,token);
             }
             catch
             {
@@ -85,11 +98,12 @@ namespace Crossing
             }
         }
 
-        private GpuClock(string folder, Camera lens, Camera mirror, Info info, IntPtr callback, int token)
+        private GpuClock(string folder, RidgeField field, Info info, IntPtr callback, int token)
         {
             this.folder=folder;
-            this.lens=lens;
-            this.mirror=mirror;
+            this.field=field;
+            lens=field.Lens;
+            mirror=field.EffectMirror;
             this.info=info;
             this.callback=callback;
             this.token=token;
@@ -98,6 +112,18 @@ namespace Crossing
             pending=new Tag[info.ring];
             completed=new BlockingCollection<Tag>(info.ring);
             command=new CommandBuffer { name="Watch GPU tag" };
+            if(!info.triplet)
+            {
+                if(!lens || !mirror || lens==mirror)
+                    throw new InvalidDataException("Watch GPU lenses must be distinct.");
+                // A recorder can be absent on a particular player. These are
+                // latest observations only, never a GPU source-frame clock.
+                setPass=ProfilerRecorder.StartNew(ProfilerCategory.Render,"SetPass Calls Count");
+                allocated=ProfilerRecorder.StartNew(ProfilerCategory.Memory,"GC Allocated In Frame");
+                memory=ProfilerRecorder.StartNew(ProfilerCategory.Memory,"Total Used Memory");
+                RenderPipelineManager.beginCameraRendering+=Starting;
+                RenderPipelineManager.endCameraRendering+=Rendered;
+            }
             writer=Task.Run(Write);
         }
 
@@ -107,26 +133,122 @@ namespace Crossing
             this.cycle=cycle;
             this.poll=poll;
             info.polls++;
+            if (info.triplet) return;
+            if(frame!=-1) throw new InvalidDataException("Overlapping Watch GPU frames.");
+            frame=Time.frameCount;
+            order=0;
+            tick=-1;
+            Issue(null,false);
+        }
+
+        // A cold survey draws the static environment into cubemaps inside
+        // LateUpdate, before either explicit request. Count those callbacks
+        // inside the frame without crediting a probe as a gameplay lens.
+        private bool Probe(Camera camera) => order==0 && !tail && expected==null &&
+            camera!=lens && camera!=mirror && field.ProbeCapture==camera;
+
+        private void Unexpected(string edge, Camera camera)
+        {
+            failure??=$"Watch camera {edge} out of order: {camera.name} ({camera.cameraType}), "+
+                $"frame={frame} order={order} expected={expected?.name} rendering={rendering?.name} "+
+                $"probe={field.ProbeCapture?.name} tail={tail}.";
+        }
+
+        private void Starting(ScriptableRenderContext context,Camera camera)
+        {
+            if(frame!=Time.frameCount) return;
+            if(rendering!=null) Unexpected("begin",camera);
+            if(Probe(camera)) info.probeBegins++;
+            else if(expected!=camera) Unexpected("begin",camera);
+            rendering=camera;
+        }
+
+        private void Rendered(ScriptableRenderContext context,Camera camera)
+        {
+            if(frame!=Time.frameCount) return;
+            if(rendering!=camera) Unexpected("end",camera);
+            rendering=null;
+            if(Probe(camera)) { info.probeEnds++; return; }
+            if(expected!=camera) Unexpected("end",camera);
+            expected=null;
+            order=order*10+(camera==lens?1:2);
         }
 
         internal void Mark(Camera camera, bool after)
         {
             if (camera!=lens && camera!=mirror) throw new InvalidDataException("Unidentified Watch camera.");
+            if(!info.triplet)
+            {
+                if(frame!=Time.frameCount || expected!=null || rendering!=null || tail)
+                    throw new InvalidDataException("Incomplete Watch camera callback.");
+                if(!after) expected=camera;
+            }
+            Issue(camera,after);
+        }
+
+        // Queue after the camera owners' frame-tail callbacks. Retain
+        // subscriptions across the yield to detect any later context.
+        internal async void CloseFrame(int at)
+        {
+            if(info.triplet) return;
+            tail=true;
+            tick=at;
+            try
+            {
+                await Awaitable.EndOfFrameAsync(Application.exitCancellationToken);
+                if(disposed) return;
+                if(Time.frameCount!=frame || expected!=null || rendering!=null || order is not (1 or 12 or 21))
+                    throw new InvalidDataException("Missing or late Watch frame tail.");
+                Issue(null,true);
+            }
+            catch(Exception error) { failure??=error.Message; }
+            finally { tail=false; }
+        }
+
+        internal void CheckFrame()
+        {
+            if(info.triplet) return;
+            if(failure!=null || info.probeBegins!=info.probeEnds || tail || frame<0 || frame>=Time.frameCount || info.frameEdges!=2*info.polls)
+                throw new InvalidDataException(failure ?? $"Watch GPU frame did not close. " +
+                    $"frame={frame} now={Time.frameCount} tail={tail} order={order} polls={info.polls} " +
+                    $"edges={info.frameEdges} probes={info.probeBegins}/{info.probeEnds}");
+            frame=-1;
+        }
+
+        private static long Latest(ProfilerRecorder recorder) =>
+            recorder.Valid && recorder.Count>0 ? recorder.LastValue : -1;
+
+        private void Issue(Camera? camera,bool after)
+        {
             if (count==pending.Length) throw new InvalidDataException("Metal clock completion ring full.");
             ref var t=ref pending[(head+count)%pending.Length];
-            var target=camera.targetTexture;
-            t=new Tag { serial=(ulong)info.events+1, frame=Time.frameCount, cycle=cycle, poll=poll,
-                primary=camera==lens, after=after, width=target.width, height=target.height };
+            bool boundary=camera==null;
+            var target=(camera ?? lens).targetTexture;
+            t=new Tag { serial=(ulong)(info.events+info.frameEdges)+1, frame=Time.frameCount, cycle=cycle, poll=poll,
+                primary=camera==lens, after=after, width=target.width, height=target.height, boundary=boundary,
+                ordered=order, tick=tick };
             if (CrossingGpuReserve(t.serial,out t.issued)!=1)
                 throw new InvalidDataException("Metal clock serial still in use.");
             count++;
-            info.events++;
-            if (!t.primary && !after) info.mirrors++;
+            if(boundary)
+            {
+                info.frameEdges++;
+                if(after)
+                {
+                    t.setPass=Latest(setPass);
+                    t.allocated=Latest(allocated);
+                    t.memory=Latest(memory);
+                }
+            }
+            else
+            {
+                info.events++;
+                if (!t.primary && !after) info.mirrors++;
+            }
+            t.cameras=info.events;
             command.Clear();
-            // In the explicit sensitivity test only, record one known workload
-            // at the primary after edge. Every ordering occurs once per rotation.
             const string rotation="123231312132321213"; // 1 reference, 2 GPU, 3 CPU
-            int load=info.triplet && t.primary && after?rotation[poll%rotation.Length]-'0':0;
+            int load=boundary ? (after?5:4) : info.triplet && t.primary && after?rotation[poll%rotation.Length]-'0':0;
             command.IssuePluginEventAndData(callback,token+load,new IntPtr((long)t.serial));
             Graphics.ExecuteCommandBuffer(command);
         }
@@ -152,14 +274,21 @@ namespace Crossing
         private void Write()
         {
             using var output=new StreamWriter(Path.Combine(folder,"metal.csv"),false);
+            using var frames=info.triplet?null:new StreamWriter(Path.Combine(folder,"frame-gpu.csv"),false);
+            frames?.WriteLine("ticket,cycle,i,frame,edge,tick,cameras,order,result,status,error,unityQueue,buffer,registry,issued,event,gpuStart,gpuEnd,complete,probe,firstTick,lastTick,anchorGpu,anchorCpu,anchorLowNs,anchorHighNs,witness,signpost,setPass,allocated,memory");
             string controls=info.triplet?",load,threads,gpuRounds,cpuRounds,cpuNs,first,last,cpuHash":"";
             output.WriteLine("serial,name,stage,i,frame,camera,edge,width,height,phase,result,issued,event,buffer,registry,thread,mainThread,unityQueue,encoder,status,error,gpuStart,gpuEnd,complete"+controls);
             foreach (var t in completed.GetConsumingEnumerable())
             {
                 var r=t.row;
                 string stage=t.cycle==0?"settle":"sample", camera=t.primary?"primary":"mirror", edge=t.after?"after":"before";
+                if(t.boundary)
+                {
+                    frames!.WriteLine(FormattableString.Invariant($"{t.serial},{t.cycle},{t.poll},{t.frame},{r.load},{t.tick},{t.cameras},{t.ordered},{r.result},{r.status},{r.error},{r.unityQueue},{r.buffer},{r.registry},{t.issued:R},{r.eventHost:R},{r.start:R},{r.end:R},{r.complete:R},{r.probe},{r.firstTick},{r.lastTick},{r.anchorGpu},{r.anchorCpu},{r.anchorLowNs},{r.anchorHighNs},{r.witness},{r.signpost},{t.setPass},{t.allocated},{t.memory}"));
+                    continue;
+                }
                 string sample=info.triplet?FormattableString.Invariant($",{r.load},{r.threads},{r.gpuRounds},{r.cpuRounds},{r.cpuNs},{r.first},{r.last},{r.cpuHash}"):"";
-                output.WriteLine(FormattableString.Invariant($"{t.serial},cycle{t.cycle},{stage},{t.poll},{t.frame},{camera},{edge},{t.width},{t.height},4,{r.result},{t.issued:R},{r.eventHost:R},{r.buffer},{r.registry},{r.thread},{r.mainThread},{r.unityQueue},{r.encoder},{r.status},{r.error},{r.start:R},{r.end:R},{r.complete:R}{sample}"));
+                output.WriteLine(FormattableString.Invariant($"{t.cameras},cycle{t.cycle},{stage},{t.poll},{t.frame},{camera},{edge},{t.width},{t.height},4,{r.result},{t.issued:R},{r.eventHost:R},{r.buffer},{r.registry},{r.thread},{r.mainThread},{r.unityQueue},{r.encoder},{r.status},{r.error},{r.start:R},{r.end:R},{r.complete:R}{sample}"));
             }
         }
 
@@ -185,6 +314,15 @@ namespace Crossing
         {
             // Also runs when CheckedWatch closes an interrupted iterator.
             // Callbacks retain only native slots, never managed output storage.
+            disposed=true;
+            if(!info.triplet)
+            {
+                RenderPipelineManager.beginCameraRendering-=Starting;
+                RenderPipelineManager.endCameraRendering-=Rendered;
+                setPass.Dispose();
+                allocated.Dispose();
+                memory.Dispose();
+            }
             bool written=false;
             try
             {

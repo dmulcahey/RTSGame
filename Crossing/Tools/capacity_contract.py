@@ -147,7 +147,7 @@ BINDINGS = {
     'Valley/Resources/Valley/RidgeAperture.hlsl': ('#include"RidgeCapacity.hlsl"', 'TEXTURE2D(_RidgeApertures);', '_RidgeApertureCount<=RIDGE_APERTURES'),
     'Client/RidgeImpulses.cs': ('BurstCapacity=TracePool.BatchLimit;',),
     'Client/RidgeTraceBatch.cs': ('BatchLimit=Math.Max(BattleEvent.Limit,BattleEvent.Backlog);',
-                                  'Samples=new RidgeTraceSample[TracePool.BatchLimit]'),
+                                  'Samples=new NativeArray<RidgeTraceSample>(TracePool.BatchLimit,Allocator.Persistent)'),
     'Client/RidgeTraceGraph.cs': ('new GraphicsBuffer(GraphicsBuffer.Target.Structured,capacity,',
                                   'Effect.SetFloat("TraceSlots",capacity);'),
 }

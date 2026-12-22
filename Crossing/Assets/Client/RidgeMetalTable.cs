@@ -18,12 +18,13 @@ namespace Crossing
         private readonly Page?[] pages=new Page?[Math.Max(1,QualitySettings.maxQueuedFrames)+1];
         private Page? active;
         private int columns;
-        private ulong serial,session;
-        private bool disposed,tailQueued;
+        private DuelView? activeReport;
+        private ulong serial,session,sequence;
+        private bool disposed,tailQueued,hasSequence;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
         internal long TailMarkers,LateInvalidations;
         internal long NativeMirrors,ReleasedMirrors,NativeRows,NativeDirtyRows;
-        internal long DensePublishes,SparsePublishes,StablePublishes;
+        internal long DensePublishes,DenseExtraRows,SparsePublishes,StablePublishes;
 #endif
 #if UNITY_EDITOR
         internal int? InspectionFrame;
@@ -57,12 +58,13 @@ namespace Crossing
             return columns++;
         }
 
-        internal bool TryBegin(ulong generation)
+        internal bool TryBegin(in RidgePresentationFrame sample)
         {
             if (disposed) throw new ObjectDisposedException(nameof(RidgeMetalFrame));
             if (active!=null) throw new InvalidOperationException("Unfinished walker submission.");
-            if (method==Completion.Unsupported || generation<session) return false;
-            if (session!=generation) { Clear(); session=generation; }
+            if (method==Completion.Unsupported || sample.Report==null || sample.Session<session ||
+                (sample.Session==session && hasSequence && sample.Sequence<=sequence)) return false;
+            if (session!=sample.Session) { Clear(); session=sample.Session; hasSequence=false; }
             int frame=CurrentFrame;
             for (int i=0;i<pages.Length;i++)
             {
@@ -70,6 +72,9 @@ namespace Crossing
                 if (page!=null && !page.Released && !page.TryOpen(frame)) continue;
                 if (page==null || page.Released) page=pages[i]=new Page(this,columns);
                 active=page;
+                activeReport=sample.Report;
+                sequence=sample.Sequence;
+                hasSequence=true;
                 serial++;
                 return true;
             }
@@ -77,10 +82,11 @@ namespace Crossing
             return false;
         }
 
-        internal bool Claim(ulong generation,ref ulong written,out IDisposable?[] storage)
+        internal bool Claim(in RidgePresentationFrame sample,ref ulong written,out IDisposable?[] storage)
         {
             storage=null!;
-            if (active==null || session!=generation || written==serial) return false;
+            if (active==null || session!=sample.Session || sequence!=sample.Sequence ||
+                !ReferenceEquals(activeReport,sample.Report) || written==serial) return false;
             written=serial;
             storage=active.Storage;
             return true;
@@ -98,6 +104,7 @@ namespace Crossing
         {
             var page=active ?? throw new InvalidOperationException("No active walker submission.");
             active=null;
+            activeReport=null;
             if (page.Source==null) return;
             int frame=CurrentFrame;
             page.Frame=frame;
@@ -346,25 +353,25 @@ namespace Crossing
             }
         }
 
-        internal bool TryUpload(NativeArray<T> rows,int count,ulong session,out GraphicsBuffer buffer)
+        internal bool TryUpload(NativeArray<T> rows,int count,in RidgePresentationFrame sample,out GraphicsBuffer buffer)
         {
             buffer=null!;
-            return rows.IsCreated && count<=rows.Length && Prepare(rows,count,session,out buffer);
+            return rows.IsCreated && count<=rows.Length && Prepare(rows,count,sample,out buffer);
         }
 
         // GPU-only outputs have no CPU mirror and are never seeded with
         // visible indices or indirect commands by the upload path.
-        internal bool TryOutput(int count,ulong session,out GraphicsBuffer buffer) =>
-            Prepare(default,count,session,out buffer);
+        internal bool TryOutput(int count,in RidgePresentationFrame sample,out GraphicsBuffer buffer) =>
+            Prepare(default,count,sample,out buffer);
 
         internal static bool Fits(int count,int stride,long bytes) =>
             count>0 && stride>0 && stride%sizeof(uint)==0 && (long)count*stride<=Math.Min(bytes,int.MaxValue);
 
-        private bool Prepare(NativeArray<T> rows,int count,ulong session,out GraphicsBuffer buffer)
+        private bool Prepare(NativeArray<T> rows,int count,in RidgePresentationFrame sample,out GraphicsBuffer buffer)
         {
             buffer=null!;
             if (!Fits(count,stride,SystemInfo.maxGraphicsBufferSize) ||
-                !owner.Claim(session,ref written,out var storage)) return false;
+                !owner.Claim(sample,ref written,out var storage)) return false;
             bool publishing=false;
             try
             {
@@ -439,7 +446,17 @@ namespace Crossing
                     {
                         if ((bits & (1UL<<bit))!=0)
                         {
-                            if (first<0) first=start+bit;
+                            if (first>=0) continue;
+                            // A single run is already one transfer. For split
+                            // dense edits, cap the full upload at twice the
+                            // changed payload and avoid a call per dirty slot.
+                            if (data.Ranges.Length!=0 && changed>=(count+1)/2)
+                            {
+                                data.Ranges.Clear();
+                                data.Ranges.AddNoResize(new UploadRange(0,count));
+                                return changed;
+                            }
+                            first=start+bit;
                         }
                         else if (first>=0)
                         {
@@ -471,7 +488,11 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             owner.NativeRows+=count;
             owner.NativeDirtyRows+=changed;
-            if (changed==count) owner.DensePublishes++;
+            if (data.Ranges.Length==1 && data.Ranges[0].Length==count)
+            {
+                owner.DensePublishes++;
+                owner.DenseExtraRows+=count-changed;
+            }
             else if (changed!=0 || count<data.Valid) owner.SparsePublishes++;
             else owner.StablePublishes++;
 #endif

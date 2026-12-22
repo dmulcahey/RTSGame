@@ -30,12 +30,20 @@ namespace Crossing.Editor
         {
             Check(Marshal.SizeOf<Input>() == Input.Stride && Marshal.OffsetOf<Input>(nameof(Input.Id)).ToInt32() == 32 &&
                 Marshal.OffsetOf<Input>(nameof(Input.Direct)).ToInt32() == 48,"Metal sweep layout changed.");
+            int words=4*sizeof(float);
+            Check(Marshal.SizeOf<RidgeMetalPose>()==RidgeMetalPose.Bytes &&
+                Marshal.OffsetOf<RidgeMetalPose>(nameof(RidgeMetalPose.NormalY)).ToInt32()==4*words &&
+                Marshal.OffsetOf<RidgeMetalPose>(nameof(RidgeMetalPose.PreviousX)).ToInt32()==11*words,
+                "Interpolation aliased normal or prior-pose storage.");
             int levels = RidgeLod.Maximum;
             int n = sizeof(uint)*8+1;
             int first = 2*levels;
             int commands = first+2*levels;
             int visible = commands*n+RidgeWalkerCompute.ScratchCount(n);
             RidgeWalkerCompute.Validate(n,first,levels,n,visible,commands);
+            Check(RidgeWalkerCompute.PositionBase(visible,n)==visible-2*n &&
+                RidgeWalkerCompute.PositionBase(visible,n)>commands*n,"Position output overlaps visible slots.");
+            Reject(()=>RidgeWalkerCompute.PositionBase(2*n-1,n));
             Reject(() => RidgeWalkerCompute.Validate(n,first,levels,n-1,visible,commands));
             Reject(() => RidgeWalkerCompute.Validate(n,first,levels,n,visible-1,commands));
             Reject(() => RidgeWalkerCompute.Validate(n,first,levels,n,visible,commands-1));
@@ -113,25 +121,46 @@ namespace Crossing.Editor
             int bins = 2*levels, commands = 2*bins;
             var structured = GraphicsBuffer.Target.Structured;
             using var source = new GraphicsBuffer(structured,n,Input.Stride);
+            using var poses = new GraphicsBuffer(structured,n,RidgeMetalPose.Bytes);
             using var visible = new GraphicsBuffer(structured,commands*n+RidgeWalkerCompute.ScratchCount(n),sizeof(uint));
             using var args = new GraphicsBuffer(structured | GraphicsBuffer.Target.IndirectArguments,commands,Args.size);
             source.SetData(reference);
+            var packed=new RidgeMetalPose[n];
+            var positions=new Vector2[n];
+            for (int i=0;i<n;i++)
+            {
+                var from=projection.WorldBounds(i).center;
+                var to=from+new Vector3(2,0,-4);
+                float t=(i%4)*.25f;
+                var current=Vector3.Lerp(from,to,t);
+                positions[i]=new Vector2(current.x,current.z);
+                packed[i]=new RidgeMetalPose(Matrix4x4.Translate(current),i,0,0,0,default,default,default,default,
+                    default,new Vector4(0,0,0,-1),default,default,default,default,
+                    t==0 ? default : new RidgeMotion.Interval(from,to,t));
+            }
+            poses.SetData(packed);
+            using (var shortPoses=new GraphicsBuffer(structured,n-1,RidgeMetalPose.Bytes))
+                Reject(()=>compute.Dispatch(projection,body,Side.Custodians,false,source,shortPoses,visible,args,n,0));
+            Reject(()=>compute.Dispatch(projection,body,Side.Custodians,false,source,source,visible,args,n,0));
             void Run(bool reflection)
             {
-                compute.Dispatch(projection,body,Side.Custodians,reflection,source,visible,args,n,reflection ? bins : 0);
+                compute.Dispatch(projection,body,Side.Custodians,reflection,source,poses,visible,args,n,reflection ? bins : 0);
             }
-            int inspections = 0;
-            (int color,int shadow) Inspect(bool reflection,bool omitted,bool wrong = false)
+            int inspections = 0,checks=0;
+            (int color,int shadow) Inspect(bool reflection,bool omitted,bool wrong = false,bool stalePosition=false)
             {
                 ++inspections;
+                if (!reflection) checks++;
                 int completions = 0, color = -1, shadow = -1;
                 bool failed = false, exact = false;
                 long bytes = 0;
                 compute.Verify(body,Side.Custodians,reflection,visible,args,n,reflection ? bins : 0,reference,
                     (error,c,s,b,confirmed) => { ++completions; failed = error; color = c; shadow = s; bytes = b; exact = confirmed; },
-                    wrong ? other : omitted ? omit : -1);
-                Check(completions == 1 && exact == (omitted && !wrong) && color > 0 && shadow > 0 && failed == omitted &&
-                      bytes == bins*(Args.size+n*sizeof(uint)),"Readback mismatch or missing control.");
+                    wrong ? other : omitted ? omit : -1,reflection ? null : positions);
+                Check(completions == 1 && exact == (omitted && !wrong && !stalePosition) && color > 0 && shadow > 0 &&
+                      failed == (omitted || stalePosition) &&
+                      bytes == bins*(Args.size+n*sizeof(uint))+(reflection ? 0 : n*2*sizeof(float)),
+                      "Readback mismatch or missing control.");
                 return (color,shadow);
             }
             // Read both only after the second pass has reused the scratch
@@ -140,6 +169,9 @@ namespace Crossing.Editor
             Run(true);
             var a = Inspect(false,false);
             var b = Inspect(true,false);
+            positions[n-1]+=Vector2.one;
+            Inspect(false,false,stalePosition:true);
+            positions[n-1]-=Vector2.one;
             var changed = (Input[])reference.Clone();
             changed[omit] = default;
             source.SetData(changed);
@@ -182,7 +214,9 @@ namespace Crossing.Editor
             source.SetData(reference);
             Run(false);
             Check(Inspect(false,false) == a && Inspect(true,false) == b,"Restoration or second lens changed.");
-            Check(compute.Readbacks == 2*inspections && compute.ConstantWrites > 0,"Missing physical request counters.");
+            Check(compute.Readbacks == 2*inspections+checks && compute.ConstantWrites > 0 &&
+                compute.PositionMismatches==1 && compute.VerifiedPositions==checks*n-1,
+                "Position mismatch or missing physical request counters.");
             Debug.Log($"WALKER COMPUTE verified rows={n} commands={compute.Commands} dispatches={compute.Dispatches} " +
                 $"primary={a} mirror={b} distinct={different} omission=1 staleBounds=true staleLod=true restored=true");
         }

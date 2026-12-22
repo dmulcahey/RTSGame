@@ -63,7 +63,7 @@ namespace Crossing.Editor
         {
             foreach (bool batched in new[] { false, true })
             {
-                var pool = new Pool(batched);
+                using var pool = new Pool(batched);
                 var hidden = Shot();
                 hidden.Source = -1;
                 Assert.AreEqual(-1, Fire(pool, hidden));
@@ -79,8 +79,8 @@ namespace Crossing.Editor
         [Test]
         public void FrozenReplacementRetiresBothSightingsAndScrubsTheBorrowedPrefix()
         {
-            var pool = new Pool(true);
-            var batch = new Batch(ColorSpace.Gamma);
+            using var pool = new Pool(true);
+            using var batch = new Batch(ColorSpace.Gamma);
             var sourceLost = Shot();
             sourceLost.Source = 11;
             var targetLost = Shot(2);
@@ -168,8 +168,8 @@ namespace Crossing.Editor
             Assert.IsNotNull(rival);
             Assert.IsFalse(rival.SameSighting(RidgeSelection.Find(first, east)));
 
-            var pool = new Pool(true);
-            var batch = new Batch(ColorSpace.Gamma);
+            using var pool = new Pool(true);
+            using var batch = new Batch(ColorSpace.Gamma);
             void Launch(DuelView view)
             {
                 foreach (var shot in view.Events.Where(e => e.Tick == first.Tick))
@@ -190,7 +190,7 @@ namespace Crossing.Editor
                 }
                 batch.Gather(pool);
                 CollectionAssert.AreEquivalent(new[] { west, east },
-                    pool.Live.Take(pool.Allocated).Where(t => t.Until > 0).Select(t => t.Source));
+                    pool.Live.Slice(0, pool.Allocated).ToArray().Where(t => t.Until > 0).Select(t => t.Source));
                 Assert.AreEqual(2, batch.Count);
             }
             foreach (var report in new[] { hidden, again })
@@ -230,9 +230,9 @@ namespace Crossing.Editor
         [Test]
         public void PoolsAgreeOnTheSamePresentationClockAndWholeVolley()
         {
-            var reference = new Pool(false);
-            var batched = new Pool(true);
-            var batch = new Batch(ColorSpace.Gamma);
+            using var reference = new Pool(false);
+            using var batched = new Pool(true);
+            using var batch = new Batch(ColorSpace.Gamma);
             for (int i = 0; i < BattleEvent.Limit; i++)
             {
                 var shot = Shot(i + 1);
@@ -271,8 +271,8 @@ namespace Crossing.Editor
         [Test]
         public void AFullBacklogSurvivesBeforeTheExplicitOverflowAndClears()
         {
-            var pool = new Pool(true);
-            var batch = new Batch(ColorSpace.Gamma);
+            using var pool = new Pool(true);
+            using var batch = new Batch(ColorSpace.Gamma);
             int capacity = Math.Max(BattleEvent.Limit, BattleEvent.Backlog);
             Assert.AreEqual(capacity, batch.Samples.Length);
             for (int i = 0; i < capacity - 1; i++) Assert.AreEqual(i, Fire(pool, Shot(i + 1)));
@@ -290,7 +290,7 @@ namespace Crossing.Editor
             Assert.AreEqual(1, pool.Dropped);
             for (int i = 0; i < capacity; i++) Assert.AreEqual(i + 1, batch.Samples[i].Serial);
             Assert.AreEqual(1, batch.Occupied);
-            var draw = batch.Append(0, 0, pool, Vector3.up * 5, Vector3.forward, Vector3.up, false);
+            var draw = batch.Append(0, 0, batch.Main, Vector3.up * 5, Vector3.forward, Vector3.up, false);
             Assert.AreEqual(4 * capacity, draw.vertexCount);
             Assert.AreEqual(6 * capacity, draw.indexCount);
 
@@ -337,14 +337,14 @@ namespace Crossing.Editor
         [Test]
         public void SkippedRegionsDoNotOpenHolesInEitherLens()
         {
-            var pool = new Pool(true);
-            var batch = new Batch(ColorSpace.Gamma);
+            using var pool = new Pool(true);
+            using var batch = new Batch(ColorSpace.Gamma);
             for (int i = 0; i < 5; i++) Fire(pool, Shot(i + 1), i * 64);
             Fire(pool, Shot(6), 64);
             batch.Gather(pool);
-            var direct = batch.Append(1, 0, pool, Vector3.up, Vector3.forward, Vector3.up, false);
-            var right = batch.Append(4, direct.vertexCount / 4, pool, Vector3.up, Vector3.forward, Vector3.up, false);
-            var mirror = batch.Append(4, 0, pool, Vector3.down, Vector3.forward, Vector3.up, false);
+            var direct = batch.Append(1, 0, batch.Main, Vector3.up, Vector3.forward, Vector3.up, false);
+            var right = batch.Append(4, direct.vertexCount / 4, batch.Main, Vector3.up, Vector3.forward, Vector3.up, false);
+            var mirror = batch.Append(4, 0, batch.Mirror, Vector3.down, Vector3.forward, Vector3.up, false);
             Assert.AreEqual(2 * 6, direct.indexCount);
             Assert.AreEqual(direct.indexCount, right.indexStart);
             Assert.AreEqual(direct.vertexCount, right.firstVertex);
@@ -357,8 +357,8 @@ namespace Crossing.Editor
         [Test]
         public void SpillBoundsIncludeEveryLongCrossingAndPreserveDistinctSeeds()
         {
-            var pool = new Pool(true);
-            var batch = new Batch(ColorSpace.Gamma);
+            using var pool = new Pool(true);
+            using var batch = new Batch(ColorSpace.Gamma);
             for (int i = 0; i < Batch.Regions + 8; i++) Fire(pool, Shot(i + 1), i * 64 - 1);
             Fire(pool, Shot(99), -2);
             batch.Gather(pool);
@@ -398,7 +398,7 @@ namespace Crossing.Editor
                 line.positionCount = 2;
                 line.SetPosition(0, start);
                 line.SetPosition(1, end);
-                var batch = new Batch();
+                using var batch = new Batch();
                 var vertices = new Batch.Vertex[4];
                 // One byte allows rounding the input gradient before or after
                 // transfer to working space. Compare alpha independently.
@@ -424,7 +424,7 @@ namespace Crossing.Editor
                     Assert.AreEqual(vertices.Length, colors.Length);
                     var sample = new RidgeTraceSample { Start = start, End = end, Width = line.widthMultiplier,
                         Profile = gun.Profile, Duration = energy * gun.Duration };
-                    batch.Ribbon(vertices, 0, sample, gun, Vector3.zero, Vector3.forward, Vector3.up, false);
+                    batch.Ribbon(vertices, sample, Vector3.zero, Vector3.forward, Vector3.up, false);
                     for (int i = 0; i < points.Length; i++)
                         Same(colors[i], vertices[points[i].x == start.x ? 0 : 2].Tint);
                     Assert.AreEqual(vertices[0].Tint, vertices[1].Tint);
@@ -444,11 +444,11 @@ namespace Crossing.Editor
             Assert.AreEqual(48, Marshal.SizeOf<RidgeTraceSample>());
             Assert.AreEqual(24, Marshal.SizeOf<Batch.Vertex>());
             var vertices = new Batch.Vertex[4];
-            var batch = new Batch(ColorSpace.Gamma);
+            using var batch = new Batch(ColorSpace.Gamma);
             foreach (var mount in new[] { Hull.Patrol, Hull.Cutter, Hull.Heavy, Hull.Tower })
             foreach (bool bronze in new[] { false, true })
             {
-                var pool = new Pool(true);
+                using var pool = new Pool(true);
                 var gun = new Gun(bronze, mount);
                 var start = new Vector3(4, 0, 3);
                 var end = new Vector3(9, 0, 3);
@@ -458,7 +458,7 @@ namespace Crossing.Editor
                 Assert.AreEqual(gun.Duration, Gun.FromProfile(sample.Profile).Duration);
                 foreach (bool orthographic in new[] { false, true })
                 {
-                    batch.Ribbon(vertices, 0, sample, gun, start + Vector3.left, Vector3.forward,
+                    batch.Ribbon(vertices, sample, start + Vector3.left, Vector3.forward,
                         Vector3.up, orthographic);
                     Assert.AreEqual(start, (vertices[0].Point + vertices[1].Point) * .5f);
                     Assert.AreEqual(end, (vertices[2].Point + vertices[3].Point) * .5f);

@@ -38,7 +38,12 @@ TEST_DRAWS = 13  # Synthetic build. Exercise an exported count independent of th
 def walker_snapshot(frames, session, busy=0):
     """One family, one lens, three levels. Counters include every prior cycle."""
     return dict(Mode="production", Errors=0, Pending=0, Session=session if frames else 0, Sequence=frames,
-                Frames=frames, Enrolled=4*frames, Commands=6*frames, Dispatches=3*frames, Fallbacks=busy, Busy=busy)
+                Frames=frames, Enrolled=4*frames, Commands=6*frames, Dispatches=3*frames, Fallbacks=busy, Busy=busy,
+                NativeSelections=4*frames, NativeMirrors=2 if frames else 0, ReleasedMirrors=0,
+                NativeRows=8*frames, NativeDirtyRows=4*frames, DensePublishes=frames, DenseExtraRows=0,
+                SparsePublishes=0, StablePublishes=frames, DirtyRanges=frames, BytesCopied=256*frames,
+                BytesUploaded=256*frames, BytesRead=4*frames, Interpolated=frames, Readbacks=frames, Fences=0,
+                Waits=0, TailMarkers=frames, LateInvalidations=0, PositionMismatches=0, VerifiedPositions=0)
 
 
 def live_capture(folder, args, metadata):
@@ -89,6 +94,14 @@ def live_capture(folder, args, metadata):
 
 
 class ReplayTests(unittest.TestCase):
+    def test_live_history_control(self):
+        line = "Live history verified held=31 rewind=30 live=33 viewer=0\n"
+        self.assertEqual(watch.live_history(line), dict(held=31, rewind=30, live=33, viewer=0))
+        for bad in ("", line + line, line.replace("=30", "=31"), line.replace("=33", "=31"),
+                    line.replace("=0", "=1")):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "history control|historical perspective"):
+                watch.live_history(bad)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -785,6 +798,17 @@ class WorkloadTests(unittest.TestCase):
 
         valid = ready + auto + storage*2 + lens + streams
         watch_defaults.require_activation(capture(valid), crossfire=True)
+        # Ordered movement proposals and AI seat work now append to native lists.
+        expanded = valid.replace("writtenLists=7", "writtenLists=31").replace(
+            "nativeLists=4", "nativeLists=7").replace("appendedUses=Knowledge", "appendedUses=Movement|Planning|Knowledge")
+        current = capture(expanded)
+        watch_defaults.require_activation(current, crossfire=True)
+        self.assertEqual(current["actors"][0]["appendedUses"],
+                         ["Movement", "Planning", "Knowledge", "Reservations", "Combat"])
+        with self.assertRaisesRegex(ValueError, "Unknown or inconsistent"):
+            capture(expanded.replace("appendedUses=Movement", "appendedUses=Other"))
+        with self.assertRaisesRegex(ValueError, "without attached"):
+            capture(expanded.replace("Due|Spatial|Movement", "Due|Spatial|Threats"))
         historical = "".join(line.split(" attachedUses=")[0] + "\n" for line in valid.splitlines())
         with self.assertRaisesRegex(ValueError, "Raw masks"):
             capture(historical)
@@ -843,6 +867,19 @@ class WorkloadTests(unittest.TestCase):
             self.assertEqual(result["taggedBuffers"], {"events": 4})
             for path in (info, trace):
                 self.assertEqual(result["files"][path.name], watch.digest(path))
+
+        del request["environment"]["CROSSING_GPU_CONTROL"]
+        invocation.write_text(json.dumps(request))
+        with self.assertRaisesRegex(ValueError, "Missing .*frame-gpu.csv"):
+            check()
+        ledger = self.folder / "frame-gpu.csv"
+        ledger.write_text("controlled")
+        with patch.object(watch.watch_graphics, "clock",
+                          return_value={"events": 4, "queueFrames": {"status": "inconclusive"}}):
+            result = check()
+            self.assertEqual(result["queueFrames"]["status"], "inconclusive")
+            self.assertEqual(result["taggedBuffers"], {"events": 4})
+            self.assertEqual(result["files"][ledger.name], watch.digest(ledger))
 
     def test_recorded_defaults_need_complete_matching_device_evidence(self):
         args = self.stage("all", "--configuration", "defaults")
@@ -904,8 +941,8 @@ class RetryTests(unittest.TestCase):
         for name in ("Assembly-CSharp.dll", "Crossing.Core.dll", "Crossing.Link.dll", "Crossing.PlantCommands.dll"):
             (managed / name).write_bytes(b"ReplaySequence CheckStopAudiences WatchMetal ScaleSession StopFingerprint PlantCommands")
         overlays = {}
-        from Atlas.inspection.stage import WATCH_SOURCES
-        for name in (*WATCH_SOURCES, "Client/WatchDiagnostics.cs", "Client/WatchReplayDiagnostics.cs",
+        from Atlas.inspection.stage import WATCH_SOURCES, WATCH_SHADERS
+        for name in (*WATCH_SOURCES, *WATCH_SHADERS, "Client/WatchDiagnostics.cs", "Client/WatchReplayDiagnostics.cs",
                      "Client/WatchReadbacks.cs", "Client/WatchReadbackOrder.cs"):
             path = project / "Crossing" / f"Assets/{name}"
             path.parent.mkdir(parents=True, exist_ok=True)

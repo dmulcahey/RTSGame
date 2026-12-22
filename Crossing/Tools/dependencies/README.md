@@ -93,6 +93,10 @@ For an authorized working-tree edit append `--take Crossing/Tests/SCENARIOS.md` 
 
 Use one workspace per independent writer. Verify before the first import and again before reuse. Confirm the revision, selected inputs and relevant tool settings still fit the task. A seal excludes generated files. Check their own receipts before reuse. If a command fails, retain its evidence, inspect the first error and verify the copy before continuing. If source changed, stage a fresh copy.
 
+**Choose retention at creation.** The default `held` suits the multi-command example above. Use `--retention disposable` for one scheduled workload with external evidence. It can retire when the last registered reader releases it. Use `--retention warm` for a reusable copy eligible for budget eviction after use. Keep the same private registry for all readers. Override its location with an absolute `CROSSING_WORKSPACE_HOME` outside scratch before creation. Keep builds and evidence you still need outside disposable copies.
+
+From the Git root, `"$py" "$ws" budget "$scratch"` reports storage pressure. After a crash or an in-copy launch, run `"$py" "$ws" recover "$scratch"` outside timing windows to reconcile that parent and retire eligible copies. Investigate protected entries. For a pre-registry copy, removal also needs `--legacy-sha256` with the independently retained source seal digest. When preserving reviewed input changes, pass `--approve-inputs` with a private JSON file mapping each affected relative path to its exact SHA-256 or null for a deletion. Keep the archive receipt. Use [workspace_archive.py](../workspace_archive.py) to verify or restore into a fresh directory.
+
 **Retire after shutdown.** Stop only your own job. Preserve logs, recordings, inputs, assertion reports and any required binaries outside the copy. Optional `"$py" "$ws" reset "$copy" --owner "$owner"` clears **Temp, Logs, UserSettings and Recordings** under Crossing only on an intact seal. It retains the warm Library and cannot restore edited sources. Use the recorded identity for retirement from the Git root. A failed owner or lock check requires investigation.
 
 ```sh

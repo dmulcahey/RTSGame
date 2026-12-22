@@ -16,6 +16,17 @@ namespace Crossing
             if (args.Length is 5 or 6 or 7 && (args[0] == "--duel" || args[0] == "--bot"))
                 return DuelHost.Run(args);
 
+            if (args.Length == 1 && args[0] == "--verify-history")
+            {
+                if (!Console.IsInputRedirected || !Console.IsOutputRedirected) return 2;
+                try
+                {
+                    using var input = new BinaryReader(Console.OpenStandardInput());
+                    return VerifyHistory(input);
+                }
+                catch (Exception error) when (IsPipeError(error)) { return 3; }
+            }
+
             if (args.Length != 1 || args[0] != "--stdio" ||
                 !Console.IsInputRedirected || !Console.IsOutputRedirected)
                 return 2;
@@ -34,6 +45,51 @@ namespace Crossing
             {
                 return 3;
             }
+        }
+
+        // Local, read-only verification. No lobby, player import, library or
+        // peer accepts staged recordings. Every checkpoint is verified from
+        // the opening before any digest leaves the private output pipe.
+        private static int VerifyHistory(BinaryReader input)
+        {
+            int size=input.ReadInt32();
+            if (size<=0 || size>RecordedMatch.FileLimit) return 3;
+            var payload=input.ReadBytes(size);
+            if (payload.Length!=size || input.BaseStream.ReadByte()!=-1) return 3;
+            var match=RecordedMatch.Read(payload);
+            var cursor=new MatchCursor(match);
+            cursor.Advance(match.EndTick,match.InputCount);
+            var end=cursor.VerifiedGame;
+            if (Environment.GetEnvironmentVariable("CROSSING_CANDIDATE_TRACE")=="1")
+            {
+                // Snapshot before projecting the endpoint. A diagnostic read
+                // must never be credited to the simulation's spatial work.
+                Console.Error.WriteLine(end.CandidateKernel);
+                Console.Error.WriteLine(end.CandidateKernel.BatchTrace());
+            }
+            using var receipt=new MemoryStream();
+            using (var writer=new BinaryWriter(receipt,System.Text.Encoding.UTF8,true))
+            {
+                writer.Write(MatchRecording.Fingerprint(payload));
+                writer.Write(cursor.Tick);
+                writer.Write(cursor.Applied);
+                writer.Write(MatchRecording.Fingerprint(end));
+                writer.Write(end.SeatCount);
+                using var packet=new MemoryStream();
+                using var wire=new BinaryWriter(packet);
+                for(int seat=0;seat<end.SeatCount;seat++)
+                {
+                    packet.SetLength(0);
+                    DuelWire.WriteView(wire,end.View(seat));
+                    wire.Flush();
+                    writer.Write(System.Security.Cryptography.SHA256.HashData(
+                        packet.GetBuffer().AsSpan(0,checked((int)packet.Length))));
+                }
+            }
+            receipt.Position=0;
+            using var output=Console.OpenStandardOutput();
+            receipt.CopyTo(output);
+            return 0;
         }
 
         private static bool IsPipeError(Exception error) =>

@@ -721,12 +721,17 @@ namespace Crossing.Editor
                 var generation=new Stream.Consumption(_=>{},()=>errors++);
                 Check(generation.Seal(source),"Could not issue the first camera marker.");
                 generation.FinishProbe(source);
+                Action? advanced=null;
+                generation.InspectNextFrame=continuation=>advanced=continuation;
                 Action<bool>? recovery=null;
                 generation.InspectFinal=complete=>{
                     if(++issues==1) throw new InvalidOperationException("Rejected final GPU marker.");
                     recovery=complete;
                 };
-                generation.Retire(source,false,()=>released++);
+                generation.Retire(source,true,()=>released++);
+                Check(advanced!=null && issues==0 && released==0 && !generation.Complete,
+                    "A same-frame retirement trusted a marker before the last explicit camera.");
+                advanced!();
                 Check(issues==2 && errors==1 && recovery!=null && generation.Retired &&
                     !generation.Complete && released==0 && source.IsValid(),
                     "An earlier successful camera retired a failed final submission.");
@@ -745,6 +750,19 @@ namespace Crossing.Editor
                     "A failed recovery released GPU storage without proof.");
                 held.FinishInspection();
                 Check(released==2 && !held.Complete,"A scoped final read did not release the quarantined generation.");
+
+                var poll=new Stream.Consumption(_=>{},()=>errors++);
+                poll.InspectFencePassed=()=>false;
+                Check(!poll.Complete && !poll.Retired,"An unsignalled fence released the page.");
+                poll.InspectFencePassed=()=>true;
+                Check(poll.Complete,"A completed fence was ignored.");
+                poll.InspectFencePassed=()=>throw new InvalidOperationException("Lost graphics fence.");
+                Check(!poll.Complete && poll.Retired && errors==4,"Fence failure escaped quarantine.");
+                poll.InspectFencePassed=()=>true;
+                Check(!poll.Complete && errors==4,"A faulted fence was polled again.");
+                poll.InspectFinal=done=>done(false);
+                poll.Retire(source,false,()=>released++);
+                Check(released==3,"A fresh proof could not release a failed fence.");
             }
             finally { source.Dispose(); }
         }

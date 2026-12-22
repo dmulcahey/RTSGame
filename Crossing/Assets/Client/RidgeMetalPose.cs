@@ -24,7 +24,7 @@ namespace Crossing
         internal RidgeMetalPose(Matrix4x4 pose,float serial,float stride,float weight,float loss,
             Vector4 deck,Vector4 plant,Vector4 swing,Vector4 support,
             Matrix4x4 previousPose,Vector4 previousGait,Vector4 previousDeck,
-            Vector4 previousPlant,Vector4 previousSwing,Vector4 previousSupport)
+            Vector4 previousPlant,Vector4 previousSwing,Vector4 previousSupport,in RidgeMotion.Interval interpolation)
         {
             WorldX=pose.GetRow(0);
             WorldY=pose.GetRow(1);
@@ -37,6 +37,20 @@ namespace Crossing
             NormalX=inverse.GetRow(0);
             NormalY=inverse.GetRow(1);
             NormalZ=inverse.GetRow(2);
+            // Normals use only the linear inverse. Reuse its three unused
+            // translation words for the far endpoint and clock fraction.
+            // The near endpoint occupies XZ translation until Classify runs.
+            // Height is the terrain sample, and previous matrices stay intact.
+            NormalY.w=interpolation.Fraction;
+            NormalX.w=interpolation.To.x;
+            NormalZ.w=interpolation.To.y;
+            if(interpolation.Fraction!=0)
+            {
+                if(!(interpolation.Fraction>0 && interpolation.Fraction<1))
+                    throw new ArgumentException("Unbounded walker interpolation.",nameof(interpolation));
+                WorldX.w=interpolation.From.x;
+                WorldZ.w=interpolation.From.y;
+            }
             State=new Vector4(stride,weight,loss,serial);
             Deck=deck;
             Plant=plant;
@@ -64,6 +78,7 @@ namespace Crossing
         private static readonly int Poses=Shader.PropertyToID("_RidgeWalkerPoses");
         private static readonly int Visible=Shader.PropertyToID("_RidgeWalkerVisible");
         private static readonly int First=Shader.PropertyToID("_RidgeWalkerFirst");
+        private static readonly int Positions=Shader.PropertyToID("_RidgeWalkerPositions");
         private static readonly int MotionClass=Shader.PropertyToID("_RidgeWalkerMotionClass");
         private readonly Dictionary<Material,Material> copies=new();
         private bool disposed;
@@ -79,15 +94,18 @@ namespace Crossing
         }
 
         internal static void Bind(MaterialPropertyBlock block,GraphicsBuffer poses,GraphicsBuffer visible,
-            int offset,int motionClass)
+            int offset,int motionClass,int count)
         {
             if((uint)motionClass>2) throw new ArgumentOutOfRangeException(nameof(motionClass));
-            if((uint)offset>=(uint)visible.count) throw new ArgumentOutOfRangeException(nameof(offset));
+            int positions=RidgeWalkerCompute.PositionBase(visible.count,count);
+            if(count>poses.count || offset<0 || offset>visible.count-RidgeWalkerCompute.ScratchCount(count)-count)
+                throw new ArgumentOutOfRangeException(nameof(offset));
             if(poses.stride!=RidgeMetalPose.Bytes || visible.stride!=sizeof(uint))
                 throw new ArgumentException("Incorrect walker pose or visibility stride.");
             block.SetBuffer(Poses,poses);
             block.SetBuffer(Visible,visible);
             block.SetInteger(First,offset);
+            block.SetInteger(Positions,positions);
             block.SetInteger(MotionClass,motionClass);
         }
 

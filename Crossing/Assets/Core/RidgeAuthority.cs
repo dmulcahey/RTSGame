@@ -29,6 +29,54 @@ namespace Crossing
 
     public sealed partial class Duel
     {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+        // Capture both ends of an arm on any thread. All fields are
+        // additive. Thread counts and load extrema are summed per join,
+        // not unique CPU identities or machine topology. BusyTicks and
+        // Completed describe the first attempt. ElapsedTicks includes retry.
+        public struct PreparationMetrics
+        {
+            public long Batches,Blocks,Completed,Requested,Lanes,Threads,Peak,Smallest,Largest,
+                Nested,Retries,Failures,BusyTicks,ElapsedTicks,Contended;
+            internal void Add(in RidgePreparation.Sample work)
+            {
+                Batches++;
+                Blocks+=work.Blocks; Completed+=work.Completed;
+                Requested+=work.Requested; Lanes+=work.Lanes;
+                Threads+=work.Threads; Peak+=work.Peak;
+                Smallest+=work.Smallest; Largest+=work.Largest; Nested+=work.Nested;
+                if(work.Retried) Retries++;
+                if(work.Failed) Failures++;
+                if(work.Requested!=work.Lanes) Contended++;
+                BusyTicks+=work.BusyTicks; ElapsedTicks+=work.ElapsedTicks;
+            }
+            public PreparationMetrics Since(PreparationMetrics start) => new()
+            {
+                Batches=Batches-start.Batches, Blocks=Blocks-start.Blocks, Completed=Completed-start.Completed,
+                Requested=Requested-start.Requested, Lanes=Lanes-start.Lanes, Threads=Threads-start.Threads,
+                Peak=Peak-start.Peak, Smallest=Smallest-start.Smallest, Largest=Largest-start.Largest,
+                Nested=Nested-start.Nested, Retries=Retries-start.Retries, Failures=Failures-start.Failures,
+                BusyTicks=BusyTicks-start.BusyTicks, ElapsedTicks=ElapsedTicks-start.ElapsedTicks,
+                Contended=Contended-start.Contended
+            };
+            public override string ToString() =>
+                $"batches={Batches} blocks={Blocks} completed={Completed} requested={Requested} lanes={Lanes} "+
+                $"threads={Threads} peak={Peak} smallest={Smallest} largest={Largest} nested={Nested} "+
+                $"retries={Retries} failures={Failures} contended={Contended} busyTicks={BusyTicks} "+
+                $"elapsedTicks={ElapsedTicks} frequency={System.Diagnostics.Stopwatch.Frequency}";
+        }
+        private static readonly object preparationSync=new();
+        private static PreparationMetrics preparationTotals;
+        public static PreparationMetrics PreparationSnapshot()
+        {
+            lock(preparationSync) return preparationTotals;
+        }
+        internal static void RecordPreparation(in RidgePreparation.Sample work)
+        {
+            lock(preparationSync) preparationTotals.Add(work);
+        }
+#endif
+
         // These tokens are local to this Duel. A restored match, a branch
         // and a rematch own fresh derived data. Never serialize these tokens
         // or use them to infer the archive's applied input count.
@@ -42,6 +90,7 @@ namespace Crossing
         private struct QueryDependencies
         {
             internal ulong Optics, Concealment, PageVersion;
+            internal TickGraph Graph;
             internal KnowledgeIndex? Knowledge;
             internal WeaponProjection[]? North;
             internal NorthTravel? Moving;
@@ -117,8 +166,62 @@ namespace Crossing
             return true;
         }
 
+        // The production tick has a single ordered writer. Preparations
+        // join at their first reader within a node. A phase label by itself
+        // grants neither writer access nor permission to skip a dependency.
+        private struct TickGraph
+        {
+            private int owner;
+            internal void Enter(RidgePhase prior,RidgePhase next)
+            {
+                if(RidgePreparation.InRange)
+                    throw new InvalidOperationException("A preparation cannot advance authority.");
+                if(owner==0)
+                {
+                    if(next==RidgePhase.Clock)
+                    {
+                        if(prior!=RidgePhase.Idle) throw new InvalidOperationException("Overlapping tick.");
+                        owner=Environment.CurrentManagedThreadId;
+                    }
+                    // Commands and direct, isolated phase probes do not
+                    // consume the active tick's casualty or sensor cuts.
+                    return;
+                }
+                if(owner!=Environment.CurrentManagedThreadId)
+                    throw new InvalidOperationException("Only the tick writer can advance authority.");
+                // The writer also unwinds here after victory or a fault.
+                if(next==RidgePhase.Idle) { owner=0; return; }
+                bool ready=next switch
+                {
+                    RidgePhase.Grid => prior==RidgePhase.Clock,
+                    RidgePhase.Pursuit => prior==RidgePhase.Grid,
+                    RidgePhase.Travel => prior==RidgePhase.Pursuit,
+                    RidgePhase.Combat => prior==RidgePhase.Travel,
+                    RidgePhase.Features => prior==RidgePhase.Combat,
+                    RidgePhase.Engineering => prior==RidgePhase.Features,
+                    RidgePhase.Casualties => prior==RidgePhase.Engineering,
+                    RidgePhase.Shelter => prior==RidgePhase.Casualties,
+                    RidgePhase.Escort => prior==RidgePhase.Shelter,
+                    RidgePhase.Works => prior==RidgePhase.Escort,
+                    RidgePhase.Observation => prior is RidgePhase.Works or RidgePhase.Escort,
+                    RidgePhase.Allocation => prior==RidgePhase.Observation,
+                    RidgePhase.Victory => prior==RidgePhase.Allocation,
+                    RidgePhase.Economy => prior==RidgePhase.Victory,
+                    RidgePhase.Work => prior==RidgePhase.Economy,
+                    RidgePhase.Research => prior==RidgePhase.Work,
+                    RidgePhase.FinalObservation => prior==RidgePhase.Research,
+                    RidgePhase.Standing => prior==RidgePhase.FinalObservation,
+                    RidgePhase.Intents => prior==RidgePhase.Standing,
+                    RidgePhase.End => prior is RidgePhase.Intents or RidgePhase.Standing,
+                    _ => false
+                };
+                if(!ready) throw new InvalidOperationException($"Unmet phase dependency {prior} -> {next}.");
+            }
+        }
+
         private void EnterPhase(RidgePhase phase,bool sameOrigins=false)
         {
+            dependencies.Graph.Enter(Phase,phase);
             // A paused fixture or a restored state may precede the next
             // writer without an intervening command or tick.
             if(phase is RidgePhase.Clock or RidgePhase.Command) PrepareKnowledge();
@@ -175,15 +278,21 @@ namespace Crossing
             internal bool Emitter => (conditions&2)!=0;
             internal bool Alive => (conditions&4)!=0;
             internal readonly ulong Exposure;
-            internal EyeState(Duel game,Unit u,ulong generation=0,EyeState previous=default)
+            internal EyeState(Duel game,Unit u,ulong generation,EyeState previous)
+                : this(u,new SensorOrigin(u.MapX,u.MapY,
+                    ObserverEligible(u) && game.InPlay(u.Seat) ? game.FieldSight(u) : -1))
             {
-                X=u.MapX; Y=u.MapY;
+                Exposure=X!=previous.X || Y!=previous.Y || Radius!=previous.Radius ? generation : previous.Exposure;
+            }
+
+            internal EyeState(Unit u,SensorOrigin origin)
+            {
+                X=origin.X; Y=origin.Y; Radius=origin.Sight;
                 Heading=u.Heading;
                 FX=u.FaceX; FY=u.FaceY;
                 conditions=(byte)((u.Kind==Hull.Scout && Stationary(u) ? 1 : 0) |
                     (u.Emitting ? 2 : 0) | (u.Health>0 ? 4 : 0));
-                Radius=ObserverEligible(u) && game.InPlay(u.Seat) ? game.FieldSight(u) : -1;
-                Exposure=X!=previous.X || Y!=previous.Y || Radius!=previous.Radius ? generation : previous.Exposure;
+                Exposure=0;
             }
 
             internal bool Optics(in EyeState other) => X!=other.X || Y!=other.Y || Radius!=other.Radius ||
@@ -206,6 +315,7 @@ namespace Crossing
             // Reuse removed links, keeping one entry at most per actor.
             private int spare,knowledgeVisit;
             private readonly PhaseColumn<int> knowledgeCells=new(ColumnUse.Knowledge);
+            internal ReadOnlySpan<int> KnowledgeRadii => ranges.Span.Slice(0,positionCount);
             internal void BuildKnowledge(Duel game)
             {
                 Reset(game);
@@ -297,7 +407,10 @@ namespace Crossing
         {
             internal readonly WorldGeneration.Workspace Publication=new();
             internal readonly CandidateGrid Grid=new();
-            internal readonly PhaseColumn<int> Rank=new(ColumnUse.Knowledge);
+            private readonly PhaseColumn<int> extents=new(ColumnUse.Knowledge);
+            private readonly Action<int> prepare;
+            private readonly Action discard;
+            private Duel? input;
             private readonly PhaseColumn<EyeState> origins=new(ColumnUse.Knowledge);
             private readonly PhaseList<SightChange> journal=new(ColumnUse.Knowledge);
             private readonly Sightings?[] owners;
@@ -317,6 +430,8 @@ namespace Crossing
 
             internal KnowledgeIndex(int seats)
             {
+                prepare=PrepareBlock;
+                discard=DiscardBlocks;
                 grants=new (int,bool,int,int,int)[seats];
                 owners=new Sightings?[seats];
             }
@@ -336,7 +451,6 @@ namespace Crossing
             internal void Enroll(Duel game)
             {
                 if(enrolled || game.units.Hot.Allocator==null) return;
-                Rank.Reserve(game,held,held);
                 origins.Reserve(game,held,held);
                 journal.Begin(game,held);
                 Grid.Enroll(game);
@@ -374,6 +488,55 @@ namespace Crossing
                 return changed;
             }
 
+            // The grid has already resolved light, network and eligibility.
+            // Workers borrow its finalized origins and write disjoint ranges.
+            // No worker calls the mutable linked-site or survey caches.
+            private void PrepareBlock(int block)
+            {
+                var game=input!;
+                var rows=origins.Span;
+                var x=Grid.X;
+                var y=Grid.Y;
+                var radius=Grid.KnowledgeRadii;
+                int start=block*CandidateGrid.MinRoster;
+                int end=Math.Min(start+CandidateGrid.MinRoster,held);
+                int maximum=0;
+                for(int i=start;i<end;i++)
+                {
+                    var actor=game.units[i];
+                    rows[i]=new EyeState(actor,new SensorOrigin(x[i],y[i],radius[i]));
+                    maximum=Math.Max(maximum,RidgeBody.Bound(actor.Kind,game.Scale));
+                }
+                extents[block]=maximum;
+            }
+
+            private void DiscardBlocks()
+            {
+                origins.Span.Slice(0,held).Clear();
+                extents.Span.Clear();
+            }
+
+            private void BuildEyes(Duel game,int count)
+            {
+                int blocks=(count+CandidateGrid.MinRoster-1)/CandidateGrid.MinRoster;
+                int capacity=origins.Length;
+                origins.Reserve(game,count>capacity ? Math.Max(count,checked(capacity*2)) : count);
+                var maxima=extents.Reserve(game,blocks);
+                held=count;
+                input=game;
+                try
+                {
+                    if(blocks>1 && !game.CandidateKernel.Serial)
+                        RidgePreparation.Run(blocks,prepare,discard);
+                    else for(int i=0;i<blocks;i++) PrepareBlock(i);
+                }
+                finally { input=null; }
+                // The first consumer of the refreshed eyes is this ordered
+                // reduction, immediately before the per-seat disclosure pass.
+                rim=0;
+                for(int i=0;i<blocks;i++) rim=Math.Max(rim,maxima[i]);
+            }
+
             internal void Refresh(Duel game)
             {
                 using var queryScope=Publication.MeasureQueries();
@@ -382,7 +545,6 @@ namespace Crossing
                 Generation=checked(Generation+1);
                 var hot=game.units.Hot;
                 int count=game.units.Count;
-                var rank=Rank.Span;
                 var inputs=origins.Span;
                 if(!full)
                 {
@@ -394,7 +556,7 @@ namespace Crossing
                         {
                             int row=(k<<5)+RidgeBits.TakeBit(ref bits);
                             if(row>=count) continue;
-                            int i=rank[row];
+                            int i=hot.Rank(row);
                             var actor=game.units[i];
                             var after=new EyeState(game,actor,Generation,inputs[i]);
                             Work.Visits++;
@@ -413,18 +575,8 @@ namespace Crossing
                     // including dead and unfinished targets with range -1.
                     OriginRefreshes+=count;
                     BucketInsertions+=count;
-                    int capacity=count>rank.Length ? Math.Max(count,checked(rank.Length*2)) : count;
-                    rank=Rank.Reserve(game,capacity);
-                    inputs=origins.Reserve(game,capacity);
-                    held=count;
-                    rim=0;
-                    for(int i=0;i<count;i++)
-                    {
-                        var u=game.units[i];
-                        rank[u.Row]=i;
-                        inputs[i]=new EyeState(game,u);
-                        rim=Math.Max(rim,RidgeBody.Bound(u.Kind,game.Scale));
-                    }
+                    BuildEyes(game,count);
+                    inputs=origins.Span;
                     Work.Visits+=2L*count;
                 }
                 var sensors=game.Config.Fog && game.layout.WorldScale && Grid.Sensors ? Grid : null;
@@ -455,7 +607,7 @@ namespace Crossing
         internal ulong KnowledgePageVersion(int seat,int page) => sightings![seat]!.Page(page);
         internal ulong KnownMembers(int seat,int page) => sightings![seat]!.Members(page);
         internal bool KnowsActor(int seat,int id) => Find(id) is Unit u &&
-            sightings![seat]!.Visible(dependencies.Knowledge!.Rank[u.Row]);
+            sightings![seat]!.Visible(units.Hot.Rank(u.Row));
         internal (long Serial,int Since,int After) KnownSighting(int seat,int id) => sightings![seat]!.Mark(id);
         internal RidgeExploration? Exploration(int seat) => sightings![seat]!.Explored;
 
@@ -620,6 +772,59 @@ namespace Crossing
             internal SurveyMemory Survey=new();
             internal RidgeExploration? Explored => Survey.Frozen;
 
+            // A live switch must still see its old audience if a later
+            // tick changes identity. Seal foreign marks in the existing
+            // disclosure pass. Allocate a payload only on pages with marks.
+            private (long,int,int)[]?[]? cues;
+            private bool[]? sharedCues;
+            internal long CopiedCueBytes,CopiedCuePages;
+            private void AllocateCues(int count)
+            {
+                cues=new (long,int,int)[count][];
+                sharedCues=new bool[count];
+            }
+
+            private void RecordCue(int index,(long,int,int) value)
+            {
+                if(cues==null) return;
+                int page=index/PublicationWidth,slot=index%PublicationWidth;
+                var rows=cues[page];
+                if(rows==null ? value.Item1==0 : rows[slot]==value) return;
+                if(rows==null || sharedCues![page])
+                {
+                    var moved=new (long,int,int)[PublicationWidth];
+                    if(rows!=null)
+                    {
+                        rows.CopyTo(moved,0);
+                        CopiedCueBytes+=PublicationWidth*(sizeof(long)+2*sizeof(int));
+                    }
+                    CopiedCuePages++;
+                    rows=cues[page]=moved;
+                    sharedCues![page]=false;
+                }
+                rows[slot]=value;
+                CopiedCueBytes+=sizeof(long)+2*sizeof(int);
+            }
+
+            internal (long,int,int)[]? FreezeCues(Duel game,int page,ref long visits)
+            {
+                if(cues==null)
+                {
+                    // Attaching a live audience to a previously headless
+                    // match does not force visibility recomputation.
+                    AllocateCues(pageCount);
+                    cueMembership=game.units.MembershipVersion;
+                    foreach(var seen in Current.Active)
+                    {
+                        visits++;
+                        int rank=game.units.Hot.Rank(game.Find(seen.Id)!.Row);
+                        RecordCue(rank,(seen.Serial,seen.Since,seen.After));
+                    }
+                }
+                sharedCues![page]=true;
+                return cues![page];
+            }
+
             internal Sightings(int seat) => this.seat=seat;
             internal bool Visible(int i) => (members[i/PublicationWidth]&(1UL<<(i%PublicationWidth)))!=0;
             internal (long Serial,int Since,int After) Mark(int id)
@@ -635,12 +840,14 @@ namespace Crossing
             private RidgeMap? layer;
             private readonly PhaseColumn<ulong> pages=new(ColumnUse.Knowledge),members=new(ColumnUse.Knowledge,bits:true);
             private int pageCount;
+            private ulong cueMembership;
 
             internal void Reset()
             {
                 origins=default;
                 Serial=Updates=0;
                 Through=pageCount=0;
+                cues=null; sharedCues=null;
                 layer=null;
                 Current.Clear();
                 next.Clear();
@@ -683,6 +890,11 @@ namespace Crossing
                         var revisions=pages.Reserve(game,count);
                         var selected=members.Reserve(game,count);
                         selected.Clear();
+                        if((cues!=null || game.CanWatch) && (cues==null || game.units.MembershipVersion!=cueMembership))
+                        {
+                            AllocateCues(count);
+                            cueMembership=game.units.MembershipVersion;
+                        }
                         pageCount=count;
                         for(int i=0;i<count;i++) revisions[i]=checked(++game.dependencies.PageVersion);
                         next.Clear();
@@ -735,6 +947,7 @@ namespace Crossing
                 if(!present)
                 {
                     selected[page]&=~bit;
+                    if(!own) RecordCue(i,default);
                     if(!full && Current.Remove(actor.Id) && !RidgeStats.Mobile(actor.Kind)) Survey.SiteLost();
                     return;
                 }
@@ -743,6 +956,7 @@ namespace Crossing
                 if(own) return;
                 if(!retained) seen=new Disclosure { Id=actor.Id, Owner=actor.Seat, Kind=actor.Kind, Generation=actor.Generation,
                     Serial=checked(++Serial), Since=game.Tick, After=Through };
+                if(full || !retained) RecordCue(i,(seen.Serial,seen.Since,seen.After));
                 seen.Observer=eyes.Grid?.ObserverHint(game,seat,actor)??0;
                 (full ? next : Current).Put(game,seen);
             }

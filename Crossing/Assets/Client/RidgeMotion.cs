@@ -13,6 +13,7 @@ namespace Crossing
         internal struct Pose
         {
             public Vector3 Position;
+            internal Interval Interpolation;
             public float Heading, Travel, Weight, Height, Radius, Damage;
             public Hull Kind;
             public Side Faction;
@@ -25,6 +26,21 @@ namespace Crossing
             internal Quaternion Incline;
             public Quaternion Rotation => Incline.w==0 ? Quaternion.Euler(0,Heading,0)
                 : Incline * Quaternion.Euler(0,Heading,0);
+        }
+
+        // Grounding, picking and fittings consume the sampled CPU position.
+        // Free workers also give Metal these same two authorized observations
+        // and the same clamped clock fraction. Never extrapolate a sighting.
+        internal readonly struct Interval
+        {
+            internal readonly Vector2 From,To;
+            internal readonly float Fraction;
+            internal Interval(Vector3 a,Vector3 b,float t)
+            {
+                From=new Vector2(a.x,a.z);
+                To=new Vector2(b.x,b.z);
+                Fraction=t;
+            }
         }
 
         internal enum Rig { Heavy, Light, Carrier, Lintel }
@@ -283,6 +299,7 @@ namespace Crossing
                     samples[index]=sample;
                 }
                 Pose.Position=Transform(Pose.Position);
+                Pose.Interpolation=default;
                 Pose.Heading+=yaw;
                 Pose.Facing=Pose.Heading;
                 Pose.Incline=default;
@@ -316,7 +333,7 @@ namespace Crossing
                 Pose.Radius=RidgeField.Radius(view,unit);
             }
 
-            public Vector3 Sample(float clock, out float heading, bool orient=false)
+            public Vector3 Sample(float clock,out float heading,out Interval interval,bool orient=false)
             {
                 var a = samples[head];
                 var b = a;
@@ -327,6 +344,9 @@ namespace Crossing
                 }
                 float t = Mathf.InverseLerp(a.tick,b.tick,clock);
                 heading = orient ? Mathf.LerpAngle(a.heading*.1f,b.heading*.1f,t) : 0;
+                interval=Key.Kind==Hull.Worker && Key.Host==0 && t>0 && t<1 &&
+                    (a.position.x!=b.position.x || a.position.z!=b.position.z)
+                    ? new Interval(a.position,b.position,t) : default;
                 return Vector3.Lerp(a.position,b.position,t);
             }
         }
@@ -426,7 +446,11 @@ namespace Crossing
         // feed the deck position back into terrain or interpolation samples.
         internal sealed class Passenger { internal Pose Pose; }
         private readonly Dictionary<int,Passenger> passengers = new();
-        internal void Disembark(int id,Passenger passenger) => passengers.Add(id,passenger);
+        internal void Disembark(int id,Passenger passenger)
+        {
+            passenger.Pose.Interpolation=default;
+            passengers.Add(id,passenger);
+        }
         private int[] leads = Array.Empty<int>();
         private DuelView? latest;
         private const float Rate = Duel.Rate;
@@ -672,8 +696,8 @@ namespace Crossing
             foreach (var (unit,track) in movingActors)
             {
                 bool reported = unit.WorldScale && RidgeDesigns.Added(unit.Kind);
-                Vector3 p = track.Sample(clock,out float bearing,reported);
                 ref Pose pose = ref track.Pose;
+                Vector3 p = track.Sample(clock,out float bearing,out pose.Interpolation,reported);
                 Vector3 delta = p - pose.Position;
                 delta.y = 0;
                 bool moving = delta.sqrMagnitude > 1e-12f;
@@ -708,7 +732,7 @@ namespace Crossing
                     if ((unit.Kind==Hull.Heavy || cutting || working) && (unit.FaceX!=0 || unit.FaceY!=0))
                         facing=new Vector3(unit.FaceX,0,-unit.FaceY);
                     else if (!moving && target > 0 && live.TryGetValue(target,out var opponent))
-                        facing = opponent.Sample(clock,out _) - p;
+                        facing = opponent.Sample(clock,out _,out _) - p;
                     if(BackingIn(view,unit,p,out float bow)) pose.Facing=bow;
                     else if (facing.sqrMagnitude > 1e-12f)
                         pose.Facing = Mathf.Atan2(facing.x,facing.z) * Mathf.Rad2Deg;
@@ -734,7 +758,7 @@ namespace Crossing
             {
                 var track=pair.Value;
                 ref Pose pose=ref track.Pose;
-                var p=track.Sample(clock,out _);
+                var p=track.Sample(clock,out _,out _);
                 Vector3 delta=p-pose.Position;
                 delta.y=0;
                 float previous=pose.Heading;

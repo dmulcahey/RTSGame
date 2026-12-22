@@ -15,7 +15,7 @@ namespace Crossing
 
         private void PrepareMetal()
         {
-            if (projection.Count == 0) return;
+            if (projection.Count == 0) { metal?.Clear(); return; }
 #if UNITY_EDITOR
             if (inspect != null && InspectMetal == null) return;
 #elif CROSSING_DIAGNOSTICS
@@ -35,8 +35,8 @@ namespace Crossing
             metal.Begin(this);
         }
 
-        // The final tail contains compute scratch, never drawing data. Every
-        // bin can hold the entire roster, including an all-caster view.
+        // The tail separates temporary mask words from shared XZ results.
+        // Every bin can hold the entire roster, including an all-caster view.
         internal static int MetalVisibleRows(int count,int commands)
         {
             if (count <= 0 || count > Capacity) throw new ArgumentOutOfRangeException(nameof(count));
@@ -66,6 +66,7 @@ namespace Crossing
             public long ConstantWrites, Witnesses;
             public long NativeSelections, NativeMirrors, ReleasedMirrors, NativeRows, NativeDirtyRows;
             public long DensePublishes, SparsePublishes, StablePublishes;
+            public long DenseExtraRows, Interpolated, VerifiedPositions, PositionMismatches;
             public int PageDepth;
             public long TailMarkers, LateInvalidations;
         }
@@ -173,8 +174,8 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 data.NativeSelections += company.projection.Count;
 #endif
-                if (!any) return;
-                Active = owner.TryBegin(company.frame.Session);
+                if (!any) { Clear(); return; }
+                Active = owner.TryBegin(company.frame);
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 if (!Active) data.Fallbacks++;
 #endif
@@ -190,17 +191,21 @@ namespace Crossing
             {
                 var projection = company.projection;
                 int count = projection.Count;
-                ulong session = company.frame.Session;
+                var sample = company.frame;
                 Family cu = default, fs = default;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 int omitted = -1;
+                int interpolated = 0;
 #endif
                 for (int i = 0; i < count; i++)
                 {
                     if (!Selected.IsSet(i))
                     {
-                        inputs[i] = default;
-                        packed[i] = default;
+                        if (inputs[i].ExtentSide.w!=0)
+                        {
+                            inputs[i] = default;
+                            packed[i] = default;
+                        }
                         continue;
                     }
                     ref readonly var row = ref company.rows.Current[i];
@@ -220,6 +225,9 @@ namespace Crossing
                     }
 #endif
                     packed[i] = company.main.Pack(i,primary);
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                    if (company.instances[i].Interpolation.Fraction>0) interpolated++;
+#endif
                 }
 
                 int levels = (cu.Count == 0 ? 0 : company.workerCU.Policy.Count) +
@@ -227,15 +235,15 @@ namespace Crossing
                 int commands = checked(2 * levels * (company.reflecting ? 2 : 1));
                 // Acquire all four buffers before dispatch. A refusal here is
                 // still atomic. No CPU fallback can duplicate a partial draw.
-                if (!arguments.TryOutput(commands,session,out var args) ||
-                    !visible.TryOutput(MetalVisibleRows(count,commands),session,out var indices) ||
-                    !poses.TryUpload(packed,count,session,out var poseBuffer))
+                if (!arguments.TryOutput(commands,sample,out var args) ||
+                    !visible.TryOutput(MetalVisibleRows(count,commands),sample,out var indices) ||
+                    !poses.TryUpload(packed,count,sample,out var poseBuffer))
                     return Refused();
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 var original = omitted < 0 ? default : inputs[omitted];
                 if (omitted >= 0) inputs[omitted] = default;
 #endif
-                bool uploaded = sweeps.TryUpload(inputs,count,session,out var inputBuffer);
+                bool uploaded = sweeps.TryUpload(inputs,count,sample,out var inputBuffer);
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 if (omitted >= 0) inputs[omitted] = original;
 #endif
@@ -251,7 +259,7 @@ namespace Crossing
                 void Draw(View view,bool reflection,Side side,Family family,Chassis body,Material paint)
                 {
                     int n = body.Policy.Count;
-                    compute.Dispatch(projection,body,side,reflection,inputBuffer,indices,args,count,first);
+                    compute.Dispatch(projection,body,side,reflection,inputBuffer,poseBuffer,indices,args,count,first);
                     var material = paints.For(paint);
                     for (int bin = 0; bin < 2*n; bin++)
                     {
@@ -265,7 +273,7 @@ namespace Crossing
                         draw.worldBounds = family.Sweep;
                         if (!shadow && view.Vectors) draw.motionVectorMode = MotionVectorGenerationMode.Object;
                         int command = first + bin;
-                        RidgeMetalMaterials.Bind(props,poseBuffer,indices,command * count,body.Policy.motion[level]);
+                        RidgeMetalMaterials.Bind(props,poseBuffer,indices,command * count,body.Policy.motion[level],count);
                         draw.matProps = props;
 #if UNITY_EDITOR
                         if (company.InspectMetal != null)
@@ -275,7 +283,7 @@ namespace Crossing
                             Graphics.RenderMeshIndirect(draw,body.Levels[level],args,1,command);
                     }
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-                    if (Verify) Witness(company.frame,view,side,reflection,body,indices,args,count,first,omitted);
+                    if (Verify) Witness(company,view,side,reflection,body,indices,args,count,first,omitted);
 #endif
                     first += 2*n;
                 }
@@ -288,7 +296,8 @@ namespace Crossing
                 data.Frames++;
                 data.Enrolled += cu.Count + fs.Count;
                 data.Sequence = company.frame.Sequence;
-                data.Session = session;
+                data.Session = sample.Session;
+                data.Interpolated += interpolated;
                 if (Verify) cameras.Issue(Time.frameCount,company.main.Lens,company.reflecting ? company.river.Lens : null);
 #endif
                 return true;
@@ -357,6 +366,9 @@ namespace Crossing
                     result.NativeRows = owner.NativeRows;
                     result.NativeDirtyRows = owner.NativeDirtyRows;
                     result.DensePublishes = owner.DensePublishes;
+                    result.DenseExtraRows = owner.DenseExtraRows;
+                    result.VerifiedPositions = compute.VerifiedPositions;
+                    result.PositionMismatches = compute.PositionMismatches;
                     result.SparsePublishes = owner.SparsePublishes;
                     result.StablePublishes = owner.StablePublishes;
                     result.Busy = owner.Busy;
@@ -382,10 +394,24 @@ namespace Crossing
             private void Rendered(ScriptableRenderContext context,Camera camera) =>
                 cameras.Rendered(Time.frameCount,camera,ref data);
 
-            private void Witness(in RidgePresentationFrame sample,View view,Side side,bool reflection,
+            private void Witness(RidgeCompany company,View view,Side side,bool reflection,
                 Chassis body,GraphicsBuffer indices,GraphicsBuffer args,int count,int first,int omitted)
             {
+                var sample=company.frame;
                 ulong session = sample.Session, sequence = sample.Sequence;
+                // Diagnostics only. Capture the CPU's displayed picks before
+                // the next report can mutate the native or managed inputs.
+                Vector2[]? positions=null;
+                if (first==0)
+                {
+                    positions=new Vector2[count];
+                    for (int i=0;i<count;i++)
+                        if (Selected.IsSet(i))
+                        {
+                            ref readonly var pose=ref company.instances[i].Pose;
+                            positions[i]=new Vector2(pose.m03,pose.m23);
+                        }
+                }
                 string lens = view.Lens.GetEntityId().ToString();
                 bool motion = view.Vectors;
                 bool negative = omitted >= 0 && inputs[omitted].ExtentSide.w == (int)side + 1 &&
@@ -412,7 +438,7 @@ namespace Crossing
                                 Debug.Log($"WALKER_METAL session={session} sequence={sequence} camera={lens} mirror={reflection} side={side} motion={motion} color={color} shadowOnly={shadow} bytes={bytes} mismatch={mismatch} omit={negative} exact={exactOmission} error={failed}");
                             }
                             finally { finish(failed); }
-                        },omitted);
+                        },omitted,positions);
                 }
                 catch { finish(true); throw; }
             }

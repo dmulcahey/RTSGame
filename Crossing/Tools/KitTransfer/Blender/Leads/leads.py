@@ -134,7 +134,8 @@ def main():
     parser.add_argument('--wait', type=float, default=600)
     args = parser.parse_args()
     try:
-        run(args)
+        with isolation.producer('lead-export'):
+            run(args)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         raise SystemExit(f'{error}. Check {args.out} logs if created.') from error
 

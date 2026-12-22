@@ -1,6 +1,21 @@
 #ifndef CROSSING_WALKER_POSE
 #define CROSSING_WALKER_POSE
 
+// The classifier and every vertex pass consume the same structured layout.
+#if defined(CROSSING_WALKER_INDIRECT) || defined(CROSSING_WALKER_COMPUTE)
+struct RidgeWalkerRow
+{
+    float4 WorldX, WorldY, WorldZ;
+    float4 NormalX, NormalY, NormalZ;
+    float4 State, Deck, Plant, Swing, Support;
+    float4 PreviousX, PreviousY, PreviousZ;
+    float4 PreviousGait, PreviousDeck, PreviousPlant, PreviousSwing, PreviousSupport;
+};
+StructuredBuffer<RidgeWalkerRow> _RidgeWalkerPoses;
+#endif
+
+#if !defined(CROSSING_WALKER_COMPUTE)
+
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
 #include "../../Valley/Resources/Valley/RidgeCondition.hlsl"
 
@@ -21,17 +36,8 @@ CBUFFER_END
     #define UNITY_INDIRECT_DRAW_ARGS IndirectDrawIndexedArgs
     #include "UnityIndirect.cginc"
 #endif
-struct RidgeWalkerRow
-{
-    float4 WorldX, WorldY, WorldZ;
-    float4 NormalX, NormalY, NormalZ;
-    float4 State, Deck, Plant, Swing, Support;
-    float4 PreviousX, PreviousY, PreviousZ;
-    float4 PreviousGait, PreviousDeck, PreviousPlant, PreviousSwing, PreviousSupport;
-};
-StructuredBuffer<RidgeWalkerRow> _RidgeWalkerPoses;
 StructuredBuffer<uint> _RidgeWalkerVisible;
-uint _RidgeWalkerFirst, _RidgeWalkerMotionClass;
+uint _RidgeWalkerFirst, _RidgeWalkerMotionClass, _RidgeWalkerPositions;
 static uint ridgeWalkerSlot;
 #else
 #define RIDGE_WALKER_INSTANCE_ID UNITY_VERTEX_INPUT_INSTANCE_ID
@@ -99,6 +105,9 @@ float3 WalkerWorld(float3 local)
 {
     #if defined(CROSSING_WALKER_INDIRECT)
         RidgeWalkerRow row = _RidgeWalkerPoses[ridgeWalkerSlot];
+        uint position = _RidgeWalkerPositions + 2 * ridgeWalkerSlot;
+        row.WorldX.w = asfloat(_RidgeWalkerVisible[position]);
+        row.WorldZ.w = asfloat(_RidgeWalkerVisible[position + 1]);
         return mul(float3x4(row.WorldX,row.WorldY,row.WorldZ),float4(local,1));
     #else
         return TransformObjectToWorld(local);
@@ -393,4 +402,5 @@ half4 EmptyFragment() : SV_Target
 {
     return 0;
 }
+#endif // !CROSSING_WALKER_COMPUTE
 #endif

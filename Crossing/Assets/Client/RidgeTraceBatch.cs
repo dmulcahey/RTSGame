@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
@@ -28,7 +29,7 @@ namespace Crossing
     {
         // Optional diagnostic backends consume the borrowed prefix immediately.
         // Only an active replacement suppresses the ordinary ribbon submission.
-        partial void PresentTraceAlternatives(RidgeTraceSample[] authorized, int count,
+        partial void PresentTraceAlternatives(NativeArray<RidgeTraceSample> authorized, int count,
             Bounds worldBounds, ref bool submitted);
         partial void DisposeTraceAlternatives();
 
@@ -42,7 +43,8 @@ namespace Crossing
             batch.Gather(shots);
             bool submitted = false;
             PresentTraceAlternatives(batch.Samples, batch.Count, batch.WorldBounds, ref submitted);
-            if (!submitted && batch.Count > 0) batch.Draw(field.Lens, field.EffectMirror, ink, shots);
+            if (submitted || batch.Count == 0) batch.Retire();
+            else batch.Draw(field.Lens, field.EffectMirror, ink);
         }
 
         internal struct Trace
@@ -57,13 +59,14 @@ namespace Crossing
         // Stable slots keep bore lights attached through compaction. The
         // reference keeps its first-free line selection. A batch recycles
         // slots in constant time, independent of simultaneous volley size.
-        internal sealed class TracePool
+        internal sealed class TracePool : IDisposable
         {
             // A network report may drain more than a single local volley.
             // Do not change either delivery bound or the reference line cap.
             internal static readonly int BatchLimit = Math.Max(BattleEvent.Limit, BattleEvent.Backlog);
-            internal readonly Trace[] Live;
-            private readonly int[]? free;
+            private NativeArray<Trace> rows;
+            private NativeArray<int> free;
+            internal ReadOnlySpan<Trace> Live => rows.AsReadOnlySpan();
             private int available;
             internal int Allocated { get; private set; }
             internal int Count { get; private set; }
@@ -71,8 +74,10 @@ namespace Crossing
 
             internal TracePool(bool batched)
             {
-                Live = new Trace[batched ? BatchLimit : BattleEvent.Limit];
-                if (batched) free = new int[Live.Length];
+                rows = new NativeArray<Trace>(batched ? BatchLimit : BattleEvent.Limit, Allocator.Persistent);
+                if (!batched) return;
+                try { free = new NativeArray<int>(rows.Length, Allocator.Persistent, NativeArrayOptions.UninitializedMemory); }
+                catch { rows.Dispose(); throw; }
             }
 
             // Called only after Emit has resolved both the authorized port
@@ -81,14 +86,14 @@ namespace Crossing
             {
                 if (shot.Source <= 0 || shot.Target <= 0 || shot.Serial <= 0 || shot.Damage <= 0 ||
                     shot.Repaired != 0 || (start - end).sqrMagnitude <= .001f) return -1;
-                if (Count == Live.Length) { Dropped++; return -1; }
+                if (Count == rows.Length) { Dropped++; return -1; }
                 int i = 0;
-                if (free != null) i = available == 0 ? Allocated : free[--available];
-                else while (i < Allocated && Live[i].Until > 0) i++;
+                if (free.IsCreated) i = available == 0 ? Allocated : free[--available];
+                else while (i < Allocated && rows[i].Until > 0) i++;
                 if (i == Allocated) Allocated++;
                 Count++;
                 uint seed = unchecked((uint)shot.Serial * 2654435761u ^ (uint)shot.Tick);
-                Live[i] = new Trace
+                rows[i] = new Trace
                 {
                     Source = shot.Source, Target = shot.Lethal ? 0 : shot.Target,
                     Gun = gun, Until = now + gun.Duration,
@@ -104,14 +109,14 @@ namespace Crossing
 
             internal bool Advance(int i, float now, bool advancing, HashSet<int>? continuous)
             {
-                ref var t = ref Live[i];
+                ref var t = ref rows.AsSpan()[i];
                 if (t.Until <= 0) return false;
                 if (t.Until <= now || continuous != null && (!continuous.Contains(t.Source) ||
                     t.Target > 0 && !continuous.Contains(t.Target)))
                 {
                     t = default;
                     Count--;
-                    if (free != null) free[available++] = i;
+                    if (free.IsCreated) free[available++] = i;
                     return false;
                 }
                 if (advancing) t.Sample.Duration = Mathf.Min(t.Gun.Duration, t.Until - now);
@@ -120,7 +125,14 @@ namespace Crossing
 
             internal void Clear()
             {
-                Array.Clear(Live, 0, Allocated);
+                rows.AsSpan().Slice(0, Allocated).Clear();
+                Count = Dropped = Allocated = available = 0;
+            }
+
+            public void Dispose()
+            {
+                if (free.IsCreated) free.Dispose();
+                if (rows.IsCreated) rows.Dispose();
                 Count = Dropped = Allocated = available = 0;
             }
         }
@@ -132,14 +144,20 @@ namespace Crossing
         {
             internal const int Regions = 32;
             private const float Span = 32; // world metres on both banks, including water
-            internal readonly RidgeTraceSample[] Samples = new RidgeTraceSample[TracePool.BatchLimit];
-            private readonly int[] next = new int[TracePool.BatchLimit], order = new int[TracePool.BatchLimit];
+            internal NativeArray<RidgeTraceSample> Samples { get; private set; }
+            private NativeArray<int> links;
             private readonly Dictionary<(int, int), int> cells = new(Regions);
-            private readonly Dictionary<uint, (Color Start, Color End)> paints = new();
+            private readonly Dictionary<uint, (Gun Gun, Color Start, Color End)> paints = new();
             private readonly bool linear;
 
             internal TraceBatch() : this(QualitySettings.activeColorSpace) { }
-            internal TraceBatch(ColorSpace space) => linear = space == ColorSpace.Linear;
+            internal TraceBatch(ColorSpace space)
+            {
+                linear = space == ColorSpace.Linear;
+                Samples = new NativeArray<RidgeTraceSample>(TracePool.BatchLimit, Allocator.Persistent);
+                try { links = new NativeArray<int>(Samples.Length, Allocator.Persistent, NativeArrayOptions.UninitializedMemory); }
+                catch { Samples.Dispose(); throw; }
+            }
 
             internal readonly Region[] Areas = new Region[Regions];
             internal int Occupied { get; private set; }
@@ -159,9 +177,12 @@ namespace Crossing
                 Array.Clear(Areas, 0, Occupied);
                 Count = Occupied = 0;
                 Bounds world = default;
+                var live = pool.Live;
+                var next = links.AsSpan();
+                var samples = Samples.AsSpan();
                 for (int i = 0; i < pool.Allocated; i++)
                 {
-                    ref readonly var t = ref pool.Live[i];
+                    ref readonly var t = ref live[i];
                     if (t.Until <= 0) continue;
                     var s = t.Sample;
                     var key = (Mathf.FloorToInt(s.Start.x / Span), Mathf.FloorToInt(s.Start.z / Span));
@@ -194,13 +215,9 @@ namespace Crossing
                     if (r == 0) world = area.Bounds;
                     else world.Encapsulate(area.Bounds);
                     area.First = Count;
-                    for (int i = area.Head; i >= 0; i = next[i])
-                    {
-                        order[Count] = i;
-                        Samples[Count++] = pool.Live[i].Sample;
-                    }
+                    for (int i = area.Head; i >= 0; i = next[i]) samples[Count++] = live[i].Sample;
                 }
-                if (prior > Count) Array.Clear(Samples, Count, prior - Count);
+                if (prior > Count) samples.Slice(Count, prior - Count).Clear();
                 WorldBounds = world;
             }
 
@@ -214,14 +231,23 @@ namespace Crossing
                 internal Vector2 Uv;
             }
 
-            private readonly Vertex[] vertices = new Vertex[TracePool.BatchLimit * 4];
             private readonly SubMeshDescriptor[] ranges = new SubMeshDescriptor[Regions];
             private readonly Plane[] planes = new Plane[6];
-            private Mesh? main, reflected;
+            internal readonly LensStream Main = new(), Mirror = new();
 
-            internal void Ribbon(Vertex[] output, int first, in RidgeTraceSample sample, in Gun gun,
+            internal void Ribbon(Span<Vertex> output, in RidgeTraceSample sample,
                 Vector3 eye, Vector3 forward, Vector3 up, bool ortho)
             {
+                // Derive the entire ribbon from the compact authorized sample.
+                // A reused slot in the publisher cannot change a borrowed frame.
+                if (!paints.TryGetValue(sample.Profile, out var paint))
+                {
+                    var profile = Gun.FromProfile(sample.Profile);
+                    paint = linear ? (profile, profile.Breech.linear, profile.Tip.linear)
+                                   : (profile, profile.Breech, profile.Tip);
+                    paints.Add(sample.Profile, paint);
+                }
+                var (gun, start, end) = paint;
                 Vector3 axis = sample.End - sample.Start;
                 Vector3 facing = ortho ? -forward : eye - sample.Start;
                 var side = Vector3.Cross(axis, facing);
@@ -234,17 +260,11 @@ namespace Crossing
                 // RidgeImpulse receives our packed UNorm8 RGB unchanged, so do
                 // the conversion once per profile, before interpolation. Alpha
                 // carries the remaining lifetime and must stay linear.
-                if (!paints.TryGetValue(gun.Profile, out var paint))
-                {
-                    paint = linear ? (gun.Breech.linear, gun.Tip.linear) : (gun.Breech, gun.Tip);
-                    paints.Add(gun.Profile, paint);
-                }
-                var (start, end) = paint;
                 start.a = end.a = Mathf.Clamp01(sample.Duration / gun.Duration);
-                output[first] = new Vertex { Point = sample.Start - a, Tint = start, Uv = Vector2.zero };
-                output[first+1] = new Vertex { Point = sample.Start + a, Tint = start, Uv = Vector2.up };
-                output[first+2] = new Vertex { Point = sample.End + b, Tint = end, Uv = new Vector2(u, 1) };
-                output[first+3] = new Vertex { Point = sample.End - b, Tint = end, Uv = new Vector2(u, 0) };
+                output[0] = new Vertex { Point = sample.Start - a, Tint = start, Uv = Vector2.zero };
+                output[1] = new Vertex { Point = sample.Start + a, Tint = start, Uv = Vector2.up };
+                output[2] = new Vertex { Point = sample.End + b, Tint = end, Uv = new Vector2(u, 1) };
+                output[3] = new Vertex { Point = sample.End - b, Tint = end, Uv = new Vector2(u, 0) };
             }
 
             private static Mesh Create()
@@ -255,35 +275,114 @@ namespace Crossing
                     new VertexAttributeDescriptor(VertexAttribute.Position),
                     new VertexAttributeDescriptor(VertexAttribute.Color, VertexAttributeFormat.UNorm8, 4),
                     new VertexAttributeDescriptor(VertexAttribute.TexCoord0, VertexAttributeFormat.Float32, 2));
-                var indices = new int[TracePool.BatchLimit * 6];
+                using var indices = new NativeArray<int>(TracePool.BatchLimit * 6, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+                var triangle = indices.AsSpan();
                 for (int i = 0, v = 0; i < indices.Length; i += 6, v += 4)
                 {
-                    indices[i] = indices[i+3] = v;
-                    indices[i+1] = v+1;
-                    indices[i+2] = indices[i+4] = v+2;
-                    indices[i+5] = v+3;
+                    triangle[i] = triangle[i+3] = v;
+                    triangle[i+1] = v+1;
+                    triangle[i+2] = triangle[i+4] = v+2;
+                    triangle[i+5] = v+3;
                 }
                 mesh.SetIndexBufferParams(indices.Length, IndexFormat.UInt32);
                 mesh.SetIndexBufferData(indices, 0, 0, indices.Length);
                 return mesh;
             }
 
-            internal void Draw(Camera lens, Camera mirror, Material ink, TracePool pool)
+            // Each lens owns only the ribbon vertices it has used. The mesh
+            // copies the changed native range before the next publication.
+            // One contiguous run stays sparse. Disjoint runs use one dense
+            // upload, preserving the existing limit of one write per lens.
+            internal sealed class LensStream : IDisposable
             {
-                Draw(lens, ink, pool, ref main);
-                if (mirror.enabled) Draw(mirror, ink, pool, ref reflected);
+                private NativeList<Vertex> vertices;
+                private int start, end;
+                private bool dense;
+                internal Mesh? Mesh { get; private set; }
+                internal int Resident { get; private set; }
+                internal int Uploaded { get; private set; }
+
+                internal Span<Vertex> Reserve(int required)
+                {
+                    if (!vertices.IsCreated) vertices = new NativeList<Vertex>(required, Allocator.Persistent);
+                    if (vertices.Length < required) vertices.ResizeUninitialized(required);
+                    return vertices.AsArray().AsSpan();
+                }
+
+                internal void Changed(int first, int through)
+                {
+                    if (end == 0) start = first;
+                    else if (first != end) dense = true;
+                    end = through;
+                }
+
+                internal void Publish(int count, SubMeshDescriptor[] descriptors, Bounds bounds)
+                {
+                    Uploaded = 0;
+                    if (count == 0 && Resident == 0) return;
+                    if (count < Resident)
+                    {
+                        vertices.AsArray().AsSpan().Slice(count, Resident - count).Clear();
+                        Changed(count, Resident);
+                    }
+                    Mesh ??= Create();
+                    const MeshUpdateFlags flags = MeshUpdateFlags.DontRecalculateBounds;
+                    int first = dense ? 0 : start;
+                    Uploaded = dense ? Math.Max(Resident, count) : end - start;
+                    if (Uploaded != 0) Mesh.SetVertexBufferData(vertices.AsArray(), first, first, Uploaded, 0, flags);
+                    Mesh.SetSubMeshes(descriptors, 0, Regions, flags);
+                    Mesh.bounds = bounds;
+                    Resident = count;
+                    start = end = 0;
+                    dense = false;
+                }
+
+                public void Dispose()
+                {
+                    if (vertices.IsCreated) vertices.Dispose();
+                    if (Mesh != null)
+                    {
+#if UNITY_EDITOR
+                        if (!Application.isPlaying) Object.DestroyImmediate(Mesh);
+                        else
+#endif
+                            Object.Destroy(Mesh);
+                    }
+                    Mesh = null;
+                    Resident = Uploaded = 0;
+                }
+            }
+
+            internal void Draw(Camera lens, Camera mirror, Material ink)
+            {
+                Draw(lens, ink, Main);
+                if (mirror.enabled) Draw(mirror, ink, Mirror);
+                else if (Mirror.Resident != 0) Publish(Mirror, 0, 0);
+            }
+
+            internal void Retire()
+            {
+                if (Main.Resident != 0) Publish(Main, 0, 0);
+                if (Mirror.Resident != 0) Publish(Mirror, 0, 0);
             }
 
             // Append a contiguous run. Omitted cells must leave no holes, even
             // when the mirror sees a different subset from the main camera.
-            internal SubMeshDescriptor Append(int region, int first, TracePool pool, Vector3 eye,
+            internal SubMeshDescriptor Append(int region, int first, LensStream stream, Vector3 eye,
                 Vector3 forward, Vector3 up, bool ortho)
             {
                 ref readonly var area = ref Areas[region];
+                var samples = Samples.AsReadOnlySpan();
+                var vertices = stream.Reserve((first + area.Count) * 4);
+                Span<Vertex> quad = stackalloc Vertex[4];
                 for (int j = 0; j < area.Count; j++)
                 {
-                    int i = area.First + j;
-                    Ribbon(vertices, (first + j) * 4, Samples[i], pool.Live[order[i]].Gun, eye, forward, up, ortho);
+                    int at = (first + j) * 4;
+                    Ribbon(quad, samples[area.First + j], eye, forward, up, ortho);
+                    var slot = vertices.Slice(at, 4);
+                    if (at < stream.Resident && MemoryMarshal.AsBytes(slot).SequenceEqual(MemoryMarshal.AsBytes(quad))) continue;
+                    quad.CopyTo(slot);
+                    stream.Changed(at, at + 4);
                 }
                 return new SubMeshDescriptor(first * 6, area.Count * 6)
                 {
@@ -291,28 +390,31 @@ namespace Crossing
                 };
             }
 
-            private void Draw(Camera lens, Material ink, TracePool pool, ref Mesh? mesh)
+            private void Publish(LensStream stream, int used, int groups)
             {
-                GeometryUtility.CalculateFrustumPlanes(lens, planes);
-                var pose = lens.transform;
-                Vector3 eye = pose.position, forward = pose.forward, up = pose.up;
-                bool ortho = lens.orthographic;
+                Array.Clear(ranges, groups, Regions - groups);
+                stream.Publish(used * 4, ranges, used == 0 ? default : WorldBounds);
+            }
+
+            internal int Prepare(LensStream stream, Plane[] frustum, Vector3 eye, Vector3 forward, Vector3 up, bool ortho)
+            {
                 int used = 0, groups = 0;
                 for (int r = 0; r < Occupied; r++)
                 {
-                    if (!GeometryUtility.TestPlanesAABB(planes, Areas[r].Bounds)) continue;
-                    ranges[groups++] = Append(r, used, pool, eye, forward, up, ortho);
+                    if (!GeometryUtility.TestPlanesAABB(frustum, Areas[r].Bounds)) continue;
+                    ranges[groups++] = Append(r, used, stream, eye, forward, up, ortho);
                     used += Areas[r].Count;
                 }
-                if (used == 0) return;
-                mesh ??= Create();
-                const MeshUpdateFlags flags = MeshUpdateFlags.DontRecalculateBounds;
-                mesh.SetVertexBufferData(vertices, 0, 0, used * 4, 0, flags);
-                // Keep the index allocation fixed. Unused descriptors are empty
-                // and are never submitted. One upload per participating lens.
-                Array.Clear(ranges, groups, Regions - groups);
-                mesh.SetSubMeshes(ranges, 0, Regions, flags);
-                mesh.bounds = WorldBounds;
+                Publish(stream, used, groups);
+                return groups;
+            }
+
+            private void Draw(Camera lens, Material ink, LensStream stream)
+            {
+                GeometryUtility.CalculateFrustumPlanes(lens, planes);
+                var pose = lens.transform;
+                int groups = Prepare(stream, planes, pose.position, pose.forward, pose.up, lens.orthographic);
+                if (groups == 0) return;
                 var draw = new RenderParams(ink)
                 {
                     camera = lens, layer = 8, shadowCastingMode = ShadowCastingMode.Off,
@@ -321,15 +423,19 @@ namespace Crossing
                 for (int i = 0; i < groups; i++)
                 {
                     draw.worldBounds = ranges[i].bounds;
-                    Graphics.RenderMesh(draw, mesh, i, Matrix4x4.identity);
+                    Graphics.RenderMesh(draw, stream.Mesh!, i, Matrix4x4.identity);
                 }
             }
 
             public void Dispose()
             {
-                if (main != null) Object.Destroy(main);
-                if (reflected != null) Object.Destroy(reflected);
-                main = reflected = null;
+                Main.Dispose();
+                Mirror.Dispose();
+                if (links.IsCreated) links.Dispose();
+                if (Samples.IsCreated) Samples.Dispose();
+                Samples = default;
+                WorldBounds = default;
+                Occupied = Count = 0;
             }
         }
     }

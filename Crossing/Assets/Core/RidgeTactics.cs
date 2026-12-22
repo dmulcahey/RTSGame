@@ -447,12 +447,11 @@ namespace Crossing
 
         // A target can use one wooded lip. A shot crossing the actual stone
         // is already rejected. A shot from the exposed side has no reduction.
-        private int Protection(Unit source,Unit target,int raw)
+        private int Protection(Unit source,Unit target,int raw,in RidgeShotLine shot)
         {
             int x=target.MapX,y=target.MapY,dx=source.MapX-x,dy=source.MapY-y;
             if(layout.WorldScale)
             {
-                var shot=FiringLine(source,target);
                 dx=shot.X-shot.TX;
                 dy=shot.Y-shot.TY;
             }

@@ -29,7 +29,6 @@ namespace Crossing
 
         private readonly Camera lens;
         private readonly State state;
-        private HashSet<RidgeActorKey> prior=new(), visible=new();
         private DuelView? previous;
         private RenderTexture? surface;
         private int width, height;
@@ -71,11 +70,21 @@ namespace Crossing
             state.Pending=true;
         }
 
-        private void Forget()
+        private void Forget() => previous=null;
+
+        // The published reports already own immutable authorized memberships.
+        // Reuse their id lookup and stop at the first lost identity.
+        private static bool LostVisible(DuelView prior,DuelView report)
         {
-            previous=null;
-            prior.Clear();
-            visible.Clear();
+            if (ReferenceEquals(prior,report)) return false;
+            foreach (var actor in prior.Contacts)
+            {
+                if (actor.Health<=0 || actor.Concealed) continue;
+                var current=report.ReportedContact(actor.Id);
+                if (current==null || current.Health<=0 || current.Concealed ||
+                    !new RidgeActorKey(prior,actor).Equals(new RidgeActorKey(report,current))) return true;
+            }
+            return false;
         }
 
         internal void Prepare(DuelView report, bool cut, float requestedScale)
@@ -85,13 +94,8 @@ namespace Crossing
             int w=lens.pixelWidth,h=lens.pixelHeight;
             bool reset=state.Pending || cut || previous==null || !RidgeSelection.SameSession(previous,report) ||
                 previous.PublicAudience!=report.PublicAudience || previous.Seat!=report.Seat ||
-                previous.Tick>report.Tick || surface!=lens.targetTexture || w!=width || h!=height || requestedScale!=scale;
-            visible.Clear();
-            foreach (var actor in report.Contacts)
-                if (actor.Health>0 && !actor.Concealed) visible.Add(new RidgeActorKey(report,actor));
-            reset |= !prior.IsSubsetOf(visible);
-            (prior,visible)=(visible,prior);
-            visible.Clear();
+                previous.Tick>report.Tick || surface!=lens.targetTexture || w!=width || h!=height ||
+                requestedScale!=scale || LostVisible(previous,report);
             previous=report;
             surface=lens.targetTexture;
             width=w;
@@ -104,14 +108,14 @@ namespace Crossing
 
         internal void Arm(UniversalAdditionalCameraData data)
         {
-            if (!inFlight || state.Pending || data.gameObject!=lens.gameObject)
+            if (state.Reader!=this || !inFlight || state.Pending || data.gameObject!=lens.gameObject)
                 throw new InvalidOperationException("Cut or lens changed during temporal submission.");
             if (Reset && !data.resetHistory) data.resetHistory=true;
         }
 
         internal void Complete(bool observedReset)
         {
-            if (!inFlight || state.Pending || Reset && !observedReset)
+            if (state.Reader!=this || !inFlight || state.Pending || Reset && !observedReset)
                 throw new InvalidOperationException("Temporal history failed to reset at the camera boundary.");
             if (observedReset) Generation=checked(Generation+1);
             inFlight=false;
@@ -122,6 +126,7 @@ namespace Crossing
             if (state.Reader!=this) return;
             state.Reader=null;
             state.Pending=true;
+            inFlight=false;
             Forget();
         }
 

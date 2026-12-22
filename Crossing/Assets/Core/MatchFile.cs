@@ -1,5 +1,7 @@
 #nullable enable
 using System;
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -267,10 +269,79 @@ namespace Crossing
             return hash.ComputeHash(data, 0, length);
         }
 
+        // The envelope length precedes its compressed bytes. Retain only
+        // pooled pages until length and digest are known, then drain directly
+        // to the private writer. A 64 KiB pool bucket stays below the LOH.
+        internal sealed class ArchiveBuffer : MatchOutput
+        {
+            internal const int PageSize=64*1024;
+            private readonly List<byte[]> pages=new();
+            private bool closed;
+            protected override void Append(byte[] buffer,int offset,int count,long nextLength)
+            {
+                if(closed) throw new ObjectDisposedException(nameof(ArchiveBuffer));
+                MatchStream.Check(nextLength<=FileLimit,"Compressed match is too large.");
+                var remaining=buffer.AsSpan(offset,count);
+                int position=(int)Length%PageSize;
+                while(!remaining.IsEmpty)
+                {
+                    if(position==0) pages.Add(ArrayPool<byte>.Shared.Rent(PageSize));
+                    int take=Math.Min(remaining.Length,PageSize-position);
+                    remaining.Slice(0,take).CopyTo(pages[pages.Count-1].AsSpan(position,take));
+                    remaining=remaining.Slice(take);
+                    position=0;
+                }
+            }
+
+            internal void SetBodyLength(int bytes) =>
+                BinaryPrimitives.WriteInt32LittleEndian(pages[0].AsSpan(Header-sizeof(int)),bytes);
+            internal void Drain(BinaryWriter writer)
+            {
+                if(closed) throw new ObjectDisposedException(nameof(ArchiveBuffer));
+                for(int i=0;i<pages.Count;i++)
+                    writer.Write(pages[i],0,Math.Min(PageSize,(int)Length-i*PageSize));
+            }
+            internal byte[] Digest()
+            {
+                if(closed) throw new ObjectDisposedException(nameof(ArchiveBuffer));
+                using var hash=System.Security.Cryptography.SHA256.Create();
+                for(int i=0;i<pages.Count;i++)
+                    hash.TransformBlock(pages[i],0,Math.Min(PageSize,(int)Length-i*PageSize),pages[i],0);
+                hash.TransformFinalBlock(Array.Empty<byte>(),0,0);
+                return hash.Hash!;
+            }
+            protected override void Dispose(bool disposing)
+            {
+                if(disposing && !closed)
+                {
+                    closed=true;
+                    // The pool also serves readers outside this match.
+                    foreach(var page in pages) ArrayPool<byte>.Shared.Return(page,clearArray:true);
+                    pages.Clear();
+                }
+                base.Dispose(disposing);
+            }
+        }
+
         public byte[] Encode()
         {
-            using var output = new MemoryStream();
-            using var writer = new BinaryWriter(output);
+            using var archive=Compress();
+            var bytes=new byte[(int)archive.Length];
+            using var writer=new BinaryWriter(new MemoryStream(bytes));
+            archive.Drain(writer);
+            return bytes;
+        }
+
+        internal ArchiveBuffer Compress()
+        {
+            var output=new ArchiveBuffer();
+            try { Encode(output); return output; }
+            catch { output.Dispose(); throw; }
+        }
+
+        private void Encode(ArchiveBuffer output)
+        {
+            using var writer = new BinaryWriter(output,System.Text.Encoding.UTF8,true);
             writer.Write(Magic);
             writer.Write(SourceVersion);
             writer.Write(Duel.SimulationVersion);
@@ -289,11 +360,8 @@ namespace Crossing
                 length = (int)body.Length;
             }
             MatchStream.Check(output.Length <= FileLimit - HashLength, "Compressed match is too large.");
-            output.Position = Header - sizeof(int);
-            writer.Write(length);
-            output.Position = output.Length;
-            writer.Write(ArchiveDigest(output.GetBuffer(), (int)output.Length));
-            return output.ToArray();
+            output.SetBodyLength(length);
+            writer.Write(output.Digest());
         }
 
         public static RecordedMatch Decode(byte[] file) => Decode(file, RidgeScale.Default);

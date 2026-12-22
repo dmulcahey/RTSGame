@@ -36,8 +36,8 @@ namespace Crossing
             if (Exists(directory)) throw new IOException("Capture already exists.");
             destination.CreateFolder();
             if (!Exists(directory)) throw new DirectoryNotFoundException();
-            byte[] data = source.Encode();
-            WriteNew(Path.Combine(folder, "match.rcm"), data.Length, freeSpace(folder), w => w.Write(data));
+            using var data=source.Compress();
+            WriteNew(Path.Combine(folder, "match.rcm"), data.Length, freeSpace(folder),data.Drain);
             return id;
         }
 
@@ -69,7 +69,7 @@ namespace Crossing
         // This hold belongs to the local observer. It neither grants replay
         // transport to a running game nor records a player's Pause command.
         public bool CanCaptureLiveIssue(MatchRecording? owner) =>
-            live != null && Tick > 0 && !Finished && !live.StagedSource &&
+            live != null && !Reviewing && !ReviewPending && Tick > 0 && !Finished && !live.StagedSource &&
             owner != null && owner == live.Recording && RecordingError == null;
 
         public bool PauseForIssue(MatchRecording? owner)
@@ -107,7 +107,11 @@ namespace Crossing
                         return Task.FromResult<string?>(null);
                     return Task.Run<string?>(() => library.StageIssue(prefix.Export()));
                 }
-                else if(game.Recording is MatchRecording owner) source=CaptureAfterBatch(owner);
+                else if(game.Recording is MatchRecording owner)
+                {
+                    var prefix=FreezeAfterBatch(owner);
+                    return Task.Run<string?>(()=>library.StageIssue(prefix.Export()));
+                }
                 else return Task.FromResult<string?>(null);
             }
             catch (Exception e) { return Task.FromException<string?>(e); }

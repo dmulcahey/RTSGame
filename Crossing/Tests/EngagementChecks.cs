@@ -53,6 +53,94 @@ namespace Crossing
             }
         }
 
+        private sealed partial class MarchBatch
+        {
+            internal Action<int>? AfterWrite;
+            partial void PreparedBlock(int block) => AfterWrite?.Invoke(block);
+            internal bool Retired => grid==null && map==null && legs.Count==0;
+
+            internal void CheckLeg(Duel game)
+            {
+                if(legs.Count<=CandidateGrid.MinRoster) throw new Exception("Missing mixed march.");
+                var job=legs.Rows[0];
+                var actor=game.units[job.Slot];
+                var goal=actor.Path!.Peek();
+                if(!TryStep(game,job.Slot,actor,goal,out var step,out var proof) ||
+                    step.Distance>=.001 && proof.Clear!=game.Walkable(actor,step.X,step.Y) ||
+                    TryStep(game,job.Slot,actor,(goal.X+1,goal.Y),out _,out _))
+                    throw new Exception("Invalid proposal or missed replacement waypoint.");
+                // A real route replacement arrives at the same slot before
+                // this mover's turn. Neither the old step nor its proof applies.
+                var prior=new System.Collections.Generic.Stack<(int X,int Y)>(actor.Path!.Reverse());
+                var changed=new System.Collections.Generic.Stack<(int X,int Y)>();
+                changed.Push((goal.X,goal.Y+1));
+                actor.SetPath(changed);
+                if(TryStep(game,job.Slot,actor,actor.Path!.Peek(),out _,out _))
+                    throw new Exception("Used a superseded movement proof.");
+                actor.SetPath(prior);
+                if(!TryStep(game,job.Slot,actor,goal,out _,out _))
+                    throw new Exception("Restored movement proposal was unavailable.");
+            }
+        }
+
+        private sealed partial class FocusLines
+        {
+            internal Action<int>? AfterWrite;
+            partial void PreparedBlock(int block) => AfterWrite?.Invoke(block);
+            internal bool Retired => map==null && rays.Count==0;
+            internal void CheckRay(Duel game)
+            {
+                if(rays.Count<=CandidateGrid.MinRoster) throw new Exception("Missing directed fire blocks.");
+                var (slot,_,line)=rays.Rows.ToArray().First(r=>r.Target>=0);
+                var moved=new RidgeShotLine(line.X,line.Y,line.TX+1,line.TY);
+                if(Known(slot,game.Tick,game.CurrentPassages,line)!=
+                    game.CurrentPassages.FireLine(line.X,line.Y,line.TX,line.TY) ||
+                    Known(slot,game.Tick,game.CurrentPassages,moved)!=null ||
+                    Known(slot,game.Tick+1,game.CurrentPassages,line)!=null)
+                    throw new Exception("Invalid pursuit ray survived a move or tick change.");
+            }
+        }
+
+        internal void CheckOrderBatch(bool directed,Action<int> after,bool inspect=false)
+        {
+            var legs=marchBatch??=new MarchBatch();
+            var lines=focusLines??=new FocusLines();
+            try
+            {
+                if(directed)
+                {
+                    lines.AfterWrite=after;
+                    EnterPhase(RidgePhase.Pursuit);
+                    RidgePursuit();
+                    if(inspect) lines.CheckRay(this);
+                }
+                else
+                {
+                    legs.AfterWrite=after;
+                    EnterPhase(RidgePhase.Travel);
+                    if(inspect)
+                    {
+                        var before=travelOrigins.Reserve(this,units.Count);
+                        legs.Begin(this,travelOrigins);
+                        int moving=units.PrepareTravel(before,legs);
+                        PrepareCandidates(Phase,moving);
+                        legs.Prepare(this);
+                        legs.CheckLeg(this);
+                        legs.Release();
+                    }
+                    else RidgeTravel();
+                }
+            }
+            finally
+            {
+                legs.AfterWrite=lines.AfterWrite=null;
+                EnterPhase(RidgePhase.Idle);
+                if(!legs.Retired || !directed && !lines.Retired)
+                    throw new Exception("A failed step retained work.");
+                lines.Release();
+            }
+        }
+
         private sealed class VolleyAllocator : IActorAllocator
         {
             internal readonly GridAllocator Storage=new();
@@ -200,6 +288,12 @@ namespace Crossing
                 gun.Range--;
                 Stale("weapon reach");
                 gun.Range++;
+                gun.AttackId=old;
+                Stale("replacement attack");
+                gun.AttackId=-1;
+                gun.Damage++;
+                Stale("damage contribution");
+                gun.Damage--;
                 units.Remove(rival);
                 var replacement=new Unit(rival.Id,gun.Seat,rival.Kind,rival.MapX,rival.MapY,sides[gun.Seat]);
                 units.Add(replacement);
@@ -453,6 +547,58 @@ namespace Crossing
             Require(propagated && attempts==(fatal ? 1 : 2),$"Improper retry count {attempts}, fatal={fatal}");
         }
 
+        private static void OrderBatches()
+        {
+            // The same archive gives independent cuts before the opening
+            // orders (moving ranks) and after them (many directed volleys).
+            const int seats=RidgeCapacity.Participants;
+            var source=ActiveRoster(2*RidgeCandidateKernel.Width*seats,seats,2,crossfire:true);
+            foreach(bool directed in new[]{false,true})
+            {
+                Duel Cut() => source.Fork(source.StartTick,directed ? -1 : 0);
+                Cut().CheckOrderBatch(directed,_=>{},inspect:true);
+                var game=Cut();
+                var reference=Cut();
+                reference.UseCandidateScans(true,true);
+                var snapshot=game.SaveState();
+                foreach(bool fatal in new[]{false,true})
+                {
+                    RejectPreparation(fault=>game.CheckOrderBatch(directed,fault),fatal);
+                    Require(snapshot.SequenceEqual(game.SaveState()),"Rejected proposal changed authority.");
+                }
+                int writes=0;
+                using(RidgePreparation.Control(Environment.ProcessorCount,reverse:true))
+                    game.CheckOrderBatch(directed,block=>
+                    {
+                        if(block==0 && Interlocked.Increment(ref writes)==1)
+                            throw new InvalidOperationException("Recover a partially written order block.");
+                    });
+                reference.CheckOrderBatch(directed,_=>{});
+                Require(writes==2 && game.SaveState().SequenceEqual(reference.SaveState()),
+                    "Retry changed rotating movement or pursuit.");
+
+                var single=Cut();
+                var parallel=Cut();
+                reference=Cut();
+                reference.UseCandidateScans(true,true);
+                var storage=new Duel.GridAllocator();
+                using(var lease=parallel.OwnActorColumns(storage))
+                {
+                    using(RidgePreparation.Control(1)) single.Step();
+                    using(RidgePreparation.Control(Environment.ProcessorCount,reverse:true)) parallel.Step();
+                    reference.Step();
+                    var expected=reference.SaveState();
+                    Require(single.SaveState().SequenceEqual(expected) && parallel.SaveState().SequenceEqual(expected),
+                        "Joined movement, focus, damage or casualty order changed.");
+                    for(int seat=0;seat<seats;seat++)
+                        Require(SeatPacket(parallel.View(seat)).SequenceEqual(SeatPacket(reference.View(seat))),
+                            $"Ordered hit disclosure changed for {seat}");
+                }
+                Require(storage.Live==0,"Order preparation retained native columns.");
+            }
+            Console.WriteLine("PASS Active march, focus, replacement, fault recovery, reversed blocks and private damage");
+        }
+
         internal static void EngagementComparison()
         {
             static Duel Start()
@@ -462,6 +608,7 @@ namespace Crossing
                 return game;
             }
 
+            OrderBatches();
             Start().CheckEngagementPreparation();
             Start().CheckVolleyGrowth(Start());
             Start().CheckBlockedEngagement();

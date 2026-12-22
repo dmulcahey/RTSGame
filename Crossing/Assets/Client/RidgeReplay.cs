@@ -12,6 +12,40 @@ namespace Crossing
         private Task<bool>? writingReplay;
         private bool seeking;
         private int previewTick;
+        private bool reviewPlaying,continuousReview;
+        private long reviewFraction;
+
+        private void PauseReview()
+        {
+            reviewPlaying=false;
+            reviewFraction=0;
+        }
+
+        private void ToggleReview()
+        {
+            if(watch==null || !watch.Reviewing || issueDraft!=null) return;
+            if(reviewPlaying) PauseReview();
+            else reviewPlaying=true;
+        }
+
+        // Use the same rate and fractional clock as recorded playback. The
+        // historical reader accepts at most one outstanding advance.
+        private void AdvanceReview(RidgeWatch player,long elapsed)
+        {
+            if(!reviewPlaying || !player.Reviewing) return;
+            int next=player.NextReviewTick(elapsed,ref reviewFraction);
+            if(player.ReviewPending) return;
+            if(player.DisplayTick==player.Tick && player.DisplayApplied==player.Applied)
+            {
+                BackToLive();
+                return;
+            }
+            if(next>player.DisplayTick || next==player.Tick && player.DisplayApplied<player.Applied)
+            {
+                player.Rewind(next,continuous:true);
+                continuousReview=true;
+            }
+        }
         private string watchNote="";
         private float watchNoteUntil;
 
@@ -38,8 +72,8 @@ namespace Crossing
             {
                 try
                 {
-                    var history=watch!.CaptureAfterBatch(capture);
-                    string winner=MatchResult(view.Winner,view.SeatCount==RidgeCapacity.PairedSeats);
+                    var history=watch!.FreezeAfterBatch(capture);
+                    string winner=MatchResult(watch.Winner,view.SeatCount==RidgeCapacity.PairedSeats);
                     string title=$"AI match · Ridge {view.Layout.Code} · {winner}";
                     writingReplay=Task.Run(()=>
                     {
@@ -73,7 +107,29 @@ namespace Crossing
                 double advanced = Time.realtimeSinceStartupAsDouble;
                 watchStepMs = (advanced-before)*1000;
 #endif
-                if(changed) ReadWatch();
+                if (!watch.Playback && (watch.ReviewPending || reviewPlaying))
+                {
+                    bool ready;
+                    try
+                    {
+                        ready=watch.ReviewPending && watch.PollReview();
+                        if(ready)
+                        {
+                            if(continuousReview) ReadWatch();
+                            else CutTimeline();
+                            continuousReview=false;
+                            changed=false;
+                        }
+                        if(reviewPlaying && watch.Reviewing) AdvanceReview(watch,micros);
+                    }
+                    catch(Exception)
+                    {
+                        BackToLive();
+                        WatchNote("Could not open that point in the match. Watching live.");
+                        return true;
+                    }
+                }
+                if(changed && !watch.Reviewing) ReadWatch();
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
                 watchReadMs = (Time.realtimeSinceStartupAsDouble-advanced)*1000;
 #endif
@@ -123,16 +179,55 @@ namespace Crossing
             {
                 watch.PlaybackPaused=true;
                 watch.Seek(Mathf.Clamp(tick,watch.StartTick,watch.EndTick),applied);
-                flight.Reset();
-                // Never carry future sightings, cached motions, or cues from
-                // the old position into a different point in the match.
-                ridge!.Survey.Forget();
-                ReadWatch();
-                ridge.CutView(view!.EventSerial,true);
+                CutTimeline();
                 sampledAt=achieved=lastFrame=0;
-                painted=Sheet.None;
             }
             catch(Exception e) { ReplayFault(e); }
+        }
+
+        // Both recorded seeks and the live history reader cross the same
+        // presentation boundary. No camera motion or private cue crosses it.
+        private void CutTimeline()
+        {
+            flight.Reset();
+            ridge!.Survey.Forget();
+            ReadWatch();
+            ridge.CutView(view!.EventSerial,true);
+            selected.Clear();
+            painted=Sheet.None;
+            seeking=sliding=false;
+        }
+
+        private void ReviewAt(int tick)
+        {
+            var player=watch;
+            if(player==null || !player.CanReview || player.ReviewPending || issueDraft!=null) return;
+            try
+            {
+                PauseReview();
+                continuousReview=false;
+                player.Rewind(Math.Clamp(tick,player.StartTick,player.Tick));
+                painted=Sheet.None;
+                flight.Reset();
+            }
+            catch(Exception) { WatchNote("That point in the match is unavailable."); }
+        }
+
+        private void BackToLive()
+        {
+            if(watch==null || watch.Playback) return;
+            PauseReview();
+            continuousReview=false;
+            watch.ReturnLive();
+            CutTimeline();
+        }
+
+        private void InspectLive(bool back)
+        {
+            if(watch==null || watch.Playback || issueDraft!=null) return;
+            if(back) ReviewAt(watch.DisplayTick-1);
+            else if(watch.Reviewing || watch.ReviewPending) BackToLive();
+            else ReviewAt(watch.Tick);
         }
 
         private void PlayPause()
@@ -159,11 +254,12 @@ namespace Crossing
             catch(Exception e) { ReplayFault(e); }
         }
 
+        private int dragEnd;
         private int TimelineTick(float x)
         {
             var player=watch!;
             float t=Mathf.Clamp01((x-WatchLeft-242)/428);
-            return player.StartTick+Mathf.RoundToInt((player.EndTick-player.StartTick)*t);
+            return player.StartTick+Mathf.RoundToInt((dragEnd-player.StartTick)*t);
         }
 
         private bool ReplayInput(Vector2 pointer)
@@ -175,8 +271,25 @@ namespace Crossing
                 if(!Input.GetMouseButton(0))
                 {
                     seeking=false;
-                    if(Input.GetMouseButtonUp(0)) ReplaySeek(previewTick);
+                    if(Input.GetMouseButtonUp(0))
+                    {
+                        if(watch.Playback) ReplaySeek(previewTick);
+                        else ReviewAt(previewTick);
+                    }
                 }
+                return true;
+            }
+            if(!watch.Playback)
+            {
+                if(issueDraft!=null) return false;
+                if(keys.Down(RidgeKey.Play))
+                {
+                    if(watch.Reviewing) ToggleReview();
+                    else InspectLive(false);
+                }
+                else if(keys.Down(RidgeKey.Back)) InspectLive(true);
+                else if(watch.Reviewing && keys.Down(RidgeKey.Step)) ReviewAt(watch.DisplayTick+1);
+                else return false;
                 return true;
             }
             if(keys.Down(RidgeKey.Play)) PlayPause();
@@ -184,6 +297,44 @@ namespace Crossing
             else if(keys.Down(RidgeKey.Back)) ReplaySeek(watch.Tick-1);
             else return false;
             return true;
+        }
+
+        private void DrawSeekRail(float x,float y,RidgeWatch player,int tick)
+        {
+            const float width=428;
+            int end=seeking ? dragEnd : player.EndTick;
+            float filled=width*(tick-player.StartTick)/(float)Math.Max(1,end-player.StartTick);
+            ui.Fill(new Rect(x+242,y+46,width,4),Hair);
+            ui.Fill(new Rect(x+242,y+46,filled,4),Mint);
+            ui.Fill(new Rect(x+236+filled,y+37,12,22),White);
+            ui.Block(new Rect(x+230,y+30,width+24,38),()=>
+            {
+                if(watch!=player || player.ReviewPending || issueDraft!=null) return;
+                if(player.Playback) player.PlaybackPaused=true;
+                else PauseReview();
+                dragEnd=end;
+                previewTick=TimelineTick(ui.PressPoint.x);
+                seeking=true;
+            });
+        }
+
+        private void DrawReview(float x,float y)
+        {
+            var player=watch!;
+            int tick=seeking ? previewTick : player.DisplayTick;
+            ui.Surface(new Rect(x,y,1066,72));
+            ui.Button(new Rect(x+10,y+11,101,50),"Back",()=>InspectLive(true),
+                enabled:!player.ReviewPending && tick>player.StartTick);
+            ui.Button(new Rect(x+119,y+11,104,50),"Step",()=>ReviewAt(tick+1),
+                enabled:!player.ReviewPending && tick<player.Tick);
+            ui.Fit(new Rect(x+242,y+5,428,28),player.ReviewPending && !continuousReview ? "Loading history…" :
+                $"Review {ElapsedPlay(tick)}    ·    Tick {tick:N0}",17,White,true);
+            DrawSeekRail(x,y,player,tick);
+            ui.Button(new Rect(x+689,y+11,87,50),reviewPlaying ? "Pause" : "Play",ToggleReview,
+                enabled:player.Reviewing);
+            ui.Fit(new Rect(x+780,y+10,96,50),ElapsedPlay(player.Tick),
+                16,Mint,true,TextAnchor.MiddleCenter);
+            ui.Button(new Rect(x+880,y+11,176,50),player.Finished ? "Go to end" : "Return to live",BackToLive,true);
         }
 
         private void DrawTimeline(float x,float y)
@@ -196,18 +347,7 @@ namespace Crossing
             ui.Button(new Rect(x+128,y+11,95,50),"Step",StepReplay,enabled:!player.Finished);
             ui.Fit(new Rect(x+242,y+5,428,28),$"{ElapsedPlay(tick)} / {ElapsedPlay(player.EndTick)}     ·     Tick {tick:N0}",
                 17,White,true);
-            const float width=428;
-            float filled=width*(tick-player.StartTick)/(float)Math.Max(1,player.EndTick-player.StartTick);
-            ui.Fill(new Rect(x+242,y+46,width,4),Hair);
-            ui.Fill(new Rect(x+242,y+46,filled,4),Mint);
-            ui.Fill(new Rect(x+236+filled,y+37,12,22),White);
-            ui.Block(new Rect(x+230,y+30,width+24,38),()=>
-            {
-                if(watch!=player) return;
-                player.PlaybackPaused=true;
-                previewTick=TimelineTick(ui.PressPoint.x);
-                seeking=true;
-            });
+            DrawSeekRail(x,y,player,tick);
             int first=player.FirstAtTick,last=player.LastAtTick;
             ui.Button(new Rect(x+692,y+12,41,48),"‹",()=>ReplaySeek(player.Tick,player.Applied-1),enabled:player.Applied>first,size:22);
             ui.Fit(new Rect(x+736,y+11,110,22),"Inputs at tick",14,Quiet,align:TextAnchor.MiddleCenter);

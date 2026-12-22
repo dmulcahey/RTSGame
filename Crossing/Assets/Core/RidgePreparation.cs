@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Crossing
@@ -95,26 +96,234 @@ namespace Crossing
         }
 #endif
 
-        internal static void Run(int count,Action<int> prepare,Action discard)
+        // All matches share a budget for helpers. Keep the requesting
+        // writer productive under contention. No producer waits for another
+        // producer's permits, and no worker opens a second parallel region.
+        private static readonly int processors=Math.Max(1,Environment.ProcessorCount);
+        private static int helpers;
+        [ThreadStatic] private static Batch? writer,current;
+        internal static bool InRange => current!=null;
+
+#if CROSSING_CHECKS
+        // Scoped to a test's execution context, including its Watch producer.
+        private static readonly AsyncLocal<Policy?> policy=new();
+        private sealed class Policy : IDisposable
         {
-            try
+            internal readonly int Workers;
+            internal readonly bool Reverse;
+            private readonly Policy? previous;
+            internal Policy(int workers,bool reverse)
+            {
+                if(workers<=0) throw new ArgumentOutOfRangeException(nameof(workers));
+                Workers=Math.Min(workers,processors);
+                Reverse=reverse;
+                previous=policy.Value;
+                policy.Value=this;
+            }
+            public void Dispose() => policy.Value=previous;
+        }
+        internal static IDisposable Control(int workers,bool reverse=false) => new Policy(workers,reverse);
+#endif
+
+        internal static int Lanes(int count)
+        {
+            if(count<0) throw new ArgumentOutOfRangeException(nameof(count));
+            int limit=processors;
+#if CROSSING_CHECKS
+            limit=policy.Value?.Workers??limit;
+#endif
+            return Math.Min(count,InRange ? 1 : limit);
+        }
+
+        private static int Reserve(int wanted)
+        {
+            int used;
+            do
+            {
+                used=Volatile.Read(ref helpers);
+                wanted=Math.Min(wanted,processors-1-used);
+                if(wanted<=0) return 0;
+            }
+            while(Interlocked.CompareExchange(ref helpers,used+wanted,used)!=used);
+            return wanted;
+        }
+
+        internal static void Run(int count,Action<int> prepare,Action discard) =>
+            Schedule(count,Lanes(count),prepare,null,discard);
+
+        // The caller sizes persistent scratch by Lanes, but owns output by
+        // logical block. Lane numbers never enter a tie-break or a commit.
+        internal static void RunBlocks(int blocks,int lanes,Action<int,int> prepare,Action discard) =>
+            Schedule(blocks,lanes,null,prepare,discard);
+
+        private static void Schedule(int blocks,int lanes,Action<int>? one,Action<int,int>? split,Action discard)
+        {
+            if(blocks<0 || lanes<0 || blocks>0 && lanes==0) throw new ArgumentOutOfRangeException(nameof(blocks));
+            if(blocks==0) return;
+            var parent=current;
+            if(parent!=null)
             {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
-                Parallel.For(0,count,Allocations.Track(prepare));
-#else
-                Parallel.For(0,count,prepare);
+                Interlocked.Increment(ref parent.nested);
 #endif
+                // The enclosing transaction owns rollback and the single
+                // ordered retry. An inner failure must not multiply retries.
+                try
+                {
+                    for(int i=0;i<blocks;i++)
+                        if(one!=null) one(i); else split!(0,i);
+                }
+                catch { discard(); throw; }
                 return;
             }
-            catch(Exception error) when((error is AggregateException or TaskSchedulerException) &&
-                Recoverable(error))
+            var batch=writer??=new Batch();
+            batch.Execute(blocks,Math.Min(lanes,Lanes(blocks)),one,split,discard);
+        }
+
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+        // A joined sample is local to the calling producer. Count actual
+        // threads separately from lane assignments. Time is diagnostic only.
+        internal struct Sample
+        {
+            internal int Blocks,Completed,Requested,Lanes,Threads,Peak,Smallest,Largest,Nested;
+            internal bool Retried,Failed;
+            internal long BusyTicks,ElapsedTicks;
+        }
+        [ThreadStatic] private static Sample latest;
+        internal static Sample Last => latest;
+#endif
+
+        private sealed class Batch
+        {
+            private readonly ParallelOptions options=new() { TaskScheduler=TaskScheduler.Default };
+            private readonly Action<int> dispatch;
+            private Action<int>? one;
+            private Action<int,int>? split;
+            private int blocks,next;
+            private bool reverse;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+            // Workers publish once at exit. No per-row shared counters.
+            private readonly (int Thread,int Count,long Ticks)[] loads=new (int,int,long)[processors];
+            internal int nested;
+            private int active,peak;
+            private Sample sample;
+#endif
+            internal Batch() => dispatch=Lane;
+
+            internal void Execute(int count,int wanted,Action<int>? single,Action<int,int>? ranges,Action discard)
             {
-                // Parallel.For joins even on a worker failure. Retire all
-                // tentative output, including ranges that finished normally.
-                discard();
+                blocks=count;
+                one=single;
+                split=ranges;
+                reverse=false;
+#if CROSSING_CHECKS
+                reverse=policy.Value?.Reverse??false;
+#endif
+                int borrowed=Reserve(wanted-1);
+                int width=1+borrowed;
+                next=width-1;
+                current=this;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                long start=System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
+                try
+                {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    nested=peak=active=0;
+                    sample=new Sample { Blocks=count,Requested=wanted,Lanes=width,Failed=true };
+                    Array.Clear(loads,0,width);
+#endif
+                    try
+                    {
+                        if(width==1) Lane(0);
+                        else
+                        {
+                            // Each lane owns its first block. Smaller blocks
+                            // thereafter go to whichever core is ready next.
+                            options.MaxDegreeOfParallelism=width;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                            Parallel.For(0,width,options,Allocations.Track(dispatch));
+#else
+                            Parallel.For(0,width,options,dispatch);
+#endif
+                        }
+                    }
+                    catch(Exception error) when(Recoverable(error))
+                    {
+                        // All admitted lanes have joined. No failed partial
+                        // result is read, even when only one worker faulted.
+                        discard();
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                        sample.Retried=true;
+#endif
+                        for(int i=0;i<count;i++)
+                            if(single!=null) single(i); else ranges!(0,i);
+                    }
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    sample.Failed=false;
+#endif
+                }
+                finally
+                {
+                    current=null;
+                    one=null;
+                    split=null;
+                    if(borrowed>0) Interlocked.Add(ref helpers,-borrowed);
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    sample.ElapsedTicks=System.Diagnostics.Stopwatch.GetTimestamp()-start;
+                    sample.Nested=nested;
+                    sample.Peak=peak;
+                    sample.Smallest=int.MaxValue;
+                    for(int i=0;i<width;i++)
+                    {
+                        var entry=loads[i];
+                        if(entry.Thread==0) continue;
+                        bool first=true;
+                        for(int j=0;j<i;j++) if(loads[j].Thread==entry.Thread) { first=false; break; }
+                        if(first) sample.Threads++;
+                        sample.Completed+=entry.Count;
+                        sample.Smallest=Math.Min(sample.Smallest,entry.Count);
+                        sample.Largest=Math.Max(sample.Largest,entry.Count);
+                        sample.BusyTicks+=entry.Ticks;
+                    }
+                    if(sample.Threads==0) sample.Smallest=0;
+                    latest=sample;
+                    Duel.RecordPreparation(sample);
+#endif
+                }
             }
-            // One attempt on the writer. Its failure must reach the caller.
-            for(int i=0;i<count;++i) prepare(i);
+
+            private void Lane(int lane)
+            {
+                var previous=current;
+                current=this;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                int count=0;
+                long start=System.Diagnostics.Stopwatch.GetTimestamp();
+                int live=Interlocked.Increment(ref active);
+                int old;
+                while((old=Volatile.Read(ref peak))<live && Interlocked.CompareExchange(ref peak,live,old)!=old) { }
+#endif
+                try
+                {
+                    for(int index=lane;(uint)index<(uint)blocks;index=Interlocked.Increment(ref next))
+                    {
+                        int block=reverse ? blocks-1-index : index;
+                        if(one!=null) one(block); else split!(lane,block);
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                        count++;
+#endif
+                    }
+                }
+                finally
+                {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    Interlocked.Decrement(ref active);
+                    loads[lane]=(Environment.CurrentManagedThreadId,count,System.Diagnostics.Stopwatch.GetTimestamp()-start);
+#endif
+                    current=previous;
+                }
+            }
         }
 
         private static bool Recoverable(Exception error)

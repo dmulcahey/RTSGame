@@ -306,7 +306,7 @@ def reuse(root, name, history=None):
     return dict(action='reuse',check=name,status='pass',folder=folder,geometry=saved.get('geometry'),seconds=0)
 
 
-def engine_slots(planned, opts):
+def engine_slots(planned, opts, retain):
     """Reserve shared projects and prepared players by physical identity, even through aliases."""
     def identity(path):
         info = path.stat()
@@ -329,19 +329,22 @@ def engine_slots(planned, opts):
             continue
         lane = overrides.get(root.name, os.getenv('ATLAS_SLOT', ''))
         _, project = mesh_slot(lane)
+        retain(project)
         case.report['slot'] = lane
         claims = {identity(project)}
         spec = case.recipes[name]
         if resource(spec) == 'player':
-            claims.add(identity(player_path(root, spec)))
+            player = player_path(root, spec)
+            retain(player.parent)
+            claims.add(identity(player))
         slots[root, name] = lane, claims
     return slots
 
 
-def execute(cases, opts):
+def execute(cases, opts, retain):
     """Replenish after each verified completion. Only the parent writes each journal."""
     pending = {(case.root, name):case for case in cases for name in case.names}
-    slots = engine_slots(pending, opts)
+    slots = engine_slots(pending, opts, retain)
     resources = [resource(case.recipes[name]) for (_,name), case in pending.items()
                  if opts.force or name not in case.state['reuse']]
     width = 1 if opts.dry_run or len(resources) < 2 else min(len(resources), submissions.width(opts.jobs, *resources))
@@ -470,14 +473,15 @@ def main(opts):
         raise ValueError('Invalid asset ID')
     if len(set(opts.ids)) != len(opts.ids):
         raise ValueError('Duplicate asset ID')
-    with ExitStack() as stack:
+    with isolation.producers('atlas') as (retain, owner), ExitStack() as stack:
         cases = [prepare(opts, asset, stack) for asset in opts.ids]
-        code = execute(cases, opts) if opts.action in ROUTES else 0
+        code = execute(cases, opts, retain) if opts.action in ROUTES else 0
         reports = [finish(opts, case) for case in cases]
         report = reports[0] if len(reports) == 1 else dict(assets=reports)
         if opts.usage_map and opts.action != 'state':
             from evidence.usage import report as consumption
             report['usage']=consumption(opts.usage_map)
+        owner['result'] = code
         return report, code
 
 

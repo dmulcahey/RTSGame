@@ -98,6 +98,22 @@ def driver(s):
         s=before(s,key,'foreach(var inspectionFrame in AtlasInspection.Run('+call+',()=>desk.AuditRun(),Render,Paint,Save))yield return inspectionFrame;')
     return s
 
+WATCH_SHADERS = {
+    'Valley/Resources/Valley/ValleySurface.shader':shell,
+    'Valley/Resources/Valley/RidgeGlass.shader':glass,
+    'Walkers/Resources/WalkerSurface.hlsl':walker
+}
+
+LOD_DRIVER = 'Client/WatchLod.cs'
+LOD_ROLES = 'Client/RidgeRoles.cs'
+LOD_COMPANY = 'Client/RidgeCompany.cs'
+LOD_HOOKS = (LOD_DRIVER, LOD_ROLES, LOD_COMPANY)
+
+
+def watch_paths(lod=False):
+    return {'Assets/'+p for p in (*WATCH_SOURCES, *WATCH_SHADERS, *(LOD_HOOKS if lod else ()))}
+
+
 def watch_lod(files, assets):
     """Observe the diagnostic player's own draws without touching the production tree."""
     def hook(path, anchor, extra):
@@ -105,7 +121,7 @@ def watch_lod(files, assets):
         files[path] = patch(src, anchor, anchor+'\n#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR\n'+extra+'\n#endif')
 
     client = assets/'Client'
-    overlay = client/'WatchLod.cs'
+    overlay = assets/LOD_DRIVER
     if overlay.exists() or overlay.is_symlink():
         raise FileExistsError(overlay)
     files[overlay] = patch(Path(__file__).with_name(overlay.name).read_text(),
@@ -125,9 +141,9 @@ def watch_lod(files, assets):
     files[sequence] = before(files[sequence], '                    captures.Capture(target, generation, label, draw, row,',
         '                    row.lod = WatchLod.Capture(root);')
     # Keep the added hooks out of normal clients and the Editor in the same copy.
-    hook(client/'RidgeRoles.cs', '        private readonly Transform root;',
+    hook(assets/LOD_ROLES, '        private readonly Transform root;',
          '        internal Transform? LodEquipment(int id) => live.TryGetValue(id, out var part) ? part.Deck : null;')
-    company = client/'RidgeCompany.cs'
+    company = assets/LOD_COMPANY
     # The inspection replaces or removes one specific body's command.
     # Other actors retain the production GPU path and inspection budget.
     hook(company, 'if (actor.Kind != Hull.Worker || actor.Host != 0 || actor.Slot != 0) return false;',
@@ -176,11 +192,7 @@ def stage(p,embed=None,refresh=False,watch=False,lod=False):
         info[key]=hashlib.sha256(overlay.read_bytes()).hexdigest()
         (receipt/'staged.json').write_text(json.dumps(info,indent=2))
         return
-    paths={
-        'Valley/Resources/Valley/ValleySurface.shader':shell,
-        'Valley/Resources/Valley/RidgeGlass.shader':glass,
-        'Walkers/Resources/WalkerSurface.hlsl':walker
-    }
+    paths = WATCH_SHADERS.copy()
     if not watch: paths['Client/SpectatorProof.cs']=driver
     files={p/'Assets'/path:op((p/'Assets'/path).read_text()) for path,op in paths.items()}
     overlay=p/'Assets/Client/AtlasInspection.cs'
@@ -196,6 +208,8 @@ def stage(p,embed=None,refresh=False,watch=False,lod=False):
             files[dst]=Path(__file__).with_name(dst.name).read_text()
         if lod:
             watch_lod(files, p/'Assets')
+        if {str(path.relative_to(p)) for path in files} != watch_paths(lod):
+            raise ValueError('Unregistered Watch overlay change')
         # Never include a probe in a regular client, even in the disposable copy.
         for dst in files:
             if dst.suffix=='.cs' and dst.name not in ('RidgeRoles.cs','RidgeCompany.cs'):

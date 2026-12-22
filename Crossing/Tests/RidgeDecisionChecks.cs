@@ -11,15 +11,15 @@ namespace Crossing
         internal void VerifyFireSearch(DuelView view,Contact[] actors,bool compareTies=false)
         {
             var input=new ControllerInput(view,false,view.Units.Count(c=>c.Seat!=view.Seat));
-            controllerScratch.Begin(this,input);
+            controllerScratch.Single.Begin(this,input);
             try
             {
-                controllerScratch.Tags.Span.Fill(byte.MaxValue);
-                controllerScratch.Areas.Span.Fill(uint.MaxValue);
-                System.Runtime.InteropServices.MemoryMarshal.AsBytes(controllerScratch.Branches.Span).Fill(byte.MaxValue);
-                RidgeOpponent.VerifyFireSearch(view,actors,compareTies,controllerScratch);
+                controllerScratch.Single.Tags.Span.Fill(byte.MaxValue);
+                controllerScratch.Single.Areas.Span.Fill(uint.MaxValue);
+                System.Runtime.InteropServices.MemoryMarshal.AsBytes(controllerScratch.Single.Branches.Span).Fill(byte.MaxValue);
+                RidgeOpponent.VerifyFireSearch(view,actors,compareTies,controllerScratch.Single);
             }
-            finally { controllerScratch.End(); }
+            finally { controllerScratch.Single.End(); }
         }
 
         internal static void CheckFireWork(DuelView v,Contact p,Contact close,int middle) =>

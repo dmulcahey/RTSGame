@@ -239,7 +239,8 @@ namespace Crossing
             internal Publication(RidgeWatch watch, MatchRecording? journal)
             {
                 var match=watch.game;
-                World=(watch.publish??=match.WatchPublisher())();
+                World=(watch.publish??=match.LivePublisher())(
+                    System.Threading.Volatile.Read(ref watch.requested));
                 History=journal?.PublishTimeline();
                 Applied=journal?.InputCount??0;
                 Error=journal?.Error;
@@ -256,7 +257,8 @@ namespace Crossing
         // fractional tick and any work still due across rate changes.
         public const long MaxGap=250000;
         private Publication? shown;
-        private Func<Duel.WorldGeneration>? publish;
+        private Func<int,Duel.WorldGeneration>? publish;
+        private int requested=All;
         private Task<Publication>? advancing;
         private int batch;
         public string? RecordingError => shown!=null ? shown.Error : game.Recording?.Error;
@@ -321,14 +323,8 @@ namespace Crossing
         // The desk owns the recorder only between batches. A diagnostic
         // failure retains the last completed batch, even if it has not been
         // shown. If the worker failed, only sealed marks can be trusted.
-        public RecordedMatch CaptureAfterBatch(MatchRecording owner, bool recover=false)
-        {
-            if(!owner.Records(live)) throw new InvalidOperationException("Foreign Watch history.");
-            try { DrainLive(); }
-            catch(Exception) when(recover) { return owner.LastValid(); }
-            if(recover && owner.Error!=null) return owner.LastValid();
-            return owner.Capture();
-        }
+        public RecordedMatch CaptureAfterBatch(MatchRecording owner, bool recover=false) =>
+            FreezeAfterBatch(owner,recover).Export();
 
         public int PollLive(long elapsedMicros)
         {
@@ -409,8 +405,10 @@ namespace Crossing
         private readonly Lens lens = new Lens();
         public DuelView Display(int pov)
         {
-            if(shown==null) return lens.Read(game,pov);
-            return lens.Cut(shown.View(pov),pov);
+            if(review!=null) return review.View(pov);
+            var display=shown==null ? lens.Read(game,pov) : lens.Cut(shown.View(pov),pov);
+            System.Threading.Volatile.Write(ref requested,pov);
+            return display;
         }
 
         internal sealed class Lens
@@ -418,6 +416,8 @@ namespace Crossing
             private int? current;
             private int through;
             private int[]? cut;
+
+            internal void Invalidate() { current=null; cut=null; }
 
             internal void Reset(Duel match)
             {
@@ -516,17 +516,23 @@ namespace Crossing
         // all workers join. A failed preparation leaves the stream intact.
         // The writer pins only its current cut. If a preparation fails,
         // Number, previous page ownership and every opened lens stay put.
+        // Only the display sets live demand. Diagnostic observations and
+        // history readers must not redirect the subsequent worker.
+        internal Func<int,WorldGeneration> LivePublisher() => Publisher(true,false,true);
+
+#if CROSSING_CHECKS
         internal Func<WorldGeneration> WatchPublisher(bool? parallel=null)
         {
             var stream=Publisher(true,parallel);
             return () => stream(Participants.All);
         }
+#endif
 
         // The host admits demand before publication. Reliable events travel
         // with its own cursor, never a spectator history or a private copy.
         internal Func<int,WorldGeneration> NetworkPublisher() => Publisher(false,null);
 
-        private Func<int,WorldGeneration> Publisher(bool watch,bool? parallel)
+        private Func<int,WorldGeneration> Publisher(bool watch,bool? parallel,bool live=false)
         {
             WorldGeneration? current=null;
             int busy=0;
@@ -536,7 +542,8 @@ namespace Crossing
                     throw new InvalidOperationException("A publisher already has a writer.");
                 try
                 {
-                    var next=new WorldGeneration(this,current,parallel,requested,watch,!watch);
+                    var next=live ? new WorldGeneration(this,current,false,primary:requested) :
+                        new WorldGeneration(this,current,parallel,requested,watch,!watch);
                     return current=next;
                 }
                 finally { System.Threading.Volatile.Write(ref busy,0); }

@@ -1,5 +1,5 @@
 """Disposable fake scheduler and counters only. No hardware trials or live registry."""
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stdout
 import copy
 import importlib.util
 import io
@@ -93,6 +93,8 @@ class Calibration(unittest.TestCase):
         queue.require_capacity = Mock()
         queue.warm = lambda data: data['cpu_busy_pct'] > 80
         queue.calibration = lease
+        self.held = set()
+        queue.producers = lambda _: nullcontext((self.held.add, {}))
         queue.install_profile = Mock(side_effect=lambda profile, only: profile)
         queue.load_profile = lambda: dict(resources={'other': {'preserved': True}})
         queue.validate_profile = Mock(side_effect=lambda profile: profile)
@@ -125,6 +127,7 @@ class Calibration(unittest.TestCase):
 
     def simulate(self, plan, root, batch):
         start = self.now
+        self.assertTrue(all(Path(job['project']) in self.held for job, _, _ in batch))
         repeat = int(Path(batch[0][0]['output']).parent.name.split('-')[1])
         level = len(batch)
         self.now += self.elapsed(level, repeat)

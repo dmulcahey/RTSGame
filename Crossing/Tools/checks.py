@@ -579,6 +579,12 @@ def main(argv):
     if argv == ["_skill_shell"]:
         return skill_shell()
     opts = options(argv)
+    with isolation.producer("checks", PROJECT) as owner:
+        owner["result"] = _dispatch(opts)
+        return owner["result"]
+
+
+def _dispatch(opts):
     started = time.monotonic()
     if opts.out and not opts.plan and (opts.out.exists() or opts.out.is_symlink()):
         raise ValueError("Choose a new evidence directory")

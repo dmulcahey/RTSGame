@@ -7,10 +7,13 @@ import unittest
 ASSETS = Path(__file__).resolve().parents[1] / 'Assets'
 WALKERS = ASSETS / 'Walkers/Resources'
 SOURCES = {'binding': ASSETS / 'Client/RidgeMetalPose.cs', 'pose': WALKERS / 'WalkerPose.hlsl',
+           'compute': ASSETS / 'Resources/RidgeWalkerVisibility.compute',
+           'dispatch': ASSETS / 'Client/RidgeWalkerCompute.cs', 'draws': ASSETS / 'Client/RidgeMetalWalkers.cs',
+           'company': ASSETS / 'Client/RidgeCompany.cs', 'field': ASSETS / 'Client/RidgeField.cs',
            'surface': WALKERS / 'WalkerSurface.hlsl', 'shader': WALKERS / 'CrossingWalker.shader'}
 
 
-def check(binding, pose, surface, shader):
+def check(binding, pose, surface, shader, compute, dispatch, draws, company, field):
     def compact(source):
         return re.sub(r'\s+', '', re.sub(r'//[^\n]*|/\*.*?\*/', '', source, flags=re.S))
 
@@ -37,17 +40,37 @@ def check(binding, pose, surface, shader):
     for name in ('Deck', 'Plant', 'Swing', 'Support'):
         require(binding, f'{name}={name.lower()};', f'Previous{name}=valid ? previous{name} : default;')
 
+    require(field, 'interpolation:pose.Interpolation')
+    require(company, 'Interpolation=interpolation', 'old.Swing,old.Support,walker.Interpolation)')
+    require(binding, 'NormalX.w=interpolation.To.x', 'NormalZ.w=interpolation.To.y',
+            'NormalY.w=interpolation.Fraction', 'WorldX.w=interpolation.From.x', 'WorldZ.w=interpolation.From.y',
+            'positions=RidgeWalkerCompute.PositionBase(visible.count,count)')
+    require(draws, 'compute.Dispatch(projection,body,side,reflection,inputBuffer,poseBuffer,indices,args,count,first)',
+            'RidgeMetalMaterials.Bind(props,poseBuffer,indices,command * count,body.Policy.motion[level],count)')
+    require(dispatch, 'Scalar("_Scratch",visible.count-ScratchCount(capacity))',
+            'Scalar("_Positions",PositionBase(visible.count,capacity))',
+            'shader.SetBuffer(classify,"_RidgeWalkerPoses",poses)', 'shader.SetBuffer(classify,"_Visible",visible)')
+    require(compute, '#define CROSSING_WALKER_COMPUTE', '#include "../Walkers/Resources/WalkerPose.hlsl"',
+            'if (_First == 0) { RidgeWalkerRow pose = _RidgeWalkerPoses[id.x];',
+            'float2 start=float2(pose.WorldX.w,pose.WorldZ.w)', 'float2 end=float2(pose.NormalX.w,pose.NormalZ.w)',
+            'precise float2 stepXZ=(end-start)*pose.NormalY.w', 'precise float2 sampled=start+stepXZ',
+            'uint position=_Positions+2*id.x', '_Visible[position]=asuint(sampled.x)',
+            '_Visible[position+1]=asuint(sampled.y)')
     keyword = 'CROSSING_WALKER_INDIRECT'
     require(binding, f'Keyword="{keyword}"', 'material.EnableKeyword(Keyword)')
     for name, value, kind in [('Poses', 'poses', 'Buffer'), ('Visible', 'visible', 'Buffer'),
-                               ('First', 'offset', 'Integer'), ('MotionClass', 'motionClass', 'Integer')]:
+                               ('First', 'offset', 'Integer'), ('Positions', 'positions', 'Integer'),
+                               ('MotionClass', 'motionClass', 'Integer')]:
         prop = '_RidgeWalker' + name
         require(binding, f'{name}=Shader.PropertyToID("{prop}")', f'block.Set{kind}({name},{value})')
         require(pose, prop)
     require(pose, 'StructuredBuffer<RidgeWalkerRow> _RidgeWalkerPoses;', 'StructuredBuffer<uint> _RidgeWalkerVisible;',
             'uint instanceID : SV_InstanceID;', 'ridgeWalkerSlot=_RidgeWalkerVisible[_RidgeWalkerFirst+instance];',
             'return _RidgeWalkerPoses[ridgeWalkerSlot].State.w;', 'return _RidgeWalkerPoses[ridgeWalkerSlot].State.z;',
-            'mul(float3x4(row.WorldX,row.WorldY,row.WorldZ),float4(local,1))',
+            'uint position=_RidgeWalkerPositions+2*ridgeWalkerSlot;'
+            'row.WorldX.w=asfloat(_RidgeWalkerVisible[position]);'
+            'row.WorldZ.w=asfloat(_RidgeWalkerVisible[position+1]);'
+            'return mul(float3x4(row.WorldX,row.WorldY,row.WorldZ),float4(local,1))',
             'mul(local,float3x3(row.NormalX.xyz,row.NormalY.xyz,row.NormalZ.xyz))',
             '_RidgeWalkerMotionClass==2 ? 0 : row.State.y', '_RidgeWalkerMotionClass==1 ? row.Deck : 0',
             'float4(row.State.x,weight,row.State.z,_FieldTime)', 'PoseWalkerAt(p,n,joint,gait,deck,support,row.Plant,row.Swing)')
@@ -84,6 +107,17 @@ class WalkerIndirect(unittest.TestCase):
                 ('binding', 'stride,weight,loss,serial', 'stride,weight,serial,loss'),
                 ('binding', 'valid ? previousDeck : default', 'previousDeck'),
                 ('binding', 'SetBuffer(Visible,visible)', 'SetBuffer(Visible,poses)'),
+                ('field', 'interpolation:pose.Interpolation', 'interpolation:default'),
+                ('company', 'old.Support,walker.Interpolation', 'old.Support,default'),
+                ('binding', 'NormalY.w=interpolation.Fraction', 'NormalY.z=interpolation.Fraction'),
+                ('binding', 'SetInteger(Positions,positions)', 'SetInteger(Positions,offset)'),
+                ('draws', 'inputBuffer,poseBuffer,indices', 'inputBuffer,inputBuffer,indices'),
+                ('dispatch', 'PositionBase(visible.count,capacity)', '0'),
+                ('compute', '_First == 0', '_First > 0'),
+                ('compute', 'pose.NormalY.w', '0'),
+                ('compute', 'asuint(sampled.y)', 'asuint(start.y)'),
+                ('pose', '2 * ridgeWalkerSlot', '2 * instance'),
+                ('pose', 'asfloat(_RidgeWalkerVisible[position + 1])', 'row.WorldZ.w'),
                 ('pose', '_RidgeWalkerVisible[_RidgeWalkerFirst + instance]', 'instance'),
                 ('pose', 'row.NormalX.xyz', 'row.WorldX.xyz'),
                 ('shader', '#pragma multi_compile_local_vertex _ CROSSING_WALKER_INDIRECT', ''),

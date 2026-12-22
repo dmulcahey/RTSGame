@@ -170,7 +170,25 @@ namespace Crossing
             private GraphicsBuffer? last;
             internal bool Retired=>detached || failedSignal || markers.Failed;
             internal int Pending=>markers.Pending;
-            internal bool Complete=>!Retired && markers.Complete && (!fenced || fence.passed);
+            internal bool Complete
+            {
+                get
+                {
+                    if(Retired || !markers.Complete) return false;
+                    try
+                    {
+#if UNITY_EDITOR
+                        if(InspectFencePassed!=null) return InspectFencePassed();
+#endif
+                        return !fenced || fence.passed;
+                    }
+                    catch(Exception issue) when(SignalError(issue))
+                    {
+                        Fault();
+                        return false;
+                    }
+                }
+            }
 
             internal Consumption(Action<Completion>? issued=null,Action? fault=null)
             {
@@ -282,13 +300,23 @@ namespace Crossing
                 release=dispose;
                 retiring.Add(this);
                 if(quitting) FinishAtExit();
-                else if(thisFrame && Application.isPlaying) AfterCameras();
+#if UNITY_EDITOR
+                else if(thisFrame && InspectNextFrame!=null) InspectNextFrame(Prove);
+#endif
+                else if(thisFrame && Application.isPlaying) AfterCameras(Time.frameCount);
                 else Prove();
             }
 
-            private async void AfterCameras()
+            // A detached owner cannot observe later explicit render requests
+            // from another end-of-frame subscriber. Wait for the frame to
+            // advance before inserting the final proof on the graphics queue.
+            private async void AfterCameras(int submitted)
             {
-                try { await Awaitable.EndOfFrameAsync(Application.exitCancellationToken); }
+                try
+                {
+                    while(last!=null && submitted==Time.frameCount)
+                        await Awaitable.NextFrameAsync(Application.exitCancellationToken);
+                }
                 catch(OperationCanceledException) { FinishAtExit(); return; }
                 if(last!=null) Prove();
             }
@@ -387,6 +415,8 @@ namespace Crossing
 
 #if UNITY_EDITOR
             internal Action<Action<bool>>? InspectFinal;
+            internal Action<Action>? InspectNextFrame;
+            internal Func<bool>? InspectFencePassed;
             internal void FinishProbe(GraphicsBuffer source)
             {
                 readers?.Finish();
@@ -686,6 +716,10 @@ namespace Crossing
 
             internal bool Open(int blocks)
             {
+                // A disabled lens or a skipped render context can leave the
+                // previous submission without a marker. Open runs only when
+                // the owner advances to another frame on this page.
+                if (!disposed && Span.Used!=0 && !Span.Fenced && !readers.Retired) Seal();
                 if (readers.Retired) { Dispose(); return false; }
                 if (disposed || !Span.Open(Span.Fenced && readers.Complete,blocks)) return false;
 #if UNITY_EDITOR

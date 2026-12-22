@@ -341,7 +341,8 @@ def main():
                 p.set_defaults(normals='authored')
                 p.add_argument('--masters', type=Path, default=MASTERS)
     args = parser.parse_args()
-    report = execute(args)
+    with isolation.producer('kit-master'):
+        report = execute(args)
     if args.proof:
         report.pop('results', None)
     print(json.dumps(report, sort_keys=True))

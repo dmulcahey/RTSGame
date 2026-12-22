@@ -262,6 +262,11 @@ namespace Crossing
             }
             else
             {
+                // StartCoroutine runs its first slice synchronously in AfterSceneLoad.
+                // Enter the player loop before opening the match. The loading
+                // frame can advance without an EndOfFrameAsync callback.
+                // Include every cold scene draw in the first live poll.
+                yield return null;
                 DescribeDevice("start", texture);
                 int speed = int.Parse(Setting("SPEED"));
                 if (speed < RidgeWatch.Minimum || speed > RidgeWatch.Maximum)
@@ -269,7 +274,7 @@ namespace Crossing
                 int warmup = int.Parse(Setting("WARMUP_TICKS"));
                 if (Setting("VERIFY_LIVE_ISSUES") == "1")
                     foreach (var frame in VerifyLiveIssues(folder, board, starts, speed, Render)) yield return frame;
-                using var clock = GpuClock.Open(folder, lens, ridge!.EffectMirror);
+                using var clock = GpuClock.Open(folder, ridge!);
                 var timing = new FrameTiming[1];
                 ulong frequency = FrameTimingManager.GetCpuTimerFrequency();
                 // Reserve the entire cycle at the requested frame rate, with
@@ -349,6 +354,7 @@ namespace Crossing
                             LateUpdate();
                             double prepared = Time.realtimeSinceStartupAsDouble;
                             SubmitCameras(clock);
+                            clock?.CloseFrame(watch.Tick);
                             double submittedAt = Time.realtimeSinceStartupAsDouble;
                             bool valid = RidgeWorkload.ReadTiming(timing);
                             samples[used++] = new FrameSample
@@ -372,6 +378,7 @@ namespace Crossing
                             if (used == samples.Length && watch.Tick < target && watch.Winner < 0)
                                 throw new InvalidDataException("Watch exceeded its frame budget. Check the target frame rate.");
                             yield return null;
+                            clock?.CheckFrame();
                         }
                         MemoryPoint(memory, cycle, "active", watch.Tick);
                         string[]? packets = ordinary == null ? null : new string[watch.SeatCount];

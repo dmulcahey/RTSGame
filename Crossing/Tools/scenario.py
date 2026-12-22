@@ -498,6 +498,12 @@ def batch(argv):
     opts = parser.parse_args(argv)
     if not 0 < opts.timeout <= 86400 or opts.first and not opts.retry:
         parser.error("Invalid timeout or --first without --retry")
+    with isolation.output_producer("scenario-batch", opts.out) as owner:
+        owner["result"] = _batch(opts)
+        return owner["result"]
+
+
+def _batch(opts):
     isolation.require_counter_access("native")
     start = time.monotonic()
     out = opts.out.resolve()
@@ -582,12 +588,14 @@ def main(argv):
         print(usage[1].replace('""', '"'))
         print("Tools/scenario.sh batch --out NEW_FOLDER [--jobs N] [--compare RECEIPT] SUITE... (batch --help for options)")
         return 0
-    if argv[0] == "suite":
-        isolation.require_counter_access("native")
-    dll, _ = prepare()
-    names = discovery.suites(dll)[0] if argv[:1] == ["suite"] else {}
-    code = invoke(dll, argv, host_for(argv, names))
-    return code if code >= 0 else 128-code
+    with isolation.producer("scenario", PROJECT) as owner:
+        if argv[0] == "suite":
+            isolation.require_counter_access("native")
+        dll, _ = prepare()
+        names = discovery.suites(dll)[0] if argv[:1] == ["suite"] else {}
+        code = invoke(dll, argv, host_for(argv, names))
+        owner["result"] = code if code >= 0 else 128-code
+        return owner["result"]
 
 
 if __name__ == "__main__":

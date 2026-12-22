@@ -42,6 +42,7 @@ namespace Crossing
         }
 
         internal int PublicationSites => units.Sites.Count;
+        internal int OwnerSites(int seat) => units.Sites.Count(actor=>actor.Seat==seat);
 
         internal void StageLink(int lab,bool complete)
         {
@@ -155,8 +156,8 @@ namespace Crossing
                 Scenario.Audience(game);
                 CommitRoster(game);
                 int id=game.StageObservedTransfer(1);
-                var capture=game.WatchPublisher();
-                var first=capture();
+                var stream=game.LivePublisher();
+                var first=stream(1);
                 Require(first.Materialized==0 && first.Number==1 && first.SeatCount==seats,
                     "Publishing or reading metadata constructed a report");
                 var expected=Enumerable.Range(0,seats).Select(seat=>SeatPacket(game.WatchReport(seat))).ToArray();
@@ -167,10 +168,12 @@ namespace Crossing
                 Require(denied && first.Materialized==0,"Unknown seat opened a report");
                 var initial=first.View(1);
                 Parallel.For(0,seats,_=>Require(first.View(1)==initial,"Repeated demand built inconsistent reports"));
-                Require(first.Materialized==1 && initial.ReportedContact(id)!.HasOwnerFacts,
+                Require(first.Materialized==1 && first.Workload.Lenses==1 && first.Workload.Surveys==1 &&
+                    first.Workload.Deferred==0 && first.Workload.SwitchTests==0 &&
+                    initial.ReportedContact(id)!.HasOwnerFacts,
                     "A private read constructed another lens");
                 game.StageObservedTransfer(0,id);
-                var next=capture();
+                var next=stream(1);
                 var state=game.SaveState();
                 var current=next.View(1);
                 Require(next.Number==2 && next.Materialized==1 && first.Materialized==1 &&
@@ -185,7 +188,20 @@ namespace Crossing
                 Require(first.Materialized==seats && next.Materialized==1 &&
                     expectedFull==RidgeWatchWorkload.ObservationHash(first.View(RidgeWatch.All)) &&
                     first.Materialized==seats+1 && next.Materialized==1 &&
+                    first.Workload.Deferred==seats && first.Workload.SwitchTests>0 &&
+                    first.Workload.SwitchRows>0 && next.Workload.Deferred==0 &&
                     state.SequenceEqual(game.SaveState()),"Reader changed the world, history or another lens");
+                Console.WriteLine($"switch seats={seats} deferred={first.Workload.Deferred} "+
+                    $"visits={first.Workload.SwitchRows} tests={first.Workload.SwitchTests} pages={first.Workload.Pages} "+
+                    $"pageBytes={first.Workload.PageBytes} cueBytes={first.Workload.CueBytes}");
+                var full=stream(RidgeWatch.All);
+                var spectator=full.View(RidgeWatch.All);
+                SameFullRows(spectator,game.WatchReport(RidgeWatch.All));
+                Require(full.Workload.Lenses==1 && full.Workload.Surveys==1 &&
+                    full.Workload.Reports==1 && full.Workload.Deferred==0 &&
+                    full.Workload.DisclosureVisits==0 && full.Workload.ObserverCandidates==0 &&
+                    full.Workload.GridSites==game.PublicationSites,
+                    "Omniscient display prepared private ground or looked up hidden rows");
                 var remote=game.NetworkPublisher()(1<<1).View(1);
                 Require(remote.Events.Length==0 && remote.EventSerial==current.EventSerial &&
                     !remote.PublicAudience && remote.Seat==1,"Invalid network authorization boundary");
@@ -244,7 +260,7 @@ namespace Crossing
             Invalid(()=>cold.View(0));
             Require(cold.Number==1 && cold.Materialized==0 && cold.Workload.Lenses==1 &&
                 cold.Workload.Surveys==1 && cold.Workload.Ledgers==1 &&
-                cold.Workload.GridSites==game.PublicationSites,
+                cold.Workload.GridSites==game.OwnerSites(1),
                 "Single-seat transport prepared a spectator or another owner");
             var own=Check(cold,1);
             var held=SeatPacket(own);
@@ -337,8 +353,8 @@ namespace Crossing
             Scenario.Audience(game);
             CommitRoster(game);
             int id=game.StageObservedTransfer(1);
-            var capture=game.WatchPublisher();
-
+            var single=game.LivePublisher();
+            Duel.WorldGeneration capture() => single(1);
             DuelView Read(Duel.WorldGeneration generation,string label)
             {
                 Require(generation.Workload.Reports==0,"Premature complete projection");
@@ -361,6 +377,8 @@ namespace Crossing
                     $"hintCandidates={w.Refresh.HintRows} hintTests={w.Refresh.HintTests} "+
                     $"clinicPlans={w.ClinicPlans} roomChecks={w.Rooms} guestChecks={w.GuestChecks} "+
                     $"hosts={w.HostRows} residents={w.ResidentRows} builders={w.BuilderRows} "+
+                    $"cuePages={w.CuePages} cueBytes={w.CueBytes} switchInputBytes={w.SwitchBytes} "+
+                    $"deferred={w.Deferred} switchRows={w.SwitchRows} switchTests={w.SwitchTests} "+
                     $"mapRows={w.MapRows} observerCandidates={w.ObserverCandidates} observerProbes={w.ObserverProbes} "+
                     $"lenses={w.Lenses} ledgers={w.Ledgers} surveys={w.Surveys} gridLoadSlots={w.LoadSlots} "+
                     $"sightScratchBytes={w.SightScratchBytes} deltaScratchBytes={w.DeltaScratchBytes} "+
@@ -368,8 +386,11 @@ namespace Crossing
                     $"selection={w.SelectionVisits} visibilityTests={w.VisibilityTests} assemblyChecks={w.AssemblyChecks} "+
                     $"actorPages={w.ActorPages} markPages={w.KnowledgePages} selectionPages={w.SelectionPages} "+
                     $"pageBytes={w.PageBytes} scratchBytes={w.ScratchBytes} dense={w.Dense}");
-                Require(w.GridSites==(long)game.PublicationSites*seats && w.GridSites>0 &&
-                    w.Lenses==seats+1 && w.Surveys==w.Lenses && w.Ledgers==seats &&
+                Require(w.GridSites==game.PublicationSites && w.GridSites>0 &&
+                    w.Lenses==1 && w.Surveys==1 && w.Ledgers==seats &&
+                    w.Deferred==0 && w.SwitchRows==0 && w.SwitchTests==0 &&
+                    w.DisclosureVisits==0 && w.SwitchBytes>0 &&
+                    (label!="quiet" || w.CuePages==0 && w.CueBytes==0) &&
                     w.ObserverCandidates>=w.ObserverProbes && w.ObserverProbes>0 &&
                     w.SightScratchBytes>0 && w.DeltaScratchBytes>0 && w.MapRows>0,
                     "Missing site, map, scratch or origin probe work");

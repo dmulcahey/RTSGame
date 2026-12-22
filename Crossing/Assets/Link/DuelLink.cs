@@ -88,6 +88,51 @@ namespace Crossing
             scaled ? seats*(scale.Profile.Mobile+scale.Profile.Sites) :
                 seats*(RidgeConfig.MaxBuildingsPerSide+RidgeEconomy.Capacity);
 
+        internal static void WriteContact(BinaryWriter w,DuelView v,Contact c)
+        {
+            if(!v.InPlay(c.Seat) || c.Kind>RidgeDesigns.Last || !RidgeDesigns.Supports(v.FactionOf(c.Seat),c.Kind))
+                throw new InvalidDataException("Invalid contact owner.");
+            w.Write(c.Id); w.Write(c.Seat); w.Write((byte)c.Kind);
+            w.Write(c.X); w.Write(c.Y); w.Write(c.Health); w.Write(c.Maximum);
+            // Never serialize the rival's intent or economic state. Visible
+            // foundations and the current public firing cue remain observable.
+            bool own = c.Seat == v.Seat;
+            if (own) { w.Write(c.TargetX); w.Write(c.TargetY); }
+            w.Write(c.FiringAt);
+            w.Write(own || !RidgeStats.Mobile(c.Kind) ? c.Pad : -1);
+            w.Write(c.BuildTicks); w.Write((byte)c.FieldStage);
+            bool assembly=false;
+            if (RidgeFabrication.Product(c.Kind)!=default)
+            {
+                // A Watch contact can still carry the paid reservation.
+                // Only the actual structure being assembled is public.
+                assembly=c.Bay!=0 && (own || !v.Layout.WorldScale ||
+                    c.QueueTotal==0 || c.QueueTicks<c.QueueTotal);
+                w.Write(assembly ? c.Bay : (byte)0);
+                w.Write(assembly ? c.Fabricated : (byte)0);
+            }
+            if (v.Layout.WorldScale) WritePose(w,c,own,assembly);
+            if (!own) return;
+            w.Write((byte)c.Veteran); w.Write(c.NodeId); w.Write(c.Cargo); w.Write(c.CargoKind); w.Write(c.AttackId); w.Write(c.RepairId);
+            w.Write(c.QueueTicks); w.Write(c.Queued); w.Write(c.RallyX); w.Write(c.RallyY);
+            w.Write(c.QueueTotal); w.Write(c.BuildTotal); w.Write(c.PaidAlloy); w.Write(c.PaidRare);
+            w.Write(c.WorkTicks); w.Write((byte)c.Next); w.Write((byte)c.State);
+            w.Write((byte)c.Fire); w.Write((byte)c.Duty); w.Write((byte)c.Standby);
+            if ((uint)c.Maintain > (v.Layout.WorldScale ? RidgeCapacity.Mobile : RidgeEconomy.Capacity))
+                throw new InvalidDataException("Invalid production target.");
+            w.Write((byte)c.Product); w.Write(c.Maintain);
+            w.Write(c.HasRally); w.Write((byte)(c.RallyNode+1));
+            if(c.Kind==Hull.Worker && c.State==Work.Build)
+            {
+                w.Write(c.Placement);
+                if(c.Placement)
+                {
+                    w.Write((byte)c.PlannedKind); w.Write(c.PlannedX);
+                    w.Write(c.PlannedY); w.Write(c.FoundationId);
+                }
+            }
+        }
+
         public static void WriteView(BinaryWriter w, DuelView v, int sentRevision = -1, BattleEvent[]? batch = null)
         {
             if(v.PublicAudience) throw new InvalidDataException("A local spectator report is not a player packet");
@@ -113,50 +158,7 @@ namespace Crossing
                 w.Write((byte)row.Team); w.Write((byte)row.Bank);
                 w.Write((byte)row.Faction); w.Write((byte)row.Controller);
             }
-            foreach (Contact c in v.Contacts)
-            {
-                if(!v.InPlay(c.Seat) || c.Kind>RidgeDesigns.Last || !RidgeDesigns.Supports(v.FactionOf(c.Seat),c.Kind))
-                    throw new InvalidDataException("Invalid contact owner.");
-                w.Write(c.Id); w.Write(c.Seat); w.Write((byte)c.Kind);
-                w.Write(c.X); w.Write(c.Y); w.Write(c.Health); w.Write(c.Maximum);
-                // Never serialize the rival's intent or economic state. Visible
-                // foundations and the current public firing cue remain observable.
-                bool own = c.Seat == v.Seat;
-                if (own) { w.Write(c.TargetX); w.Write(c.TargetY); }
-                w.Write(c.FiringAt);
-                w.Write(own || !RidgeStats.Mobile(c.Kind) ? c.Pad : -1);
-                w.Write(c.BuildTicks); w.Write((byte)c.FieldStage);
-                bool assembly=false;
-                if (RidgeFabrication.Product(c.Kind)!=default)
-                {
-                    // A Watch contact can still carry the paid reservation.
-                    // Only the actual structure being assembled is public.
-                    assembly=c.Bay!=0 && (own || !v.Layout.WorldScale ||
-                        c.QueueTotal==0 || c.QueueTicks<c.QueueTotal);
-                    w.Write(assembly ? c.Bay : (byte)0);
-                    w.Write(assembly ? c.Fabricated : (byte)0);
-                }
-                if (v.Layout.WorldScale) WritePose(w,c,own,assembly);
-                if (!own) continue;
-                w.Write((byte)c.Veteran); w.Write(c.NodeId); w.Write(c.Cargo); w.Write(c.CargoKind); w.Write(c.AttackId); w.Write(c.RepairId);
-                w.Write(c.QueueTicks); w.Write(c.Queued); w.Write(c.RallyX); w.Write(c.RallyY);
-                w.Write(c.QueueTotal); w.Write(c.BuildTotal); w.Write(c.PaidAlloy); w.Write(c.PaidRare);
-                w.Write(c.WorkTicks); w.Write((byte)c.Next); w.Write((byte)c.State);
-                w.Write((byte)c.Fire); w.Write((byte)c.Duty); w.Write((byte)c.Standby);
-                if ((uint)c.Maintain > (v.Layout.WorldScale ? RidgeCapacity.Mobile : RidgeEconomy.Capacity))
-                    throw new InvalidDataException("Invalid production target.");
-                w.Write((byte)c.Product); w.Write(c.Maintain);
-                w.Write(c.HasRally); w.Write((byte)(c.RallyNode+1));
-                if(c.Kind==Hull.Worker && c.State==Work.Build)
-                {
-                    w.Write(c.Placement);
-                    if(c.Placement)
-                    {
-                        w.Write((byte)c.PlannedKind); w.Write(c.PlannedX);
-                        w.Write(c.PlannedY); w.Write(c.FoundationId);
-                    }
-                }
-            }
+            DuelTransport.WriteRows(w,v,DuelTransport.Section.Contact);
             w.Write(v.Rare);
             w.Write(v.KeepAlloy); w.Write(v.KeepRare);
             // A new or resynchronizing peer receives the fixed-size public survey.
@@ -306,6 +308,16 @@ namespace Crossing
             return j;
         }
 
+        internal static void WriteMember(BinaryWriter w,DuelView v,Contact actor)
+        {
+            if(actor.Seat!=v.Seat) return;
+            if(RidgeStats.Mobile(actor.Kind)) WriteCrew(w,actor.Crew);
+            if(actor.Jobs.Length!=actor.Queued) throw new InvalidDataException();
+            if(actor.Queued==0) return;
+            w.Write(actor.DeployTicks);
+            foreach(var j in actor.Jobs) WriteJob(w,j);
+        }
+
         // Only owner contacts appear here. Job IDs belong to one side and
         // travel with the paid quote, including during a blocked deployment.
         private static void WriteRoster(BinaryWriter w,DuelView v)
@@ -315,15 +327,7 @@ namespace Crossing
             if(v.HonourRoll.Length>CrewInfo.RollLimit) throw new InvalidDataException();
             w.Write((byte)v.HonourRoll.Length);
             foreach(var c in v.HonourRoll) WriteCrew(w,c);
-            foreach(var actor in v.Contacts)
-            {
-                if(actor.Seat!=v.Seat) continue;
-                if(RidgeStats.Mobile(actor.Kind)) WriteCrew(w,actor.Crew);
-                if(actor.Jobs.Length!=actor.Queued) throw new InvalidDataException();
-                if(actor.Queued==0) continue;
-                w.Write(actor.DeployTicks);
-                foreach(var j in actor.Jobs) WriteJob(w,j);
-            }
+            DuelTransport.WriteRows(w,v,DuelTransport.Section.Roster);
         }
 
         private static void ReadRoster(BinaryReader r,DuelView v)
@@ -505,27 +509,64 @@ namespace Crossing
         // Live buildings already travel as contacts. Only the additional
         // stale silhouettes use the byte count. Index just the site IDs and
         // retain map order when emitting them, even with large mobile rosters.
+        // Reusing the ownership check depends only on site IDs and owners.
+        // Linked actors have stable IDs, kinds and owners. Current positions,
+        // headings and dimensions are always written from the new view.
+        internal sealed class SiteLedger
+        {
+            private readonly RidgeMap.Rows<RidgeSite> sites;
+            internal readonly Dictionary<int,int> Stale;
+            internal readonly int Live;
+            internal SiteLedger(RidgeMap.Rows<RidgeSite> sites,int live,Dictionary<int,int> stale)
+            {
+                this.sites=sites;
+                Live=live;
+                Stale=stale;
+            }
+
+            internal bool Matches(RidgeMap.Rows<RidgeSite> rows)
+            {
+                if(rows.Length!=sites.Length) return false;
+                for(int i=0;i<rows.Length;i++)
+                    if(rows[i].Id!=sites[i].Id || rows[i].Seat!=sites[i].Seat) return false;
+                return true;
+            }
+        }
+
         private static void WriteRemembered(BinaryWriter w,DuelView v)
         {
             var limits=new RidgeCapacity.SiteLimits(v.Layout,v.SeatCount,v.Paired);
-            if(v.Layout.Structures.Length>limits.Layer) throw new InvalidDataException("Too many site rows.");
-            var stale=new Dictionary<int,int>(v.Layout.Structures.Length);
-            foreach(var site in v.Layout.Structures)
-                if(!v.Player(site.Seat) || site.Id<=0 || !stale.TryAdd(site.Id,site.Seat))
-                    throw new InvalidDataException("Invalid structure owner or repeated site.");
-            int live=0;
-            Span<int> buildings=stackalloc int[RidgeCapacity.Participants];
-            buildings.Clear();
-            foreach(var u in v.Contacts)
+            var sites=v.Layout.Structures;
+            if(sites.Length>limits.Layer) throw new InvalidDataException("Too many site rows.");
+            var body=w.BaseStream as DuelTransport.ReportBody;
+            int live;
+            Dictionary<int,int> stale;
+            if(body?.Sites is SiteLedger ledger && ledger.Matches(sites))
             {
-                if(!v.InPlay(u.Seat)) throw new InvalidDataException("Invalid building participant.");
-                bool mobile=RidgeStats.Mobile(u.Kind);
-                if(stale.Remove(u.Id,out int owner) && (owner!=u.Seat || mobile))
-                    throw new InvalidDataException("A site has inconsistent ownership.");
-                if(mobile) continue;
-                if(v.Layout.WorldScale && ++buildings[u.Seat]>v.Layout.Scale.Profile.Sites)
-                    throw new InvalidDataException("Too many sites for this owner.");
-                live++;
+                live=ledger.Live;
+                stale=ledger.Stale;
+            }
+            else
+            {
+                stale=new Dictionary<int,int>(sites.Length);
+                foreach(var site in sites)
+                    if(!v.Player(site.Seat) || site.Id<=0 || !stale.TryAdd(site.Id,site.Seat))
+                        throw new InvalidDataException("Invalid structure owner or repeated site.");
+                live=0;
+                Span<int> buildings=stackalloc int[RidgeCapacity.Participants];
+                buildings.Clear();
+                foreach(var u in v.Contacts)
+                {
+                    if(!v.InPlay(u.Seat)) throw new InvalidDataException("Invalid building participant.");
+                    bool mobile=RidgeStats.Mobile(u.Kind);
+                    if(stale.Remove(u.Id,out int owner) && (owner!=u.Seat || mobile))
+                        throw new InvalidDataException("A site has inconsistent ownership.");
+                    if(mobile) continue;
+                    if(v.Layout.WorldScale && ++buildings[u.Seat]>v.Layout.Scale.Profile.Sites)
+                        throw new InvalidDataException("Too many sites for this owner.");
+                    live++;
+                }
+                if(body!=null) body.Sites=new SiteLedger(sites,live,stale);
             }
             if(!limits.Fits(live,stale.Count) || stale.Count>RidgeCapacity.Wire.Remembered ||
                 stale.Count!=0 && (!v.Config.Fog || stale.ContainsValue(v.Seat)))
@@ -594,6 +635,20 @@ namespace Crossing
                 RidgeSiting.Equipment(v));
         }
 
+        internal static void WriteActorOperations(BinaryWriter w,DuelView v,Contact u)
+        {
+            w.Write(u.FaceX); w.Write(u.FaceY);
+            WriteDetail(w,u,u.Seat==v.Seat);
+            if(u.Seat!=v.Seat) return;
+            w.Write(u.Speed); w.Write(u.Reach); w.Write(u.Damage); w.Write(u.Period);
+            if(v.Solo) WriteProfile(w,v.Config,u.ActorStats);
+            w.Write((byte)(u.AimSite+1)); w.Write(u.Rounds); w.Write(u.AmmoPack); w.Write(u.ResupplyId);
+            w.Write(u.Capturing); w.Write(u.Concealed); w.Write(u.Jamming);
+            if(u.Kind==Hull.Scout) w.Write(u.JammerId);
+            w.Write(u.GridHeld); w.Write(u.BoardingId); w.Write(u.WreckId); w.Write(u.Scrap);
+            w.Write(u.HoldPost); w.Write(u.BlockedExit); w.Write(u.Evacuating); w.Write(u.RouteHeld); w.Write(u.EscortId); w.Write((byte)(u.Span+1));
+        }
+
         private static void WriteOperations(BinaryWriter w,DuelView v)
         {
             if(v.Solo) WriteProfile(w,v.Config,v.FutureStats);
@@ -626,19 +681,7 @@ namespace Crossing
             w.Write((byte)v.Wrecks.Length);
             foreach(var z in v.Wrecks) { w.Write(z.Id); w.Write(z.X); w.Write(z.Y); w.Write(z.Amount); w.Write((byte)z.Kind); w.Write(z.Reusable); }
             w.Write(v.Evacuated); w.Write(v.LostCrew);
-            foreach(var u in v.Contacts)
-            {
-                w.Write(u.FaceX); w.Write(u.FaceY);
-                WriteDetail(w,u,u.Seat==v.Seat);
-                if(u.Seat!=v.Seat) continue;
-                w.Write(u.Speed); w.Write(u.Reach); w.Write(u.Damage); w.Write(u.Period);
-                if(v.Solo) WriteProfile(w,v.Config,u.ActorStats);
-                w.Write((byte)(u.AimSite+1)); w.Write(u.Rounds); w.Write(u.AmmoPack); w.Write(u.ResupplyId);
-                w.Write(u.Capturing); w.Write(u.Concealed); w.Write(u.Jamming);
-                if(u.Kind==Hull.Scout) w.Write(u.JammerId);
-                w.Write(u.GridHeld); w.Write(u.BoardingId); w.Write(u.WreckId); w.Write(u.Scrap);
-                w.Write(u.HoldPost); w.Write(u.BlockedExit); w.Write(u.Evacuating); w.Write(u.RouteHeld); w.Write(u.EscortId); w.Write((byte)(u.Span+1));
-            }
+            DuelTransport.WriteRows(w,v,DuelTransport.Section.Detail);
             if (v.Residents.Length > (v.Layout.WorldScale ? RidgeCapacity.Mobile : RidgeEconomy.Capacity))
                 throw new InvalidDataException("Invalid resident count.");
             w.Write(v.Residents.Length);

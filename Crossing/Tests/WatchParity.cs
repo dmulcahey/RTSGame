@@ -167,8 +167,13 @@ namespace Crossing
                 }
                 var displayed=live.Display(RidgeWatch.All,out var left,out var right);
                 CheckLedger(displayed,left);
-                Require(right.HasValue,"Published paired ledger missing");
+                var work=live.DisplayedWorld.Workload;
+                Require(right.HasValue && work.Surveys==1 && work.Lenses==1 && work.Reports==1 &&
+                    work.Deferred==0 && work.ObserverCandidates==0,
+                    "Paired ledger requested private ground or a second report");
                 CheckLedger(live.Observe(1),right.GetValueOrDefault());
+                Require(live.DisplayedWorld.Workload.Deferred==1 && live.DisplayedWorld.Materialized==2,
+                    "First private observer was not prepared on demand");
                 var bytes=live.CaptureAfterBatch(owner).Encode();
                 var saved=RecordedMatch.Decode(bytes);
                 var replay=live.VerifyOrdinary(saved,board,west,starts,out int decisions,out string full);

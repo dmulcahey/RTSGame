@@ -15,6 +15,15 @@ namespace Crossing
         internal long Releases { get; private set; }
         internal long LiveBytes { get; private set; }
         internal long PeakBytes { get; private set; }
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+        // Each independently advancing history cursor owns a distinct pool.
+        // Count only lifetime boundaries, never writes in worker hot loops.
+        internal sealed class ReviewUsage
+        {
+            internal long Created,Released;
+        }
+        internal ReviewUsage? Review;
+#endif
 
         public IActorColumn<T> Allocate<T>(int length,bool bits=false) where T : unmanaged =>
             new Buffer<T>(this,length,bits);
@@ -42,6 +51,9 @@ namespace Crossing
                 bytes=(long)UnsafeUtility.SizeOf<T>()*items.Capacity;
                 owner.Allocations++;
                 owner.Lists++;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                if(owner.Review is { } usage) System.Threading.Interlocked.Increment(ref usage.Created);
+#endif
                 owner.LiveBytes+=bytes;
                 owner.PeakBytes=Math.Max(owner.PeakBytes,owner.LiveBytes);
             }
@@ -60,6 +72,9 @@ namespace Crossing
                 items.Dispose();
                 owner.LiveBytes-=bytes;
                 owner.Releases++;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                if(owner.Review is { } usage) System.Threading.Interlocked.Increment(ref usage.Released);
+#endif
             }
         }
 
@@ -86,6 +101,9 @@ namespace Crossing
                 if(!rows.IsCreated) throw new OutOfMemoryException("Native actor column.");
                 owner.Allocations++;
                 if(bits) owner.BitSets++;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                if(owner.Review is { } usage) System.Threading.Interlocked.Increment(ref usage.Created);
+#endif
                 owner.LiveBytes+=bytes;
                 owner.PeakBytes=Math.Max(owner.PeakBytes,owner.LiveBytes);
             }
@@ -103,6 +121,9 @@ namespace Crossing
                 rows=default;
                 owner.LiveBytes-=bytes;
                 owner.Releases++;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                if(owner.Review is { } usage) System.Threading.Interlocked.Increment(ref usage.Released);
+#endif
             }
         }
     }
@@ -111,7 +132,13 @@ namespace Crossing
     {
         internal RidgeWatch? Current { get; private set; }
         private Duel.ActorLease? lease;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+        private Duel.PreparationMetrics start;
+#endif
         internal RidgeNativeActors? Storage { get; private set; }
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+        internal RidgeNativeActors.ReviewUsage? Review { get; private set; }
+#endif
 
         internal void Replace(RidgeWatch? watch)
         {
@@ -120,8 +147,25 @@ namespace Crossing
             // Bind first. A rejected new world must not detach a valid owner.
             var storage=new RidgeNativeActors();
             var next=watch.OwnActorColumns(storage);
-            try { Dispose(); }
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            var review=new RidgeNativeActors.ReviewUsage();
+#endif
+            try
+            {
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                if(!watch.Playback) watch.ConfigureReview(()=>new RidgeNativeActors { Review=review });
+#else
+                if(!watch.Playback) watch.ConfigureReview(()=>new RidgeNativeActors());
+#endif
+                Dispose();
+            }
             catch { next.Dispose(); throw; }
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            start=Duel.PreparationSnapshot();
+#endif
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            Review=review;
+#endif
             Current=watch;
             Storage=storage;
             lease=next;
@@ -132,18 +176,29 @@ namespace Crossing
             var old=lease;
             if(old==null) return;
             var storage=Storage!;
+            var source=Current!;
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
             bool playback=Current!.Playback;
 #endif
             Current=null;
             Storage=null;
             lease=null;
-            try { old.Dispose(); }
+            try
+            {
+                try { if(!source.Playback) source.DrainReview(); }
+                finally { old.Dispose(); }
+            }
             finally
             {
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                Debug.Log($"preparation {Duel.PreparationSnapshot().Since(start)}");
                 static string Uses(Duel.ColumnUse uses) => uses.ToString().Replace(", ", "|");
                 Debug.Log($"Watch native actors playback={playback} worlds={old.Worlds} rows={old.Rows} positionWrites={old.PositionWrites} vitalWrites={old.VitalWrites} allocations={storage.Allocations} releases={storage.Releases} peakBytes={storage.PeakBytes} liveBytes={storage.LiveBytes} bitSets={storage.BitSets} nativeLists={storage.Lists} appends={storage.Appends} columns={(int)old.AttachedColumns} writtenLists={(int)old.WrittenLists} phaseCopyBytes={old.PhaseCopyBytes} attachedUses={Uses(old.AttachedColumns)} appendedUses={Uses(old.WrittenLists)}");
+#endif
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                if(Review is { } counts && counts.Created!=counts.Released)
+                    throw new InvalidOperationException("Native history columns survived retirement.");
+                Review=null;
 #endif
                 if(storage.LiveBytes!=0 || storage.Allocations!=storage.Releases)
                     throw new InvalidOperationException("Native actor columns survived retirement.");

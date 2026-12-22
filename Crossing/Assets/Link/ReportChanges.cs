@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Buffers;
 using System.IO;
 using System.Text;
 
@@ -30,28 +31,139 @@ namespace Crossing
         internal int PatchBudget(int full) => (int)((long)full * Percent / FullPercent) - DuelTransport.CommandBytes;
     }
 
+    // A sender retains these completed, seat-local byte ranges through
+    // the final history reference. All ownership changes run on its one
+    // writer. A receiver instead owns the exact array it validated.
+    internal sealed class ReportImage
+    {
+        internal sealed class Part
+        {
+            private readonly ArrayPool<byte>? pool;
+            private readonly int[]? ends;
+            private byte[] bytes;
+            private int references = 1;
+            internal int Length { get; private set; }
+            internal ReadOnlySpan<byte> Data => bytes.AsSpan(0,Length);
+
+            internal Part(byte[] data,int length) { bytes=data; Length=length; }
+            internal Part(ArrayPool<byte> pool,int rows)
+            {
+                this.pool=pool;
+                bytes=Array.Empty<byte>();
+                if(rows!=0) ends=ArrayPool<int>.Shared.Rent(rows);
+            }
+
+            internal void EndRow(int row) => ends![row]=Length;
+            internal ReadOnlySpan<byte> Row(int row)
+            {
+                int start=row==0 ? 0 : ends![row-1];
+                return Data.Slice(start,ends![row]-start);
+            }
+
+            internal Memory<byte> Reserve(int hint,int limit)
+            {
+                if (hint<0 || Math.Max(1,hint)>limit-Length) throw new InvalidDataException("Report size exceeded.");
+                int required=Length+Math.Max(1,hint);
+                if(required>bytes.Length)
+                {
+                    int capacity=Math.Max(required,(int)Math.Min(limit,(long)bytes.Length*2));
+                    var next=pool!.Rent(capacity);
+                    Data.CopyTo(next);
+                    if(bytes.Length!=0) pool!.Return(bytes,true);
+                    bytes=next;
+                }
+                return bytes.AsMemory(Length,Math.Min(bytes.Length,limit)-Length);
+            }
+
+            internal void Advance(int count) => Length+=count;
+            internal Part Retain() { references++; return this; }
+            internal void Release()
+            {
+                if(--references!=0 || pool==null) return;
+                if(bytes.Length!=0) pool.Return(bytes,true);
+                if(ends!=null) ArrayPool<int>.Shared.Return(ends,true);
+            }
+        }
+
+        internal readonly byte[]? Raw;
+        private readonly Part[] parts;
+        private int references=1, used;
+        internal int Length { get; private set; }
+
+        internal ReportImage(byte[] bytes,int length)
+        {
+            Raw=bytes;
+            Length=length;
+            parts=new[] { new Part(bytes,length) };
+            used=1;
+        }
+
+        internal ReportImage(int count) => parts=new Part[count];
+        internal Part At(int index) => parts[index];
+        internal int Count => used;
+        internal void Add(Part part) => parts[used++]=part;
+        internal void ClosePart()
+        {
+            int n=parts[used-1].Length;
+            if(n>DuelTransport.MaxReport-Length) throw new InvalidDataException("Report size exceeded.");
+            Length+=n;
+        }
+
+        internal ReportImage Retain() { references++; return this; }
+        internal void Release()
+        {
+            if(--references!=0) return;
+            for(int i=0;i<used;i++) parts[i].Release();
+        }
+
+        internal void WriteTo(Stream stream)
+        {
+            for(int i=0;i<used;i++) if(parts[i].Length!=0) stream.Write(parts[i].Data);
+        }
+
+        // Two cursors may point at the same immutable part even when a
+        // preceding job grew or a different acknowledged revision was chosen.
+        internal struct Cursor
+        {
+            private readonly Part[] parts;
+            private int index, offset;
+            internal Cursor(ReportImage image,int position)
+            {
+                parts=image.parts;
+                index=offset=0;
+                Advance(position);
+            }
+            internal ReadOnlySpan<byte> Span => parts[index].Data.Slice(offset);
+            internal bool Same(in Cursor other) => parts[index]==other.parts[other.index] && offset==other.offset;
+            internal void Advance(int count)
+            {
+                offset+=count;
+                while(index<parts.Length && offset>=parts[index].Length)
+                    offset-=parts[index++].Length;
+            }
+        }
+    }
+
     // Each private revision has its exact serialized length. Keep delayed
     // acknowledgements usable across resizes within the shared byte ceiling.
     internal sealed class ReportHistory
     {
-        private readonly (long Revision, byte[]? Bytes, int Budget)[] entries;
+        private readonly (long Revision, ReportImage? Image, int Budget)[] entries;
         internal int Depth => entries.Length;
 
         internal ReportHistory(ReportPolicy? policy = null) =>
-            entries = new (long, byte[]?, int)[(policy ?? ReportPolicy.Standard).Depth];
+            entries = new (long, ReportImage?, int)[(policy ?? ReportPolicy.Standard).Depth];
         private int retained;
         private byte[]? spare;
 
         internal void Clear()
         {
+            foreach(var entry in entries) entry.Image?.Release();
             Array.Clear(entries,0,entries.Length);
             retained = 0;
             spare = null;
         }
 
-        // The reader fully overwrites this exact-sized buffer before decoding.
-        // Never lend a live reference, even when a depth-one update would
-        // displace its own base. A failed decode leaves all revisions intact.
         internal byte[] Take(int length)
         {
             if (length <= 0 || length > DuelTransport.MaxReport) throw new InvalidDataException();
@@ -60,44 +172,61 @@ namespace Crossing
             return bytes != null && bytes.Length == length ? bytes : new byte[length];
         }
 
-        internal byte[]? Find(long revision) => Find(revision,out _);
+        internal byte[]? Find(long revision) => FindImage(revision,out _)?.Raw;
 
-        internal byte[]? Find(long revision, out int budget)
+        internal ReportImage? FindImage(long revision, out int budget)
         {
             budget = 0;
             if (revision <= 0) return null;
             ref var entry = ref entries[revision % Depth];
             if (entry.Revision != revision) return null;
             budget = entry.Budget;
-            return entry.Bytes;
+            return entry.Image;
         }
 
-        // Senders reuse the displaced slot for their next copy. Receivers
-        // can transfer ownership of an already validated independent buffer.
-        internal byte[] Retain(long revision, int length, byte[]? owned = null, int budget = 0)
+        private byte[]? Remove(int index)
         {
-            if (length <= 0 || length > DuelTransport.MaxReport || revision <= 0 ||
-                owned != null && owned.Length != length) throw new InvalidDataException();
-            ref var entry = ref entries[revision % Depth];
-            var displaced = entry.Bytes;
-            retained -= displaced?.Length ?? 0;
-            entry = default;
-            // The ring normally evicts one entry. A larger report can also
-            // displace older revisions before the negotiated depth is reached.
+            var image=entries[index].Image;
+            if(image==null) return null;
+            retained-=image.Length;
+            entries[index]=default;
+            image.Release();
+            return image.Raw;
+        }
+
+        private byte[]? MakeRoom(long revision,int length)
+        {
+            if (length <= 0 || length > DuelTransport.MaxReport || revision <= 0)
+                throw new InvalidDataException();
+            var displaced=Remove((int)(revision%Depth));
+            // Charge the full logical size even for shared bytes. The decoder
+            // holds independent arrays and must evict exactly the same bases.
             while (retained > DuelTransport.MaxReport - length)
             {
                 int oldest = -1;
                 for (int i = 0; i < Depth; i++)
-                    if (entries[i].Bytes != null && (oldest < 0 || entries[i].Revision < entries[oldest].Revision))
+                    if (entries[i].Image != null && (oldest < 0 || entries[i].Revision < entries[oldest].Revision))
                         oldest = i;
-                var retired = entries[oldest].Bytes!;
-                retained -= retired.Length;
-                entries[oldest] = default;
-                if (displaced == null || retired.Length == length) displaced = retired;
+                var retired = Remove(oldest);
+                if (displaced == null || retired?.Length == length) displaced = retired;
             }
+            retained+=length;
+            return displaced;
+        }
+
+        internal void Retain(long revision,ReportImage image,int budget)
+        {
+            MakeRoom(revision,image.Length);
+            entries[revision%Depth]=(revision,image.Retain(),budget);
+            spare=null;
+        }
+
+        internal byte[] Retain(long revision, int length, byte[]? owned = null, int budget = 0)
+        {
+            if (owned != null && owned.Length != length) throw new InvalidDataException();
+            var displaced=MakeRoom(revision,length);
             var bytes = owned ?? (displaced?.Length == length ? displaced : new byte[length]);
-            entry = (revision, bytes, budget);
-            retained += length;
+            entries[revision%Depth]=(revision,new ReportImage(bytes,length),budget);
             spare = owned != null && displaced != null && displaced.Length <= DuelTransport.MaxReport - retained
                 ? displaced : null;
             return bytes;
@@ -124,8 +253,16 @@ namespace Crossing
         private int session, viewer;
         private long last;
 
+        internal long ComparedBytes { get; private set; }
+        internal int ReusedBytes { get; private set; }
+
         internal MemoryStream Select(MemoryStream body, MemoryStream encoded, int epoch, int seat,
-            long revision, long acknowledged, bool replaceable)
+            long revision, long acknowledged, bool replaceable) =>
+            Select(new ReportImage(body.GetBuffer(),checked((int)body.Length)),encoded,epoch,seat,
+                revision,acknowledged,replaceable,body);
+
+        internal MemoryStream Select(ReportImage body, MemoryStream encoded, int epoch, int seat,
+            long revision, long acknowledged, bool replaceable, MemoryStream? raw=null)
         {
             if (body.Length <= 0 || body.Length > DuelTransport.MaxReport || epoch <= 0 || (uint)seat >= RidgeCapacity.Participants ||
                 revision <= last || last != 0 && (epoch != session || seat != viewer))
@@ -133,52 +270,67 @@ namespace Crossing
             session = epoch;
             viewer = seat;
             last = revision;
-
-            // Keep decisions, effects, final results and periodic anchors
-            // independent. Preserve the no-compression path for sparse updates
-            // of the same size. A resize must beat the actual new full report.
-            // A late acknowledgement may name a much smaller base than the
-            // latest independent report. Inherit only that base's budget.
+            ComparedBytes=ReusedBytes=0;
+            encoded.SetLength(0);
             int budget = 0;
             var prior = replaceable && revision % ReportPolicy.AnchorInterval != 0 &&
-                revision - acknowledged <= history.Depth ? history.Find(acknowledged,out budget) : null;
+                revision - acknowledged <= history.Depth ? history.FindImage(acknowledged,out budget) : null;
+            bool independentRaw = false;
             MemoryStream frame;
             if (prior != null && prior.Length == body.Length &&
                 WriteChanges(body,prior,revision,acknowledged,budget))
                 frame = patch;
             else
             {
-                frame = DuelTransport.Pack(body,encoded);
-                budget = policy.PatchBudget((int)frame.Length);
+                // A resized patch must beat the true independent wire price.
+                // Compress the existing pieces directly. Gather bytes only
+                // when the selected transmission itself must be raw.
+                bool compressed = DuelTransport.Pack(body,encoded);
+                budget = policy.PatchBudget(compressed ? (int)encoded.Length : body.Length);
                 if (prior != null && prior.Length != body.Length &&
                     WriteChanges(body,prior,revision,acknowledged,budget))
                     frame = patch;
+                else if (compressed) frame = encoded;
+                else
+                {
+                    independentRaw = true;
+                    frame = raw ?? encoded;
+                    if (raw == null) { encoded.SetLength(0); body.WriteTo(encoded); }
+                }
             }
 
-            // Unframed raw reports cannot be referenced. Do keep independent
-            // compressed frames even before their acknowledgements arrive.
-            if (policy.Percent == 0 || ReferenceEquals(frame,body)) history.Clear();
-            else body.GetBuffer().AsSpan(0,(int)body.Length).CopyTo(history.Retain(revision,(int)body.Length,budget:budget));
+            if (policy.Percent == 0 || independentRaw) history.Clear();
+            else if(body.Raw != null)
+                body.Raw.AsSpan(0,body.Length).CopyTo(history.Retain(revision,body.Length,budget:budget));
+            else history.Retain(revision,body,budget);
             return frame;
         }
 
-        // One insertion or removal accounts for the length difference. Choose
-        // the split maximizing unchanged bytes, then encode the remaining
-        // differences as ordinary sparse runs. Shifting the split by one byte
-        // trades a suffix comparison for a prefix comparison. Ties stay left.
-        private static int Split(ReadOnlySpan<byte> shorter, ReadOnlySpan<byte> longer)
+        // Same maximum-match split as the contiguous format. Walk three
+        // private ranges without expanding either generation to scratch.
+        private static int Split(ReportImage shorter, ReportImage longer)
         {
-            int extra = longer.Length - shorter.Length, best = 0, gain = 0, split = 0;
-            for (int i = 0; i < shorter.Length; i++)
+            var a=new ReportImage.Cursor(shorter,0);
+            var b=new ReportImage.Cursor(longer,0);
+            var c=new ReportImage.Cursor(longer,longer.Length-shorter.Length);
+            int best=0,gain=0,split=0,at=0;
+            while(at<shorter.Length)
             {
-                if (shorter[i] == longer[i]) gain++;
-                if (shorter[i] == longer[i+extra]) gain--;
-                if (gain > best) { best = gain; split = i+1; }
+                var x=a.Span; var y=b.Span; var z=c.Span;
+                int n=Math.Min(x.Length,Math.Min(y.Length,z.Length));
+                for(int i=0;i<n;i++)
+                {
+                    if(x[i]==y[i]) gain++;
+                    if(x[i]==z[i]) gain--;
+                    if(gain>best) { best=gain; split=at+i+1; }
+                }
+                at+=n;
+                a.Advance(n); b.Advance(n); c.Advance(n);
             }
             return split;
         }
 
-        private bool WriteChanges(MemoryStream body, byte[] prior, long revision, long reference, int budget)
+        private bool WriteChanges(ReportImage body, ReportImage prior, long revision, long reference, int budget)
         {
             patch.SetLength(0);
             using var output = new BinaryWriter(patch,Encoding.UTF8,true);
@@ -186,51 +338,76 @@ namespace Crossing
             output.Write(session);
             output.Write(viewer);
             output.Write(reference);
-            // The reconstructed report independently carries its absolute
-            // revision. Validate both byte lengths even if the base is lost.
             output.Write((int)(revision-reference));
-            int length = (int)body.Length;
+            int length = body.Length;
             output.Write(prior.Length);
             output.Write(length);
             long header = patch.Position;
             output.Write(0);
-            byte[] current = body.GetBuffer();
             int start = 0, shift = prior.Length - length;
             if (shift != 0)
             {
                 int growth = Math.Max(0,-shift);
                 if (patch.Length + sizeof(int) + growth >= budget) return false;
-                var target = current.AsSpan(0,length);
-                int split = shift < 0 ? Split(prior,target) : Split(target,prior);
+                // Count the two candidate alignments in the resize pass
+                // as well as the final comparison of unmatched pieces.
+                ComparedBytes+=2L*Math.Min(prior.Length,body.Length);
+                int split = shift < 0 ? Split(prior,body) : Split(body,prior);
                 output.Write(split);
-                output.Write(current,split,growth);
-                if (!Runs(output,prior,current,0,split,0,budget)) return false;
+                var insert=new ReportImage.Cursor(body,split);
+                for(int left=growth;left>0;)
+                {
+                    int n=Math.Min(left,insert.Span.Length);
+                    output.Write(insert.Span.Slice(0,n));
+                    insert.Advance(n);
+                    left-=n;
+                }
+                if (!Runs(output,prior,body,0,split,0,budget)) return false;
                 start = split + growth;
             }
-            if (!Runs(output,prior,current,start,length,shift,budget)) return false;
+            if (!Runs(output,prior,body,start,length,shift,budget)) return false;
             patch.Position=header;
             output.Write((int)(patch.Length-header-sizeof(int)));
             return patch.Length<budget;
         }
 
-        private bool Runs(BinaryWriter output, byte[] a, byte[] b, int i, int limit, int shift, int budget)
+        private bool Runs(BinaryWriter output, ReportImage prior, ReportImage body, int at, int limit, int shift, int budget)
         {
+            var left=new ReportImage.Cursor(prior,at+shift);
+            var right=new ReportImage.Cursor(body,at);
+            while (at<limit)
+            {
+                int size=Math.Min(limit-at,Math.Min(left.Span.Length,right.Span.Length));
+                if(left.Same(right)) ReusedBytes+=size;
+                else
+                {
+                    ComparedBytes+=size;
+                    if(!Differences(output,left.Span,right.Span,at,size,budget)) return false;
+                }
+                at+=size;
+                left.Advance(size);
+                right.Advance(size);
+            }
+            return true;
+        }
+
+        private bool Differences(BinaryWriter output, ReadOnlySpan<byte> a, ReadOnlySpan<byte> b, int origin, int limit, int budget)
+        {
+            int i=0;
             while (i<limit)
             {
-                if (a[i+shift]==b[i]) { i++; continue; }
+                if (a[i]==b[i]) { i++; continue; }
                 int start=i, last=i++;
-                // Bridge a short unchanged gap only if it costs less than
-                // opening another run. Never cross the inserted bytes.
                 while (i<limit && i-start<ushort.MaxValue && i-last<=Range)
                 {
-                    if (a[i+shift]!=b[i]) last=i;
+                    if (a[i]!=b[i]) last=i;
                     i++;
                 }
                 int count=last-start+1;
                 if (patch.Length+Range+count>=budget) return false;
-                output.Write(start);
+                output.Write(origin+start);
                 output.Write((ushort)count);
-                output.Write(b,start,count);
+                output.Write(b.Slice(start,count));
             }
             return true;
         }

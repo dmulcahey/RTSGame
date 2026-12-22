@@ -127,6 +127,8 @@ internal static partial class NetworkChecks
             Until(v => v.Winner == 1 - loser, "recorded result");
             var final = Views();
             RidgePair(final[0], final[1]);
+            // The terminal report is independent of compression and fsync.
+            Wait(()=>Files().Except(before).Any(),"recorded private publication");
             string path = Files().Except(before).Single();
             if (!OperatingSystem.IsWindows())
                 Require(File.GetUnixFileMode(path) == (UnixFileMode.UserRead | UnixFileMode.UserWrite), "public recording");

@@ -3,6 +3,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Crossing
 {
@@ -71,20 +73,23 @@ namespace Crossing
         internal readonly RidgeScaleSnapshot Scale;
         internal readonly int? Seed;
         internal readonly bool Staged;
-        private readonly bool packed;
+        private readonly bool packed,openingStaged;
+        private readonly byte[]? finalHash;
         private readonly int interval,frequency;
         public int StartTick => Marks[0].Tick;
         public MatchPosition End { get; }
 
         internal MatchTimeline(object identity,ArraySegment<MatchInput> entries,ArraySegment<MatchMark> marks,
             int tick,bool staged,int? seed,RidgeScaleSnapshot scale,MatchKnowledge knowledge,int snapshot,int fingerprint,
-            bool packed=false)
+            bool packed=false,bool? openingStaged=null,byte[]? finalHash=null)
         {
             source=identity;
             inputs=entries;
             Marks=marks;
             Staged=staged;
             this.packed=packed;
+            this.openingStaged=openingStaged??staged;
+            this.finalHash=finalHash;
             Seed=seed;
             Scale=scale;
             Knowledge=knowledge;
@@ -132,20 +137,21 @@ namespace Crossing
             return cursor;
         }
 
-        // Issue capture from a live publication. The owner may already
-        // be advancing. Materialize only the entries this reader can see.
+        // Only a displayed, unsealed issue prefix may lack a final digest.
+        // Manual saves and terminal exports carry the owner's exact digest.
         internal RecordedMatch Export()
         {
             var rows=packed ? MatchRecording.Snapshot(inputs) : inputs.ToArray();
-            var marks=Marks.ToArray();
-            var last=marks[marks.Length-1];
-            if(last.Tick!=End.Tick || last.Applied!=End.Applied)
+            var last=Marks[Marks.Count-1];
+            bool append=last.Tick!=End.Tick || last.Applied!=End.Applied;
+            var marks=new MatchMark[Marks.Count+(append ? 1 : 0)];
+            Marks.CopyTo(marks);
+            if(append)
             {
-                var hash=MatchRecording.Fingerprint(Open(End).VerifiedGame);
-                Array.Resize(ref marks,marks.Length+1);
+                var hash=finalHash??MatchRecording.Fingerprint(Open(End).VerifiedGame);
                 marks[marks.Length-1]=new MatchMark(End.Tick,End.Applied,hash,null);
             }
-            return new RecordedMatch(rows,marks,interval,frequency,Seed,Staged,Scale,Knowledge);
+            return new RecordedMatch(rows,marks,interval,frequency,Seed,openingStaged,Scale,Knowledge);
         }
     }
 
@@ -156,6 +162,190 @@ namespace Crossing
             (shown!=null ? shown.History : live?.Recording?.PublishTimeline()) ??
             throw new InvalidOperationException("Watch has no published recording.");
         public MatchPosition Position => cursor?.Position ?? History.End;
+
+        public MatchTimeline FreezeAfterBatch(MatchRecording owner,bool recover=false)
+        {
+            if(!owner.Records(live)) throw new InvalidOperationException("Foreign Watch history.");
+            try { DrainLive(); }
+            catch(Exception) when(recover) { return owner.LastValidPrefix(); }
+            return recover && owner.Error!=null ? owner.LastValidPrefix() : owner.Freeze();
+        }
+
+        // One cursor, a single running seek and at most one replacement.
+        // Only the desk changes these slots. The worker receives a bounded
+        // journal prefix, never the live match or a reference to this Watch.
+        private sealed class ReviewFrame
+        {
+            internal readonly MatchPosition Position;
+            internal readonly Duel.WorldGeneration World;
+            internal RidgeSeatStock SecondStock => World.SecondStock;
+            internal int Selected { get; private set; }
+            private readonly Lens lens;
+            internal ReviewFrame(MatchCursor reader,ReviewFrame? previous,bool continuous,int primary)
+            {
+                Position=reader.Position;
+                Selected=primary;
+                World=new Duel.WorldGeneration(reader.VerifiedGame,previous?.World,false,primary:primary);
+                // Only the desk calls Cut. A rolling read carries the selected
+                // lens forward while a discontinuous seek cuts all old cues.
+                lens=continuous ? previous!.lens : new Lens();
+            }
+            internal DuelView View(int pov)
+            {
+                var report=lens.Cut(World.View(pov),pov);
+                Selected=pov;
+                return report;
+            }
+        }
+
+        private sealed class ReviewReader
+        {
+            private readonly Func<IActorAllocator>? storage;
+            private MatchCursor? cursor;
+            internal ReviewFrame? Frame;
+            internal Exception? Error;
+            internal ReviewReader(Func<IActorAllocator>? storage) => this.storage=storage;
+            internal void Release()
+            {
+                var old=cursor;
+                cursor=null;
+                old?.Columns?.Dispose();
+            }
+            internal void Read(MatchTimeline history,MatchPosition target,MatchPosition? prior,int primary,CancellationToken token)
+            {
+                try
+                {
+                    token.ThrowIfCancellationRequested();
+                    cursor??=new MatchCursor(history,storage?.Invoke());
+                    cursor.Follow(history,target,prior,token);
+                    token.ThrowIfCancellationRequested();
+                    Frame=new ReviewFrame(cursor,Frame,prior.HasValue,primary);
+                    if(Frame.World.Winner!=RidgeOutcome.Playing) Release();
+                    Error=null;
+                }
+                catch(Exception e)
+                {
+                    // Observe even a discarded worker's fault. A failed
+                    // seek cannot substitute a half-advanced cursor.
+                    Error=e;
+                    Release();
+                }
+            }
+        }
+
+        private ReviewFrame? review;
+        private ReviewReader? reviewer;
+        private Func<IActorAllocator>? reviewStorage;
+        private Task? seeking;
+        private CancellationTokenSource? seekToken;
+        private (MatchTimeline History,MatchPosition Point)? waiting;
+        public bool CanReview => live!=null && !paused && (shown!=null ? shown.History is { Staged:false } :
+            live.CanWatch && !live.StagedSource && live.Recording!=null);
+        public bool Reviewing => review!=null;
+        public bool ReviewPending => waiting.HasValue || seekToken is { IsCancellationRequested:false };
+        public MatchPosition DisplayPosition => review?.Position??Position;
+        public int DisplayTick => review?.Position.Tick??Tick;
+        public int DisplayApplied => review?.Position.Applied??Applied;
+        public int DisplayWinner => review?.World.Winner??Winner;
+
+        // Independent storage for a disposable reader. Never attach the
+        // live writer's lease or allocator to the reconstruction worker.
+        public void ConfigureReview(Func<IActorAllocator> storage)
+        {
+            if(reviewer!=null || ReviewPending) throw new InvalidOperationException("Review owns its allocator.");
+            reviewStorage=storage??throw new ArgumentNullException(nameof(storage));
+        }
+
+        public int NextReviewTick(long elapsedMicros,ref long fraction)
+        {
+            if(!Reviewing) throw new InvalidOperationException("No historical display.");
+            if(elapsedMicros<0) throw new ArgumentOutOfRangeException(nameof(elapsedMicros));
+            if(fraction<0) throw new ArgumentOutOfRangeException(nameof(fraction));
+            long remaining=(Tick-DisplayTick)*TickCost;
+            // Bound accumulated debt by the published history. Keep the
+            // fractional clock through speed changes and an outstanding read.
+            fraction=Math.Min(remaining,Math.Min(fraction,remaining)+
+                Math.Min(elapsedMicros,remaining/(speed*Duel.Rate)+1)*speed*Duel.Rate);
+            if(ReviewPending) return DisplayTick;
+            int next=DisplayTick+(int)(fraction/TickCost);
+            fraction%=TickCost;
+            return next;
+        }
+
+        public void Rewind(int tick,int applied=-1,bool continuous=false)
+        {
+            if(!CanReview) throw new InvalidOperationException("Rewind requires a recorded live Watch.");
+            var history=History;
+            var point=history.At(tick,applied);
+            if(continuous && (review==null || ReviewPending || tick<DisplayTick || point.Applied<DisplayApplied))
+                throw new InvalidOperationException("Continuous review requires a published earlier position.");
+            if(seeking==null) StartReview(history,point,continuous ? review!.Position : null);
+            else
+            {
+                seekToken?.Cancel();
+                waiting=(history,point);
+            }
+        }
+
+        private void StartReview(MatchTimeline history,MatchPosition point,MatchPosition? prior=null)
+        {
+            var reader=reviewer??=new ReviewReader(reviewStorage);
+            var token=(seekToken=new CancellationTokenSource()).Token;
+            // Historical demand follows its selected audience without
+            // redirecting the concurrently advancing live producer.
+            int primary=review?.Selected??Volatile.Read(ref requested);
+            seeking=Task.Run(()=>reader.Read(history,point,prior,primary,token));
+        }
+
+        public bool PollReview()
+        {
+            if(seeking==null || !seeking.IsCompleted) return false;
+            bool discard=seekToken==null || seekToken.IsCancellationRequested;
+            seekToken?.Dispose();
+            seekToken=null;
+            var finished=seeking;
+            seeking=null;
+            finished.GetAwaiter().GetResult();
+            if(waiting is { } next)
+            {
+                waiting=null;
+                StartReview(next.History,next.Point);
+                return false;
+            }
+            if(discard) return false;
+            if(reviewer!.Error is Exception failure)
+                throw new InvalidOperationException("Could not reconstruct this Watch position.",failure);
+            review=reviewer.Frame!;
+            return true;
+        }
+
+        public void ReturnLive()
+        {
+            if(review!=null) lens.Invalidate();
+            review=null;
+            waiting=null;
+            // Keep the slot occupied until the worker retires. A repeated
+            // scrub/return sequence can never accumulate abandoned jobs.
+            if(reviewer==null) return;
+            seekToken?.Cancel();
+            var reader=reviewer;
+            reviewer=null;
+            var prior=seeking;
+            seeking=Task.Run(async ()=>
+            {
+                try { if(prior!=null) await prior.ConfigureAwait(false); }
+                finally { reader.Release(); }
+            });
+        }
+
+        // Final ownership barrier for the native allocator on desk teardown.
+        // Ordinary switches use ReturnLive and never wait for the worker.
+        public void DrainReview()
+        {
+            ReturnLive();
+            seeking?.GetAwaiter().GetResult();
+            PollReview();
+        }
     }
 
     // Position is (simulation tick, number of consumed records). Tick alone
@@ -199,7 +389,7 @@ namespace Crossing
             Staged = stagedAtStart || inputs.Any(i => i.Origin == InputOrigin.Fixture);
             Timeline=new MatchTimeline(new object(),new ArraySegment<MatchInput>(Inputs),
                 new ArraySegment<MatchMark>(Marks),EndTick,Staged,Seed,Scale,knowledge??new MatchKnowledge(),
-                SnapshotEvery,FingerprintEvery);
+                SnapshotEvery,FingerprintEvery,openingStaged:StagedAtStart);
         }
 
         public int Position(int tick, bool beforeOrders = false) => Timeline.Position(tick,beforeOrders);
@@ -220,16 +410,18 @@ namespace Crossing
 
     public sealed class MatchCursor
     {
-        private readonly MatchTimeline match;
+        private MatchTimeline match;
         private int nextMark;
         private bool ready;
         private Duel game = null!;
+        private readonly IActorAllocator? storage;
         internal Duel.ActorLease? Columns { get; set; }
 
         private void Install(Duel replacement)
         {
             RestoredWorlds++;
-            Columns?.Replace(replacement);
+            if(Columns!=null) Columns.Replace(replacement);
+            else if(storage!=null) Columns=replacement.OwnActorColumns(storage);
             game=replacement;
         }
         internal int RestoredWorlds { get; private set; }
@@ -242,14 +434,31 @@ namespace Crossing
         internal Duel VerifiedGame => ready ? game : throw new InvalidDataException("Seek a valid replay position.");
 
         internal MatchCursor(RecordedMatch source) : this(source.Timeline) { }
-        internal MatchCursor(MatchTimeline source) => match = source;
+        internal MatchCursor(MatchTimeline source,IActorAllocator? storage=null)
+        { match=source; this.storage=storage; }
         public MatchPosition Position => match.Stamp(VerifiedGame.Tick,Applied);
         private readonly RidgeWatch.Reports reports=new RidgeWatch.Reports();
         public DuelView Observe(int pov) => reports.Read(VerifiedGame,pov);
 
         public void Seek(int tick, int applied = -1) => Seek(match.At(tick,applied));
 
-        public void Seek(MatchPosition point)
+        // Only a growing publication of this same journal may replace
+        // the cursor source. Later commands at the same tick remain distinct.
+        internal void Follow(MatchTimeline publication,MatchPosition point,MatchPosition? prior,CancellationToken token)
+        {
+            publication.Check(match.End);
+            match=publication;
+            if(prior.HasValue)
+            {
+                match.Check(point);
+                if(!ready || Tick!=prior.Value.Tick || Applied!=prior.Value.Applied) Seek(prior.Value,token);
+                Advance(point.Tick,point.Applied,token);
+            }
+            else Seek(point,token);
+        }
+
+        public void Seek(MatchPosition point) => Seek(point,default);
+        private void Seek(MatchPosition point,CancellationToken token)
         {
             match.Check(point);
             int tick=point.Tick,applied=point.Applied;
@@ -262,11 +471,11 @@ namespace Crossing
                 else right=mid;
             }
             while(mark>0 && match.Marks[mark].State==null) --mark;
-            if (!ready || tick < Tick || applied < Applied || match.Marks[mark].Tick > Tick) Restore(mark);
-            Advance(tick, applied);
+            if (!ready || tick < Tick || applied < Applied || match.Marks[mark].Tick > Tick) Restore(mark,token);
+            Advance(tick, applied,token);
         }
 
-        private void Restore(int at)
+        private void Restore(int at,CancellationToken token=default)
         {
             var mark = match.Marks[at];
             var snapshot=match.Knowledge.At(at);
@@ -281,7 +490,7 @@ namespace Crossing
                     --start;
                 if(!ready || Tick>mark.Tick || Applied>mark.Applied || match.Marks[start].Tick>Tick)
                     LoadCheckpoint(start,basis);
-                Advance(mark.Tick,mark.Applied);
+                Advance(mark.Tick,mark.Applied,token);
                 // Advance verified both canonical state and checkpoint bytes.
                 // Keep that exact world, its knowledge and its next mark.
                 RestoredTick=mark.Tick;
@@ -326,15 +535,16 @@ namespace Crossing
             }
         }
 
-        internal void Advance(int tick, int applied)
+        internal void Advance(int tick, int applied,CancellationToken token=default)
         {
-            if (!ready) Restore(0);
+            if (!ready) Restore(0,token);
             // A failing command or fingerprint may already have advanced Tick
             // and Applied. Never reuse that position on a retry, even for a
             // request whose target now happens to match both counters.
             ready = false;
             while (Tick < tick || Applied < applied)
             {
+                token.ThrowIfCancellationRequested();
                 if (Applied < applied && match.InputTick(Applied) == Tick)
                 {
                     var item = match.Input(Applied);

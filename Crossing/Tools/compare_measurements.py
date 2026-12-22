@@ -492,6 +492,7 @@ def live_walkers(folder, result, snapshots, pacing):
     markers = ("Session", "Sequence")
     fields = (*counters, *markers)
     previous = dict.fromkeys(fields, 0)
+    previous_storage = None
     measured = []
     require(len(snapshots) == len(pacing) + 1 and pacing, "Incomplete walker measurements")
     for i, saved in enumerate(snapshots):
@@ -528,6 +529,7 @@ def live_walkers(folder, result, snapshots, pacing):
         if i == 0:
             # May include startup rendering before frames.csv begins.
             warmup = previous
+            previous_storage = row
             continue
         sample = pacing[i-1]
         require(sample["cycle"] == i and frames + delta["Busy"] <= sample["actorPolls"] and
@@ -535,9 +537,11 @@ def live_walkers(folder, result, snapshots, pacing):
         # A flat snapshot is only unambiguous when every measured view is
         # empty. Contacts alone cannot identify which actors were eligible.
         require(frames or not sample["actorPolls"], f"Missing measured walker activation in cycle {i}")
+        storage = watch_graphics.residency(row, previous_storage)
+        previous_storage = row
         attempts = frames + delta["Busy"]
         measured.append(dict(cycle=i, path="active" if frames else "no-contacts", **pick(delta, counters),
-                             lastSubmission=pick(row, markers) if frames else None,
+                             lastSubmission=pick(row, markers) if frames else None, residency=storage,
                              busyFraction=delta["Busy"]/attempts if attempts else None))
     return warmup, measured
 

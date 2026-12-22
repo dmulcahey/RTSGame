@@ -354,6 +354,57 @@ namespace Crossing
             }
         }
 
+        internal static void HistoryHost(string host)
+        {
+            // Use a real deployment with a second automatic volley. The
+            // checks worker and the server independently reconstruct it.
+            const int seats=RidgeCapacity.Participants,active=2*RidgeCandidateKernel.Width*seats;
+            var history=ActiveRoster(active,seats,2,crossfire:true);
+            var bytes=history.Encode();
+            var end=history.Fork(history.EndTick);
+            using var receipt=new MemoryStream();
+            using(var writer=new BinaryWriter(receipt,System.Text.Encoding.UTF8,true))
+            {
+                writer.Write(System.Security.Cryptography.SHA256.HashData(bytes));
+                writer.Write(history.EndTick);
+                writer.Write(history.InputCount);
+                writer.Write(Convert.FromHexString(history.FinalFingerprint));
+                writer.Write(seats);
+                for(int seat=0;seat<seats;seat++)
+                    writer.Write(System.Security.Cryptography.SHA256.HashData(SeatPacket(end.View(seat))));
+            }
+            void Check(bool valid)
+            {
+                using var child=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName=host,UseShellExecute=false,CreateNoWindow=true,ArgumentList={"--verify-history"},
+                    RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true
+                }) ?? throw new IOException("Missing native history worker.");
+                try
+                {
+                    var error=child.StandardError.ReadToEndAsync();
+                    using var result=new MemoryStream();
+                    var output=child.StandardOutput.BaseStream.CopyToAsync(result);
+                    using(var input=new BinaryWriter(child.StandardInput.BaseStream))
+                    {
+                        input.Write(bytes.Length);
+                        input.Write(bytes);
+                    }
+                    if(!child.WaitForExit(30000)) throw new TimeoutException("Native history verifier did not exit.");
+                    output.GetAwaiter().GetResult();
+                    string detail=error.GetAwaiter().GetResult();
+                    Require(child.ExitCode==(valid ? 0 : 3) && (valid ?
+                        receipt.ToArray().SequenceEqual(result.ToArray()) : result.Length==0),
+                        $"Native history mismatch valid={valid}, exit={child.ExitCode}, size={result.Length}. {detail}");
+                }
+                finally { if(!child.HasExited) child.Kill(true); }
+            }
+            Check(true);
+            bytes[^1]^=1;
+            Check(false);
+            Console.WriteLine($"PASS Native history, {seats} private packets and corrupt recording rejection.");
+        }
+
         internal static void ActiveRosterChecks()
         {
             const int active=100,ticks=2;

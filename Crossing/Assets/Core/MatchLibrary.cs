@@ -142,7 +142,7 @@ namespace Crossing
                 end.Winner, end.Solo, end.CanWatch, draft, end.SeatCount, end.Participants.Paired);
         }
 
-        private static byte[] Header(MatchEntry entry, byte[] body, RecordedMatch match)
+        private static byte[] Header(MatchEntry entry, RecordedMatch.ArchiveBuffer body, RecordedMatch match)
         {
             using var buffer = new MemoryStream();
             using var writer = new BinaryWriter(buffer);
@@ -160,8 +160,8 @@ namespace Crossing
             if (!entry.Paired) writer.Write(entry.SeatCount);
             writer.Write(new Guid(entry.Id).ToByteArray());
             writer.Write(entry.CreatedUtc.Ticks);
-            writer.Write(body.Length);
-            writer.Write(MatchRecording.Fingerprint(body));
+            writer.Write((int)body.Length);
+            writer.Write(body.Digest());
             writer.Write((byte)entry.West);
             writer.Write(entry.Solo);
             writer.Write(entry.CanWatchAll);
@@ -333,6 +333,9 @@ namespace Crossing
         private static extern int CrossingPrivatePublish(string pending,string path);
 #endif
 
+        public MatchEntry Store(string title,MatchTimeline frozen,IReadOnlyList<PlanRow>? draft=null) =>
+            Store(title,(frozen??throw new ArgumentNullException(nameof(frozen))).Export(),draft);
+
         public MatchEntry Store(string title, RecordedMatch match, IReadOnlyList<PlanRow>? draft = null)
         {
             if (match == null) throw new ArgumentNullException(nameof(match));
@@ -346,7 +349,8 @@ namespace Crossing
                     MatchStream.Check(Duel.InspectCheckpoint(mark.State, scale, null, opening, out opening) == match.StateVersion,
                         "Incompatible checkpoint in match.");
             var entry = Describe(Guid.NewGuid().ToString("N"), title, DateTime.UtcNow, match, draft);
-            byte[] body = match.Encode(), header = Header(entry, body, match);
+            using var body=match.Compress();
+            byte[] header=Header(entry,body,match);
             var directory = new DirectoryInfo(Folder);
             if (!Exists(directory))
             {
@@ -359,7 +363,7 @@ namespace Crossing
                 writer.Write(header.Length);
                 writer.Write(header);
                 writer.Write(MatchRecording.Fingerprint(header));
-                writer.Write(body);
+                body.Drain(writer);
             });
             return entry;
         }

@@ -336,10 +336,11 @@ def bind(folder, request_path, source, player, root, player_hash):
     require(player.is_file(), 'Build the disposable diagnostics player')
     require(valid_hash(player_hash), 'Missing diagnostic player identity')
     receipt = root / 'AtlasInspection/staged.json'
-    from Atlas.inspection.stage import WATCH_SOURCES
+    from Atlas.inspection.stage import LOD_HOOKS, watch_paths
     require(receipt.is_file(), 'Stage the Watch inspection overlay before building diagnostics')
     overlays = json.loads(read(receipt), object_pairs_hook=unique)
-    missing = {'Assets/'+source for source in WATCH_SOURCES} - overlays.keys()
+    lod = any('Assets/'+hook in overlays for hook in LOD_HOOKS)
+    missing = watch_paths(lod) - overlays.keys()
     require(not missing, f'Incomplete Watch overlay. Missing {sorted(missing)}')
     for path, digest in overlays.items():
         candidate = root / 'Crossing' / path

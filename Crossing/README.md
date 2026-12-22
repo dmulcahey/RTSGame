@@ -127,6 +127,8 @@ For a human match, both players need the same build and native helper. DL30 chec
 
 Choose the board and western faction, then **Watch AI vs AI**. Press **1** for the unrestricted view, **2** for AI A or **3** for AI B. Each opponent has to discover the enemy for itself. Previously observed ground does not tell you whether an enemy is still there. Switch to full vision to compare the two armies. Switching views preserves the same patch of ground, even in fog. Click a base button or press **4** for the western base and **5** for the eastern base. Each AI view permits only its own base shortcut.
 
+In a match with more than two seats, use **All** or choose a seat on the view bar. Choose **Review match** to look back while the live simulation continues. Drag the timeline or use **Back** and **Step** to move one tick at a time. **Play** and **Pause** control the review. Choose **Return to live** to rejoin the action and capture a live issue. If the match has finished, choose **Go to end**.
+
 Drag the speed slider or click its minus and plus controls for tenths from 1.0× through 8.0×. Actual playback speed depends on the machine. Only the rate of advancing fixed simulation ticks changes. Press Home to frame the battlefield or Esc to return to setup. To report a slowdown or an unexpected move, [capture the current view](#capture-a-problem-or-make-a-test) while the match is running.
 
 ### Save and replay a match

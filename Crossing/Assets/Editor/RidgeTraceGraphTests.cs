@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Runtime.InteropServices;
+using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
@@ -27,7 +28,7 @@ namespace Crossing.Editor
         }
 
         private static void VerifyBoth(RidgeTraceGraph graph, RidgeTraceParticles particles,
-                                       RidgeTraceSample[] input, int count, Bounds bounds)
+                                       NativeArray<RidgeTraceSample> input, int count, Bounds bounds)
         {
             graph.Present(input, count, bounds);
             particles.Present(input, count, bounds);
@@ -62,7 +63,7 @@ namespace Crossing.Editor
 
         private static void CheckPublisher(RidgeTraceGraph graph, RidgeTraceParticles particles)
         {
-            var live = new RidgeEffects.TracePool(true);
+            using var live = new RidgeEffects.TracePool(true);
             using var batch = new RidgeEffects.TraceBatch();
             var gun = new RidgeEffects.Gun(true,Hull.Heavy);
             var shot = new BattleEvent { Source=0, Target=12, Serial=99, Tick=50, Damage=17 };
@@ -125,23 +126,24 @@ namespace Crossing.Editor
                 using var particles = new RidgeTraceParticles(parent.transform, RidgeEffects.TracePool.BatchLimit);
                 Require(graph.Ready && particles.Ready, "supported graph and particles");
                 CheckPublisher(graph, particles);
-                var samples = new RidgeTraceSample[RidgeEffects.TracePool.BatchLimit];
+                using var samples = new NativeArray<RidgeTraceSample>(RidgeEffects.TracePool.BatchLimit, Allocator.Temp);
+                var rows = samples.AsSpan();
                 for (int i = 0; i < samples.Length; ++i)
-                    samples[i] = Sample(i+1, i % 2 == 0 ? 1 : -1, i % 2 == 0 ? Hull.Cutter : Hull.Heavy, i % 2 != 0);
+                    rows[i] = Sample(i+1, i % 2 == 0 ? 1 : -1, i % 2 == 0 ? Hull.Cutter : Hull.Heavy, i % 2 != 0);
                 var bounds = new Bounds(Vector3.zero,new Vector3(5,3,1));
                 VerifyBoth(graph, particles, samples, 0, default);
                 VerifyBoth(graph, particles, samples, samples.Length, bounds);
                 VerifyBoth(graph, particles, samples, 2, bounds);
-                samples[0].Duration *= .5f;
+                rows[0].Duration *= .5f;
                 VerifyBoth(graph, particles, samples, 2, bounds);
                 // Simulate loss of contact with sample zero. The rejected suffix
                 // deliberately contains live private records, never uploaded.
-                samples[0] = samples[1];
+                rows[0] = rows[1];
                 var single = new Bounds(Vector3.down,new Vector3(5,.5f,.5f));
                 VerifyBoth(graph, particles, samples, 1, single);
-                samples[0] = Sample(701,-1,Hull.Patrol,false);
+                rows[0] = Sample(701,-1,Hull.Patrol,false);
                 VerifyBoth(graph, particles, samples, 1, single);
-                samples[0].Duration = 0;
+                rows[0].Duration = 0;
                 foreach (var sink in new RidgeTraceSink[] { graph, particles })
                 {
                     bool rejected = false;
@@ -149,7 +151,7 @@ namespace Crossing.Editor
                     Require(rejected && sink.Count == 0, "expired record clears");
                 }
                 VerifyBoth(graph, particles, samples, 0, default);
-                samples[0] = Sample(702,1,Hull.Tower,true);
+                rows[0] = Sample(702,1,Hull.Tower,true);
                 VerifyBoth(graph, particles, samples, 1, bounds);
                 VerifyBoth(graph, particles, samples, 0, default);
                 Require(!graph.Effect!.gameObject.activeInHierarchy && !particles.System!.gameObject.activeInHierarchy, "switch");

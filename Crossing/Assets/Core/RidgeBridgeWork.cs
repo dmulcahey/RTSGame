@@ -28,15 +28,18 @@ namespace Crossing
         // A known, permanent footing can supersede a proposal. Temporary
         // occupation is checked separately at the actual handoff, never by
         // querying the opponent's intentions on order submission.
-        private bool ConflictingBridge(RidgeMap map,Unit u)
+        private bool ConflictingBridge(RidgeMap map,Unit u) =>
+            ConflictingBridge(map,u.Span,u.SpanSite,u.SpanFarY);
+
+        private static bool ConflictingBridge(RidgeMap map,int span,int site,int far)
         {
-            if(!map.FreeSpans) return RidgeBridgePermit.Unavailable(map,u.Span,u.SpanSite,u.SpanSite);
-            if(map.Open(u.Span)) return true;
-            if((map.BuiltMask&(1<<u.Span))!=0)
-                return map.SpanNearY(u.Span)!=u.SpanSite || map.SpanFarY(u.Span)!=u.SpanFarY;
+            if(!map.FreeSpans) return RidgeBridgePermit.Unavailable(map,span,site,site);
+            if(map.Open(span)) return true;
+            if((map.BuiltMask&(1<<span))!=0)
+                return map.SpanNearY(span)!=site || map.SpanFarY(span)!=far;
             for(int i=2;i<map.SpanCount;i++)
                 if((map.BuiltMask&(1<<i))!=0 &&
-                    RidgeMap.DecksOverlap(u.SpanSite,u.SpanFarY,map.SpanNearY(i),map.SpanFarY(i))) return true;
+                    RidgeMap.DecksOverlap(site,far,map.SpanNearY(i),map.SpanFarY(i))) return true;
             return false;
         }
 

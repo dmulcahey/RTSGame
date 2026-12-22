@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.VFX;
@@ -26,7 +27,7 @@ namespace Crossing
             return new Vector4(tint.r, tint.g, tint.b, gun.Duration);
         }
 
-        partial void PresentTraceAlternatives(RidgeTraceSample[] authorized, int count, Bounds worldBounds, ref bool submitted)
+        partial void PresentTraceAlternatives(NativeArray<RidgeTraceSample> authorized, int count, Bounds worldBounds, ref bool submitted)
         {
             if (!selectedTraceAlternative)
             {
@@ -92,18 +93,19 @@ namespace Crossing
                 }
         }
 
-        internal void Present(RidgeTraceSample[] authorized, int count, Bounds worldBounds)
+        internal void Present(NativeArray<RidgeTraceSample> authorized, int count, Bounds worldBounds)
         {
             if (!Ready) return;
             if (count == 0) { Clear(); return; }
-            if (authorized == null || (uint)count > (uint)Capacity || count > authorized.Length)
+            if (!authorized.IsCreated || (uint)count > (uint)Capacity || count > authorized.Length)
             {
                 Clear();
                 throw new ArgumentOutOfRangeException(nameof(count));
             }
+            var rows = authorized.AsReadOnlySpan();
             for (int i = 0; i < count; i++)
             {
-                ref readonly var sample = ref authorized[i];
+                ref readonly var sample = ref rows[i];
                 if (!(sample.Width > 0 && sample.Duration > 0 && sample.Profile < Profiles.Length &&
                       Profiles[sample.Profile].w > 0 && worldBounds.Contains(sample.Start) && worldBounds.Contains(sample.End) &&
                       (sample.End - sample.Start).sqrMagnitude > 0 && sample.Width < float.PositiveInfinity &&
@@ -127,7 +129,7 @@ namespace Crossing
             WorldBounds = default;
         }
 
-        protected abstract void Apply(RidgeTraceSample[] authorized, int count, Bounds worldBounds);
+        protected abstract void Apply(NativeArray<RidgeTraceSample> authorized, int count, Bounds worldBounds);
         protected abstract void Reset();
         protected abstract void Release();
 
@@ -156,7 +158,7 @@ namespace Crossing
         private readonly int traces = Shader.PropertyToID("Traces"), profiles = Shader.PropertyToID("Profiles"),
             countId = Shader.PropertyToID("TraceCount"), center = Shader.PropertyToID("TraceCenter"),
             size = Shader.PropertyToID("TraceSize");
-        private readonly RidgeTraceSample[] empty;
+        private NativeArray<RidgeTraceSample> empty;
         private readonly GraphicsBuffer? profileData;
         private bool capacityVerified;
         internal GraphicsBuffer? Samples { get; }
@@ -164,7 +166,6 @@ namespace Crossing
 
         internal RidgeTraceGraph(Transform parent, int capacity) : base(parent, capacity, "Ridge | trace graph")
         {
-            empty = new RidgeTraceSample[capacity];
             if (!SystemInfo.supportsComputeShaders || SystemInfo.maxComputeBufferInputsVertex == 0 ||
                 QualitySettings.activeColorSpace != ColorSpace.Linear || Marshal.SizeOf<RidgeTraceSample>() != 48) return;
             var asset = Resources.Load<VisualEffectAsset>("RidgeTrace");
@@ -175,6 +176,7 @@ namespace Crossing
                 !Effect.HasFloat("TraceSlots") || !Effect.HasFloat(countId) || !Effect.HasVector3(center) || !Effect.HasVector3(size)) return;
             try
             {
+                empty = new NativeArray<RidgeTraceSample>(capacity, Allocator.Persistent);
                 Samples = new GraphicsBuffer(GraphicsBuffer.Target.Structured, capacity, Marshal.SizeOf<RidgeTraceSample>());
                 profileData = new GraphicsBuffer(GraphicsBuffer.Target.Structured, Profiles.Length, 16);
                 Samples.SetData(empty);
@@ -216,7 +218,7 @@ namespace Crossing
             capacityVerified = true;
         }
 
-        protected override void Apply(RidgeTraceSample[] authorized, int count, Bounds worldBounds)
+        protected override void Apply(NativeArray<RidgeTraceSample> authorized, int count, Bounds worldBounds)
         {
             // An inactive or newly enabled component may not have a live system yet.
             if (!capacityVerified && Owner.activeSelf && Effect!.aliveParticleCount > 0) VerifyCapacity();
@@ -244,6 +246,7 @@ namespace Crossing
             if (Effect) Effect!.visualEffectAsset = null;
             Samples?.Dispose();
             profileData?.Dispose();
+            if (empty.IsCreated) empty.Dispose();
         }
     }
 
@@ -288,11 +291,12 @@ namespace Crossing
             Ready = true;
         }
 
-        protected override void Apply(RidgeTraceSample[] authorized, int count, Bounds worldBounds)
+        protected override void Apply(NativeArray<RidgeTraceSample> authorized, int count, Bounds worldBounds)
         {
+            var rows = authorized.AsReadOnlySpan();
             for (int i = 0; i < count; ++i)
             {
-                ref readonly var s = ref authorized[i];
+                ref readonly var s = ref rows[i];
                 Vector4 p = Profiles[s.Profile];
                 Vector3 ray = s.End - s.Start;
                 Vector3 facing = lens == null ? Vector3.forward :

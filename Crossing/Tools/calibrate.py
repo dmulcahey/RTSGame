@@ -99,7 +99,7 @@ def output_root(path, create=False):
     return path.resolve()
 
 
-def prepare(module, plan, root, level, repeat):
+def prepare(module, plan, root, level, repeat, retain):
     group = root / f'level-{level}' / f'repeat-{repeat}'
     group.mkdir(parents=True)
     projects = {}
@@ -110,6 +110,7 @@ def prepare(module, plan, root, level, repeat):
         project, argv, overrides = module.command(plan['resource'], index, output)
         require(project.is_absolute() and project.is_dir() and project.resolve() == project,
                 'Expected a canonical project directory')
+        retain(project)
         # Also catch case-insensitive aliases, symlinks and nested writers.
         keys = [(st.st_dev, st.st_ino) for st in (p.stat() for p in (project, *project.parents))]
         require(all(other == index or (keys[0] not in prior and prior[0] not in keys)
@@ -234,8 +235,8 @@ def evidence(module, plan, root, job):
     return record
 
 
-def measure(module, plan, root, level, repeat):
-    batch = list(prepare(module, plan, root, level, repeat))
+def measure(module, plan, root, level, repeat, retain):
+    batch = list(prepare(module, plan, root, level, repeat, retain))
     ready = time.monotonic()
     with isolation.calibration(plan['resource'], level, wait=plan['wait'], workers=plan['workers']):
         queued = time.monotonic() - ready
@@ -391,6 +392,13 @@ def assess(plan, runs):
 
 
 def trial(path, out, **options):
+    with isolation.producers('calibration-driver') as (retain, owner):
+        report = _trial(path, out, retain, **options)
+        owner['result'] = int(any(not row['matched'] for row in report['levels']))
+        return report
+
+
+def _trial(path, out, retain, **options):
     hardware = isolation.hardware()
     plan = controls(hardware, **options)
     module = adapter(path)
@@ -401,7 +409,7 @@ def trial(path, out, **options):
     started = time.monotonic()
     for level in plan['levels']:
         for repeat in range(plan['repeats']):
-            run = measure(module, plan, root, level, repeat)
+            run = measure(module, plan, root, level, repeat, retain)
             report['runs'].append(run)
             report.update(assess(plan, report['runs']), elapsed_s=time.monotonic() - started)
             # Keep usable diagnostics after an interrupted experiment, never a

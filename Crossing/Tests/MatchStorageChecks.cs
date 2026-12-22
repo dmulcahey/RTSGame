@@ -12,7 +12,8 @@ namespace Crossing
         // Same private request frame as DuelSession. Exercise the production
         // reader, freeze, writer, owner replies and teardown without a socket
         // or changing another test's console or filesystem settings.
-        private static BinaryReader SaveRequest(string root, string? title, long through = 0, int tick = 1, int revision = 0)
+        private static BinaryReader SaveRequest(string root, string? title, long through = 0, int tick = 1, int revision = 0,
+            params string[] following)
         {
             using var bytes = new MemoryStream();
             using var writer = new BinaryWriter(bytes);
@@ -26,16 +27,28 @@ namespace Crossing
             writer.Write(through);
             if (title == null) { writer.Write(tick); writer.Write(revision); }
             else { writer.Write(title); writer.Write(PlanRow.Encode(null)); }
+            foreach(string name in following)
+            {
+                writer.Write(DuelSession.SaveRequest);
+                // A worker may free its channel slot before it reaches
+                // disk. Only the order fence controls the next admission.
+                writer.Write(checked(++through));
+                writer.Write(name);
+                writer.Write(PlanRow.Encode(null));
+            }
             return new BinaryReader(new MemoryStream(bytes.ToArray(), false));
         }
 
         private sealed class SaveReply : StringWriter
         {
             internal volatile bool Received;
+            private int replies;
+            internal int Count => Volatile.Read(ref replies);
             public override void WriteLine(string? value)
             {
                 base.WriteLine(value);
                 Received = true;
+                Interlocked.Increment(ref replies);
             }
         }
 
@@ -47,6 +60,112 @@ namespace Crossing
             Require(game.Apply(0,Ready) && game.Apply(1,Ready), "Unable to start recorded solo game");
             game.Step();
         }
+
+        internal static void ArchiveAsyncChecks()=>Scenario.Isolated(()=>
+        {
+            ReviewPressure();
+            var bytes=new byte[2*RecordedMatch.ArchiveBuffer.PageSize+3];
+            for(int i=0;i<bytes.Length;i++) bytes[i]=(byte)(i*17);
+            using(var pages=new RecordedMatch.ArchiveBuffer())
+            using(var sink=new MemoryStream())
+            using(var writer=new BinaryWriter(sink))
+            {
+                int split=RecordedMatch.ArchiveBuffer.PageSize-1;
+                pages.Write(bytes,0,split);
+                pages.Write(bytes,split,bytes.Length-split);
+                pages.Drain(writer);
+                Require(pages.Length==bytes.Length && pages.Digest().SequenceEqual(MatchRecording.Fingerprint(bytes)) &&
+                    bytes.SequenceEqual(sink.ToArray()),"Pooled archive crossed a page or drained stale bytes");
+                pages.Dispose();
+                bool closed=false;
+                try { pages.Drain(writer); }
+                catch(ObjectDisposedException) { closed=true; }
+                Require(closed,"Reused returned archive buffers");
+            }
+
+            var temp=Directory.CreateTempSubdirectory("crossing-handoff-");
+            try
+            {
+                string folder=PhysicalFolder(temp);
+                var game=StorageGame();
+                using var journal=game.Record(2,1,watch:true);
+                OpenStorageGame(game);
+                using var request=SaveRequest(folder,"Low",following:new[]{"Second","Third"});
+                using var reply=new SaveReply();
+                using var entered=new ManualResetEventSlim();
+                using var resume=new ManualResetEventSlim();
+                var timeout=TimeSpan.FromSeconds(15);
+                int calls=0,simulation=Environment.CurrentManagedThreadId;
+                long? Hold(string _)
+                {
+                    if(simulation==Environment.CurrentManagedThreadId) throw new InvalidOperationException("Archive ran on the clock");
+                    int write=Interlocked.Increment(ref calls);
+                    entered.Set();
+                    if(!resume.Wait(timeout)) throw new TimeoutException("Held archive");
+                    return write==1 ? 0 : long.MaxValue;
+                }
+                var owner=new HostLibrary(true,request,reply,new StringWriter(),Hold);
+                byte[] second;
+                try
+                {
+                    owner.Observe(journal);
+                    bool Until(long received,Func<bool> done)=>
+                        SpinWait.SpinUntil(()=>{ owner.Poll(game,received); return done(); },timeout);
+                    Require(Until(0,()=>entered.IsSet),"First archive never entered");
+                    Require(owner.WaitingWrites==0,"A save crossed the next order fence");
+                    game.Step();
+                    Require(Until(1,()=>owner.WaitingWrites==1),"No queued archive behind a stalled disk");
+                    var pinned=journal.Capture();
+                    second=pinned.BufferedArchive(out _);
+                    Require(pinned.Encode().SequenceEqual(second),"Queued save disagrees with the archive byte oracle");
+                    game.Step();
+                    for(int i=0;i<64;i++) owner.Poll(game,2);
+                    Require(calls==1 && reply.Count==0 && owner.WaitingWrites==1 && game.Tick==3,
+                        "Archive pressure overcommitted, blocked or produced an out-of-order reply");
+                    resume.Set();
+                    Require(Until(2,()=>reply.Count==3),"Lost a pending save on recovery");
+                }
+                finally { resume.Set(); owner.Dispose(); }
+                var library=owner.Library;
+                var entries=library.List();
+                var replies=reply.ToString().Split(Environment.NewLine,StringSplitOptions.RemoveEmptyEntries);
+                Require(replies.SequenceEqual(new[]{"SPACE","SAVED","SAVED"}),
+                    $"Unexpected save replies [{string.Join(",",replies)}] after {calls} writes");
+                Require(entries.Length==2 && entries.Any(e=>e.Title=="Second") && entries.Any(e=>e.Title=="Third"),
+                    $"Unexpected saved slots [{string.Join(",",entries.Select(e=>e.Title))}]");
+                var queued=library.Read(entries.Single(e=>e.Title=="Second").Id);
+                var later=library.Read(entries.Single(e=>e.Title=="Third").Id);
+                Require(queued.EndTick==2 && later.EndTick==game.Tick,
+                    $"Wrong save cuts. Queued tick {queued.EndTick}, later tick {later.EndTick}, live tick {game.Tick}");
+                Require(queued.Encode().SequenceEqual(second),
+                    $"Queued archive changed at tick {queued.EndTick}, operation {queued.InputCount}");
+
+                var completed=StorageGame();
+                entered.Reset();
+                resume.Reset();
+                string root=Path.Combine(folder,"developer");
+                using(var capture=new HostRecordings(root,completed,null,Hold))
+                {
+                    try
+                    {
+                        OpenStorageGame(completed);
+                        Order(completed,0,Maneuver.Concede,0);
+                        capture.Seal();
+                        capture.Seal();
+                        Require(entered.Wait(timeout) && completed.Recording==null &&
+                            completed.View(0).Winner==1 && calls==4,
+                            "Terminal result waited on disk or committed two jobs");
+                    }
+                    finally { resume.Set(); }
+                }
+                var final=RecordedMatch.Decode(File.ReadAllBytes(
+                    Directory.GetFiles(Path.Combine(root,"completed"),"*.rcm").Single()));
+                final.Verify();
+                Require(final.Fork(final.EndTick).Winner==completed.Winner,"Final capture changed after handoff");
+            }
+            finally { temp.Delete(true); }
+            Console.WriteLine("PASS held writes, bounded save pressure, pooled bytes, independent review and lease recovery");
+        });
 
         // Exercise the owner pipe and the exact same private files that the
         // desk exports. Assert on the reopened bytes, never just the draft.
@@ -307,7 +426,7 @@ namespace Crossing
                 owner.Poll(game,0);
                 Require(notices.ToString().Trim()==DuelSession.RecordingLow && record.ProjectedTicks <= 3 &&
                     record.RemainingEntries > 500000, "Byte pressure misattributed to entry growth");
-                var save = HostLibrary.Freeze(game);
+                var save = HostLibrary.Freeze(game).Export();
                 var original = owner.Library.Store("Near limit",save);
                 var old = owner.Library.Read(original.Id);
                 Require(old.FinalFingerprint == save.FinalFingerprint &&

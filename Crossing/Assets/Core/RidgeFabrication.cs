@@ -209,13 +209,19 @@ namespace Crossing
             if(!AssemblyLot(producer,out var area) ||
                 producer.Seat!=seat && !SeesPoint(seat,area.X,area.Y,sight)) return;
             var job=producer.Training.Peek();
-            if(layout.WorldScale)
+            AssemblyExposure(ref c,area,layout.WorldScale,producer.Seat==seat,job,producer.QueueTicks);
+        }
+
+        private static void AssemblyExposure(ref Contact.Exposure c,RidgeSite area,bool worldScale,
+            bool own,TrainingOrder job,int left)
+        {
+            if(worldScale)
             {
-                if(producer.Seat!=seat && producer.QueueTicks>=job.Duration) return;
+                if(!own && left>=job.Duration) return;
                 c.PlannedX=area.X;c.PlannedY=area.Y;c.PlannedHeading=area.Heading;
             }
             c.Bay=job.Bay;
-            c.Fabricated=RidgeFabrication.Stage(job.Duration,producer.QueueTicks);
+            c.Fabricated=RidgeFabrication.Stage(job.Duration,left);
         }
     }
 }

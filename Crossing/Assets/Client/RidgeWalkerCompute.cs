@@ -60,9 +60,17 @@ namespace Crossing
 
         // Color and shadow-only bins share the same 32-bit mask. Each
         // scratch pair is one membership word and its exclusive prefix.
+        // The final XZ pairs live until all draws, unlike scratch words
+        // overwritten on each dispatch. Bind relative to allocated capacity
+        // so a shorter roster can reuse a larger page without overlap.
         private static int Groups(int capacity) => checked((capacity + Bits - 1) / Bits);
+        private static int PositionWords(int count) => checked(2*count);
+        internal static int PositionBase(int visible,int count) =>
+            count>0 && PositionWords(count)<=visible ? visible-PositionWords(count) :
+                throw new ArgumentOutOfRangeException(nameof(count));
         internal static int ScratchCount(int capacity) => capacity > 0 ?
-            checked(Groups(capacity) * 2 * 2 * RidgeLod.Maximum) : throw new ArgumentOutOfRangeException(nameof(capacity));
+            checked(Groups(capacity) * 2 * 2 * RidgeLod.Maximum + PositionWords(capacity)) :
+                throw new ArgumentOutOfRangeException(nameof(capacity));
 
         internal static bool Supported => SystemInfo.graphicsDeviceType == GraphicsDeviceType.Metal &&
             SystemInfo.supportsComputeShaders && SystemInfo.supportsIndirectArgumentsBuffer &&
@@ -76,6 +84,9 @@ namespace Crossing
         internal long Commands { get; private set; }
         internal long ConstantWrites { get; private set; }
         internal long Readbacks { get; private set; }
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+        internal long VerifiedPositions,PositionMismatches;
+#endif
 
         internal RidgeWalkerCompute()
         {
@@ -116,13 +127,16 @@ namespace Crossing
         }
 
         internal void Dispatch(RidgeProjectionJobs projection,RidgeCompany.Chassis body,Side side,bool reflection,
-                               GraphicsBuffer inputs,GraphicsBuffer visible,GraphicsBuffer args,int capacity,int firstCommand)
+                               GraphicsBuffer inputs,GraphicsBuffer poses,GraphicsBuffer visible,GraphicsBuffer args,
+                               int capacity,int firstCommand)
         {
             var profile = body.Policy;
             int levels = profile.Count;
             Validate(capacity,firstCommand,levels,inputs.count,visible.count,args.count);
             const GraphicsBuffer.Target indexed = GraphicsBuffer.Target.Structured | GraphicsBuffer.Target.IndirectArguments;
             if (!profile.Pixels || body.Levels.Length != levels || capacity > projection.Count ||
+                poses.count < capacity || poses.stride != RidgeMetalPose.Bytes ||
+                (poses.target & GraphicsBuffer.Target.Structured) == 0 ||
                 inputs.stride != Input.Stride || visible.stride != sizeof(uint) || args.stride != Args.size ||
                 (args.target & indexed) != indexed || (inputs.target & GraphicsBuffer.Target.Structured) == 0 ||
                 (visible.target & GraphicsBuffer.Target.Structured) == 0)
@@ -140,6 +154,7 @@ namespace Crossing
             Scalar("_Capacity",capacity);
             Scalar("_Groups",groups);
             Scalar("_Scratch",visible.count - ScratchCount(capacity));
+            Scalar("_Positions",PositionBase(visible.count,capacity));
             Scalar("_First",firstCommand);
             Scalar("_Side",(int)side+1);
             Scalar("_Mirror",reflection ? 1 : 0);
@@ -166,6 +181,7 @@ namespace Crossing
             const float guard = 2 * (16 * unitRoundoff) / (1 - 16 * unitRoundoff);
             Vector("_Assist",new Vector4(lens.articulatedHeight,RidgeCompany.AssistHysteresis,guard,0));
             shader.SetBuffer(classify,"_Sweeps",inputs);
+            shader.SetBuffer(classify,"_RidgeWalkerPoses",poses);
             shader.SetBuffer(classify,"_Visible",visible);
             shader.SetBuffer(prefix,"_Visible",visible);
             shader.SetBuffer(prefix,"_Commands",args);
@@ -186,11 +202,12 @@ namespace Crossing
         // async callbacks cannot consult mutable cameras or a newer roster.
         internal void Verify(RidgeCompany.Chassis body,Side side,bool reflection,GraphicsBuffer visible,
                              GraphicsBuffer args,int capacity,int firstCommand,ReadOnlySpan<Input> expected,
-                             Action<bool,int,int,long,bool> release,int omitted = -1)
+                             Action<bool,int,int,long,bool> release,int omitted = -1,Vector2[]? positions=null)
         {
             int levels = body.Policy.Count;
             int bins = 2*levels;
             if (capacity < 1 || expected.Length < capacity || firstCommand < 0 ||
+                (positions!=null && (firstCommand!=0 || positions.Length!=capacity)) ||
                 firstCommand > args.count - bins || ((long)firstCommand + bins)*capacity > visible.count)
             {
                 release(true,-1,-1,0,false);
@@ -227,7 +244,7 @@ namespace Crossing
                     slots[bin*capacity+position] = (uint)i;
                 }
             }
-            int pending = 2, color = 0, shadow = 0;
+            int pending = positions==null ? 2 : 3, color = 0, shadow = 0;
             long bytes = 0;
             bool error = false, mismatch = false, afterDeletionMismatch = false;
             void Finish(bool failed)
@@ -240,7 +257,7 @@ namespace Crossing
             {
                 void Receive(AsyncGPUReadbackRequest request)
                 {
-                    bool failed = request.hasError;
+                    bool failed = !request.done || request.hasError;
                     try { if (!failed) verify(request); }
                     catch { failed = true; }
                     finally { Finish(failed); }
@@ -295,6 +312,20 @@ namespace Crossing
                     }
                 }
             });
+            if (positions!=null)
+                Submit(visible,PositionWords(capacity)*sizeof(uint),PositionBase(visible.count,capacity)*sizeof(uint),
+                    request=>{
+                        var actual=request.GetData<Vector2>();
+                        for (int i=0;i<positions.Length;i++)
+                        {
+                            if (actual[i].Equals(positions[i])) VerifiedPositions++;
+                            else
+                            {
+                                PositionMismatches++;
+                                mismatch=afterDeletionMismatch=true;
+                            }
+                        }
+                    });
         }
 #endif
     }

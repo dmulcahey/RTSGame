@@ -3,6 +3,8 @@
 #pragma kernel Scatter
 #pragma only_renderers metal
 #include "UnityIndirect.cginc"
+#define CROSSING_WALKER_COMPUTE
+#include "../Walkers/Resources/WalkerPose.hlsl"
 
 // A mask word represents 32 consecutive authorized slots. Each word has
 // an independent prefix per color or shadow bin. Neither GPU workgroup order
@@ -19,6 +21,7 @@ StructuredBuffer<WalkerSweep> _Sweeps;
 RWStructuredBuffer<uint> _Visible;
 RWStructuredBuffer<IndirectDrawIndexedArgs> _Commands;
 uint _Capacity, _Groups, _Scratch, _First, _Side, _Mirror, _Levels, _Shadow, _Reflection;
+uint _Positions;
 int _Articulated;
 float4 _Planes[6], _Cuts[WORD_BITS/2], _EyeOrtho, _DirectionFocal, _PaddingMinimum, _Assist;
 int4 _MeshInfo[WORD_BITS/2];
@@ -86,6 +89,19 @@ void Classify(uint3 group : SV_GroupID,uint lane : SV_GroupIndex,uint3 id : SV_D
     GroupMemoryBarrierWithGroupSync();
     if (id.x < _Capacity)
     {
+        // One writer per slot on the first dispatch. Both cameras, the
+        // caster bins and motion vectors read this same immutable result.
+        if (_First == 0)
+        {
+            RidgeWalkerRow pose = _RidgeWalkerPoses[id.x];
+            float2 start = float2(pose.WorldX.w,pose.WorldZ.w);
+            float2 end = float2(pose.NormalX.w,pose.NormalZ.w);
+            precise float2 stepXZ = (end - start) * pose.NormalY.w;
+            precise float2 sampled = start + stepXZ;
+            uint position = _Positions + 2 * id.x;
+            _Visible[position] = asuint(sampled.x);
+            _Visible[position + 1] = asuint(sampled.y);
+        }
         uint bins;
         ClassifyWalker(_Sweeps[id.x],bins);
         while (bins != 0)

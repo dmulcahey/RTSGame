@@ -17,7 +17,17 @@ namespace Crossing
             private const int WorkGroup=0, StandingGroup=1, FarGroups=2;
             private readonly PhaseColumn<uint> bits=new(ColumnUse.Due,bits:true);
             private int words, tick, count;
-            private ulong version;
+            private ulong version,scheduled;
+            private bool committed;
+            private Duel? input;
+            private readonly Action<int> prepare;
+            private readonly Action discard;
+            private readonly PhaseColumn<ulong> groups=new(ColumnUse.Due,bits:true);
+            internal DueWork()
+            {
+                prepare=PrepareWord;
+                discard=Discard;
+            }
 #if CROSSING_CHECKS
             internal bool Scan;
             internal int Rebuilds;
@@ -27,16 +37,22 @@ namespace Crossing
             {
                 // The admitted field bounds all groups. Reserve one bit per
                 // ordered row per group, reusing the pages on later ticks.
-                words=(game.units.Count+31)>>5;
-                int length=words*(FarGroups+game.SeatCount);
+                committed=false;
+                scheduled=0;
+                words=CandidateWords(game.units.Count);
+                int length=checked(words*(FarGroups+game.SeatCount));
                 bits.Reserve(game,length).Clear();
                 count=0;
                 tick=game.Tick;
             }
 
-            internal void Include(Duel game,Unit u)
+            internal void Include(Duel game,Unit u) => scheduled|=Classify(game,u,count++,bits.Span);
+
+            private ulong Classify(Duel game,Unit u,int row,Span<uint> output)
             {
-                int row=count++;
+                // One group per seat plus Work and Standing. The ulong has
+                // room for every seat admitted by the int active mask.
+                ulong ready=0;
                 int page=row>>5;
                 uint bit=1u<<(row&31);
 #if CROSSING_CHECKS
@@ -44,10 +60,10 @@ namespace Crossing
                 // idle workers, empty producers and posts not yet due.
                 if(Scan)
                 {
-                    bits[WorkGroup*words+page]|=bit;
-                    bits[StandingGroup*words+page]|=bit;
-                    bits[(FarGroups+u.Seat)*words+page]|=bit;
-                    return;
+                    output[WorkGroup*words+page]|=bit;
+                    output[StandingGroup*words+page]|=bit;
+                    output[(FarGroups+u.Seat)*words+page]|=bit;
+                    return (1UL<<WorkGroup)|(1UL<<StandingGroup)|(1UL<<(FarGroups+u.Seat));
                 }
 #endif
                 // Between casualty settlement and Work, earlier phases may
@@ -60,47 +76,96 @@ namespace Crossing
                     Hull.Skimmer => u.NodeId>=0,
                     _ => u.Training.Count!=0
                 };
-                if(working) bits[WorkGroup*words+page]|=bit;
+                if(working)
+                {
+                    output[WorkGroup*words+page]|=bit;
+                    ready|=1UL<<WorkGroup;
+                }
 
                 // Construction can complete this tick. Keep the deadline
                 // even for a foundation and check readiness only at Standing.
                 if((u.Duty!=Duty.Off || u.Maintain!=0) && tick>=u.CheckAt)
-                    bits[StandingGroup*words+page]|=bit;
+                {
+                    output[StandingGroup*words+page]|=bit;
+                    ready|=1UL<<StandingGroup;
+                }
 
                 // FarStep owns precise cooling, availability and operation
                 // rules. Keep busy, cooling and reserve-bearing rows in the
                 // same per-seat order as the live field.
                 if(game.sides[u.Seat]==Side.FarShore && (u.Detail.Charge>0 ||
                     u.Detail.Mode!=FieldOp.None || u.Kind==Hull.Base && game.reserveSurveyorSpent[u.Seat]))
-                    bits[(FarGroups+u.Seat)*words+page]|=bit;
+                {
+                    output[(FarGroups+u.Seat)*words+page]|=bit;
+                    ready|=1UL<<(FarGroups+u.Seat);
+                }
+                return ready;
             }
 
             // RetireDead compacts survivors without reordering them. A later
             // boarding, release, capture or spawn invalidates this cut, even
             // when a subsequent change restores the same population.
-            internal void Seal(Duel game) => version=game.units.MembershipVersion;
+            internal void Seal(Duel game)
+            {
+                version=game.units.MembershipVersion;
+                committed=true;
+            }
+
+            // Each job owns a complete word in every selection, including
+            // the final short word. A new assignment cannot race a sibling.
+            private void PrepareWord(int word)
+            {
+                var game=input!;
+                var output=bits.Span;
+                int end=Math.Min((word+1)<<5,count);
+                ulong ready=0;
+                for(int i=word<<5;i<end;i++) ready|=Classify(game,game.units[i],i,output);
+                groups[word]=ready;
+            }
+
+            private void Discard()
+            {
+                bits.Span.Clear();
+                groups.Span.Clear();
+            }
+
+            private void Rebuild(Duel game)
+            {
+                Begin(game);
+                var roster=game.units.MembershipVersion;
+                count=game.units.Count;
+                var ready=groups.Reserve(game,words);
+                input=game;
+                try
+                {
+                    if(words>1 && !game.CandidateKernel.Serial) RidgePreparation.Run(words,prepare,discard);
+                    else for(int word=0;word<words;word++) PrepareWord(word);
+                }
+                finally { input=null; }
+                if(tick!=game.Tick || roster!=game.units.MembershipVersion)
+                    throw new InvalidOperationException("Roster changed during due work.");
+                for(int i=0;i<words;i++) scheduled|=ready[i];
+                Seal(game);
+#if CROSSING_CHECKS
+                Rebuilds++;
+#endif
+            }
 
             internal Rows Select(Duel game,RidgePhase phase,int seat=0)
             {
-                if(tick!=game.Tick || count!=game.units.Count || version!=game.units.MembershipVersion ||
-                    game.Phase!=phase)
-                {
-                    // Direct phase checks outside a step also need fresh rows.
-                    Begin(game);
-                    foreach(var actor in game.units) Include(game,actor);
-                    Seal(game);
-#if CROSSING_CHECKS
-                    Rebuilds++;
-#endif
-                }
+                // Usually the casualty pass already supplied the mask. A
+                // mutation between that pass and the first actual consumer
+                // invalidates it, even if a replacement left count unchanged.
+                if(!committed || tick!=game.Tick || count!=game.units.Count ||
+                    version!=game.units.MembershipVersion || game.Phase!=phase) Rebuild(game);
                 int group=phase switch
                 {
                     RidgePhase.Work => WorkGroup,
                     RidgePhase.Standing => StandingGroup,
-                    RidgePhase.Economy => FarGroups+seat,
+                    RidgePhase.Economy when game.Player(seat) => FarGroups+seat,
                     _ => throw new ArgumentOutOfRangeException(nameof(phase))
                 };
-                return new Rows(bits.Span,group*words,words);
+                return new Rows(bits.Span,group*words,(scheduled&(1UL<<group))==0 ? 0 : words);
             }
 
             // The mask is frozen until the next phase, so a just-completed

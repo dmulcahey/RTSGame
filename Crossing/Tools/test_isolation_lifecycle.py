@@ -4,7 +4,7 @@ Run before workspace retirement tests. These checks cost one short Python child
 and exercise actual queue/lock semantics. Revisit when scheduler admission,
 guard inheritance or workspace attachment ownership changes.
 """
-from contextlib import redirect_stderr
+from contextlib import ExitStack, redirect_stderr
 import fcntl
 import io
 import os
@@ -13,7 +13,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'benchmark'))
 import isolation
@@ -31,8 +31,11 @@ class SchedulerLifecycle(unittest.TestCase):
         self.child.mkdir(parents=True)
         self.other.mkdir()
         self.token = object()
-        self.hooks = SimpleNamespace(attach=Mock(return_value=self.token), release=Mock())
-        self.enterContext(patch.dict(sys.modules, workspace_lifecycle=self.hooks))
+        self.mocks = self.enterContext(ExitStack())
+        self.hooks = SimpleNamespace(
+            attach=self.mocks.enter_context(patch.object(lifecycle, 'attach', return_value=self.token)),
+            release=self.mocks.enter_context(patch.object(lifecycle, 'release')))
+        self.enterContext(patch.object(workspace, 'ROOT', self.other))
         self.enterContext(patch.dict(os.environ))
         for name in ('MERIDIAN_OWNER', 'MERIDIAN_TICKET', 'MERIDIAN_JOB_WORKERS'):
             os.environ.pop(name, None)
@@ -77,35 +80,128 @@ class SchedulerLifecycle(unittest.TestCase):
         self.hooks.attach.return_value = None
         with isolation.slot('managed', project=self.project):
             pass
-        self.hooks.release.assert_not_called()
+        self.hooks.release.assert_called_once_with(None, 0)
 
-    def test_held_workspace_uses_one_live_reservation_across_nested_operations(self):
-        store, dest = self.root / 'registry', self.root / 'held'
+    def held_workspace(self, name='held'):
+        self.mocks.close()
+        store, dest = self.root / 'registry', self.root / name
         revision = '1' * 40
         def export(folder, _):
             (folder / 'Crossing/Tools').mkdir(parents=True)
             (folder / 'Crossing/Tools/check.py').write_text('pass')
+            (folder / 'Crossing/Tools/check.py').chmod(0o700)
             return workspace.files(folder)
         def state():
             return lifecycle._load(lifecycle._record(store, dest))
-        self.enterContext(patch.dict(sys.modules, workspace_lifecycle=lifecycle))
         self.enterContext(patch.dict(os.environ, CROSSING_WORKSPACE_HOME=str(store)))
         self.enterContext(patch.object(lifecycle, '_process', return_value=dict(pid=os.getpid(), boot=None, start=None)))
         self.enterContext(patch.object(lifecycle.shutil, 'disk_usage', return_value=SimpleNamespace(
             free=lifecycle.DEFAULTS['minimum_free_bytes'] * 2)))
         with patch.object(workspace, 'git', return_value=revision.encode()), patch.object(workspace, 'export', export):
             sealed = workspace.create(dest, revision)
+        return dest, sealed, state
+
+    def test_held_workspace_uses_one_live_reservation_across_nested_operations(self):
+        dest, sealed, state = self.held_workspace()
         with isolation.slot('managed', project=dest / 'Crossing') as lease:
             with isolation.slot('managed', project=dest / 'Crossing/Tools'):
                 consumer, = state()['consumers'].values()
                 self.assertEqual(consumer['workload'], 'managed')
-                self.assertEqual(consumer['bytes'], lifecycle.policy(store)['managed_bytes'])
+                self.assertEqual(consumer['bytes'], lifecycle.policy(lifecycle.home())['managed_bytes'])
             lease['result'] = 7
         completed = state()
         self.assertEqual((completed['status'], completed['consumers']), ('completed', {}))
         self.assertEqual((completed['workloads'], completed['failures'], completed['last_result']), (1, 1, 7))
         with workspace.lease(dest, sealed['owner']) as seal:
             self.assertTrue(workspace.verify(dest, seal)['verified'])
+
+    def competing_retirement(self, workload):
+        dest, sealed, state = self.held_workspace()
+        self.enterContext(patch.object(workspace, 'ROOT', dest))
+        self.enterContext(patch.object(lifecycle, '_retire', side_effect=AssertionError('reached removal')))
+        def blocked(*_):
+            self.assertIn(workload, {c['workload'] for c in state()['consumers'].values()})
+            with patch.object(workspace, 'ROOT', self.other), self.assertRaises(BlockingIOError):
+                lifecycle.retire(dest, sealed['owner'])
+        return dest, blocked, state
+
+    def test_scenario_keeps_source_while_queued_between_slots_and_during_external_execution(self):
+        import scenario
+        dest, blocked, state = self.competing_retirement('scenario')
+        def prepare():
+            blocked()
+            with isolation.slot('managed', project=dest / 'Crossing'):
+                blocked()
+            blocked()
+            return dest / 'Checks.dll', {}
+        def invoke(*_):
+            blocked()
+            admit = isolation._admit
+            def queue(*args):
+                return 'busy' if len(waited.mock_calls) == 0 else admit(*args)
+            with patch.object(isolation.time, 'sleep', side_effect=blocked) as waited, \
+                    patch.object(isolation, '_admit', side_effect=queue), \
+                    isolation.slot('native', wait=30, project=self.project):
+                blocked()
+            waited.assert_called_once()
+            blocked()
+            return 7
+        with patch.object(scenario, 'PROJECT', dest / 'Crossing'), patch.object(scenario, 'prepare', prepare), \
+                patch.object(scenario, 'invoke', invoke), patch.object(scenario.os, 'umask'):
+            self.assertEqual(scenario.main(['record']), 7)
+        self.assertEqual((state()['consumers'], state()['last_result']), ({}, 7))
+        self.outside()
+
+    def test_watch_keeps_source_through_post_capture_analysis_failure(self):
+        import watch
+        output, seal, output_state = self.held_workspace('output')
+        dest, blocked, state = self.competing_retirement('watch')
+        player = dest / 'Crossing/Tools/check.py'
+        replay = self.root / 'fixture.rcm'
+        replay.write_bytes(b'fixture')
+        args = SimpleNamespace(verify_sequence=False, output=output / 'new' / 'case', dry_run=False, workload=None,
+                               verify_live_issues=False, sequence=None, replay=replay)
+        def pin_both():
+            blocked()
+            self.assertIn('watch', {c['workload'] for c in output_state()['consumers'].values()})
+            with patch.object(workspace, 'ROOT', self.other), self.assertRaises(BlockingIOError):
+                lifecycle.retire(output, seal['owner'])
+        def prepare(_, folder, *unused):
+            pin_both()
+            folder.mkdir(parents=True)
+            (folder / 'case.json').write_text('{}')
+            return {}, None
+        def capture(*_):
+            with isolation.slot('player', project=Path(args.output)):
+                pin_both()
+            return {}
+        def analyze(*_):
+            pin_both()
+            raise ValueError('analysis failed')
+        with patch.multiple(watch, ROOT=dest, PLAYER=player, parse_case=lambda: args, check_player=blocked,
+                            prepare_case=prepare, capture=capture, check_stop=analyze), \
+                patch.object(watch.toolchain, 'scratch'), self.assertRaisesRegex(ValueError, 'analysis failed'):
+            watch.main()
+        self.assertEqual((state()['consumers'], state()['last_result']), ({}, 1))
+        self.assertEqual((output_state()['consumers'], output_state()['last_result']), ({}, 1))
+        self.outside()
+
+    def test_batch_failure_and_multi_project_retirement(self):
+        import scenario
+        import watch
+        for runner, args in ((scenario, ['--out', str(self.other)]), (watch, SimpleNamespace(output=self.other))):
+            with patch.object(runner, '_batch', return_value=3):
+                self.assertEqual(runner.batch(args), 3)
+            self.hooks.release.assert_called_once_with(self.token, 3)
+            self.hooks.release.reset_mock()
+        self.hooks.attach.reset_mock()
+        with self.assertRaises(KeyboardInterrupt), isolation.producers('batch') as (retain, _):
+            retain(self.other)
+            retain(self.other)
+            self.hooks.release.assert_not_called()
+            raise KeyboardInterrupt()
+        self.assertEqual(self.hooks.attach.call_count, 2)
+        self.assertEqual([c.args[1] for c in self.hooks.release.call_args_list], [130, 130])
 
     def test_disk_refusal_and_replaced_project_never_run(self):
         self.hooks.attach.side_effect = OSError('disk reservation denied')
@@ -137,7 +233,7 @@ class SchedulerLifecycle(unittest.TestCase):
             with window:
                 with self.assertRaises(BlockingIOError), isolation.maintenance():
                     self.fail('maintenance entered an exclusive window')
-                with isolation.slot('managed', project=self.project):
+                with isolation.producer('batch'), isolation.slot('managed', project=self.project):
                     with self.assertRaises(BlockingIOError), isolation.maintenance(self.other):
                         self.fail('maintenance during a nested job')
                 self.hooks.release.assert_not_called()

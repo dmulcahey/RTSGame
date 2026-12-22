@@ -1,6 +1,8 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Crossing
 {
@@ -18,6 +20,42 @@ namespace Crossing
         {
             WorkVisits=StandingVisits=FarVisits=0;
             dueWork.Scan=scan;
+        }
+
+        internal void CheckTickGraph()
+        {
+            bool blocked=false;
+            void InvalidEdge(RidgePhase phase)
+            {
+                if(phase!=RidgePhase.Grid) return;
+                try { EnterPhase(RidgePhase.Combat); }
+                catch(InvalidOperationException error) when(error.Message.StartsWith("Unmet phase dependency",StringComparison.Ordinal))
+                { blocked=Phase==RidgePhase.Grid; }
+            }
+            PhaseChanged+=InvalidEdge;
+            try { Step(); }
+            finally { PhaseChanged-=InvalidEdge; }
+            if(!blocked || Phase!=RidgePhase.Idle)
+                throw new InvalidOperationException("A tick skipped pursuit or travel");
+        }
+
+        internal void CheckDueInputs(bool scan)
+        {
+            // No casualty cut exists here. Querying this graph node directly
+            // must schedule a complete rebuild against the live roster.
+            var rows=dueWork.Select(this,RidgePhase.Standing);
+            int visits=0;
+            for(int i=rows.Next();i>=0;i=rows.Next()) visits++;
+            if(visits!=(scan ? units.Count : 2) || units.Count<=sizeof(uint)*8)
+                throw new InvalidOperationException("Invalidated membership lost an ordered due range");
+            int rejected=0;
+            RidgePreparation.Run(2,_=>
+            {
+                try { EnterPhase(RidgePhase.Command); }
+                catch(InvalidOperationException e) when(e.Message=="A preparation cannot advance authority.")
+                { Interlocked.Increment(ref rejected); }
+            },()=>throw new InvalidOperationException("Unstable preparation owner"));
+            if(rejected!=2 || Phase!=RidgePhase.Idle) throw new InvalidOperationException("Worker committed a command");
         }
 
         internal void ChargeRim(int id)
@@ -54,8 +92,120 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        private static void PreparationGraph()
+        {
+            const int blocks=sizeof(uint)*8+1;
+            var initial=Duel.PreparationSnapshot();
+            var output=new int[blocks];
+            int expected=blocks;
+            void Unexpected() => throw new InvalidOperationException("Unexpected worker failure");
+            using(RidgePreparation.Control(1,reverse:true))
+            {
+                RidgePreparation.Run(blocks,i=>
+                {
+                    Require(i==--expected,"Missing reverse scheduling control");
+                    output[i]=i+1;
+                },Unexpected);
+                Require(expected==0 && RidgePreparation.Last.Lanes==1,"Serial scheduling failed");
+            }
+            using var limit=RidgePreparation.Control(2);
+            int lanes=RidgePreparation.Lanes(blocks);
+            int[] occupied=new int[lanes],actual=new int[blocks];
+            // Block one lane until its peer drains the remaining dynamic
+            // queue. A strided assignment or a missing join must fail.
+            using var first=new ManualResetEventSlim();
+            using var done=new ManualResetEventSlim();
+            var timeout=TimeSpan.FromSeconds(10);
+            RidgePreparation.RunBlocks(blocks,lanes,(lane,block)=>
+            {
+                Require(Interlocked.Increment(ref occupied[lane])==1,"Concurrent writers to one lane");
+                try
+                {
+                    if(lanes>1 && block==0)
+                    {
+                        first.Set();
+                        Require(done.Wait(timeout),"Static partition stranded work");
+                    }
+                    if(lanes>1 && block==1) Require(first.Wait(timeout),"Missing writer lane");
+                    int owner=Environment.CurrentManagedThreadId;
+                    RidgePreparation.Run(2,j=>
+                    {
+                        Require(RidgePreparation.Lanes(blocks)==1 && Environment.CurrentManagedThreadId==owner,
+                            "Nested work borrowed new workers");
+                        actual[block]+=j==0 ? block : 1;
+                    },Unexpected);
+                    if(block==blocks-1) done.Set();
+                }
+                finally { Interlocked.Decrement(ref occupied[lane]); }
+            },Unexpected);
+            var live=RidgePreparation.Last;
+            Require(output.SequenceEqual(actual) && live.Completed==blocks && live.Nested==blocks &&
+                live.Peak==lanes && live.Threads==lanes && (lanes==1 || live.Smallest==1 && live.Largest==blocks-1),
+                "Missing utilization, duplicate range or unstable indexed output");
+
+            int executing=0,discarded=0,replayed=0;
+            int writer=Environment.CurrentManagedThreadId;
+            RidgePreparation.RunBlocks(blocks,lanes,(lane,block)=>
+            {
+                Interlocked.Increment(ref executing);
+                try
+                {
+                    if(discarded!=0) Require(writer==Environment.CurrentManagedThreadId && lane==0 && block==replayed++,
+                        "Retry left the writer or changed commit order");
+                    actual[block]+=block+1;
+                    if(discarded==0 && block==0) throw new InvalidOperationException("Injected after write");
+                }
+                finally { Interlocked.Decrement(ref executing); }
+            },()=>
+            {
+                Require(Volatile.Read(ref executing)==0 && ++discarded==1,"Rollback before join or duplicate retry");
+                Array.Clear(actual,0,actual.Length);
+            });
+            Require(discarded==1 && replayed==blocks && actual.SequenceEqual(output) &&
+                RidgePreparation.Last.Retried && !RidgePreparation.Last.Failed,"Failed preparation did not recover");
+
+            int attempts=0;
+            var fault=new InvalidOperationException("Persistent worker fault");
+            try
+            {
+                RidgePreparation.Run(2,i=>{ if(i==0) { Interlocked.Increment(ref attempts); throw fault; } },()=>{ });
+                throw new InvalidOperationException("Persistent worker failure accepted");
+            }
+            catch(InvalidOperationException e) when(ReferenceEquals(e,fault)) { }
+            var total=Duel.PreparationSnapshot().Since(initial);
+            Require(attempts==2 && !RidgePreparation.InRange && total.Batches==4 && total.Nested==blocks &&
+                total.Retries==2 && total.Failures==1,"Retry, ownership or telemetry drift");
+            // A separate producer while all helper permits are held must
+            // make progress on its own thread. It is not a nested callback.
+            if(Environment.ProcessorCount>1)
+            {
+                int capacity=Environment.ProcessorCount;
+                using var all=RidgePreparation.Control(capacity);
+                RidgePreparation.Run(capacity,i=>
+                {
+                    if(i!=0) return;
+                    var rival=Task.Factory.StartNew(()=>
+                    {
+                        int here=Environment.CurrentManagedThreadId,seen=0;
+                        RidgePreparation.Run(2,_=>
+                        {
+                            Require(Environment.CurrentManagedThreadId==here,"Worker budget exceeded");
+                            seen++;
+                        },Unexpected);
+                        return seen==2 && RidgePreparation.Last.Requested==2 && RidgePreparation.Last.Lanes==1;
+                    },CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
+                    Require(rival.Wait(timeout) && rival.Result,"Preparation stalled while helpers were busy");
+                },Unexpected);
+                var load=Duel.PreparationSnapshot().Since(initial);
+                Require(load.Contended==1 && load.Batches==total.Batches+2,"Unaccounted helper contention");
+                total=load;
+            }
+            Console.WriteLine($"PASS preparation {total}");
+        }
+
         internal static void DueWorkChecks()
         {
+            PreparationGraph();
             // Compare identical orders, every mark, the replay and actor
             // state. Include a blocked-off interval between duty deadlines,
             // a paid spawn and a cooling cycle that becomes inactive.
@@ -109,7 +259,8 @@ namespace Crossing
                 using var journal=Scenario.Record(game,2,1);
                 Order(game,0,Maneuver.Duty,first,(int)Duty.Service);
                 Order(game,1,Maneuver.Duty,last,(int)Duty.Service);
-                game.Step();
+                game.CheckDueInputs(scan);
+                game.CheckTickGraph();
                 Require(game.StandingVisits==(scan ? count : 2) && game.WorkVisits==(scan ? count : 0) &&
                     game.FarVisits==(scan ? game.View(1).Units.Count(c=>c.Seat==1) : 0),
                     "Idle rows or a final-page posting escaped the work selection");
@@ -118,8 +269,13 @@ namespace Crossing
                 return journal.Capture().Encode();
             }
 
-            Require(Idle(true).SequenceEqual(Idle(false)),"Idle workload changed its archive");
-            Require(Run(true).SequenceEqual(Run(false)),"Ordered work changed an input or fingerprint");
+            byte[] idle,active;
+            using(RidgePreparation.Control(1)) { idle=Idle(true); active=Run(true); }
+            using(RidgePreparation.Control(2,reverse:true))
+            {
+                Require(idle.SequenceEqual(Idle(false)),"Idle workload changed its archive");
+                Require(active.SequenceEqual(Run(false)),"Ordered work changed an input or fingerprint");
+            }
             Scenario.Isolated(() =>
             {
                 foreach(bool stale in new[]{true,false})
