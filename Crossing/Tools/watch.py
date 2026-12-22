@@ -287,6 +287,66 @@ def input_receipt(log, opening, board, host):
                 acceptanceMs=receipt, movementMs=shown, fingerprint=state)
 
 
+def field_receipt(log, opening, single):
+    """Join local Stopwatch stamps to the verified host inputs and exact rendered reports."""
+    from workspace import unique
+    rows = re.findall(r"^Watch field verified (.+)$", log, re.M)
+    require(len(rows) == 2, "Expected one single and one crew field trace")
+    control, group = (json.loads(row, object_pairs_hook=unique) for row in rows)
+    # FrameTimingManager has a separate counter. Never mix it with Stopwatch.
+    frequency = control["frequency"]
+    require(type(frequency) is int and frequency > 0 and control["id"] == single["id"] and control["fingerprint"] == single["fingerprint"] and
+            control["endTick"] == single["endTick"] and control["motion"]["tick"] == single["movedTick"] and
+            group["id"] not in (opening, control["id"]) and group["crew"] == control["crew"] >= 2,
+            "Unmatched opening, crew or save")
+    for trial, size in ((control, 1), (group, group["crew"])):
+        motion, orders = trial["motion"], trial["orders"]
+        require(trial["opening"] == opening and re.fullmatch("[a-f0-9]{32}", trial["id"]) and
+                re.fullmatch("[0-9A-F]{64}", trial["fingerprint"]) and trial["frequency"] == frequency and
+                0 < trial["inputTick"] < motion["tick"] <= trial["endTick"] and
+                len(orders) == size == len({o["unit"] for o in orders}) and 1 <= trial["firstSequence"] <= size,
+                "Missing or repeated March identity")
+        for seq, order in enumerate(orders, 1):
+            require(stops.integers(order, ("unit", "x", "y", "acceptedTick", "sequence")) and
+                    order["sequence"] == seq and order["unit"] > 0 and
+                    trial["inputTick"] <= order["acceptedTick"] <= trial["endTick"] and
+                    isfinite(order["pointerQueueMs"]) and order["pointerQueueMs"] > 0 and
+                    0 < trial["drainAt"] <= order["inputAt"] <= order["previewAt"] <= motion["beginAt"] and
+                    order["inputAt"] <= order["receivedAt"], "Unordered, missing or invalid March sample")
+            for name, stamp in (("previewMs", "previewAt"), ("acceptanceMs", "receivedAt")):
+                order[name] = (order[stamp] - order["inputAt"]) * 1000 / frequency
+        first = orders[trial["firstSequence"] - 1]
+        require(first["acceptedTick"] < motion["tick"] and first["receivedAt"] <= motion["beginAt"] and
+                motion["lensAt"] <= trial["motionAt"] <= motion["readAt"], "Stale motion frame")
+        trial["movementMs"] = (trial["motionAt"] - first["inputAt"]) * 1000 / frequency
+        trial["offscreenMs"] = (motion["readAt"] - first["inputAt"]) * 1000 / frequency
+        frames = [motion]
+        if trial is control:
+            require(all(first[key] == single[key] for key in ("unit", "x", "y", "acceptedTick")) and
+                    (first["x"], first["y"]) == (control["targetX"], control["targetY"]) and
+                    isclose(first["pointerQueueMs"], single["pointerQueueMs"], rel_tol=1e-6) and
+                    isclose(first["acceptanceMs"], single["acceptanceMs"]) and
+                    isclose(trial["movementMs"], single["movementMs"]), "Single order control changed")
+        else:
+            overview, home = trial["overview"], trial["home"]
+            require(motion["tick"] <= overview["tick"] == home["tick"] < trial["resumedTick"] <= trial["endTick"]
+                    and overview["distance"] != home["distance"] and overview["pixels"] != home["pixels"] and
+                    all(o["receivedAt"] <= overview["beginAt"] and o["acceptedTick"] <= overview["tick"]
+                        for o in orders), "Unconfirmed pause, camera change or resume")
+            frames += [overview, home]
+        for i, frame in enumerate(frames):
+            require(0 < frame["beginAt"] <= frame["lensAt"] <= frame["readAt"] and
+                    isfinite(frame["distance"]) and frame["distance"] > 0 and
+                    re.fullmatch("[a-f0-9]{64}", frame["pixels"]) and frame["frame"] > 0 and
+                    (i == 0 or frames[i-1]["frame"] < frame["frame"] and
+                     frames[i-1]["readAt"] <= frame["beginAt"]), "Stale or incomplete offscreen sample")
+            frame["readMs"] = (frame["readAt"] - frame["beginAt"]) * 1000 / frequency
+    return dict(single=control, group=group, notes=[
+        "Synthetic pointer queue ends at dispatch. Stopwatch intervals start at client send. Preview is HUD layout only.",
+        "Acceptance ends at client receipt. Movement is the first visible moved pose after lens submission.",
+        "Offscreen includes synchronous readback, conversion and PNG encoding. No physical display measurement."])
+
+
 def workload_reference(source):
     """Bind the checks worker's projection. RidgeWatchWorkload owns actual archive admission in both runtimes."""
     from workspace import unique
@@ -484,7 +544,10 @@ def live_result(folder, args, player):
         saves = re.findall(r"^Private solo save verified id=([a-f0-9]{32}) tick=1$", log, re.M)
         require(len(saves) == 1, "Missing private solo save control")
         result["input"] = input_receipt(log, saves[0], fields["board"], digest(HOST))
-        for key in (saves[0], result["input"]["id"]):
+        if args.verify_field_orders:
+            result["fieldOrders"] = field_receipt(log, saves[0], result["input"])
+            saves.append(result["fieldOrders"]["group"]["id"])
+        for key in (*saves, result["input"]["id"]):
             raw.append(Path("live-issues/RidgeMatches") / (key + ".crossing-match"))
         for item in raw:
             if Path(item).parts[0] == "live-issues":
@@ -562,6 +625,8 @@ def parse_case(argv=None):
     source.add_argument("--lobby", action="store_true", help="Roll the ordinary coastal lobby survey from the seed")
     source.add_argument("--workload", metavar="FILE.rcm", help="Run staged live AI from --active-roster with its FILE.rcm.json reference")
     source.add_argument("--replay", metavar="FILE.rcm", help="local recording for offscreen capture")
+    parser.add_argument("--verify-field-orders", action="store_true",
+                        help="Include live issue controls, ordered crew March and paused camera jumps before warmup")
     parser.add_argument("--verify-live-issues", action="store_true", help="Check live issue controls before recorded cycles")
     parser.add_argument("--speed", metavar="X", help="Live Watch speed in tenths, e.g. 1.1 or 8")
     parser.add_argument("--seed", type=int)
@@ -586,6 +651,7 @@ def parse_case(argv=None):
     camera.add_argument("--camera", choices=["overview", "home"])
     camera.add_argument("--pose", type=float, nargs=6, metavar=("X", "Y", "Z", "RANGE", "PITCH", "YAW"))
     args = parser.parse_args(argv)
+    args.verify_live_issues |= args.verify_field_orders
     args.width, args.height = args.resolution
     if args.starts is not None and args.starts < 0:
         parser.error("--starts must be nonnegative")

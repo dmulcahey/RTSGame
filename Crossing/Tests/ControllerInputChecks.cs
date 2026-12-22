@@ -26,9 +26,13 @@ namespace Crossing
                 a.CableMask!=b.CableMask || a.SpanCount!=b.SpanCount) return false;
             for(int i=0;i<a.SpanCount;i++)
                 if(a.SpanNearY(i)!=b.SpanNearY(i) || a.SpanFarY(i)!=b.SpanFarY(i)) return false;
+            using var diagnostic=input.DiagnosticRows().GetEnumerator();
             for(int i=0;i<v.Contacts.Length;i++)
             {
-                var row=v.Contacts[i];
+                var rules=v.Contacts[i];
+                if(rules.Sighting!=0 || rules.SeenFrom!=0 || rules.SeenAfter!=0 ||
+                    rules.Seat!=v.Seat && rules.HasOwnerFacts || !diagnostic.MoveNext()) return false;
+                var row=diagnostic.Current;
                 var expected=full.Contacts[i];
                 if(row.Id!=expected.Id || row.Seat!=expected.Seat || row.Kind!=expected.Kind ||
                     row.JammerId!=expected.JammerId || !row.SameSighting(expected)) return false;
@@ -49,7 +53,7 @@ namespace Crossing
                 }
                 if(!ReferenceEquals(row.Seal(expected),expected)) return false;
             }
-            if(v.Events.Length!=0 || v.HonourRoll.Length!=0) return false;
+            if(diagnostic.MoveNext() || v.Events.Length!=0 || v.HonourRoll.Length!=0) return false;
             if(input.Patrol) return v.Remaining.Length==0 && v.Residents.Length==0 && v.Passages.Length==0;
             return v.Plan==full.Plan && v.KeepAlloy==full.KeepAlloy && v.KeepRare==full.KeepRare &&
                 v.Stock==full.Stock && v.Rare==full.Rare && v.AlloyFraction==full.AlloyFraction &&
@@ -119,6 +123,7 @@ namespace Crossing
             var initial=SaveState();
             int inputs=Recording!.InputCount;
             var batch=controllerScratch;
+            var held=new ControllerInput[SeatCount];
             var visits=new int[SeatCount];
             var picks=new int[SeatCount];
             int failures=0;
@@ -136,6 +141,7 @@ namespace Crossing
                 var oracle=full[seat];
                 if(!RidgePreparation.InRange || !item.Ready || !SameController(item.Input,oracle))
                     throw new Exception($"Wrong worker input for controller {seat}");
+                held[seat]=item.Input;
                 int count=item.Plan?.PreparedPicks ?? item.Reactions;
                 if(item.Plan!=null)
                 {
@@ -180,6 +186,18 @@ namespace Crossing
                 int distinct=full.SelectMany(view=>view.Units).Select(actor=>actor.Id).Distinct().Count();
                 if(batch.PreparedSources!=distinct)
                     throw new Exception($"Repeated or omitted planning work {batch.PreparedSources} vs {distinct}");
+                // Compare the actual frozen rows again after ordered settlement
+                // and scratch retirement. A fresh copy per observer would pass
+                // value equality but fail both the work and identity controls.
+                foreach(var input in held)
+                    if(!SameController(input,full[input.Rules.Seat]))
+                        throw new Exception("Controller settlement changed a retained input");
+                var foreign=held.SelectMany(input=>input.Rules.Units.Where(row=>row.Seat!=input.Rules.Seat)).ToArray();
+                int actors=foreign.Select(c=>c.Id).Distinct().Count();
+                if(batch.ForeignCopies>actors || SeatCount>RidgeCapacity.PairedSeats &&
+                    (actors>=foreign.Length || foreign.Distinct().Count()>=foreign.Length))
+                    throw new Exception("Foreign contact work grew with observer count");
+                Console.WriteLine($"Controller foreign memberships={foreign.Length} actors={actors} copies={batch.ForeignCopies}");
                 var sample=batch.Schedule;
                 if(sample.Nested!=0 || sample.Blocks!=SeatCount || sample.Requested!=RidgePreparation.Lanes(SeatCount) ||
                     sample.Lanes<1 || sample.Lanes>workers || sample.Failed || sample.Retried!=fail ||
@@ -228,6 +246,23 @@ namespace Crossing
             foreach(var input in inputs) RidgeThink(input);
         }
 
+        internal void CheckControllerReacquisition(int seat,Contact origin)
+        {
+            var before=View(seat);
+            var observed=before.ReportedContact(origin.Id)!;
+            var held=ControllerView(seat);
+            StageReach(origin.Id,(origin.X,origin.Y));
+            var lost=ControllerView(seat);
+            var gap=View(seat);
+            StageReach(origin.Id,(observed.X,observed.Y));
+            var current=ControllerView(seat);
+            var after=View(seat);
+            if(lost.Rules.ReportedContact(origin.Id)!=null || after.ReportedContact(origin.Id) is not Contact seen ||
+                seen.SameSighting(observed) || !SameController(held,before) || !SameController(lost,gap) ||
+                !SameController(current,after) || SameController(held,after))
+                throw new Exception("A held controller crossed a same-tick loss or reacquisition");
+        }
+
         internal void CheckControllerInputs()
         {
             for(int seat=0;seat<SeatCount;seat++)
@@ -253,6 +288,9 @@ namespace Crossing
                 var foreign=full.Units.FirstOrDefault(c=>c.Seat!=seat);
                 if(foreign!=null)
                 {
+                    foreign.Sighting^=1;
+                    if(SameController(input,full)) throw new Exception("Wrong private sighting stamp was accepted");
+                    foreign.Sighting^=1;
                     foreign.TargetX^=1;
                     if(SameController(input,full)) throw new Exception("Foreign target leak was accepted");
                     foreign.TargetX^=1;
@@ -325,8 +363,10 @@ namespace Crossing
             CapacityStart(patrol);
             Until(patrol,rules.ThinkTicks,()=>rules.PatrolDue(patrol.Tick) && !rules.PlanDue(patrol.Tick),
                 "Patrol did not reach its own decision boundary");
+            var home=Own(patrol,1,Hull.Patrol);
             PatrolContact(patrol,0);
             Compare(patrol,false,2,true,true);
+            patrol.CheckControllerReacquisition(0,home);
             Console.WriteLine("PASS committed controller inputs, private references, ordered attacks, memory and replay");
         }
     }

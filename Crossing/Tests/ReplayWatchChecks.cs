@@ -430,12 +430,113 @@ namespace Crossing
             Console.WriteLine("PASS Watch v2 AI clock, controls, live isolation, bank-only clips, terminal rewind and fixture rejection");
             ReplayWatchCues();
             LivePublicationChecks();
+            LiveSuccessorChecks();
             Scenario.Isolated(InterruptedWatchChecks);
+        }
+
+        private static void LiveSuccessorChecks()
+        {
+            static RidgeWatch Open() => new RidgeWatch(Side.FarShore,RidgeConfig.Standard,RidgeMap.Generate(68231),7);
+            var live=Open();
+            var scalar=Open();
+            live.StampTicksPerStep=System.Diagnostics.Stopwatch.Frequency;
+            using var journal=live.StartRecording();
+            using var baseline=scalar.StartRecording();
+            const long first=(1_000_000L+Duel.Rate-1)/Duel.Rate;
+            const int ticks=3;
+            const long grant=(ticks*1_000_000L+Duel.Rate-1)/Duel.Rate;
+            Require(live.Advance(first)==1 && scalar.Advance(first)==1 && scalar.Advance(grant)==ticks,
+                "Watch successor opening");
+            int opening=live.Tick;
+            live.Display(0);
+            Require(live.PollLive(grant)==0,"Live grant collected before polling");
+            var owed=live.LiveBacklog;
+            // No poll between the two steps. A serial producer stops at one.
+            // An unbounded producer runs the third before the desk retires a cut.
+            var joined=live.CaptureAfterBatch(journal);
+            Require(joined.EndTick==opening+2 && live.Tick==opening && live.History.End.Tick==opening &&
+                live.LiveBacklog==owed,"Watch failed to prepare exactly one successor");
+            live.SpeedTenths=scalar.SpeedTenths=RidgeWatch.Maximum;
+            Require(live.PauseForIssue(journal) && live.PollLive(long.MaxValue)==0 &&
+                live.LiveBacklog==owed && live.Tick==opening,"Paused Watch spent a queued grant");
+            live.ResumeAfterIssue();
+            try
+            {
+                Require(live.PollLive(1)==1 && live.Tick==opening+1 && live.ProducerReportBytes>0 &&
+                    live.Display(0).Tick==opening+1 && live.DisplayedWorld.Materialized==1,
+                    "Watch bypassed the offered report");
+            }
+            finally { live.DrainLive(); }
+            var prefix=live.History;
+            var held=live.Observe(1);
+            var bytes=SeatPacket(held);
+            Require(live.WatchFixture.Tick==opening+ticks && prefix.End.Tick==opening+1 &&
+                live.PollLive(0)==0 && live.ProducerReportBytes==-1 && live.Tick==opening+1,
+                "Delayed Watch stalled, overspent or replayed a sample");
+            Require(live.PollLive(1)==1 && live.Tick==opening+2 && live.ProducerReportBytes>0 &&
+                live.Display(1).Tick==opening+2 && live.PollLive(1)==1 && live.Tick==opening+ticks &&
+                live.ProducerReportBytes>0 && scalar.Advance(ticks)==0 &&
+                live.LiveBacklog==scalar.LiveBacklog && !live.LiveBacklog.Pending &&
+                journal.Capture().Encode().SequenceEqual(baseline.Capture().Encode()),
+                "Successors lost a cut, changed rates or advanced beyond paid ticks");
+            journal.Dispose();
+            Require(bytes.SequenceEqual(SeatPacket(held)) &&
+                bytes.SequenceEqual(SeatPacket(prefix.Open(prefix.End).Observe(1))),
+                "Late private reader lost the unselected seat or crossed a history cut");
+            Console.WriteLine("PASS Watch bounded successor, delayed private history, paused credit and ordered reports");
         }
 
         private static void InterruptedWatchChecks()
         {
             InterruptedWatch(new RidgeWatch(Side.FarShore, RidgeConfig.Standard, RidgeMap.Generate(68231), 7),RidgeWatch.MaxGap);
+            InterruptedSuccessor(false);
+            InterruptedSuccessor(true);
+        }
+
+        private static void InterruptedSuccessor(bool pollDuringStep)
+        {
+            var live=new RidgeWatch(Side.FarShore,RidgeConfig.Standard,RidgeMap.Generate(68231),7);
+            live.StampTicksPerStep=System.Diagnostics.Stopwatch.Frequency;
+            var match=live.WatchFixture;
+            using var journal=match.Record(1,1,watch:true);
+            using var entered=new ManualResetEventSlim();
+            using var resume=new ManualResetEventSlim(!pollDuringStep);
+            var timeout=TimeSpan.FromSeconds(15);
+            void Interrupt(RidgePhase phase)
+            {
+                if(phase!=RidgePhase.Travel || match.Tick!=2) return;
+                entered.Set();
+                Require(resume.Wait(timeout),"Watch poll waited on an unpublished successor");
+                throw new InvalidDataException("Injected Watch successor interruption");
+            }
+            void CollectFirst()
+            {
+                Require(live.PollLive(1)==1 && live.Tick==1 && live.History.End.Tick==1 &&
+                    live.Display(1).Tick==1 && live.LiveBacklog.Pending,
+                    "Interrupted successor concealed the preceding report");
+            }
+            match.PhaseChanged+=Interrupt;
+            try
+            {
+                Require(live.PollLive(RidgeWatch.MaxGap)==0 && entered.Wait(timeout),
+                    "Successor never entered without a poll");
+                if(pollDuringStep) CollectFirst();
+            }
+            finally
+            {
+                resume.Set();
+                try { RejectRecording(live.DrainLive,"unreported successor exception"); }
+                finally { match.PhaseChanged-=Interrupt; }
+            }
+            if(!pollDuringStep) CollectFirst();
+            var first=live.History;
+            RejectRecording(()=>live.PollLive(1),"lost successor exception");
+            RejectRecording(()=>live.CaptureAfterBatch(journal),"certified a failed successor");
+            var recovered=live.CaptureAfterBatch(journal,recover:true);
+            recovered.Verify();
+            Require(live.Tick==1 && first==live.History && recovered.EndTick==1 &&
+                recovered.InputCount==first.End.Applied && recovered.FinalFingerprint==first.Export().FinalFingerprint,
+                "Recovery crossed the last complete publication");
         }
 
         private static void InterruptedWatch(RidgeWatch live,long elapsedMicros)

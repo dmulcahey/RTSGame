@@ -599,6 +599,10 @@ namespace Crossing
         internal RidgeScaleSnapshot Presentation { get; private set; } = RidgeScalePresentation.Default;
         internal event Action<RidgeScaleSnapshot,RidgeScaleSnapshot>? PresentationChanged;
         private DuelView? presented;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+        internal bool PresentedPose(DuelView report,Contact unit) =>
+            ReferenceEquals(presented,report) && motion.Visible(report,unit);
+#endif
         private bool collecting;
 
         // A stopped local replay and an authoritative pause are distinct.

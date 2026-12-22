@@ -1853,7 +1853,7 @@ namespace Crossing
                 internal readonly Dictionary<int,Contact.Exposure>? Assemblies;
                 internal readonly long Visits,AssemblyChecks,Rebuilt,Copied;
                 internal readonly ulong[]? Changed;
-                internal readonly bool Dense;
+                internal readonly bool Dense,SameMembership;
                 internal DuelView.ContactRows? Prior;
                 internal DuelView? Opened;
 
@@ -1899,6 +1899,9 @@ namespace Crossing
                         game.audience==null ? game.recentShots[seat].Snapshot() : game.audience[pov+1].Snapshot();
                     Serial=game.WatchSerial(pov);
                     ref readonly var grid=ref world.ledgers[seat].Grid;
+                    // A dense refresh of poses, grid facts or salvage need
+                    // not invalidate this seat's ordered actor membership.
+                    SameMembership=Prior!=null;
                     Dense=Prior==null || !grid.Matches(previous!.ledgers[seat].Grid) ||
                         grid.HasSalvage && !Ground.SameWrecks(old!.Ground);
                     Exploration=all ? null : game.Exploration(seat);
@@ -1953,14 +1956,15 @@ namespace Crossing
                                 Copied+=3*sizeof(ulong)+IntPtr.Size;
                             }
                             members=page.Members;
-                            if(members!=prior.Members) Dense=true;
+                            if(members!=prior.Members) SameMembership=false;
                             dirty=(delta.Public&page.Foreign)|(delta.Private&~page.Foreign);
                             if(page.Foreign!=prior.Foreign || page.Marks!=prior.Marks) dirty|=members;
                         }
                         Count+=Rank(members);
                         // If a legal target disappeared, references on any
                         // other page may need to be redacted or restored.
-                        if((delta.Rekey&members)!=0) Dense=true;
+                        if((delta.Rekey&members)!=0) SameMembership=false;
+                        if(!SameMembership) Dense=true;
                         dirty&=members;
                         if(Dense || dirty==0) continue;
                         (Changed??=new ulong[length])[p]=dirty;
@@ -1988,7 +1992,8 @@ namespace Crossing
                             (Assemblies??=new Dictionary<int,Contact.Exposure>()).Add(actor.Id,value);
                         }
                     }
-                    if(Assemblies?.Count!=old?.Assemblies?.Count || Prior?.Count!=Count || Updates==Count) Dense=true;
+                    if(Prior?.Count!=Count) SameMembership=false;
+                    if(!SameMembership || Assemblies?.Count!=old?.Assemblies?.Count || Updates==Count) Dense=true;
                     if(Dense) { Changed=null; Updates=Count; }
                 }
             }
@@ -2426,7 +2431,7 @@ namespace Crossing
                 var report=ledgers[seat].Open(clock,all);
                 var selection=new DuelView.ContactRows(contacts,dst);
                 report.Select(selection);
-                report.RedactTargets(true,lens.Dense ? null : lens.Prior);
+                report.RedactTargets(true,lens.SameMembership ? lens.Prior : null);
                 lens.Ground.Apply(report,clock);
                 ledgers[seat].Grid.Apply(report,true);
                 report.Exploration=lens.Exploration;
@@ -2436,7 +2441,7 @@ namespace Crossing
 #if CROSSING_CHECKS
                 report.ProjectionWork=(all ? presentations : 0,all ? privateRows : 0,stamped);
 #endif
-                report.Publish(new DuelView.ContactRows(lens.Prior,contacts,lens.Count,seat,positions,dst));
+                report.Publish(new DuelView.ContactRows(lens.Prior,selection,lens.Count,seat,positions,dst));
                 return report;
             }
         }

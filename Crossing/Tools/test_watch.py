@@ -137,6 +137,43 @@ class ReplayTests(unittest.TestCase):
             with self.subTest(line=bad), self.assertRaisesRegex(ValueError, "field input receipt"):
                 check(bad)
 
+    def test_field_order_receipts(self):
+        flag = "--verify-field-orders"
+        live = watch.parse_case(["--output", str(self.folder), flag])
+        self.assertTrue(live.verify_live_issues and live.verify_field_orders)
+        self.assertFalse(watch.parse_case(["--output", str(self.folder), "--verify-live-issues"]).verify_field_orders)
+        for args in (self.command, ["--output", str(self.folder), "--no-record"]):
+            with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                watch.parse_case(args + [flag])
+        opening = "a"*32
+        first = dict(unit=42, x=49000, y=3000, acceptedTick=8, sequence=1, pointerQueueMs=16,
+                     inputAt=100, previewAt=101, receivedAt=107)
+        motion = dict(frame=1, tick=9, beginAt=110, lensAt=115, readAt=119, distance=32, pixels="c"*64)
+        ctrl = dict(opening=opening, id="b"*32, fingerprint="D"*64, crew=2, orders=[first], inputTick=7,
+                    endTick=10, motion=motion, firstSequence=1, drainAt=99, motionAt=116, frequency=1000,
+                    targetX=first["x"], targetY=first["y"])
+        single = dict(first, id=ctrl["id"], fingerprint=ctrl["fingerprint"], endTick=10, movedTick=9,
+                      acceptanceMs=7, movementMs=16)
+        crew = dict(ctrl, id="e"*32, firstSequence=2, endTick=12, resumedTick=11,
+                    orders=[first, dict(first, sequence=2, unit=43, x=48000)],
+                    overview=dict(motion, frame=2, tick=10, beginAt=140, lensAt=142, readAt=145,
+                                  distance=92, pixels="f"*64),
+                    home=dict(motion, frame=3, tick=10, beginAt=155, lensAt=160, readAt=170))
+        def check(**changes):
+            log = "".join("Watch field verified " + json.dumps(row) + "\n" for row in (ctrl, dict(crew, **changes)))
+            return watch.field_receipt(log, opening, single)
+        proof = check()["group"]
+        self.assertEqual((proof["movementMs"], proof["offscreenMs"], proof["orders"][1]["previewMs"]), (16, 19, 1))
+        for bad in (dict(orders=list(reversed(crew["orders"]))), dict(orders=[first, dict(first, sequence=2)]),
+                    dict(orders=[dict(first, previewAt=0), crew["orders"][1]]), dict(firstSequence=3),
+                    dict(frequency=10), dict(opening=ctrl["id"]), dict(id=ctrl["id"]),
+                    dict(motion=dict(motion, tick=8)), dict(motion=dict(motion, lensAt=109)),
+                    dict(motionAt=120), dict(home=dict(crew["home"], tick=11)),
+                    dict(home=dict(crew["home"], frame=2)), dict(home=dict(crew["home"], pixels="f"*64)),
+                    dict(resumedTick=10)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check(**bad)
+
     def test_private_match_permissions(self):
         self.source.chmod(0o600)
         watch.private_file(self.source)

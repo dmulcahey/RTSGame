@@ -42,6 +42,14 @@ namespace Crossing
         }
 #endif
 
+        internal int StageMembershipShot(int id)
+        {
+            var shooter=Find(id)!;
+            var target=units.ForSeat(0).Actors[0];
+            shooter.FiringAt=shooter.AttackId=target.Id;
+            return target.Id;
+        }
+
         internal bool RosterMatches()
         {
             if (!GroupsMatch()) return false;
@@ -299,6 +307,71 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        private static void PublishedMembership()
+        {
+            var game=MatchFixtures.Create(Limit.PairedSeats);
+            CommitRoster(game);
+            int id=game.StageObservedTransfer(1);
+            int target=game.StageMembershipShot(id);
+            var publish=game.NetworkPublisher();
+            int both=game.Participants.All;
+            var world=publish(both);
+            var owner=world.View(1);
+            var other=world.View(0);
+            Require(owner.Selection.MembershipWork.Builds==1 && other.Selection.MembershipWork.Builds==1 &&
+                !owner.Selection.SharesMembership(other.Selection),"Dense redaction lost its table or crossed viewers");
+            Require(owner.ReportedContact(id) is { HasOwnerFacts:true } mine && mine.AttackId==target &&
+                other.ReportedContact(id) is { HasOwnerFacts:false, AttackId:-1 } theirs && theirs.FiringAt==target,
+                "Viewer role changed authorized target fields");
+            var denseBuilds=DuelView.ContactRows.MembershipBuilds;
+            game.StageDensePresentation();
+            var dense=publish(both);
+            var latest=dense.View(1);
+            var foreign=dense.View(0);
+            Require(dense.Workload.Dense==game.SeatCount && owner.Selection.SharesMembership(latest.Selection) &&
+                other.Selection.SharesMembership(foreign.Selection) &&
+                DuelView.ContactRows.MembershipBuilds==denseBuilds,"Same-ID refresh reindexed redaction scratch");
+            game.StageObservedTransfer(0,id);
+            var changed=publish(both);
+            Require(changed.View(0).ReportedContact(id)!.HasOwnerFacts &&
+                changed.View(1).ReportedContact(id)?.HasOwnerFacts!=true && owner.ReportedContact(id)!.AttackId==target,
+                "Reused identity retained private facts or rewrote the old owner");
+        }
+
+        private static void DelayedMembership(int stride)
+        {
+            const int count=Duel.PublicationWidth+1;
+            Contact Entry(int i)=>new Contact { Id=(count-i)*stride, Health=1 };
+            var first=new DuelView.ContactRows(null,Enumerable.Range(0,count).Select(Entry).ToArray(),count,0);
+            var quiet=new DuelView.ContactRows(first,Array.Empty<Contact>(),count,0,Array.Empty<int>(),0);
+            var tail=Entry(count-1);
+            tail.Seat=1;
+            var sparse=new DuelView.ContactRows(quiet,new[]{tail},count,0,new[]{count-1},1);
+            Require(first.MembershipWork.Builds==0 && first.SharesMembership(quiet) && quiet.SharesMembership(sparse) &&
+                !quiet.ChangedSince(first,0),"Quiet generation rebuilt membership before any lookup");
+            System.Threading.Tasks.Parallel.For(0,count,i=>
+            {
+                var rows=i%3==0 ? first : i%3==1 ? quiet : sparse;
+                Require(rows.Position((count-i)*stride)==i && rows.Position(int.MaxValue)<0,
+                    "A delayed reader saw stale authorized positions");
+            });
+            Require(first.MembershipWork==(1,2*count,stride!=1) && sparse.At(count-1).Seat==1 &&
+                first.At(count-1).Seat==0,"Delayed lookup rebuilt the table or retained role state");
+            try
+            {
+                _=new DuelView.ContactRows(sparse,new[]{new Contact { Id=int.MaxValue }},count,0,new[]{0},1);
+                throw new Exception("Sparse writer replaced an authorized ID");
+            }
+            catch(InvalidOperationException ex) when(ex.Message=="Sparse membership changed.") { }
+            var moved=Enumerable.Range(0,count).Select(Entry).Reverse().ToArray();
+            moved[0].Id=int.MaxValue;
+            var replacement=new DuelView.ContactRows(sparse,moved,count,0);
+            Require(!replacement.SharesMembership(sparse) && replacement.Position(int.MaxValue)==0 &&
+                replacement.Position(stride)<0 && replacement.Position(count*stride)==count-1 &&
+                first.Position(stride)==count-1 && first.Position(int.MaxValue)<0,
+                "A same-length replacement reused an obsolete membership");
+        }
+
         private static void ReportMembership()
         {
             // This fixture contains exactly the positive multiples of stride.
@@ -332,6 +405,9 @@ namespace Crossing
                         c.RepairId==-1 && c.State==Work.Idle && c.WorkTicks==0 && c.TargetX==c.X && c.TargetY==c.Y),
                         "Target filtering differs from the authorized report");
                 }
+                Require(report.Selection.MembershipWork==(1,2*rows.Length,stride!=1),
+                    "Repeated authorized contact lookups rebuilt the table");
+                DelayedMembership(stride);
                 var old=report.WithEvents(Array.Empty<BattleEvent>());
                 var lost=rows[^1];
                 var replacement=new Contact { Id=rows[0].Id,FiringAt=lost.Id };
@@ -349,6 +425,7 @@ namespace Crossing
         internal static void RosterChecks()
         {
             Scenario.Isolated(ReportMembership);
+            Scenario.Isolated(PublishedMembership);
             Scenario.Isolated(() => Require(Match().PublishedCentres(),"Stale centre after movement or checkpoint"));
             Scenario.Isolated(() => Require(Match().MembershipChanges(),"Seat, role or signal membership drifted"));
             Scenario.Isolated(() => Require(Match().SignalCells(),"Stale signal grid or changed first emitter"));

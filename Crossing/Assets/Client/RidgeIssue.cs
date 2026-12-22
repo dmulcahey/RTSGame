@@ -9,6 +9,7 @@ using static Crossing.FieldHud;
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
 using System.Collections;
 using System.IO;
+using Clock=System.Diagnostics.Stopwatch;
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.LowLevel;
 #endif
@@ -587,11 +588,73 @@ namespace Crossing
             var helper=Path.Combine(project.FullName,"Host","CrossingServer");
             string binary=WatchDigest(File.ReadAllBytes(helper));
             foreach (var frame in VerifyDrill(helper)) yield return frame;
+            bool measure=Setting("VERIFY_FIELD_ORDERS")=="1";
+            foreach (var frame in FieldTrial(opening,render,helper,binary,measure,false)) yield return frame;
+            if (measure)
+                foreach (var frame in FieldTrial(opening,render,helper,binary,true,true)) yield return frame;
+        }
+
+        [Serializable]
+        private sealed class FieldOrderSample
+        {
+            public int unit,x,y,acceptedTick;
+            public long sequence,inputAt,previewAt,receivedAt;
+            public double pointerQueueMs;
+        }
+
+        [Serializable]
+        private sealed class FieldFrame
+        {
+            public int tick,frame;
+            public long beginAt,lensAt,readAt;
+            public float distance;
+            public string pixels="";
+        }
+
+        [Serializable]
+        private sealed class FieldTrace
+        {
+            public string opening="",id="",fingerprint="";
+            public int crew,inputTick,endTick,resumedTick,targetX,targetY;
+            public long frequency=Clock.Frequency,drainAt,firstSequence,motionAt;
+            public FieldOrderSample[] orders=Array.Empty<FieldOrderSample>();
+            public FieldFrame motion=new FieldFrame(),overview=new FieldFrame(),home=new FieldFrame();
+        }
+
+        private IEnumerable FieldTrial(MatchEntry opening,Action render,string helper,string binary,bool measure,bool group)
+        {
             var local=library!;
             var fieldView=ridge!;
             var lens=fieldView.Lens;
             var priorSolo=solo;
+            var existing=new HashSet<string>(local.List().Select(entry=>entry.Id));
+            var trace=new FieldTrace{opening=opening.Id};
+            var texture=lens.targetTexture;
+            int completions=0;
+            long lensAt=0;
+            void Completed(ScriptableRenderContext _,Camera camera)
+            {
+                if (camera!=lens || camera.targetTexture!=texture) return;
+                completions++;
+                lensAt=Clock.GetTimestamp();
+            }
+            // Only a completed request for this exact lens and report can
+            // supply pixels. WatchImage synchronizes, converts and encodes.
+            void Capture(FieldFrame sample,DuelView shown,int unit)
+            {
+                var contact=RidgeSelection.Find(shown,unit);
+                if (!texture || !texture.IsCreated() || lens.targetTexture!=texture || completions!=1 ||
+                    lensAt<sample.beginAt || view!=shown || contact==null || !fieldView.PresentedPose(shown,contact))
+                    throw new InvalidDataException($"Stale field frame unit={unit} tick={shown.Tick} completions={completions}.");
+                sample.tick=shown.Tick;
+                sample.frame=Time.frameCount;
+                sample.lensAt=lensAt;
+                sample.distance=fieldView.CameraPath.Distance;
+                WatchImage(texture,out sample.pixels);
+                sample.readAt=Clock.GetTimestamp();
+            }
             var mouse=InputSystem.AddDevice<Mouse>();
+            if (measure) RenderPipelineManager.endCameraRendering+=Completed;
             try
             {
                 if (mouse.native || !Application.isBatchMode) throw new InvalidOperationException("Virtual mouse required.");
@@ -619,7 +682,6 @@ namespace Crossing
                 ui.Begin(Vector2.zero);
                 clean=true;
                 DrawRidge();
-                var (actor,select,press,target)=PickMarch(fieldView,start);
                 // RidgeSnapshot selects the living crew on the opening report.
                 // A cancelled gesture must preserve that exact selection.
                 var crew=start.Units.Where(u=>u.Seat==start.Seat && u.Kind==Hull.Worker && u.Health>0)
@@ -630,6 +692,8 @@ namespace Crossing
                         throw new InvalidDataException($"Unexpected input on {phase}: selected={selected.Count}/{crew.Length} orders={submitted}.");
                 }
                 CheckOpening("opening");
+                var expected=new List<Directive>();
+                var (actor,select,press,target)=PickMarch(fieldView,start,group ? crew : null,measure ? expected : null);
                 int display=lens.targetDisplay;
                 void MouseAt(Vector2 point,int screen,MouseButton? button=null)
                 {
@@ -637,10 +701,10 @@ namespace Crossing
                     if (button.HasValue) state=state.WithButton(button.Value);
                     InputSystem.QueueStateEvent(mouse,state);
                 }
-                void Drain(int expected)
+                void Drain(int edges)
                 {
-                    if (events.Count!=expected || events.Overflow)
-                        throw new InvalidDataException($"Expected {expected} virtual edges, got {events.Count}.");
+                    if (events.Count!=edges || events.Overflow)
+                        throw new InvalidDataException($"Expected {edges} virtual edges, got {events.Count}.");
                     if (events.Interrupted) CancelPointer();
                     DrainFieldPointer(start,fieldView,events);
                     if (events.Count!=0) throw new InvalidDataException("Undelivered field edges.");
@@ -659,8 +723,13 @@ namespace Crossing
                 yield return null;
                 Drain(2);
                 CheckOpening("other display");
-                MouseAt(select,display,MouseButton.Left);
-                MouseAt(select,display);
+                if (!group)
+                {
+                    MouseAt(select,display,MouseButton.Left);
+                    MouseAt(select,display);
+                }
+                else if (crew.Length<2 || crew.Length!=start.Config.StartingWorkers)
+                    throw new InvalidDataException("Incomplete opening crew.");
                 double queued=Time.realtimeSinceStartupAsDouble;
                 MouseAt(press,display,MouseButton.Right);
                 MouseAt(select,display);
@@ -669,44 +738,140 @@ namespace Crossing
                 double heldUntil=Time.realtimeSinceStartupAsDouble;
                 yield return null;
                 double stalledMs=(Time.realtimeSinceStartupAsDouble-heldUntil)*1000;
-                Drain(4);
-                if (selected.Count!=1 || !selected.Contains(actor.Id) || submitted!=1 || marchIntent.Count!=1)
+                trace.drainAt=Clock.GetTimestamp();
+                trace.targetX=target.X;
+                trace.targetY=target.Y;
+                Drain(group ? 2 : 4);
+                int count=group ? crew.Length : 1;
+                if (selected.Count!=count || !selected.Contains(actor.Id) || submitted!=count ||
+                    marchIntent.Count!=count || group && !selected.SetEquals(crew))
                     throw new InvalidDataException($"Input dispatch mismatch selected={selected.Count} sent={submitted} {message}");
+                // All orders belong to this fresh link. Resolve by sequence,
+                // never assume the latest preview describes a whole gesture.
+                if (measure)
+                {
+                    ui.Begin(Vector2.zero);
+                    DrawMarchIntent(start); // Layout only, before draining host replies.
+                }
+                var slots=Enumerable.Range(0,RidgeIntent.Limit).Where(i=>marchIntent[i].Sequence!=0)
+                    .OrderBy(i=>marchIntent[i].Sequence).ToArray();
+                trace.inputTick=start.Tick;
+                trace.crew=crew.Length;
+                trace.orders=new FieldOrderSample[count];
+                for (int i=0;i<count;i++)
+                {
+                    var s=marchIntent[slots[i]];
+                    if (s.Sequence!=i+1 || !selected.Contains(s.Start.Id) || s.InputTick!=start.Tick ||
+                        s.PointerQueueMs<=0 || s.PointerQueueMs>(Time.realtimeSinceStartupAsDouble-queued)*1000 ||
+                        s.PointerQueueMs<stalledMs || measure && (s.PreviewAt<s.InputAt ||
+                        s.Start.Id!=expected[i].Unit || s.RequestedX!=expected[i].X || s.RequestedY!=expected[i].Y))
+                        throw new InvalidDataException($"Missing field preview or invalid queue seq={s.Sequence} unit={s.Start.Id}.");
+                    trace.orders[i]=new FieldOrderSample { sequence=s.Sequence,unit=s.Start.Id,
+                        x=s.RequestedX,y=s.RequestedY,inputAt=s.InputAt,previewAt=s.PreviewAt,pointerQueueMs=s.PointerQueueMs };
+                }
                 MatchIssue.FlightFrame timing=default;
+                DuelView? moved=null;
                 do
                 {
                     Poll();
+                    var shown=view!;
+                    completions=0;
+                    if (moved==null) trace.motion.beginAt=Clock.GetTimestamp();
                     render();
                     ui.Begin(Vector2.zero);
-                    DrawMarchIntent(view!);
-                    if (!marchIntent.RecordTiming(view!,ref timing) || timing.march!=submitted ||
-                        timing.decisionMs>=0 && timing.acceptanceMs<0)
-                        throw new InvalidDataException($"Unconfirmed march tick={view!.Tick} actor={actor.Id} selected={selected.Count} {message}");
+                    DrawMarchIntent(shown);
+                    for (int i=0;i<count;i++)
+                    {
+                        var s=marchIntent[slots[i]];
+                        var o=trace.orders[i];
+                        if (s.Sequence!=o.sequence || s.Start.Id!=o.unit || s.InputAt!=o.inputAt ||
+                            s.DecisionAt!=0 && s.AcceptedAt==0 || shown.Paused)
+                            throw new InvalidDataException($"Lost or refused March seq={o.sequence} unit={o.unit} tick={shown.Tick} {message}");
+                        o.acceptedTick=s.DecisionTick;
+                        o.receivedAt=s.AcceptedAt;
+                        if (moved!=null || s.MovementAt==0) continue;
+                        if (s.AcceptedAt<s.InputAt || s.MovementAt<s.AcceptedAt || shown.Tick<=s.DecisionTick)
+                            throw new InvalidDataException("Invalid decision or movement clock.");
+                        moved=shown;
+                        trace.firstSequence=s.Sequence;
+                        trace.motionAt=s.MovementAt;
+                        if (measure) Capture(trace.motion,shown,o.unit);
+                    }
+                    if (!group && (!marchIntent.RecordTiming(shown,ref timing) || timing.march!=submitted))
+                        throw new InvalidDataException($"Unconfirmed March tick={shown.Tick} actor={actor.Id} {message}");
                     yield return null;
-                } while (timing.movementMs<0);
-                if (timing.pointerQueueMs<=0 || timing.pointerQueueMs>(Time.realtimeSinceStartupAsDouble-queued)*1000 ||
-                    timing.pointerQueueMs<stalledMs || timing.acceptanceMs<0 || timing.movementMs<timing.acceptanceMs)
-                    throw new InvalidDataException("Invalid pointer, decision or movement clock.");
-                int moved=view!.Tick;
-                var observed=RidgeSelection.Find(view,actor.Id);
+                } while (moved==null || decided!=count);
+                if (group)
+                {
+                    TogglePlanning();
+                    if (submitted!=count+1) throw new InvalidDataException("Pause request missing.");
+                    while (!view!.Paused || decided!=submitted) { Poll(); yield return null; }
+                    int held=view.Tick;
+                    foreach (var jump in new[]{trace.overview,trace.home})
+                    {
+                        Poll();
+                        var paused=view!;
+                        if (!paused.Paused || paused.Tick!=held || !planning || plans.Count!=0)
+                            throw new InvalidDataException("Camera control lost the paused cut.");
+                        completions=0;
+                        jump.beginAt=Clock.GetTimestamp();
+                        fieldView.CameraPath.Start(paused,jump==trace.overview);
+                        render();
+                        Capture(jump,paused,actor.Id);
+                        yield return null;
+                    }
+                    TogglePlanning();
+                    if (submitted!=count+2) throw new InvalidDataException("Resume request missing.");
+                    while (view!.Paused || view.Tick<=held || decided!=submitted) { Poll(); yield return null; }
+                    trace.resumedTick=view.Tick;
+                }
                 host.Save("Virtual field order");
                 while (host.Saving) { Poll(); yield return null; }
-                var saved=local.List().SingleOrDefault(e=>e.Id!=opening.Id);
-                if (saved==null || !saved.CanResume || saved.EndTick<moved)
+                var saved=local.List().SingleOrDefault(e=>!existing.Contains(e.Id));
+                if (saved==null || !saved.CanResume || saved.EndTick<Math.Max(moved.Tick,trace.resumedTick))
                     throw new InvalidDataException("Host input save failed. "+host.SaveStatus);
                 var result=local.Read(saved.Id);
                 result.Verify();
-                var input=Enumerable.Range(0,result.InputCount).Select(result.Input).Single(r=>
-                    r.Origin==InputOrigin.Player && r.Seat==start.Seat && r.Order.Action==Maneuver.March);
-                var end=RidgeSelection.Find(result.Fork(moved).View(start.Seat),actor.Id);
-                if (!input.Accepted || input.Tick>=moved || input.Order.Unit!=actor.Id ||
-                    input.Order.X!=target.X || input.Order.Y!=target.Y || end==null ||
-                    end.X==actor.X && end.Y==actor.Y || observed==null || end.X!=observed.X || end.Y!=observed.Y)
-                    throw new InvalidDataException("Replay disagrees with the virtual press or observed movement.");
-                Debug.Log(FormattableString.Invariant($"Watch input verified host={binary} id={saved.Id} board={opening.Board} unit={actor.Id} x={target.X} y={target.Y} accepted={input.Tick} moved={moved} end={saved.EndTick} queueMs={timing.pointerQueueMs:R} acceptedMs={timing.acceptanceMs:R} movedMs={timing.movementMs:R} fingerprint={result.FinalFingerprint}"));
+                var inputs=Enumerable.Range(0,result.InputCount).Select(result.Input).Where(r=>
+                    r.Origin==InputOrigin.Player && r.Seat==start.Seat && r.Order.Action is Maneuver.March or Maneuver.Pause).ToArray();
+                if (inputs.Length!=submitted) throw new InvalidDataException("Missing or repeated field input.");
+                var replay=result.Fork(moved.Tick).View(start.Seat);
+                for (int i=0;i<count;i++)
+                {
+                    var o=trace.orders[i];
+                    var input=inputs[i];
+                    var observed=RidgeSelection.Find(moved,o.unit);
+                    var end=RidgeSelection.Find(replay,o.unit);
+                    if (!input.Accepted || input.Tick!=o.acceptedTick || input.Order.Action!=Maneuver.March ||
+                        input.Order.Unit!=o.unit || input.Order.X!=o.x || input.Order.Y!=o.y ||
+                        observed==null || end==null || end.X!=observed.X || end.Y!=observed.Y)
+                        throw new InvalidDataException($"Replay disagrees with March seq={o.sequence} unit={o.unit}.");
+                }
+                if (group)
+                {
+                    for (int i=count;i<inputs.Length;i++)
+                        if (!inputs[i].Accepted || inputs[i].Order.Action!=Maneuver.Pause ||
+                            inputs[i].Order.Unit!=(i==count ? 1 : 0) || inputs[i].Tick!=trace.overview.tick)
+                            throw new InvalidDataException("Replay disagrees with pause or resume.");
+                }
+                else
+                {
+                    var input=inputs[0];
+                    if (input.Order.X!=target.X || input.Order.Y!=target.Y)
+                        throw new InvalidDataException("Replay disagrees with the virtual press.");
+                    Debug.Log(FormattableString.Invariant($"Watch input verified host={binary} id={saved.Id} board={opening.Board} unit={actor.Id} x={target.X} y={target.Y} accepted={input.Tick} moved={moved.Tick} end={saved.EndTick} queueMs={timing.pointerQueueMs:R} acceptedMs={timing.acceptanceMs:R} movedMs={timing.movementMs:R} fingerprint={result.FinalFingerprint}"));
+                }
+                if (measure)
+                {
+                    trace.id=saved.Id;
+                    trace.endTick=saved.EndTick;
+                    trace.fingerprint=result.FinalFingerprint;
+                    Debug.Log("Watch field verified "+JsonUtility.ToJson(trace));
+                }
             }
             finally
             {
+                if (measure) RenderPipelineManager.endCameraRendering-=Completed;
                 InputSystem.RemoveDevice(mouse);
                 Leave();
                 FinishRetiring();
@@ -743,7 +908,8 @@ namespace Crossing
             Debug.Log($"Watch drill verified tick={drill.Tick} checkpoints={link.Verified}");
         }
 
-        private static (Contact,Vector2,Vector2,RidgeSelection.Target) PickMarch(RidgeField field,DuelView report)
+        private (Contact,Vector2,Vector2,RidgeSelection.Target) PickMarch(RidgeField field,DuelView report,
+            int[]? crew,List<Directive>? expected)
         {
             // Pick from the real mounted geometry, then find nearby permitted
             // ground. Never inject an actor id or a model-space destination.
@@ -754,14 +920,26 @@ namespace Crossing
                 var p=RidgeSelection.Pixel(field,report,i);
                 var pick=RidgeSelection.TargetAt(field,report,p);
                 if (p.z<=0 || pick.What!=RidgeSelection.Subject.Unit || pick.Id!=u.Id || field.CameraPath.Covered(report,u.Id)) continue;
-                var one=new[]{u.Id};
+                var ids=crew ?? new[]{u.Id};
                 foreach (var direction in new[]{Vector2.right,Vector2.left,Vector2.up,Vector2.down})
                 {
                     var pixel=(Vector2)p+direction*(field.Lens.pixelHeight/12f);
                     var t=RidgeSelection.TargetAt(field,report,pixel);
                     if (t.What!=RidgeSelection.Subject.Ground) continue;
-                    var order=RidgeOrders.Resolve(report,one,t);
-                    if (order.Allowed && order.Action==Maneuver.March) return (u,p,pixel,t);
+                    var order=RidgeOrders.Resolve(report,ids,t);
+                    if (!order.Allowed || order.Action!=Maneuver.March) continue;
+                    if (expected!=null)
+                    {
+                        // Select a reachable press with a complete, projected
+                        // formation. This planner pass has no live sender.
+                        expected.Clear();
+                        int sent=RidgeOrders.Issue(report,ids,order,d=>{ expected.Add(d); return true; },
+                            _=>{},preferences:localSettings);
+                        if (sent!=ids.Length || expected.Exists(d=>d.Action!=Maneuver.March ||
+                            crew==null && (d.X!=t.X || d.Y!=t.Y) ||
+                            !ui.Project(field.Lens,field.Ground(d.X,d.Y),out _))) continue;
+                    }
+                    return (u,p,pixel,t);
                 }
             }
             throw new InvalidDataException($"No visible worker with a legal ground pick on {report.Layout.Code}.");

@@ -56,7 +56,7 @@ namespace Crossing
 #endif
         private long credit;
         private int speed = Minimum;
-        private bool paused;
+        private volatile bool paused;
         public int Tick => shown?.World.Tick ?? game.Tick;
         public int Winner => shown?.World.Winner ?? game.Winner;
         public bool Playback => archive != null;
@@ -188,15 +188,16 @@ namespace Crossing
             (System.Diagnostics.Stopwatch.Frequency + Duel.Rate - 1) / Duel.Rate;
 
         private static long Stamp() => System.Diagnostics.Stopwatch.GetTimestamp();
-        private long StepStamp()
+        private long StepStamp(long stamp)
         {
-            long stamp=Stamp();
             FixtureStepStamp(ref stamp);
             return stamp;
         }
         partial void FixtureStepStamp(ref long stamp);
 
-        private void RunTicks(long count,long? workerStart=null)
+        // Return only the unused grant after an interval cut. Stops, faults
+        // and a completed grant never authorize another publication.
+        private long RunTicks(long count,long? workerStart=null)
         {
             while (count-- > 0 && game.Winner < 0)
             {
@@ -213,9 +214,10 @@ namespace Crossing
 #if CROSSING_PROBE
                 if(Probe.Failed) break;
 #endif
-                if(count>0 && workerStart.HasValue && StepStamp()-workerStart.Value>=PublicationInterval)
-                    break;
+                if(count>0 && workerStart.HasValue && StepStamp(Stamp())-workerStart.Value>=PublicationInterval)
+                    return count;
             }
+            return 0;
         }
 
         // The worker is the only Duel reader or writer during a live batch.
@@ -234,7 +236,7 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS
             internal readonly string? Verified;
             internal double StepMs, ReportMs, QueueMs;
-            internal long ReadyAt;
+            internal long Scheduled,ReadyAt;
 #endif
             internal Publication(RidgeWatch watch, MatchRecording? journal)
             {
@@ -259,7 +261,10 @@ namespace Crossing
         private Publication? shown;
         private Func<int,Duel.WorldGeneration>? publish;
         private int requested=All;
+        // The desk owns credit. Only the running task spends its bounded
+        // grant. It can offer one sealed head while preparing the next cut.
         private Task<Publication>? advancing;
+        private Publication? offered;
         private int batch;
         public string? RecordingError => shown!=null ? shown.Error : game.Recording?.Error;
 
@@ -287,7 +292,7 @@ namespace Crossing
         public long NestedReportBytes => reportBytes.Nested;
 #endif
 
-        private Publication Produce()
+        private Publication Prepare()
         {
             // A failed recorder detaches itself. Retain its error for the
             // returning frame, without handing mutable history to the reader.
@@ -295,8 +300,8 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
             using var allocations=RidgePreparation.Allocations.Begin();
 #endif
-            long start=StepStamp();
-            RunTicks(batch,start);
+            long start=Stamp();
+            batch=(int)RunTicks(batch,StepStamp(start));
 #if CROSSING_DIAGNOSTICS
             long stepped=Stamp();
 #endif
@@ -311,8 +316,70 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS
             ready.StepMs=Ms(stepped-start);
             ready.ReportMs=Ms(ready.ReadyAt-stepped);
-            ready.QueueMs=Ms(start-scheduled);
+            ready.Scheduled=scheduled;
+            ready.QueueMs=Ms(start-ready.Scheduled);
 #endif
+            return ready;
+        }
+
+        private bool CanContinue(Publication ready)
+        {
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+            if(ready.World.Tick>=LiveStop) return false;
+#endif
+            return batch>0 && !paused && ready.Error==null && ready.World.Winner<0;
+        }
+
+        private Publication Produce()
+        {
+            while(true)
+            {
+                var ready=Prepare();
+                // A delayed desk gets the offered cut first, then the task
+                // result. Never replace either or wait on the desk to drain.
+                if(!CanContinue(ready) ||
+                    System.Threading.Interlocked.CompareExchange(ref offered,ready,null)!=null)
+                    return ready;
+#if CROSSING_DIAGNOSTICS
+                scheduled=Stamp();
+#endif
+            }
+        }
+
+        private void Launch()
+        {
+#if CROSSING_DIAGNOSTICS
+            scheduled=Stamp();
+#endif
+            advancing=Task.Run(Produce);
+        }
+
+        private Publication? Collect(Task<Publication> task)
+        {
+            // Read completion first. A completed task cannot offer another
+            // head after our exchange. A running successor must never block
+            // delivery of its predecessor, even if the successor faults.
+            bool complete=task.IsCompleted;
+            var ready=System.Threading.Interlocked.Exchange(ref offered,null);
+            if(ready==null)
+            {
+                if(!complete) return null;
+                // Leave a failed task attached for repeated polling and
+                // recovery. Its partially mutated game cannot be certified.
+                ready=task.GetAwaiter().GetResult();
+                advancing=null;
+            }
+            else if(complete && task.Status==TaskStatus.RanToCompletion)
+            {
+                // Both slots filled before this poll. Move the sealed tail
+                // forward and resume only the unspent part of that same grant.
+                var tail=task.GetAwaiter().GetResult();
+                if(CanContinue(tail))
+                {
+                    offered=tail;
+                    Launch();
+                }
+            }
             return ready;
         }
 
@@ -341,11 +408,9 @@ namespace Crossing
             int before=Tick;
             if(advancing!=null)
             {
-                if(!advancing.IsCompleted) return 0;
-                // A fault must remain visible to recovery. Never certify the
-                // partly mutated game if a scheduled tick failed.
-                shown=advancing.GetAwaiter().GetResult();
-                advancing=null;
+                var ready=Collect(advancing);
+                if(ready==null) return 0;
+                shown=ready;
                 // The desk owns credit. A grant is only an upper bound.
                 // Charge once, on publication, at the rates already accrued.
                 credit-=(shown.World.Tick-before)*TickCost;
@@ -359,10 +424,10 @@ namespace Crossing
                 long polled=Stamp();
                 WorkerQueueMs=shown.QueueMs;
                 ReadyToPollMs=Ms(polled-shown.ReadyAt);
-                PublishMs=Ms(polled-scheduled);
+                PublishMs=Ms(polled-shown.Scheduled);
 #endif
             }
-            if(!Finished && credit>=TickCost)
+            if(advancing==null && !Finished && credit>=TickCost)
             {
                 batch=(int)Math.Min(credit/TickCost,MaxGap*Maximum*Duel.Rate/TickCost);
 #if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
@@ -371,10 +436,7 @@ namespace Crossing
                 if(batch>0)
                 {
                     shown??=new Publication(this,game.Recording);
-#if CROSSING_DIAGNOSTICS
-                    scheduled=Stamp();
-#endif
-                    advancing=Task.Run(Produce);
+                    Launch();
                 }
             }
             return Tick-before;

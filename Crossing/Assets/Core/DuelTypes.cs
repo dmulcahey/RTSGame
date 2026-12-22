@@ -834,20 +834,22 @@ namespace Crossing
 
             // A sparse input is sorted by authorized position. Its producer
             // has proved identical membership and ID order for both cuts.
-            internal ContactRows(ContactRows? prior,Contact[] selected,int count,int seat,
+            internal ContactRows(ContactRows? prior,ContactRows selected,int count,int seat,
                 int[]? positions=null,int updates=-1) : base(count)
             {
                 Count=count;
                 basis=prior?.token;
+                if(positions==null && selected.Count!=count)
+                    throw new InvalidOperationException("Incomplete selection.");
                 if(positions!=null && (prior?.pages==null || prior.Count!=count ||
                     (uint)updates>(uint)count || updates>positions.Length || updates>selected.Length))
                     throw new InvalidOperationException("Invalid sparse basis.");
                 if(positions!=null && updates==0)
                 {
                     pages=prior!.pages;
-                    changes=new ulong[pages!.Length];
+                    changes=System.Array.Empty<ulong>();
                     counts=prior.counts;
-                    index=Volatile.Read(ref prior.index);
+                    if(count!=0) index=prior.Lookup();
                     return;
                 }
                 int cursor=0;
@@ -875,7 +877,7 @@ namespace Crossing
                         int i=positions==null ? n : positions[n];
                         int k=i-start;
                         var previous=oldPage!=null && k<oldPage.Length ? oldPage[k] : null;
-                        var source=selected[n];
+                        var source=selected.At(n);
                         // Publication bodies are scoped to a single actor
                         // attachment. Reused external IDs cannot inherit a
                         // row, even with identical bytes and seat.
@@ -900,7 +902,11 @@ namespace Crossing
                         CopiedBytes+=IntPtr.Size;
                         changes[page]|=1UL<<k;
                         changed++;
-                        if(previous==null || previous.Id!=current.Id) sameIds=false;
+                        if(previous==null || previous.Id!=current.Id)
+                        {
+                            if(positions!=null) throw new InvalidOperationException("Sparse membership changed.");
+                            sameIds=false;
+                        }
                     }
                     pages[page]=rows;
                 }
@@ -915,7 +921,11 @@ namespace Crossing
                     }
                 tally.Resolve(this,seat);
                 counts=tally;
-                if(sameIds && prior!=null) index=Volatile.Read(ref prior.index);
+                // Dense redaction may have indexed the writer's pooled
+                // selection. Keep only the integer mapping, never that array.
+                // Sparse writers contain updates, not a complete membership.
+                var prepared=positions==null ? Volatile.Read(ref selected.index) : null;
+                index=sameIds && count!=0 ? prior!.Lookup(prepared) : prepared;
             }
 
             internal WatchTally Counts(int seat,bool second)
@@ -987,7 +997,7 @@ namespace Crossing
 
             internal bool ChangedSince(ContactRows baseline,int i) =>
                 !ReferenceEquals(basis,baseline.token) || (uint)i>=(uint)Count ||
-                (changes![i/Width] & (1UL<<(i%Width)))!=0;
+                changed!=0 && (changes![i/Width] & (1UL<<(i%Width)))!=0;
 
             internal override void Set(int i,Contact value)
             {
@@ -1013,33 +1023,62 @@ namespace Crossing
             internal Contact[] Writer => !Closed && pages==null ? array! :
                 throw new InvalidOperationException("A sealed Watch selection cannot be edited.");
 
-            internal int Position(int id)
+            // Adjacent sealed generations can be read for the first time
+            // after either was published. Share their lazy initialization,
+            // including when no reader has requested the index yet.
+            private ContactIndex Lookup(ContactIndex? prepared=null)
             {
-                if(id<=0 || Count==0) return -1;
                 var lookup=Volatile.Read(ref index);
-                if(lookup==null)
-                {
-                    var built=new ContactIndex(new ContactList(this));
-                    lookup=Interlocked.CompareExchange(ref index,built,null) ?? built;
-                }
-                return lookup.Position(id);
+                if(lookup!=null) return lookup;
+                lookup=prepared??new ContactIndex();
+                return Interlocked.CompareExchange(ref index,lookup,null)??lookup;
             }
+
+            internal int Position(int id) =>
+                id<=0 || Count==0 ? -1 : Lookup().Position(this,id);
+
+#if CROSSING_CHECKS
+            [ThreadStatic] internal static int MembershipBuilds;
+            internal (int Builds,int Rows,bool Sparse) MembershipWork => index?.Work??default;
+            internal bool SharesMembership(ContactRows prior) => index!=null && index==prior.index;
+#endif
         }
 
+        // No contacts, mutable roster or generation reference survives Build.
+        // Only the first reader pays for construction, including parallel
+        // consumers of old and current reports on the same membership.
         private sealed class ContactIndex
         {
-            private readonly int first;
-            private readonly int[]? slots;
-            private readonly Dictionary<int,int>? sparse;
+            private int first;
+            private int[]? slots;
+            private Dictionary<int,int>? sparse;
+            private volatile bool ready;
+#if CROSSING_CHECKS
+            private int builds,visits;
+            internal (int,int,bool) Work => (builds,visits,sparse!=null);
+#endif
 
-            internal ContactIndex(ContactList units)
+            private int ReadId(ContactList units,int i)
+            {
+#if CROSSING_CHECKS
+                visits++;
+#endif
+                return units[i].Id;
+            }
+
+            private void Build(ContactList units)
             {
                 // Reports have unique positive IDs but no required sort order.
-                int last=first=units[0].Id;
-                foreach (var unit in units)
+#if CROSSING_CHECKS
+                builds++;
+                ContactRows.MembershipBuilds++;
+#endif
+                int last=first=ReadId(units,0);
+                for(int i=1;i<units.Length;i++)
                 {
-                    if (unit.Id<first) first=unit.Id;
-                    if (unit.Id>last) last=unit.Id;
+                    int id=ReadId(units,i);
+                    if(id<first) first=id;
+                    if(id>last) last=id;
                 }
                 // Use a direct table only when it fits in the space of one
                 // (ID, position) pair per contact. Zero denotes a missing ID.
@@ -1047,17 +1086,28 @@ namespace Crossing
                 if (span<=2*units.Length)
                 {
                     slots=new int[span];
-                    for (int i=0;i<units.Length;i++) slots[units[i].Id-first]=i+1;
+                    for (int i=0;i<units.Length;i++) slots[ReadId(units,i)-first]=i+1;
                 }
                 else
                 {
                     sparse=new Dictionary<int,int>(units.Length);
-                    for (int i=0;i<units.Length;i++) sparse.Add(units[i].Id,i);
+                    for (int i=0;i<units.Length;i++) sparse.Add(ReadId(units,i),i);
                 }
             }
 
-            internal int Position(int id)
+            internal int Position(ContactRows rows,int id)
             {
+                if(!ready)
+                {
+                    lock(this)
+                    {
+                        if(!ready)
+                        {
+                            Build(new ContactList(rows));
+                            ready=true;
+                        }
+                    }
+                }
                 if (slots==null) return sparse!.TryGetValue(id,out int i) ? i : -1;
                 int offset=id-first;
                 return (uint)offset<slots.Length ? slots[offset]-1 : -1;
@@ -1086,10 +1136,11 @@ namespace Crossing
 
         internal void RedactTargets(bool shared=false,ContactRows? membership=null)
         {
-            bool Missing(int id) => id>=0 && (membership??contacts).Position(id)<0;
-            for(int i=0;i<Contacts.Length;i++)
+            var authorized=membership??contacts;
+            bool Missing(int id) => id>=0 && authorized.Position(id)<0;
+            for(int i=0;i<contacts.Count;i++)
             {
-                var c=Contacts[i];
+                var c=contacts.At(i);
                 bool firing=Missing(c.FiringAt), attack=Missing(c.AttackId), repair=Missing(c.RepairId);
                 if(!firing && !attack && !repair) continue;
                 c=EditContact(i,shared);

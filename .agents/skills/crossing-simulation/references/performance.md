@@ -21,6 +21,8 @@ Repeat with `--view west` or `east` for a command view in another directory. Kee
 
 ## Separate network response from rendering
 
+To check individual and group orders in a real offscreen player, follow the [Watch field controls](../../../../Crossing/Tools/Watch.md#ordinary-live-matches) with `--verify-field-orders`. Keep preview, server acknowledgement and offscreen completion separate.
+
 ```sh
 Crossing/Tools/host.sh
 benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/host" --timeout 30 -- --host "$root/Crossing/Builds/Host/CrossingServer" --cycles 3
