@@ -210,7 +210,7 @@ namespace Crossing
             var map = RidgeMap.Generate(68231, false).WithFrontier(true, true).WithWilds();
             Duel Start(bool local)
             {
-                var game = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, RidgeConfig.Default, local, map);
+                var game = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, RidgeConfig.Default, local, map, worldScale: false);
                 Require(game.Apply(0, Ready) && game.Apply(1, Ready), "Outer bridge setup");
                 game.Step();
                 return game;

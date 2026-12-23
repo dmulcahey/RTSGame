@@ -9,6 +9,18 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        // ScoutOrders is the sole planner that prepares a run of marches.
+        // Army, worker and seat-issued orders remain individual submissions.
+        private static bool PlansScoutMarch(Hull kind) => kind==Hull.Scout;
+
+        internal bool ScoutProposal(MatchInput row)
+        {
+            if(row.Origin!=InputOrigin.Controller || row.Order.Action!=Maneuver.March ||
+               row.Order.Flags!=OrderFlags.None || Config.ReactionTicks!=0 && !Config.PlanDue(Tick)) return false;
+            var unit=Find(row.Order.Unit);
+            return unit!=null && unit.Seat==row.Seat && PlansScoutMarch(unit.Kind);
+        }
+
         // The report describes one committed position. Filtering must retain
         // contact order, including ties. Never refetch sightings in response
         // to an order. All Watch seats plan from the same tick.
@@ -134,7 +146,7 @@ namespace Crossing
                                 !(c.Placement && c.PlannedKind==Hull.Dock) &&
                                 !(view.Layout.Frontier && c.RouteHeld && c.NodeId>=0))
                             { group|=Group.Worker; workers++; }
-                            if(c.Kind==Hull.Scout) { group|=Group.Scout; scouts++; }
+                            if(PlansScoutMarch(c.Kind)) { group|=Group.Scout; scouts++; }
                             if(RidgeStats.Mobile(c.Kind) && !RidgeStats.Marine(c.Kind) && view.Config.Damage(c.Kind)>0)
                             { group|=Group.Army; army++; }
                         }

@@ -51,7 +51,7 @@ namespace Crossing
                 (GridField("fog"), fog ? 1 : 0), (GridField("weatherTicks"), 0));
             bool firstCU = (seat == 0) == custodians;
             var d = Scenario.Open(Arena.Ridge, firstCU ? Side.Custodians : Side.FarShore,
-                firstCU ? Side.FarShore : Side.Custodians, config, solo, map, freePlacement: true);
+                firstCU ? Side.FarShore : Side.Custodians, config, solo, map, freePlacement: true, worldScale: false);
             Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Project readiness");
             Order(d, seat, Maneuver.Found, 0, (int)WorksAction.Commission);
             Advance(d, config.WorksSeat);

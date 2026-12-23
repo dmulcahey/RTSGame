@@ -121,7 +121,7 @@ namespace Crossing
         {
             Duel Start(bool reverse)
             {
-                var d = Scenario.Watch(west, cfg, RidgeMap.Reference, 0).WatchFixture;
+                var d = Scenario.Watch(west, cfg, RidgeMap.Reference, 0, worldScale: false).WatchFixture;
                 d.WatchTick(reverse);
                 Require(d.Tick == 1 && d.BothReady, label + " deployment");
                 stage(d);

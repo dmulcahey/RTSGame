@@ -186,10 +186,12 @@ namespace Crossing
             writer.Write(MatchRecording.Fingerprint(buffer.ToArray()));
             byte[] original = buffer.ToArray(), retained = original.ToArray();
             RejectRecording(() => RecordedMatch.Decode(original), "retired archive v1 at runtime");
-            var imported = RecordedMatch.ReadScenario(original);
-            imported.Verify();
-            Require(imported.SourceVersion == 2 && imported.Encode().SequenceEqual(unscaled) &&
+            var imported = ScenarioArchive.VerifiedCopy(original, out var converted);
+            Require(imported.SourceVersion == 2 && converted.SequenceEqual(unscaled) &&
                 original.SequenceEqual(retained), "Original scenario history or marks changed");
+            var current = ScenarioArchive.VerifiedCopy(converted, out var same);
+            Require(ReferenceEquals(same, converted) && current.FinalFingerprint == imported.FinalFingerprint,
+                "Rebuilt an unchanged source or lost its verified outcome");
             original[^1] ^= 1;
             RejectRecording(() => RecordedMatch.ReadScenario(original), "damaged historical archive");
             retained[4] = 9;

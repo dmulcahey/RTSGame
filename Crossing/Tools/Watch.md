@@ -62,7 +62,7 @@ actor=subject0
 Crossing/Tools/scenario.sh record --stage-unit CU-Cradle,CU-Ward --ticks 30 --output "$match" || exit 1
 Crossing/Tools/scenario.sh verify "$match" || exit 1
 cat > "$private/position.json" <<'JSON'
-{"version":1,"tick":30,"perspective":0,"actors":{"subject0":{"kind":"Cradle","seat":0,"index":0},"subject1":{"kind":"Ward","seat":0,"index":0}},"steps":[{"expect":{"view.Tick":30}}]}
+{"version":2,"tick":30,"perspective":0,"actors":{"subject0":{"kind":"Cradle","seat":0,"index":0},"subject1":{"kind":"Ward","seat":0,"index":0}},"steps":[{"expect":{"view.Tick":30}}]}
 JSON
 Crossing/Tools/scenario.sh replay "$match" --case "$private/position.json" > "$private/west.json" || exit 1
 ```
@@ -98,7 +98,7 @@ match="${played:?set an absolute path to a played recording}"
 actor=hq
 west="$private/west.case.json"
 cat > "$west" <<'JSON'
-{"version":1,"tick":89,"perspective":0,"actors":{"hq":{"kind":"Base","seat":0,"index":0}},"steps":[{"expect":{"view.Tick":89}}]}
+{"version":2,"tick":89,"perspective":0,"actors":{"hq":{"kind":"Base","seat":0,"index":0}},"steps":[{"expect":{"view.Tick":89}}]}
 JSON
 Crossing/Tools/scenario.sh replay "$match" --case "$west" > "$private/west.json" || exit 1
 ```

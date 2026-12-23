@@ -27,9 +27,8 @@ namespace Crossing
             return bytes.ToArray();
         }
 
-        private static void ExploreVariants(List<Trial> trials)
+        private static void ExploreVariants(List<Trial> trials, Trial opening)
         {
-            var opening = trials.Where(t => t.Match.WorldScale && !t.Match.Staged).MaxBy(t => t.Match.InputCount)!;
             EvolveOrders(opening);
             ExploreClock(opening.Match);
             int pairs = 0, watches = 0;

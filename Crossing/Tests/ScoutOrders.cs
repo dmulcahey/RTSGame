@@ -84,7 +84,7 @@ namespace Crossing
             var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
             var cfg=RiverSettings();
             var d=Scenario.Open(Arena.Ridge,seat==0 ? Side.Custodians : Side.FarShore,
-                seat==0 ? Side.FarShore : Side.Custodians,cfg,false,map,freePlacement:true);
+                seat==0 ? Side.FarShore : Side.Custodians,cfg,false,map,freePlacement:true,worldScale:false);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Scout crossing readiness");
             (int X,int Y) BankPoint(int x,int dy=0)=>(OriginX+sign*x,HighField+dy);
             int rig=d.FleetActor(seat,Hull.Cradle,BankPoint(25750));

@@ -416,7 +416,7 @@ namespace Crossing
             var cfg=Preset((GridField("weatherTicks"),300),(GridField("rainSight"),50),
                 (GridField("repairTicks"),3),(GridField("magazine"),1),(GridField("Heavy.damage"),20));
             var board=RidgeMap.Generate(68231).WithFrontier(true,true).WithCoast();
-            var watch=Scenario.Watch(Side.Custodians,cfg,board,0, speed:speed);
+            var watch=Scenario.Watch(Side.Custodians,cfg,board,0, speed:speed, worldScale: false);
             var d=watch.WatchFixture;
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Rain deployment");
             var guns=new int[2];

@@ -105,6 +105,61 @@ namespace Crossing
         internal void LoadDecision(int index,Duel game,MatchRecording.DecisionReader reader) =>
             reader.Load(game,inputs,index,packed);
 
+        // The planner has already chosen the commands. Recover only its
+        // compatible march proposals, bounded by this publication and seek.
+        // Even a same-tick decision, pause, rejection or mark must keep its
+        // exact position. Preparation never authorizes or applies an order.
+        internal void Dispatch(Duel game,ref int next,int through,CancellationToken token,
+            Action? afterCommand=null)
+        {
+            if((uint)through>inputs.Count || (uint)next>=through) throw new ArgumentOutOfRangeException(nameof(through));
+            var first=inputs[next];
+            if(first.Tick!=game.Tick || first.Origin is not (InputOrigin.Controller or InputOrigin.Player or InputOrigin.Host))
+                throw new InvalidDataException($"Expected a command at tick {game.Tick}, operation {next}.");
+            int end=next+1;
+            bool revised=first.Data!=null;
+            if(revised)
+            {
+                var plan=new MarchPlan(first.Data);
+                revised=plan.Attempts<=through-next;
+                if(revised)
+                {
+                    end=next+plan.Attempts;
+                    plan.Check(inputs.AsSpan(next,plan.Attempts));
+                    game.BeginPreparedMarch(first.Seat,plan);
+                }
+            }
+            else if(game.ScoutProposal(first))
+                while(end<through)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var row=inputs[end];
+                    if(row.Tick!=first.Tick || row.Seat!=first.Seat || row.Data!=null || !game.ScoutProposal(row)) break;
+                    ++end;
+                }
+            var nested=revised ? game.Recording : null;
+            int start=nested?.InputCount ?? 0;
+            bool prepared=revised || end-next>1;
+            if(prepared && !revised) game.BeginPreparedMarch(first.Seat,inputs.AsSpan(next,end-next));
+            try
+            {
+                while(next<end)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var item=inputs[next];
+                    item.Validate(next,game.SeatCount);
+                    bool ok=game.Submit(item.Seat,item.Order,item.Origin);
+                    if(ok!=item.Accepted)
+                        throw new InvalidDataException($"Replay diverged at tick {game.Tick}, operation {next}. " +
+                            $"Seat {item.Seat} {item.Order.Action} expected accepted={item.Accepted}, got {ok}.");
+                    ++next;
+                    afterCommand?.Invoke();
+                }
+            }
+            finally { if(prepared) game.EndPreparedMarch(); }
+            nested?.CompleteMarch(start,first.Data!);
+        }
+
         internal int Position(int tick,bool beforeOrders=false)
         {
             if(tick<StartTick || tick>End.Tick) throw new ArgumentOutOfRangeException(nameof(tick));
@@ -431,7 +486,9 @@ namespace Crossing
         }
         internal int RestoredWorlds { get; private set; }
         public int Tick => game.Tick;
-        public int Applied { get; private set; }
+        private int consumed;
+        private Action? checkCommand;
+        public int Applied => consumed;
         public int RestoredTick { get; private set; }
         // Diagnostics need the failing operation and its actual state. Watch
         // can publish only after all checks through the requested position.
@@ -514,7 +571,7 @@ namespace Crossing
             if(snapshot!=null) game.RestoreKnowledge(snapshot);
             else game.PrepareKnowledge();
             RestoredTick = mark.Tick;
-            Applied = mark.Applied;
+            consumed = mark.Applied;
             nextMark = at;
             CheckMarks();
             ready = true;
@@ -553,6 +610,11 @@ namespace Crossing
                 if (Applied < applied && match.InputTick(Applied) == Tick)
                 {
                     var item = match.Input(Applied);
+                    if(item.Origin is InputOrigin.Controller or InputOrigin.Player or InputOrigin.Host)
+                    {
+                        match.Dispatch(game,ref consumed,applied,token,checkCommand??=CheckMarks);
+                        continue;
+                    }
                     item.Validate(Applied, game.SeatCount);
                     switch (item.Origin)
                     {
@@ -570,13 +632,9 @@ namespace Crossing
                             if (Tick != item.Tick) throw Diverged("A fixture changed the simulation clock.");
                             game.RestoreKnowledge(previous,replaced);
                             break;
-                        default:
-                            bool ok = game.Apply(item.Seat, item.Order);
-                            if (ok != item.Accepted)
-                                throw Diverged($"Seat {item.Seat} {item.Order.Action} expected accepted={item.Accepted}, got {ok}.");
-                            break;
+                        default: throw Diverged("Unexpected journal entry.");
                     }
-                    ++Applied;
+                    ++consumed;
                 }
                 else
                 {

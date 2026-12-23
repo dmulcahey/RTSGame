@@ -13,32 +13,71 @@ namespace Crossing
         // replay. The resulting clip owns an opening state and all later orders.
         public RecordedMatch Window(int from, int through, int first = -1, int last = -1)
         {
-            var cursor = Open(from, first);
-            first = cursor.Applied;
-            if (last == -1) last = Position(through);
-            if (through < from || last < first || last < Position(through, true) || last > Position(through))
-                throw new ArgumentOutOfRangeException(nameof(through));
-            var state = cursor.Game.SaveState();
-            var marks = new List<MatchMark> { new MatchMark(from, 0, MatchRecording.Fingerprint(state), state) };
-            // A cut discards earlier operations. Keep only what each seat
-            // could see or remember at this exact boundary, never its future.
-            var knowledge=from==StartTick && first==0 ? Timeline.Knowledge.Fork() :
-                MatchKnowledge.Window(cursor.Game,marks[0]);
-            knowledge.Remember(0,cursor.Game);
-            var events = new MatchInput[last - first];
-            Array.Copy(Inputs, first, events, 0, events.Length);
-            foreach (var mark in Marks)
+            var window = new WindowReader(this, from, first);
+            window.Advance(through, last);
+            return window.Capture();
+        }
+
+        // A scenario may inspect several stops before choosing to branch.
+        // Keep the verified cursor and the opening knowledge cut. Capturing
+        // this prefix must never seek back or run the commands a second time.
+        internal sealed class WindowReader
+        {
+            private readonly RecordedMatch source;
+            private readonly MatchCursor cursor;
+            private readonly MatchMark opening;
+            private readonly MatchKnowledge knowledge;
+            private readonly int first;
+            internal Duel Game => cursor.VerifiedGame;
+            internal int EndTick => source.EndTick;
+
+            internal WindowReader(RecordedMatch source, int from, int applied)
             {
-                if (mark.Tick < from || mark.Applied < first || mark.Tick == from && mark.Applied == first) continue;
-                if (mark.Tick > through || mark.Applied > last) break;
-                marks.Add(new MatchMark(mark.Tick, mark.Applied - first, mark.Hash, mark.State));
+                this.source=source;
+                cursor=source.Open(from,applied);
+                first=cursor.Applied;
+                var state=Game.SaveState();
+                opening=new MatchMark(from,0,MatchRecording.Fingerprint(state),state);
+                // Keep only what each seat could know at this exact boundary.
+                knowledge=from==source.StartTick && first==0 ? source.Timeline.Knowledge.Fork() :
+                    MatchKnowledge.Window(Game,opening);
+                knowledge.Remember(0,Game);
             }
-            cursor.Advance(through, last);
-            var end = marks[marks.Count - 1];
-            if (end.Tick != through || end.Applied != events.Length)
-                marks.Add(new MatchMark(through, events.Length, MatchRecording.Fingerprint(cursor.Game), null));
-            return new RecordedMatch(events, marks.ToArray(), SnapshotEvery, FingerprintEvery, Seed, Staged, scale:Scale,
-                knowledge:knowledge);
+
+            internal void Advance(int through, int last=-1)
+            {
+                var target=source.Timeline.At(through,last);
+                if(through<cursor.Tick || target.Applied<cursor.Applied)
+                    throw new ArgumentOutOfRangeException(nameof(through));
+                cursor.Advance(through,target.Applied);
+            }
+
+            internal RecordedMatch Capture()
+            {
+                int through=Game.Tick,last=cursor.Applied;
+                var marks=new List<MatchMark> { opening };
+                var events=new MatchInput[last-first];
+                Array.Copy(source.Inputs,first,events,0,events.Length);
+                // A partial clip must not disclose proposals beyond its cut.
+                for(int i=0;i<events.Length;i++)
+                {
+                    ref var row=ref events[i];
+                    if(row.Origin==InputOrigin.Controller && row.Data!=null &&
+                       new MarchPlan(row.Data).Attempts>events.Length-i)
+                        row=new MatchInput(row.Tick,row.Seat,row.Order,row.Origin,row.Accepted);
+                }
+                foreach(var mark in source.Marks)
+                {
+                    if(mark.Tick<opening.Tick || mark.Applied<first || mark.Tick==opening.Tick && mark.Applied==first) continue;
+                    if(mark.Tick>through || mark.Applied>last) break;
+                    marks.Add(new MatchMark(mark.Tick,mark.Applied-first,mark.Hash,mark.State));
+                }
+                var end=marks[marks.Count-1];
+                if(end.Tick!=through || end.Applied!=events.Length)
+                    marks.Add(new MatchMark(through,events.Length,MatchRecording.Fingerprint(Game),null));
+                return new RecordedMatch(events,marks.ToArray(),source.SnapshotEvery,source.FingerprintEvery,
+                    source.Seed,source.Staged,scale:source.Scale,knowledge:knowledge);
+            }
         }
 
         // A local practice game has a human on the west bank and a fresh

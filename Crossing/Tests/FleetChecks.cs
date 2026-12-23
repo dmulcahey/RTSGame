@@ -52,7 +52,7 @@ namespace Crossing
                     .WithWilds(RidgeMap.FeederVersion).WithCoast();
                 Duel Start()
                 {
-                    var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,board,0,freePlacement:true);
+                    var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,board,0,freePlacement:true,worldScale:false);
                     Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Fleet readiness");
                     return d;
                 }

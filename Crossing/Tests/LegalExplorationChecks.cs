@@ -16,7 +16,12 @@ namespace Crossing
             OpeningSearch(trials);
             BridgeSearch(trials);
             FerrySearch(trials);
-            var paused = trials[0].Match;
+            // Ferry reversals also have legal, non-staged pause pairs. Only the
+            // gather opening supplies a worker and its independent reserve edit.
+            var opening = trials.Where(t => t.Match.WorldScale && !t.Match.Staged && t.Match.InputCount >= 2 &&
+                t.Match.Input(0).Order.Action == Maneuver.Gather && t.Match.Input(1).Order.Action == Maneuver.Reserve)
+                .MaxBy(t => t.Match.InputCount) ?? throw new InvalidOperationException("Missing recorded gather and reserve opening");
+            var paused = opening.Match;
             Require(Reissue(paused, paused.Inputs.Where(i => i.Order.Action != Maneuver.Pause)) == null,
                 "Dropped the pause that authorizes a step");
             var repeated = Reissue(paused, paused.Inputs);
@@ -34,16 +39,15 @@ namespace Crossing
             Console.WriteLine($"PASS {trials.Count} branches ({trials.Count(t => t.Match.Staged)} staged), seeds {string.Join(',', trials.Select(t => t.Seed))}, " +
                 $"{trials.Sum(t => t.Match.InputCount)} accepted orders, pause/restore, combat, collapse, passengers");
             ReductionControls();
-            ExploreVariants(trials);
+            ExploreVariants(trials, opening);
         }
 
-        // Fork only after all fixture placement. Every generated choice must
-        // pass Duel.Apply, replay and reach exactly the promised clock.
-        private static void Search(List<Trial> trials, Duel fixture, int seed,
+        // Verify the shared opening once. Only the bounded player alternatives
+        // after that checkpoint are eligible for reduction.
+        private static void Search(List<Trial> trials, RecordedMatch opening, int seed,
             Action<Duel, Random> play, Func<RecordedMatch, Finding?> check)
         {
-            var opening = fixture.Recording!.Capture();
-            var game = opening.Fork(fixture.Tick);
+            var game = opening.Fork(opening.EndTick);
             using var capture = Scenario.Record(game, 32, 8);
             try { play(game, new Random(seed)); }
             catch (Exception error)
@@ -92,15 +96,12 @@ namespace Crossing
         // player alternatives from its checkpoint without rewriting AI state.
         private static void OpeningSearch(List<Trial> trials)
         {
-            var fixture = CapacityGame();
-            using var opening = Scenario.Record(fixture);
-            CapacityStart(fixture);
-            for (int i = 0; i < Duel.Rate; i++) { fixture.Think(1); fixture.Step(); }
-            var position = opening.Capture();
+            var position = ScenarioRules.Capture(RidgeConfig.Standard, ScenarioRules.DefaultSeed, 0, Duel.Rate, solo:true);
+            position.Verify();
             Require(position.WorldScale && !position.Staged && position.Inputs.Any(i => i.Origin == InputOrigin.Decision) &&
                 !Eligible(position), "Missing AI checkpoint or admitted controller edits");
             foreach (int seed in new[] { 109, 113, 127 })
-                Search(trials, fixture, seed, (d, rng) =>
+                Search(trials, position, seed, (d, rng) =>
                 {
                     var view = d.View(0);
                     var workers = view.Units.Where(u => u.Seat == 0 && u.Kind == Hull.Worker).ToArray();
@@ -118,14 +119,17 @@ namespace Crossing
 
         private static void BridgeSearch(List<Trial> trials)
         {
+            // Deliberate opposing placements on two spans isolate the final warning tick.
             var fixture = Match(RiverSettings(), true);
             int gun = fixture.SpanFixture(0, Hull.Heavy, 0, -6000);
             int shooter = fixture.SpanFixture(0, Hull.Patrol, 1, -2400);
             int target = fixture.SpanFixture(1, Hull.Patrol, 1, 2400);
             fixture.Step();
             int start = fixture.Tick;
+            var position = fixture.Recording!.Capture();
+            position.Verify();
             foreach (int seed in new[] { 73, 83, 89, 97 })
-                Search(trials, fixture, seed, (d, rng) =>
+                Search(trials, position, seed, (d, rng) =>
                 {
                     void Fire() => Order(d, 0, Maneuver.Stance, shooter, (int)FirePolicy.Free);
                     bool first = rng.Next(2) == 0;
@@ -153,18 +157,70 @@ namespace Crossing
 
         private static void FerrySearch(List<Trial> trials)
         {
-            var chart = RidgeMap.Generate(68231).WithFrontier(true, true).WithWilds(RidgeMap.FeederVersion).WithCoast();
-            var fixture = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, solo:true, survey:chart);
+            var chart = RidgeMap.Generate(ScenarioRules.DefaultSeed).WithFrontier(true, true).WithWilds(RidgeMap.FeederVersion).WithCoast();
+            var cfg = CapacityRules(("startAlloy", 1200), ("weatherTicks", 0), ("fog", 0),
+                ("Worker.speedMm", RidgeConfig.Setting(GridField("Worker.speedMm")).Max));
+            var fixture = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, solo:true, survey:chart);
             Scenario.Order(fixture, 0, Ready);
             Scenario.Order(fixture, 1, Ready);
-            var p = FleetShore(fixture.View(0).Layout, 0);
-            int ferry = fixture.FleetActor(0, Hull.Ferry, p.At(13500));
-            int worker = fixture.FleetActor(0, Hull.Worker, p.Landing, loaded:true);
+            fixture.Step();
+            var view = fixture.View(0);
+            var map = view.Layout;
+            var pier = FleetShore(map, 0);
+            int builder = Own(fixture, 0, Hull.Worker).Id;
+            int worker = view.Units.First(u => u.Seat == 0 && u.Kind == Hull.Worker && u.Id != builder).Id;
+            int road = 4 * map.Margin * Duel.Rate / Actor(fixture, 0, worker).Speed;
+            Order(fixture, 0, Maneuver.PlaceDock, builder, pier.X, pier.Y);
+            Order(fixture, 0, Maneuver.Gather, worker, HomeNode(view.HomePad));
+            Until(fixture, road, () => Actor(fixture, 0, worker).Cargo > 0, "exploration pickup");
+            int cargo = Actor(fixture, 0, worker).Cargo;
+            Order(fixture, 0, Maneuver.Stop, worker);
+            Until(fixture, road, () => new Duel.ScenarioPoll(fixture, 0).OwnCount(Hull.Dock) == 1, "exploration pier");
+            int dock = Own(fixture, 0, Hull.Dock).Id;
+            Until(fixture, cfg.Duration(Hull.Dock), () => Actor(fixture, 0, dock).BuildTicks == 0, "exploration dock");
+            Order(fixture, 0, Maneuver.Train, dock, (int)Hull.Ferry);
+            Advance(fixture, cfg.Duration(Hull.Ferry) + cfg.DeployTicks);
+            int ferry = Own(fixture, 0, Hull.Ferry).Id;
+            Require(fixture.View(0).Stock == view.Stock - cfg.Price(Hull.Dock) - cfg.Price(Hull.Ferry),
+                "Dock and ferry commission did not charge both prices");
+            ShoreSite Pickup()
+            {
+                foreach (var edge in map.Coast!.Shores)
+                {
+                    if (edge.Region != 0 || edge.DY != -1) continue;
+                    var point = edge.At(edge.Length / 2);
+                    if (Math.Abs(point.X - pier.X) > pier.Pier.DockHalf + map.Marine.Separation &&
+                        RidgeFleet.TryLanding(map, point.X, point.Y, out var beach)) return beach;
+                }
+                throw new InvalidOperationException("No beach clear of the launch pier");
+            }
+            var p = Pickup();
+            March(fixture, 0, worker, p.Landing);
             Order(fixture, 0, Maneuver.Land, ferry, p.X, p.Y);
-            Until(fixture, 180, () => At(Actor(fixture, 0, ferry), p.LandingBerth) &&
+            Until(fixture, road, () => At(Actor(fixture, 0, ferry), p.LandingBerth) &&
                 Actor(fixture, 0, ferry).State == Work.Idle, "exploration ferry");
+            Until(fixture, road, () => At(Actor(fixture, 0, worker), p.Landing), "loaded worker at beach");
+            Require(Actor(fixture, 1, worker).Id == worker && Actor(fixture, 0, worker).Cargo == cargo,
+                "Rival must see the worker before boarding and the load must reach shore");
+            var position = fixture.Recording!.Capture();
+            position.Verify();
+            Require(position.WorldScale && !position.Staged, "Ferry exploration requires a live scaled opening");
+
+            // An entire walk to the deck and back can exceed the reduction window.
+            // Exercise that journey separately from the early reversals below.
+            var crossing = Scenario.Fork(position, position.EndTick);
+            Order(crossing, 0, Maneuver.Shelter, worker, ferry);
+            int ramp = RidgeGangway.Length(view.Own, 0, map.Scale) * Duel.Rate / Actor(fixture, 0, worker).Speed + Duel.Rate;
+            Until(crossing, ramp, () => crossing.View(0).Residents.Any(r => r.Id == worker && r.Host == ferry && r.Ramp == 0),
+                "Worker never reached the ferry deck");
+            Require(crossing.View(1).Residents.Length == 0 && crossing.View(1).Units.All(u => u.Id != worker),
+                "Deck passenger leaked to rival");
+            Order(crossing, 0, Maneuver.Evacuate, ferry);
+            Until(crossing, ramp, () => crossing.View(0).Evacuated == 1, "Worker never returned from deck");
+            Require(Actor(crossing, 0, worker).Cargo == cargo, "Deck crossing lost cargo");
+            crossing.Recording!.Capture().Verify();
             foreach (int seed in new[] { 101, 103, 107 })
-                Search(trials, fixture, seed, (d, rng) =>
+                Search(trials, position, seed, (d, rng) =>
                 {
                     Order(d, 0, Maneuver.Shelter, worker, ferry);
                     PauseAndLoad(d, rng);
@@ -183,7 +239,7 @@ namespace Crossing
                         held.View(1).Residents.Length == 0 && held.View(1).Units.All(u => u.Id != worker);
                     return CheckOrder(history, Maneuver.Shelter, "private passenger", tick, worker, "resident", true, privateCrew)
                         ?? CheckOrder(history, Maneuver.Evacuate, "release once", last.Tick, ferry, "evacuated", 1, last.Evacuated)
-                        ?? CheckOrder(history, Maneuver.Evacuate, "retained cargo", last.Tick, worker, "cargo", 7,
+                        ?? CheckOrder(history, Maneuver.Evacuate, "retained cargo", last.Tick, worker, "cargo", cargo,
                             last.Units.SingleOrDefault(c => c.Id == worker)?.Cargo ?? -1);
                 });
         }
@@ -223,13 +279,14 @@ namespace Crossing
             // The identical order just after the faulty phase must pass
             // under both the original and corrected implementations.
             var neighbor = Change(0, x, small.EndTick) ?? throw new InvalidDataException("Legal neighbor rejected.");
-            object Script(RecordedMatch match)
+            object Script(RecordedMatch match) => RallyScript(match, false);
+            object RallyScript(RecordedMatch match, bool issueAtOpening)
             {
                 var rally = match.Input(0).Order;
                 return ScriptFor(match, new { hub = new { id = actor, seat = 0 } },
                     new Dictionary<string, object> {
                         ["hub.HasRally"] = true, ["hub.RallyX"] = rally.X, ["hub.RallyY"] = rally.Y
-                    });
+                    }, issueAtOpening);
             }
             void Reject(Case issue, RecordedMatch other, Func<RecordedMatch, Finding?> probe,
                 Func<RecordedMatch, object>? recipe = null)
@@ -247,7 +304,7 @@ namespace Crossing
             var early = Reissue(small, new[] { new MatchInput(small.StartTick, 0, small.Input(0).Order,
                 InputOrigin.Player, true) })!;
             Require(early.FinalFingerprint == small.FinalFingerprint, "Missing convergent control");
-            Reject(sample, neighbor, Fixed, _ => Script(early));
+            Reject(sample, neighbor, Fixed, _ => RallyScript(early, true));
             Promote(sample, neighbor, Fixed, Script);
             Console.WriteLine($"PASS injected fault: three branches, two causes, {sample.Source.Match.InputCount} to " +
                 $"{small.InputCount} orders. Matched failure, fixed replay and neighboring regression in {sample.Folder}");

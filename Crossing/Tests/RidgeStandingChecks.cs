@@ -246,11 +246,21 @@ namespace Crossing
                 }
             }
             var d=Match(Preset((0,1000),(1,100),(10,0)));
-            int home=Own(d,0,Hull.Base).Id, yard=d.ExtraWorks(0), worker=Own(d,0,Hull.Worker).Id;
+            // Managed probes already own a recorder. Only dispose one this case starts.
+            using var owned=d.Recording==null ? Scenario.Record(d) : null;
+            int home=Own(d,0,Hull.Base).Id, worker=Own(d,0,Hull.Worker).Id;
+            int pad=RidgeLayout.Yard(0), available=d.Config.StartAlloy-d.Config.Price(Hull.Depot);
+            int travel=TravelTicks(d,0,worker,d.View(0).Layout.BuildAt(pad));
+            Order(d,0,Maneuver.Build,worker,pad,(int)Hull.Depot);
+            Until(d,travel+Rate*60,()=>new Duel.ScenarioPoll(d,0).OwnCount(Hull.Depot)==1,
+                "standing orders builder did not reach the yard");
+            int yard=Own(d,0,Hull.Depot).Id;
+            Until(d,d.Config.Duration(Hull.Depot),()=>Actor(d,0,yard).BuildTicks==0,"standing orders need completed works");
+            Require(Actor(d,0,yard).Pad==pad && d.View(0).Stock==available,"works placement or payment");
             int guard=Own(d,0,Hull.Patrol).Id, count=d.Config.StartingGuards+1;
             int node=RidgeLayout.HomeNode(d.View(0).HomePad);
             byte[] guest=SeatPacket(d.View(1));
-            Order(d,0,Maneuver.Reserve,0,1000,100);
+            Order(d,0,Maneuver.Reserve,0,available,d.Config.StartRare);
             Order(d,0,Maneuver.Maintain,home,(int)Hull.Patrol,count);
             Order(d,0,Maneuver.Maintain,yard,(int)Hull.Patrol,count);
             Order(d,0,Maneuver.RallyNode,home,node);
@@ -273,13 +283,19 @@ namespace Crossing
             Order(d,0,Maneuver.Reserve,0,0,150);
             int Queued() => Actor(d,0,home).Queued+Actor(d,0,yard).Queued;
             Until(d,Rate,()=>Queued()>0,"no automatic payment");
-            Require(Queued()==1 && d.View(0).Stock==1000-d.Config.Price(Hull.Patrol),"producer double-spend");
+            Require(Queued()==1 && d.View(0).Stock==available-d.Config.Price(Hull.Patrol),"producer double-spend");
             Order(d,0,Maneuver.Maintain,home,(int)Hull.Patrol,0);
             Require(Queued()==1 && Actor(d,0,home).RallyNode==node,"cancel deleted paid work or independent rally");
             Until(d,Rate*60,()=>Queued()==0,"automatic recruit blocked");
+            // Keep the paid recruitment history intact. Only the casualty control injects a loss.
+            var paid=d.Recording!.Capture();
+            paid.Verify();
+            d=Scenario.Fork(paid,d.Tick);
+            Require(d.View(0).Units.Count(u=>u.Seat==0 && u.Kind==Hull.Patrol)==count &&
+                Actor(d,0,yard).Maintain==count && Queued()==0,"replayed recruitment or replacement policy");
             d.StrikeSite(guard);
             Until(d,Rate,()=>Queued()>0,"lost guard not replaced");
-            Require(Actor(d,0,yard).Queued==1 && d.View(0).Stock==1000-2*d.Config.Price(Hull.Patrol),"loss payment");
+            Require(Actor(d,0,yard).Queued==1 && d.View(0).Stock==available-2*d.Config.Price(Hull.Patrol),"loss payment");
             Order(d,0,Maneuver.Stop,yard);
             Require(Actor(d,0,yard).Maintain==0 && Queued()==1,"stop refunded paid order");
             d=Match();

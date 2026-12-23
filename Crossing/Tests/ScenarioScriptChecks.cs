@@ -61,8 +61,43 @@ namespace Crossing
             Check();
         }
 
+        private static void RecordedAdmin()
+        {
+            var setup = ScenarioRules.Capture(RidgeConfig.Standard, ScenarioRules.DefaultSeed, 0, 0, solo:true);
+            setup.Verify();
+            Require(setup.InputCount == 0 && !setup.Fork(0).BothReady, "Solo zero-tick predeployment changed");
+            var source = ScenarioRules.Capture(RidgeConfig.Standard, ScenarioRules.DefaultSeed, 0, 3, solo:true);
+            source.Verify();
+            Require(source.WorldScale && !source.Staged && source.Input(0).Origin == InputOrigin.Player &&
+                source.Input(1).Origin == InputOrigin.Controller && source.Fork(1).BothReady,
+                "Solo setup did not record human and host deployment");
+            const string edit = @"{""version"":2,""tick"":0,""applied"":0,""steps"":[
+                {""advance"":1},{""expect"":{""view.WorldScale"":true,""view.ConfigRevision"":0,""view.Rule.fog"":1}},
+                {""order"":{""action"":""Pause"",""unit"":1}},
+                {""order"":{""action"":""Tune"",""unit"":""Rule.fog"",""x"":0,""y"":0}},
+                {""order"":{""action"":""Step""}},{""advance"":1},
+                {""expect"":{""view.Tick"":2,""view.Paused"":true,""view.ConfigRevision"":1,""view.Rule.fog"":0}}]}";
+            try { ScenarioScript.Run(edit.Replace("view.Rule.fog", "view.Rule.missing"), source); throw new Exception("Unknown rule"); }
+            catch (InvalidDataException error) when (error.Message.Contains("unknown Admin rule")) { }
+            var played = RecordedMatch.Read(ScenarioScript.Run(edit, source).Encode());
+            played.Verify();
+            var result = played.Fork(2);
+            Require(result.Solo && !played.Staged && !result.Config.Fog && source.Fork(2).Config.Fog &&
+                played.Inputs.Single(i => i.Order.Action == Maneuver.Tune).Order.Unit == RidgeConfig.FogIndex,
+                "Live Admin edit bypassed its key, changed the source or failed to replay");
+            try { ScenarioScript.Run(edit.Replace(@"""y"":0", @"""y"":1"), source); throw new Exception("Stale edit accepted"); }
+            catch (InvalidOperationException error) when (error.Message.Contains("actual rejected"))
+            {
+                var denied = (RecordedMatch)error.Data["ScenarioRun"]!;
+                denied.Verify();
+                Require(!denied.Input(denied.InputCount-1).Accepted && denied.Fork(1).Config.Fog,
+                    "Refusal failed to replay or altered the rules");
+            }
+        }
+
         internal static void ScenarioScriptChecks()
         {
+            RecordedAdmin();
             ScenarioPolling();
             var game = Match(solo:true);
             using var recorder = game.Record(41, 13, watch:true);
@@ -73,10 +108,28 @@ namespace Crossing
             var source = recorder.Capture();
             byte[] archive = source.Encode();
 
+            // A legacy detached simulation would hold at the pause. Playback
+            // must drain the exact remaining input, including its receipt.
+            const string resume = @"{""version"":2,""tick"":1,""applied"":1,""steps"":[
+                {""waitUntil"":{""timeout"":1,""expect"":{""view.Paused"":true}}},
+                {""expect"":{""view.Paused"":true}}, {""advance"":1},
+                {""expect"":{""view.Paused"":false,""view.Tick"":2}},
+                {""waitUntil"":{""timeout"":3,""expect"":{""view.Tick"":5}}}]}";
+            var resumed = ScenarioScript.Run(resume, RecordedMatch.Read(archive));
+            resumed.Verify();
+            Require(resumed.InputCount == 1 && resumed.Input(0).Tick == 1 &&
+                resumed.Input(0).Order.Action == Maneuver.Pause && resumed.Input(0).Accepted &&
+                resumed.FinalFingerprint == source.FinalFingerprint, "Recorded resume changed the original clock");
+            var alternate = ScenarioScript.Run(resume.Replace(@"{""waitUntil"":{""timeout"":3,""expect"":{""view.Tick"":5}}}",
+                @"{""order"":{""action"":""Pause"",""unit"":1}},{""expect"":{""view.Paused"":true}}"), source);
+            alternate.Verify();
+            Require(alternate.InputCount == 2 && alternate.Input(0).Tick == 1 && alternate.Input(1).Tick == 2 &&
+                alternate.EndTick == 2 && alternate.Fork(2).Paused, "Intervention discarded its verified prefix");
+
             // Restore between two inputs in the same tick, pay once, and
             // track both the original ticket and the resulting head count.
             const string production = @"{
-                ""version"":1,""tick"":1,""applied"":1,
+                ""version"":2,""tick"":1,""applied"":1,
                 ""actors"":{""base"":{""kind"":""Base"",""seat"":0},""first"":{""kind"":""Worker"",""seat"":0,""index"":0}},
                 ""steps"":[
                     {""expect"":{""view.Paused"":true,""first.visible"":true,""base.detail.Offline"":false}},
@@ -98,7 +151,7 @@ namespace Crossing
             var paid = ScenarioScript.Run(production, source, branch =>
             {
                 ++forks;
-                Require(branch.Tick == 1 && branch.Paused && branch.CanWatch && branch.Recording != null, "Script observer timing");
+                Require(branch.Tick == 1 && branch.Paused && branch.CanWatch && branch.Recording == null, "Script observer timing");
             });
             Require(forks == 1 && ScenarioScript.Assertions(production) == 20 && paid.InputCount == 3 &&
                 paid.Input(2).Order.Action == Maneuver.Train && !paid.Staged, "Script conditions, order count or provenance");
@@ -107,7 +160,7 @@ namespace Crossing
 
             // An alternative from the just-paid frame uses the saved ticket as
             // a real order argument. It must leave the successful run untouched.
-            const string cancel = @"{""version"":1,""tick"":2,""steps"":[
+            const string cancel = @"{""version"":2,""tick"":2,""steps"":[
                 {""actors"":{""home"":{""id"":3,""kind"":""Base""}}},
                 {""remember"":{""stock"":""view.Stock"",""price"":""home.job.Alloy"",""ticket"":""home.job.Id""}},
                 {""order"":{""action"":""CancelJob"",""unit"":""home"",""x"":""$ticket""}},
@@ -118,17 +171,29 @@ namespace Crossing
             Require(refund.EndTick == 2 && refund.InputCount == 1 && paid.Fork(2).View(0).Units.Single(u => u.Id == 3).Jobs.Length == 1,
                 "Immediate refund changed paid history or consumed an extra tick");
 
-            const string ai = @"{""version"":1,""tick"":1,""ai"":[1],""steps"":[
+            const string ai = @"{""version"":2,""tick"":1,""ai"":[1],""steps"":[
                 {""expect"":{""view.Paused"":false}},{""advance"":90},{""ai"":[]},{""advance"":90},
                 {""expect"":{""view.Tick"":181}}]}";
             var fresh = ScenarioScript.Run(ai, source);
             fresh.Verify();
             Require(fresh.Inputs.Any(i => i.Origin == InputOrigin.Decision) &&
                 fresh.Inputs.All(i => i.Seat == 1 && i.Tick < 91), "Fresh AI selection or stop");
+            // Controller memory and commands are consumed from the recording,
+            // even when fresh planning would have selected another seat.
+            const string replay = @"{""version"":2,""tick"":1,""applied"":0,""steps"":[
+                {""advance"":180},{""expect"":{""view.Tick"":181}}]}";
+            var copy = ScenarioScript.Run(replay, RecordedMatch.Read(fresh.Encode()));
+            copy.Verify();
+            Require(copy.FinalFingerprint == fresh.FinalFingerprint && copy.InputCount == fresh.InputCount &&
+                copy.Inputs.Zip(fresh.Inputs,(a,b)=>SameReceipt(a,b)).All(equal=>equal), "Recorded decisions or timing changed");
+            var inactive = ScenarioScript.Run(replay.Replace(@"""steps""", @"""ai"":[],""steps"""),fresh);
+            inactive.Verify();
+            Require(inactive.InputCount == 0 && inactive.FinalFingerprint != fresh.FinalFingerprint,
+                "Explicitly disabling controllers reused recorded decisions");
             ScriptFailures(source);
             Require(archive.SequenceEqual(source.Encode()) && game.Tick == 5, "Branch rewrote the original");
             recorder.Staged();
-            const string staged = @"{""version"":1,""tick"":5,""steps"":[{""expect"":{""view.Tick"":5}}]}";
+            const string staged = @"{""version"":2,""tick"":5,""steps"":[{""expect"":{""view.Tick"":5}}]}";
             var marked = RecordedMatch.Read(ScenarioScript.Run(staged, recorder.Capture()).Encode());
             marked.Verify();
             Require(marked.Staged && marked.InputCount == 0 && !source.Staged, "Staged fork lost provenance or relabelled original");
@@ -138,11 +203,11 @@ namespace Crossing
 
         private static void ScriptFailures(RecordedMatch source)
         {
-            static string Script(string steps) => "{\"version\":1,\"tick\":1,\"steps\":[" + steps + "]}";
+            static string Script(string steps) => "{\"version\":2,\"tick\":1,\"steps\":[" + steps + "]}";
             const string tick = "{\"expect\":{\"view.Tick\":1}}";
             foreach (string invalid in new[]
             {
-                Script(""), Script("{\"advance\":1}"), Script(tick).Replace("\"version\":1", "\"version\":2"),
+                Script(""), Script("{\"advance\":1}"), Script(tick).Replace("\"version\":2", "\"version\":3"),
                 Script(tick).Replace("\"tick\":1", "\"tick\":1,\"extra\":false"),
                 Script("{\"expect\":{\"view.Tick\":1,\"view.Tick\":2}}"),
                 Script("{\"expect\":{\"\\ud800.State\":0}}"), Script("{\"expect\":{\"view.Map\":\"\\ud800\"}}"),
@@ -154,6 +219,7 @@ namespace Crossing
                 Script("{\"ai\":[1,1]}," + tick), Script("{\"advance\":1,\"ai\":[]}," + tick),
                 Script("{\"spawn\":{}}," + tick), Script("{\"order\":{\"action\":\"0\"}}," + tick),
                 Script("{\"order\":{\"action\":\"Stop\",\"unit\":\"absent\"}}," + tick),
+                Script("{\"order\":{\"action\":\"Tune\",\"unit\":\"Rule.missing\"}}," + tick),
                 Script("{\"actors\":{\"a\":{\"id\":5,\"index\":0}}}," + tick),
                 Script("{\"advance\":1000001}," + tick),
                 Script("{\"remember\":{\"flag\":\"view.Paused\"}},{\"expect\":{\"view.Tick\":\"$flag\"}}")
@@ -180,7 +246,8 @@ namespace Crossing
             Failure(Script("{\"order\":{\"seat\":1,\"action\":\"Pause\",\"unit\":1}}," + tick), 1,
                 "step 1, tick 1", "actual rejected");
             Failure(Script("{\"actors\":{\"a\":{\"kind\":\"Worker\"}}}," + tick), 1, "one match");
-            Failure(Script("{\"advance\":1}," + tick).Replace("\"tick\":1", "\"tick\":1,\"applied\":1"), 1,
+            Failure(Script("{\"advance\":5}," + tick), 5, "recording ends at tick 5");
+            Failure(Script("{\"ai\":[]},{\"advance\":1}," + tick).Replace("\"tick\":1", "\"tick\":1,\"applied\":1"), 1,
                 "clock held", "Paused=True");
         }
     }

@@ -61,13 +61,28 @@ namespace Crossing
                 throw new InvalidOperationException("Expected scenario upgrade review for " + detail);
             }
             static void Reject(string json, string detail) => Review(() => ScenarioUpgrade.Convert(json), detail);
+            // Only offline conversion may preserve the old clock-only default.
+            const string v1 = @"{""version"":1,""tick"":413,""applied"":9,""steps"":[
+                {""advance"":1}, {""expect"":{ ""view.Tick"":414 }}, {""ai"":[1]}]}";
+            Review(() => ScenarioScript.Assertions(v1), "version");
+            string migrated = ScenarioUpgrade.Convert(v1);
+            using var prior = JsonDocument.Parse(v1);
+            using var updated = JsonDocument.Parse(migrated);
+            Require(updated.RootElement.GetProperty("version").GetInt32() == ScenarioScript.Version &&
+                updated.RootElement.GetProperty("ai").GetArrayLength() == 0 &&
+                prior.RootElement.EnumerateObject().Where(f => f.Name != "version").All(f =>
+                    updated.RootElement.GetProperty(f.Name).GetRawText() == f.Value.GetRawText()),
+                "Changed v1 branch, cursor, steps or assertions");
+            using var fresh = JsonDocument.Parse(ScenarioUpgrade.Convert(v1.Replace(@"""tick"":", @"""ai"":[1,0],""tick"":")));
+            Require(fresh.RootElement.GetProperty("ai").GetRawText() == "[1,0]", "Overwrote v1 controllers");
+            Reject(v1.Replace(@"""tick"":", @"""ai"":null,""tick"":"), "array");
+            Reject(v1.Replace(@"""version"":1", @"""version"":3"), "version");
             Reject("[]", "version");
             Reject("{", "JSON");
             Reject(Variant(@"""simulation"":2"), "simulation");
             Reject(legacy.Replace("hall.State", @"\ud800.State"), "JSON");
             Reject(Variant(@"""tick"":413"), "tick");
             Reject(Variant(@"""oldBalance"":1"), "oldBalance");
-            Reject(legacy.Replace(@"""version"":0", @"""version"":2"), "version");
             Reject(legacy.Replace("restoreTick", "other"), "restoreTick");
             Reject(legacy.Replace(@"""action"":2", @"""action"":""2"""), "action");
             Reject(legacy.Replace(@"""action"":2", @"""action"":256"), "Maneuver");
@@ -88,7 +103,7 @@ namespace Crossing
             Review(() => ScenarioUpgrade.CheckActions(actions.Append((2, "Alias"))), "reused");
             Review(() => ScenarioUpgrade.CheckActions(actions.Where(a => a.Id != 2)), "removed");
             Review(() => ScenarioUpgrade.CheckActions(actions.Where(a => a.Id != 2).Append((2, "Different"))), "changed");
-            Console.WriteLine("PASS v0 scenario data upgrade, assertion preservation and review gates");
+            Console.WriteLine("PASS v0 and v1 scenario upgrades, branch and assertion preservation and review gates");
         }
     }
 }

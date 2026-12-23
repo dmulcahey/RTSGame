@@ -18,7 +18,7 @@ namespace Crossing
                 (GridField("basePower"), 8), (GridField("baseCompute"), 8), (GridField("fog"), 1),
                 (GridField("weatherTicks"), 0), (GridField("deployTicks"), 15));
             var d = Scenario.Open(Arena.Ridge, seat == 0 ? side : other, seat == 1 ? side : other,
-                cfg, false, board, freePlacement: true);
+                cfg, false, board, freePlacement: true, worldScale: false);
             Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Fabrication readiness");
             Order(d, seat, Maneuver.Found, 0, (int)WorksAction.Commission);
             Advance(d, cfg.WorksSeat + 2);

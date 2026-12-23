@@ -256,6 +256,6 @@ For an art change, begin with [mesh intake](../.agents/skills/crossing-atlas-mes
 
 For changes to dimensions, see [Resizing a Ridge design](Tools/Scale.md). Use the **SCALE** suite for both banks, intentional obstruction, vision, cargo, research, network fields, bridge endpoints and the coast.
 
-Use the [scenario guide](Tests/SCENARIOS.md) to record a match, replay a failure, fork at a tick or run the original expectations after a data upgrade. Use [offscreen Watch](Tools/Watch.md) to inspect a named camera stop.
+Start scenario tests from [private recorded gameplay](Tests/SCENARIOS.md). Capture offscreen with the game and Admin rules, reuse a verified checkpoint and check the seat view or outcome independently. A script follows recorded commands until an order or explicit AI selection branches it. Test fresh decisions separately. Use [offscreen Watch](Tools/Watch.md) to inspect a named camera stop.
 
 Ridge defaults come from [RidgeConfig](Assets/Core/RidgeConfig.cs). The Rescue exercise uses [field-rules.json](Assets/StreamingAssets/field-rules.json).

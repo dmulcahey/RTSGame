@@ -79,6 +79,19 @@ namespace Crossing
 
     internal static class ScenarioArchive
     {
+        // Reuse the verified source and its checkpoint knowledge. Only a
+        // format conversion creates another input requiring a second replay.
+        internal static RecordedMatch VerifiedCopy(byte[] original, out byte[] copy, string? bundle = null)
+        {
+            var match = OpenArchive(original, true, bundle);
+            copy = original;
+            if (!RecordedMatch.NeedsUpgrade(original)) return match;
+            copy = match.Encode();
+            var converted = RecordedMatch.Read(copy);
+            converted.Verify();
+            return converted;
+        }
+
         internal static void Upgrade(string source, string destination)
         {
             string file = Path.GetFileName(source);
@@ -93,17 +106,7 @@ namespace Crossing
                 var library = new MatchLibrary(Path.GetFullPath(destination));
                 match = library.UpgradeCopy(Path.GetFileNameWithoutExtension(file), original, out copy);
             }
-            else
-            {
-                match = OpenArchive(original, true);
-                copy = original;
-                if (RecordedMatch.NeedsUpgrade(original))
-                {
-                    copy = match.Encode();
-                    match = RecordedMatch.Read(copy);
-                    match.Verify();
-                }
-            }
+            else match = VerifiedCopy(original, out copy);
             string path = Path.Combine(NewFolder("upgraded", destination), file);
             Save(path, copy);
             Console.Write(Json(new { path, original = Hash(original), copy = Hash(copy), evidence = Summary(match) }));

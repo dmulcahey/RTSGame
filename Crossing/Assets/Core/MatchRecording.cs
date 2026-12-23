@@ -11,6 +11,73 @@ namespace Crossing
     // Duel. None of this format is accepted by DuelWire or by Peer.Receive.
     public enum InputOrigin : byte { Player, Controller, Host, Decision, IdleStep, Fixture }
 
+    // An ordinary scout run is its own list of proposals. A crossing duty,
+    // blocked site or refusal can change the issued orders. Keep the original
+    // proposals only for such a run, inside its first private controller block.
+    // Neither the wire nor the simulation state contains this annotation.
+    internal readonly ref struct MarchPlan
+    {
+        private const int Tag=0x3148434D; // MCH1
+        private const int Header=2*sizeof(int), Row=3*sizeof(int);
+        private readonly ReadOnlySpan<byte> data;
+        internal int Attempts => BinaryPrimitives.ReadInt32LittleEndian(data.Slice(sizeof(int)));
+        internal int Count => (data.Length-Header)/Row;
+        internal static int Size(int count) => checked(Header+count*Row);
+        internal MarchPlan(ReadOnlySpan<byte> data)
+        {
+            this.data=data;
+            MatchStream.Check(data.Length>=Size(2) && data.Length<=Duel.StateLimit &&
+                data.Length==Size(Count) && BinaryPrimitives.ReadInt32LittleEndian(data)==Tag &&
+                Attempts>0 && Attempts<=RecordedMatch.MaximumEntries,"Invalid scout plan.");
+        }
+
+        internal static byte[] Encode(int attempts,ReadOnlySpan<Directive> planned)
+        {
+            var bytes=new byte[Size(planned.Length)];
+            BinaryPrimitives.WriteInt32LittleEndian(bytes,Tag);
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(sizeof(int)),attempts);
+            int offset=Header;
+            foreach(var order in planned)
+            {
+                MatchStream.Check(order.Action==Maneuver.March && !DirectiveCodec.Extended(order),
+                    "Unexpected scout proposal.");
+                BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(offset),order.Unit);
+                BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(offset+sizeof(int)),order.X);
+                BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(offset+2*sizeof(int)),order.Y);
+                offset+=Row;
+            }
+            return bytes;
+        }
+
+        internal Directive this[int index]
+        {
+            get
+            {
+                var row=data.Slice(Header+index*Row,Row);
+                return new Directive(Maneuver.March,BinaryPrimitives.ReadInt32LittleEndian(row),
+                    BinaryPrimitives.ReadInt32LittleEndian(row.Slice(sizeof(int))),
+                    BinaryPrimitives.ReadInt32LittleEndian(row.Slice(2*sizeof(int))));
+            }
+        }
+
+        internal void Check(ReadOnlySpan<MatchInput> run)
+        {
+            MatchStream.Check(Attempts<=run.Length,"Incomplete scout plan.");
+            for(int i=0;i<Attempts;i++)
+                MatchStream.Check(run[i].Tick==run[0].Tick && run[i].Seat==run[0].Seat &&
+                    run[i].Origin==InputOrigin.Controller && (i==0 || run[i].Data==null) &&
+                    (run[i].Order.Action is Maneuver.March or Maneuver.Stop ||
+                     run[i].Order.Action==Maneuver.Operate &&
+                     (FieldOp)run[i].Order.X is FieldOp.Service or FieldOp.StandDown),
+                    "Scout plan crosses a command boundary.");
+            for(int i=0;i<Count;i++)
+            {
+                var order=this[i];
+                MatchStream.Check(order.Unit>0 && DirectiveCodec.Point(order.X,order.Y),"Invalid scout destination.");
+            }
+        }
+    }
+
     public readonly struct MatchInput
     {
         public readonly int Tick, Seat;
@@ -46,7 +113,8 @@ namespace Crossing
                 !DirectiveCodec.Extended(Order);
             bool ok = Origin switch
             {
-                InputOrigin.Player or InputOrigin.Controller or InputOrigin.Host => Data == null && (!Accepted || (uint)Seat < seats),
+                InputOrigin.Player or InputOrigin.Host => Data == null && (!Accepted || (uint)Seat < seats),
+                InputOrigin.Controller => (!Accepted && Data == null) || (uint)Seat < seats,
                 InputOrigin.Decision => Accepted && blank && (uint)Seat < seats && Data != null,
                 InputOrigin.IdleStep => !Accepted && blank && Seat == -1 && Data == null,
                 InputOrigin.Fixture => Accepted && blank && Seat == -1 && Data != null,
@@ -189,6 +257,13 @@ namespace Crossing
                     Array.Resize(ref rows,Math.Min(RecordedMatch.MaximumEntries,Math.Max(4,2*Count)));
                 rows[Count++]=value;
             }
+            internal void Amend(int index,T value,int published)
+            {
+                // A diagnostic may already own an earlier prefix. No caller
+                // can observe an annotation added after its publication.
+                if(index<published) rows=(T[])rows.Clone();
+                rows[index]=value;
+            }
         }
         private readonly Journal<MatchInput> inputs = new();
         private readonly Journal<MatchMark> marks = new();
@@ -288,7 +363,7 @@ namespace Crossing
             }
         }
 
-        private bool Reserve(int bytes, bool prior = false)
+        private bool Reserve(int bytes, bool prior = false, bool entry = true)
         {
             if (closed) return false;
             // Already sealed histories may use the last entry. Playing
@@ -296,7 +371,7 @@ namespace Crossing
             int spare = prior ? 0 : 1;
             bool payload = bytes > RecordedMatch.MaximumBytes - RecordedMatch.BodyBytes(seed)
                 - spare * RecordedMatch.MarkBytes - size;
-            if (payload || inputs.Count + marks.Count >= RecordedMatch.MaximumEntries - spare)
+            if (payload || entry && inputs.Count + marks.Count >= RecordedMatch.MaximumEntries - spare)
             {
                 string label = payload ? "byte" : "entry";
                 Error = $"Recording reached the archive {label} limit. Last sealed tick {LastSealedTick}, input {LastSealedInput}.";
@@ -488,6 +563,38 @@ namespace Crossing
         internal void Order(int tick, int seat, Directive order, InputOrigin origin, bool accepted) =>
             Append(new MatchInput(tick, seat, order, origin, accepted));
 
+        private int published;
+        internal void CompleteMarch(int start,ReadOnlySpan<Directive> planned)
+        {
+            if(closed || start==inputs.Count || !game.ScaledMatch) return;
+            int count=inputs.Count-start;
+            bool identical=count==planned.Length;
+            for(int i=0;identical && i<count;i++)
+            {
+                var actual=inputs[start+i].Order;
+                var hint=planned[i];
+                identical=actual.Action==Maneuver.March && actual.Unit==hint.Unit &&
+                    actual.X==hint.X && actual.Y==hint.Y && !DirectiveCodec.Extended(actual);
+            }
+            if(identical || !Reserve(MarchPlan.Size(planned.Length),entry:false)) return;
+            AttachMarch(start,MarchPlan.Encode(count,planned));
+        }
+
+        // The first attempt is published unannotated until every ordered
+        // submission and check returns. A cut taken earlier stays immutable.
+        internal void CompleteMarch(int start,byte[] bytes)
+        {
+            if(closed || inputs.Count-start!=new MarchPlan(bytes).Attempts ||
+               !Reserve(bytes.Length,entry:false)) return;
+            AttachMarch(start,(byte[])bytes.Clone());
+        }
+
+        private void AttachMarch(int start,byte[] bytes)
+        {
+            new MarchPlan(bytes).Check(inputs.Prefix.AsSpan(start));
+            inputs.Amend(start,WithState(inputs[start],bytes),published);
+        }
+
         private bool CannotRecord(Exception error)
         {
             if (!(error is IOException or InvalidDataException or InvalidOperationException or ArgumentException or OverflowException))
@@ -592,9 +699,12 @@ namespace Crossing
         }
         internal RecordedMatch LastValid() => LastValidPrefix().Export();
 
-        private MatchTimeline Prefix(int tick,int count,byte[]? hash=null) =>
-            new MatchTimeline(identity,inputs.Prefix.Slice(0,count),marks.Prefix,tick,game.StagedSource,
+        private MatchTimeline Prefix(int tick,int count,byte[]? hash=null)
+        {
+            published=Math.Max(published,count);
+            return new MatchTimeline(identity,inputs.Prefix.Slice(0,count),marks.Prefix,tick,game.StagedSource,
                 seed,game.Scale,knowledge,interval,frequency,packed:true,openingStaged:stagedAtStart,finalHash:hash);
+        }
 
         // Call on the producer at the publication boundary, after complete
         // operations. Overflow closes the journal without certifying its tail.

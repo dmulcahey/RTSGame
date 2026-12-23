@@ -72,7 +72,7 @@ namespace Crossing
                 Duel Start()
                 {
                     var d = Scenario.Open(Arena.Ridge, seat == 0 ? Side.Custodians : Side.FarShore,
-                        Side.FarShore, cfg, false, board);
+                        Side.FarShore, cfg, false, board, worldScale: false);
                     Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Civic readiness");
                     return d;
                 }
@@ -180,7 +180,7 @@ namespace Crossing
                 (GridField("worksPower"), 1), (GridField("worksReserve"), 3),
                 (GridField("worksHP"), 50), (GridField("Heavy.damage"), 48), (GridField("siege"), 200),
                 (GridField("clinicPower"), 2), (GridField("trainPower"), 2), (GridField("worksSeat"), 30));
-            var d = Scenario.Open(Arena.Ridge, seat == 0 ? Side.Custodians : Side.FarShore, Side.FarShore, cfg, false, board);
+            var d = Scenario.Open(Arena.Ridge, seat == 0 ? Side.Custodians : Side.FarShore, Side.FarShore, cfg, false, board, worldScale: false);
             Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Civic priority readiness");
             Order(d, seat, Maneuver.Found, 0, (int)WorksAction.Commission);
             Advance(d, cfg.WorksSeat + 4);

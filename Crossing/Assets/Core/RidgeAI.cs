@@ -543,9 +543,17 @@ namespace Crossing
                 return batch;
             }
 
-            internal void Prepare(int seat,ReadOnlySpan<Directive> orders) =>
+            internal int Prepare(int seat,ReadOnlySpan<Directive> orders)
+            {
                 game!.BeginPreparedMarch(seat,orders);
-            internal void Finish() => game!.EndPreparedMarch();
+                return game.recording?.InputCount ?? -1;
+            }
+
+            internal void Finish(int start,ReadOnlySpan<Directive> orders)
+            {
+                game!.EndPreparedMarch();
+                if(start>=0) game.recording?.CompleteMarch(start,orders);
+            }
         }
 
         private sealed class ScoutBatch
@@ -1521,7 +1529,8 @@ namespace Crossing
                 var view=plan.View;
                 bool free=view.Layout.FreePlacement;
                 var batch=writer.Open(scouts.Length,free ? search.Count : inspected.Length);
-                bool prepared=false;
+                int? prepared=null;
+                bool complete=false;
                 try
                 {
                     var claims=batch?.Claims ?? (scouts.Length>1 ? new HashSet<int>() : null);
@@ -1542,8 +1551,7 @@ namespace Crossing
                         claims!.Clear();
                         if(batch.Orders.Count>1)
                         {
-                            writer.Prepare(view.Seat,batch.Orders.Rows);
-                            prepared=true;
+                            prepared=writer.Prepare(view.Seat,batch.Orders.Rows);
 #if CROSSING_CHECKS
                             batch.Batches++;
                             batch.Hints+=batch.Orders.Count;
@@ -1588,10 +1596,11 @@ namespace Crossing
                             changed=true;
                         }
                     }
+                    complete=true;
                 }
                 finally
                 {
-                    try { if(prepared) writer.Finish(); }
+                    try { if(prepared.HasValue) writer.Finish(complete ? prepared.Value : -1,batch!.Orders.Rows); }
                     finally { batch?.End(); }
                 }
             }

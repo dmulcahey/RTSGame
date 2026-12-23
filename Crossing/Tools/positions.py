@@ -30,6 +30,9 @@ import watch_stops as stops
 from watch_stops import require
 from workspace import sha, unique
 
+# Wire contract with MatchIssue.StepsVersion. The index and issue note keep their own schema.
+STEPS_VERSION = 2
+
 
 def text(value):
     return isinstance(value, str) and value.strip()
@@ -136,7 +139,7 @@ def plan(rows, out):
         args = ['replay', replay, '--at', str(cursor['tick']), '--applied', str(cursor['applied'])]
         if cursor['pov'] != -1:
             # Omitting --case would silently replay the unrestricted developer view.
-            opening = dict(version=1, tick=cursor['tick'], applied=cursor['applied'], perspective=cursor['pov'],
+            opening = dict(version=STEPS_VERSION, tick=cursor['tick'], applied=cursor['applied'], perspective=cursor['pov'],
                            steps=[dict(expect={'view.Tick': cursor['tick']})])
             if cursor['actors']:
                 opening['actors'] = {name: dict(id=actor['id']) for name, actor in cursor['actors'].items()}
@@ -356,7 +359,7 @@ def issue_opening(note, steps):
         subject = {} if test == 'Position' else {'subject': dict(id=actor, seat=contacts[actor]['seat'])}
         if test == 'Actor':
             expected.update({'subject.' + k:contacts[actor][k.lower()] for k in ('Health','X','Y')})
-        require(stops.integers(steps, ('version','tick','applied','perspective')) and steps['version'] == 1
+        require(stops.integers(steps, ('version','tick','applied','perspective')) and steps['version'] == STEPS_VERSION
                 and (steps['tick'], steps['applied'], steps['perspective']) == (tick, applied, seat)
                 and stops.canonical(steps.get('actors', {})) == stops.canonical(subject)
                 and isinstance(steps['steps'], list) and steps['steps']
@@ -376,7 +379,7 @@ def issue_opening(note, steps):
             expected[name + '.' + field] = c[field.lower()]
         if actor == i or i in chosen:
             aliases[name] = dict(id=i)
-    check = dict(version=1, tick=tick, applied=applied, perspective=seat, steps=[dict(expect=expected)])
+    check = dict(version=STEPS_VERSION, tick=tick, applied=applied, perspective=seat, steps=[dict(expect=expected)])
     if selectors:
         check['actors'] = selectors
     return dict(tick=tick, applied=applied, pov=seat, actors=aliases), check

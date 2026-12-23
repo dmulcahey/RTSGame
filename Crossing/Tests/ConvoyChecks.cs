@@ -118,7 +118,7 @@ namespace Crossing
         private static void ConvoyReversal(RidgeMap board)
         {
             var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,
-                RidgeConfig.Default,false,board,freePlacement:true);
+                RidgeConfig.Default,false,board,freePlacement:true,worldScale:false);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Gate readiness");
             int x=OriginX+board.GateRadius(1), reach=RidgeConvoy.Radius(Hull.Mover)+8;
             int north=SouthY-RidgeMap.ShelfEntry-reach, south=MinY+reach;
@@ -146,7 +146,7 @@ namespace Crossing
         private static void ConvoyTraffic(RidgeMap board,int seat)
         {
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,
-                Preset((GridField("fog"),1)),false,board,freePlacement:true);
+                Preset((GridField("fog"),1)),false,board,freePlacement:true,worldScale:false);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Traffic readiness");
             var start=board.SurveyPoint(seat,151000,123000);
             var centre=board.SurveyPoint(seat,151000,154000);
@@ -199,7 +199,7 @@ namespace Crossing
             var cfg=Preset((GridField("startAlloy"),1800),(GridField("startRare"),200),
                 (GridField("basePower"),8),(GridField("baseCompute"),8));
             var d=Scenario.Open(Arena.Ridge,seat==0 ? own : rival,seat==1 ? own : rival,
-                cfg,false,board,freePlacement:true);
+                cfg,false,board,freePlacement:true,worldScale:false);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Convoy readiness");
             Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
             Advance(d,cfg.WorksSeat+2);

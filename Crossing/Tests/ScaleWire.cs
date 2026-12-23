@@ -279,7 +279,7 @@ namespace Crossing
                 SeatPacket(restored.View(0)).SequenceEqual(packet) && SeatPacket(restored.View(1)).SequenceEqual(guest),
                 "Scaled replay, order boundary, snapshot or observer drift");
             reopened.Window(0,game.Tick).Verify();
-            const string script=@"{""version"":1,""tick"":1,
+            const string script=@"{""version"":2,""tick"":1,
                 ""actors"":{""crew"":{""kind"":""Worker"",""seat"":0,""index"":0}},
                 ""steps"":[
                     {""expect"":{""view.WorldScale"":true,""crew.orders"":1,""crew.order.Heading"":3599,
@@ -289,7 +289,7 @@ namespace Crossing
                         ""heading"":""$bearing"",""flags"":[""Append"",""Direct""],""x2"":0,""y2"":0}},
                     {""expect"":{""crew.orders"":2}},{""perspective"":1},{""expect"":{""crew.orders"":0}}
                 ]}";
-            var scriptBranch=ScenarioScript.Run(ScenarioUpgrade.Convert(script),reopened);
+            var scriptBranch=ScenarioScript.Run(script,reopened);
             Require(scriptBranch.Input(0).Order.Heading==3599 &&
                 scriptBranch.Input(0).Order.Flags==(OrderFlags.Append|OrderFlags.Direct),"Script lost order extension");
             RecordedMatch.Decode(scriptBranch.Encode()).Verify();

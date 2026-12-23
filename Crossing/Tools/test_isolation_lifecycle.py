@@ -159,8 +159,10 @@ class SchedulerLifecycle(unittest.TestCase):
         player = dest / 'Crossing/Tools/check.py'
         replay = self.root / 'fixture.rcm'
         replay.write_bytes(b'fixture')
-        args = SimpleNamespace(verify_sequence=False, output=output / 'new' / 'case', dry_run=False, workload=None,
-                               verify_live_issues=False, sequence=None, replay=replay)
+        # Parse the actual replay options, including the capture resolution
+        # used to reserve frame storage before the player slot is acquired.
+        case = output / 'new' / 'case'
+        argv = ['watch.py', '--replay', str(replay), '--stop', 'opening', '0', '--output', str(case)]
         def pin_both():
             blocked()
             self.assertIn('watch', {c['workload'] for c in output_state()['consumers'].values()})
@@ -171,17 +173,20 @@ class SchedulerLifecycle(unittest.TestCase):
             folder.mkdir(parents=True)
             (folder / 'case.json').write_text('{}')
             return {}, None
-        def capture(*_):
+        def capture(args, *_):
             with isolation.slot('player', project=Path(args.output)):
                 pin_both()
             return {}
         def analyze(*_):
             pin_both()
             raise ValueError('analysis failed')
-        with patch.multiple(watch, ROOT=dest, PLAYER=player, parse_case=lambda: args, check_player=blocked,
+        with patch.object(sys, 'argv', argv), \
+                patch.multiple(watch, ROOT=dest, PLAYER=player, check_player=blocked,
                             prepare_case=prepare, capture=capture, check_stop=analyze), \
-                patch.object(watch.toolchain, 'scratch'), self.assertRaisesRegex(ValueError, 'analysis failed'):
+                patch.object(watch.toolchain, 'scratch') as space, self.assertRaisesRegex(ValueError, 'analysis failed'):
             watch.main()
+        width, height = watch.stops.SIZE
+        space.assert_called_once_with(case.resolve(), replay.stat().st_size + width * height * 3)
         self.assertEqual((state()['consumers'], state()['last_result']), ({}, 1))
         self.assertEqual((output_state()['consumers'], output_state()['last_result']), ({}, 1))
         self.outside()

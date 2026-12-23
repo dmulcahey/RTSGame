@@ -129,6 +129,8 @@ namespace Crossing
     [Serializable]
     public sealed class MatchIssue
     {
+        public const int StepsVersion = 2;
+
         [Serializable] public struct Observation
         {
             public int id, seat, x, y, health;
@@ -306,11 +308,11 @@ namespace Crossing
                 test == IssueTest.FinishQueue && actor.Jobs.Length > 0;
         }
 
-        // Only fixed names and integers enter the existing v1 grammar. Free
+        // Only fixed names and integers enter the scenario grammar. Free
         // text never becomes an assertion, a directive or a filesystem path.
         internal string Steps()
         {
-            string actor = "", extra = "";
+            string actor = "", extra = "", branch = "";
             if (Test != IssueTest.Position)
             {
                 var c = subject ?? throw new InvalidDataException();
@@ -321,7 +323,8 @@ namespace Crossing
             string expect = Invariant($@"{{""expect"":{{""view.Tick"":{tick},""view.ConfigRevision"":{revision},""view.Stock"":{stock},""view.Rare"":{rare}{extra}}}}}");
             if (Test is IssueTest.Arrive or IssueTest.FinishQueue or IssueTest.LoseSight)
             {
-                // Resume only the new simulation branch, never the running match.
+                // These predictions need time beyond the captured recording.
+                branch = @"""ai"":[],";
                 if (stepPending) expect += @", {""advance"":1}";
                 if (paused) expect += @", {""order"":{""action"":""Pause"",""unit"":0}}";
                 string goal = Test switch
@@ -332,7 +335,7 @@ namespace Crossing
                 };
                 expect += Invariant($@", {{""waitUntil"":{{""expect"":{{{goal}}},""timeout"":{60*Duel.Rate}}}}}");
             }
-            return Invariant($@"{{""version"":1,""tick"":{tick},""applied"":{applied},""perspective"":{viewer},{actor}""steps"":[{expect}]}}");
+            return Invariant($@"{{""version"":{StepsVersion},""tick"":{tick},""applied"":{applied},""perspective"":{viewer},{branch}{actor}""steps"":[{expect}]}}");
         }
     }
 }

@@ -25,7 +25,7 @@ namespace Crossing
         private static void FreeSupplyBank(RidgeMap survey,RidgeConfig cfg,int seat,int node)
         {
             int rival=1-seat;
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,survey,freePlacement:true);
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,survey,freePlacement:true,worldScale:false);
             var m=d.View(seat).Layout;
             var ore=m.Site(node);
             Require(m.FreePlacement && ore==survey.Site(node) && ore.Seat==seat && !IsRare(ore.Type) &&

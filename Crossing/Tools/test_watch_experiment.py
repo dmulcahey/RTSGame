@@ -62,7 +62,7 @@ class ExperimentTests(unittest.TestCase):
                     contacts=[dict(id=23, seat=0, kind="Worker", x=20, y=5, health=100)], expectation="None",
                     description="Watch issue capture", sourceSha256=experiment.sha(record),
                     finalFingerprint=fingerprint.lower())
-        steps = dict(version=1, tick=18, applied=4, perspective=0, actors={"subject": dict(id=23, seat=0)},
+        steps = dict(version=2, tick=18, applied=4, perspective=0, actors={"subject": dict(id=23, seat=0)},
                      steps=[dict(expect={"view.Tick":18, "view.Stock":9, "view.Rare":1, "view.ConfigRevision":1,
                                          "subject.Health":100, "subject.X":20, "subject.Y":5})])
         for key in (a, b):

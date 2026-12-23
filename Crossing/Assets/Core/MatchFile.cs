@@ -490,6 +490,11 @@ namespace Crossing
             for (int i = 0; i < events.Length; ++i)
             {
                 events[i].Validate(i, seats);
+                if (events[i].Origin == InputOrigin.Controller && events[i].Data != null)
+                {
+                    MatchStream.Check(scaled,"Scout preparation requires a current survey.");
+                    new MarchPlan(events[i].Data).Check(events.AsSpan(i));
+                }
                 if (events[i].Origin == InputOrigin.Fixture)
                     MatchStream.Check(Duel.InspectCheckpoint(events[i].Data!, scale, null, opening, out _) == stateVersion,
                         "Fixture format changed during replay.");

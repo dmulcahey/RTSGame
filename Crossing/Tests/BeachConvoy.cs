@@ -22,7 +22,7 @@ namespace Crossing
         private static void BeachConvoy(RidgeMap chart,int seat)
         {
             var cfg = Preset((GridField("startAlloy"),500));
-            var d = Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,chart,freePlacement:true);
+            var d = Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,chart,freePlacement:true,worldScale:false);
             var map = d.View(seat).Layout;
             var coast = map.Coast ?? throw new InvalidOperationException("Missing coastal survey");
             int rival = 1-seat;

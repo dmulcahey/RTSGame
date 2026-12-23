@@ -15,7 +15,7 @@ namespace Crossing
                 (GridField("guardVsBuilding"),100),(GridField("Base.hp"),30),(GridField("Base.rangeMm"),8000),
                 (GridField("Depot.hp"),30));
             int rival=1-seat;
-            var watch=Scenario.Watch(Side.FarShore,cfg,board,0, speed:speed);
+            var watch=Scenario.Watch(Side.FarShore,cfg,board,0, speed:speed, worldScale: false);
             var d=watch.WatchFixture;
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Last post readiness");
             d.Step();
@@ -66,7 +66,7 @@ namespace Crossing
                 (GridField("startingGuards"),0),(GridField("Depot.ticks"),90),(GridField("Tower.ticks"),90),
                 (GridField("Worker.ticks"),30),(GridField("Scout.ticks"),30),(GridField("deployTicks"),seat*3),
                 (GridField("weatherTicks"),0),(GridField("towerPower"),5));
-            var watch=Scenario.Watch(Side.FarShore,cfg,board,0, speed:speed);
+            var watch=Scenario.Watch(Side.FarShore,cfg,board,0, speed:speed, worldScale: false);
             var d=watch.WatchFixture;
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Exit readiness");
             d.Step();

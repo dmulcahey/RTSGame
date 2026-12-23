@@ -54,15 +54,37 @@ namespace Crossing
 
         internal const int DefaultSeed = 68231;
 
-        internal static Duel Start(RidgeConfig config, int seed, int starts)
+        internal static Duel Start(RidgeConfig config, int seed, int starts, bool solo = false)
         {
             // Watch enables scouting for both opponents. Never record a
             // silently normalized version of a requested preset.
-            if (!config.Fog) throw new ArgumentException("AI vs AI recordings require fog=1.");
+            if (!solo && !config.Fog) throw new ArgumentException("AI vs AI recordings require fog=1.");
             var board = RidgeMap.Generate(seed, coverCount:config.CoverCount);
-            var game = new RidgeWatch(Side.Custodians, config, board, starts).WatchFixture;
+            var game = solo ? new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, config, true, board, starts) :
+                new RidgeWatch(Side.Custodians, config, board, starts).WatchFixture;
             if (!game.Config.Equals(config)) throw new InvalidDataException("Recording rules changed during setup.");
             return game;
+        }
+
+        internal static RecordedMatch Capture(RidgeConfig config, int seed, int starts, int ticks, bool solo)
+        {
+            var game = Start(config, seed, starts, solo);
+            using var recording = game.Record(HostRecordings.SnapshotEvery, HostRecordings.FingerprintEvery);
+            if (solo)
+            {
+                // A local human commits once. The production host owns the
+                // computer seat, controller cadence, readiness and clock.
+                using var host = new DuelHost.MatchPeers(game);
+                if (ticks > 0) Scenario.Order(game, 0, new Directive(Maneuver.Commit, 1));
+                for (int i = 0; i < ticks && game.Winner < 0; ++i)
+                {
+                    host.Advance(i == 0);
+                    if (game.Tick != i + 1) throw Scenario.Timeout(game, "solo host advance");
+                }
+            }
+            else
+                for (int i = 0; i < ticks && game.Winner < 0; ++i) game.WatchTick();
+            return recording.Capture();
         }
     }
 

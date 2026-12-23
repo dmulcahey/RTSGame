@@ -1,10 +1,10 @@
 # Offline scenario upgrades
 
-`ScenarioUpgrade.Convert(string json)` returns a validated JSON script. Current v1 input passes through unchanged. The converter has no file access and never runs a game. The caller must replay the converted script against the original recording and verify the existing assertions before creating a new baseline. Keep the original inputs immutable and retain divergences for review.
+`ScenarioUpgrade.Convert(string json)` returns a validated JSON script. Current v2 input passes through unchanged. The converter has no file access and never runs a game. The caller must replay the converted script against the original recording and verify the existing assertions before creating a new baseline. Keep the original inputs immutable and retain divergences for review.
 
 ## World and recording versions
 
-Scenario script v1 works with both world layouts. Check `view.WorldScale` before asserting field dimensions. The runtime chooses the archive from the opening checkpoint. The three active layouts all carry the game revision and inherited staging flag.
+Scenario script v2 works with both world layouts. Check `view.WorldScale` before asserting field dimensions. The runtime chooses the archive from the opening checkpoint. The three active layouts all carry the game revision and inherited staging flag.
 
 | Archive | Checkpoint | Authoritative inputs |
 | --- | --- | --- |
@@ -30,11 +30,24 @@ Tools/scenario.sh migrate "$script" "$recording" --baseline "$prior" --output "$
 
 The developer commands also read v1 recordings directly. Use the original script, recording and prior baseline with `migrate` to recheck the pinned inputs and assertions. An archive upgrade alone establishes replay integrity. Only a successful script comparison authorizes a new regression baseline. Inspect `review.json` and the original failure if the assertions diverge.
 
-## v0 to v1
+## Script migration to v2
+
+Use `migrate` to convert v1 or v0. A v1 script keeps its fields and gains
+`ai: []` when omitted. This preserves its original immediate branch and
+disabled controllers. A new v2 script with no intervention follows recorded
+gameplay. Check the prior assertions and fingerprint before changing intent.
+
+For scaled games the private recording can carry an `MCH1` proposal list
+on the first controller input when scout duties change the planned orders.
+Ordinary compatible marches use the orders themselves. Keep the original
+files and matching build. An older reader may reject these blocks. Partial
+clips omit any plan that crosses the end cut.
+
+### Additional v0 conversions
 
 | Legacy location | Conversion |
 | --- | --- |
-| Root `version` | Change 0 to 1. Schema and simulation versions are independent. |
+| Root `version` | Change 0 to 2. Schema and simulation versions are independent. |
 | Root `simulation` | Default to simulation 1. Require both the historical and running simulation versions to match before consuming this metadata. |
 | Root `restoreTick` | Rename to `tick`. A conflicting `tick` requires review. |
 | Root `perspective`, `ai` | Supply `0` and `[]` only when absent. Preserve explicit seats and order. |

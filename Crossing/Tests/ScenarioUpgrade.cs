@@ -61,7 +61,7 @@ namespace Crossing
                 var root = doc.RootElement;
                 int version = Integer(root, "version");
                 string result = version == ScenarioScript.Version ? json :
-                    version == 0 ? FromV0(root) : throw Review($"unsupported script version {version}");
+                    version is 0 or 1 ? Upgrade(root, version) : throw Review($"unsupported script version {version}");
                 // Validate all unchanged fields with the same parser that will run the scenario.
                 _ = ScenarioScript.Assertions(result);
                 return result;
@@ -73,26 +73,31 @@ namespace Crossing
             }
         }
 
-        private static string FromV0(JsonElement root)
+        private static string Upgrade(JsonElement root, int version)
         {
-            int simulation = root.TryGetProperty("simulation", out _) ? Integer(root, "simulation") : V0Simulation;
-            if (simulation != V0Simulation || simulation != Duel.SimulationVersion)
-                throw Review($"v0 simulation {simulation} incompatible with simulation {Duel.SimulationVersion}");
-            CheckActions(Enum.GetNames<Maneuver>().Select(name => ((int)Enum.Parse<Maneuver>(name), name)));
-
             using var buffer = new MemoryStream();
             using (var writer = new Utf8JsonWriter(buffer))
             {
                 writer.WriteStartObject();
-                writer.WriteNumber("version", 1);
-                writer.WriteNumber("tick", Integer(root, "restoreTick"));
-                if (!root.TryGetProperty("perspective", out _)) writer.WriteNumber("perspective", 0);
+                writer.WriteNumber("version", ScenarioScript.Version);
+                // Both legacy formats detached from the recording at the opening.
                 if (!root.TryGetProperty("ai", out _)) { writer.WriteStartArray("ai"); writer.WriteEndArray(); }
+                if (version == 0)
+                {
+                    int simulation = root.TryGetProperty("simulation", out _) ? Integer(root, "simulation") : V0Simulation;
+                    if (simulation != V0Simulation || simulation != Duel.SimulationVersion)
+                        throw Review($"v0 simulation {simulation} incompatible with simulation {Duel.SimulationVersion}");
+                    CheckActions(Enum.GetNames<Maneuver>().Select(name => ((int)Enum.Parse<Maneuver>(name), name)));
+                    writer.WriteNumber("tick", Integer(root, "restoreTick"));
+                    if (!root.TryGetProperty("perspective", out _)) writer.WriteNumber("perspective", 0);
+                }
                 foreach (var field in root.EnumerateObject())
                 {
+                    if (field.Name == "version") continue;
+                    if (version == 1) { Copy(writer, field); continue; }
                     switch (field.Name)
                     {
-                        case "version": case "simulation": case "restoreTick": break;
+                        case "simulation": case "restoreTick": break;
                         case "applied": case "actors": case "perspective": case "ai": Copy(writer, field); break;
                         case "steps": Steps(writer, field.Value); break;
                         default: throw Review($"unknown v0 field '{field.Name}'");

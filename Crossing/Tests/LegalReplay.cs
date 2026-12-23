@@ -124,26 +124,22 @@ namespace Crossing
             return cases.ToArray();
         }
 
-        // Generate orders from the retained stream, including the initial
-        // delay and every same-tick operation. Supply only the case predicates.
-        internal static object ScriptFor(RecordedMatch match, object actors, object expect)
+        // Replay the retained stream. Only a zero-duration case or a deliberate
+        // timing control needs explicit orders at the opening cursor.
+        internal static object ScriptFor(RecordedMatch match, object actors, object expect, bool issueAtOpening = false)
         {
             var steps = new List<object>();
-            int tick = match.StartTick;
-            void Reach(int to)
+            if (match.StartTick == match.EndTick || issueAtOpening)
             {
-                if (to > tick) steps.Add(new { advance = to - tick });
-                tick = to;
+                foreach (var input in match.Inputs)
+                {
+                    var cmd = input.Order;
+                    steps.Add(new { order = new { action = cmd.Action.ToString(), seat = input.Seat, unit = cmd.Unit,
+                        x = cmd.X, y = cmd.Y, heading = cmd.Heading, x2 = cmd.X2, y2 = cmd.Y2,
+                        flags = cmd.Flags == OrderFlags.None ? Array.Empty<string>() : cmd.Flags.ToString().Split(", ") } });
+                }
             }
-            foreach (var input in match.Inputs)
-            {
-                Reach(input.Tick);
-                var cmd = input.Order;
-                steps.Add(new { order = new { action = cmd.Action.ToString(), seat = input.Seat, unit = cmd.Unit,
-                    x = cmd.X, y = cmd.Y, heading = cmd.Heading, x2 = cmd.X2, y2 = cmd.Y2,
-                    flags = cmd.Flags == OrderFlags.None ? Array.Empty<string>() : cmd.Flags.ToString().Split(", ") } });
-            }
-            Reach(match.EndTick);
+            if (match.EndTick > match.StartTick) steps.Add(new { advance = match.EndTick - match.StartTick });
             steps.Add(new { expect });
             return new { version = ScenarioScript.Version, tick = match.StartTick, applied = 0, actors, steps };
         }

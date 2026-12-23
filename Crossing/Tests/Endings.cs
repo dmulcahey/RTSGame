@@ -55,7 +55,7 @@ namespace Crossing
         {
             var board = RidgeMap.Generate(615, seat != 0).WithFrontier(true, true).WithCoast();
             Side west = seat == 0 ? Side.FarShore : Side.Custodians;
-            var d = Scenario.Open(Arena.Ridge, west, Side.Custodians, config, false, board);
+            var d = Scenario.Open(Arena.Ridge, west, Side.Custodians, config, false, board, worldScale: false);
             Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Endings admission");
             d.LastBanks(seat, alloy);
             return d;
@@ -341,7 +341,7 @@ namespace Crossing
             byte[]? owner = null, rival = null;
             foreach (int speed in new[] { 10, 37, 80 })
             {
-                var watch = Scenario.Watch(west, cfg, map, 0, speed:speed);
+                var watch = Scenario.Watch(west, cfg, map, 0, speed:speed, worldScale: false);
                 var d = watch.WatchFixture;
                 Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Watch admission");
                 d.LastBanks(seat);
@@ -359,7 +359,7 @@ namespace Crossing
                 Require(owner.SequenceEqual(SeatPacket(visible)) && rival.SequenceEqual(SeatPacket(hidden)),
                     "Watch rate changed a final private packet");
             }
-            var next = Scenario.Watch(west, cfg, map, 0);
+            var next = Scenario.Watch(west, cfg, map, 0, worldScale: false);
             var initial = next.Display(seat);
             Require(next.Winner < 0 && next.Tick == 0 && !initial.DeadPosition && initial.EventSerial == 0 &&
                 initial.Units.All(c => !RidgeStats.Marine(c.Kind)) && next.Advance(100000) == 3 && next.Winner < 0,

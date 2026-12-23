@@ -1,6 +1,9 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Buffers.Binary;
+using System.IO;
+using System.Threading;
 
 namespace Crossing
 {
@@ -394,9 +397,77 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        private static bool SameReceipt(in MatchInput a,in MatchInput b) =>
+        private static bool SameReceipt(in MatchInput a,in MatchInput b,bool serial=false) =>
             a.Tick==b.Tick && a.Seat==b.Seat && a.Origin==b.Origin && a.Accepted==b.Accepted &&
-            a.Order.Equals(b.Order) && (a.Data??Array.Empty<byte>()).SequenceEqual(b.Data??Array.Empty<byte>());
+            a.Order.Equals(b.Order) && (serial && a.Origin==InputOrigin.Controller && a.Data!=null &&
+                new MarchPlan(a.Data).Attempts>0 && b.Data==null ||
+                (a.Data??Array.Empty<byte>()).SequenceEqual(b.Data??Array.Empty<byte>()));
+
+        private static void CheckRevisedMarch(RecordedMatch history,int foreign,int worker)
+        {
+            int first=Array.FindIndex(history.Inputs,row=>row.Origin==InputOrigin.Controller &&
+                row.Data!=null && new MarchPlan(row.Data).Attempts>1);
+            Require(first>=0,"Missing mixed scout plan");
+            var row=history.Input(first);
+            int tick=row.Tick;
+            var plan=new MarchPlan(row.Data);
+            plan.Check(history.Inputs.AsSpan(first));
+            int end=first+plan.Attempts;
+            var clip=history.Window(tick,tick,first,first+1);
+            Require(clip.InputCount==1 && clip.Input(0).Data==null,"Cut leaked future proposals");
+            RecordedMatch.Read(clip.Encode()).Verify();
+
+            foreach(bool interrupt in new[]{true,false})
+            {
+                var game=history.Open(tick,first).Game;
+                using var nested=game.Record();
+                int next=first;
+                using var stop=new CancellationTokenSource();
+                MatchTimeline? prefix=null;
+                try
+                {
+                    history.Timeline.Dispatch(game,ref next,end,stop.Token,()=>
+                    {
+                        if(next!=first+1) return;
+                        prefix=nested.Freeze();
+                        if(interrupt) stop.Cancel();
+                    });
+                }
+                catch(OperationCanceledException) when(interrupt && stop.IsCancellationRequested) { }
+                Require(next==(interrupt ? first+1 : end) && prefix!=null,"Unexpected scout interrupt position");
+                // Delay export until the producer could have amended the prefix.
+                var early=prefix!.Export();
+                Require(early.Input(0).Data==null,"Nested prefix contains an unfinished plan");
+                RecordedMatch.Read(early.Encode()).Verify();
+                var captured=RecordedMatch.Read(nested.Capture().Encode());
+                captured.Verify();
+                Require(captured.InputCount==next-first && (interrupt ? captured.Input(0).Data==null :
+                    captured.Input(0).Data!.SequenceEqual(row.Data!)),"Nested plan lost its completion boundary");
+                game.BeginPreparedMarch(row.Seat,ReadOnlySpan<Directive>.Empty);
+                game.EndPreparedMarch();
+            }
+
+            var changed=RecordedMatch.Read(history.Encode());
+            void Reject(int offset,int value,string cause)
+            {
+                var bytes=changed.Input(first).Data!;
+                row.Data!.CopyTo(bytes,0);
+                BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(offset),value);
+                try
+                {
+                    var copy=RecordedMatch.Read(changed.Encode());
+                    copy.Open(tick,first).Advance(tick,end);
+                }
+                catch(InvalidDataException) { return; }
+                throw new InvalidOperationException("Accepted invalid scout plan: "+cause);
+            }
+            Reject(0,0,"tag");
+            Reject(sizeof(int),history.InputCount+1,"extent");
+            Reject(2*sizeof(int),plan[1].Unit,"duplicate");
+            Reject(2*sizeof(int),int.MaxValue,"missing actor");
+            Reject(2*sizeof(int),foreign,"foreign scout");
+            Reject(2*sizeof(int),worker,"non-scout");
+        }
 
         // Exercise a packed, moving roster. The first scout has a real
         // crossing duty, so an unconditionally issued preview would be wrong.
@@ -468,7 +539,7 @@ namespace Crossing
                     Require(log.InputCount==reference.InputCount && game.SaveState().SequenceEqual(serial.SaveState()),
                         "Scout batch changed receipts or first movement");
                     for(int i=compared;i<log.InputCount;i++)
-                        Require(SameReceipt(log.Input(i),reference.Input(i)),$"Scout order or refusal changed at {i}");
+                        Require(SameReceipt(log.Input(i),reference.Input(i),serial:true),$"Scout order or refusal changed at {i}");
                     // A solo bot is a private observer, never a network player.
                     for(int seat=0;seat<game.SeatCount;seat++)
                         Require(ObservationBytes(game.View(seat)).SequenceEqual(ObservationBytes(serial.View(seat))),
@@ -498,6 +569,18 @@ namespace Crossing
                 var history=log.Capture();
                 history.Verify();
                 reference.Capture().Verify();
+                // The deployed scout has crossing duties. A replay that merely
+                // groups adjacent march commands can lose the rest of its plan.
+                var lead=history.Inputs.First(row=>row.Origin==InputOrigin.Controller && row.Data!=null &&
+                    new MarchPlan(row.Data).Attempts>1);
+                CheckRevisedMarch(history,Own(game,1-lead.Seat,Hull.Scout).Id,Own(game,lead.Seat,Hull.Worker).Id);
+                var mixed=RecordedMatch.Read(history.Encode()).Open(history.StartTick,0);
+                mixed.Advance(history.EndTick,history.InputCount);
+                var replay=mixed.Game.PreparedMarchWork;
+                Require((routes.Hints,routes.Groups,routes.Prepared,routes.PreparedFits,routes.Used)==
+                    (replay.Hints,replay.Groups,replay.Prepared,replay.PreparedFits,replay.Used),
+                    $"Revised scout plan live {routes.Hints}/{routes.Groups}/{routes.Prepared}/{routes.PreparedFits}/{routes.Used} "+
+                    $"replay {replay.Hints}/{replay.Groups}/{replay.Prepared}/{replay.PreparedFits}/{replay.Used}");
                 var cursor=history.Open(game.Tick);
                 cursor.Seek(first);
                 Require(cursor.Game.SaveState().SequenceEqual(moved!),"Scout seek lost first movement");

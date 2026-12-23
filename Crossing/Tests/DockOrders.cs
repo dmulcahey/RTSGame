@@ -37,7 +37,7 @@ namespace Crossing
             foreach(int seat in new[]{0,1})
             {
                 var land=RidgeMap.Generate(68231,compact).WithFrontier(true,true).WithWilds();
-                var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,land.WithCoast());
+                var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,land.WithCoast(),worldScale:false);
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Coastal readiness");
                 d.Step();
                 var opening=d.View(seat);

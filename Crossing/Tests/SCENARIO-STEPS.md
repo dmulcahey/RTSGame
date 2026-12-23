@@ -1,6 +1,6 @@
 # Scenario steps
 
-`ScenarioScript.Run(json, source)` takes a version 1 JSON script and a private
+`ScenarioScript.Run(json, source)` takes a version 2 JSON script and a private
 `RecordedMatch`. It returns a new recording. Use `result.Verify()` to replay
 that branch. The original match stays available for other alternatives.
 Keep recordings, private scripts and failure archives outside Git.
@@ -14,7 +14,7 @@ for a second debit or duplicate release.
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "tick": 1,
   "actors": { "base": { "kind": "Base", "seat": 0 } },
   "steps": [
@@ -42,19 +42,28 @@ The root requires `version`, `tick` and `steps`. A fork consumes the source's
 recorded inputs through the chosen tick, including AI decisions. To stop
 between operations on that tick, set `applied` to the **absolute number of
 consumed inputs** in the source. Paused steps and refused orders count.
-An omitted `applied` includes all inputs on that tick. The branch starts
-from this state and drops the original suffix.
+An omitted `applied` includes all inputs on that tick. By default, reads
+inspect this exact cursor. A wait that succeeds immediately keeps that cut.
+Each tick advanced by `advance` or `waitUntil` consumes any remaining
+inputs here and follows recorded gameplay through the next tick, including
+its orders, decisions and clock controls. Running out of recorded ticks fails.
+
+A new `order` or an explicit `ai` selection replaces the remaining suffix
+at that cursor. The returned history starts at the chosen opening and keeps
+the recorded prefix up to the intervention. An order alone leaves fresh AI
+off. Compare fresh decisions with a separate recorded control at the same
+position. Use [offline migration](SCENARIO-UPGRADES.md) for older scripts.
 
 The optional root fields `perspective`, `ai` and `actors` initialize the
 branch in that order. Each step is an object with exactly one operation.
 
 | Operation | Value and effect |
 | --- | --- |
-| `perspective` | Seat 0 (default) or 1. Reads use this seat's current `Duel.View` with its normal fog, filtering and redactions. |
-| `ai` | Ordered array of distinct seats. Each uses `Duel.Think` before each subsequent `Duel.Step`. An empty array disables fresh decisions and is the default. |
+| `perspective` | A zero-based participant ID from this recording. Defaults to seat 0. Reads use this seat's current `Duel.View` with its normal fog, filtering and redactions. |
+| `ai` | Explicit branch. Use distinct seat IDs. Deployment proceeds in list order. On later eligible ticks the controllers plan from the same position and apply decisions in list order. Use `[]` for no fresh decisions. |
 | `actors` | Map from new names to selectors. Binds visible contacts by stable ID at this step. |
 | `order` | An object containing `action` (exact `Maneuver` name), optional `seat` (defaults to perspective), and optional `unit`, `x`, `y`, `heading`, `flags`, `x2`, `y2` (default 0 or no flags). `Duel.Apply` must accept the directive. |
-| `advance` | Positive tick count. Use 1 to step once. A held clock fails immediately. Pausing or authorizing a single step uses the ordinary `Pause` and `Step` orders. |
+| `advance` | Positive tick count. Use 1 to step once. On a branch, a held clock needs permission to advance. Pausing or authorizing a single step uses the ordinary `Pause` and `Step` orders. |
 | `remember` | Map from new names to paths. Capture values from one view for later reference as `$name`. |
 | `expect` | Nonempty map from paths to predicates. All must hold in the same view. |
 | `waitUntil` | Object with `expect` and positive `timeout` in ticks. Check immediately and after each tick, including the last allowed tick. |
@@ -68,7 +77,11 @@ it leaves sight. Use an `actors` step to name a newly deployed unit.
 Each directive argument accepts a signed 32-bit integer, an actor name for
 its ID, a saved integer or `Hull.<name>` for the numeric hull value. The
 game's normal argument meanings and units apply, including millimetres on
-Ridge. Direct fixture edits belong in explicitly staged C# tests.
+Ridge. For `Tune` and `TuneFuture`, `unit` also accepts `Rule.<key>` from
+`Tools/scenario.sh rules`. Supply the setting value in `x` and the expected
+configuration revision in `y`. The normal Admin authority and timing checks
+apply. See [the solo example](SCENARIOS.md#declare-the-behavior-you-want-to-test).
+Direct fixture edits belong in explicitly staged C# tests.
 
 ## Field orders
 
@@ -92,6 +105,7 @@ This fragment uses the visible crew and values remembered in
 | Path | Value |
 | --- | --- |
 | `crew.orders`, `crew.order.Heading`, `crew.order.Flags`, `crew.lab.Id` | Named contact’s queue count, first queued order fields and facility study. Recheck the other seat separately to verify privacy. |
+| `view.Rule.fog`, `view.Rule.Scout.sightMm` | Integer from the seat’s active configuration. Use an exact Admin key after `view.Rule.`, including any dots. |
 | `view.WorldScale` | A special selector that reads `DuelView.Layout.WorldScale`. |
 | `view.Stock`, `view.Tick`, `view.Paused` | A public scalar field of `DuelView`. |
 | `base.State`, `base.detail.Offline` | A public scalar field of the named `Contact` or its `FieldDetail`. |
@@ -119,8 +133,9 @@ The script limit is 1,048,576 characters with at most 12 levels of nesting.
 The sum of advance counts and timeout budgets cannot exceed the recording
 entry limit (currently 1,000,000). The recording's own size limits still apply.
 
-After validation the optional observer receives the new duel once, before
-initial selection. Runtime diagnostics identify the step (setup is zero),
+After validation the optional observer receives the opening duel before
+initial selection. It also receives the replacement duel when a recorded
+fixture changes the instance during an advance. Runtime diagnostics identify the step (setup is zero),
 live tick, perspective and current state. On failure the original exception
 carries the branch in `Data["ScenarioRun"]` when capture is possible. A failed
 capture leaves the original failure intact and records the capture error in

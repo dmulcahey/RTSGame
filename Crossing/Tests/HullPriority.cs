@@ -24,7 +24,7 @@ namespace Crossing
                     .WithWilds(RidgeMap.FeederVersion).WithCoast();
                 var cfg=Preset((GridField("startAlloy"),1200),(GridField("worksEnabled"),0),
                     (GridField("weatherTicks"),0),(GridField("shoalAlloy"),500),(GridField("skimmerTicks"),15));
-                var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,chart);
+                var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,chart,worldScale:false);
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Mooring readiness");
                 int node=28+seat;
                 var source=chart.Site(node);

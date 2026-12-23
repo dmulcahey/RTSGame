@@ -254,6 +254,79 @@ namespace Crossing
                 $"sun={sun.X},{sun.Y} wet={wet.X},{wet.Y}");
         }
 
+        // A seek to the final checkpoint can match every byte without running
+        // a single route. Advance from before the plan and count installed paths.
+        internal static void RecordedScoutMarch()
+        {
+            var map=RidgeMap.Generate(ScenarioRules.DefaultSeed,false).WithFrontier(true,true).WithWilds();
+            int Minimum(string key)=>RidgeConfig.WorldSetting(GridField(key)).Min;
+            var game=CapacityGame(CapacityRules(("fog",1),("Scout.ticks",Minimum("Scout.ticks")),
+                ("Scout.alloy",Minimum("Scout.alloy")),
+                ("startAlloy",RidgeConfig.WorldSetting(GridField("startAlloy")).Max)),survey:map);
+            using var log=Scenario.Record(game,watch:true);
+            CapacityStart(game);
+            int home=Own(game,0,Hull.Base).Id;
+            // Scouts reserve different sites until the first sweep is full.
+            // Field a second sweep so shared destinations are actually used.
+            var layout=game.View(0).Layout;
+            int goals=layout.FreePlacement
+                ? Enumerable.Range(0,layout.SiteTotal).Count(i=>!layout.WetNode(i) && layout.Site(i).Seat!=0)
+                : Enumerable.Range(0,PadCount).Count(i=>Owner(i)!=0);
+            int scouts=2*goals;
+            for(int i=0;i<scouts;i++)
+            {
+                Order(game,0,Maneuver.Train,home,(int)Hull.Scout);
+                Advance(game,game.Config.Duration(Hull.Scout));
+            }
+            Until(game,game.Config.ThinkTicks,()=>game.Config.PlanDue(game.Tick),"Scout plan due");
+            int tick=game.Tick,start=log.InputCount;
+            var denied=new Directive(Maneuver.Train,home,(int)Hull.Base);
+            Require(!game.Apply(0,denied),"Invalid player order accepted before scout plan");
+            game.Think(0);
+            game.Step();
+            var history=RecordedMatch.Read(log.Capture().Encode());
+            var live=game.PreparedMarchWork;
+            var marches=history.Inputs.Skip(start).Where(i=>i.Order.Action==Maneuver.March).ToArray();
+            Require(!history.Staged && history.Input(start).Origin==InputOrigin.Player &&
+                history.Input(start+1).Tick==tick && history.Input(start+1).Origin==InputOrigin.Controller &&
+                history.Input(history.InputCount-1).Origin==InputOrigin.Decision &&
+                live.Prepared>=2 && live.Used>=2,
+                $"Live scout plan at {tick} staged={history.Staged} free={layout.FreePlacement} " +
+                $"goals={goals} scouts={scouts} attempts={history.InputCount-start} " +
+                $"marches={marches.Length} destinations={marches.Select(i=>(i.Order.X,i.Order.Y)).Distinct().Count()} " +
+                $"hints={live.Hints} groups={live.Groups} prepared={live.Prepared} used={live.Used} " +
+                $"origins={history.Input(start).Origin}/{history.Input(start+1).Origin}/{history.Input(history.InputCount-1).Origin}");
+
+            // The same operations with a cut after every attempt must never
+            // borrow the following input, even within a compatible run.
+            var serial=history.Open(tick,start);
+            for(int i=start;i<history.InputCount;i++)
+            {
+                serial.Advance(tick,i+1);
+                Require(serial.Tick==tick && serial.Applied==i+1 && serial.Game.PreparedMarchWork.Used==0,
+                    $"Scout cut crossed its requested boundary at {i}");
+            }
+            serial.Advance(game.Tick,history.InputCount);
+            var expected=game.SaveState();
+            Require(serial.Game.SaveState().SequenceEqual(expected),"Individual scout replay changed the outcome");
+
+            var cursor=history.Open(tick,start);
+            using var attempts=cursor.Game.Record();
+            cursor.Advance(game.Tick,history.InputCount);
+            var replay=cursor.Game.PreparedMarchWork;
+            Require(cursor.Tick==game.Tick && cursor.Applied==history.InputCount &&
+                cursor.Game.SaveState().SequenceEqual(expected),"Scout replay changed the clock, cursor or outcome");
+            Require((live.Groups,live.Prepared,live.Guides,live.Used)==
+                    (replay.Groups,replay.Prepared,replay.Guides,replay.Used),
+                $"Scout routes at {tick} (groups, prepared, guides, used) live " +
+                $"{(live.Groups,live.Prepared,live.Guides,live.Used)} replay " +
+                $"{(replay.Groups,replay.Prepared,replay.Guides,replay.Used)}");
+            Require(attempts.InputCount==history.InputCount-start-1,"Replay lost or repeated a scout attempt");
+            for(int i=0;i<attempts.InputCount;i++)
+                Require(SameReceipt(attempts.Input(i),history.Input(start+i)),
+                    $"Scout attempt {i} changed tick, origin, order or result");
+        }
+
         internal static void PreparedMarchOrders()
         {
             // The geometric plan owns no clock. Actual movement must see
@@ -698,6 +771,7 @@ internal static class SharedRouteChecks
             DuelChecks.BridgeMarch();
             DuelChecks.ShoreRain();
             Scenario.Isolated(()=>OwnedRoutes(map));
+            Scenario.Isolated(DuelChecks.RecordedScoutMarch);
             Scenario.Isolated(DuelChecks.PreparedMarchOrders);
             Scenario.Isolated(MarchGroups);
             Scenario.Isolated(DuelChecks.MarchRevisions);

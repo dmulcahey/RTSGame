@@ -57,7 +57,7 @@ namespace Crossing
             for (int seat=0;seat<2;seat++)
             {
                 var west=seat==0 ? Side.Custodians : Side.FarShore;
-                var d=Scenario.Open(Arena.Ridge,west,Side.Custodians,cfg,false,map);
+                var d=Scenario.Open(Arena.Ridge,west,Side.Custodians,cfg,false,map,worldScale:false);
                 var point=ServiceBay(d.View(seat));
                 int host=d.StageServiceSite(seat,Hull.Depot,point);
                 var door=new RidgeSite(host,seat,Hull.Depot,point.X,point.Y).Exit(0);
@@ -86,7 +86,7 @@ namespace Crossing
             foreach (var side in new[]{Side.Custodians,Side.FarShore})
             {
                 var west=seat==0 ? side : side==Side.Custodians ? Side.FarShore : Side.Custodians;
-                var d=Scenario.Open(Arena.Ridge,west,Side.Custodians,cfg,false,map);
+                var d=Scenario.Open(Arena.Ridge,west,Side.Custodians,cfg,false,map,worldScale:false);
                 var kind=side==Side.Custodians ? Hull.Cradle : Hull.Workshop;
                 var action=side==Side.Custodians ? FieldOp.Recover : FieldOp.Service;
                 var point=ServiceBay(d.View(seat));
@@ -237,7 +237,7 @@ namespace Crossing
         {
             var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
             var cfg=RidgeConfig.Default;
-            var d=Scenario.Open(Arena.Ridge,west,west==Side.FarShore ? Side.Custodians : Side.FarShore,cfg,false,map);
+            var d=Scenario.Open(Arena.Ridge,west,west==Side.FarShore ? Side.Custodians : Side.FarShore,cfg,false,map,worldScale:false);
             d.Think(0);
             d.Think(1);
             Require(d.BothReady && cfg.Fog,"Faction opening must use two committed, screened opponents");
@@ -374,7 +374,7 @@ namespace Crossing
             {
                 int other=1-seat;
                 Hull role=seat==0 ? Hull.Ward : Hull.Parasol;
-                Duel Start() => Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
+                Duel Start() => Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map,worldScale:false);
                 var shown=Start();
                 var hidden=Start();
                 var absent=Start();

@@ -191,10 +191,11 @@ class PositionTests(unittest.TestCase):
                     inspected=7, selected=[7], expectation='Actor', flight=[dict(viewer=0)],
                     contacts=[dict(id=7, seat=0, kind='Worker', x=90, y=60, health=15),
                               dict(id=8, seat=1, kind='Heavy', x=92, y=61, health=200)])
-        steps = dict(version=1, perspective=0, tick=12, applied=6, actors={'subject': dict(id=7, seat=0)},
+        steps = dict(version=2, perspective=0, tick=12, applied=6, actors={'subject': dict(id=7, seat=0)},
                      steps=[dict(expect=attrs), dict(order={'action':'Pause'})])
         cursor, report = p.issue_opening(note, steps)
         self.assertEqual(cursor, dict(pov=0, tick=12, applied=6, actors={'subject': dict(id=7)}))
+        self.assertEqual(report['version'], 2)
         self.assertEqual(len(report['steps']), 1)
         self.assertEqual(report['steps'][0]['expect']['count.*.*'], 2)
         self.assertEqual(report['steps'][0]['expect']['u8.Health'], 200)
@@ -208,7 +209,7 @@ class PositionTests(unittest.TestCase):
                       dict(expectation='None'), dict(inputs=7), dict(stock={'ge':0})):
             with self.assertRaises(ValueError):
                 p.issue_opening(dict(note, **delta), steps)
-        for bad in (None, dict(steps, applied=5), dict(steps, perspective=1), dict(steps, tick=13),
+        for bad in (None, dict(steps, version=1), dict(steps, applied=5), dict(steps, perspective=1), dict(steps, tick=13),
                     dict(steps, actors={'subject': dict(id=8, seat=1)}), dict(steps, steps=[]),
                     dict(steps, steps=[dict(expect={**attrs, 'subject.Health':16})])):
             with self.assertRaises(ValueError):

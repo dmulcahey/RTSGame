@@ -517,7 +517,7 @@ namespace Crossing
                 {
 #if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
                     // The staged window admits only controller directives,
-                    // including when the journal replays them through Apply.
+                    // including when the journal resubmits them in order.
                     watchActivity?.Mark(decision.WatchTarget,Participation.Directed);
 #endif
                     Operation++;

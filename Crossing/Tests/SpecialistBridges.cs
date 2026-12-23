@@ -29,7 +29,7 @@ namespace Crossing
             var side=cable ? Side.FarShore : Side.Custodians;
             var other=cable ? Side.Custodians : Side.FarShore;
             var d=Scenario.Open(Arena.Ridge,seat==0 ? side : other,seat==0 ? other : side,
-                cfg,false,survey,freePlacement:true);
+                cfg,false,survey,freePlacement:true,worldScale:false);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Specialist river readiness");
             int Add(int owner,Hull kind,int along,int dy=0,bool load=false) =>
                 d.SpanFixture(owner,kind,slot,sign*along,y+dy-survey.SpanY(slot),load);

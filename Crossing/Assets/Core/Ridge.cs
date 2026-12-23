@@ -104,8 +104,39 @@ namespace Crossing
 
         // Hints can be missing, stale or refused. Only the normal command
         // path owns validation, application, observations and recording.
+        // Borrow either the planner's proposals or a bounded run of journal
+        // entries. Never allocate an orders array from an archive count.
+        internal readonly ref struct MarchHints
+        {
+            private readonly ReadOnlySpan<Directive> planned;
+            private readonly ReadOnlySpan<MatchInput> issued;
+            private readonly MarchPlan revised;
+            internal MarchHints(ReadOnlySpan<Directive> rows) { planned=rows; issued=default; revised=default; }
+            internal MarchHints(ReadOnlySpan<MatchInput> rows) { issued=rows; planned=default; revised=default; }
+            internal MarchHints(MarchPlan plan) { revised=plan; planned=default; issued=default; }
+            internal int Length => !planned.IsEmpty ? planned.Length : !issued.IsEmpty ? issued.Length : revised.Count;
+            internal Directive this[int index] => !planned.IsEmpty ? planned[index] :
+                !issued.IsEmpty ? issued[index].Order : revised[index];
+        }
+
         internal void BeginPreparedMarch(int seat,ReadOnlySpan<Directive> hints) =>
-            Navigation.Marches.Begin(this,seat,hints);
+            Navigation.Marches.Begin(this,seat,new MarchHints(hints));
+        internal void BeginPreparedMarch(int seat,ReadOnlySpan<MatchInput> hints) =>
+            Navigation.Marches.Begin(this,seat,new MarchHints(hints));
+        internal void BeginPreparedMarch(int seat,MarchPlan plan)
+        {
+            MatchStream.Check(ScaledMatch && plan.Count<=units.Count,"Scout plan exceeds the current roster.");
+            // This sparse block is archive input. Bound scratch by the live
+            // roster and reject foreign or repeated hints before leasing it.
+            var seen=new HashSet<int>();
+            for(int i=0;i<plan.Count;i++)
+            {
+                var scout=Find(plan[i].Unit);
+                MatchStream.Check(scout!=null && scout.Seat==seat && PlansScoutMarch(scout.Kind) &&
+                    scout.Health>0 && seen.Add(scout.Id),"Invalid scout plan actor.");
+            }
+            Navigation.Marches.Begin(this,seat,new MarchHints(plan));
+        }
         internal void EndPreparedMarch() => Navigation.Marches.End();
 
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
@@ -503,7 +534,7 @@ namespace Crossing
                 return answer==0 ? null : answer>0;
             }
 
-            internal void Begin(Duel game,int owner,ReadOnlySpan<Directive> hints)
+            internal void Begin(Duel game,int owner,MarchHints hints)
             {
                 if(open) throw new InvalidOperationException("March preparation already leased.");
                 open=true;
@@ -522,8 +553,9 @@ namespace Crossing
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     Work.Hints+=hints.Length;
 #endif
-                    foreach(var order in hints)
+                    for(int i=0;i<hints.Length;i++)
                     {
+                        var order=hints[i];
                         if(order.Action!=Maneuver.March || (order.Flags&OrderFlags.Append)!=0 ||
                            !map.Contains(order.X,order.Y) || actors.ContainsKey(order.Unit)) continue;
                         var u=game.Find(order.Unit);

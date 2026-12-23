@@ -53,6 +53,8 @@ namespace Crossing
             string failed = Failed(() =>
             {
                 var game = Ready(Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore));
+                Require(game.ScaledMatch && game.Config.Equals(RidgeConfig.Standard) &&
+                    game.Recording != null && !game.StagedSource, "Default setup lost live rules, geometry or recording.");
                 var staged = original.Fork(3);
                 staged.StageOpponent();
                 Scenario.Staged(staged);

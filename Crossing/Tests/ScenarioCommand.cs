@@ -25,14 +25,18 @@ namespace Crossing
                   suite NAME
                   rules [--key KEY] [--rules FILE] [--output NEW_FILE]
                   local-settings [--file PATH] [--batch 1]
-                  record --output FILE [--seed N] [--ticks N] [--starts N] [--rules FILE | --stage-unit KEY[,NEIGHBOUR]]
+                  record --output FILE [--seed N] [--ticks N] [--starts N] [--rules FILE] [--solo 1]
+                  record --output FILE [--seed N] [--ticks N] [--starts N] --stage-unit KEY[,NEIGHBOUR]
                   record --output FILE --active-roster TOTAL --participants N --ticks N [--crossfire 1 | --shuttle 1]
 --active-roster is a private staged workload. It requires an admitted population, two or eight AI seats and positive ticks.
 --crossfire 1 stages damaged Heavies among opposing patrols. It requires two or more ticks and verified automatic targeting.
 --shuttle 1 queues marches on staged worker lanes before AI takes over. At least one worker must complete a return within the order queue limit.
 The staged recording includes FILE.json with the opening, actor activity, final state, AI inputs, Full observation and private packet hashes.
 rules lists the selected preset's fields as JSON. --key filters by exact name. --output writes the full editable preset.
+Scripts follow recorded inputs by default. An order or ai selection starts a branch. Use migrate for older scripts.
 --rules reads a copy of Admin rules.txt. The default is Standard. AI vs AI recording requires fog enabled.
+--solo 1 uses host-controlled East. Positive ticks record both commitments. Use --ticks 0 before deployment.
+Branch as West for Admin orders.
 --stage-unit records a labelled physical inspection fixture for one or two same-faction ground units.
 --applied counts inputs since the archive began. Watch --inputs counts inputs within this tick.
 Omit both for the end of the tick. --case resolves the script's opening seat and actors without running steps.
@@ -160,17 +164,15 @@ All artifacts are private. Exports require new files. Successful migrations and 
                         int starts = a.Number("starts", 0, RidgeMap.PairedDrawCount - 1);
                         int ticks = a.Number("ticks", 300, 1_000_000);
                         string? units = a.Flag("stage-unit"), input = a.Flag("rules");
+                        bool solo = a.Number("solo", 0, 1) == 1;
                         a.End();
                         if (units != null)
                         {
-                            if (input != null) throw new ArgumentException("Choose either --rules or --stage-unit.");
+                            if (input != null || solo) throw new ArgumentException("Use --stage-unit without --rules or --solo.");
                             Export(destination, DuelChecks.StageUnits(units, seed, starts, ticks));
                             break;
                         }
-                        var game = ScenarioRules.Start(ScenarioRules.Load(input), seed, starts);
-                        using var recording = game.Record(HostRecordings.SnapshotEvery, HostRecordings.FingerprintEvery);
-                        for (int i = 0; i < ticks && game.Winner < 0; ++i) game.WatchTick();
-                        Export(destination, recording.Capture());
+                        Export(destination, ScenarioRules.Capture(ScenarioRules.Load(input), seed, starts, ticks, solo));
                         break;
                     }
                     case "upgrade":
@@ -196,7 +198,7 @@ All artifacts are private. Exports require new files. Successful migrations and 
                         string? output = a.Flag("output");
                         string? baseline = command == "migrate" ? a.Flag("baseline") : null;
                         a.End();
-                        ScenarioCase.Run(script, source, output, baseline);
+                        ScenarioCase.Run(script, source, output, baseline, migrate: command == "migrate");
                         break;
                     }
                     case "verify":
@@ -235,7 +237,7 @@ All artifacts are private. Exports require new files. Successful migrations and 
                             break;
                         }
                         string? script = command == "replay" ? a.Flag("case") : null;
-                        var scene = script == null ? default : ScenarioScript.Opening(ScenarioUpgrade.Convert(Text(Read(script, Limit))));
+                        var scene = script == null ? default : ScenarioScript.Opening(Text(Read(script, Limit)));
                         int tick = a.Number("at", script != null ? scene.Tick : command == "fork" ? -1 : source.EndTick);
                         if (tick < 0) throw new ArgumentException("Select a fork tick with --at.");
                         int inputs = a.Number("inputs", -1);

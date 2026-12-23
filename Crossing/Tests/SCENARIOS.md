@@ -1,6 +1,6 @@
 # Reproduce a Ridge match
 
-Use a recorded game whenever one is available. Start with the failure folder, including the exact executable and configuration for that run. Ordinary tests use legal orders and the same simulation as a match. Mark direct fixture mutations as staged. A player's filtered network report cannot restore a game.
+Default to a private recording of production gameplay. For a failure preserve the original bundle, executable, configuration and receipt. Otherwise record one legal offscreen setup with the game and Admin rules. Verify it once before sharing it across independent cases. Restore the exact checkpoint and input position, then assert the intended effect with a separate expectation. A filtered report cannot restore the match. Reserve staged edits for named controls and label deliberate invalid calls.
 
 ## Run a first case
 
@@ -48,11 +48,11 @@ JSON
 cat "$cases/branches/at-89/output.log"
 ```
 
-`record` starts a generated Ridge AI match. The requested cover count applies when generating the survey. A known survey seed must agree with the recorded seed. `verify` replays the full history and checks authoritative fingerprints. `replay` restores the nearest preceding checkpoint and advances to the requested tick. Check `RestoredTick`, `Applied` and the observations. To stop among orders issued at the same tick, give `replay` or `fork` an absolute `--applied` count from the beginning of this archive, including earlier ticks. Omit it for the position after that tick's recorded inputs.
+`record` starts a generated Ridge AI match. Use `--solo 1` for West with a host-controlled opponent. The game loads the same preset format as Admin. A positive tick count records both solo commitments. Use `--ticks 0` for an uncommitted start. The requested cover count applies when generating the survey. A known survey seed must agree with the recorded seed. `verify` replays the full history and checks authoritative fingerprints. `replay` restores the nearest preceding checkpoint and advances to the requested tick. Check `RestoredTick`, `Applied` and the observations. To stop among orders issued at the same tick, give `replay` or `fork` an absolute `--applied` count from the beginning of this archive, including earlier ticks. Omit it for the position after that tick's recorded inputs.
 
 The five independent commands read the same recording. The two-tick window checks both the authoritative state and West’s report. Each fork writes its own `history.rcm`. Verify both branches together once those files exist. For a single replay use `Tools/scenario.sh replay "$cases/game.rcm" --at 89`. For a single fork use `Tools/scenario.sh fork "$cases/game.rcm" --at 89 --ticks 90 --ai recorded --output "$cases/one.rcm"`.
 
-The `recorded` fork retains the original decisions inside a recorded interval. For fresh decisions choose `all` or a comma-separated list of distinct seat IDs in decision order. The controllers read their authorized views at the same point in the tick. Their decisions take effect in the specified order. Use `none` for no new AI orders. Paired matches also accept `west`, `east` and the paired Watch step `both`. A held clock needs a legal resume before it can advance. For a standalone fork, use a new filename in an existing private directory. Keep the parent immutable.
+The `recorded` fork retains the original decisions inside a recorded interval. For fresh decisions choose `all` or a comma-separated list of distinct seat IDs in decision order. Deployment proceeds in order. On later eligible ticks controllers read their authorized views at the same point and apply decisions in the specified order. Use `none` for no new AI orders. Paired matches also accept `west`, `east` and the paired Watch step `both`. A held clock needs a legal resume before it can advance. For a standalone fork, use a new filename in an existing private directory. Keep the parent immutable.
 
 In a replay case that needs only a perspective, omit the optional `actors` field. An empty object is invalid.
 
@@ -68,7 +68,7 @@ From `Crossing`, `Tools/scenario.sh rules` reports every host setting with its e
 
 ## Investigate a captured position
 
-These optional commands require a private capture or a populated index. From the sealed copy's `Crossing` directory, point `issue` at the complete private folder reported by [Capture issue](../README.md#capture-a-problem-or-make-a-test). Check `issue.json` for the viewer and exact tick and operation. Keep `match.rcm` private even if you selected one seat. For **Create test from here** run `Tools/scenario.sh run "$issue/steps.json" "$issue/match.rcm" --output "$new"`. Only test exports have steps. For solo West recordings, inspect `admin` in `issue.json` for each administrative operation’s scope, applied position and accepted or refused outcome. Replay the archive to verify it. The recent `commands` list is bounded. In solo play, `receipts` contain recent decisions and ticket updates. Saved replay and local AI Watch captures leave them empty. Both use the recording cursor (`replay=true`). A live Watch capture pauses the observer independently of the simulation’s `paused` flag. Confirm the predicate and actual result.
+These optional commands require a private capture or a populated index. From the sealed copy's `Crossing` directory, point `issue` at the complete private folder reported by [Capture issue](../README.md#capture-a-problem-or-make-a-test). Check `issue.json` for the viewer and exact tick and operation. Keep `match.rcm` private even if you selected one seat. For **Create test from here** run `Tools/scenario.sh run "$issue/steps.json" "$issue/match.rcm" --output "$new"`. Only test exports have steps. Arrival, queue completion and loss of sight predictions explicitly use `"ai":[]` to advance beyond the capture without fresh decisions. Use [offline migration](SCENARIO-UPGRADES.md) for older scripts. For solo West recordings, inspect `admin` in `issue.json` for each administrative operation’s scope, applied position and accepted or refused outcome. Replay the archive to verify it. The recent `commands` list is bounded. In solo play, `receipts` contain recent decisions and ticket updates. Saved replay and local AI Watch captures leave them empty. Both use the recording cursor (`replay=true`). A live Watch capture pauses the observer independently of the simulation’s `paused` flag. Confirm the predicate and actual result.
 
 Keep a Full-view export for private investigation. To create a test or import a position, select a seat before capture. Choose AI A or AI B in live Watch and West or East in a saved replay. To add a player-seat capture to the private index, run `Tools/python.sh -B Tools/positions.py "$issue" --import-issue "$new"` with a fresh absolute directory outside the capture. Use `"$new/index.json"` with key `issue`. Import checks the archived recording, settings, cursor, recent commands and any test opening. It leaves the supplied steps unexecuted. Keep the original files with the index.
 
@@ -136,7 +136,7 @@ A new recording uses the current geometry. Keep an original archive with its own
 ```sh
 cat > "$cases/clock.json" <<'JSON'
 {
-  "version": 1,
+  "version": 2,
   "tick": 89,
   "steps": [
     {"expect":{"view.Tick":89}},
@@ -150,7 +150,24 @@ JSON
 Tools/scenario.sh run "$cases/clock.json" "$cases/game.rcm" --output "$cases/first"
 ```
 
-A script starts a new branch. Each step has one operation. Set `perspective` to a zero-based seat ID in the recording and `ai` to a list of distinct seats to make fresh decisions. Defaults are seat 0 and an empty list. In paired matches West is 0 and East is 1. For a general roster read bank, faction, team and controller from each participant. The optional `applied` position has the same meaning as on the command line. Name actors by ID or by visible seat, kind and optional index. Send a normal `order`, observe a fresh seat view with `expect`, or use `waitUntil` with a tick budget. Save a value with `remember` and refer to it with `$name`. A script must make at least one assertion.
+[Version 2 steps](SCENARIO-STEPS.md) follow the recorded game through each reached tick. Start at an exact `applied` count to inspect a partial tick. Reads and waits keep the original orders. The first `order` or explicit `ai` selection branches at the current cursor. The result keeps the replayed prefix. Set `ai` to an ordered list of seat IDs to test fresh decisions or `[]` to continue without them. Never infer AI quality from recorded orders.
+
+For a legal Admin change, capture a solo start. Restore before deployment, follow both commitments, then pause as West, edit the fog rule at revision zero and authorize one step. Check the reported fog value, revision and held clock independently. The parent remains available for a control.
+
+```sh
+Tools/scenario.sh record --solo 1 --rules "$cases/control.txt" --seed 68231 --starts 0 --ticks 3 --output "$cases/solo.rcm"
+cat > "$cases/admin.json" <<'JSON'
+{"version":2,"tick":0,"applied":0,"steps":[
+  {"advance":1},{"expect":{"view.WorldScale":true,"view.ConfigRevision":0,"view.Rule.fog":1}},
+  {"order":{"action":"Pause","unit":1}},
+  {"order":{"action":"Tune","unit":"Rule.fog","x":0,"y":0}},
+  {"order":{"action":"Step"}},{"advance":1},
+  {"expect":{"view.Tick":2,"view.Paused":true,"view.ConfigRevision":1,"view.Rule.fog":0}}]}
+JSON
+Tools/scenario.sh run "$cases/admin.json" "$cases/solo.rcm" --output "$cases/edited"
+```
+
+Live and replayed orders use the same submission path, including refused attempts and compatible scout march preparation. Preserve order, tick, seat, origin, decision boundaries and the exact cut. Compare work counters as well as receipts, final state and authorized views. `SHARED_ROUTE` compares recorded dispatch against a cut after every attempt. `CONTROLLER_INPUTS` covers changed crossing duties, cancellation and damaged plans. Use [isolated benchmarks](../../benchmark/run-comparison.sh) for timings.
 
 [ScenarioScriptChecks.cs](ScenarioScriptChecks.cs) exercises actors, production, visibility and bounded waits. [ScaleWire.cs](ScaleWire.cs) exercises a queued `March` with a remembered bearing. Add a shared operation only when more than one case needs it. Keep specialized C# assertions in a named suite. Use `Scenario.Edit` only for deliberate test staging and retain provenance. The ordinary player rejects staged histories.
 
@@ -165,7 +182,7 @@ Tools/scenario.sh migrate "$cases/clock.json" "$cases/game.rcm" --baseline "$fir
 Tools/scenario.sh regress "$first" --output "$cases/repeat"
 ```
 
-`run` and `migrate` both apply supported data conversions. For an existing accepted case supply its original bytes and its previous `baseline.json`. `regress` retrieves these from a retained bundle. Each attempt goes into a new folder. It retains the originals, writes the converted data, runs the old assertions and verifies the resulting history. A supplied prior fingerprint must also agree before a new baseline is written. A missing, changed or unsupported input needs review.
+`run` and `replay --case` require current scripts. Use `migrate` for offline script conversion. For an existing accepted case supply its original bytes and its previous `baseline.json`. `regress` repeats the recorded execution or migration mode. For an older bundle without that field, use `migrate` with the original script, recording and any prior baseline. Each attempt goes into a new folder. It retains the originals, writes the converted data, runs the old assertions and verifies the resulting history. A supplied prior fingerprint must also agree before a new baseline is written. A missing, changed or unsupported input needs review.
 
 This separate example exercises an older schema with a declared tick alias, default perspective and a seconds-to-ticks conversion. No expectations are inferred from the result.
 
@@ -191,7 +208,7 @@ This deliberate negative control expects tick 90 at tick 89. Both attempts must 
 (
   cd "$cases"
   cat > wrong.json <<'JSON'
-{"version":1,"tick":89,"steps":[{"expect":{"view.Tick":90}}]}
+{"version":2,"tick":89,"steps":[{"expect":{"view.Tick":90}}]}
 JSON
   cat > plan.json <<'JSON'
 [{"key":"wrong-tick","args":["run","wrong.json","game.rcm"]}]

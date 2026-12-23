@@ -13,7 +13,7 @@ namespace Crossing
     // argument types) before opening the archive. Migration uses the same parser.
     internal static class ScenarioScript
     {
-        internal const int Version = 1;
+        internal const int Version = MatchIssue.StepsVersion;
         internal static int Assertions(string json) => Parse(json).Assertions;
 
         // Inspection binds only the opening selectors. Do not apply any
@@ -33,22 +33,20 @@ namespace Crossing
         internal static RecordedMatch Run(string json, RecordedMatch source, Action<Duel>? observe = null)
         {
             var script = Parse(json);
-            var game = source.Fork(script.Tick, script.Applied);
-            using var recording = game.Record(source.SnapshotEvery, source.FingerprintEvery, watch:game.CanWatch, seed:source.Seed);
-            var branch = new Branch(game);
+            using var branch = new Branch(new RecordedMatch.WindowReader(source, script.Tick, script.Applied), observe);
             try
             {
-                observe?.Invoke(game);
+                observe?.Invoke(branch.Game);
                 foreach (var step in script.Steps)
                 {
                     step(branch);
                     ++branch.Step;
                 }
-                return recording.Capture();
+                return branch.Capture();
             }
             catch (Exception error)
             {
-                try { error.Data["ScenarioRun"] = recording.Capture(); }
+                try { error.Data["ScenarioRun"] = branch.Capture(); }
                 catch (Exception capture) { error.Data["ScenarioCaptureError"] = capture.Message; }
                 throw;
             }
@@ -120,15 +118,41 @@ namespace Crossing
 
         // Evaluate against fresh authorized seat facts. Resolve selectors and
         // diagnose timeouts with full views. Store IDs, never prior contacts.
-        private sealed class Branch
+        private sealed class Branch : IDisposable
         {
-            internal readonly Duel Game;
+            internal Duel Game { get; private set; }
+            private RecordedMatch.WindowReader? window;
+            private MatchRecording? recording;
+            private readonly Action<Duel>? observe;
             internal readonly Dictionary<string, int> Actors = new();
             internal readonly Dictionary<string, object> Saved = new();
             internal int Step, Perspective;
-            internal int[] AI = Array.Empty<int>();
+            private int[] ai = Array.Empty<int>();
             internal DuelView View => Game.View(Perspective);
             internal Branch(Duel game) => Game = game;
+            internal Branch(RecordedMatch.WindowReader source, Action<Duel>? observe) : this(source.Game)
+            {
+                window = source;
+                this.observe = observe;
+            }
+
+            // Reading views or waiting never discards the recording. Only an
+            // explicit intervention takes ownership of the verified prefix.
+            internal void Detach()
+            {
+                if (window == null) return;
+                recording = Game.Continue(window.Capture());
+                window = null;
+            }
+
+            internal void Controllers(int[] selected)
+            {
+                Detach();
+                ai = selected;
+            }
+
+            internal RecordedMatch Capture() => window != null ? window.Capture() : recording!.Capture();
+            public void Dispose() => recording?.Dispose();
 
             internal InvalidOperationException Failure(string detail)
             {
@@ -143,7 +167,19 @@ namespace Crossing
             internal void Next(string? waiting = null)
             {
                 int tick = Game.Tick;
-                Advance(Game, AI);
+                if (window != null)
+                {
+                    if (tick >= window.EndTick)
+                        throw Failure($"recording ends at tick {tick}{waiting}. Provide more history or select ai for a new branch.");
+                    window.Advance(tick + 1);
+                    if (!ReferenceEquals(Game, window.Game))
+                    {
+                        Game = window.Game;
+                        observe?.Invoke(Game);
+                    }
+                    return;
+                }
+                Advance(Game, ai);
                 if (Game.Tick != tick + 1)
                     throw Failure($"expected tick {tick + 1}, actual {Game.Tick} (clock held){waiting}");
                 if (Game.Recording == null) throw Failure("recording stopped");
@@ -165,12 +201,12 @@ namespace Crossing
 
             internal Script(JsonElement root)
             {
+                if (Number(Need(root, "version")) != Version) throw Invalid("unsupported script version. Use migrate to review older scripts.");
                 Fields(root, "version", "tick", "applied", "perspective", "ai", "actors", "steps");
-                if (Number(Need(root, "version")) != Version) throw Invalid("unsupported script version.");
                 Tick = Number(Need(root, "tick"), 0);
                 Applied = root.TryGetProperty("applied", out var applied) ? Number(applied, 0) : -1;
                 int seat = root.TryGetProperty("perspective", out var perspective) ? Seat(perspective) : 0;
-                int[] ai = root.TryGetProperty("ai", out var controllers) ? Seats(controllers) : Array.Empty<int>();
+                int[]? ai = root.TryGetProperty("ai", out var controllers) ? Seats(controllers) : null;
                 var select = root.TryGetProperty("actors", out var aliases) ? Select(aliases) : null;
                 // Each declaration has a contiguous seat ID. Validate every
                 // reference at setup, before even the first order can run.
@@ -178,7 +214,7 @@ namespace Crossing
                 {
                     if (!b.Game.Player(highestSeat)) throw Invalid($"seat {highestSeat} is outside the recording.");
                     b.Perspective = seat;
-                    b.AI = ai;
+                    if (ai != null) b.Controllers(ai);
                     select?.Invoke(b);
                 });
                 var steps = Need(root, "steps");
@@ -226,7 +262,7 @@ namespace Crossing
                         return b => b.Perspective = seat;
                     case "ai":
                         int[] seats = Seats(e);
-                        return b => b.AI = seats;
+                        return b => b.Controllers(seats);
                     case "actors": return Select(e);
                     case "order": return Order(e);
                     case "advance":
@@ -305,12 +341,25 @@ namespace Crossing
                 return b => (int)b.Saved[name];
             }
 
+            private static int Rule(string key)
+            {
+                int index = RidgeConfig.IndexOf(key);
+                return index >= 0 ? index : throw Invalid($"unknown Admin rule '{key}'.");
+            }
+
             private Action<Branch> Order(JsonElement e)
             {
                 Fields(e, "action", "seat", "unit", "x", "y", "heading", "flags", "x2", "y2");
                 var action = (Maneuver)Member(typeof(Maneuver), Text(Need(e, "action")));
                 int? seat = e.TryGetProperty("seat", out var p) ? Seat(p) : null;
-                var unit = Argument(e, "unit");
+                Func<Branch,int> unit;
+                if (action is Maneuver.Tune or Maneuver.TuneFuture && e.TryGetProperty("unit", out var field) &&
+                    field.ValueKind == JsonValueKind.String && Text(field).StartsWith("Rule.", StringComparison.Ordinal))
+                {
+                    int index = Rule(Text(field)[5..]);
+                    unit = _ => index;
+                }
+                else unit = Argument(e, "unit");
                 var x = Argument(e, "x");
                 var y = Argument(e, "y");
                 var heading = Argument(e,"heading",0,3599);
@@ -323,6 +372,7 @@ namespace Crossing
                     var order = new Directive(action, unit(b), x(b), y(b), heading(b), flags, anchorX(b), anchorY(b));
                     if (!DirectiveCodec.ValidExtension(order,b.Game.ScaledMatch))
                         throw b.Failure($"invalid {action} heading, flags or secondary point for this recording");
+                    b.Detach();
                     if (!b.Game.Apply(issuer, order))
                         throw b.Failure($"seat {issuer} {action} {order.Unit} ({order.X},{order.Y}) expected accepted, actual rejected");
                 };
@@ -332,6 +382,12 @@ namespace Crossing
             // types. No arbitrary object traversal, methods or private state.
             private (Type, Read) Path(string path)
             {
+                const string setting = "view.Rule.";
+                if (path.StartsWith(setting, StringComparison.Ordinal))
+                {
+                    int index = Rule(path[setting.Length..]);
+                    return (typeof(int), (_, report) => report.View.Config[index]);
+                }
                 var parts = path.Split('.');
                 if (parts.Length < 2 || parts.Length > 3) throw Invalid($"unknown path '{path}'.");
                 if (parts[0] == "count" && parts.Length == 3)

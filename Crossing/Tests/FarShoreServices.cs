@@ -126,7 +126,7 @@ namespace Crossing
                 Duel Start(RidgeConfig? rules=null,bool free=true)
                 {
                     var d=Scenario.Open(Arena.Ridge,seat==0 ? Side.FarShore : Side.Custodians,
-                        seat==1 ? Side.FarShore : Side.Custodians,rules ?? cfg,false,board,0,freePlacement:free);
+                        seat==1 ? Side.FarShore : Side.Custodians,rules ?? cfg,false,board,0,freePlacement:free,worldScale:false);
                     Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Far Shore readiness");
                     return d;
                 }

@@ -118,7 +118,7 @@ namespace Crossing
                 Save(original, Encoding.UTF8.GetBytes(script));
                 try { Save(source, Array.Empty<byte>()); throw new Exception("Overwrote original"); }
                 catch (IOException) { }
-                string success = ScenarioCase.Run(original, source, root);
+                string success = ScenarioCase.Run(original, source, root, migrate:true);
                 string baseline = Path.Combine(success, "baseline.json");
                 string repeat = ScenarioCase.Recheck(success, root);
                 Require(Read(Path.Combine(success,"history.rcm")).SequenceEqual(Read(Path.Combine(repeat,"history.rcm"))) &&
@@ -136,9 +136,17 @@ namespace Crossing
                         return dir;
                     }
                 }
+                string copy = Path.Combine(repeat, "baseline.json");
+                var old = System.Text.Json.Nodes.JsonNode.Parse(Read(copy))!.AsObject();
+                Require(old.Remove("migrate"), "Missing execution mode");
+                File.WriteAllText(copy, old.ToJsonString());
+                try { ScenarioCase.Recheck(repeat, root); throw new Exception("Guessed migration mode"); }
+                catch (InvalidDataException error) when (error.Message.Contains("Use migrate")) { }
                 string bad = Path.Combine(root, "wrong.json");
                 Save(bad, Encoding.UTF8.GetBytes(script.Replace(@"""eq"":2", @"""eq"":3")));
-                string failed = Failure(() => ScenarioCase.Run(bad, source, root), "actual 2");
+                string denied = Failure(() => ScenarioCase.Run(original, source, root), "unsupported script version");
+                Failure(() => ScenarioCase.Recheck(denied, root), "unsupported script version");
+                string failed = Failure(() => ScenarioCase.Run(bad, source, root, migrate:true), "actual 2");
                 // Earlier reports without a previous baseline can be retried
                 // even though the optional priorHash field did not exist.
                 string reportPath = Path.Combine(failed, "review.json");
@@ -157,7 +165,7 @@ namespace Crossing
                 string expected = doc.RootElement.GetProperty("final").GetString()!;
                 string altered = Path.Combine(root, "prior.json");
                 Save(altered, Encoding.UTF8.GetBytes(File.ReadAllText(baseline).Replace(expected, new string('A',64))));
-                string stale = Failure(() => ScenarioCase.Run(original, source, root, altered), "Expected AAA");
+                string stale = Failure(() => ScenarioCase.Run(original, source, root, altered, migrate:true), "Expected AAA");
                 Failure(() => ScenarioCase.Recheck(stale, root), "Expected AAA");
                 void RejectChangedBundle()
                 {
@@ -168,10 +176,10 @@ namespace Crossing
                 RejectChangedBundle();
                 File.Copy(baseline, Path.Combine(stale, "baseline.json"));
                 RejectChangedBundle();
-                Failure(() => ScenarioCase.Run(bad, source, root, baseline), "baseline changed");
+                Failure(() => ScenarioCase.Run(bad, source, root, baseline, migrate:true), "baseline changed");
                 string blocked = Path.Combine(root, "removed.json");
                 Save(blocked, Encoding.UTF8.GetBytes(script.Replace("advance","removed")));
-                Failure(() => ScenarioCase.Run(blocked, source, root), "removed");
+                Failure(() => ScenarioCase.Run(blocked, source, root, migrate:true), "removed");
                 Require(File.ReadAllText(baseline).Contains(expected) && File.ReadAllText(original) == script,
                     "Rewrote an accepted baseline or input");
             }
