@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
 using UnityEngine.Experimental.Rendering;
 using Object = UnityEngine.Object;
 using Mode = Crossing.ValleyComposite.Mode;
@@ -152,6 +153,13 @@ namespace Crossing.Editor
         internal static void RenderEmptyTarget(RenderTexture target)
         {
             Check(target!=null && (target.IsCreated() || target.Create()),"A live offscreen target is required.");
+            // URP writes its sample count back to QualitySettings on the
+            // first render. A stale preset dirties an otherwise sealed import.
+            // Unity stores disabled MSAA as zero, URP as one sample.
+            int samples=QualitySettings.antiAliasing;
+            Check(GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset pipeline &&
+                Math.Max(1,samples)==pipeline.msaaSampleCount,
+                "Quality preset and active URP asset disagree about MSAA before the first draw.");
             var previous=RenderTexture.active;
             bool srgb=GL.sRGBWrite;
             bool asynchronous=UnityEditor.ShaderUtil.allowAsyncCompilation;
@@ -167,6 +175,7 @@ namespace Crossing.Editor
                 lens.targetTexture=target;
                 lens.Render();
                 lens.targetTexture=null;
+                Check(QualitySettings.antiAliasing==samples,"Offscreen render changed the quality preset.");
             }
             finally
             {
