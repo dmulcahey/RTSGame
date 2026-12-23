@@ -59,14 +59,18 @@ namespace Crossing
                 !d.Apply(0, new Directive(Maneuver.Engineer, gun, 2)) &&
                 !d.Apply(1, new Directive(Maneuver.Breach, Own(d, 1, Hull.Patrol).Id, 0)),
                 "Accepted illicit, hidden, malformed or loaded engineering order");
+            d.StartWatchActivity();
             Order(d, 0, Maneuver.Breach, gun, 0);
             d.Step();
             Require(d.View(0).Passages[0].Health == 52 && Actor(d, 0, gun).Span == 0,
                 "Span did not take the first shot from the selected gun");
+            Require(d.WatchActivity.Combat==1,"Bridge shooter missing from actor activity");
+            d.StartWatchActivity();
             Advance(d, 11);
             Require(d.View(0).Passages[0].Health == 52, "Bridge ignored weapon cooldown");
+            Require(d.WatchActivity.Combat==0,"Counted a breach on cooldown as firing");
             d.Step();
-            Require(d.View(0).Passages[0].Health == 4, "Second bridge hit wrong");
+            Require(d.View(0).Passages[0].Health == 4 && d.WatchActivity.Combat==1, "Second bridge hit wrong");
             Advance(d, 12);
             var before = d.View(0);
             Require(before.Passages[0].Warning == 30 && before.Layout.Open(0) &&

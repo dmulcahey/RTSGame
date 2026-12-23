@@ -230,6 +230,8 @@ class ServerProcess {{
                 ("Client/WatchDiagnostics.cs", "PAIRED_DRAWS"),
                 ("../Tools/watch.py", "paired-draws.txt"),
                 ("Core/RidgeWatchWorkload.cs", "participants==RidgeCapacity.Participants"),
+                ("Core/RidgeWatchWorkload.cs", "checked(u.Key.Slot+1)"),
+                ("Core/RidgeWatchWorkload.cs", "new Entry[extent]"),
                 ("Core/RidgeCandidates.cs", "3*game.SeatCount"),
                 ("Core/RidgeCandidates.cs", "opticsProfiles.Reserve(game,count)"),
                 ("Core/RidgeCapacity.cs", "Participants * Sites"),

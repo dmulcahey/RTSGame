@@ -12,10 +12,10 @@ Use the normal entry point. The launcher reserves capacity only during the relev
 | Managed compilation | `check.sh preflight` or `host.sh` |
 | Headless simulation | `scenario.sh` or the native suite |
 | Unity Editor | `editor.sh` in a disposable project |
-| Functional replay | `run-comparison.sh --watch --replay` |
+| Functional player | `run-comparison.sh --watch --replay` or a [staged workload](Watch.md#live-cycles) shorter than 60 ticks without timing or GPU clock tracing |
 | Blender CPU | `KitTransfer/transfer.py` or `--mesh SLOT run` |
 | Graphics-intensive replay | Add `--gpu` to the functional replay |
-| Measurement | Live Watch cycles, `--timing` replay, scorecard, `--crossing` or `--mesh SLOT measure` |
+| Measurement | Ordinary live Watch, staged workloads from 60 ticks, live GPU clock traces, `--timing`, scorecard, `--crossing` or `--mesh SLOT measure` |
 
 Read current limits from [the scheduler](../../benchmark/isolation.py). Each row shows the class, starting limit, trial ceiling and installed limit on this Mac.
 

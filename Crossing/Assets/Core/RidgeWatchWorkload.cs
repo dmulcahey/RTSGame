@@ -8,8 +8,112 @@ using static Crossing.MatchStream;
 
 namespace Crossing
 {
+    // Opening mobile lifetimes only. The first four sets overlap. An
+    // authorized observer at the final knowledge cut may never have acted.
+    public readonly struct RidgeWatchActivity
+    {
+        public readonly int Movement, Combat, Economy, Directed, Sensing;
+        public readonly int Actors, Minimum, Maximum, Steps;
+        public readonly long ActorTicks;
+
+        internal RidgeWatchActivity(int movement,int combat,int economy,int directed,int sensing,
+            int actors,int minimum,int maximum,int steps,long actorTicks)
+        {
+            Movement=movement; Combat=combat; Economy=economy; Directed=directed; Sensing=sensing;
+            Actors=actors; Minimum=minimum; Maximum=maximum; Steps=steps; ActorTicks=actorTicks;
+        }
+
+        internal bool Same(in RidgeWatchActivity other) =>
+            Movement==other.Movement && Combat==other.Combat && Economy==other.Economy &&
+            Directed==other.Directed && Sensing==other.Sensing && Actors==other.Actors &&
+            Minimum==other.Minimum && Maximum==other.Maximum && Steps==other.Steps && ActorTicks==other.ActorTicks;
+    }
+
     public sealed partial class Duel
     {
+        private ActivityWindow? watchActivity;
+        private enum Participation : byte { Movement=1, Combat=2, Economy=4, Directed=8 }
+
+        // Only the ordered writer records committed work. No per-step roster
+        // scan, post-hoc reconstruction from a truncated event ring, or state
+        // in saves. A reused handle slot cannot inherit the old actor's work.
+        private sealed class ActivityWindow
+        {
+            private struct Entry
+            {
+                internal ulong Life;
+                internal int Last;
+                internal byte Roles;
+            }
+            private readonly ActorColumns owner;
+            private readonly Entry[] cohort;
+            private int movement,combat,economy,directed,actors,now,minimum=int.MaxValue,maximum,steps;
+            private long actorTicks;
+
+            internal ActivityWindow(Duel game)
+            {
+                owner=game.units.Hot;
+                int extent=0;
+                foreach(var u in game.units)
+                    if(RidgeStats.Mobile(u.Kind)) extent=Math.Max(extent,checked(u.Key.Slot+1));
+                cohort=new Entry[extent];
+                foreach(var u in game.units)
+                    if(RidgeStats.Mobile(u.Kind)) cohort[u.Key.Slot].Life=u.Generation;
+            }
+
+            private bool Member(in ActorKey key) => key.Owner==owner && key.Generation!=0 &&
+                (uint)key.Slot<(uint)cohort.Length && cohort[key.Slot].Life==key.Generation;
+
+            internal void Mark(in ActorKey key,Participation role)
+            {
+                if(!Member(key)) return;
+                ref var entry=ref cohort[key.Slot];
+                if(entry.Last!=steps+1) { entry.Last=steps+1; now++; }
+                if((entry.Roles&(byte)role)!=0) return;
+                if(entry.Roles==0) actors++;
+                entry.Roles|=(byte)role;
+                switch(role)
+                {
+                    case Participation.Movement:movement++; break;
+                    case Participation.Combat:combat++; break;
+                    case Participation.Economy:economy++; break;
+                    case Participation.Directed:directed++; break;
+                }
+            }
+
+            internal void FinishStep()
+            {
+                minimum=Math.Min(minimum,now);
+                maximum=Math.Max(maximum,now);
+                actorTicks+=now;
+                steps++;
+                now=0;
+            }
+
+            internal RidgeWatchActivity Read(Duel game)
+            {
+                Check(game.units.Hot==owner && steps>0 && now==0,"Incomplete or foreign activity window.");
+                // Read the committed observer index once outside the live loop.
+                // Do not infer sensing from hull type or request a new report.
+                var index=game.dependencies.Knowledge ?? throw new InvalidDataException("No committed observer cut.");
+                var eyes=index.Origins;
+                int sensing=0;
+                for(int i=0;i<game.units.Count;i++)
+                {
+                    var u=game.units[i];
+                    var eye=eyes[i];
+                    Check(eye.Life==u.Generation && eye.Id==u.Id,"Stale observer lifetime in workload.");
+                    if(eye.Alive && eye.Radius>=0 && Member(u.Key)) sensing++;
+                }
+                return new RidgeWatchActivity(movement,combat,economy,directed,sensing,
+                    actors,minimum,maximum,steps,actorTicks);
+            }
+        }
+
+        internal void StartWatchActivity() => watchActivity=new ActivityWindow(this);
+        internal RidgeWatchActivity WatchActivity => watchActivity?.Read(this) ??
+            throw new InvalidOperationException("No staged activity window.");
+
         // Diagnostic only. A restored opening starts a new interval, even
         // if its audience already contains damage from the deployment tick.
         internal long WatchDamage { get; private set; }
@@ -59,6 +163,8 @@ namespace Crossing
     public sealed partial class RidgeWatch
     {
         public long WorkloadDamage => !Playback && advancing==null ? game.WatchDamage :
+            throw new InvalidOperationException("Wait for the final live Watch publication.");
+        public RidgeWatchActivity WorkloadActivity => !Playback && advancing==null ? game.WatchActivity :
             throw new InvalidOperationException("Wait for the final live Watch publication.");
 
         // Paired Watch drives both seats independently of the lobby's role labels.
@@ -133,6 +239,7 @@ namespace Crossing
         public int EndTick => source.EndTick;
         public int InputCount => source.InputCount;
         public long Damage { get; }
+        public RidgeWatchActivity Activity { get; }
         public int Decisions { get; }
         public int Controllers => InputCount-Decisions;
         public int Seed { get; }
@@ -208,8 +315,11 @@ namespace Crossing
                 Check(decided[seat],$"Missing opening AI decision for seat {seat}.");
 
             // As in RecordedMatch.Verify, traverse every input and checkpoint.
+            game.StartWatchActivity();
             cursor.Advance(EndTick,InputCount);
             end=cursor.Game;
+            Activity=end.WatchActivity;
+            Check(Activity.Steps==ticks,"Incomplete staged activity interval.");
             Winner=end.Winner;
             var last=end.WatchReport(RidgeWatch.All);
             Damage=end.WatchDamage;
@@ -222,6 +332,7 @@ namespace Crossing
         public RidgeWatch Open(out MatchRecording journal)
         {
             var game=source.Fork(StartTick,0);
+            game.StartWatchActivity();
             var watch=new RidgeWatch(game);
 #if CROSSING_DIAGNOSTICS
             watch.LiveStop=EndTick;
@@ -230,11 +341,13 @@ namespace Crossing
             return watch;
         }
 
-        public RecordedMatch Validate(RidgeWatch live,MatchRecording journal)
+        public RecordedMatch Validate(RidgeWatch live,MatchRecording journal,out RidgeWatchActivity activity)
         {
             Check(!live.Playback && live.SeatCount==SeatCount && live.Tick==EndTick &&
                 live.Applied==InputCount && live.Winner==Winner,"Wrong workload publication or input position.");
             var result=live.CaptureAfterBatch(journal);
+            activity=live.WorkloadActivity;
+            Check(Activity.Same(activity),"Live actor activity differs from the reference.");
             Check(live.WorkloadDamage==Damage,"Live combat damage differs from the reference.");
             Check(result.FinalFingerprint==FinalFingerprint && result.WorkloadHash()==CanonicalHash,
                 "Live AI inputs or checkpoints differ from the reference.");

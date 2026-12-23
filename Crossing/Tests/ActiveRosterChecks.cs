@@ -8,6 +8,32 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        // Slot reuse and parked rows must never inflate the opening cohort.
+        // Exercise the last occupied handle even when it is beyond Count-1.
+        internal void CheckWatchHandles(Duel other)
+        {
+            var window=new ActivityWindow(this);
+            ActorKey last=default;
+            foreach(var unit in units)
+                if(RidgeStats.Mobile(unit.Kind) && unit.Key.Slot>=last.Slot) last=unit.Key;
+            if(last.Generation==0) throw new Exception("Missing mobile handle control.");
+            window.Mark(last,Participation.Movement);
+            window.Mark(last,Participation.Movement);
+            window.Mark(last,Participation.Combat);
+            window.Mark(new ActorKey(other.units.Hot,last.Slot,last.Generation),Participation.Directed);
+            window.Mark(new ActorKey(units.Hot,last.Slot+1,last.Generation),Participation.Directed);
+            window.Mark(new ActorKey(units.Hot,last.Slot,last.Generation+1),Participation.Directed);
+            window.Mark(default,Participation.Directed);
+            window.FinishStep();
+            window.FinishStep();
+            window.Mark(last,Participation.Movement);
+            window.FinishStep();
+            var a=window.Read(this);
+            if(a.Movement!=1 || a.Combat!=1 || a.Directed!=0 || a.Economy!=0 || a.Actors!=1 ||
+                a.Minimum!=0 || a.Maximum!=1 || a.ActorTicks!=2 || a.Steps!=3)
+                throw new Exception("Repeated, foreign, replaced or out-of-range handle counted as new work.");
+        }
+
         // A generic staged archive may contain deliberately relocated sites.
         // It must not pass as the surveyed opening of an integrated workload.
         internal void ShiftWatchHeadquarters()
@@ -274,8 +300,12 @@ namespace Crossing
         internal static object WorkloadReference(RidgeWatchWorkload workload,Duel end)
         {
             var full=end.WatchReport(RidgeWatch.All);
+            var a=workload.Activity;
             return new {
-                version=2,active=workload.Active,seats=workload.SeatCount,rate=Duel.Rate,
+                version=3,active=workload.Active,seats=workload.SeatCount,rate=Duel.Rate,
+                activity=new { movement=a.Movement,combat=a.Combat,economy=a.Economy,directed=a.Directed,
+                    sensing=a.Sensing,actors=a.Actors,minimum=a.Minimum,maximum=a.Maximum,
+                    steps=a.Steps,actorTicks=a.ActorTicks },
                 startTick=workload.StartTick,endTick=workload.EndTick,firstApplied=0,applied=workload.InputCount,
                 decisions=workload.Decisions,controllers=workload.Controllers,seed=workload.Seed,survey=workload.Survey,
                 board=workload.Board,rules=workload.Rules,staged=workload.Staged,paired=workload.Paired,
@@ -346,8 +376,9 @@ namespace Crossing
                     live.DrainLive();
                     Require(live.PollLive(1)>0,"Stalled long workload control.");
                 }
-                control.Validate(live,journal);
+                control.Validate(live,journal,out var activity);
                 Require(control.Damage==hit && live.WorkloadDamage==hit &&
+                    activity.Combat>0 &&
                     live.Observe(RidgeWatch.All).Events.All(e=>e.Damage==0),
                     "A combat hit expired from workload evidence.");
                 Console.WriteLine($"PASS positive damage {hit} after {ticks} ticks and repair-only rejection.");
@@ -403,6 +434,56 @@ namespace Crossing
             bytes[^1]^=1;
             Check(false);
             Console.WriteLine($"PASS Native history, {seats} private packets and corrupt recording rejection.");
+        }
+
+        // Independent oracle for the short, stationary-economy control. Its
+        // actors survive both ticks and all shots still fit the Full history.
+        // Later crossfire and long-window controls deliberately violate these
+        // assumptions, which is why the real counters run at ordered commit.
+        private static void CheckActivity(RecordedMatch history,Duel end,RidgeWatchActivity activity)
+        {
+            var cursor=history.Open(history.StartTick,0);
+            var game=cursor.Game;
+            var previous=game.WatchReport(RidgeWatch.All).Units.Where(u=>RidgeStats.Mobile(u.Kind))
+                .ToDictionary(u=>u.Id);
+            var moving=new HashSet<int>();
+            var firing=new HashSet<int>();
+            var working=new HashSet<int>();
+            var orders=new HashSet<int>();
+            var all=new HashSet<int>();
+            var counts=new List<int>();
+            for(int tick=history.StartTick+1;tick<=history.EndTick;tick++)
+            {
+                cursor.Advance(tick,history.Position(tick,beforeOrders:true));
+                var view=game.WatchReport(RidgeWatch.All);
+                var now=new HashSet<int>();
+                foreach(var u in view.Units)
+                {
+                    if(!previous.TryGetValue(u.Id,out var old)) continue;
+                    if(u.X!=old.X || u.Y!=old.Y) { moving.Add(u.Id); now.Add(u.Id); }
+                    if(u.Kind==Hull.Worker && (u.NodeId>=0 || u.ResupplyId>0 ||
+                        u.State is Work.Repair or Work.Salvage or Work.Build))
+                    { working.Add(u.Id); now.Add(u.Id); }
+                    previous[u.Id]=u;
+                }
+                foreach(var hit in view.Events)
+                    if(hit.Tick==tick && hit.Damage>0 && previous.ContainsKey(hit.Source))
+                    { firing.Add(hit.Source); now.Add(hit.Source); }
+                foreach(var item in history.Inputs)
+                    if(item.Tick==tick-1 && item.Accepted && item.Origin==InputOrigin.Controller &&
+                        previous.ContainsKey(item.Order.Unit))
+                    { orders.Add(item.Order.Unit); now.Add(item.Order.Unit); }
+                counts.Add(now.Count);
+                all.UnionWith(now);
+            }
+            var expected=new RidgeWatchActivity(moving.Count,firing.Count,working.Count,orders.Count,
+                previous.Count,all.Count,counts.Min(),counts.Max(),counts.Count,counts.Sum());
+            Require(expected.Same(activity) && expected.Combat>0 && expected.Actors<expected.Sensing,
+                $"Activity oracle got {activity.Movement}/{activity.Combat}/{activity.Economy}/{activity.Directed}/"+
+                $"{activity.Sensing}/{activity.Actors}/{activity.Minimum}/{activity.Maximum}/{activity.ActorTicks}, "+
+                $"expected {moving.Count}/{firing.Count}/{working.Count}/{orders.Count}/{previous.Count}/"+
+                $"{all.Count}/{counts.Min()}/{counts.Max()}/{counts.Sum()}.");
+            game.CheckWatchHandles(end);
         }
 
         internal static void ActiveRosterChecks()
@@ -488,7 +569,8 @@ namespace Crossing
                 Require(watch.Tick==history.StartTick && watch.Applied==0 && !watch.Playback &&
                     workload.Decisions>=participants && workload.Decisions+workload.Controllers==history.InputCount &&
                     workload.SourceSha256==ScenarioFiles.Hash(bytes).ToLowerInvariant(),"Wrong live opening cursor.");
-                RejectRecording(()=>workload.Validate(watch,owner),"premature worker completion");
+                RejectRecording(()=>workload.Validate(watch,owner,out _),"premature worker completion");
+                RejectRecording(()=>_ = watch.WorkloadActivity,"empty activity interval");
                 var initial=watch.Observe(RidgeWatch.All);
                 var crews=initial.Units.Where(c=>RidgeStats.Mobile(c.Kind)).ToDictionary(c=>c.Id);
                 Require(initial.PublicAudience && crews.Count==active && watch.SeatCount==participants &&
@@ -522,7 +604,8 @@ namespace Crossing
                     Require(watch.PollLive(1)==1 && watch.Tick==initial.Tick+step &&
                         watch.LiveBacklog==(owed,step<ticks),"Staged worker skipped a publication or overshot its stop.");
                 }
-                var replay=workload.Validate(watch,owner);
+                var replay=workload.Validate(watch,owner,out var activity);
+                CheckActivity(history,end,activity);
                 var after=watch.Observe(RidgeWatch.All);
                 var again=workload.Open(out var branch);
                 using(branch)
@@ -534,7 +617,8 @@ namespace Crossing
                         RidgeWatchWorkload.ObservationHash(reopened)==RidgeWatchWorkload.ObservationHash(initial) &&
                         !ReferenceEquals(initial.Units[0],reopened.Units[0]),
                         "Reused input shared a mutable world, reports or future knowledge");
-                    RejectRecording(()=>workload.Validate(again,branch),"end proof reused after reset");
+                    RejectRecording(()=>workload.Validate(again,branch,out _),"end proof reused after reset");
+                    RejectRecording(()=>_ = again.WorkloadActivity,"prior actor counts reused after reset");
                 }
                 Require(after.Tick==history.EndTick && after.Events.Any(hit=>hit.Tick>initial.Tick && hit.Damage>0) &&
                     after.Units.Any(c=>crews.TryGetValue(c.Id,out var old) && (c.X!=old.X || c.Y!=old.Y)),
@@ -578,7 +662,7 @@ namespace Crossing
                     live.DrainLive();
                     Require(live.PollLive(1)>0,"Stalled crossfire control.");
                 }
-                var saved=crossfireWorkload.Validate(live,capture);
+                var saved=crossfireWorkload.Validate(live,capture,out _);
                 Require(saved.Encode().SequenceEqual(source),"Crossfire changed AI inputs or state.");
                 Console.WriteLine($"PASS {mixed} mobile crossfire, packed automatic reacquisition and live replay {saved.FinalFingerprint}");
             }

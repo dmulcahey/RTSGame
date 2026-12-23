@@ -28,6 +28,8 @@ from watch_stops import require
 PLAYER = ROOT / "Crossing/Builds/Diagnostics/The Crossing.app/Contents/MacOS/The Crossing"
 HOST = ROOT / "Crossing/Builds/Host/CrossingServer"
 MIN_TIMING_TICKS = 60
+ACTIVITY_COLUMNS = ("movement", "combat", "economy", "directed", "sensing",
+                    "actors", "minimum", "maximum", "steps", "actorTicks")
 
 
 def hitches(samples):
@@ -346,6 +348,24 @@ def field_receipt(log, opening, single):
         "Offscreen includes synchronous readback, conversion and PNG encoding. No physical display measurement."])
 
 
+def check_activity(ref):
+    """Distinct opening lifetimes, overlapping roles and a per-step union."""
+    activity = ref["activity"]
+    require(isinstance(activity, dict) and activity.keys() == set(ACTIVITY_COLUMNS)
+            and stops.integers(activity, ACTIVITY_COLUMNS[:-1])
+            and type(activity["actorTicks"]) is int and activity["actorTicks"] < 2**63
+            and all(v >= 0 for v in activity.values()), "Invalid actor activity schema")
+    steps, total = activity["steps"], activity["actorTicks"]
+    low, high, actors = activity["minimum"], activity["maximum"], activity["actors"]
+    roles = [activity[key] for key in ("movement", "combat", "economy", "directed")]
+    require(steps == ref["endTick"] - ref["startTick"]
+            and activity["directed"] <= ref["controllers"]
+            and activity["sensing"] <= min(ref["active"], ref["mobile"])
+            and max(roles) <= actors <= min(sum(roles), ref["active"], total)
+            and low <= high <= actors and low * (steps-1) + high <= total <= high * (steps-1) + low,
+            "Impossible actor activity or step coverage")
+
+
 def workload_reference(source):
     """Bind the checks worker's projection. RidgeWatchWorkload owns actual archive admission in both runtimes."""
     from workspace import unique
@@ -355,8 +375,8 @@ def workload_reference(source):
                "seed", "survey", "winner", "draw", "moved", "events", "mobile", "decisions", "controllers", "rate"}
     hashes = {"openingFingerprint", "finalFingerprint", "canonicalHash", "fullHash"}
     require(isinstance(ref, dict) and ref.keys() == numbers | hashes | {
-        "controller", "paired", "staged", "sourceSha256", "board", "rules", "seatsHash", "damage"}
-        and stops.integers(ref, numbers) and ref["version"] == 2, "Invalid active-roster reference schema")
+        "controller", "paired", "staged", "sourceSha256", "board", "rules", "seatsHash", "damage", "activity"}
+        and stops.integers(ref, numbers) and ref["version"] == 3, "Invalid active-roster reference schema")
     count, draw = stops.case_roster(ref)
     stops.outcome(ref["winner"], count, draw)
     stops.check_packets(ref["seatsHash"], count)
@@ -369,6 +389,7 @@ def workload_reference(source):
             # A 64-bit sum of nonnegative Int32 impacts. Repairs contribute zero.
             and type(ref["damage"]) is int and 0 < ref["damage"] <= ref["events"] * (2**31 - 1),
             "Expected a live staged computer roster with movement, decisions and positive combat damage")
+    check_activity(ref)
     require(all(stops.valid_hash(value) and value.upper() == value
                 for value in [*(ref[key] for key in hashes), *ref["seatsHash"]])
             and all(isinstance(ref[key], str) and re.fullmatch("[0-9A-F]{8}", ref[key]) for key in ("board", "rules"))
@@ -392,14 +413,14 @@ def bind_workload(args, folder, *, prepare=False):
 def check_workload(folder, args, reference, seats, recordings):
     names = ("cycle", "startTick", "endTick", "applied", "winner", "pov", "speedTenths", "staged", "controller",
              "decisions", "controllers", "moved", "events", "damage", "mobile", "finalFingerprint", "fullHash", "canonicalHash",
-             "recordingSha256")
+             "recordingSha256") + ACTIVITY_COLUMNS
     with (folder / "workload.csv").open(newline="") as stream:
         rows = csv.DictReader(stream, strict=True)
         require(rows.fieldnames == list(names), "Unexpected staged workload columns")
         receipts = list(rows)
     require(len(receipts) == args.cycles + 1, "Incomplete staged workload")
     for cycle, receipt in enumerate(receipts):
-        expected = dict(reference, cycle=cycle, pov=stops.viewpoint(args.view, True),
+        expected = dict(reference, **reference["activity"], cycle=cycle, pov=stops.viewpoint(args.view, True),
                         speedTenths=args.speed, recordingSha256=recordings[cycle])
         require(receipt == {key: str(expected[key]) for key in names},
                 f"Cycle {cycle} disagrees with the staged reference or live request")
@@ -477,7 +498,7 @@ def live_result(folder, args, player):
     require(fields.get("cpuTimerFrequency", "").isdigit(), "Missing CPU timer frequency")
     result = analyze(folder, args.cycles, ticks, warmup, rate=int(fields["rate"]), speed=args.speed,
                      frequency=int(fields["cpuTimerFrequency"]),
-                     functional=bool(args.workload) and args.ticks < MIN_TIMING_TICKS)
+                     functional=short_workload(args))
     seats = stops.seat_rows(folder / "seats.csv", stops.live_roster(fields), args.cycles, ticks, warmup)
     raw = ["case.json", "invocation.json", "player.txt", "seats.csv", "memory.csv", "frames.csv", "unity.log"]
     result["device"], result["configurationComparison"], result["features"] = watch_defaults.observe(folder, args, fields)
@@ -507,8 +528,11 @@ def live_result(folder, args, player):
         result["recordings"] = [digest(folder / path) for path in recordings]
     if args.workload:
         result["workload"] = check_workload(folder, args, reference, seats, result["recordings"])
+        result["activity"] = reference["activity"]
         raw.extend(["workload.json", "workload.csv"])
         result["notes"].append("Staged live AI. Duration starts at tick 1 before any recorded decisions.")
+        result["notes"].append("Opening mobiles only. Actors count travel, fire, economy dispatch or accepted AI orders "
+                               "once per lifetime. Sensing counts final observers separately.")
     elif args.record:
         result["ordinary"] = check_ordinary(folder, args, fields, seats, result["recordings"])
         raw.append("ordinary.csv")
@@ -650,7 +674,7 @@ def parse_case(argv=None):
     parser.add_argument("--timeout", type=int, default=600)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--gpu", action="store_true", help="Reserve extra GPU capacity for a functional replay capture")
-    mode.add_argument("--timing", action="store_true", help="Reserve exclusive timing for a replay. Live cycles always run exclusively.")
+    mode.add_argument("--timing", action="store_true", help="Reserve an exclusive slot. Short staged controls remain functional.")
     parser.add_argument("--no-record", dest="record", action="store_false",
                         help="disable live cycle recording for historical timing comparisons")
     parser.add_argument("--stop", nargs=2, metavar=("NAME", "TICK"))
@@ -692,6 +716,7 @@ def parse_case(argv=None):
             args.source_sha256, args.reference_sha256 = reference["sourceSha256"], stops.sha(data)
             args.canonical_hash = reference["canonicalHash"]
             args.expected_damage = reference["damage"]
+            args.expected_activity = ",".join(str(reference["activity"][key]) for key in ACTIVITY_COLUMNS)
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
     else:
@@ -706,8 +731,7 @@ def parse_case(argv=None):
     if args.speed is not None and not re.fullmatch(r"(?:[1-7](?:[.][0-9])?|8(?:[.]0)?)", args.speed):
         parser.error("Live Watch speed must be 1.0 to 8.0 in tenths")
     args.speed = round(float(args.speed or "1") * 10)
-    if args.metal_walkers != "production" and (args.timing or not args.replay and
-            (not args.workload or args.ticks >= MIN_TIMING_TICKS)):
+    if args.metal_walkers != "production" and (args.timing or not args.replay and not short_workload(args)):
         parser.error("Separate walker validation from timing. Use a functional replay or short staged workload.")
     if args.warmup_ticks is None:
         args.warmup_ticks = args.ticks
@@ -777,8 +801,14 @@ def player_environment(folder, config):
     return env
 
 
+def short_workload(args):
+    return bool(args.workload) and args.ticks < MIN_TIMING_TICKS
+
+
 def resource_for(args):
-    if not args.replay or args.timing:
+    # Admission and analysis must use the same duration boundary. An explicit
+    # timing request or collection of GPU clocks still requires a quiet host.
+    if args.timing or not args.replay and (not short_workload(args) or os.getenv("CROSSING_GPU_TAGS") == "1"):
         return "measure"
     return "gpu" if args.gpu else "player"
 

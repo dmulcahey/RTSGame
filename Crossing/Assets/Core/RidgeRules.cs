@@ -160,6 +160,9 @@ namespace Crossing
                 return RampOrder(seat,order) || decision.Refuse(RidgeReason.Unavailable);
             if (u == null || u.Seat != seat || u.Health <= 0 || u.BuildTicks > 0)
                 return decision.Refuse(RidgeReason.Unavailable);
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+            if(watchActivity!=null) decision.WatchTarget=u.Key;
+#endif
 
             switch (order.Action)
             {
@@ -829,6 +832,10 @@ namespace Crossing
 
         private void RidgeWork(Unit worker)
         {
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+            if(watchActivity!=null && DueWork.Working(worker))
+                watchActivity.Mark(worker.Key,Participation.Economy);
+#endif
             if(worker.ResupplyId>0) { ResupplyStep(worker); return; }
             if(worker.State==Work.Salvage) { RecoverStep(worker); return; }
             if (worker.State == Work.Repair)

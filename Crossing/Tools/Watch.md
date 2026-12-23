@@ -1,6 +1,6 @@
 # Offscreen Watch diagnostics
 
-On macOS, use a [verified disposable workspace](dependencies/README.md#use-a-disposable-workspace) with the [pinned Editor](../ProjectSettings/ProjectVersion.txt) and the [project environment](dependencies/README.md). Run the isolated launchers below from its root. The live cycles here and replays with `--timing` require exclusive measurement on a quiet machine. Let the [scheduler](Scheduling.md) admit [independent functional sequences](#batch-independent-functional-sequences) concurrently with separate outputs.
+On macOS, use a [verified disposable workspace](dependencies/README.md#use-a-disposable-workspace) with the [pinned Editor](../ProjectSettings/ProjectVersion.txt) and the [project environment](dependencies/README.md). Run the isolated launchers below from its root. Use a quiet machine for [timed runs](#live-cycles). Short staged controls and ordinary replay captures share functional slots. Let the [scheduler](Scheduling.md) admit [independent functional sequences](#batch-independent-functional-sequences) concurrently with separate outputs.
 
 ## Build the diagnostic player
 
@@ -149,7 +149,7 @@ Use `--compare` for exact reproduction with matching versions, source, plan and 
 
 ## Batch independent functional sequences
 
-Use one unchanged diagnostic player in a disposable project. Qualify a changed capture setup on one representative sequence first. Each case runs in its own player process with private output, home, temporary files and log. Keep a complete motion, perspective switch, inspection, suppression and restoration together in one sequence. Use the [scale session](Scale.md#compare-fits-in-one-offscreen-player) separately for warm edits. Live cycles and `--timing` use the exclusive route below.
+Use one unchanged diagnostic player in a disposable project. Qualify a changed capture setup on one representative sequence first. Each case runs in its own player process with private output, home, temporary files and log. Keep a complete motion, perspective switch, inspection, suppression and restoration together in one sequence. Use the [scale session](Scale.md#compare-fits-in-one-offscreen-player) separately for warm edits. Keep [live cycles](#live-cycles) and timed replay outside the sequence batch.
 
 Save a private JSON file such as `$private/batch.json`. Supply the real recordings and the two [sequence plans](#compare-a-sequence-of-settled-stops) before running. Paths in the batch are absolute or relative to that file. Pin the ordered case keys and each plan's ordered frame labels before capture. Keys start with a lowercase letter or digit and use up to 64 lowercase letters, digits, hyphens or underscores.
 
@@ -226,11 +226,11 @@ Use `Crossing/Tools/python.sh Crossing/Tools/compare_measurements.py design REQU
 
 ## Live cycles
 
-To verify a [staged roster](Scale.md#use-a-private-active-roster), run `benchmark/run-comparison.sh --watch --workload "$cases/eight.rcm" --view all --cycles 1 --output "$cases/eight-live"` from the sealed root with its matching diagnostic player. Keep the reference beside the recording. Run each perspective in a fresh directory. Use numeric IDs for private views. The workload supplies the exact duration including warm-up, replaces lobby configuration and requires recording. A short functional run checks movement, total combat damage, decisions, all seat hashes, Full state and replay. Read `workload.csv` and `seats.csv` including cycle 0. Timing requires a complete measurement window.
+To verify a [staged roster](Scale.md#use-a-private-active-roster), run `benchmark/run-comparison.sh --watch --workload "$cases/eight.rcm" --view all --cycles 1 --output "$cases/eight-live"` from the sealed root with its matching diagnostic player. Keep the reference beside the recording. Run each perspective in a fresh directory. Use numeric IDs for private views. The workload supplies the exact duration including warm-up, replaces lobby configuration and requires recording. Check the [activity counts](Scale.md#use-a-private-active-roster), movement, total combat damage, decisions, all seat hashes, Full state and replay. Compare `summary.json` → `activity` with `workload.json` and each row of `workload.csv`, including warm-up cycle 0. Inspect `seats.csv` for every seat in every cycle.
 
 For functional replay stops or short functional workloads, `--metal-walkers verify` compares actual GPU-generated arguments against the CPU control. Choose a view with enrolled workers. Keep plant submission and cameras fixed for `reference`, `verify` and the deliberate `omit` control. Check the corresponding `walkers-*.json` files, completed cameras and changed pixels. The reference submits the CPU-selected control. Expect zero mismatches for `verify`. For `omit` require a recorded mismatch for every deliberate omission and a visible difference in the affected view. An argument readback alone cannot prove a visible draw. Use the default `production` for timing.
 
-Live cycles always reserve an exclusive [measurement window](Scheduling.md). Recorded functional captures use the player budget. Add `--gpu` for a graphics-intensive capture or `--timing` for an exclusive timed replay. A timing window preserves the standard player thread count. Preparing a plan and verifying saved captures need no player.
+A staged `--workload` shorter than 60 ticks uses a functional player slot unless you request `--timing` or live GPU clock tracing. Expect `functional: true` and no cycle timings. Ordinary live runs, staged runs of 60 ticks or more, live GPU clock traces and explicit `--timing` requests reserve an exclusive [measurement window](Scheduling.md) with the standard player thread count. A short control stays functional even in an exclusive slot. For replay, use the player budget by default, `--gpu` for a graphics-intensive capture or `--timing` for timing. Preparing a plan and verifying saved captures need no player.
 
 ### Compare clean defaults
 

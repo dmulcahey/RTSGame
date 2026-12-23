@@ -153,6 +153,9 @@ namespace Crossing
         // tick. Never store this on a unit, in a checkpoint or in a retry cache.
         private struct OrderDecision
         {
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+            internal ActorKey WatchTarget;
+#endif
             internal bool Queued, LocalSight, Delegated;
             internal Unit? Scanner;
             internal int Pending;

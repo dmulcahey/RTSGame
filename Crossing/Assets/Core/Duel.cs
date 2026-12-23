@@ -515,6 +515,11 @@ namespace Crossing
                 result = decision.Result(Tick, seat, order, accepted);
                 if (accepted)
                 {
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+                    // The staged window admits only controller directives,
+                    // including when the journal replays them through Apply.
+                    watchActivity?.Mark(decision.WatchTarget,Participation.Directed);
+#endif
                     Operation++;
                     sameOrigins=decision.Queued || decision.LocalSight;
                 }
@@ -602,6 +607,9 @@ namespace Crossing
                 try { RidgeStep(); }
                 finally { EnterPhase(RidgePhase.Idle); }
                 PrepareKnowledge();
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+                watchActivity?.FinishStep();
+#endif
             }
         }
 

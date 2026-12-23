@@ -1333,6 +1333,9 @@ namespace Crossing
                 bool moved=mx!=x || my!=y;
                 if(moved)
                 {
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+                    watchActivity?.Mark(u.Key,Participation.Movement);
+#endif
                     if(sea && RidgeFleet.Slip(CurrentPassages,mx,my,out var slip))
                     {
                         bool forward=(mx-x)*slip.DX+(my-y)*slip.DY>0 && u.FaceX*slip.DX+u.FaceY*slip.DY>0;

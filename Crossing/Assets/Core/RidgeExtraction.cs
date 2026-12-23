@@ -314,6 +314,9 @@ namespace Crossing
 
         private void HarvestReceipt(Unit u)
         {
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+            watchActivity?.Mark(u.Key,Participation.Economy);
+#endif
             var host=Find(u.Receiver);
             if(host==null || host.Health<=0 || host.Seat!=u.Seat || host.BuildTicks>0 ||
                 !RidgeStanding.Producer(host.Kind) ||
@@ -351,6 +354,9 @@ namespace Crossing
 
         private void HarvestPickup(Unit u)
         {
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+            watchActivity?.Mark(u.Key,Participation.Economy);
+#endif
             if(u.Slot<0 || u.Path?.Count>0)
             {
                 if(Tick<u.ServiceAt || u.Slot>=0 && u.Stalled<2*Rate) return;
@@ -413,6 +419,10 @@ namespace Crossing
 
         private void HarvestTransfer(Unit u,Unit carrier)
         {
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+            watchActivity?.Mark(u.Key,Participation.Economy);
+            watchActivity?.Mark(carrier.Key,Participation.Economy);
+#endif
             if(carrier.Returning) return;
             if(carrier.Slot<0 || carrier.Path?.Count>0)
             {

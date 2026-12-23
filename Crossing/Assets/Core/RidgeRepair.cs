@@ -174,15 +174,20 @@ namespace Crossing
             return true;
         }
 
-        // Aiming and cooldown checks are free. Both kinds of fire commit at
-        // most one round, before this tick's service and after target checks.
+        // Actor, bridge, works and feature fire commit here after target and
+        // cooldown checks, before this tick's service. Only Heavies use ammo.
         private static bool HasRound(Unit u) => u.Kind != Hull.Heavy || u.Rounds > 0;
 
-        private static void SpendRound(Unit u)
+        private void SpendRound(Unit u)
         {
-            if (u.Kind != Hull.Heavy) return;
-            if (!HasRound(u)) throw new InvalidOperationException("Heavy fired without a round");
-            u.Rounds--;
+            if (u.Kind == Hull.Heavy)
+            {
+                if (!HasRound(u)) throw new InvalidOperationException("Heavy fired without a round");
+                u.Rounds--;
+            }
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+            watchActivity?.Mark(u.Key,Participation.Combat);
+#endif
         }
 
         private bool NeedsRounds(Unit worker, Unit gun) =>

@@ -173,6 +173,9 @@ namespace Crossing
         {
             int node=boat.NodeId;
             if(node<0) return;
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+            watchActivity?.Mark(boat.Key,Participation.Economy);
+#endif
             if(boat.Returning)
             {
                 // Resolve fire and actual dock loss before settling a receipt.

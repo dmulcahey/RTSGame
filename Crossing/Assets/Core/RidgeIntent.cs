@@ -84,6 +84,9 @@ namespace Crossing
                 if (!FinishedIntent(u) || u.Orders?.Count > 0)
                 {
                     (u.Orders ??= new Queue<Directive>()).Enqueue(order);
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+                    if(watchActivity!=null) decision.WatchTarget=u.Key;
+#endif
                     decision.Queued = true;
                     decision.Pending = u.Orders.Count;
                     return true;

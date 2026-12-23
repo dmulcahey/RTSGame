@@ -19,7 +19,7 @@ namespace Crossing
             if (owner == typeof(Duel) && field is "<Phase>k__BackingField" or "<Operation>k__BackingField" or
                 "<Revision>k__BackingField" or "PhaseChanged" or "OrderChanged" or "RouteObserved") return true;
             // A live workload sums new damage only after its opening cut.
-            if (owner == typeof(Duel) && field == "<WatchDamage>k__BackingField") return true;
+            if (owner == typeof(Duel) && field is "<WatchDamage>k__BackingField" or "watchActivity") return true;
             // Attaching the room during restore sets its host backlink.
             if (owner.DeclaringType == typeof(Duel) && owner.Name == "Unit" &&
                 field is "Room" or "last" or "retired" or "columns" or "parked" or "<Key>k__BackingField" or "<Row>k__BackingField") return true;

@@ -120,6 +120,9 @@ namespace Crossing
             });
         }
 
+        private static string ActivityRow(in RidgeWatchActivity a) => FormattableString.Invariant(
+            $"{a.Movement},{a.Combat},{a.Economy},{a.Directed},{a.Sensing},{a.Actors},{a.Minimum},{a.Maximum},{a.Steps},{a.ActorTicks}");
+
         private void PreserveWorkload(RidgeWatchWorkload workload, int cycle, int pov, StreamWriter receipts)
         {
             var live = watch ?? throw new InvalidOperationException("Missing staged Watch.");
@@ -129,12 +132,12 @@ namespace Crossing
                 throw new InvalidDataException("The displayed staged perspective changed.");
             // The same validator compares the live journal's canonical body, including
             // all decisions and their acceptance, with the .NET cut. DEFLATE may differ.
-            var history = workload.Validate(live, journal);
+            var history = workload.Validate(live, journal, out var activity);
             var full = live.Observe(RidgeWatch.All);
             var bytes = history.Encode();
             File.WriteAllBytes(Path.Combine(Setting("OUTPUT"), $"cycle-{cycle}.rcm"), bytes);
             receipts.WriteLine(FormattableString.Invariant(
-                $"{cycle},{history.StartTick},{history.EndTick},{live.Applied},{live.Winner},{watchPov},{live.SpeedTenths},{history.Staged},{workload.Controller},{workload.Decisions},{workload.Controllers},{workload.Moved(full)},{workload.EventDelta(full)},{live.WorkloadDamage},{workload.Mobile(full)},{history.FinalFingerprint},{workload.FullDigest(full)},{workload.CanonicalHash},{WatchDigest(bytes)}"));
+                $"{cycle},{history.StartTick},{history.EndTick},{live.Applied},{live.Winner},{watchPov},{live.SpeedTenths},{history.Staged},{workload.Controller},{workload.Decisions},{workload.Controllers},{workload.Moved(full)},{workload.EventDelta(full)},{live.WorkloadDamage},{workload.Mobile(full)},{history.FinalFingerprint},{workload.FullDigest(full)},{workload.CanonicalHash},{WatchDigest(bytes)},{ActivityRow(activity)}"));
             receipts.Flush();
             audienceCapture = null;
             journal.Dispose();
@@ -186,7 +189,8 @@ namespace Crossing
                     throw new InvalidDataException("A staged workload needs dedicated live cycles.");
                 workload = RidgeWatchWorkload.Read(source, int.Parse(Setting("ACTIVE")), int.Parse(Setting("SEATS")), ticks);
                 if (workload.SourceSha256 != Setting("SOURCE_SHA256") || workload.CanonicalHash != Setting("CANONICAL_HASH") ||
-                    workload.Damage != long.Parse(Setting("EXPECTED_DAMAGE")))
+                    workload.Damage != long.Parse(Setting("EXPECTED_DAMAGE")) ||
+                    ActivityRow(workload.Activity) != Setting("EXPECTED_ACTIVITY"))
                     throw new InvalidDataException("The staged input changed.");
                 Debug.Log(FormattableString.Invariant($"Watch validated hash={workload.SourceSha256} canonical={workload.CanonicalHash} start={workload.OpeningFingerprint} ticks={System.Diagnostics.Stopwatch.GetTimestamp()-validationStart} frequency={System.Diagnostics.Stopwatch.Frequency}"));
             }
@@ -292,7 +296,7 @@ namespace Crossing
                 using var ordinary = workload == null && Setting("RECORD") == "1" ?
                     new StreamWriter(Path.Combine(folder, "ordinary.csv")) : null;
                 ordinary?.WriteLine("cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,seed,rolledSeed,starts,west,board,survey,rules,finalFingerprint,fullHash,seatHashes,recordingSha256");
-                receipts?.WriteLine("cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,moved,events,damage,mobile,finalFingerprint,fullHash,canonicalHash,recordingSha256");
+                receipts?.WriteLine("cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,moved,events,damage,mobile,finalFingerprint,fullHash,canonicalHash,recordingSha256,movement,combat,economy,directed,sensing,actors,minimum,maximum,steps,actorTicks");
                 using (var states = new StreamWriter(Path.Combine(folder, "seats.csv")))
                 using (var memory = new StreamWriter(Path.Combine(folder, "memory.csv")))
                 using (var frames = new StreamWriter(Path.Combine(folder, "frames.csv")))

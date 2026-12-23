@@ -619,7 +619,9 @@ class WorkloadTests(unittest.TestCase):
         self.reference(self.maximum)
 
     def reference(self, seats, ticks=2):
-        self.ref = dict(version=2, active=100, seats=seats, paired=False, staged=True, controller="Computer",
+        self.ref = dict(version=3, active=100, seats=seats, paired=False, staged=True, controller="Computer",
+                        activity=dict(movement=80, combat=2, economy=10, directed=1, sensing=99, actors=85,
+                                      minimum=80 if ticks > 1 else 85, maximum=85, steps=ticks, actorTicks=80*ticks+5),
                         startTick=1, endTick=ticks+1, firstApplied=0, applied=seats+1, decisions=seats, controllers=1,
                         seed=68231, survey=1, rate=30, board="1111BBBB", rules="2222CCCC",
                         winner=-1, draw=self.maximum+1, moved=80, events=seats, damage=2**31, mobile=99,
@@ -639,7 +641,7 @@ class WorkloadTests(unittest.TestCase):
             args = watch.parse_case([*self.command, "--view", str(seats-1), "--speed", "8"])
             self.assertEqual((args.ticks, args.warmup_ticks, args.active, args.seats, args.record, args.speed),
                              (2, 2, self.ref["active"], seats, True, 80))
-            self.assertEqual(watch.resource_for(args), "measure")
+            self.assertEqual(watch.resource_for(args), "player")
             for bad in ("east", "west", str(seats), "-1", "01"):
                 with self.subTest(seats=seats, bad=bad):
                     self.assertIn(f"Choose all or a staged seat ID from 0 to {seats-1}", self.reject("--view", bad))
@@ -649,11 +651,52 @@ class WorkloadTests(unittest.TestCase):
             with self.subTest(flags=flags):
                 self.reject(*flags)
 
+    def test_short_controls_share_only_below_the_live_measurement_boundary(self):
+        # Keep noise out of actual measurements. A functional archive must
+        # not inherit the machine-wide quiet requirement just for being live.
+        for ticks, expected in ((1, "player"), (59, "player"), (60, "measure"), (61, "measure")):
+            with self.subTest(ticks=ticks), patch.dict(os.environ, CROSSING_GPU_TAGS="0"):
+                self.reference(self.paired, ticks)
+                args = watch.parse_case(self.command)
+                self.assertEqual(watch.resource_for(args), expected)
+                self.assertEqual(watch.short_workload(args), expected == "player")
+                self.assertEqual(watch.resource_for(watch.parse_case([*self.command, "--timing"])), "measure")
+                if expected == "player":
+                    self.assertEqual(watch.resource_for(watch.parse_case(
+                        [*self.command, "--metal-walkers", "verify"])), "player")
+                else:
+                    self.assertIn("Separate walker validation", self.reject("--metal-walkers", "verify"))
+                with patch.dict(os.environ, CROSSING_GPU_TAGS="1"):
+                    self.assertEqual(watch.resource_for(args), "measure")
+
+    def test_workload_rejects_impossible_counts_even_with_positive_damage(self):
+        activity = self.ref["activity"]
+        for key, value in (("actors", 79), ("actors", 94), ("movement", 86), ("minimum", 86),
+                           ("maximum", 86), ("actorTicks", 164), ("actorTicks", 166), ("actorTicks", 2**63),
+                           ("directed", 2), ("steps", 1), ("combat", True), ("sensing", 100), ("extra", 0),
+                           ("economy", -1)):
+            with self.subTest(key=key, value=value):
+                self.manifest.write_text(json.dumps(dict(self.ref, activity=dict(activity, **{key: value}))))
+                self.assertIn("activity", self.reject())
+        self.manifest.write_text(json.dumps(dict(self.ref, activity=None)))
+        self.assertIn("activity", self.reject())
+        self.reference(self.paired, 1)
+        self.ref["activity"]["minimum"] -= 1
+        self.manifest.write_text(json.dumps(self.ref))
+        self.assertIn("activity", self.reject())
+        # Count repeated participation over the whole interval in Int64.
+        self.reference(self.maximum, 108000)
+        self.ref.update(active=50000, mobile=50000)
+        self.ref["activity"].update(movement=50000, actors=50000, minimum=50000,
+                                    maximum=50000, actorTicks=50000*108000)
+        self.manifest.write_text(json.dumps(self.ref))
+        self.assertEqual(watch.workload_reference(self.source)[1], self.ref)
+
     def test_workload_refuses_malformed_or_unbound_projection(self):
         for key, value in (("version", True), ("paired", True), ("staged", 1), ("startTick", 0),
                            ("firstApplied", 1), ("endTick", 1), ("applied", 0), ("controller", "Human"),
                            ("decisions", 0), ("controllers", -1), ("sourceSha256", "0"*64), ("events", 0),
-                           ("version", 1), ("damage", True), ("damage", -1), ("damage", 2**31*self.maximum),
+                           ("version", 1), ("version", 2), ("damage", True), ("damage", -1), ("damage", 2**31*self.maximum),
                            ("moved", 0), ("mobile", 1), ("fullHash", "b"*64), ("seats", self.maximum+1),
                            ("seatsHash", self.ref["seatsHash"][:-1]), ("seatsHash", ["A"*64]*self.maximum),
                            ("rate", False), ("draw", self.maximum-1), ("winner", self.maximum)):
@@ -699,6 +742,7 @@ class WorkloadTests(unittest.TestCase):
         self.assertEqual(env["CROSSING_WATCH_SOURCE_SHA256"], watch.digest(self.source))
         self.assertEqual(env["CROSSING_WATCH_CANONICAL_HASH"], self.ref["canonicalHash"])
         self.assertEqual(env["CROSSING_WATCH_EXPECTED_DAMAGE"], str(self.ref["damage"]))
+        self.assertEqual(env["CROSSING_WATCH_EXPECTED_ACTIVITY"], "80,2,10,1,99,85,80,85,2,165")
         self.assertNotIn("CROSSING_WATCH_SEED", env)
         self.assertEqual(watch.bind_workload(args, self.folder), self.ref)
         for item in (self.source, self.manifest, self.folder / "workload.json"):
@@ -720,7 +764,8 @@ class WorkloadTests(unittest.TestCase):
         self.features = live_capture(folder, args, " ".join(f"{k}={v}" for k, v in fields.items()))
         states = ["cycle,tick,winner,seat,hash"]
         receipts = ["cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,"
-                    "moved,events,damage,mobile,finalFingerprint,fullHash,canonicalHash,recordingSha256"]
+                    "moved,events,damage,mobile,finalFingerprint,fullHash,canonicalHash,recordingSha256,"
+                    "movement,combat,economy,directed,sensing,actors,minimum,maximum,steps,actorTicks"]
         memory = ["cycle,stage,tick,allocated,reserved,monoUsed,collections"]
         frames = ["cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,"
                   "stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs,workerQueueMs,readyToPollMs,reportAgeMs,completeStamp,firstSubmitStamp,gpuEvidence," + ",".join(watch.ALLOCATION_FIELDS)]
@@ -730,7 +775,8 @@ class WorkloadTests(unittest.TestCase):
             path.write_bytes(b"synthetic archive compressed by another runtime")
             states.extend(f"{cycle},{end},-1,{seat},{packet}" for seat, packet in enumerate(ref["seatsHash"]))
             receipts.append(f"{cycle},1,{end},{ref['applied']},-1,{pov},10,True,Computer,{args.seats},1,80,{args.seats},{ref['damage']},99,"
-                            f"{ref['finalFingerprint']},{ref['fullHash']},{ref['canonicalHash']},{watch.digest(path)}")
+                            f"{ref['finalFingerprint']},{ref['fullHash']},{ref['canonicalHash']},{watch.digest(path)},"
+                            f"80,2,10,1,99,85,80,85,{args.ticks},{80*args.ticks+5}")
             memory.extend(f"{cycle},{stage},{tick},100,200,20,0"
                           for stage, tick in (("open", 1), ("active", end), ("idle", 0)))
             for tick in range(1, end+1):
@@ -746,6 +792,7 @@ class WorkloadTests(unittest.TestCase):
         check = lambda: watch.live_result(self.folder, args, "player")
         valid = check()
         self.assertTrue(valid["functional"])
+        self.assertEqual(valid["activity"], self.ref["activity"])
         self.assertNotIn("cycles", valid)
         self.assertEqual(valid["workload"][-1]["endTick"], str(1+args.ticks))
         self.assertEqual(len(valid["seats"]), (args.cycles+1)*self.maximum)

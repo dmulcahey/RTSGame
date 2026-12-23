@@ -29,7 +29,7 @@ namespace Crossing
                   record --output FILE --active-roster TOTAL --participants N --ticks N [--crossfire 1]
 --active-roster is a private staged workload. It requires an admitted population, two or eight AI seats and positive ticks.
 --crossfire 1 stages damaged Heavies among opposing patrols. It requires two or more ticks and verified automatic targeting.
-It also writes FILE.json with the verified opening, final state, AI inputs, Full observation and all private packet hashes.
+The staged recording includes FILE.json with the opening, actor activity, final state, AI inputs, Full observation and private packet hashes.
 rules lists the selected preset's fields as JSON. --key filters by exact name. --output writes the full editable preset.
 --rules reads a copy of Admin rules.txt. The default is Standard. AI vs AI recording requires fog enabled.
 --stage-unit records a labelled physical inspection fixture for one or two same-faction ground units.

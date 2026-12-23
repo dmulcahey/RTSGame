@@ -48,6 +48,14 @@ namespace Crossing
 
             internal void Include(Duel game,Unit u) => scheduled|=Classify(game,u,count++,bits.Span);
 
+            internal static bool Working(Unit u) => u.Kind switch
+            {
+                Hull.Worker => u.NodeId>=0 || u.ResupplyId>0 ||
+                    u.State is Work.Build or Work.Repair or Work.Salvage,
+                Hull.Skimmer => u.NodeId>=0,
+                _ => u.Training.Count!=0
+            };
+
             private ulong Classify(Duel game,Unit u,int row,Span<uint> output)
             {
                 // One group per seat plus Work and Standing. The ulong has
@@ -69,14 +77,7 @@ namespace Crossing
                 // Between casualty settlement and Work, earlier phases may
                 // cancel jobs. New orders and standing assignments cannot
                 // start until after Work. Recheck live state when dispatched.
-                bool working=u.Kind switch
-                {
-                    Hull.Worker => u.NodeId>=0 || u.ResupplyId>0 ||
-                        u.State is Work.Build or Work.Repair or Work.Salvage,
-                    Hull.Skimmer => u.NodeId>=0,
-                    _ => u.Training.Count!=0
-                };
-                if(working)
+                if(Working(u))
                 {
                     output[WorkGroup*words+page]|=bit;
                     ready|=1UL<<WorkGroup;
