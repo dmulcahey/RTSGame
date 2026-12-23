@@ -360,9 +360,93 @@ namespace Crossing
             }
         }
 
+        // The dipping slabs cross the dry terrace. If the two surfaces
+        // quantize to one depth, replacing separate meshes can change the
+        // winner even far from a dock. Keep the dry bearing last in one
+        // triangle stream, including after clipping. Only it owns picking.
+        internal readonly struct TidalBank
+        {
+            internal readonly ValleyMesh Ground, Surface;
+
+            // Consume the completed strata builder. Each source keeps its
+            // own plant placements. Both already have authored normals.
+            internal TidalBank(ValleyMesh ground, ValleyMesh strata)
+            {
+                if (ReferenceEquals(ground, strata) || ground.SmoothSharedVertices || strata.SmoothSharedVertices)
+                    throw new System.ArgumentException("Expected separate, authored bank surfaces.");
+                // Validate both local ranges before appending. Otherwise
+                // a bad strata index could silently address a dry vertex.
+                static void Validate(ValleyMesh source)
+                {
+                    int count = source.positions.Count;
+                    if (count == 0 || source.indices.Count == 0 || source.indices.Count % 3 != 0 ||
+                        source.normals.Count != count || source.paints.Count != count ||
+                        source.edgeDistances.Count != count)
+                        throw new System.InvalidOperationException("Incomplete terrain mesh.");
+                    for (int i = 0; i < source.indices.Count; i++) source.Index(i);
+                }
+                Validate(ground);
+                Validate(strata);
+                Ground = ground;
+                Surface = strata;
+                int offset = strata.positions.Count;
+                strata.positions.AddRange(ground.positions);
+                strata.normals.AddRange(ground.normals);
+                strata.paints.AddRange(ground.paints);
+                strata.edgeDistances.AddRange(ground.edgeDistances);
+                for (int i = 0; i < ground.indices.Count; i++)
+                    strata.indices.Add(checked(offset + ground.indices[i]));
+            }
+        }
+
+        // Three faces follow the installed shoe. Rock runout follows the
+        // shore normal even when the dock is turned or stretched.
+        internal readonly struct Apron
+        {
+            internal readonly Rect Bounds, Area;
+            internal readonly bool Oriented;
+            private readonly Vector3 lip, across, forward, normal;
+            internal int FrontAxis => Oriented ? 1 : 2;
+            internal readonly float Front;
+
+            internal Apron(Rect world)
+            {
+                Bounds=Area=world;
+                Oriented=false;
+                lip=across=forward=normal=default;
+                Front=world.yMax;
+            }
+
+            internal Apron(float half,float rear,Vector3 lip,Quaternion bearing,Vector3 normal,Vector3 toe)
+            {
+                this.lip=lip;
+                this.normal=normal;
+                Oriented=true;
+                across=bearing*Vector3.right;
+                forward=bearing*Vector3.forward;
+                Front=Vector3.Dot(toe,normal);
+                // The bearing validator requires the installed axis to lead
+                // offshore. The farther corner bounds the search, not the cut.
+                float end=(Front-Vector3.Dot(lip,normal)+half*Mathf.Abs(Vector3.Dot(across,normal)))/
+                    Vector3.Dot(forward,normal);
+                Area=Rect.MinMaxRect(-half,rear,half,end);
+                float r=half+Mathf.Max(Mathf.Abs(rear),Mathf.Abs(end));
+                Bounds=Rect.MinMaxRect(lip.x-r,lip.z-r,lip.x+r,lip.z+r);
+            }
+
+            // Store distances along three independent clipping directions.
+            // World heights always come from the original mesh.
+            internal Vector3 Local(Vector3 p) => Oriented ? new Vector3(Vector3.Dot(p-lip,across),
+                Vector3.Dot(p,normal),Vector3.Dot(p-lip,forward)) : p;
+
+            internal bool Same(in Apron other) => Area.Equals(other.Area) && Oriented==other.Oriented &&
+                lip.Equals(other.lip) && across.Equals(other.across) && forward.Equals(other.forward) &&
+                normal.Equals(other.normal) && Front==other.Front;
+        }
+
         // Only when a visible loading apron replaces bank and strata.
         // Start from the immutable terrain batch. Keep the collider mesh intact.
-        internal Mesh WithoutAprons(string label,List<Rect> sites)
+        internal ValleyMesh WithoutAprons(List<Apron> sites)
         {
             var m=new ValleyMesh();
             m.positions.AddRange(positions);
@@ -370,35 +454,39 @@ namespace Crossing
             m.paints.AddRange(paints);
             m.edgeDistances.AddRange(edgeDistances);
             m.indices.AddRange(indices);
-            var polygon=new List<int>(8);
-            var outside=new List<int>(8);
-            var inside=new List<int>(8);
+            // Keep exact local plane coordinates alongside the world vertices.
+            // Reprojecting an intersection can lose the equality used by walls.
+            var polygon=new List<(int index,Vector3 point)>(8);
+            var outside=new List<(int index,Vector3 point)>(8);
+            var inside=new List<(int index,Vector3 point)>(8);
             var result=new List<int>();
-            void Emit(List<int> face)
+            void Emit(List<(int index,Vector3 point)> face)
             {
                 for(int j=2;j<face.Count;j++)
                 {
-                    result.Add(face[0]);result.Add(face[j-1]);result.Add(face[j]);
+                    result.Add(face[0].index);result.Add(face[j-1].index);result.Add(face[j].index);
                 }
             }
-            void Trim(int axis,float boundary,float sign)
+            void Trim(int axis,float boundary,float sign,bool oriented)
             {
                 if(polygon.Count<3)return;
                 outside.Clear();inside.Clear();
-                int a=polygon[polygon.Count-1];
-                float sa=sign*(m.positions[a][axis]-boundary);
-                foreach(int b in polygon)
+                var a=polygon[polygon.Count-1];
+                float sa=sign*(a.point[axis]-boundary);
+                foreach(var b in polygon)
                 {
-                    float sb=sign*(m.positions[b][axis]-boundary);
+                    float sb=sign*(b.point[axis]-boundary);
                     if(sa*sb<0)
                     {
                         float t=sa/(sa-sb);
-                        var point=Vector3.Lerp(m.positions[a],m.positions[b],t);
+                        var point=Vector3.Lerp(a.point,b.point,t);
                         point[axis]=boundary;
-                        int k=m.Add(point,Vector3.Lerp(m.normals[a],m.normals[b],t).normalized,
-                            Color32.Lerp(m.paints[a],m.paints[b],t),
-                            Vector4.Lerp(m.edgeDistances[a],m.edgeDistances[b],t));
-                        inside.Add(k);outside.Add(k);
+                        int u=a.index,v=b.index;
+                        var world=oriented ? Vector3.Lerp(m.positions[u],m.positions[v],t) : point;
+                        int k=m.Add(world,Vector3.Lerp(m.normals[u],m.normals[v],t).normalized,
+                            Color32.Lerp(m.paints[u],m.paints[v],t),
+                            Vector4.Lerp(m.edgeDistances[u],m.edgeDistances[v],t));
+                        inside.Add((k,point));outside.Add((k,point));
                     }
                     if(sb<=0) outside.Add(b);
                     if(sb>=0) inside.Add(b);
@@ -407,41 +495,58 @@ namespace Crossing
                 Emit(outside);
                 (polygon,inside)=(inside,polygon);
             }
-            foreach(var site in sites)
+            foreach(var apron in sites)
             {
+                var bounds=apron.Bounds;
+                var site=apron.Area;
                 result.Clear();
                 for(int i=0;i<m.indices.Count;i+=3)
                 {
                     int a=m.indices[i],b=m.indices[i+1],c=m.indices[i+2];
                     Vector3 lo=Vector3.Min(m.positions[a],Vector3.Min(m.positions[b],m.positions[c]));
                     Vector3 hi=Vector3.Max(m.positions[a],Vector3.Max(m.positions[b],m.positions[c]));
-                    if(hi.x<=site.xMin || lo.x>=site.xMax || hi.z<=site.yMin || lo.z>=site.yMax)
+                    if(hi.x<=bounds.xMin || lo.x>=bounds.xMax || hi.z<=bounds.yMin || lo.z>=bounds.yMax)
                     {
                         result.Add(a);result.Add(b);result.Add(c);continue;
                     }
-                    polygon.Clear();polygon.Add(a);polygon.Add(b);polygon.Add(c);
-                    Trim(0,site.xMin,1);Trim(0,site.xMax,-1);
-                    Trim(2,site.yMin,1);Trim(2,site.yMax,-1);
+                    var pa=apron.Local(m.positions[a]);
+                    var pb=apron.Local(m.positions[b]);
+                    var pc=apron.Local(m.positions[c]);
+                    if(apron.Oriented)
+                    {
+                        var lower=Vector3.Min(pa,Vector3.Min(pb,pc));
+                        var upper=Vector3.Max(pa,Vector3.Max(pb,pc));
+                        if(upper.x<=site.xMin || lower.x>=site.xMax || upper.z<=site.yMin || lower.y>=apron.Front)
+                        {
+                            result.Add(a);result.Add(b);result.Add(c);continue;
+                        }
+                    }
+                    polygon.Clear();
+                    polygon.Add((a,pa));polygon.Add((b,pb));polygon.Add((c,pc));
+                    Trim(0,site.xMin,1,apron.Oriented);Trim(0,site.xMax,-1,apron.Oriented);
+                    Trim(2,site.yMin,1,apron.Oriented);Trim(apron.FrontAxis,apron.Front,-1,apron.Oriented);
                     // Return the hidden ground below water. Even when the
                     // dock renderer culls, this remains a closed excavation.
                     if(polygon.Count<3)continue;
                     inside.Clear();
                     const float water=RidgeCoast.Water*.001f;
-                    foreach(int index in polygon)
+                    foreach(var (index,point) in polygon)
                     {
                         var lowered=m.positions[index]-Vector3.up*.94f;
                         var data=m.edgeDistances[index];
                         data.z=lowered.y-water;
-                        inside.Add(m.Add(lowered,m.normals[index],m.paints[index],data));
+                        inside.Add((m.Add(lowered,m.normals[index],m.paints[index],data),point));
                     }
                     Emit(inside);
                     for(int j=0;j<polygon.Count;j++)
                     {
                         int k=(j+1)%polygon.Count;
-                        int u=polygon[j],v=polygon[k];
+                        var (u,p)=polygon[j];
+                        var (v,q)=polygon[k];
+                        if(!((p.x==q.x && (p.x==site.xMin || p.x==site.xMax)) ||
+                             (p.z==site.yMin && q.z==site.yMin) ||
+                             (p[apron.FrontAxis]==apron.Front && q[apron.FrontAxis]==apron.Front)))continue;
                         Vector3 x=m.positions[u],y=m.positions[v];
-                        if(!((x.x==y.x && (x.x==site.xMin || x.x==site.xMax)) ||
-                             (x.z==y.z && (x.z==site.yMin || x.z==site.yMax))))continue;
                         if(x.x==y.x && x.z==y.z)continue;
                         // Match the waterline strata projection. Reusing the
                         // upward-facing ground vertices here stretches one
@@ -453,19 +558,26 @@ namespace Crossing
                             Vector3 vertex=m.positions[index];
                             return m.Add(vertex,normal,m.paints[index],new Vector4(0,0,vertex.y-water,21));
                         }
-                        int a0=Wall(u),a1=Wall(v),b1=Wall(inside[k]),b0=Wall(inside[j]);
+                        int a0=Wall(u),a1=Wall(v),b1=Wall(inside[k].index),b0=Wall(inside[j].index);
                         result.Add(a0);result.Add(a1);result.Add(b1);
                         result.Add(a0);result.Add(b1);result.Add(b0);
                     }
                 }
                 m.indices.Clear();m.indices.AddRange(result);
             }
-            return m.Bake(label);
+            return m;
         }
 
         public Mesh Bake(string label, bool keepReadable = false)
         {
             var mesh = new Mesh { name = label };
+            Upload(mesh, keepReadable);
+            return mesh;
+        }
+
+        // The caller owns the fresh output during upload, including on failure.
+        internal void Upload(Mesh mesh, bool keepReadable)
+        {
             if (positions.Count > ushort.MaxValue) mesh.indexFormat = IndexFormat.UInt32;
             mesh.SetVertices(positions);
             if (!SmoothSharedVertices) mesh.SetNormals(normals);
@@ -474,7 +586,6 @@ namespace Crossing
             mesh.SetTriangles(indices, 0);
             if (SmoothSharedVertices) mesh.RecalculateNormals();
             mesh.UploadMeshData(!keepReadable);
-            return mesh;
         }
     }
 }

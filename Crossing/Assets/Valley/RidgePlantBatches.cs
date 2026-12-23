@@ -248,7 +248,8 @@ namespace Crossing
             private bool grouping,groupRejected;
             private Matrix4x4[] direct=Array.Empty<Matrix4x4>();
             private int seen,sites,directCount,indexed,emitted=-1;
-            private bool combine,capture,pressure,changed,rebuild=true,available,rejected;
+            private bool combineViewer,capture,pressure,changed,rebuild=true,available,rejected;
+            internal bool Combining=>combineViewer && !capture;
             private Vector3 eye;
             private float scale;
             internal Vector3 Eye=>eye;
@@ -269,33 +270,86 @@ namespace Crossing
                 canRetire=supported && RidgePlantSubmission.DeviceCompletion!=RidgePlantSubmission.Completion.Unsupported;
             }
 
+            // Keep the complete owner order across a capture. Viewer draws
+            // wait for every public face, even for an unmasked stand.
+            private readonly List<(RidgePlanting field,float foliage)> pendingSurvey=new();
+
             internal void Begin(Camera lens,bool reclaim,bool staticProbes)
             {
+                pendingSurvey.Clear();
                 capture=staticProbes;
                 pressure=reclaim;
-                combine=supported && !reclaim && !capture;
+                combineViewer=supported && !reclaim;
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
                 if(reclaim) RidgePlantSubmission.ReclaimActive();
-                else if(RidgePlantSubmission.Active!=null) combine=false;
+                else if(RidgePlantSubmission.Active!=null) combineViewer=false;
 #endif
 #if UNITY_EDITOR
                 table.Uploaded=0;
 #endif
-                if(!combine && (owners.Count>0 || direct.Length>0 || table.Size>0)) Clear();
+                if(!Combining && (owners.Count>0 || direct.Length>0 || table.Size>0)) Clear();
                 seen=0;
                 changed=false;
                 (eye,scale)=ReadLens(lens,QualitySettings.lodBias,planes);
             }
 
-            internal void Add(RidgePlanting? field,float foliage=1)
+            internal void AddGround(RidgePlanting? field)=>Schedule(field,1,true);
+            internal void Add(RidgePlanting? field,float foliage=1)=>Schedule(field,foliage,false);
+
+            private void Schedule(RidgePlanting? field,float foliage,bool ground)
             {
                 if(field==null) return;
-                bool reused=field.Prepare(eye,scale,planes,field.captured ? foliage : 1);
-                if(!combine)
+                if(!capture)
                 {
-                    field.DrawPrepared(capture,pressure);
+                    PrepareViewer(field,foliage);
+                    if(!Combining) field.DrawPrepared(pressure);
                     return;
                 }
+                if(!ground && field.PrivateGround)
+                    throw new InvalidOperationException("Private ground cannot be submitted to static probes.");
+                pendingSurvey.Add((field,foliage));
+            }
+
+            internal void SubmitSurvey(int mask,ReadOnlySpan<Vector3> origins)
+            {
+                if(!capture || origins.IsEmpty || (mask & (1<<SurveyLayer))==0)
+                    throw new InvalidOperationException("Missing public probe layer.");
+                foreach(var (field,_) in pendingSurvey)
+                {
+                    // Each owner has one source layer. Filter it before
+                    // remapping visible stands to the shared capture layer.
+                    if((mask & (1<<field.layer))==0) continue;
+                    // A cube face spans 90 degrees. Its projected-height
+                    // factor is 1 / (2 tan(45°)), regardless of viewer zoom.
+                    field.Prepare(origins[0],.5f,planes,1,origins);
+                    field.DrawPrepared(pressure,survey:true);
+                }
+            }
+
+            internal void RestoreAndSubmitViewer()
+            {
+                try
+                {
+                    // Keep submission closed until every owner is ready. Even
+                    // the ungrouped path must not draw a partially restored view.
+                    foreach(var (field,foliage) in pendingSurvey)
+                    {
+#if UNITY_EDITOR
+                        BeforeRestore?.Invoke(field);
+#endif
+                        PrepareViewer(field,foliage);
+                    }
+                    capture=false;
+                    if(Combining) Submit();
+                    else foreach(var (field,_) in pendingSurvey) field.DrawPrepared(pressure);
+                }
+                finally { pendingSurvey.Clear(); }
+            }
+
+            private void PrepareViewer(RidgePlanting field,float foliage)
+            {
+                bool reused=field.Prepare(eye,scale,planes,field.captured ? foliage : 1);
+                if(!combineViewer) return;
                 if(seen==owners.Count)
                 {
                     owners.Add(field);
@@ -497,14 +551,15 @@ namespace Crossing
 
             internal void Submit()
             {
-                if(!combine) return;
+                if(capture) throw new InvalidOperationException("Viewer submission before the static survey finished.");
+                if(!Combining) return;
                 // Two camera preparations in the same frame can still have
                 // queued work against the first selection. Never overwrite it.
                 int frame=Time.frameCount;
                 if(emitted==frame)
                 {
                     ReleaseGroup();
-                    for(int i=0;i<seen;i++) owners[i].DrawPrepared(false);
+                    for(int i=0;i<seen;i++) owners[i].DrawPrepared();
                     rebuild=true;
                     return;
                 }
@@ -534,6 +589,10 @@ namespace Crossing
 #endif
                     if(draw.Resident)
                         table.Draw(draw.Settings,draw.Mesh,draw.Settings.material==leaves,draw.Start,draw.Count);
+#if UNITY_EDITOR
+                    else if(InspectSubmission!=null)
+                        InspectSubmission(draw.Settings,draw.Mesh,direct,draw.Start,draw.Count);
+#endif
                     else Graphics.RenderMeshInstanced(draw.Settings,draw.Mesh,0,direct,draw.Count,draw.Start);
                 }
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
@@ -547,6 +606,7 @@ namespace Crossing
                 RidgePlantSubmission.ReclaimActive();
 #endif
                 ReleaseGroup();
+                pendingSurvey.Clear();
                 owners.Clear();
                 draws.Clear();
                 parts.Clear();
@@ -559,6 +619,8 @@ namespace Crossing
             }
 
 #if UNITY_EDITOR
+            internal Action<RidgePlanting>? BeforeRestore;
+            internal Action<RenderParams,Mesh,Matrix4x4[],int,int>? InspectSubmission;
             internal void Inspect(Action<RenderParams,Mesh,Matrix4x4[],int,int> visit)
             {
                 Build(false);
@@ -593,7 +655,6 @@ namespace Crossing
             }
             internal int GroupRows=>group?.Count??0;
             internal int Retained=>direct.Length+table.Size;
-            internal bool Combining=>combine;
 #endif
         }
     }

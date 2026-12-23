@@ -12,6 +12,10 @@ namespace Crossing
     {
         // RenderMeshInstanced includes inverse matrices for nonuniform scale.
         internal const int Capacity = 511;
+        // Unity consumes a camera-bound draw on the first cubemap face.
+        // One frame-scoped layer serves every face while ViewerMask keeps
+        // the public poses out of both gameplay lenses and their mirrors.
+        internal const int SurveyLayer = 15;
         internal const float WindMargin = .16f;
         private readonly Dictionary<(string key,Material material,int sector), Stand> stands = new();
         // Levels flush in stand order. Keep the chosen site indices so a
@@ -102,6 +106,8 @@ namespace Crossing
 
         public RidgePlanting(Material foliage, int layer, bool shadows=true)
         {
+            if((uint)layer>=32 || layer==SurveyLayer)
+                throw new System.ArgumentOutOfRangeException(nameof(layer));
             canopy = foliage;
             this.shadows=shadows;
             this.layer = layer;
@@ -339,11 +345,17 @@ namespace Crossing
             return direct;
         }
 
-        private void DrawPrepared(bool staticProbes,bool pressure=false)
+        private bool PrivateGround => clear is { Count:>0 } || clearTrees is { Count:>0 } ||
+            drives.west.w!=0 || drives.east.w!=0;
+
+#if UNITY_EDITOR
+        internal System.Action<RenderParams,Mesh,Matrix4x4[],int,int>? InspectSubmission;
+#endif
+        private void DrawPrepared(bool pressure=false,bool survey=false)
         {
             var poses=DirectPoses();
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-            var stream=pressure ? null : RidgePlantSubmission.Active;
+            var stream=pressure || survey ? null : RidgePlantSubmission.Active;
             if (stream!=null && stream.Begin(Time.frameCount,used,batches.Count))
             {
                 foreach (var (level,bounds,start,count) in batches)
@@ -352,18 +364,29 @@ namespace Crossing
             }
 #endif
             foreach (var (level,bounds,start,count) in batches)
-                Graphics.RenderMeshInstanced(level.Settings(bounds),level.Mesh,0,poses,count,start);
+            {
+                var settings=level.Settings(bounds);
+                if(survey) settings.layer=SurveyLayer;
+#if UNITY_EDITOR
+                if(InspectSubmission!=null)
+                {
+                    InspectSubmission(settings,level.Mesh,poses,start,count);
+                    continue;
+                }
+#endif
+                Graphics.RenderMeshInstanced(settings,level.Mesh,0,poses,count,start);
+            }
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-            // Static cube faces require original sector bounds in both policies.
-            // Count every other ungrouped submission as a direct draw.
-            RidgePlantSubmission.Submitted(staticProbes ? 0 : used,0,staticProbes ? used : 0);
+            RidgePlantSubmission.Submitted(survey ? 0 : used,0,survey ? used : 0);
 #endif
         }
 
         // Reuse the exact ordered selection. Submit every batch every
         // frame so lights, wind, material updates and all cameras stay live.
-        private bool Prepare(Vector3 eye,float scale,Views frustum,float foliage)
+        private bool Prepare(Vector3 eye,float scale,Views frustum,float foliage,
+                             System.ReadOnlySpan<Vector3> origins=default)
         {
+            bool survey=!origins.IsEmpty;
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS
             IndividualSites=SpanSites=ReusedSites=0;
 #if UNITY_EDITOR
@@ -385,7 +408,7 @@ namespace Crossing
                 }
             }
 #endif
-            if (reusable && lastEye.Equals(eye) && lastScale==scale && lastFoliage==foliage &&
+            if (!survey && reusable && lastEye.Equals(eye) && lastScale==scale && lastFoliage==foliage &&
                 previous.Matches(frustum)) return true;
             reusable=false;
             batches.Clear();
@@ -396,9 +419,12 @@ namespace Crossing
             foreach (Stand group in stands.Values)
             {
                 group.First=first;
-                group.Prepare(this,eye,scale,captured ? frustum : null,foliage);
+                group.Prepare(this,eye,scale,captured && !survey ? frustum : null,foliage,origins);
                 first+=group.Matrices.Count;
             }
+            // A public cube cannot seed a viewer selection or consume its
+            // first-frame policy. The original occupancy bits remain intact.
+            if (survey) return false;
             if (captured)
             {
                 lastEye=eye;
@@ -733,8 +759,10 @@ namespace Crossing
                 return false;
             }
 
-            internal void Prepare(RidgePlanting owner,Vector3 eye,float scale,Views? planes,float foliage)
+            internal void Prepare(RidgePlanting owner,Vector3 eye,float scale,Views? planes,float foliage,
+                                  System.ReadOnlySpan<Vector3> origins)
             {
+                bool survey=!origins.IsEmpty;
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS
                 owner.decisions?.Begin(this,sites.Count);
 #endif
@@ -779,13 +807,18 @@ namespace Crossing
                     for(int i=first;i<end;i++)
                     {
                         var (center,extent,covered)=sites[i];
-                        if (covered) continue;
+                        if (covered && !survey) continue;
                         // A stripped fork needs its own last LOD because the
                         // distant leaf proxy normally includes the trunk.
                         bool stripped=Shed>0 && Mathf.Repeat((i+1)*.618034f,1)<Shed;
                         if (stripped && !Trunk) continue;
                         float projected = extent * scale;
                         float distance = (eye-center).sqrMagnitude;
+                        // A shared submission needs the finest level required
+                        // by any public probe. The first origin is already eye.
+                        if(survey)
+                            for(int j=1;j<origins.Length;j++)
+                                distance=Mathf.Min(distance,(origins[j]-center).sqrMagnitude);
                         // Only distant scenic trees. Never introduce a new
                         // cull at the last authored level or affect a grove.
                         float detail=foliage<1 && distance>60*60 ? projected*foliage : projected;

@@ -92,6 +92,7 @@ namespace Crossing
         private readonly Light sun;
         private readonly Light flash;
         private readonly Light landing;
+        private const float ShopShadowStrength=.95f;
         private readonly List<(Light lamp, Vector3 centre)> shopLights = new();
         private readonly List<(MeshCollider surface, Rect area)> ridges = new List<(MeshCollider, Rect)>();
         private Bounds landscape;
@@ -369,38 +370,114 @@ namespace Crossing
         private readonly (ValleyFall.Deck deck,float halfWidth)[] elevatedDecks =
             new (ValleyFall.Deck,float)[RidgeMap.MaxPassages];
         private int elevatedCount;
-        private readonly List<(MeshFilter filter,Mesh original,ValleyMesh batch)> dockBanks=new();
-        private readonly List<Rect> occupied=new(), observed=new();
+        private (MeshFilter filter,Mesh original,Mesh ground,ValleyMesh surface)? dockBank;
+        private List<ValleyMesh.Apron> occupied=new(), observed=new();
 
-        private void PresentAprons(DuelView? v)
+        // A previous view can still own material cuts when a new survey
+        // requests its first workyard cube. The shader gates both textures
+        // on grid.w. Keep the textures and the viewer geometry untouched.
+        internal readonly struct ProbeTerrain
         {
-            if(dockBanks.Count==0)return;
-            observed.Clear();
-            if(v!=null && v.Layout.Coast is { } coast)
+            private readonly MeshFilter? filter;
+            private readonly Mesh? original,visible;
+            private readonly Material stone,apron;
+            private readonly Vector4 stoneGrid,apronGrid;
+            private readonly List<(Light lamp,Vector3 centre)> lights;
+            private readonly Vector3 viewer;
+
+            internal ProbeTerrain(MeshFilter? filter,Mesh? original,Material stone,Material apron,
+                                  List<(Light lamp,Vector3 centre)> lights,Vector3 viewer)
+            {
+                this.lights=lights;
+                this.viewer=viewer;
+                this.filter=filter;
+                this.original=original;
+                visible=filter?.sharedMesh;
+                this.stone=stone;
+                this.apron=apron;
+                stoneGrid=stone.GetVector("_FootingGrid");
+                apronGrid=apron.GetVector("_FootingGrid");
+            }
+
+            internal void ShowSurvey(bool show)
+            {
+                if(filter!=null && visible!=original) filter.sharedMesh=show ? original : visible;
+                if(stoneGrid.w>0) stone.SetVector("_FootingGrid",show ? Vector4.zero : stoneGrid);
+                if(apronGrid.w>0) apron.SetVector("_FootingGrid",show ? Vector4.zero : apronGrid);
+                SetShopShadows(lights,show ? null : viewer);
+            }
+        }
+
+        internal ProbeTerrain ProbeGround(Vector3 viewer) => new(dockBank?.filter,dockBank?.original,
+            fieldStone,fieldApron,shopLights,basin.InverseTransformPoint(viewer));
+
+        internal static void ObserveAprons(DuelView? v,List<ValleyMesh.Apron> cuts)
+        {
+            cuts.Clear();
+            if(v==null || v.Layout.Coast is not { } coast)return;
+            var map=v.Layout;
             foreach(var c in v.Units)
             {
                 if(c.Kind!=Hull.Dock || c.Health<=0 ||
                    !v.Player(c.Seat) || v.FactionOf(c.Seat)!=Side.Custodians ||
-                   !RidgeFleetView.Assembled(v,c) || !coast.TryDock(c.X,c.Y,out var site))continue;
-                // Cut only beneath the assembled bearing. The extra depth
-                // at each end hides the seam beneath the taper and water.
-                var box=site.Bounds(-1450,ValleyTerrain.TalusReach,4050);
-                var a=RidgeField.World(box.L,box.B,v.Layout.Station);
-                var b=RidgeField.World(box.R,box.T,v.Layout.Station);
-                observed.Add(Rect.MinMaxRect(a.x,a.z,b.x,b.z));
+                   !RidgeFleetView.Assembled(v,c) ||
+                   !coast.TryDock(c.X,c.Y,out var site,heading:map.WorldScale ? c.Heading : null))continue;
+
+                // BluewayApron in DockCU. Clear the taper under the shoe
+                // and the 4.03 m cheeks, with the seam below the talus.
+                const int rear=-1450, half=4050, front=ValleyTerrain.TalusReach;
+                var factor=map.WorldScale ? RidgeKit.Factor(map.Scale.For(Side.Custodians,Hull.Dock)) : Vector3.one;
+                if(site.Heading%900==0 && factor.x==1 && factor.z==1)
+                {
+                    // Preserve the original millimetre boundaries exactly.
+                    var box=site.Bounds(rear,front,half);
+                    var a=RidgeField.World(box.L,box.B,map.Station);
+                    var b=RidgeField.World(box.R,box.T,map.Station);
+                    cuts.Add(new ValleyMesh.Apron(Rect.MinMaxRect(a.x,a.z,b.x,b.z)));
+                    continue;
+                }
+
+                // Display places the shell back from the rounded fleet centre
+                // by the scaled pier offset. Apply the shell scale only once.
+                var bearing=Quaternion.Euler(0,RidgeFleetView.Heading(map,c,0),0);
+                var lip=RidgeFleetView.Centre(map,c)+bearing*(Vector3.back*(site.Pier.Offset*.001f));
+                // Rock runout is a survey distance perpendicular to the
+                // shoreline, independent of the pier's angle and depth.
+                var toe=RidgeField.World(site.X+site.DX*front,site.Y+site.DY*front,map.Station);
+                var normal=new Vector3(site.DX,0,-site.DY);
+                cuts.Add(new ValleyMesh.Apron(half*.001f*factor.x,rear*.001f*factor.z,
+                    lip,bearing,normal,toe));
             }
+        }
+
+        private void PresentAprons(DuelView? v)
+        {
+            if(dockBank is not { } bank)return;
+            ObserveAprons(v,observed);
             bool same=occupied.Count==observed.Count;
-            for(int i=0;same && i<occupied.Count;i++)same=occupied[i]==observed[i];
+            for(int i=0;same && i<occupied.Count;i++)same=occupied[i].Same(observed[i]);
             if(same)return;
-            occupied.Clear();occupied.AddRange(observed);
-            foreach(var (filter,original,batch) in dockBanks)
+            var old=bank.filter.sharedMesh;
+            Mesh? candidate=null;
+            try
             {
-                var old=filter.sharedMesh;
-                var next=occupied.Count==0?original:batch.WithoutAprons(original.name,occupied);
-                if(next!=original)owned.Add(next);
-                filter.sharedMesh=next;
-                if(old!=original){owned.Remove(old);Object.Destroy(old);}
+                if(observed.Count!=0)
+                {
+                    var clipped=bank.surface.WithoutAprons(observed);
+                    candidate=new Mesh { name=bank.original.name };
+                    clipped.Upload(candidate,false);
+                    owned.Add(candidate);
+                }
+                bank.filter.sharedMesh=candidate ?? bank.original;
             }
+            catch
+            {
+                if(candidate!=null) { owned.Remove(candidate);Object.Destroy(candidate); }
+                throw;
+            }
+            // Commit only the cut actually bound, so failures can retry.
+            (occupied,observed)=(observed,occupied);
+            if(old!=bank.original){owned.Remove(old);Object.Destroy(old);}
         }
 
         // A free accounting slot has no physical presence. Allocate its
@@ -691,9 +768,19 @@ namespace Crossing
             if (next == null ? shelfMap == null : SameSurvey(shelfMap,next)) return;
             // Destroy is deferred until frame end. Retire the previous picking
             // surfaces synchronously, including shared edges on both banks.
-            foreach(var (filter,original,_) in dockBanks)
-                if(filter.sharedMesh!=original){owned.Remove(original);Object.Destroy(original);}
-            dockBanks.Clear();occupied.Clear();
+            if(dockBank is { } previous)
+            {
+                // The active surface retires with northTiles below.
+                if(previous.filter.sharedMesh!=previous.original)
+                {
+                    owned.Remove(previous.original);
+                    Object.Destroy(previous.original);
+                }
+                owned.Remove(previous.ground);
+                Object.Destroy(previous.ground);
+                dockBank=null;
+            }
+            occupied.Clear();
             foreach (Transform tile in northTiles)
             {
                 tile.gameObject.SetActive(false);
@@ -789,20 +876,25 @@ namespace Crossing
                 northTiles.Add(water);
                 owned.Add(water.GetComponent<MeshFilter>().sharedMesh);
                 var canopy=new ValleyMesh();
-                foreach (var tile in ValleyTerrain.Estuary(next,coast,canopy))
+                var (bank,scenery)=ValleyTerrain.Estuary(next,coast,canopy);
+                var ground=bank.Ground.Bake("Tidal approaches",true);
+                owned.Add(ground);
+                var visual=bank.Surface.Bake("Tidal approaches and waterline strata");
+                owned.Add(visual);
+                var shore=Child(visual.name,basin);
+                var (filter,collider)=AttachTidalBank(shore.gameObject,ground,visual);
+                ConfigureRenderer(shore.gameObject,fieldStone,true);
+                northTiles.Add(shore);
+                dockBank=(filter,visual,ground,bank.Surface);
+                var bounds=ground.bounds;
+                landscape.Encapsulate(bounds);
+                ridges.Add((collider,Rect.MinMaxRect(bounds.min.x,bounds.min.z,bounds.max.x,bounds.max.z)));
+                if(bank.Ground.Plants!=null) northTrees!.Add(bank.Ground,basin,fieldWorks);
+                if(bank.Surface.Plants!=null) northTrees!.Add(bank.Surface,basin,fieldWorks);
+                foreach (var tile in scenery)
                 {
-                    var mesh=tile.Geometry.Bake(tile.Name,tile.Ground);
-                    var surface=Draw(tile.Name,mesh,fieldStone,tile.Shadows);
-                    northTiles.Add(surface);
+                    northTiles.Add(Draw(tile.Name,tile.Geometry,fieldStone,tile.Shadows));
                     if(tile.Geometry.Plants!=null) northTrees!.Add(tile.Geometry,basin,fieldWorks);
-                    if(tile.Name is "Tidal approaches" or "Waterline strata")
-                        dockBanks.Add((surface.GetComponent<MeshFilter>(),mesh,tile.Geometry));
-                    if (!tile.Ground) continue;
-                    var collider=surface.gameObject.AddComponent<MeshCollider>();
-                    collider.sharedMesh=mesh;
-                    var bounds=mesh.bounds;
-                    landscape.Encapsulate(bounds);
-                    ridges.Add((collider,Rect.MinMaxRect(bounds.min.x,bounds.min.z,bounds.max.x,bounds.max.z)));
                 }
                 northTrees!.Add(canopy,basin);
                 return;
@@ -973,7 +1065,7 @@ namespace Crossing
             light.shadowBias = .045f;
             light.shadowNormalBias = .17f;
             light.shadowNearPlane = .08f;
-            light.shadowStrength = .95f;
+            light.shadowStrength = ShopShadowStrength;
             light.color = color;
             light.intensity = intensity;
             light.range = range;
@@ -1418,16 +1510,20 @@ namespace Crossing
             for(int i=0;i<forkTrees.Length;i++) if(standing[i]) plants.Add(forkTrees[i]);
             plants.Add(planting);
             waterfront?.DrawBanks(plants);
-            plants.Add(northTrees);
+            plants.AddGround(northTrees);
             plants.Add(uplandForest,foliage);
-            plants.Submit();
-            Vector3 worldEye = plants.Eye;
-            Vector3 eye = basin.InverseTransformPoint(worldEye);
-            foreach (var (lamp, centre) in shopLights)
+            SetShopShadows(shopLights,basin.InverseTransformPoint(plants.Eye));
+        }
+
+        // A retained public cube must never bake the first viewer's shadow fade.
+        internal static void SetShopShadows(List<(Light lamp,Vector3 centre)> lights,Vector3? eye)
+        {
+            foreach (var (lamp, centre) in lights)
             {
                 if (!lamp || !lamp.isActiveAndEnabled) continue;
-                float distance = Vector3.Distance(eye,centre);
-                float strength = Mathf.SmoothStep(.95f,0f,Mathf.InverseLerp(47,68,distance));
+                float strength=ShopShadowStrength;
+                if(eye.HasValue)
+                    strength=Mathf.SmoothStep(strength,0f,Mathf.InverseLerp(47,68,Vector3.Distance(eye.Value,centre)));
                 var mode = strength > 0 ? LightShadows.Soft : LightShadows.None;
                 if (lamp.shadowStrength != strength) lamp.shadowStrength = strength;
                 if (lamp.shadows != mode) lamp.shadows = mode;
@@ -1466,6 +1562,18 @@ namespace Crossing
             return paint;
         }
 
+        // AddComponent<MeshCollider> cooks an existing MeshFilter immediately.
+        // Install the dry picker before exposing the unreadable visual mesh.
+        internal static (MeshFilter filter,MeshCollider collider) AttachTidalBank(
+            GameObject owner,Mesh ground,Mesh visual)
+        {
+            var collider=owner.AddComponent<MeshCollider>();
+            collider.sharedMesh=ground;
+            var filter=owner.AddComponent<MeshFilter>();
+            filter.sharedMesh=visual;
+            return (filter,collider);
+        }
+
         private Transform Draw(string label, ValleyMesh builder, Material material, bool shadows = true)
             => Draw(label, builder.Bake(label), material, shadows);
 
@@ -1474,12 +1582,17 @@ namespace Crossing
             var child = Child(label, basin);
             owned.Add(mesh);
             child.gameObject.AddComponent<MeshFilter>().sharedMesh = mesh;
-            var renderer = child.gameObject.AddComponent<MeshRenderer>();
+            ConfigureRenderer(child.gameObject,material,shadows);
+            return child;
+        }
+
+        private static void ConfigureRenderer(GameObject owner,Material material,bool shadows)
+        {
+            var renderer = owner.AddComponent<MeshRenderer>();
             renderer.sharedMaterial = material;
             renderer.shadowCastingMode = shadows ? ShadowCastingMode.On : ShadowCastingMode.Off;
             renderer.lightProbeUsage = LightProbeUsage.Off;
             renderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
-            return child;
         }
 
         public void Dispose()

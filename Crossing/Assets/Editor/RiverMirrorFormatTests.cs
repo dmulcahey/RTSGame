@@ -189,7 +189,7 @@ namespace Crossing.Editor
                         Live("Reflected radiance B") == companions, "An inactive Ridge mirror was bound or allocated.");
                     lens.transform.position = new Vector3(0, 5, -8);
                     lens.transform.LookAt(Vector3.up * ValleyFall.Water);
-                    lens.cullingMask &= ~((1 << RiverMirror.Return) | (1 << 4));
+                    lens.cullingMask &= ViewRig.ViewerMask(true) & ~(1 << 4);
                     lens.enabled = true;
                     mirror.Prepare();
                     Require(!mirror.WaterInView && mirror.Lens.targetTexture == null &&
@@ -206,7 +206,8 @@ namespace Crossing.Editor
                             $"Published river projection differs from the reflected lens at index {i}.");
                     Require(mirror.Lens.GetUniversalAdditionalCameraData().renderShadows &&
                         (mirror.Lens.cullingMask & (1 << RiverMirror.Return)) != 0 &&
-                        (mirror.Lens.cullingMask & ((1 << RiverMirror.Landscape) | (1 << 4) | (1 << 5))) == 0,
+                        (mirror.Lens.cullingMask & ((1 << RiverMirror.Landscape) | (1 << 4) | (1 << 5) |
+                                                   (1 << RidgePlanting.SurveyLayer))) == 0,
                         "Mirror shadows, terrain or exclusion layers changed.");
                     mirror.Prepare();
                     Require(mirror.Lens.targetTexture == target, "The next pass replaced its target.");

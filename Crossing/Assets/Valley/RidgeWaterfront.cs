@@ -160,7 +160,7 @@ namespace Crossing
         internal void DrawBanks(RidgePlanting.Submissions plants)
         {
             plants.Add(stands);
-            plants.Add(strand);
+            plants.AddGround(strand);
         }
 
         internal static void Ward(Transform root, Material alloy, Material foliage, int shore, int end, RidgePlanting stands)

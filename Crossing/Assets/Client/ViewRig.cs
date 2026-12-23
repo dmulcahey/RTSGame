@@ -228,6 +228,10 @@ namespace Crossing
             else if (apertureDepth == 1) apertureIndex.Bind();
         }
 
+        // The two river mirrors inherit this exclusion from their source lens.
+        internal static int ViewerMask(bool wideRiver) =>
+            ~((1<<RidgePlanting.SurveyLayer) | (wideRiver ? 1<<RiverMirror.Return : 0));
+
         public ViewRig(Transform root, ValleyScene landscape, int renderer = -1)
         {
             valley = landscape;
@@ -238,7 +242,7 @@ namespace Crossing
                 camera.fieldOfView = fov;
                 camera.nearClipPlane = .15f;
                 camera.farClipPlane = 4300;
-                if (landscape.WideRiver) camera.cullingMask &= ~(1<<RiverMirror.Return);
+                camera.cullingMask &= ViewerMask(landscape.WideRiver);
                 camera.clearFlags = CameraClearFlags.Skybox;
                 var data = camera.GetUniversalAdditionalCameraData();
                 if (renderer >= 0) data.SetRenderer(renderer);

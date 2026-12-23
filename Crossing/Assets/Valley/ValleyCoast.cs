@@ -240,7 +240,7 @@ namespace Crossing
         // Guide 1.0 CU-W01 / CW-W01 and R1 CU-N01, FS-N01, CU-N11, FS-N04.
         // The shoreline is a continuous working edge. No dock, ramp, crew,
         // resource or private starting choice contributes to this geometry.
-        internal static List<(string Name,ValleyMesh Geometry,bool Ground,bool Shadows)>
+        internal static (ValleyMesh.TidalBank Bank,(string Name,ValleyMesh Geometry,bool Shadows)[] Scenery)
             Estuary(RidgeMap map,RidgeCoast coast,ValleyMesh? canopy=null)
         {
             var dry=new ValleyMesh();
@@ -531,14 +531,12 @@ namespace Crossing
                 divide.Moraine(new Site("Outer ridge",side*(ridgeLine+157),mouth+342+72*side,110,181,91,0),deep);
                 divide.Moraine(new Site("Far shore",side*(ridgeLine+48),beyond+fade+212-56*side,198,108,64+17*side,0),deep);
             }
-            return new List<(string,ValleyMesh,bool,bool)>
+            return (new ValleyMesh.TidalBank(dry,strand),new[]
             {
-                ("Tidal approaches",dry,true,true),
-                ("Submerged cuts",submerged,false,false),
-                ("Waterline strata",strand,false,true),
-                ("Shore outcrops",uplands.Rock,false,true),
-                ("Outer headlands",divide.Rock,false,false)
-            };
+                ("Submerged cuts",submerged,false),
+                ("Shore outcrops",uplands.Rock,true),
+                ("Outer headlands",divide.Rock,false)
+            });
         }
 
         private sealed partial class Landscape

@@ -110,10 +110,8 @@ namespace Crossing
         private readonly Color oldDeck = RenderSettings.ambientGroundColor;
         private readonly ReflectionProbe[] probes;
         private readonly RenderTexture?[] radiance;
-        private const int FirstWorkyard = 3;
-        private int captured;
-        private RidgeMap? reflectedSurvey;
-        private bool reflectedFreePlacement, showingWorkyards;
+        internal const int FirstWorkyard = 3;
+        private ProbeHistory probeHistory;
         private readonly RidgeIndustry industry;
         private readonly RidgeSpecialistView specialists;
         private readonly RidgeFleetView fleet;
@@ -243,6 +241,9 @@ namespace Crossing
             return Shop(root,"Span",point,point,new Vector3(16,3.1f,10.2f),256);
         }
 
+        // Exclude the players, moving equipment and reflected stand-ins.
+        private const int SurveyMask = ~((1 << 8) | (1 << RiverMirror.Return));
+
         private static ReflectionProbe Shop(Transform root,string label,Vector3 point,Vector3 center,
                                             Vector3 size,int resolution=128)
         {
@@ -253,8 +254,7 @@ namespace Crossing
             probe.size = size;
             probe.blendDistance = resolution == 256 ? .22f : 2;
             probe.boxProjection = true;
-            // Never bake the players, moving equipment or the glass itself.
-            probe.cullingMask = ~((1 << 8) | (1 << RiverMirror.Return));
+            probe.cullingMask = SurveyMask;
             probe.resolution = resolution;
             probe.hdr = true;
             probe.nearClipPlane = .06f;
@@ -282,6 +282,14 @@ namespace Crossing
 
         private void CaptureDeck(int count)
         {
+            wear.Cut();
+            valley.PresentWardDrives(false);
+            try { CapturePublicDeck(count); }
+            finally { valley.PresentWardDrives(); }
+        }
+
+        private void CapturePublicDeck(int count)
+        {
             // OnAwake probes stay empty without a drawable. Render the
             // static scenery once, with one camera for every local position.
             var capture = new GameObject("Local reflection capture").AddComponent<Camera>();
@@ -289,7 +297,37 @@ namespace Crossing
             capture.clearFlags = CameraClearFlags.Skybox;
             capture.allowHDR = true;
             capture.allowMSAA = false;
-            for (int i=captured;i<count;i++)
+            try
+            {
+                Span<Vector3> origins=stackalloc Vector3[count];
+                for(int i=0;i<count;i++) origins[i]=probes[i].transform.position;
+                CaptureSurvey(valley.ProbeGround(plants.Eye),plants,capture,origins,RenderSurvey);
+            }
+            finally { Object.Destroy(capture.gameObject); }
+        }
+
+        internal static void CaptureSurvey(ValleyScene.ProbeTerrain terrain,
+            RidgePlanting.Submissions plants,Camera camera,ReadOnlySpan<Vector3> origins,Action<Camera,int> render)
+        {
+            try
+            {
+                terrain.ShowSurvey(true);
+                camera.cullingMask=SurveyMask;
+                plants.SubmitSurvey(camera.cullingMask,origins);
+                render(camera,origins.Length);
+            }
+            finally
+            {
+                // Restore the identical active mesh. No new cut, observer
+                // transition or cache invalidation, including on failed capture.
+                try { terrain.ShowSurvey(false); }
+                finally { plants.RestoreAndSubmitViewer(); }
+            }
+        }
+
+        private void RenderSurvey(Camera capture,int count)
+        {
+            for (int i=probeHistory.Attempted;i<count;i++)
             {
                 var probe = probes[i];
                 var texture = new RenderTexture(probe.resolution,probe.resolution,24,
@@ -302,58 +340,130 @@ namespace Crossing
                 capture.nearClipPlane = probe.nearClipPlane;
                 capture.farClipPlane = probe.farClipPlane;
                 capture.cullingMask = probe.cullingMask;
-                if (texture.Create() && RenderProbe(capture,texture))
+                try
                 {
-                    texture.GenerateMips();
-                    radiance[i] = texture;
-                    probe.customBakedTexture = texture;
+                    bool rendered=texture.Create() && RenderProbe(capture,texture);
+                    if(rendered) texture.GenerateMips();
+                    if(!ProbeHistory.Stage(radiance,i,rendered,texture))
+                        Debug.LogWarning("Local reflection capture unavailable for " + probe.name);
                 }
-                else
+                finally
                 {
-                    texture.Release();
-                    Object.Destroy(texture);
-                    Debug.LogWarning("Using sky reflection for " + probe.name);
+                    if(radiance[i]!=texture)
+                    {
+                        texture.Release();
+                        Object.Destroy(texture);
+                    }
                 }
             }
-            captured = count;
-            Object.Destroy(capture.gameObject);
         }
 
-        private int ProbeCount => layout.WorkyardCount > 0 ? probes.Length : FirstWorkyard;
+        // The retained textures, active targets and survey owner commit
+        // together, only after the last face and observer restoration succeed.
+        internal enum ProbeOutcome { Unattempted, Acquired, SkyFallback, Unavailable }
 
-        private void PresentReflections()
+        internal struct ProbeHistory
         {
-            // The real menu presents the reference valley before a player
-            // enters a survey. Capture each static volume at most once.
-            int count = ProbeCount;
-            bool changed = captured < count;
-            if (changed)
+            internal int Attempted { get; private set; }
+            internal int Acquired { get; private set; }
+            private Texture?[]? fallback;
+
+            internal static bool Stage(RenderTexture?[] radiance,int slot,bool rendered,RenderTexture? texture)
             {
-                wear.Cut(); // Static probes must never cache observer history.
-                valley.PresentWardDrives(false);
-                try { CaptureDeck(count); }
-                finally { valley.PresentWardDrives(); }
-                if (count == probes.Length)
+                if(!rendered || texture==null)return false;
+                radiance[slot]=texture;
+                return true;
+            }
+
+            internal ProbeOutcome Outcome(int slot,RenderTexture?[] radiance) =>
+                slot>=Attempted ? ProbeOutcome.Unattempted :
+                radiance[slot]!=null ? ProbeOutcome.Acquired :
+                fallback?[slot]!=null ? ProbeOutcome.SkyFallback : ProbeOutcome.Unavailable;
+
+            private Texture? Target(int slot,RenderTexture?[] radiance) =>
+                radiance[slot]!=null ? radiance[slot] : fallback?[slot];
+
+            private RidgeMap? survey;
+            private bool freePlacement,showing;
+
+            internal static int Required(RidgeMap layout,int total) =>
+                layout.WorkyardCount>0 ? total : FirstWorkyard;
+
+            internal void Capture(RidgeMap layout,ReflectionProbe[] probes,RenderTexture?[] radiance,
+                Texture? sky,Action<int> acquire)
+            {
+                int count=Required(layout,probes.Length);
+                if(Attempted>=count)return;
+                int acquired=Acquired;
+                var targets=new Texture?[count-Attempted];
+                for(int i=Attempted;i<count;i++) targets[i-Attempted]=probes[i].customBakedTexture;
+                try
                 {
-                    reflectedSurvey = layout.Survey;
-                    reflectedFreePlacement = layout.FreePlacement;
-                    showingWorkyards = true;
+                    acquire(count);
+                    for(int i=Attempted;i<count;i++)
+                    {
+                        if(radiance[i]!=null) acquired++;
+                        else
+                        {
+                            // Borrow the original public sky. A failed local
+                            // slot is attempted once and remains distinct from
+                            // a captured cube across survey switches.
+                            fallback??=new Texture?[probes.Length];
+                            fallback[i]=i<FirstWorkyard && targets[i-Attempted]!=null
+                                ? targets[i-Attempted] : sky;
+                        }
+                        probes[i].customBakedTexture=Target(i,radiance);
+                    }
                 }
+                catch
+                {
+                    for(int i=Attempted;i<count;i++)
+                    {
+                        if(probes[i] && probes[i].customBakedTexture!=targets[i-Attempted])
+                            probes[i].customBakedTexture=targets[i-Attempted];
+                        if(fallback!=null)fallback[i]=null;
+                        if(radiance[i] is not { } texture)continue;
+                        radiance[i]=null;
+                        texture.Release();
+#if UNITY_EDITOR
+                        if(!Application.isPlaying) Object.DestroyImmediate(texture);
+                        else
+#endif
+                            Object.Destroy(texture);
+                    }
+                    throw;
+                }
+                if(count==probes.Length)
+                {
+                    survey=layout.Survey;
+                    freePlacement=layout.FreePlacement;
+                    showing=true;
+                }
+                Acquired=acquired;
+                Attempted=count;
             }
-            // Returning to this public survey can reuse its captures. Other
-            // maps get the current sky, never the previous map's buildings.
-            bool same = reflectedFreePlacement == layout.FreePlacement &&
-                        ValleyScene.SameSurvey(reflectedSurvey,layout.Survey);
-            if (same != showingWorkyards)
+
+            internal bool Select(RidgeMap layout,ReflectionProbe[] probes,RenderTexture?[] radiance)
             {
-                showingWorkyards = same;
-                changed = true;
-                for (int i=FirstWorkyard;i<probes.Length;i++)
-                    probes[i].customBakedTexture = same ? radiance[i] : null;
+                bool same=freePlacement==layout.FreePlacement && ValleyScene.SameSurvey(survey,layout.Survey);
+                if(same==showing)return false;
+                for(int i=FirstWorkyard;i<probes.Length;i++)
+                    probes[i].customBakedTexture=same ? Target(i,radiance) : null;
+                showing=same;
+                return true;
             }
-            // Newly assigned custom cubemaps otherwise stay out of URP's
-            // culling data even when the renderer already sees the volume.
-            if (changed) ReflectionProbe.UpdateCachedState();
+        }
+
+        private bool NeedsProbes => probeHistory.Attempted<ProbeHistory.Required(layout,probes.Length);
+
+        private void PresentReflections(bool capture)
+        {
+            bool changed=capture;
+            if(capture) probeHistory.Capture(layout,probes,radiance,RenderSettings.customReflectionTexture,CaptureDeck);
+            // Other surveys use the sky. A return to the owner can reuse
+            // its retained workyards without rendering them again.
+            if(probeHistory.Select(layout,probes,radiance)) changed=true;
+            if(changed) ReflectionProbe.UpdateCachedState();
         }
 
         public static Vector3 World(int x, int y, int station=0) =>
@@ -901,12 +1011,15 @@ namespace Crossing
             requestedMode = requestedFocus = -1;
             CameraPath.Present(match != null,own,dt,time);
             // Keep original sector bounds for the six faces of a static capture.
-            plants.Begin(Lens,!workload.Speculate,captured<ProbeCount);
+            bool capture=NeedsProbes;
+            plants.Begin(Lens,!workload.Speculate,capture);
             valley.FrameShops(plants,UnitTime,workload.Foliage);
             foreach(var actor in leads)
                 if(actor.Root.gameObject.activeSelf) actor.Model.SetLens(Lens);
             // Capture before enabling any destructible site or combat light.
-            PresentReflections();
+            PresentReflections(capture);
+            // A capture owns viewer dispatch in its finally, even on failure.
+            if(!capture) plants.Submit();
             wear.Present(match);
             industry.Present(match,motion.Groups);
             specialists.Present(match,motion);
@@ -964,7 +1077,7 @@ namespace Crossing
                 Object.Destroy(texture);
                 radiance[i] = null;
             }
-            if (captured != 0) ReflectionProbe.UpdateCachedState();
+            if (probeHistory.Attempted != 0) ReflectionProbe.UpdateCachedState();
             skyVolume.enabled=false;
             skyVolume.sharedProfile=null;
             Object.Destroy(skyProfile);
