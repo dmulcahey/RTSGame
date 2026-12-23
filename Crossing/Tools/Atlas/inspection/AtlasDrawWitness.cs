@@ -7,9 +7,16 @@ namespace Crossing
     {
         internal Camera lens;
         internal int frame = -1;
+        // Installing a render callback can move the renderer off the GPU
+        // Resident Drawer. The effect outlives the stop that requested it.
+        internal static int Installations { get; private set; }
         internal static AtlasDrawWitness Arm(Renderer renderer, Camera camera)
         {
-            var probe = renderer.GetComponent<AtlasDrawWitness>() ?? renderer.gameObject.AddComponent<AtlasDrawWitness>();
+            if (!renderer.TryGetComponent(out AtlasDrawWitness probe))
+            {
+                probe = renderer.gameObject.AddComponent<AtlasDrawWitness>();
+                Installations++;
+            }
             probe.lens = camera;
             probe.frame = -1;
             return probe;

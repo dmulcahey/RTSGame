@@ -24,6 +24,8 @@ benchmark/run-comparison.sh --watch --replay "$match" --sequence "$private/plan.
 
 Use this same player for the seed and walk. The additional probes read the active camera, actual group bindings, fitted vertices and split triangles, plus the selected actor's instanced body submissions. Only in this build, reserve `lod-*-hide-body` labels for explicit body suppression controls.
 
+The LOD overlay enables renderer callbacks for the whole sequence. Confirm the [Watch draw evidence](../../Watch.md) and check the actual level and body records. A callback can change GPU Resident Drawer eligibility. Verify normal appearance with a separate standard Watch player at the same position and pose, without draw witnesses. A clean reproduction remains necessary even after switching viewpoints.
+
 Pick the native kit name, such as `CommandArchCU` on the Custodian Base, from the submitted parts or `lod.groups[].levels[].meshes` in `frames.jsonl`. For repeated kits supply the exact `--group` path in both commands. For an instanced actor use its body key, such as `HeavyFS`, without a group. The default guard is the top-left 40 × 40 pixels. Choose a separate unchanged patch with `--guard X Y W H` in both commands if needed.
 
 ```sh

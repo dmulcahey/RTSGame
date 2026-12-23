@@ -105,7 +105,7 @@ Crossing/Tools/scenario.sh replay "$match" --case "$west" > "$private/west.json"
 
 ### Build the sequence plan
 
-Use the receipt and actor from the chosen setup. Check that `subject0` resolves to the staged Cradle at tick 30 or `hq` to the played West Base at tick 89. The guard is a 40 × 40 pixel rectangle at the top left of this particular view. Choose one outside the projected body and shadows.
+Use the receipt and actor from the chosen setup. Check that `subject0` resolves to the staged Cradle at tick 30 or `hq` to the played West Base at tick 89. This example builds an instrumented isolation plan and an ordinary plan. The isolation guard is a 40 × 40 pixel rectangle at the top left of this particular view. Choose one outside the projected body and shadows.
 
 ```sh
 Crossing/Tools/python.sh - "$private" "${actor:?select a replay setup}" <<'PY' || exit 1
@@ -120,10 +120,13 @@ plan = dict(version=1, shots=[
     expected=["opening","opening-absent","opening-restored","held"],
     identical=[["opening","held"]])
 (out / "plan.json").write_text(json.dumps(plan))
+plan["shots"][0] = dict(view, name="opening", action="seek")
+plan.update(expected=["opening","held"], draws=False)
+(out / "ordinary.json").write_text(json.dumps(plan))
 PY
 ```
 
-For a natural level walk, [capture the seed](Atlas/inspection/README.md#inspect-natural-display-transitions) with the LOD player and skip the block below. For ordinary sequence reproduction use the same verified player for both captures.
+For a natural level walk, [capture the seed](Atlas/inspection/README.md#inspect-natural-display-transitions) with the LOD player and skip the block below. The commands below reproduce the isolation run. For ordinary reproduction use the standard Watch overlay and substitute `ordinary.json` for both launches and the dry run. Use fresh output paths and the same verified player within each pair.
 
 ```sh
 Crossing/Tools/python.sh Crossing/Tools/watch.py --replay "$match" --sequence "$private/plan.json" --dry-run --output "$private/check" || exit 1
@@ -137,6 +140,7 @@ Pin the exact ordered `expected` labels before capture. Begin with one probe per
 * `seek` restores a position, including a rewind. `step` advances exactly one complete tick through the ordinary replay control. `switch` changes viewpoint at the same operation. `hold` preserves both. A local playback hold is independent of a native pause in the recording.
 * For a firing test, seek to the tick before the shot and step forward. Keep the same camera through the trigger. A step sizes new effects from the last settled lens before framing the new stop. Hold the discharge, then seek back to the same starting tick and operation and repeat the steps with new labels. Include the two shot labels and the hold in one `identical` group. A seek clears earlier effects and restarts particle emission. A hold preserves the visible particles, flash and tracer.
 * Use `home`, `overview`, `focus` with an actor, or `pose` with the six world values above. `subject` adds the first three values as an offset to the displayed actor. Use `privacy` groups such as `[["west","east","overview"]]` for paired stops. Include all sampled perspectives at that operation. Use `identical` groups for exact recovery and `motion` groups for additional forward transitions. A static step leaves motion unverified.
+* Naming an actor checks the contact and pose. For ordinary images use the standard Watch overlay and leave `draws` off. Expect `drawWitnesses.status` to be `unrequested`, zero installations and `tiers[shot].submitted` to be null. Use a separate player launch with top-level `"draws": true` for renderer callbacks. Isolation, LOD builds and scale sessions require this mode automatically. Each callback can change GPU Resident Drawer eligibility, including on pooled renderers in later shots. Treat the entire sequence as instrumented. Check the callback count, per-shot `drawTargets` and actual parts. Zero targets leaves submission unknown. Match against a separate ordinary capture before attributing an image to normal play. A hold or seat change cannot remove callbacks.
 * `isolate` accepts a distinctive renderer path fragment or `*` for a live industry, specialist or fleet assembly. Instanced crowds have no individual root. Natural levels and submitted transforms appear in `frames.jsonl`. An optional `region` and a required `guard` use integer pixel rectangles `[left,top,width,height]`. Projection uses indexed faces from recognized kit levels. Generated and deformed parts without matching native geometry stay unverified. Count changed pixels as evidence of a contribution, subject to depth, shadows and transparency. Inspect actual contact and appearance separately.
 * When comparing West and East at one operation, add a `privacy` group with one shot per perspective. Include All once if present. A second look from West can be a separate shot outside that group. For example, use `"privacy": [["west","east"]]` even if `west-return` follows.
 * For a channel control, set `inspect` on the shot and include a top-level [inspection preset](Atlas/inspection/README.md) object as `inspection`. Match each case's `view` to the shot name. Begin and end with unchanged `final` cases, change one layer between them and append the labels `SHOT-inspect-CASE` to `expected`. Keep a fixed camera. Ordinary and through-inspection images have separate baselines.

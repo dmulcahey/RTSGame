@@ -40,6 +40,41 @@ class StopTests(unittest.TestCase):
     def ready(self, spec=None):
         return stops.prepare(spec or self.spec, self.source)
 
+    def test_actor_identity_does_not_attach_draw_callbacks(self):
+        # A callback can exclude the renderer from the resident drawer and
+        # change later shots. Keep this cheap contract check at plan creation
+        # and readback. Revisit if the engine offers passive draw observations.
+        named = {k:v for k,v in self.shot.items() if k not in ('isolate','guard')}
+        spec = dict(version=1, shots=[named], expected=['west'])
+        self.assertFalse(self.ready(spec)['draws'])
+        self.assertTrue(self.ready(dict(spec, draws=True))['draws'])
+        self.assertTrue(stops.prepare(spec, self.source, lod=True)['draws'])
+        self.assertTrue(self.ready()['draws'])
+        for v in (None, 0, 'false'):
+            with self.assertRaisesRegex(ValueError, 'boolean draws'):
+                self.ready(dict(spec, draws=v))
+        with self.assertRaisesRegex(ValueError, 'require draw witnesses'):
+            self.ready(dict(self.spec, draws=False))
+        with self.assertRaisesRegex(ValueError, 'require draw witnesses'):
+            stops.prepare(dict(spec, draws=False), self.source, lod=True)
+        clean = dict(name='first', actor=3, parts=[], drawTargets=-1, drawCallbacks=0)
+        later = dict(clean, name='later', actor=0)
+        self.assertEqual(stops.draw_witnesses([clean,later], False)['status'], 'unrequested')
+        contaminated = dict(later, drawCallbacks=1)
+        for row in (contaminated, dict(later, parts=[{}]), dict(later, drawTargets=1)):
+            with self.assertRaisesRegex(ValueError, 'unexpected draw witness'):
+                stops.draw_witnesses([clean,row], False)
+        armed = dict(clean, drawTargets=1, drawCallbacks=1, parts=[{}])
+        self.assertEqual(stops.draw_witnesses([armed,dict(contaminated,drawTargets=0)], True)['status'],
+                         'instrumented')
+        unbound = dict(clean, drawTargets=0)
+        self.assertEqual(stops.draw_witnesses([unbound], True)['status'], 'unavailable')
+        for bad in (unbound, dict(armed, drawCallbacks=3), dict(armed, actor=0)):
+            with self.assertRaisesRegex(ValueError, 'inconsistent draw witness'):
+                stops.draw_witnesses([armed,bad], True)
+        with self.assertRaisesRegex(ValueError, 'missing draw witness'):
+            stops.draw_witnesses([dict(clean, drawCallbacks=False)], False)
+
     def test_il2cpp_requires_one_complete_watch_backend(self):
         native = self.out/'Frameworks/GameAssembly.dylib'
         metadata = self.out/'Resources/Data/il2cpp_data/Metadata/global-metadata.dat'
@@ -246,7 +281,7 @@ class StopTests(unittest.TestCase):
         width, height = size
         plan = stops.prepare(self.spec, self.source, size)
         request, payload = stops.canonical(self.spec), stops.canonical(plan)
-        identity = dict(request=stops.sha(request), sequence=stops.sha(payload), source=self.source,
+        identity = dict(request=stops.sha(request), sequence=stops.sha(payload), source=self.source, lod=False,
                         inputs={'Assembly-CSharp.dll':'a'*64})
         (self.out/'case.json').write_bytes(stops.canonical(dict(graphics='native', configuration='fixed',
                                                               width=width, height=height)))
@@ -282,7 +317,7 @@ class StopTests(unittest.TestCase):
                      plan=identity['sequence'],sourceSha256=self.source,frameSha256=stops.sha(path.read_bytes()),
                      pixelsSha256=stops.sha(image.transpose(Image.Transpose.FLIP_TOP_BOTTOM).tobytes()),
                      tick=2,first=5,applied=6,last=7,pov=0,held=True,paused=True,audience=False,rate=30,
-                     seats=stops.participant_limits()[0], paired=True,
+                     seats=stops.participant_limits()[0], paired=True, drawTargets=1, drawCallbacks=1,
                      seconds=2/30,actor=3,kind='Base',seat=0,x=4,y=8,heading=0,subject=zero,through=1,
                      serial=1,cue=[1,0,0,0],events=[1],contacts=[3],owners=[0],sight=[2],frame=i,readback=i,rendered=3,
                      settled=2,authority='f'*64,packet='a'*64,sky='daylight',sun=1,key=dict(zero,w=1),
@@ -569,6 +604,40 @@ class StopTests(unittest.TestCase):
             log = other/'unity.log'
             log.write_text(log.read_text().replace(scene_log(stops.SIZE), scene_log(NATIVE)))
             with self.assertRaisesRegex(ValueError, 'scene resolution'):
+                stops.compare(self.out, other)
+
+    def test_isolation_requires_the_same_armed_assembly(self):
+        self.synthetic()
+        self.rows[1]['drawTargets'] = 0
+        with self.assertRaisesRegex(ValueError, 'drawTargets'):
+            self.check()
+
+    def test_draw_witnesses_must_match_at_each_stop(self):
+        # Same final installation count, identical pixels and no submitted
+        # geometry at the first stop. Only one side attached a callback there.
+        self.synthetic()
+        shot = {k:v for k,v in self.shot.items() if k not in ('isolate','guard')}
+        self.spec.update(draws=True, shots=[shot,dict(shot,name='west-restored',action='hold')],
+                         expected=['west','west-restored'])
+        request, payload = stops.canonical(self.spec), stops.canonical(self.ready())
+        (self.out/'request.json').write_bytes(request)
+        (self.out/'sequence.json').write_bytes(payload)
+        identity = self.out/'identity.json'
+        identity.write_bytes(stops.canonical(dict(json.loads(identity.read_bytes()),
+            request=stops.sha(request), sequence=stops.sha(payload))))
+        self.rows.pop(1)
+        (self.out/'west-absent.png').unlink()
+        self.rows[0].update(parts=[])
+        for row in self.rows:
+            row['plan']=stops.sha(payload)
+        watch.save_summary(self.out, self.check())
+        with tempfile.TemporaryDirectory() as root:
+            other = shutil.copytree(self.out, Path(root)/'other')
+            (other/'summary.json').unlink()
+            (other/'summary.sha256').unlink(missing_ok=True)
+            self.rows[0].update(drawTargets=0, drawCallbacks=0)
+            (other/'frames.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in self.rows))
+            with self.assertRaisesRegex(ValueError, 'drawTargets'):
                 stops.compare(self.out, other)
 
     def test_adaptation_can_reduce_the_scene_only_with_verified_gpu_pressure(self):

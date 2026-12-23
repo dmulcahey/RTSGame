@@ -496,6 +496,16 @@ class Comparisons(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "opposite"):
             pairs.compare(self.left, self.right, "mirror")
 
+    def test_timed_shot_rejects_callbacks_anywhere_in_the_sequence(self):
+        import watch_stops as stops
+        # The selected shot itself has no subject and no profiler.
+        armed = dict(name="earlier", actor=3, drawTargets=1, drawCallbacks=1, parts=[])
+        shot = dict(name="shot", actor=0, drawTargets=0, drawCallbacks=1, parts=[])
+        for report in (stops.draw_witnesses([armed,shot], True),
+                       stops.draw_witnesses([dict(shot,drawCallbacks=0)], True), None):
+            with self.subTest(witnesses=report), self.assertRaisesRegex(ValueError, 'without draw witnesses'):
+                pairs.window(self.root, "shot", dict(instrumented=False), shot, witnesses=report)
+
     def test_frame_window_rechecks_stamps_coverage_and_source_statistics(self):
         def data(n, value):
             return dict(n=n, median=value, p95=value, p99=value)
@@ -523,7 +533,8 @@ class Comparisons(unittest.TestCase):
                                gpuEvidence="Consistent" if i < 17 else "Missing")
                     row.update((changes or {}).get(i, {}))
                     writer.writerow(row)
-            return pairs.window(self.root, "shot", samples, obs)
+            return pairs.window(self.root, "shot", samples, obs,
+                                witnesses=dict(requested=False, installations=0, status="unrequested"))
         metrics, coverage, _ = rows()
         self.assertEqual(coverage["gpu"], [9, 10])
         self.assertEqual(metrics["gpu.p99"], 1)

@@ -134,7 +134,7 @@ def capture(folder, source, shot=None):
         key = row["name"] if shot is None else "shot"
         fixed["frames"][key] = pick(row, ("unity", "gpu", "quality", "audience", "rate", "seconds") +
                                     tuple(k for k in stops.POSITION if k != "authority") +
-                                    stops.CAMERA + stops.LIGHT + stops.SUBJECT + ("cue",))
+                                    stops.CAMERA + stops.LIGHT + stops.SUBJECT + stops.DRAW + ("cue",))
         result[key + ".gameplay"] = pick(row, ("authority",) + stops.PRIVATE)
         require(row["gpu"] and row["quality"], "Missing graphics identity")
         result[key + ".pixels"] = row["pixelsSha256"]
@@ -216,8 +216,12 @@ def shot_samples(selected, after=0):
     return values, frequency, evidence
 
 
-def window(folder, label, sample, observation):
+def window(folder, label, sample, observation, *, witnesses):
     """Recompute the selected window. A derived JSON statistic alone cannot prove a shift."""
+    # A callback attached at an earlier stop can still change this render.
+    # The profiler flag describes a different instrument.
+    require(witnesses == dict(requested=False, installations=0, status='unrequested'),
+            "Timing requires a sequence without draw witnesses")
     selected, after = [], 0
     with (folder / "samples.csv").open(encoding="utf-8-sig", newline="") as f:
         reader = csv.DictReader(f)
@@ -319,7 +323,7 @@ def probe(path, data, label):
                 and not any(config[k] for k in ("profile", "visible", "natural", "development"))
                 and config["timed"] == sample["window"] and config["warm"] == sample["warmup"],
                 "Instrumented or incompatible hold")
-        metrics, coverage, times = window(folder, label, sample, observation)
+        metrics, coverage, times = window(folder, label, sample, observation, witnesses=record["drawWitnesses"])
         fixed["cpuHz"] = sample["cpuHz"]
         log = read(path.parent / (data["name"] + ".log")).decode(errors="replace")
         job, = (json.loads(line.removeprefix("MERIDIAN_JOB ")) for line in log.splitlines()

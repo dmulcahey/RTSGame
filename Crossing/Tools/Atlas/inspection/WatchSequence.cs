@@ -66,7 +66,7 @@ namespace Crossing
         [Serializable] private sealed class StopPlan
         {
             public string sourceSha256 = "";
-            public bool staged = false, paired = false;
+            public bool staged = false, paired = false, draws = false;
             public int seats = 0;
             public StopShot[] shots = Array.Empty<StopShot>();
             public StopGroup[] privacy = Array.Empty<StopGroup>();
@@ -108,6 +108,7 @@ namespace Crossing
             public int tick, applied, first, last, pov, actor, seat, x, y, heading, serial, through,
                 frame, readback, rendered, settled, focus, rate = Duel.Rate;
             public bool audience, paused, held, paired;
+            public int drawTargets, drawCallbacks;
             public int seats;
             public float distance, fov, near, far, seconds, sun, channel, environment;
             public Vector3 eye, centre, subject;
@@ -136,6 +137,7 @@ namespace Crossing
             private readonly Dictionary<Renderer, AtlasDrawWitness> probes = new();
             private readonly Dictionary<Renderer, (string group, int tier)> tiers = new();
             private readonly Dictionary<Renderer, bool> saved = new();
+            internal int Targets => probes.Count;
             internal StopAssembly(Transform root, Camera lens)
             {
                 this.root = root;
@@ -417,6 +419,8 @@ namespace Crossing
             var positions = new Dictionary<(int, int), HashSet<int>>();
             foreach (var shot in plan.shots)
             {
+                if (!plan.draws && (shot.isolate.Length != 0 || shot.generation != 0))
+                    throw new InvalidDataException("Isolation and scale sessions require draw witnesses.");
                 if (!player.CanObserve(shot.pov) ||
                     shot.actor != 0 && (uint)shot.owner >= (uint)player.SeatCount)
                     throw new InvalidDataException("Unavailable viewpoint or subject owner.");
@@ -558,7 +562,9 @@ namespace Crossing
                     RidgeFleetView.Afloat(actor.Kind) ? StopReader<RidgeFleetView>(field, "fleet").StopRoot(actor) :
                     RidgeDesigns.Added(actor.Kind) ? StopReader<RidgeSpecialistView>(field, "specialists").StopRoot(actor) :
                     industry.StopRoot(actor);
-                var assembly = root == null ? null : new StopAssembly(root, lens);
+                // A named contact is an identity and pose check. Never attach
+                // renderer callbacks to a normal sequence, even for one stop.
+                var assembly = root == null || !plan.draws ? null : new StopAssembly(root, lens);
                 if (shot.isolate.Length > 0 && assembly == null)
                     throw new InvalidDataException("No live assembly for isolation " + shot.name);
 
@@ -622,6 +628,8 @@ namespace Crossing
                         channel = Shader.GetGlobalFloat("_AtlasChannel"),
                         environment = Shader.GetGlobalFloat("_AtlasEnvironment"),
                         fit = session?.Capture(field, report, actor!),
+                        drawTargets = plan.draws ? assembly?.Targets ?? 0 : -1,
+                        drawCallbacks = AtlasDrawWitness.Installations,
                         parts = assembly?.Submitted() ?? Array.Empty<StopPart>()
                     };
                     if (actor != null)

@@ -16,6 +16,7 @@ POSITION = ('sourceSha256', 'tick', 'first', 'applied', 'last', 'pov', 'seats', 
 PRIVATE = ('packet', 'serial', 'through', 'contacts', 'owners', 'sight', 'events')
 LIGHT = ('sky', 'sun', 'key', 'channel', 'environment')
 SUBJECT = ('actor', 'kind', 'seat', 'x', 'y', 'heading', 'subject')
+DRAW = ('drawTargets', 'drawCallbacks')
 
 
 class Inconclusive(ValueError):
@@ -171,14 +172,15 @@ def rectangle(box, size=SIZE):
     return x >= 0 and y >= 0 and w > 0 and h > 0 and x+w <= size[0] and y+h <= size[1]
 
 
-def prepare(request, source, size=SIZE):
+def prepare(request, source, size=SIZE, *, lod=False):
     """Resolve SUITE cursor positions. Expected labels are independently pinned by the caller."""
     require(type(request.get('version')) is int and request['version'] == 1, 'Unsupported sequence version')
     size = resolution(size)
     require(size == SIZE or not {'session','inspection'}.intersection(request),
             'Use the reference resolution for scale sessions and Atlas inspection presets')
-    require(not set(request)-{'version', 'shots', 'expected', 'privacy', 'identical', 'motion', 'inspection', 'session'},
+    require(not set(request)-{'version', 'shots', 'expected', 'privacy', 'identical', 'motion', 'inspection', 'session', 'draws'},
             'Unknown sequence option')
+    require(type(request.get('draws', False)) is bool, 'Expected a boolean draws option')
     cases = request.get('inspection', {}).get('cases', [])
     shots, labels, presets = [], [], {}
     levels = channels()
@@ -307,7 +309,14 @@ def prepare(request, source, size=SIZE):
                 require(set(seats) == positions[position], 'Missing perspective in privacy group')
                 required.discard(position)
     require(not required, 'Missing privacy group for shared replay positions')
-    plan = dict(sourceSha256=source, shots=shots, requestSha256=sha(canonical(request)), resolution=list(size))
+    # OnWillRenderObject changes GPU Resident Drawer eligibility for the
+    # remaining lifetime of the renderer. Choose once for the entire process.
+    required = lod or 'session' in request or any(s['isolate'] for s in shots)
+    draws = request.get('draws', required)
+    require(draws or not required, 'Isolation, LOD and scale sessions require draw witnesses')
+    require(not draws or any(s['actor'] for s in shots), 'Draw witnesses require a named actor')
+    plan = dict(sourceSha256=source, shots=shots, requestSha256=sha(canonical(request)), resolution=list(size),
+                draws=draws)
     if roster is not None:
         plan['seats'], plan['paired'] = roster
     if request.get('privacy'):
@@ -377,7 +386,7 @@ def bind(folder, request_path, source, player, root, player_hash):
     spec = json.loads(request, object_pairs_hook=unique)
     size = requested_size(folder)
     require(size == SIZE or not lod, 'Use the reference resolution for the LOD inspection overlay')
-    plan = prepare(spec, source, size)
+    plan = prepare(spec, source, size, lod=lod)
     (folder/'request.json').write_bytes(request)
     (folder/'sequence.json').write_bytes(canonical(plan))
     if 'inspection' in spec:
@@ -397,7 +406,7 @@ def bind(folder, request_path, source, player, root, player_hash):
                 sha(read(scale_session.SOURCE)) == spec['session']['revision'], 'Wrong scale build or revision')
         inputs += [Path(scale_session.__file__), scale_session.SEAL]
     inputs += backend_inputs(player.parents[1])
-    identity = dict(player=player_hash, inputs={p.name:sha(read(p)) for p in inputs},
+    identity = dict(player=player_hash, lod=lod, inputs={p.name:sha(read(p)) for p in inputs},
                     numpy=numpy.__version__, pillow=PIL.__version__, request=sha(request),
                     sequence=sha(canonical(plan)), source=source)
     (folder/'identity.json').write_bytes(canonical(identity))
@@ -609,14 +618,34 @@ def parts(row):
     return [{k:v for k,v in p.items() if k != 'draw'} for p in row['parts']]
 
 
+def draw_witnesses(records, requested):
+    """Count actual callbacks separately from reported parts and camera subjects."""
+    installed = 0
+    for row in records:
+        name = row['name']
+        require(integers(row, DRAW), f'{name} missing draw witness evidence')
+        targets, total = row['drawTargets'], row['drawCallbacks']
+        if not requested:
+            require(targets == -1 and not total and not row['parts'],
+                    f'{name} unexpected draw witness in ordinary sequence')
+        else:
+            require(0 <= len(row['parts']) <= targets and (row['actor'] or not targets)
+                    and installed <= total <= installed + targets and (not targets or total),
+                    f'{name} inconsistent draw witness evidence')
+        installed = total
+    return dict(requested=requested, installations=installed,
+                status=('instrumented' if installed else 'unavailable') if requested else 'unrequested')
+
+
 def bound(folder, source, plan=None):
     """Validate a retained request and the exact player instructions without decoding images."""
     from workspace import unique
     raw = read(folder/'request.json')
     spec = json.loads(raw, object_pairs_hook=unique)
-    expected = prepare(spec, source, requested_size(folder))
     encoded = read(folder/'sequence.json')
     identity = json.loads(read(folder/'identity.json'))
+    require(type(identity.get('lod')) is bool, 'Missing LOD overlay identity')
+    expected = prepare(spec, source, requested_size(folder), lod=identity['lod'])
     require((plan is None or plan == expected) and encoded == canonical(expected) and
             identity['request'] == sha(raw) and identity['sequence'] == sha(encoded)
             and identity['source'] == source, 'Changed capture inputs')
@@ -716,6 +745,7 @@ def verify(folder, source, plan=None):
         logged = re.findall(r'^ATLASINSPECT (\S+) frame=(\d+) .* case=(\{.*\})$',log,re.M)
         require(len(logged) == len(pres), 'Missing or duplicate inspection result')
         observed = {label:(int(frame),json.loads(c)) for label,frame,c in logged}
+    witnesses = draw_witnesses(records, expected['draws'])
     coverage, positions, tiers, disclosures = {}, {}, {}, {}
     for shot,item in zip(expected['shots'], spec['shots']):
         name = shot['name']
@@ -730,6 +760,9 @@ def verify(folder, source, plan=None):
         for label in group:
             r = rows[label]
             check_row(r, shot, item, identity['sequence'], source, size)
+            # Suppression, restoration and channel controls share the same
+            # assembly. A lost root cannot stand in for an omitted draw.
+            match(rows[name],r,DRAW)
             match(records[0],r,('build','unity','gpu','quality','board','seats','paired'))
             if 'seats' in expected:
                 require((r['seats'], r['paired']) == (expected['seats'], expected['paired']),
@@ -757,7 +790,7 @@ def verify(folder, source, plan=None):
             match(before,rows[inspected_names[-1]], LIGHT+('pixelsSha256',))
             require(any(before['pixelsSha256'] != rows[n]['pixelsSha256'] for n in inspected_names[1:-1]),
                     f'{name} no response in inspection', Inconclusive)
-        tiers[name] = dict(submitted=len(rows[name]['parts']), levels=sorted({
+        tiers[name] = dict(submitted=len(rows[name]['parts']) if rows[name]['drawTargets'] > 0 else None, levels=sorted({
             (p['group'],p['tier']) for p in rows[name]['parts'] if p['group']}))
     for group in spec.get('privacy',[]):
         check_privacy(group, rows)
@@ -794,7 +827,8 @@ def verify(folder, source, plan=None):
                 features=features, resolution=list(size), **scenes,
                 sequence=identity['sequence'], source=source,
                 metadata=sha(read(folder/'frames.jsonl')), frames=len(rows), positions=len(positions),
-                uniqueImages=len({r['pixelsSha256'] for r in records}), coverage=coverage, tiers=tiers)
+                uniqueImages=len({r['pixelsSha256'] for r in records}), coverage=coverage, tiers=tiers,
+                drawWitnesses=witnesses)
 
 
 def batch_receipt(root, optional=False):
@@ -901,6 +935,7 @@ def compare(previous, folder, verified=None):
     # The launcher passes the just-verified result. Standalone callers must
     # also decode both sides and check every descriptor and readback.
     candidate = verified if verified is not None else verify(folder, result['source'])
+    require(candidate['drawWitnesses'] == result['drawWitnesses'], 'Different draw witness activation', Inconclusive)
     require(candidate['resolution'] == result['resolution'], 'Different Watch replay resolution', Inconclusive)
     require(candidate['scenes'] == result['scenes'], 'Different Watch internal scene resolutions', Inconclusive)
     require(feature_evidence.fixed(result['features']) == feature_evidence.fixed(candidate['features']),
@@ -909,6 +944,6 @@ def compare(previous, folder, verified=None):
     a,b = frames(previous, result), frames(folder, candidate)
     require(len(a) == len(b), 'Different numbers of frames')
     for old,new in zip(a,b):
-        match(old,new,('name','build')+POSITION+PRIVATE+CAMERA+LIGHT+SUBJECT+('cue','pixelsSha256'))
+        match(old,new,('name','build')+POSITION+PRIVATE+CAMERA+LIGHT+SUBJECT+DRAW+('cue','pixelsSha256'))
         require(parts(old) == parts(new), f"{old['name']} submitted parts differ", Inconclusive)
     return dict(matched=len(a), baseline=result['metadata'], binding=result['binding'])
