@@ -388,7 +388,7 @@ def _pressure(data, resource, active):
         return 'GPU pressure or unavailable GPU counters'
 
 
-def _finish(state, job, elapsed, result):
+def _finish(state, job, elapsed, result, scenario=None):
     """Compare completed batches only during sustained demand for this class."""
     name = job['resource']
     if name in EXCLUSIVE or job.get('trial'):
@@ -404,18 +404,29 @@ def _finish(state, job, elapsed, result):
     if not busy or result:
         history.pop('batch', None)
         history.pop('baseline', None)
+        history.pop('commands', None)
+        history.pop('baseline_commands', None)
         if not result and history.get('reduction'):
             history['reduction'] -= 1
     else:
         batch = history.setdefault('batch', [now - elapsed, 0])
+        # A long match can follow cheap cursor reads on a healthy host.
+        # Compare the same set of commands, including multiplicity, even
+        # when independent checks finish in a different order.
+        commands = history.setdefault('commands', [])
+        if len(commands) != batch[1]:
+            commands.clear()
+        commands.append(scenario or '')
         batch[1] += 1
         if batch[1] >= 4:
             rate = 60 * batch[1] / max(.001, now - batch[0])
-            if rate < .75 * history.get('baseline', rate):
+            commands.sort()
+            comparable = len(commands) == batch[1] and commands == history.get('baseline_commands')
+            if comparable and rate < .75 * history.get('baseline', rate):
                 history['reduction'] = min(4, history.get('reduction', 0) + 1)
             elif history.get('reduction'):
                 history['reduction'] -= 1
-            history.update(baseline=rate, batch=[now, 0])
+            history.update(baseline=rate, baseline_commands=commands, batch=[now, 0], commands=[])
     return len(times)
 
 
@@ -696,7 +707,8 @@ def _slot(resource, wait, project, trial=None, experiment=None):
                 try:
                     with _registry() as state:
                         if begin is not None:
-                            receipt['per_min'] = _finish(state, job, receipt['run_s'], receipt['result'])
+                            receipt['per_min'] = _finish(state, job, receipt['run_s'], receipt['result'],
+                                                         receipt.get('scenario'))
                         state['jobs'] = [item for item in state['jobs'] if item['lease'] != job['lease']]
                         if resource == 'calibration' and not enrolled:
                             state['calibrations'] = [p for p in state.get('calibrations', [])

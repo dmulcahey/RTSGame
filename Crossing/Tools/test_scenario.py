@@ -240,6 +240,19 @@ class Batches(unittest.TestCase):
         self.assertIn("no passing assertions", result["error"])
         self.assertNotEqual(result["status"], 0)
 
+    def test_feedback_distinguishes_work_without_logging_private_arguments(self):
+        def issue(args):
+            lease = {"resource": "native"}
+            with patch.object(scenario.isolation, "slot", return_value=nullcontext(lease)), \
+                    patch.object(scenario.runner, "command", return_value=subprocess.CompletedProcess([], 0)):
+                scenario.invoke("Checks.dll", args, False, project=self.root)
+            self.assertNotIn("private", json.dumps(lease))
+            return lease["scenario"]
+        replay = ["replay", "private.rcm", "--at", "17"]
+        self.assertEqual(issue(replay), issue(replay))
+        self.assertNotEqual(issue(replay), issue(replay[:-1] + ["19"]))
+        self.assertNotEqual(issue(["suite", "M"]), issue(["suite", "N"]))
+
     def test_inherited_measurement_has_one_queue_and_nested_execution_window(self):
         for args, wait in (({}, 600), (dict(wait=2700), 2700)):
             timing = {}

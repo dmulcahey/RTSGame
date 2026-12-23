@@ -36,6 +36,8 @@ Leave Epic Games Launcher open for functional checks. The scheduler accepts the 
 
 The scheduler samples CPU activity, free memory, compression, swap growth, disk activity and GPU load on demand. A busy host or a sustained decline in completed work reduces new admissions while active jobs finish. It restores capacity after recovery. Missing GPU telemetry limits sharing. Missing essential counters or process inspection can prevent a launch. Use a process with permission to see the job tree. Keep the Editor licence and offline package cache available.
 
+The scheduler compares scenario completion rates only when each command and its arguments occur the same number of times, regardless of completion order. A long match following short replay queries can change the rate on a healthy Mac. The scheduler stores a digest per command. Use the sealed batch receipt to check input bytes and results. Pressure limits and exclusive measurements apply to every mix.
+
 Within a functional class the first eligible project has priority. A preflight blocked by its own queued or active Editor leaves workers available to independent projects. Its budget stays reserved and its original place takes effect as soon as the project is available. Keep a single project’s import, preflight and tests in dependency order. Prefer the existing launchers, which stage those operations automatically.
 
 ## Run and diagnose

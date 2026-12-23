@@ -134,6 +134,10 @@ def invoke(dll, args, native, timeout=3600, wait=submissions.DEFAULT_WAIT, *, pr
     lease = {}
     try:
         with isolation.slot("native", wait, project=project) as lease:
+            if lease:
+                # Group comparable completions without logging private paths.
+                # The batch receipt separately checks all input bytes.
+                lease["scenario"] = fingerprint(args)
             # An exclusive comparison owns the queue receipt for the entire
             # batch. Keep the nested execution window without charging it again.
             if timing is not None and not lease:

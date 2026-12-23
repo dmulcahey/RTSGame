@@ -1015,6 +1015,38 @@ class Isolation(unittest.TestCase):
                 isolation._finish(state, task, 1, 0)
             self.assertEqual(state['rates']['native']['reduction'], 0)
 
+    def test_compare_only_like_scenario_completions(self):
+        # A short query waited behind a full network match, then the mixed
+        # queue was throttled again. Exercise real feedback with a synthetic
+        # clock. Revisit if batch width or scheduling policy changes.
+        job = dict(resource='native', pid=1)
+        state = {'jobs': [job, dict(job, pid=2)]}
+        now = 0
+        def complete(kinds, seconds):
+            nonlocal now
+            for key in kinds:
+                now += seconds
+                with mock.patch.object(isolation.time, 'monotonic', return_value=now):
+                    isolation._finish(state, job, seconds, 0, key)
+            return state['rates']['native'].get('reduction', 0)
+
+        self.assertEqual(complete('aaaa', 1), 0)
+        self.assertEqual(complete('aabb', 8), 0)
+        # The same operations completed out of order still count as a
+        # comparable batch. A real slowdown must reduce new admissions.
+        self.assertEqual(complete('abab', 16), 1)
+        self.assertEqual(complete('baba', 8), 0)
+        self.assertEqual(complete('abbb', 64), 0)
+        self.assertEqual(complete('bbbb', 1), 0)
+        self.assertEqual(complete('bbbb', 2), 1)
+        self.assertEqual(complete('cccc', 6), 0)
+        # The shared queue can contain earlier completions with no
+        # command identity. Wait for two complete comparable batches.
+        state['rates']['native'] = {'batch': [now, 3], 'baseline': 60}
+        self.assertEqual(complete('c', 8), 0)
+        self.assertEqual(complete('cccc', 16), 0)
+        self.assertEqual(complete('cccc', 32), 1)
+
     def test_live_pressure_blocks_and_degraded_scope(self):
         for key, bad in [('cpu_busy_pct', 98), ('memory_free_pct', 8), ('disk_busy_pct', 98),
                          ('compressed_growth_mib_s', 400), ('swap_growth_mib_s', 64),
