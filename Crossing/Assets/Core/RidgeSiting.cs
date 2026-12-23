@@ -191,7 +191,7 @@ namespace Crossing
             ref RidgeSite? checkedSite,out bool sharedBlock,int heading=0)
         {
             sharedBlock=true;
-            if((uint)heading>=3600 || heading!=0 && !v.Layout.WorldScale || !v.Layout.Contains(x,y))
+            if(!DirectiveCodec.Bearing(heading) || heading!=0 && !v.Layout.WorldScale || !v.Layout.Contains(x,y))
                 return "Position or heading outside this map.";
             var site=checkedSite ?? Site(v.Layout,0,v.Seat,kind,x,y,heading,v.BankOf(v.Seat));
             sharedBlock=!checkedSite.HasValue && !ForPlacement(v,site).Fits(site);

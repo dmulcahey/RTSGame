@@ -5,16 +5,55 @@ using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
+    // Integer command bearings are tenths of a degree. They are independent
+    // of the survey and effective hull size. Only the axes can be shared.
+    public static class RidgeHeading
+    {
+        public const int Turn=3600, HalfTurn=Turn/2, QuarterTurn=Turn/4;
+
+        internal static bool SameAxis(int a,int b) => a%HalfTurn==b%HalfTurn;
+
+        internal readonly struct Basis
+        {
+            internal readonly double Cos,Sin,SiteCos,SiteSin;
+
+            internal Basis(int heading)
+            {
+                double angle=heading*(Math.PI/HalfTurn);
+                Cos=Math.Cos(angle);
+                Sin=Math.Sin(angle);
+                // Sites and piers snap their axes. Sweeps and deck clipping
+                // use the full projection, including before outward rounding.
+                SiteCos=Math.Round(Cos,10);
+                SiteSin=Math.Round(Sin,10);
+            }
+        }
+
+        private static readonly Basis[] axes=Build();
+        private static Basis[] Build()
+        {
+            var rows=new Basis[Turn];
+            for(int i=0;i<rows.Length;i++) rows[i]=new Basis(i);
+            return rows;
+        }
+
+        internal static ref readonly Basis At(int heading)
+        {
+            if(!DirectiveCodec.Bearing(heading)) throw new ArgumentOutOfRangeException(nameof(heading));
+            return ref axes[heading];
+        }
+    }
+
     public static partial class RidgeConvoy
     {
         internal static int Bearing(double dx,double dy) =>
-            ((int)Math.Round(Math.Atan2(dx,-dy)*(1800/Math.PI))+3600)%3600;
+            ((int)Math.Round(Math.Atan2(dx,-dy)*(RidgeHeading.HalfTurn/Math.PI))+RidgeHeading.Turn)%RidgeHeading.Turn;
 
         // A stationary assembly only occupies its actual plan. Keep the
         // heading-free Fits query for places where a chassis must turn.
         public static bool Fits(RidgeMap map,Hull kind,int x,int y,int heading)
         {
-            if ((uint)heading>=3600 || !map.Contains(x,y)) return false;
+            if (!DirectiveCodec.Bearing(heading) || !map.Contains(x,y)) return false;
             if (!map.WorldScale || !Large(kind)) return Fits(map,kind,x,y);
             return map.BodyClear(new RidgeSite(true,0,0,kind,x,y,heading,map.Scale),x,y,x,y);
         }
@@ -26,9 +65,10 @@ namespace Crossing
             RidgeScaleSnapshot? scale=null)
         {
             var size=(scale??RidgeScale.Default).Site(kind);
-            double dx=tx-x,dy=ty-y,a=heading*(Math.PI/1800);
-            double across=Math.Abs(dx*Math.Cos(a)+dy*Math.Sin(a));
-            double along=Math.Abs(dy*Math.Cos(a)-dx*Math.Sin(a));
+            ref readonly var axis=ref RidgeHeading.At(heading);
+            double dx=tx-x,dy=ty-y;
+            double across=Math.Abs(dx*axis.Cos+dy*axis.Sin);
+            double along=Math.Abs(dy*axis.Cos-dx*axis.Sin);
             return new RidgeSite(0,0,kind,(int)Math.Round((x+tx)*.5),(int)Math.Round((y+ty)*.5),
                 Half(size.Width)+(int)Math.Ceiling(across*.5),
                 Half(size.Depth)+(int)Math.Ceiling(along*.5),heading,true,scale);
@@ -39,7 +79,7 @@ namespace Crossing
             if (x==tx && y==ty)
                 return heading>=0 && Fits(map,kind,(int)Math.Round(x),(int)Math.Round(y),heading);
             int line=Bearing(tx-x,ty-y);
-            if (heading>=0 && heading%1800!=line%1800 && !map.TurnClear(kind,x,y,x,y)) return false;
+            if (heading>=0 && !RidgeHeading.SameAxis(heading,line) && !map.TurnClear(kind,x,y,x,y)) return false;
             var sweep=SweepBody(kind,x,y,tx,ty,line,map.Scale);
             return map.BodyClear(sweep,x,y,tx,ty);
         }
@@ -113,9 +153,7 @@ namespace Crossing
         {
             if (swept.X<OriginX-Margin+swept.HalfX || swept.X>OriginX+Margin-swept.HalfX ||
                 swept.Y<Top+swept.HalfY || swept.Y>Bottom-swept.HalfY || !SiteObstaclesClear(swept)) return false;
-            if (Coast!=null && swept.Y-swept.HalfY<=Coast.Bottom)
-                foreach (var water in Coast.WaterBoxes)
-                    if (swept.OverlapsBox(water.L,water.T,water.R,water.B)) return false;
+            if (Coast is RidgeCoast coast && swept.Y-swept.HalfY<=coast.Bottom && coast.OverlapsWater(swept)) return false;
             if (FreeSpans)
             {
                 var size=Scale.Site(swept.Kind);
@@ -147,7 +185,7 @@ namespace Crossing
             bool truck=RidgeConvoy.Large(mover.Kind);
             if (!truck && !RidgeConvoy.Large(other.Kind)) return false;
             if (truck && (x!=mover.X || y!=mover.Y) &&
-                RidgeConvoy.Bearing(x-mover.X,y-mover.Y)%1800!=TravelHeading(mover)%1800) return false;
+                !RidgeHeading.SameAxis(RidgeConvoy.Bearing(x-mover.X,y-mover.Y),TravelHeading(mover))) return false;
             if (truck)
             {
                 var body=RidgeConvoy.SweepBody(mover.Kind,mover.X,mover.Y,x,y,TravelHeading(mover),Scale);

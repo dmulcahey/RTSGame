@@ -71,7 +71,7 @@ namespace Crossing
         {
             if(!view.Layout.WorldScale || !RidgeDesigns.Landmark(kind) || order.Action!=Maneuver.Train ||
                 order.X!=(int)kind || order.Y!=0 || order.Unit!=producer.Id || Product(producer.Kind)!=kind ||
-                (uint)order.Heading>=3600 || !view.Layout.Contains(order.X2,order.Y2))
+                !DirectiveCodec.Bearing(order.Heading) || !view.Layout.Contains(order.X2,order.Y2))
                 return "Choose an assembly point on the survey.";
             var body=new RidgeSite(true,producer.Id,producer.Seat,kind,order.X2,order.Y2,order.Heading,view.Layout.Scale);
             if(!Reaches(new RidgeSite(producer),body)) return "Choose a point within reach of this producer.";

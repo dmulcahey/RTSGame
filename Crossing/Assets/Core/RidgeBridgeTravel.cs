@@ -89,10 +89,15 @@ namespace Crossing
         public bool RiverClear(double x,double y,double tx,double ty,int halfX=0,int halfY=0,int heading=-1)
         {
             if(!FreeSpans) return true;
-            if(halfX<0 || halfY<0 || heading< -1 || heading>=3600) return false;
+            if(halfX<0 || halfY<0 || heading< -1 || heading>=RidgeHeading.Turn) return false;
             bool turning=heading<0 && halfX==halfY;
-            double angle=heading>0 ? heading*(Math.PI/1800) : 0;
-            double c=angle==0 ? 1 : Math.Cos(angle),s=angle==0 ? 0 : Math.Sin(angle);
+            double c=1,s=0;
+            if(heading>0)
+            {
+                ref readonly var axis=ref RidgeHeading.At(heading);
+                c=axis.Cos;
+                s=axis.Sin;
+            }
             double ex=Math.Abs(c)*halfX+Math.Abs(s)*halfY;
             double ey=Math.Abs(c)*halfY+Math.Abs(s)*halfX;
             if(BeyondRiver(x,tx,ex)) return true;

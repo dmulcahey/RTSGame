@@ -135,7 +135,7 @@ namespace Crossing
             if(k.Phase!=SitePhase.Cold && (!shop || k.Phase!=SitePhase.Moving)) return false;
             int x=order.X,y=order.Y;
             var known=TravelFor(seat);
-            if((uint)order.Heading>=3600 || !known.Contains(x,y)) return false;
+            if(!DirectiveCodec.Bearing(order.Heading) || !known.Contains(x,y)) return false;
             var lot=CampusReport.Proposed(seat,sides[seat],x,y,false,layout.WorldScale,order.Heading,Scale);
             if(known.WorldScale && Config.Fog) known=RidgeSiting.ForPlacement(new RuleQuery(this,seat),lot);
             if(!CampusReport.Fits(known,lot,sides[seat],false) || !layout.WorldScale && !WorksClear(lot,order.Unit,true)) return false;
@@ -239,12 +239,13 @@ namespace Crossing
         private bool TurnShop(int seat,ref int distance)
         {
             ref var k=ref works[seat];
-            int turn=(k.TargetHeading-k.Heading+5400)%3600-1800;
-            int cost=(int)Math.Ceiling(RidgeScale.Sweep(Scale.Get("FS-Travelling"))*Math.PI/1800);
+            int turn=(k.TargetHeading-k.Heading+RidgeHeading.Turn+RidgeHeading.HalfTurn)
+                %RidgeHeading.Turn-RidgeHeading.HalfTurn;
+            int cost=(int)Math.Ceiling(RidgeScale.Sweep(Scale.Get("FS-Travelling"))*Math.PI/RidgeHeading.HalfTurn);
             while(turn!=0)
             {
                 if(distance<cost) { driveCarry[seat]+=distance*Rate;return false; }
-                int step=Math.Sign(turn),next=(k.Heading+step+3600)%3600;
+                int step=Math.Sign(turn),next=(k.Heading+step+RidgeHeading.Turn)%RidgeHeading.Turn;
                 var body=CampusReport.Proposed(seat,Side.FarShore,k.X,k.Y,false,true,next,Scale);
                 if(!CampusReport.GroundFits(CurrentPassages,body) || !WorksClear(body) ||
                     PadReserved(body) || MeetsActiveBridge(body))

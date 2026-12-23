@@ -7,12 +7,67 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        // A rounded site axis can lose a millimetre of swept clearance.
+        // Exhaust the wire domain with the original scalar expressions. The
+        // second pass reads the same rows in reverse after a profile change.
+        private static void HeadingChecks(RidgeMap map)
+        {
+            const int turn=360*10;
+            const Hull kind=Hull.Thimble;
+            var size=map.Scale.Site(kind);
+            static bool Same(double a,double b) =>
+                BitConverter.DoubleToInt64Bits(a)==BitConverter.DoubleToInt64Bits(b);
+            void Compare(RidgeScaleSnapshot profile,bool reverse)
+            {
+                var shape=profile.Site(kind);
+                for(int i=0;i<turn;i++)
+                {
+                    int heading=reverse ? turn-1-i : i;
+                    double angle=heading*(Math.PI/(turn/2));
+                    double c=Math.Cos(angle),s=Math.Sin(angle),rc=Math.Round(c,10),rs=Math.Round(s,10);
+                    ref readonly var axis=ref RidgeHeading.At(heading);
+                    Require(DirectiveCodec.Bearing(heading) && Same(c,axis.Cos) && Same(s,axis.Sin) &&
+                        Same(rc,axis.SiteCos) && Same(rs,axis.SiteSin),"Discrete heading basis changed");
+                    var site=new RidgeSite(true,1,0,kind,0,0,heading,profile);
+                    Require(site.HalfX==Math.Ceiling(Math.Abs(rc)*shape.HalfX+Math.Abs(rs)*shape.HalfY) &&
+                        site.HalfY==Math.Ceiling(Math.Abs(rs)*shape.HalfX+Math.Abs(rc)*shape.HalfY),
+                        "Rotated footprint used the wrong profile or projection");
+                    var pier=new ShoreSite(0,0,1,0,0,true,heading,profile);
+                    Require(pier.Along(1,0)==rs && pier.Along(0,1)==-rc,
+                        "Pier should use the site basis");
+                    var sweep=RidgeConvoy.SweepBody(kind,0,0,shape.Depth,0,heading,profile);
+                    Require(sweep.LocalHalfX==RidgeConvoy.Half(shape.Width)+Math.Ceiling(Math.Abs(shape.Depth*c)*.5) &&
+                        sweep.LocalHalfY==RidgeConvoy.Half(shape.Depth)+Math.Ceiling(Math.Abs(shape.Depth*s)*.5),
+                        "Translation must project with the unrounded basis");
+                }
+            }
+            Compare(map.Scale,false);
+            Compare(map.Scale.With(new RidgeScaleEdit(size.Key,width:size.Width+2)),true);
+            var east=RidgeConvoy.SweepBody(kind,0,0,size.Depth,0,turn/4,map.Scale);
+            Require(east.LocalHalfX==RidgeConvoy.Half(size.Width)+1 &&
+                RidgeHeading.At(turn/4).SiteCos==0,"Snapping the raw cardinal cosine loses swept clearance");
+            var natural=new ShoreSite(0,0,-1,0,0,true);
+            Require(natural.Heading==3*turn/4 && natural.At(2,1)==(-2,-1),"Implicit shore direction");
+            Require(!default(RidgeSite).SameOccupancy(new RidgeSite(0,0,default,0,0,0,0)),
+                "Zero heading must retain an identity basis");
+            foreach(int heading in new[]{-1,turn})
+            {
+                Require(!DirectiveCodec.Bearing(heading) &&
+                    !RidgeConvoy.Fits(map,kind,OriginX,0,heading),"Invalid command heading accepted");
+                bool invalid=false;
+                try { RidgeConvoy.SweepBody(kind,0,0,1,0,heading); }
+                catch(ArgumentOutOfRangeException ex) when(ex.ParamName=="heading") { invalid=true; }
+                Require(invalid,"Invalid sweep heading accepted");
+            }
+        }
+
         // Pure geometry cases. No gameplay, fog, payments or deployment are
         // substituted here. The ordering and actor tests cover those layers.
         internal static void ScaleGeometryChecks()
         {
             const int x=OriginX+186000,y=-17500;
             var map=RidgeMap.Reference.AtScale().WithSites(Array.Empty<RidgeSite>());
+            HeadingChecks(map);
             var home=new RidgeSite(true,1,0,Hull.Base,x,y);
             var tower=new RidgeSite(true,2,0,Hull.Tower,x,y);
             var size=RidgeScale.Site(Hull.Base);

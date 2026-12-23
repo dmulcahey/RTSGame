@@ -864,7 +864,8 @@ namespace Crossing
                 // clearance. Back along the current axis until a turn fits.
                 // A diagonal approach cannot escape with a sideways step.
                 int heading=TravelHeading(u);
-                double a=heading*(Math.PI/1800),fx=Math.Sin(a),fy=-Math.Cos(a);
+                ref readonly var axis=ref RidgeHeading.At(heading);
+                double fx=axis.Sin,fy=-axis.Cos;
                 if(fx*dx+fy*dy<0) { fx=-fx; fy=-fy; }
                 double Reach(double offset,double component) => Math.Abs(component)<1e-8 ? double.PositiveInfinity :
                     (Math.Sign(component)*(gap+12)-offset)/component;
@@ -874,7 +875,7 @@ namespace Crossing
                 for(int i=0;i<=32;i++,run+=1)
                 {
                     int x=Round(u.X+fx*run),y=Round(u.Y+fy*run);
-                    if(RidgeConvoy.Bearing(x-u.X,y-u.Y)%1800!=heading%1800) continue;
+                    if(!RidgeHeading.SameAxis(RidgeConvoy.Bearing(x-u.X,y-u.Y),heading)) continue;
                     if(Walkable(u,x,y) && Conflict(u,x,y)==null) return (x,y);
                 }
                 return null;
@@ -1458,7 +1459,7 @@ namespace Crossing
                         int line=RidgeConvoy.Bearing(mx-x,my-y);
                         // Back out without flipping a long chassis in a
                         // passage that only has room for straight travel.
-                        if ((line+1800)%3600!=TravelHeading(u) ||
+                        if ((line+RidgeHeading.HalfTurn)%RidgeHeading.Turn!=TravelHeading(u) ||
                             CurrentPassages.TurnClear(u.Kind,x,y,x,y) && Conflict(u,x,y,false)==null)
                             SetHull(u,mx-x,my-y);
                         u.Heading=TravelHeading(u);

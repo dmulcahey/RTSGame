@@ -156,8 +156,110 @@ namespace Crossing
         // Independent closed-box oracle. A one-millimetre strip along a
         // rock, a last-cell corner or an island between two wet points can
         // change both sight and travel without moving the camera.
-        private static void ShoreIndexChecks(RidgeCoast sea)
+        private static void ShoreIndexChecks(RidgeCoast sea,RidgeCoast? prior=null)
         {
+            // Static survey only. Compare every closed tile directly with the
+            // original geometry, including the partial last row and column.
+            int pitch=1<<RidgeCoast.ShoreShift;
+            bool Valid(ReadOnlySpan<(int L,int T,int R,int B)> boxes,ReadOnlySpan<int> offsets,ReadOnlySpan<int> ids)
+            {
+                int cell=0,next=0;
+                for(int y=sea.Top;y<=sea.Bottom;y+=pitch)
+                for(int x=sea.Left;x<=sea.Right;x+=pitch)
+                {
+                    if(cell>=offsets.Length || offsets[cell++]!=next) return false;
+                    int r=Math.Min(sea.Right,x+pitch-1),b=Math.Min(sea.Bottom,y+pitch-1);
+                    for(int i=0;i<boxes.Length;i++)
+                    {
+                        var p=boxes[i];
+                        if(p.L<=r && p.R>=x && p.T<=b && p.B>=y &&
+                            (next>=ids.Length || ids[next++]!=i)) return false;
+                    }
+                }
+                return offsets.Length==cell+1 && offsets[cell]==next && next==ids.Length;
+            }
+            void Check(RidgeCoast.ShoreIndex index,ReadOnlySpan<(int L,int T,int R,int B)> boxes)
+            {
+                Require(Valid(boxes,index.Offsets,index.Ids),"Wrong shore ranges or source order");
+                Require(!index.Contains(sea.Left-1,sea.Top) && !index.Contains(sea.Right+1,sea.Bottom) &&
+                    !index.Contains(sea.Left,sea.Top-1) && !index.Contains(sea.Right,sea.Bottom+1) &&
+                    !index.Contains(int.MinValue,int.MaxValue),"Point outside the chart entered a shore tile");
+                bool last=false;
+                foreach(var box in boxes)
+                    if(box.L<=sea.Right && box.R>=sea.Right && box.T<=sea.Bottom && box.B>=sea.Bottom)
+                        last=true;
+                Require(index.Contains(sea.Right,sea.Bottom)==last,"Wrong final shore cell");
+                var bad=index.Offsets.ToArray();
+                bad[1]++;
+                Require(!Valid(boxes,bad,index.Ids),"Accepted a shifted range");
+                Require(!Valid(boxes,index.Offsets.Slice(0,bad.Length-1),index.Ids),"Accepted a missing terminal");
+                var seen=new bool[boxes.Length];
+                int visits=0;
+                foreach(int id in new RidgeCoast.ShoreIndex.Candidates(index,sea.Left,sea.Top,sea.Right,sea.Bottom))
+                {
+                    Require(!seen[id],"Repeated a multi-cell shore feature");
+                    seen[id]=true;
+                    visits++;
+                }
+                Require(visits==boxes.Length,"Incomplete shore scan");
+                visits=0;
+                for(int y=sea.Top;y<=sea.Bottom;y+=pitch)
+                for(int x=sea.Left;x<=sea.Right;x+=pitch)
+                    foreach(int id in new RidgeCoast.ShoreIndex.Candidates(index,x,y,x,y))
+                        Require(index.Ids[visits++]==id,"Wrong shore tile candidates");
+                Require(visits==index.Ids.Length && visits<(index.Offsets.Length-1)*boxes.Length,
+                    "Shore queries did not limit candidate work");
+            }
+            Check(sea.LandIndex,sea.Land);
+            Check(sea.WaterIndex,sea.WaterBoxes);
+            if(prior!=null)
+                Require(!Valid(sea.WaterBoxes,prior.WaterIndex.Offsets,prior.WaterIndex.Ids),
+                    "Accepted the previous survey's water ranges");
+
+            void Dry(int x,int y,int hx,int hy)
+            {
+                long l=(long)x-hx,r=(long)x+hx,t=(long)y-hy,b=(long)y+hy;
+                bool dry=hx>=0 && hy>=0 && l>=sea.Left && r<=sea.Right && t>=sea.Top && b<=MaxY;
+                foreach(var w in sea.WaterBoxes)
+                    if(l<=w.R && r>=w.L && t<=w.B && b>=w.T) { dry=false; break; }
+                Require(sea.Dry(x,y,hx,hy)==dry,"Closed water test or inland bound changed");
+            }
+            bool Overlap(int x,int y,int angle)
+            {
+                var site=new RidgeSite(0,0,Hull.Dock,x,y,Clearance,Clearance/2,angle,true);
+                bool hit=false;
+                foreach(var w in sea.WaterBoxes)
+                    if(site.OverlapsBox(w.L,w.T,w.R,w.B)) { hit=true; break; }
+                Require(sea.OverlapsWater(site)==hit,"Rotated water contact changed");
+                return hit;
+            }
+            Dry(sea.Right,MaxY,0,0);
+            Dry(sea.Right,MaxY+1,0,0);
+            Dry(OriginX,sea.Bottom,Clearance,Clearance);
+            Dry(OriginX,sea.Bottom,-1,0);
+            Dry(int.MinValue,0,int.MaxValue,0);
+            bool touch=false;
+            foreach(var w in sea.WaterBoxes)
+            {
+                int x=(w.L+w.R)/2,y=(w.T+w.B)/2;
+                if(!touch && w.T==sea.Top && w.B>w.T && w.R-w.L>4*Clearance)
+                {
+                    int edge=w.T-Clearance/2;
+                    int rotated=w.T-new RidgeSite(0,0,Hull.Dock,x,y,Clearance,Clearance/2,450,true).HalfY;
+                    touch=!Overlap(x,edge,0) && Overlap(x,edge+1,0) && !sea.Dry(x,w.T,0,0) &&
+                        !Overlap(x,rotated,450) && Overlap(x,rotated+1,450);
+                }
+                for(int d=-1;d<=1;d++)
+                {
+                    Dry(w.L+d,y,0,0); Dry(w.R+d,y,0,0);
+                    Dry(x,w.T+d,0,0); Dry(x,w.B+d,0,0);
+                    Dry(w.L-Clearance+d,y,Clearance,Clearance);
+                    Overlap(w.R+Clearance+d,y,0);
+                    Overlap(x,w.B+Clearance+d,450);
+                    Overlap(w.L+d,w.T+d,1327);
+                }
+            }
+            Require(touch,"Expected touching and one millimetre of overlap at the chart edge");
             bool Open(int l,int t,int r,int b)
             {
                 if(l<sea.Left || t<sea.Top || r>sea.Right || b>sea.Bottom) return false;
@@ -169,6 +271,10 @@ namespace Crossing
             {
                 bool wet=Open(x,y,x,y);
                 Require(sea.Wet(x,y)==wet && sea.OpenWater(x,y,x,y)==wet,"Shore point missed a closed edge");
+                int d=RidgeCoast.SoundingRange;
+                foreach(var p in sea.Land)
+                    d=Math.Min(d,Math.Max(Math.Max(p.L-x,x-p.R),Math.Max(p.T-y,y-p.B)));
+                Require(sea.Depth(x,y)==(wet ? RidgeCoast.Sounding(d) : 0),"Shore sounding missed a feature");
             }
             void Line(int l,int t,int r,int b)
             {
@@ -210,7 +316,7 @@ namespace Crossing
                 var old=origin.WithWilds();
                 var both=old.WithCoast();
                 foreach(var shape in new[]{both,both.WithFlanks(),both.WithBights()})
-                    ShoreIndexChecks(shape.Coast!);
+                    ShoreIndexChecks(shape.Coast!,shape==both ? null : both.Coast);
                 Require(old.BoardVersion==10 && old.Coast==null && origin.Coast==null &&
                     origin.WithCoast().Blueprint()==both.Blueprint() &&
                     old.Code!=both.Code && both.WithCoast()==both,"coast version drift");
@@ -231,6 +337,7 @@ namespace Crossing
                         saved.Islands.SequenceEqual(sea.Islands) && saved.Rocks.SequenceEqual(sea.Rocks) &&
                         saved.Shoals.SequenceEqual(sea.Shoals) && saved.Seams.SequenceEqual(sea.Seams),
                         m.Code+" changed shore on reopen");
+                    if(expanded && rich) ShoreIndexChecks(copy.Coast!);
                     Require(!RidgeMap.TryBlueprint("10"+m.Blueprint().Substring(2),out _) &&
                         !RidgeMap.TryBlueprint("11"+previous.Blueprint().Substring(2),out _) &&
                         !RidgeMap.TryBlueprint("12"+m.Blueprint().Substring(2),out _) &&

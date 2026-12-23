@@ -117,10 +117,15 @@ namespace Crossing
             this.scale=scale;
             X=x; Y=y; DX=dx; DY=dy; Region=region;
             WorldScale=worldScale;
-            Heading=heading ?? (dx>0 ? 900 : dx<0 ? 2700 : dy>0 ? 1800 : 0);
-            double angle=Heading*(Math.PI/1800);
-            east=heading.HasValue ? Math.Round(Math.Sin(angle),10) : dx;
-            south=heading.HasValue ? -Math.Round(Math.Cos(angle),10) : dy;
+            Heading=heading ?? (dx>0 ? RidgeHeading.QuarterTurn : dx<0 ? 3*RidgeHeading.QuarterTurn :
+                dy>0 ? RidgeHeading.HalfTurn : 0);
+            if(heading.HasValue)
+            {
+                ref readonly var axis=ref RidgeHeading.At(Heading);
+                east=axis.SiteSin;
+                south=-axis.SiteCos;
+            }
+            else { east=dx; south=dy; }
         }
         public (int X,int Y) At(int forward,int lateral=0)=>
             WorldScale ? (X+(int)Math.Round(east*forward-south*lateral),
@@ -141,7 +146,7 @@ namespace Crossing
         {
             var a=At(from,-half);
             var b=At(to,half);
-            if(WorldScale && Heading%900!=0)
+            if(WorldScale && Heading%RidgeHeading.QuarterTurn!=0)
             {
                 var c=At(from,half);
                 var d=At(to,-half);
@@ -206,12 +211,10 @@ namespace Crossing
         private readonly Battlefield.WallIndex? sailingIndex;
         private readonly (int X,int Y)[] seams=new (int,int)[SeamCount],shoals=new (int,int)[ShoalCount];
         private readonly ShoreEdge[] shores;
-        // Static shoreline. Each cell owns a slice of original land rows.
-        // The shift controls storage only. Every point still tests the
-        // original inclusive millimetre edges, including the final cell.
-        private const int ShoreShift=14; // 16,384 mm
-        private readonly int stride;
-        private readonly int[] offsets,shoreRows;
+        // Owned by the published survey. Only cell membership is quantized.
+        internal const int ShoreShift=14; // 16,384 mm
+        internal ShoreIndex LandIndex { get; }
+        internal ShoreIndex WaterIndex { get; }
         private readonly bool worldScale;
         private readonly RidgeScaleSnapshot scale;
         internal RidgePier Pier { get; }
@@ -538,8 +541,9 @@ namespace Crossing
             shores=edges.ToArray();
             rocks=stone.ToArray();
             land=boxes.ToArray();
-            (stride,offsets,shoreRows)=IndexShore();
             wet=WaterRects(map.Bights);
+            LandIndex=new ShoreIndex(this,water:false);
+            WaterIndex=new ShoreIndex(this,water:true);
             sailing=new (int,int,int,int)[land.Length];
             for(int i=0;i<land.Length;i++) sailing[i]=Inflate(land[i],Marine.StandOff);
             sailingIndex=Battlefield.WallIndex.Build(sailing);
@@ -548,31 +552,109 @@ namespace Crossing
         private static (int L,int T,int R,int B) Inflate((int L,int T,int R,int B) b,int d)=>
             (b.L-d,b.T-d,b.R+d,b.B+d);
 
-        private (int Stride,int[] Offsets,int[] Rows) IndexShore()
+        internal sealed class ShoreIndex
         {
-            int stride=((Right-Left)>>ShoreShift)+1;
-            int cells=stride*(((Bottom-Top)>>ShoreShift)+1);
-            var offsets=new int[cells+1];
-            void Fill(int[]? rows)
+            private readonly RidgeCoast sea;
+            private readonly (int L,int T,int R,int B)[] boxes;
+            private readonly int stride;
+            private readonly int[] offsets,ids;
+            internal ReadOnlySpan<int> Offsets=>offsets;
+            internal ReadOnlySpan<int> Ids=>ids;
+
+            internal ShoreIndex(RidgeCoast sea,bool water)
             {
-                for(int i=0;i<land.Length;i++)
+                this.sea=sea;
+                boxes=water ? sea.wet : sea.land;
+                stride=((sea.Right-sea.Left)>>ShoreShift)+1;
+                int cells=checked(stride*(((sea.Bottom-sea.Top)>>ShoreShift)+1));
+                offsets=new int[cells+1];
+                // Count and prefix sum, then fill from each end in reverse
+                // source order. The last offset remains the exact ID count.
+                IndexShore(null);
+                for(int i=1;i<=cells;i++) offsets[i]=checked(offsets[i]+offsets[i-1]);
+                ids=new int[offsets[cells]];
+                IndexShore(ids);
+            }
+
+            private void IndexShore(int[]? rows)
+            {
+                for(int i=boxes.Length-1;i>=0;i--)
                 {
-                    var p=land[i];
-                    int l=(Math.Max(Left,p.L)-Left)>>ShoreShift, r=(Math.Min(Right,p.R)-Left)>>ShoreShift;
-                    int t=(Math.Max(Top,p.T)-Top)>>ShoreShift, b=(Math.Min(Bottom,p.B)-Top)>>ShoreShift;
+                    var p=boxes[i];
+                    int l=(Math.Max(sea.Left,p.L)-sea.Left)>>ShoreShift, r=(Math.Min(sea.Right,p.R)-sea.Left)>>ShoreShift;
+                    int t=(Math.Max(sea.Top,p.T)-sea.Top)>>ShoreShift, b=(Math.Min(sea.Bottom,p.B)-sea.Top)>>ShoreShift;
                     for(int j=t;j<=b;j++)
                         for(int k=j*stride+l;k<=j*stride+r;k++)
                             if(rows==null) offsets[k]++;
                             else rows[--offsets[k]]=i;
                 }
             }
-            // Count, prefix sum, then fill backwards from each cell's
-            // end. These rows answer membership, never order or priority.
-            Fill(null);
-            for(int i=1;i<=cells;i++) offsets[i]+=offsets[i-1];
-            var shoreRows=new int[offsets[cells]];
-            Fill(shoreRows);
-            return (stride,offsets,shoreRows);
+
+            internal bool Contains(int x,int y)
+            {
+                if(!sea.InBounds(x,y)) return false;
+                int k=(((y-sea.Top)>>ShoreShift)*stride)+((x-sea.Left)>>ShoreShift);
+                for(int i=offsets[k];i<offsets[k+1];i++)
+                {
+                    var p=boxes[ids[i]];
+                    if(x>=p.L && x<=p.R && y>=p.T && y<=p.B) return true;
+                }
+                return false;
+            }
+
+            internal bool Intersects((int L,int T,int R,int B) box)
+            {
+                foreach(int id in new Candidates(this,box.L,box.T,box.R,box.B))
+                    if(Meets(boxes[id],box)) return true;
+                return false;
+            }
+
+            // Only the first shared cell emits a given feature, so even a
+            // full-chart query tests each source row once without scratch.
+            internal struct Candidates
+            {
+                private readonly ShoreIndex index;
+                private readonly int l,t,r,b;
+                private int x,y,next,end;
+                public int Current { get; private set; }
+                public Candidates(ShoreIndex index,int left,int top,int right,int bottom)
+                {
+                    this.index=index;
+                    var sea=index.sea;
+                    if(left>right || top>bottom || left>sea.Right || right<sea.Left ||
+                       top>sea.Bottom || bottom<sea.Top)
+                    {
+                        l=t=x=y=next=end=0; r=b=-1; Current=0;
+                        return;
+                    }
+                    l=(Math.Max(sea.Left,left)-sea.Left)>>ShoreShift;
+                    t=(Math.Max(sea.Top,top)-sea.Top)>>ShoreShift;
+                    r=(Math.Min(sea.Right,right)-sea.Left)>>ShoreShift;
+                    b=(Math.Min(sea.Bottom,bottom)-sea.Top)>>ShoreShift;
+                    x=l-1; y=t; next=end=0; Current=0;
+                }
+                public Candidates GetEnumerator()=>this;
+                public bool MoveNext()
+                {
+                    while(true)
+                    {
+                        while(next<end)
+                        {
+                            int id=index.ids[next++];
+                            var p=index.boxes[id];
+                            if(x>l && p.L<index.sea.Left+(x<<ShoreShift) ||
+                               y>t && p.T<index.sea.Top+(y<<ShoreShift)) continue;
+                            Current=id;
+                            return true;
+                        }
+                        if(++x>r) { x=l; y++; }
+                        if(y>b || l>r) return false;
+                        int k=y*index.stride+x;
+                        next=index.offsets[k];
+                        end=index.offsets[k+1];
+                    }
+                }
+            }
         }
 
         // Exact inclusive millimetre complement. Islands are accessible on
@@ -625,35 +707,27 @@ namespace Crossing
         private bool InBounds(int x,int y)=>x>=Left && x<=Right && y>=Top && y<=Bottom;
         // A whole rectangle inside open water is level. Any land row
         // touching the closed bounds requires the ordinary height samples.
-        internal bool OpenWater(int l,int t,int r,int b)
+        internal bool OpenWater(int l,int t,int r,int b)=>
+            InBounds(l,t) && InBounds(r,b) && !LandIndex.Intersects((l,t,r,b));
+
+        public bool Wet(int x,int y)=>InBounds(x,y) && !LandIndex.Contains(x,y);
+
+        internal bool OverlapsWater(in RidgeSite site)
         {
-            if(!InBounds(l,t) || !InBounds(r,b)) return false;
-            int start=(l-Left)>>ShoreShift, end=(r-Left)>>ShoreShift;
-            int last=(b-Top)>>ShoreShift;
-            for(int j=(t-Top)>>ShoreShift;j<=last;j++)
-                for(int i=offsets[j*stride+start];i<offsets[j*stride+end+1];i++)
-                    if(Meets(land[shoreRows[i]],(l,t,r,b))) return false;
-            return true;
+            foreach(int id in new ShoreIndex.Candidates(WaterIndex,site.X-site.HalfX,site.Y-site.HalfY,
+                site.X+site.HalfX,site.Y+site.HalfY))
+            {
+                var w=wet[id];
+                if(site.OverlapsBox(w.L,w.T,w.R,w.B)) return true;
+            }
+            return false;
         }
 
-        public bool Wet(int x,int y)
-        {
-            if(!InBounds(x,y)) return false;
-            int k=((y-Top)>>ShoreShift)*stride+((x-Left)>>ShoreShift);
-            for(int i=offsets[k];i<offsets[k+1];i++)
-            {
-                var p=land[shoreRows[i]];
-                if(x>=p.L && x<=p.R && y>=p.T && y<=p.B) return false;
-            }
-            return true;
-        }
         public bool Dry(int x,int y,int halfX,int halfY)
         {
             if(halfX<0 || halfY<0 || x<Left+(long)halfX || x>Right-(long)halfX ||
                y<Top+(long)halfY || y>MaxY-(long)halfY) return false;
-            var box=(x-halfX,y-halfY,x+halfX,y+halfY);
-            foreach(var w in wet) if(Meets(w,box)) return false;
-            return true;
+            return !WaterIndex.Intersects((x-halfX,y-halfY,x+halfX,y+halfY));
         }
         // The bottom profile stops falling 12 m from shore. At 0.90 m
         // offshore it is 1.35 m below the surface.
@@ -667,12 +741,9 @@ namespace Crossing
             // can lower a capped integer Chebyshev distance. Clip the
             // candidate cells to the chart, never the original edges.
             int d=SoundingRange;
-            int l=Math.Max(0,x-Left-d+1)>>ShoreShift, r=Math.Min(Right-Left,x-Left+d-1)>>ShoreShift;
-            int t=Math.Max(0,y-Top-d+1)>>ShoreShift, b=Math.Min(Bottom-Top,y-Top+d-1)>>ShoreShift;
-            for(int j=t;j<=b;j++)
-            for(int i=offsets[j*stride+l];i<offsets[j*stride+r+1];i++)
+            foreach(int id in new ShoreIndex.Candidates(LandIndex,x-d+1,y-d+1,x+d-1,y+d-1))
             {
-                var p=land[shoreRows[i]];
+                var p=land[id];
                 d=Math.Min(d,Math.Max(Math.Max(p.L-x,x-p.R),Math.Max(p.T-y,y-p.B)));
                 if(d<=0) return 0;
             }
@@ -756,7 +827,7 @@ namespace Crossing
         private bool Contact(int x,int y,bool landing,int reach,out ShoreSite site,int? heading=null)
         {
             site=default;
-            if(reach<0 || !InBounds(x,y) || worldScale && heading.HasValue && (uint)heading.Value>=3600)
+            if(reach<0 || !InBounds(x,y) || worldScale && heading.HasValue && !DirectiveCodec.Bearing(heading.Value))
                 return false;
             var pier=Pier;
             int half=landing?Marine.LandingHalf:pier.DockHalf, dry=landing?3000:pier.DryLength;
@@ -780,8 +851,8 @@ namespace Crossing
                 var apron=p.Bounds(-dry,0,half);
                 var slip=p.Bounds(1,worldScale ? Marine.LandingDepth : pier.WetLength,half);
                 if(apron.L<Left || apron.R>Right || apron.T<Top || apron.B>Bottom) continue;
+                if(WaterIndex.Intersects(apron)) continue;
                 bool fits=true;
-                foreach(var w in wet) if(Meets(w,apron)) { fits=false;break; }
                 foreach(var box in land) if(Meets(box,slip)) { fits=false;break; }
                 var door=landing?p.Landing:p.Service;
                 foreach(var rock in rocks) if(Meets(rock,apron) ||
@@ -812,7 +883,7 @@ namespace Crossing
             if(!InBounds(body.X-body.HalfX,body.Y-body.HalfY) ||
                !InBounds(body.X+body.HalfX,body.Y+body.HalfY)) return false;
             var bearing=Strip(-pier.DryLength,-pier.DryLength/2,pier.DockHalf);
-            foreach(var w in wet) if(bearing.OverlapsBox(w.L,w.T,w.R,w.B)) return false;
+            if(OverlapsWater(bearing)) return false;
             foreach(var rock in rocks) if(body.OverlapsBox(rock.L,rock.T,rock.R,rock.B)) return false;
             // Shifting the centre cannot make a short or narrow slip fit.
             if(pier.WetLength/2<Marine.HalfLength || pier.SlipHalf<Marine.HalfBeam) return false;

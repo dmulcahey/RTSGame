@@ -140,7 +140,7 @@ namespace Crossing
 
         private static string Space(RuleQuery v,int x,int y,bool anchor,int crew=0,int heading=0)
         {
-            if((uint)heading>=3600 || !v.Layout.Contains(x,y)) return "Choose a point on the survey.";
+            if(!DirectiveCodec.Bearing(heading) || !v.Layout.Contains(x,y)) return "Choose a point on the survey.";
             var lot=Proposed(v.Seat,v.Own,x,y,anchor,v.Layout.WorldScale,heading,v.Layout.Scale);
             if(!Fits(RidgeSiting.ForPlacement(v,lot),lot,v.Own,anchor)) return v.Layout.WorldScale ?
                 "The works footprint needs supported, unobstructed ground." : "Choose level ground with room for access.";
@@ -202,7 +202,7 @@ namespace Crossing
 
         internal static bool CanCross(RidgeMap map,int heading)
         {
-            if(!map.WorldScale || (uint)heading>=3600) return false;
+            if(!map.WorldScale || !DirectiveCodec.Bearing(heading)) return false;
             var body=Proposed(0,Side.FarShore,0,0,false,true,heading,map.Scale);
             for(int i=0;i<map.SpanCount;i++)
                 if(map.Open(i) && map.LaneClearance(i)>=body.HalfY) return true;

@@ -404,7 +404,7 @@ namespace Crossing
                 int angle=Math.Abs(TravelHeading(u)-RidgeConvoy.Bearing(dx,dy));
                 // Rounding a socket to the nearest millimetre may change its
                 // bearing by one step. A real pivot needs the whole sweep.
-                if(Math.Min(angle,3600-angle)>1 && (!CurrentPassages.TurnClear(u.Kind,u.X,u.Y,u.X,u.Y) ||
+                if(Math.Min(angle,RidgeHeading.Turn-angle)>1 && (!CurrentPassages.TurnClear(u.Kind,u.X,u.Y,u.X,u.Y) ||
                     Conflict(u,u.X,u.Y,false)!=null))
                 {
                     u.Standby=Standby.NoLane;

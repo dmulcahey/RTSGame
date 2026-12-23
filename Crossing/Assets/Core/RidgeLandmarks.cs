@@ -59,7 +59,7 @@ namespace Crossing
             var crane=view.Contact(receiver);
             if(crane==null || !ReadySite(view,crane,Hull.Crane) || d.Load<=0 || d.Payload is not (Hull.Radiator or Hull.Workshop))
                 return "Choose a working freight crane.";
-            if((uint)order.Heading>=3600 || !view.Layout.Contains(order.X2,order.Y2) ||
+            if(!DirectiveCodec.Bearing(order.Heading) || !view.Layout.Contains(order.X2,order.Y2) ||
                 !LiftReach(crane.X,crane.Y,order.X2,order.Y2))
                 return "Choose a position within the crane's reach.";
             var lot=new RidgeSite(true,d.Load,mover.Seat,d.Payload,order.X2,order.Y2,order.Heading,view.Layout.Scale,view.BankOf(mover.Seat));

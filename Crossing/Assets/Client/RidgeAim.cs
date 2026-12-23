@@ -137,7 +137,7 @@ namespace Crossing
             else
             {
                 int step=RidgeAlt ? 1 : RidgeShift ? 10 : 150;
-                aimHeading=(heading+direction*step+3600)%3600;
+                aimHeading=(heading+direction*step+RidgeHeading.Turn)%RidgeHeading.Turn;
                 rotateAgain=Time.unscaledTime+(fresh ? .35f : .075f);
             }
             if (choosingHome && valid) SampleHome(v,x,y);

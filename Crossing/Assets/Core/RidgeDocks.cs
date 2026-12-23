@@ -12,7 +12,7 @@ namespace Crossing
             if(map.WorldScale)
             {
                 if(kind!=Hull.Dock) return new RidgeSite(true,id,seat,kind,x,y,heading,map.Scale,bank);
-                if((uint)heading>=3600 || map.Coast==null || !map.Coast.TryDock(x,y,out var pier,heading:heading))
+                if(!DirectiveCodec.Bearing(heading) || map.Coast==null || !map.Coast.TryDock(x,y,out var pier,heading:heading))
                     return new RidgeSite(id,seat,kind,x,y,0,0,worldScale:true,scale:map.Scale,bank:bank);
                 var center=pier.At(pier.Pier.Offset);
                 return new RidgeSite(true,id,seat,kind,center.X,center.Y,heading,map.Scale,bank);

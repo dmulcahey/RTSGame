@@ -54,7 +54,6 @@ namespace Crossing
         {
             if(bank.HasValue && (uint)bank.Value>=RidgeMap.Banks) throw new ArgumentOutOfRangeException(nameof(bank));
             this.bank=bank ?? ((uint)seat<RidgeCapacity.PairedSeats ? seat : -1);
-            if ((uint)heading>=3600) throw new ArgumentOutOfRangeException(nameof(heading));
             this.scale=scale;
             Id=id; Seat=seat; Kind=kind; X=x; Y=y; Heading=heading; WorldScale=worldScale;
             LocalHalfX=halfX; LocalHalfY=halfY;
@@ -66,9 +65,9 @@ namespace Crossing
                 HalfX=halfX; HalfY=halfY;
                 return;
             }
-            double angle=heading*(Math.PI/1800);
-            cosine=Math.Round(Math.Cos(angle),10);
-            sine=Math.Round(Math.Sin(angle),10);
+            ref readonly var axis=ref RidgeHeading.At(heading);
+            cosine=axis.SiteCos;
+            sine=axis.SiteSin;
             HalfX=(int)Math.Ceiling(Math.Abs(cosine)*halfX+Math.Abs(sine)*halfY);
             HalfY=(int)Math.Ceiling(Math.Abs(sine)*halfX+Math.Abs(cosine)*halfY);
         }
@@ -525,9 +524,7 @@ namespace Crossing
             if (WorldScale)
             {
                 if (candidate.OverlapsBox(OriginX-Bank,ShelfTop,OriginX+Bank,Bottom)) return false;
-                if (Coast is RidgeCoast coast && y-hy<=coast.Bottom)
-                    foreach (var water in coast.WaterBoxes)
-                        if (candidate.OverlapsBox(water.L,water.T,water.R,water.B)) return false;
+                if (Coast is RidgeCoast coast && y-hy<=coast.Bottom && coast.OverlapsWater(candidate)) return false;
             }
             else if (y+hy>=ShelfTop && Math.Abs(x-OriginX)<Bank+hx ||
                      Coast is RidgeCoast sea && !sea.Dry(x,y,hx,hy)) return false;

@@ -120,7 +120,7 @@ namespace Crossing
 
         internal static RidgeHomestead Survey(RidgeMap map,int seat,int basin,RidgeConfig config,int x,int y,int heading=0,int? hq=null,int? bank=null,Duel? game=null)
         {
-            if((uint)heading>=3600 || !map.WorldScale && heading!=0 || !map.Contains(x,y))
+            if(!DirectiveCodec.Bearing(heading) || !map.WorldScale && heading!=0 || !map.Contains(x,y))
                 return new RidgeHomestead(default,"Choose a position and facing on the map.");
             var site=new RidgeSite(map.WorldScale,hq??InitialHQ(seat,true),seat,Hull.Base,x,y,heading,map.Scale,bank:bank);
             int node=HomeNode(basin);

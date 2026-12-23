@@ -13,7 +13,7 @@ namespace Crossing
         private const OrderFlags Known = OrderFlags.Append | OrderFlags.Direct | OrderFlags.Exact |
             OrderFlags.Cautious | OrderFlags.AttackMove | OrderFlags.Reset;
 
-        public static bool Bearing(int heading) => (uint)heading < 3600;
+        public static bool Bearing(int heading) => (uint)heading < RidgeHeading.Turn;
         public static bool KnownFlags(OrderFlags flags) => (flags & ~Known) == 0 &&
             (flags & (OrderFlags.Direct|OrderFlags.Cautious)) != (OrderFlags.Direct|OrderFlags.Cautious);
         public static bool Extended(Directive d) =>
