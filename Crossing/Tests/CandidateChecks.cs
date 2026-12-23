@@ -1023,6 +1023,88 @@ namespace Crossing
             Visit(0);
             if(mover.Path!.Count!=0) throw new InvalidOperationException("Restored movement never resumed");
             Visit();
+            foreach(var actor in units) actor.RouteHeld=true;
+            Visit(Enumerable.Range(0,count).Select(i=>(Tick+i)%count).ToArray());
+        }
+
+        // The handler mask may skip idle actors. Neither collision mask may
+        // drop a mobile blocker. Check all rotations independently, especially
+        // across a compacted row, a word boundary and a partial final word.
+        internal void CheckTravelMembership()
+        {
+            units.Clear();
+            const int word=32;
+            int count=Math.Max(CandidateGrid.MinRoster,2*word)+1;
+            for(int i=0;i<=count;i++) RidgeAdd(i%2,i%3==0 ? Hull.Ferry : Hull.Worker,(i,0));
+            units.Remove(units[1]);
+            int[] turns={0,1,word-2,word-1,word,word+1,count-2,count-1};
+            foreach(int i in turns) units[i].RouteHeld=true;
+            units[word].Speed=0;
+            units[2].Speed=0;
+            var allocator=new GridAllocator();
+            using var lease=OwnActorColumns(allocator);
+            EnterPhase(RidgePhase.Travel);
+            var batch=new MarchBatch();
+            var before=travelOrigins.Reserve(this,count);
+            allocator.ShortMask=true;
+            try
+            {
+                batch.Begin(this,travelOrigins);
+                throw new InvalidOperationException("Short travel mask accepted");
+            }
+            catch(InvalidOperationException e) when(e.Message=="Incomplete phase column.") { }
+            if(allocator.ShortMask) throw new InvalidOperationException("Wrong travel column rejected");
+            batch.Begin(this,travelOrigins);
+            try
+            {
+                units.PrepareTravel(new (double,double)[count],batch);
+                throw new InvalidOperationException("Foreign travel origins accepted");
+            }
+            catch(InvalidOperationException e) when(e.Message=="Invalid travel origins.") { }
+            batch.Masks.Fill(uint.MaxValue);
+            int moving=units.PrepareTravel(before,batch);
+            batch.CheckCut(this);
+            var mask=batch.Sparse(count);
+            if(mask.IsEmpty || batch.Handlers!=turns.Length)
+                throw new InvalidOperationException("Wrong travel handler count");
+            for(int start=0;start<count;start++)
+            {
+                var ordered=new TravelRanks(mask,start);
+                for(int j=0;j<count;j++)
+                {
+                    int rank=(start+j)%count;
+                    if(turns.Contains(rank) && ordered.Next()!=rank)
+                        throw new InvalidOperationException("Travel membership changed cyclic priority");
+                }
+                try
+                {
+                    ordered.Next();
+                    throw new InvalidOperationException("Stale travel tail or duplicate handler");
+                }
+                catch(InvalidOperationException e) when(e.Message=="Incomplete travel membership.") { }
+            }
+            var reference=new CandidateGrid();
+            var gathered=new CandidateGrid();
+            reference.Build(this,Phase,moving);
+            gathered.Build(this,Phase,moving,batch);
+            if(!gathered.OtherMedium(false).SequenceEqual(reference.OtherMedium(false)) ||
+                !gathered.OtherMedium(true).SequenceEqual(reference.OtherMedium(true)))
+                throw new InvalidOperationException("Travel lost a blocker or changed media");
+            units[0].Speed++;
+            try
+            {
+                gathered.Build(this,Phase,moving,batch);
+                throw new InvalidOperationException("Changed mobility reused an old travel cut");
+            }
+            catch(InvalidOperationException e) when(e.Message=="Stale travel membership.") { }
+            batch.Release();
+            try
+            {
+                _=batch.Slots.Length;
+                throw new InvalidOperationException("Retired travel ranks were still readable");
+            }
+            catch(InvalidOperationException e) when(e.Message=="Retired travel cut.") { }
+            EnterPhase(RidgePhase.Idle);
         }
 
         // Two ramp walkers in reverse host order, plus a field actor.
@@ -2090,6 +2172,7 @@ namespace Crossing
                 CapacityGame().CheckBookingChanges();
                 MarchingField(RidgeConfig.Standard,false).CheckMarchBounds();
                 MarchingField(RidgeConfig.Standard,false).CheckRotatingTravel();
+                MarchingField(RidgeConfig.Standard,false).CheckTravelMembership();
                 MarchingField(RidgeConfig.Standard,false).CheckRampRows();
                 SensorTrace();
                 SensorChecks();

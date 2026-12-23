@@ -390,6 +390,9 @@ namespace Crossing
             private readonly PhaseColumn<int> offsets=new(ColumnUse.Combat);
             private readonly PhaseColumn<byte> clear=new(ColumnUse.Combat);
             private RidgeMap? map;
+            private ActorRoster? owner;
+            private ulong members;
+            private long operation;
             private int tick;
             private readonly Action<int,int> evaluate;
             private readonly Action discard;
@@ -399,6 +402,8 @@ namespace Crossing
             {
                 map=null;
                 var roster=game.units;
+                owner=roster; members=roster.MembershipVersion;
+                operation=game.Operation; tick=game.Tick;
                 var hot=roster.Hot;
                 rays.Begin(game,roster.Count);
                 int local=0;
@@ -423,7 +428,6 @@ namespace Crossing
                 offsets.Reserve(game,roster.Count).Fill(-1);
                 clear.Reserve(game,rays.Count);
                 map=game.CurrentPassages;
-                tick=game.Tick;
                 int blocks=(rays.Count+CandidateGrid.MinRoster-1)/CandidateGrid.MinRoster;
                 RidgePreparation.RunBlocks(blocks,game.CandidateKernel.Serial ? 1 : RidgePreparation.Lanes(blocks),
                     evaluate,discard);
@@ -457,8 +461,16 @@ namespace Crossing
                 if(prior.X!=shot.X || prior.Y!=shot.Y || prior.TX!=shot.TX || prior.TY!=shot.TY) return null;
                 return clear[index]!=0;
             }
+            // Only commands can install focus. Through travel, volley and
+            // damage, cleared orders leave a safe superset in roster order.
+            // This lease includes empty orders and batches too small for rays.
+            internal FocusLines? ForCombat(Duel game) =>
+                game.Phase==RidgePhase.Combat && game.Tick==tick && game.Operation==operation &&
+                game.units==owner && game.units.MembershipVersion==members ? this : null;
+
             internal void Release()
             {
+                owner=null;
                 map=null;
                 rays.Clear();
             }
@@ -837,9 +849,8 @@ namespace Crossing
             private readonly PhaseList<Surface> surfaces=new(ColumnUse.Combat);
             private readonly PhaseList<Request> work=new(ColumnUse.Combat);
             private readonly PhaseList<int> volley=new(ColumnUse.Combat);
-            private readonly PhaseList<int> review=new(ColumnUse.Combat);
             internal ReadOnlySpan<int> Volley => volley.Rows;
-            internal ReadOnlySpan<int> Review => review.Rows;
+            internal FocusLines? Directed { get; private set; }
             private int lanes,blocks;
             private CandidateGrid grid=null!;
             private FiringStamp cut;
@@ -847,7 +858,6 @@ namespace Crossing
             private long revision;
             private RidgeMap? terrain;
             private RidgeConfig config=null!;
-            private FocusLines? prior;
             private readonly Action<int,int> evaluate;
             private readonly Action discard;
             internal Engagements() { evaluate=Evaluate; discard=Discard; }
@@ -869,6 +879,7 @@ namespace Crossing
 
             internal bool Prepare(Duel game,CandidateGrid index,bool serial)
             {
+                if(count!=0) Release();
                 if(index.PreparedGuns<CandidateGrid.MinRoster) return false;
                 try
                 {
@@ -892,26 +903,20 @@ namespace Crossing
                 work.Begin(game,index.PreparedGuns);
                 surfaces.Begin(game,index.FiringParts);
                 volley.Begin(game,n);
-                review.Begin(game,n);
-                results.Clear();
                 var xs=index.X;
                 var ys=index.Y;
                 var types=index.AimTypes;
                 grid=index;
-                count=n; tick=game.Tick;
+                tick=game.Tick;
                 revision=game.Revision; terrain=game.CurrentPassages;
-                config=game.Config; prior=game.focusLines;
-                var hot=game.units.Hot;
-                var previous=hot.FiringAt;
-                var orders=hot.AttackId;
+                config=game.Config; Directed=game.focusLines?.ForCombat(game);
+                var previous=game.units.Hot.FiringAt;
                 for(int i=0;i<n;i++)
                 {
                     var actor=game.units[i];
                     // Include every weapon, even held, empty or cooling,
                     // and every stale firing cue needing its ordered reset.
-                    // Only commands install new focus, never volley damage.
                     if((types[i]&AimClass.Armed)!=0 || previous[actor.Row]!=-1) volley.Add(i);
-                    if(orders[actor.Row]>0) review.Add(i);
                     int start=surfaces.Count;
                     if(types[i]!=AimClass.Dead && (types[i]&AimClass.Point)==0)
                     {
@@ -927,7 +932,7 @@ namespace Crossing
                     if(actor.AttackId>0)
                     {
                         if(game.Find(actor.AttackId) is not Unit target || target.Health<=0 ||
-                            !game.Hostile(actor.Seat,target.Seat)) continue;
+                            !game.Hostile(actor.Seat,target.Seat)) { results[i]=default; continue; }
                         focus=game.units.Hot.Rank(target.Row);
                     }
                     else if(grid.Deferred(i,reach)) { results[i]=new Pick(-1); continue; }
@@ -943,11 +948,16 @@ namespace Crossing
                 scratch.Reserve(game,checked(lanes*grid.Words));
                 if(blocks!=0) RidgePreparation.RunBlocks(blocks,lanes,evaluate,discard);
 
+                // Publish only after every prepared gun has a writer decision
+                // or a joined worker result. Other slots may hold old picks.
+                count=n;
                 if(!Current(game)) throw new InvalidOperationException("The firing roster changed during preparation.");
                 foreach(var job in work.Rows)
                     if(results[job.Slot].Empty)
                         grid.EmptyAim(job.Slot,xs[job.Slot],ys[job.Slot],job.Reach);
             }
+
+            partial void BeginningPick(int index);
 
             private void Discard()
             {
@@ -974,6 +984,7 @@ namespace Crossing
                 int end=Math.Min(jobs.Length,first+CandidateGrid.MinRoster);
                 for(int i=first;i<end;i++)
                 {
+                    BeginningPick(i);
                     var job=jobs[i];
                     int x=xs[job.Slot],y=ys[job.Slot];
                     if(job.Focus>=0)
@@ -982,14 +993,14 @@ namespace Crossing
                         var line=Line(bodies,pose[target],x,y,xs[target],ys[target]);
                         // A blocked or out-of-range focus falls back to
                         // the writer's exact strict/ordinary order logic.
-                        if(line.Square<=SquaredReach(job.Reach))
-                            results[job.Slot]=Contribution(job,pose,target,line);
+                        results[job.Slot]=line.Square<=SquaredReach(job.Reach) ?
+                            Contribution(job,pose,target,line) : default;
                         continue;
                     }
                     grid.Targets(rows,x,y,job.Search);
                     var bounds=new CandidateWindow(grid,x,y,job.Search,true);
                     var exclude=grid.ExcludeNonHostile(grid.FiringSeat(job.Slot));
-                    var scan=new CandidateRows(rows,count,exclude,bounds);
+                    var scan=new CandidateRows(rows,types.Length,exclude,bounds);
                     int slot=scan.Next(),best=-1;
                     bool empty=slot<0 && !scan.OccupiedCells,danger=false;
                     long nearest=long.MaxValue;
@@ -1017,7 +1028,7 @@ namespace Crossing
             // disclosure and lethal credit stay on the ordered writer.
             private Pick Contribution(in Request job,ReadOnlySpan<Pose> pose,int target,in RidgeShotLine hit)
             {
-                bool clear=(job.Focus>=0 ? prior?.Known(job.Slot,tick,terrain!,hit) : null) ??
+                bool clear=(job.Focus>=0 ? Directed?.Known(job.Slot,tick,terrain!,hit) : null) ??
                     terrain!.FireLine(hit.X,hit.Y,hit.TX,hit.TY);
                 int raw=clear && job.Damage!=0 ? config.Shot(pose[job.Slot].Kind,pose[target].Kind,job.Damage) : 0;
                 return new Pick(target,hit,clear,raw);
@@ -1032,7 +1043,8 @@ namespace Crossing
             internal bool SameOrder(int slot,Unit actor) => poses[slot].Matches(actor);
             internal bool Selection(int slot,out Pick pick)
             {
-                pick=(uint)slot<(uint)count ? picks[slot] : default;
+                pick=(uint)slot<(uint)count && (grid.Classification(slot)&AimClass.PreparedGun)!=0 ?
+                    picks[slot] : default;
                 return pick.Prepared;
             }
 
@@ -1040,13 +1052,12 @@ namespace Crossing
             {
                 count=0;
                 terrain=null;
-                prior=null; config=null!;
+                Directed=null; config=null!;
                 grid=null!;
                 cut=default;
                 lanes=blocks=0;
                 work.Clear();
                 volley.Clear();
-                review.Clear();
                 surfaces.Clear();
             }
         }
@@ -1147,20 +1158,23 @@ namespace Crossing
                 u.Pending = 0;
             }
 
-            RidgeReviewFire(false,prepared);
+            RidgeReviewFire(false,prepared==null ? focusLines : prepared.Directed);
         }
 
         // Clear focus after a death or lost scout. A paused tune can also
         // change sight or range before the next simulation step. Do not
         // advance movement, shoot, or restart the current cooldown here.
-        private void RidgeReviewFire(bool tuning = true,Engagements? prepared=null)
+        private void RidgeReviewFire(bool tuning = true,FocusLines? directed=null)
         {
             CandidateGrid? focus=null;
-            var orders=prepared==null ? default : prepared.Review;
-            int count=prepared==null ? units.Count : orders.Length;
+            // Borrow ranks alone. Re-read every live order and rebuild
+            // disclosure after movement, damage and loss of observers.
+            var lines=tuning ? null : directed?.ForCombat(this);
+            var orders=lines==null ? default : lines.Orders;
+            int count=lines==null ? units.Count : orders.Length;
             for(int i=0;i<count;i++)
             {
-                var u=units[prepared==null ? i : orders[i]];
+                var u=units[lines==null ? i : orders[i].Slot];
                 if (u.Health <= 0) continue;
                 if (tuning && u.FiringAt > 0)
                 {

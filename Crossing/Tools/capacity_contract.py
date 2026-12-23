@@ -60,6 +60,8 @@ BINDINGS = {
     'Core/DuelTypes.cs': ('Limit=RidgeCapacity.Contacts,', 'returnroster.Count*(mobile+RidgeCapacity.Sites);',
                           'Backlog=RidgeCapacity.Wire.Contacts>RidgeCapacity.ObserverFloor'
                           '?RidgeCapacity.Wire.Contacts:RidgeCapacity.ObserverFloor;'),
+    'Core/Ridge.cs': ('words=CandidateWords(game.units.Count);','membership.Reserve(game,checked(3*words));'),
+    'Core/RidgeRoster.cs': ('int words=CandidateWords(Count),handlers=0;', 'masks[2*words+word]=land;'),
     'Core/RidgeCandidates.cs': ('ResetMasks(3*game.SeatCount);','int count=game.SeatCount*hulls*2;', 'opticsProfiles.Reserve(game,count);','FitsCandidateGrid(int count)=>(uint)count<=RidgeCapacity.Contacts;',
                                 'int capacity=routes.Length<n ? Math.Max(n,Math.Min(RidgeCapacity.Contacts,routes.Length*2)) : n;',
                                 'routes.Reserve(game,capacity,same ? n : 0);'),

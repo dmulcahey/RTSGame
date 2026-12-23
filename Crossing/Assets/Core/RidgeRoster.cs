@@ -221,6 +221,7 @@ namespace Crossing
 
             internal int PrepareTravel(Span<(double X,double Y)> origins,MarchBatch? plans=null)
             {
+                plans?.RequireOrigins(origins,Count);
                 screens.Clear();
                 arrivals.Clear();
                 links.Clear();
@@ -234,6 +235,9 @@ namespace Crossing
                 var escorts=Hot.EscortId;
                 var receivers=Hot.Receiver;
                 Span<int> slots=plans==null ? default : plans.Slots;
+                Span<uint> masks=plans==null ? default : plans.Masks;
+                int words=CandidateWords(Count),handlers=0;
+                uint pending=0,sea=0,land=0;
                 // Prepend in reverse so the first eligible guard to wake
                 // is still the first in roster order, independent of Tick.
                 for(int i=Count-1;i>=0;i--)
@@ -255,15 +259,36 @@ namespace Crossing
                             // future steering. No slot gains a path here
                             // from another actor's movement.
                             int slot=routed || state==Work.Move || state==Work.Land || actor.RouteHeld ? -1 : 0;
-                            if(routed && speeds[row]>0 && health[row]>0 && !RidgeStats.Marine(actor.Kind))
-                                slot=plans.Add(i,actor,speeds[row],path!.Peek());
+                            uint bit=1u<<(i&31);
+                            int speed=speeds[row];
+                            if(speed>0)
+                            {
+                                if(RidgeStats.Marine(actor.Kind)) sea|=bit;
+                                else
+                                {
+                                    land|=bit;
+                                    if(routed && health[row]>0) slot=plans.Add(i,actor,speed,path!.Peek());
+                                }
+                            }
                             slots[i]=slot;
+                            if(slot!=0) { pending|=bit; ++handlers; }
+                            // Descending ranks fully overwrite every live
+                            // word, including a partial tail after shrink.
+                            if((i&31)==0)
+                            {
+                                int word=i>>5;
+                                masks[word]=pending;
+                                masks[words+word]=sea;
+                                masks[2*words+word]=land;
+                                pending=sea=land=0;
+                            }
                         }
                     }
                     int guard=escorts[row];
                     if(guard>0) Link(screens,guard,i);
                     if(state==Work.Board && receivers[row]>0) Link(arrivals,receivers[row],i);
                 }
+                plans?.Gathered(handlers);
                 return moving;
             }
 

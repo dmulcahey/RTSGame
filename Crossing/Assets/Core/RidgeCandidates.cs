@@ -830,10 +830,15 @@ namespace Crossing
 
             partial void CountBuild(RidgePhase phase);
 
-            internal void Build(Duel game,RidgePhase phase,int moving=0)
+            internal void Build(Duel game,RidgePhase phase,int moving=0,MarchBatch? cut=null)
             {
-                CountBuild(phase);
                 bool travel = phase == RidgePhase.Travel;
+                if(cut!=null)
+                {
+                    if(!travel) throw new InvalidOperationException("Travel membership supplied outside travel.");
+                    cut.CheckCut(game);
+                }
+                CountBuild(phase);
                 passengers.Clear();
                 if(travel && game.layout.WorldScale)
                     foreach(var room in game.quarters)
@@ -863,9 +868,19 @@ namespace Crossing
                 var classifications=targets.Span;
                 var points=pointTargets.Span;
                 var hot=game.units.Hot;
-                var speeds=travel ? hot.Speed : default;
-                var positionsX=travel ? hot.X : default;
-                var positionsY=travel ? hot.Y : default;
+                var speeds=travel && cut==null ? hot.Speed : default;
+                var positionsX=travel && cut==null ? hot.X : default;
+                var positionsY=travel && cut==null ? hot.Y : default;
+                ReadOnlySpan<(double X,double Y)> origins=cut==null ? default : cut.Start;
+                ReadOnlySpan<uint> sea=cut==null ? default : cut.Sea;
+                ReadOnlySpan<uint> land=cut==null ? default : cut.Land;
+                if(cut!=null)
+                {
+                    // Exclusions outlive this gather through the ordered
+                    // pass. Passenger ranks follow the final field bit.
+                    sea.CopyTo(excluded.Span);
+                    land.CopyTo(excluded.Span.Slice(Words-summary));
+                }
                 var boxes=travel ? routes.Span.Slice(0,marchCount) : default;
                 int horizon=Math.Min(Pitch,ushort.MaxValue)/2;
                 for (int i=0; i<game.units.Count; ++i)
@@ -896,8 +911,8 @@ namespace Crossing
                     // blockers even when they need no ordered state update.
                     int row=hot.RosterRow(i);
                     var unit=hot.At(row);
-                    bool mobile=speeds[row]>0;
-                    double sx=positionsX[row],sy=positionsY[row];
+                    bool mobile=cut==null ? speeds[row]>0 : ((sea[i>>5]|land[i>>5])&(1u<<(i&31)))!=0;
+                    var (sx,sy)=cut==null ? (positionsX[row],positionsY[row]) : origins[i];
                     if(!boxes.IsEmpty)
                     {
                         ref var box=ref boxes[i];
@@ -908,7 +923,7 @@ namespace Crossing
                         }
                     }
                     if(!mobile) continue;
-                    Exclude(RidgeStats.Marine(unit.Kind) ? 0 : 1,i);
+                    if(cut==null) Exclude(RidgeStats.Marine(unit.Kind) ? 0 : 1,i);
                     int r=Pad(game.Scale,unit.Kind);
                     if(!boxes.IsEmpty)
                     {
@@ -1459,7 +1474,7 @@ namespace Crossing
             return grid;
         }
 
-        private void PrepareCandidates(RidgePhase phase,int moving=0)
+        private void PrepareCandidates(RidgePhase phase,int moving=0,MarchBatch? cut=null)
         {
             // The ordered scan wins for short lists, particularly for
             // aiming. Avoid filling even an eligible grid for idle fields.
@@ -1479,7 +1494,7 @@ namespace Crossing
                     if (actor.Damage>0 && actor.BuildTicks==0 && ++guns>=minActive) break;
                 if (guns<minActive) return;
             }
-            (candidates ??= new CandidateGrid()).Build(this,phase,moving);
+            (candidates ??= new CandidateGrid()).Build(this,phase,moving,cut);
         }
     }
 

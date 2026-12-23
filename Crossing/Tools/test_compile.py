@@ -234,6 +234,8 @@ class ServerProcess {{
                 ("Core/RidgeWatchWorkload.cs", "new Entry[extent]"),
                 ("../Tests/ActiveRosterChecks.cs", "(ticks-1)/leg>DirectiveCodec.QueueLimit"),
                 ("Core/RidgeCandidates.cs", "3*game.SeatCount"),
+                ("Core/Ridge.cs", "membership.Reserve(game,checked(3*words))"),
+                ("Core/RidgeRoster.cs", "2*words+word"),
                 ("Core/RidgeCandidates.cs", "opticsProfiles.Reserve(game,count)"),
                 ("Core/RidgeCapacity.cs", "Participants * Sites"),
                 ("Link/ReportChanges.cs", "RidgeCapacity.Participants"),

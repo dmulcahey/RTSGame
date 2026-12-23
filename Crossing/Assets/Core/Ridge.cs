@@ -1107,6 +1107,12 @@ namespace Crossing
 
             private readonly PhaseList<Leg> legs=new(ColumnUse.Movement);
             private readonly PhaseColumn<int> offsets=new(ColumnUse.Movement);
+            // One roster cut. The ordered handler and the two collision
+            // media have different membership (idle actors still block).
+            private readonly PhaseColumn<uint> membership=new(ColumnUse.Movement,bits:true);
+            private int words,handlers;
+            private ulong members,writes;
+            private long revision;
             private readonly PhaseColumn<(Stride Step,CandidateGrid.MarchProof Proof)> steps=new(ColumnUse.Movement);
             private readonly PhaseColumn<uint> scratch=new(ColumnUse.Movement,bits:true);
             private PhaseColumn<(double X,double Y)> origins=null!;
@@ -1118,10 +1124,44 @@ namespace Crossing
 
             internal void Begin(Duel game,PhaseColumn<(double X,double Y)> before)
             {
+                if(origins!=null || game.Phase!=RidgePhase.Travel || !ReferenceEquals(before,game.travelOrigins))
+                    throw new InvalidOperationException("Invalid travel owner or phase.");
                 legs.Begin(game,game.units.Count);
                 offsets.Reserve(game,game.units.Count);
+                words=CandidateWords(game.units.Count);
+                membership.Reserve(game,checked(3*words));
+                handlers=-1;
+                members=game.units.MembershipVersion;
+                writes=game.units.Hot.ReportVersion;
+                revision=game.Revision;
                 origins=before;
             }
+
+            internal Span<uint> Masks => origins==null ?
+                throw new InvalidOperationException("Retired travel masks.") : membership.Span.Slice(0,3*words);
+            internal void RequireOrigins(Span<(double X,double Y)> rows,int count)
+            {
+                if(origins==null || handlers>=0 || rows.Length!=count ||
+                    !rows.Overlaps(origins.Span,out int offset) || offset!=0)
+                    throw new InvalidOperationException("Invalid travel origins.");
+            }
+            internal void Gathered(int active) => handlers=active;
+            internal void CheckCut(Duel game)
+            {
+                if(handlers<0 || game.Phase!=RidgePhase.Travel || origins==null ||
+                    !ReferenceEquals(game.travelOrigins,origins) || game.Revision!=revision ||
+                    game.units.MembershipVersion!=members || game.units.Hot.ReportVersion!=writes)
+                    throw new InvalidOperationException("Stale travel membership.");
+            }
+            internal ReadOnlySpan<(double X,double Y)> Start => origins.Span;
+            internal ReadOnlySpan<uint> Sea => Masks.Slice(words,words);
+            internal ReadOnlySpan<uint> Land => Masks.Slice(2*words,words);
+
+            // One pass over the words plus one extraction and one visit
+            // per handler. Keep the linear slot walk for dense rosters.
+            internal ReadOnlySpan<uint> Sparse(int count) =>
+                2*handlers+words<count ? Masks.Slice(0,words) : default;
+            internal int Handlers => handlers;
 
             // One writer fills all entries alongside the origin cut. Zero
             // skips only this actor's commit. Negative entries need the
@@ -1190,6 +1230,7 @@ namespace Crossing
             internal void Release()
             {
                 grid=null; map=null; origins=null!;
+                handlers=-1;
                 legs.Clear();
             }
         }
@@ -1299,12 +1340,41 @@ namespace Crossing
                 var before=travelOrigins.Reserve(this,count);
                 plans?.Begin(this,travelOrigins);
                 int moving=units.PrepareTravel(before,plans);
-                PrepareCandidates(RidgePhase.Travel,moving);
+                PrepareCandidates(RidgePhase.Travel,moving,plans);
                 plans?.Prepare(this);
                 CommitTravel(before,plans);
             }
             catch { focusLines?.Release(); throw; }
             finally { plans?.Release(); }
+        }
+
+        // Begin inside the first word. Its lower ranks are read on wrap,
+        // after every higher rank, even when the roster ends mid-word.
+        private ref struct TravelRanks
+        {
+            private readonly ReadOnlySpan<uint> words;
+            private int word,remaining;
+            private readonly uint lower;
+            private uint bits;
+            internal TravelRanks(ReadOnlySpan<uint> words,int first)
+            {
+                this.words=words;
+                word=first>>5;
+                remaining=words.Length;
+                lower=~(uint.MaxValue<<(first&31));
+                bits=words.IsEmpty ? 0 : words[word] & ~lower;
+            }
+            internal int Next()
+            {
+                while(bits==0)
+                {
+                    if(remaining==0) throw new InvalidOperationException("Incomplete travel membership.");
+                    if(++word==words.Length) word=0;
+                    bits=words[word];
+                    if(--remaining==0) bits&=lower;
+                }
+                return (word<<5)+RidgeBits.TakeBit(ref bits);
+            }
         }
 
         private void CommitTravel(ReadOnlySpan<(double X,double Y)> before,MarchBatch? plans)
@@ -1313,13 +1383,22 @@ namespace Crossing
             // belongs to the unit, so a casualty never changes another retry.
             int count=units.Count;
             if(count==0) return;
+            plans?.CheckCut(this);
             ReadOnlySpan<int> slots=plans==null ? default : plans.Slots;
             int next=Tick%count;
-            for(int i=0;i<count;i++)
+            var sparse=plans==null ? default : plans.Sparse(count);
+            var ranks=new TravelRanks(sparse,next);
+            int visits=sparse.IsEmpty ? count : plans!.Handlers;
+            for(int i=0;i<visits;i++)
             {
-                int index=next;
-                if(++next==count) next=0;
-                if(!slots.IsEmpty && slots[index]==0) continue;
+                int index;
+                if(!sparse.IsEmpty) index=ranks.Next();
+                else
+                {
+                    index=next;
+                    if(++next==count) next=0;
+                    if(!slots.IsEmpty && slots[index]==0) continue;
+                }
                 VisitingTravel(index);
                 var u=units[index];
                 double x=u.X, y=u.Y;

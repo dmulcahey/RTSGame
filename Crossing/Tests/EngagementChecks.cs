@@ -19,7 +19,25 @@ namespace Crossing
         {
             internal Action<int>? AfterWrite;
             internal bool Retired => count==0 && terrain==null && grid==null &&
-                work.Count==0 && surfaces.Count==0 && Volley.Length==0 && Review.Length==0;
+                work.Count==0 && surfaces.Count==0 && Volley.Length==0 && Directed==null;
+
+            // A negative raw hit marks a fully prepared, impossible old pick.
+            // Leave it in every unowned slot to catch both stale consumption
+            // and a return to clearing the whole roster on each pass.
+            private static Pick Poison => new(int.MaxValue,default,true,-1);
+            internal void PoisonPicks() => picks.Span.Fill(Poison);
+            internal bool Poisoned(int slot) => picks[slot].Raw==Poison.Raw;
+            internal int Interruptions;
+            partial void BeginningPick(int index)
+            {
+                if(index!=1 || Interruptions==0) return;
+                int slot=work.Rows[0].Slot;
+                if(Selection(slot,out _) || Poisoned(slot))
+                    throw new Exception("A partial result escaped or the first pick was never written.");
+                if(--Interruptions==0) return;
+                picks[slot]=Poison;
+                throw new InvalidOperationException("Injected failure inside a pick block.");
+            }
 
             partial void PreparedBlock(int block) => AfterWrite?.Invoke(block);
 
@@ -87,7 +105,7 @@ namespace Crossing
         {
             internal Action<int>? AfterWrite;
             partial void PreparedBlock(int block) => AfterWrite?.Invoke(block);
-            internal bool Retired => map==null && rays.Count==0;
+            internal bool Retired => owner==null && map==null && rays.Count==0;
             internal void CheckRay(Duel game)
             {
                 if(rays.Count<=CandidateGrid.MinRoster) throw new Exception("Missing directed fire blocks.");
@@ -257,13 +275,17 @@ namespace Crossing
             foreach(var kind in new[]{Hull.Base,Hull.Tower,Hull.Cutter,Hull.Dock})
                 Engagements.CheckFaces(gun,RidgeBody.From(kind,gun.MapX,gun.MapY,371,3,-2,
                     sides[gun.Seat],Scale));
-            EnterPhase(RidgePhase.Combat);
+            EnterPhase(RidgePhase.Pursuit);
+            var lines=focusLines??=new FocusLines();
             var batch=new Engagements();
             try
             {
+                lines.Prepare(this);
+                EnterPhase(RidgePhase.Travel);
+                EnterPhase(RidgePhase.Combat);
                 PrepareCandidates(Phase);
                 var index=candidates!;
-                if(!batch.Prepare(this,index,false) || !batch.Current(this))
+                if(!batch.Prepare(this,index,false) || !batch.Current(this) || batch.Directed!=lines)
                     throw new InvalidOperationException("Live engagement cut rejected");
                 var eyes=new MapSight(index,new uint[index.Words]);
                 int prepared=0,firing=0,review=0;
@@ -272,7 +294,7 @@ namespace Crossing
                     var actor=units[i];
                     if(actor.FiringAt!=-1 || actor.Health>0 && actor.BuildTicks==0 && actor.Damage>0)
                         if(batch.Volley[firing++]!=i) throw new InvalidOperationException("Lost volley order");
-                    if(actor.AttackId>0 && batch.Review[review++]!=i)
+                    if(actor.AttackId>0 && lines.Orders[review++].Slot!=i)
                         throw new InvalidOperationException("Lost review order");
                     if(!batch.Selection(i,out _)) continue;
                     var exact=AimRows(actor,false,null);
@@ -282,7 +304,7 @@ namespace Crossing
                 }
                 if(prepared<=CandidateGrid.MinRoster)
                     throw new InvalidOperationException("The volley did not span multiple preparation blocks");
-                if(firing!=batch.Volley.Length || firing>=units.Count || review!=batch.Review.Length ||
+                if(firing!=batch.Volley.Length || firing>=units.Count || review!=lines.Orders.Length ||
                     review==0 || review>=firing)
                     throw new InvalidOperationException("Ordered eligibility did not narrow the field");
 
@@ -321,6 +343,8 @@ namespace Crossing
                 var replacement=new Unit(rival.Id,gun.Seat,rival.Kind,rival.MapX,rival.MapY,sides[gun.Seat]);
                 Reject("owner",()=>{ units.Remove(rival); units.Add(replacement); },
                     ()=>{ units.Remove(replacement); units.Add(rival); });
+                if(batch.Directed!=null || lines.ForCombat(this)!=null)
+                    throw new InvalidOperationException("A same-size roster change retained directed ranks.");
                 int field=RidgeConfig.IndexOf("damagePercent");
                 var before=Config;
                 if(!before.TrySet(field,RidgeConfig.WorldSetting(field).Min,layout.WorldScale,out var lower) ||
@@ -350,9 +374,105 @@ namespace Crossing
             finally
             {
                 batch.Release();
+                lines.Release();
                 EnterPhase(RidgePhase.Idle);
             }
             if(batch.Selection(0,out _)) throw new InvalidOperationException("Released choice survived");
+        }
+
+        internal void CheckDirectedReview()
+        {
+            using var edit=new Scenario.Edit(this);
+            var pair=StageEngagementComparison(false);
+            var gun=Find(pair.Gun)!;
+            var target=Find(pair.Target)!;
+            var stale=units.First(u=>u.Kind==Hull.Patrol && u.Seat==0 && u!=gun && u.AttackId<=0);
+            var lines=focusLines??=new FocusLines();
+            try
+            {
+                EnterPhase(RidgePhase.Pursuit);
+                RidgePursuit();
+                EnterPhase(RidgePhase.Idle);
+                if(!Apply(gun.Seat,new Directive(Maneuver.Attack,gun.Id,target.Id)))
+                    throw new Exception("Missing same-tick replacement command.");
+                EnterPhase(RidgePhase.Combat);
+                if(lines.ForCombat(this)!=null) throw new Exception("Borrowed ranks across a command.");
+
+                stale.AttackId=int.MaxValue;
+                EnterPhase(RidgePhase.Pursuit);
+                RidgePursuit();
+                if(stale.AttackId>0 || !lines.Orders.ToArray().Any(r=>r.Slot==units.Hot.Rank(stale.Row)))
+                    throw new Exception("Missing pursuit cancellation control.");
+                EnterPhase(RidgePhase.Travel);
+                RidgeTravel();
+                EnterPhase(RidgePhase.Combat);
+                PrepareCandidates(Phase);
+                var batch=PrepareEngagements();
+                if(batch==null || batch.Directed!=lines || gun.AttackId!=target.Id)
+                    throw new Exception("A sparse live order was not carried through travel.");
+                ResolveVolley(batch);
+                if(target.Health>0 || gun.AttackId!=-1 || stale.AttackId!=-1)
+                    throw new Exception("Review lost a death or restored a cancelled order.");
+            }
+            finally
+            {
+                impacts?.Release(); engagements?.Release(); lines.Release();
+                EnterPhase(RidgePhase.Idle);
+            }
+        }
+
+        internal void CheckPickReuse()
+        {
+            using var edit=new Scenario.Edit(this);
+            StageSensorReserve();
+            int reach=Config.Reach(Hull.Patrol);
+            var gun=Find(StageRosterGun(0,0,automatic:true))!;
+            var near=Find(StageRosterGun(2,reach/2))!;
+            var empty=RidgeAdd(0,Hull.Heavy,(gun.MapX-reach,gun.MapY));
+            empty.Rounds=0;
+            var far=Find(StageRosterGun(3,reach+Scale.Gap(gun.Kind,near.Kind)))!;
+            var batch=new Engagements();
+            int slot=units.Hot.Rank(gun.Row);
+            void Prepare()
+            {
+                PrepareCandidates(Phase);
+                if(!batch.Prepare(this,candidates!,false)) throw new Exception("Missing producer control.");
+                for(int i=0;i<units.Count;i++)
+                {
+                    bool producer=(candidates!.Classification(i)&AimClass.PreparedGun)!=0;
+                    if(batch.Poisoned(i)==producer || !producer && batch.Selection(i,out _))
+                        throw new Exception($"Incorrect pick ownership at rank {i}.");
+                }
+            }
+            EnterPhase(RidgePhase.Combat);
+            try
+            {
+                PrepareCandidates(Phase);
+                if(!batch.Prepare(this,candidates!,true) || !batch.Selection(slot,out var live) ||
+                    units[live.Target]!=near) throw new Exception("Missing live pick before reuse.");
+                gun.AttackId=far.Id;
+                if(batch.SameOrder(slot,gun)) throw new Exception("A new focus retained a preselected shot.");
+                units.Remove(far);
+                batch.PoisonPicks();
+                Prepare();
+                if(batch.Selection(slot,out _) || batch.Selection(units.Count,out _))
+                    throw new Exception("A missing target or retired rank exposed a pick.");
+                units.Add(far);
+                batch.PoisonPicks();
+                Prepare();
+                if(batch.Selection(slot,out _)) throw new Exception("A distant focus exposed a stale pick.");
+
+                gun.AttackId=near.Id;
+                gun.Cooldown=2;
+                batch.PoisonPicks();
+                batch.Interruptions=2;
+                Prepare();
+                if(batch.Interruptions!=0 || !batch.Selection(slot,out var pick) || units[pick.Target]!=near ||
+                    pick.Raw!=0 || batch.Selection(units.Hot.Rank(near.Row),out _) ||
+                    batch.Selection(units.Hot.Rank(empty.Row),out _))
+                    throw new Exception("Retry changed a cooling, held or empty weapon.");
+            }
+            finally { batch.Release(); EnterPhase(RidgePhase.Idle); }
         }
 
         internal void CheckScoutFocus()
@@ -653,6 +773,8 @@ namespace Crossing
 
             OrderBatches();
             Start().CheckEngagementPreparation();
+            Start().CheckDirectedReview();
+            Start().CheckPickReuse();
             Start().CheckVolleyGrowth(Start());
             Start().CheckBlockedEngagement();
             Start().CheckBookingChanges();
