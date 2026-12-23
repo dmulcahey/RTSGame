@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Threading;
 
 namespace Crossing
 {
@@ -729,9 +730,23 @@ namespace Crossing
         public int Hash { get; }
         public string Digest => Hash.ToString("X8", CultureInfo.InvariantCulture);
 
-        private RidgeConfig(int[] snapshot)
+        private RidgeConfig(int[] snapshot,RidgeConfig? source=null,Hull? changed=null)
         {
             values = snapshot;
+            // A single setting edit or a future quote changes at most one
+            // role when the shared multipliers are unchanged. Never link
+            // snapshots into a chain or mutate a previous profile.
+            if(source!=null && SameMultipliers(source))
+            {
+                if(changed==null) profiles=source.profiles;
+                else
+                {
+                    profiles=new RoleTerms?[RoleCount];
+                    for(int i=0;i<profiles.Length;i++)
+                        if(i!=(int)changed.Value) profiles[i]=Volatile.Read(ref source.profiles[i]);
+                }
+            }
+            else profiles=new RoleTerms?[RoleCount];
             // Reuse Drill's fingerprint for display and ready acknowledgements.
             // Semantic comparisons also verify every field below.
             ulong h = 14695981039346656037UL;
@@ -791,7 +806,7 @@ namespace Crossing
             if (value == values[index]) return true;
             var copy = ToArray();
             copy[index] = value;
-            result = new RidgeConfig(copy);
+            result = new RidgeConfig(copy,this,catalogue[index].Role);
             return true;
         }
 
@@ -1013,6 +1028,8 @@ namespace Crossing
                 if (stat is RidgeStat.Sight or RidgeStat.Rare or RidgeStat.BuildingLimit) return -1;
                 throw new ArgumentOutOfRangeException(nameof(role));
             }
+
+            internal ReadOnlySpan<int> Fields(Hull role) => slots.AsSpan((int)role*stride,stride);
         }
 
         private static readonly RoleIndex custodians = new RoleIndex(Side.Custodians);
@@ -1026,23 +1043,79 @@ namespace Crossing
             return stat == RidgeStat.Sight ? RidgeStats.Sight(kind) : 0;
         }
 
-        public int BuildingLimit(Hull kind) => BaseStat(kind, RidgeStat.BuildingLimit);
-        public int Price(Hull kind) => Scale(BaseStat(kind, RidgeStat.Alloy), CostPercent);
-        public int RareCost(Hull kind) => Scale(BaseStat(kind, RidgeStat.Rare), CostPercent);
-        public int Duration(Hull kind) => Scale(BaseStat(kind, RidgeStat.Duration),
-            RidgeStats.Mobile(kind) ? TrainPercent : BuildPercent);
+        // Derived only. The original validated values still own serialization,
+        // scope, hashes and equality. An unused specialist has no compiled row.
+        internal const int RoleCount=(int)RidgeDesigns.Last+1;
+        private readonly RoleTerms?[] profiles;
+
+        private bool SameMultipliers(RidgeConfig prior) =>
+            DamagePercent==prior.DamagePercent && HealthPercent==prior.HealthPercent &&
+            RangePercent==prior.RangePercent && SpeedPercent==prior.SpeedPercent &&
+            SightPercent==prior.SightPercent && FireRatePercent==prior.FireRatePercent &&
+            CostPercent==prior.CostPercent && TrainPercent==prior.TrainPercent &&
+            BuildPercent==prior.BuildPercent && Fog==prior.Fog;
+
+        internal sealed class RoleTerms
+        {
+            internal readonly int Hits,Damage,Range,Period,Sight,Reach,Price,Rare,Duration,Limit;
+            private readonly int custodialSpeed,farSpeed;
+
+            internal RoleTerms(RidgeConfig rules,Hull role)
+            {
+                int Basis(RidgeStat stat) => rules.BaseStat(role,stat);
+                Hits=Scale(Basis(RidgeStat.Health),rules.HealthPercent);
+                Damage=Scale(Basis(RidgeStat.Damage),rules.DamagePercent);
+                Range=Scale(Basis(RidgeStat.Range),rules.RangePercent);
+                Sight=Scale(Basis(RidgeStat.Sight),rules.SightPercent);
+                Reach=rules.Fog ? Math.Min(Range,Sight) : Range;
+                Period=(Basis(RidgeStat.Period)*100+rules.FireRatePercent/2)/rules.FireRatePercent;
+                custodialSpeed=Scale(rules.BaseStat(role,RidgeStat.Speed,Side.Custodians),rules.SpeedPercent);
+                farSpeed=Scale(rules.BaseStat(role,RidgeStat.Speed,Side.FarShore),rules.SpeedPercent);
+                Price=Scale(Basis(RidgeStat.Alloy),rules.CostPercent);
+                Rare=Scale(Basis(RidgeStat.Rare),rules.CostPercent);
+                Duration=Scale(Basis(RidgeStat.Duration),RidgeStats.Mobile(role) ? rules.TrainPercent : rules.BuildPercent);
+                Limit=Basis(RidgeStat.BuildingLimit);
+            }
+
+            internal int Speed(Side side) => side==Side.FarShore ? farSpeed : custodialSpeed;
+        }
+
+        internal RoleTerms Profile(Hull role)
+        {
+            if((int)role>=RoleCount) throw new ArgumentOutOfRangeException(nameof(role));
+            ref var slot=ref profiles[(int)role];
+            var ready=Volatile.Read(ref slot);
+            if(ready!=null) return ready;
+            var compiled=new RoleTerms(this,role);
+            return Interlocked.CompareExchange(ref slot,compiled,null) ?? compiled;
+        }
+
+        // Both snapshots already passed the catalogue. Copy only the
+        // matching role's personal fields and fingerprint the quote once.
+        internal RidgeConfig Quote(RidgeConfig future,Side side,Hull role)
+        {
+            int[]? draft=null;
+            foreach(int key in (side==Side.FarShore ? farShore : custodians).Fields(role))
+                if(key>=0 && values[key]!=future[key] && RidgeScope.Matches(key,role,side))
+                    (draft??=ToArray())[key]=future[key];
+            return draft==null ? this : new RidgeConfig(draft,this,role);
+        }
+
+        public int BuildingLimit(Hull kind) => (int)kind<RoleCount ? Profile(kind).Limit : 0;
+        public int Price(Hull kind) => Profile(kind).Price;
+        public int RareCost(Hull kind) => (int)kind<RoleCount ? Profile(kind).Rare : 0;
+        public int Duration(Hull kind) => Profile(kind).Duration;
         public int GatherTicks => Scale(values[Slot.GatherTicks], GatherPercent);
         public int Load(bool rare) => Scale(rare ? values[Slot.RareLoad] : values[Slot.AlloyLoad], YieldPercent);
         public int Deposit(int siteId) => (uint)siteId < Slot.Deposits.Length
             ? values[Slot.Deposits[siteId]] : throw new ArgumentOutOfRangeException(nameof(siteId));
 
-        public int Damage(Hull kind) => Scale(BaseStat(kind, RidgeStat.Damage), DamagePercent);
-        public int Hits(Hull kind) => Scale(BaseStat(kind, RidgeStat.Health), HealthPercent);
-        public int Speed(Hull kind, Side side) =>
-            Scale(BaseStat(kind, RidgeStat.Speed, side), SpeedPercent);
-        public int Sight(Hull kind) => Scale(BaseStat(kind, RidgeStat.Sight), SightPercent);
-        public int Range(Hull kind) => Scale(BaseStat(kind, RidgeStat.Range), RangePercent);
-        public int Reach(Hull kind) => Fog ? Math.Min(Range(kind), Sight(kind)) : Range(kind);
-        public int Period(Hull kind) => (BaseStat(kind, RidgeStat.Period) * 100 + FireRatePercent / 2) / FireRatePercent;
+        public int Damage(Hull kind) => Profile(kind).Damage;
+        public int Hits(Hull kind) => Profile(kind).Hits;
+        public int Speed(Hull kind, Side side) => Profile(kind).Speed(side);
+        public int Sight(Hull kind) => (int)kind<RoleCount ? Profile(kind).Sight : Scale(RidgeStats.Sight(kind),SightPercent);
+        public int Range(Hull kind) => Profile(kind).Range;
+        public int Reach(Hull kind) => Profile(kind).Reach;
+        public int Period(Hull kind) => Profile(kind).Period;
     }
 }

@@ -9,11 +9,15 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        private const int FixedRoleSightMm = 19000;
+
         internal static void RoleBindings()
         {
             CheckRoleExports();
             CheckRoleMigration();
             SpecialistSettings();
+            CheckDerivedRoles();
+            CheckProfileReuse();
 
             // The signed v11 positions, v13 limits and v14 maritime roles. A dash (-1)
             // means the actor has no such ability or uses fixed 19 m sight.
@@ -41,7 +45,7 @@ namespace Crossing
                 {
                     if (index < 0)
                     {
-                        Require(read(stock) == (stat == RidgeStat.Sight ? 19000 : 0), $"Unexpected {role} {stat}");
+                        Require(read(stock) == (stat == RidgeStat.Sight ? FixedRoleSightMm : 0), $"Unexpected {role} {stat}");
                         return;
                     }
                     bound[index] = true;
@@ -81,6 +85,103 @@ namespace Crossing
             Require(!RidgeScope.Supported(-1) && !RidgeScope.Renewable(RidgeConfig.Count) &&
                 !RidgeScope.Matches(int.MaxValue, Hull.Base, Side.FarShore), "Invalid role field accepted");
             Console.WriteLine("PASS Ridge 144 role fields, both factions, typed scope, v11-v16 catalogues and v1-v16 preset fingerprints");
+        }
+
+        private static void CheckProfileReuse()
+        {
+            int health=GridField("Worker.hp"),cost=GridField("costPercent");
+            var low=Preset((health,RidgeConfig.Setting(health).Min));
+            var active=new RidgeConfig.RoleTerms[Enum.GetValues<Side>().Length];
+            System.Threading.Tasks.Parallel.For(0,active.Length,i=>active[i]=low.Profile(Hull.Worker));
+            var worker=active[0];
+            var scout=low.Profile(Hull.Scout);
+            Require(active.All(row=>ReferenceEquals(row,worker)),"Concurrent readers split an immutable profile");
+            Require(low.TrySet(health,RidgeConfig.Setting(health).Max,out var high) &&
+                ReferenceEquals(scout,high.Profile(Hull.Scout)) && !ReferenceEquals(worker,high.Profile(Hull.Worker)) &&
+                ReferenceEquals(worker,low.Profile(Hull.Worker)),"One role edit rebuilt or mutated unrelated terms");
+            Require(high.TrySet(cost,RidgeConfig.Setting(cost).Max,out var dear) &&
+                !ReferenceEquals(scout,dear.Profile(Hull.Scout)) && dear.Price(Hull.Scout)!=high.Price(Hull.Scout),
+                "A global multiplier leaked through a cached profile");
+            int yieldKey=GridField("yieldPercent");
+            Require(high.TrySet(yieldKey,RidgeConfig.Setting(yieldKey).Max,out var stock) &&
+                ReferenceEquals(scout,stock.Profile(Hull.Scout)) && ReferenceEquals(high.Profile(Hull.Worker),stock.Profile(Hull.Worker)),
+                "An unrelated gather edit invalidated combat and production terms");
+        }
+
+        // RoleBindings owns this in-memory check for stale or cross-faction stats.
+        // Keep the oracle tied to catalogue semantics when role rules change.
+        private static void CheckDerivedRoles()
+        {
+            var fields = Enumerable.Range(0, RidgeConfig.Count).Select(RidgeConfig.WorldSetting).ToArray();
+            var indices = Enumerable.Range(0, fields.Length);
+            var bindings = indices.ToLookup(i => fields[i].Role);
+            var hulls = Enum.GetValues<Hull>();
+            static int Scale(int value, int factor, int divisor = 100) =>
+                (int)Math.Round((decimal)value * factor / divisor, MidpointRounding.AwayFromZero);
+
+            void Verify(RidgeConfig c)
+            {
+                foreach (var role in hulls)
+                {
+                    int Raw(RidgeStat stat, Side? side = null)
+                    {
+                        foreach (int i in bindings[role])
+                        {
+                            var f = fields[i];
+                            if (f.Stat == stat && (side == null || f.Faction == null || f.Faction == side)) return c[i];
+                        }
+                        return stat == RidgeStat.Sight ? FixedRoleSightMm : 0;
+                    }
+                    int sight = Scale(Raw(RidgeStat.Sight), c.SightPercent);
+                    int range = Scale(Raw(RidgeStat.Range), c.RangePercent);
+                    int time = bindings[role].Any(i => fields[i].Stat == RidgeStat.Speed) ? c.TrainPercent : c.BuildPercent;
+                    Require(c.Speed(role, Side.Custodians) == Scale(Raw(RidgeStat.Speed, Side.Custodians), c.SpeedPercent) &&
+                        c.Speed(role, Side.FarShore) == Scale(Raw(RidgeStat.Speed, Side.FarShore), c.SpeedPercent) &&
+                        c.Hits(role) == Scale(Raw(RidgeStat.Health), c.HealthPercent) &&
+                        c.Damage(role) == Scale(Raw(RidgeStat.Damage), c.DamagePercent) &&
+                        c.Period(role) == Scale(Raw(RidgeStat.Period), 100, c.FireRatePercent) &&
+                        c.Sight(role) == sight && c.Range(role) == range && c.Reach(role) == (c.Fog ? Math.Min(sight, range) : range),
+                        $"Derived movement or combat for {role} in {c.Digest}");
+                    Require(c.Price(role) == Scale(Raw(RidgeStat.Alloy), c.CostPercent) &&
+                        c.RareCost(role) == Scale(Raw(RidgeStat.Rare), c.CostPercent) &&
+                        c.Duration(role) == Scale(Raw(RidgeStat.Duration), time) &&
+                        c.BuildingLimit(role) == Raw(RidgeStat.BuildingLimit), $"Derived production for {role} in {c.Digest}");
+                }
+            }
+
+            // Keep sight low while toggling fog at maximum range. Reverse each
+            // edit and revisit the original snapshots to expose shared mutations.
+            var scales = new[] { "costPercent", "trainPercent", "buildPercent", "healthPercent", "damagePercent",
+                "speedPercent", "fireRatePercent", "rangePercent", "fog", "sightPercent" }.Select(GridField).ToArray();
+            var edits = indices.Where(i => fields[i].Role.HasValue).Concat(scales).ToArray();
+            var low = Preset(edits.Select(i => (i, fields[i].Min)).ToArray());
+            var current = low;
+            Verify(RidgeConfig.Default);
+            Verify(RidgeConfig.Standard);
+            Verify(Preset(scales.Select(i => (i, fields[i].Max)).ToArray())); // Odd base periods round up at half ticks.
+            Verify(low);
+            foreach (int i in edits.Concat(edits.Reverse()))
+            {
+                int prior = current[i], value = prior == fields[i].Min ? fields[i].Max : fields[i].Min;
+                Require(current.TrySet(i, value, true, out var next) && next[i] == value && current[i] == prior,
+                    $"Immutable edit of {fields[i].Key}");
+                Verify(next);
+                current = next;
+            }
+            Require(current.Equals(low), "Reversing role edits changed the preset");
+            Verify(low);
+
+            // Invalid hulls have three documented defaults. Other reads must reject them.
+            var unknown = (Hull)(hulls.Max(h => (int)h) + 1);
+            Require(low.BuildingLimit(unknown) == 0 && low.RareCost(unknown) == 0 &&
+                low.Sight(unknown) == Scale(FixedRoleSightMm, low.SightPercent), "Invalid role defaults changed");
+            foreach (var read in new Func<Hull, int>[] { low.Hits, low.Damage, low.Period, low.Range, low.Reach,
+                low.Price, low.Duration, h => low.Speed(h, Side.Custodians), h => low.Speed(h, Side.FarShore) })
+            {
+                try { read(unknown); }
+                catch (ArgumentOutOfRangeException) { continue; }
+                Require(false, $"Invalid role accepted by {read.Method.Name}");
+            }
         }
 
         // Preserve historical identities as independent checks on the unchanged

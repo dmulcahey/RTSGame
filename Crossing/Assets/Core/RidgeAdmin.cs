@@ -31,8 +31,9 @@ namespace Crossing
         {
             if(u.Rounds>Config.Magazine) u.Rounds=Config.Magazine;
             var terms=u.Stats??Config;
-            u.Damage = terms.Damage(u.Kind);
-            u.Speed = terms.Speed(u.Kind, sides[u.Seat]);
+            var role=terms.Profile(u.Kind);
+            u.Damage = role.Damage;
+            u.Speed = role.Speed(sides[u.Seat]);
             if (sides[u.Seat] == Side.FarShore)
             {
                 int branch=study[u.Seat].Branch;
@@ -40,10 +41,10 @@ namespace Crossing
                 if (branch == 2 && (u.Kind == Hull.Tower || u.Kind == Hull.Base))
                     u.Damage = Boost(u.Damage,terms.DoctrinePercent);
             }
-            u.Range = terms.Range(u.Kind);
+            u.Range = role.Range;
             // A weapon already cycling finishes that interval once.
-            u.Period = terms.Period(u.Kind);
-            int maximum = terms.Hits(u.Kind);
+            u.Period = role.Period;
+            int maximum = role.Hits;
             if (u.Maximum == maximum) return;
 
             // The original fraction is valid until actual damage, construction or

@@ -15,6 +15,11 @@ namespace Crossing
     {
         internal static bool Derived(Type owner, string field)
         {
+            // Rebuild role terms from the validated values. New job quotes
+            // derive from the base and future snapshots. Paid jobs still
+            // serialize their own captured terms independently of both.
+            if (owner == typeof(RidgeConfig) && field == "profiles") return true;
+            if (owner == typeof(Duel) && field == "quotes") return true;
             // Per-instance query epochs and observers have no archived identity.
             if (owner == typeof(Duel) && field is "<Phase>k__BackingField" or "<Operation>k__BackingField" or
                 "<Revision>k__BackingField" or "PhaseChanged" or "OrderChanged" or "RouteObserved") return true;

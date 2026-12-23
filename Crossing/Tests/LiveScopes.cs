@@ -8,6 +8,13 @@ namespace Crossing
     {
         // A negotiated load is not yet cargo. It must survive until the final tick.
         internal int ScopedGatherLoad(int worker) => Find(worker)!.GatherLoad;
+
+        internal RidgeConfig? PaidProfile(int works,int index)
+        {
+            foreach(var job in Find(works)!.Training)
+                if(index--==0) return job.Stats;
+            throw new ArgumentOutOfRangeException(nameof(index));
+        }
     }
 
     public static partial class DuelChecks
@@ -84,6 +91,7 @@ namespace Crossing
                     match.ConfigRevision==0 && own.Maximum==max,"Scoped edits escaped solo");
             }
             FutureQueue();
+            SharedWorkerQuotes();
             ScopedDonor();
             LiveHarvestTerms();
             LiveScoutSight();
@@ -227,6 +235,51 @@ namespace Crossing
                     $"Paused sight diverged at input {cut.Applied}");
             }
             Console.WriteLine("PASS paused scout sight, direct scan, private host cuts, focus, rejection and rewind");
+        }
+
+        // A repeated order used to rescan every setting and duplicate the
+        // same immutable terms on every job and subsequent live edit.
+        private static void SharedWorkerQuotes()
+        {
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,solo:true);
+            CapacityStart(d);
+            int home=Own(d,0,Hull.Base).Id, hp=GridField("Worker.hp"), basis=d.Config[hp];
+            void Buy() => Order(d,0,Maneuver.Train,home,(int)Hull.Worker);
+            FutureTerm(d,"Patrol.hp",2*d.Config[GridField("Patrol.hp")]);
+            FutureTerm(d,"Worker.hp",2*basis);
+            Buy();
+            Buy();
+            var initial=d.PaidProfile(home,0);
+            Require(initial!=null && initial[hp]==2*basis && initial[GridField("Patrol.hp")]==d.Config[GridField("Patrol.hp")] &&
+                ReferenceEquals(initial,d.PaidProfile(home,1)),"Repeated purchases did not share exactly the worker terms");
+            FutureTerm(d,"Worker.hp",3*basis);
+            Require(ReferenceEquals(initial,d.PaidProfile(home,0)),"A future edit changed a paid order");
+            var checkpoint=d.SaveState();
+            var cold=Duel.RestoreState(checkpoint);
+            using var restored=Scenario.Record(cold);
+            Require(cold.SaveState().SequenceEqual(checkpoint) && cold.PaidProfile(home,1)!.Equals(initial),
+                    "Cold restore lost paid terms or serialized a derived lookup");
+            int health=GridField("healthPercent");
+            var scale=RidgeConfig.Setting(health);
+            Adjust(d,health,scale.Max);
+            Adjust(cold,health,scale.Max);
+            var revised=d.PaidProfile(home,0);
+            Require(revised!=null && revised[hp]==2*basis && revised[health]==scale.Max &&
+                ReferenceEquals(revised,d.PaidProfile(home,1)) && !ReferenceEquals(initial,revised) &&
+                initial![health]==scale.Initial,"Shared global rebase mutated or duplicated a paid profile");
+            Advance(d,d.Config.Duration(Hull.Worker));
+            Advance(cold,cold.Config.Duration(Hull.Worker));
+            Buy();
+            Order(cold,0,Maneuver.Train,home,(int)Hull.Worker);
+            Require(cold.SaveState().SequenceEqual(d.SaveState()),"Cold and warm purchases diverged");
+            var next=d.PaidProfile(home,1);
+            Require(next!=null && next[hp]==3*basis && next[health]==scale.Max &&
+                !ReferenceEquals(next,revised),"A new worker inherited stale terms after future and global edits");
+            Adjust(d,hp,basis);
+            Adjust(cold,hp,basis);
+            Require(cold.SaveState().SequenceEqual(d.SaveState()),"Cold and warm resets diverged");
+            Require(d.PaidProfile(home,0)![hp]==basis && d.PaidProfile(home,1)![hp]==basis,
+                    "Whole-role reset missed a pending order");
         }
 
         private static void FutureQueue()

@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 
 namespace Crossing
 {
@@ -31,20 +32,32 @@ namespace Crossing
     public sealed partial class Duel
     {
         private RidgeConfig? futureStats;
+        // Owned by the authority writer. A new pair of immutable snapshots
+        // also invalidates saved misses, including after state restoration.
+        private sealed class Quotes
+        {
+            internal readonly RidgeConfig Rules,Future;
+            private readonly RidgeConfig?[] custodians=new RidgeConfig?[RidgeConfig.RoleCount];
+            private readonly RidgeConfig?[] farShore=new RidgeConfig?[RidgeConfig.RoleCount];
+            internal Quotes(RidgeConfig rules,RidgeConfig future) { Rules=rules; Future=future; }
+
+            internal RidgeConfig? Get(Side side,Hull role)
+            {
+                var slots=side==Side.FarShore ? farShore : custodians;
+                var quote=slots[(int)role]??=Rules.Quote(Future,side,role);
+                return ReferenceEquals(quote,Rules) ? null : quote;
+            }
+        }
+        private Quotes? quotes;
         private int LiveReach(Unit u,SurveyCost? cost=null) =>
             Config.Fog ? Math.Min(u.Range,FieldSight(u,cost:cost)) : u.Range;
 
         private RidgeConfig? QuoteStats(int seat,Hull role)
         {
             if(futureStats==null) return null;
-            RidgeConfig? quote=null;
-            for(int i=0;i<RidgeConfig.Count;i++)
-                if(futureStats[i]!=Config[i] && RidgeScope.Matches(i,role,sides[seat]))
-                {
-                    (quote??Config).TrySet(i,futureStats[i],out var copy);
-                    quote=copy;
-                }
-            return quote;
+            if(quotes==null || !ReferenceEquals(quotes.Rules,Config) || !ReferenceEquals(quotes.Future,futureStats))
+                quotes=new Quotes(Config,futureStats);
+            return quotes.Get(sides[seat],role);
         }
 
         private bool ScopeChange(Directive order)
@@ -78,12 +91,19 @@ namespace Crossing
         // value. Fold only that key into existing quotes and hidden rosters.
         private bool RefreshProfiles(int key,int value)
         {
-            bool changed=false;
+            // Jobs and actors may own identical paid terms. Rebase each
+            // distinct set once for this edit, then release the lookup.
+            Dictionary<RidgeConfig,RidgeConfig>? changed=null;
             void Set(ref RidgeConfig? profile)
             {
                 if(profile==null || profile[key]==value) return;
-                if(!profile.TrySet(key,value,layout.WorldScale,out var next)) throw new InvalidOperationException();
-                profile=next; changed=true;
+                changed??=new Dictionary<RidgeConfig,RidgeConfig>();
+                if(!changed.TryGetValue(profile,out var next))
+                {
+                    if(!profile.TrySet(key,value,layout.WorldScale,out next)) throw new InvalidOperationException();
+                    changed.Add(profile,next);
+                }
+                profile=next;
             }
             void Update(Unit actor)
             {
@@ -111,7 +131,7 @@ namespace Crossing
             // unrelated keys too, so only its own overrides go over the wire.
             foreach(var lift in houseLifts)
                 if(lift.Mover.Detail.Load!=0) Update(lift.Lot);
-            return changed;
+            return changed!=null;
         }
     }
 }
