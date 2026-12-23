@@ -299,7 +299,8 @@ namespace Crossing
             capture.allowMSAA = false;
             try
             {
-                Span<Vector3> origins=stackalloc Vector3[count];
+                // Only allocated when acquiring a new set of reflection probes.
+                var origins=new Vector3[count];
                 for(int i=0;i<count;i++) origins[i]=probes[i].transform.position;
                 CaptureSurvey(valley.ProbeGround(plants.Eye),plants,capture,origins,RenderSurvey);
             }
