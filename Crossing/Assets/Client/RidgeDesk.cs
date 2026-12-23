@@ -13,6 +13,8 @@ namespace Crossing
         private RidgeField? ridge;
         private static readonly Color Copper=new Color(1,.59f,.34f);
         private RidgeInputAcquisition.Edge? dispatchEdge;
+        private ulong dragSession;
+        private RidgeField.InputSurface dragSurface;
         private double pointerQueueMs=-1;
         private bool HeldAtEdge(RidgeInputAcquisition.Chord key)=>(dispatchEdge!.Value.Keys&key)!=0;
         private bool RidgeShift=>stickyQueue || (dispatchEdge.HasValue ?
@@ -59,6 +61,7 @@ namespace Crossing
 
         private void ResetRidge()
         {
+            ridge!.RevokeInput();
             ResetOverview();
             ResetControls();
             ResetReceipts();
@@ -121,10 +124,7 @@ namespace Crossing
             if (first && v.Tick==0 && !v.Solo && v.Plan==0) ShowAdmin();
             ObserveHomestead(v);
             ObserveSiteOrder(v);
-            int before=selected.Count;
-            RidgeSelection.Prune(v,selected);
             ObserveOperation(v);
-            if (before!=selected.Count) painted=Sheet.None;
             if (placement.HasValue && v.Layout.FreePlacement)
             {
                 bool available=placement==Hull.Ferry ? SelectedFerry(v,landingFerry) : HasSelectedWorker(v);
@@ -265,7 +265,6 @@ namespace Crossing
             Notice("Select a unit or building to follow.");
         }
 
-        private bool CanTrainSelection(DuelView v,Hull kind)=>RidgeOrders.CanTrain(v,selected,kind);
         private bool CanBuildSelection(DuelView v,Hull kind)=>
             RidgeOrders.BuildNeed(v,selected,kind).Length==0;
         private bool CanStopSelection(DuelView v)=>RidgeOrders.CanStop(v,selected);
@@ -278,17 +277,20 @@ namespace Crossing
             until=Time.unscaledTime+1.2f;
         }
 
-        private void Train(Hull kind)
+        private void Train(Hull kind,Directive? displayed=null)
         {
             if (!CanCommand) return;
             var v=view!;
-            if (!CanTrainSelection(v,kind)) { Notice("Check cost, queue space and unit capacity."); return; }
+            if (RidgeOrders.Training(v,selected,kind,RidgeRecruitment.From(v)) is not { } order)
+            { Notice("Check cost, queue space and unit capacity."); return; }
+            if(displayed is { } prior && (order.Unit!=prior.Unit || order.X!=prior.X || order.Y!=prior.Y))
+            { Notice("Production changed. Check the new order."); return; }
             if (v.Layout.WorldScale && RidgeDesigns.Landmark(kind))
             {
-                RidgeOrders.Train(v,selected,kind,d=>BeginOperationSite(v,d));
+                BeginOperationSite(v,order);
                 return;
             }
-            if (RidgeOrders.Train(v,selected,kind,Send)>0)
+            if (Send(order))
                 Acknowledge($"Requested {RidgeOrders.Name(kind)} production.");
         }
 
@@ -385,23 +387,21 @@ namespace Crossing
             if (count>0) Acknowledge((reset ? "Stop and reset" : "Stop")+$" requested   ·   {count} of {selected.Count}");
         }
 
-        // UI labels are extensions of world targets. Their live IDs are
-        // resolved again, never retained as a snapshot or raw array position.
+        // A tag owns its painted pixel even when its target just disappeared.
+        // Pass it through the same current identity check as a mesh hit.
         private Target RidgeTarget(DuelView v,Vector2 pixel)
         {
-            if (!clean)
+            var fieldView=ridge!;
+            Target? marker=null;
+            if (fieldView.Borrowed is { } prior) marker=prior.LabelAt(pixel);
+            else if (!clean && labelSubmission==fieldView.SubmittedSequence)
             {
                 int id=RidgeContactLabel(pixel);
-                if (id>0) return new Target(Subject.Unit,id);
-                id=RidgeNodeLabel(pixel);
-                if (id>=0) return new Target(Subject.Node,id);
-                if (!v.Layout.FreePlacement)
-                {
-                    id=RidgePadLabel(pixel);
-                    if (id>=0) return new Target(Subject.Pad,id);
-                }
+                if (id>0) marker=new Target(Subject.Unit,id);
+                else if ((id=RidgeNodeLabel(pixel))>=0) marker=new Target(Subject.Node,id);
+                else if (!v.Layout.FreePlacement && (id=RidgePadLabel(pixel))>=0) marker=new Target(Subject.Pad,id);
             }
-            return RidgeSelection.TargetAt(ridge!,v,pixel);
+            return RidgeSelection.TargetAt(fieldView,v,pixel,marker);
         }
 
         private int SendFormation(IReadOnlyList<Directive> orders)
@@ -450,7 +450,8 @@ namespace Crossing
 
         private void DispatchRidge(DuelView v,Vector2 pixel)
         {
-            if (!CanCommand || view!=v || !ConfirmPinned && ui.Hit(new Vector2(pixel.x,Screen.height-pixel.y),false)) return;
+            if (!CanCommand || view!=v || ridge!.InputReport(v)==null ||
+                !ConfirmPinned && ui.Hit(new Vector2(pixel.x,Screen.height-pixel.y),false)) return;
             if (placement.HasValue && v.Layout.FreePlacement && placementRevision!=v.ConfigRevision)
             { CancelBuild(); Notice("Rules changed. Choose the action again."); return; }
             if (placement==Hull.Ferry && !SelectedFerry(v,landingFerry))
@@ -639,18 +640,19 @@ namespace Crossing
             {
                 // Display indices refer to Unity render surfaces. The optional
                 // read-only inspector must never issue orders on the tactical lens.
-                if (edge.Display!=fieldView.Lens.targetDisplay)
+                double now=Time.realtimeSinceStartupAsDouble;
+                if (!fieldView.BeginInput(v,edge,now))
                 {
                     dragging=false;
                     continue;
                 }
                 dispatchEdge=edge;
-                pointerQueueMs=edge.DelayMs(Time.realtimeSinceStartupAsDouble);
+                pointerQueueMs=edge.DelayMs(now);
                 try
                 {
                     if (!ApplyPointer(v,fieldView,edge)) return;
                 }
-                finally { dispatchEdge=null; pointerQueueMs=-1; }
+                finally { fieldView.EndInput(); dispatchEdge=null; pointerQueueMs=-1; }
             }
         }
 
@@ -659,6 +661,11 @@ namespace Crossing
             var pixel=edge.Pixel;
             var pointer=new Vector2(pixel.x,Screen.height-pixel.y);
             bool over=ui.Hit(pointer,false);
+            if(fieldView.Borrowed is { } prior && !ui.SameHit(prior.Hud,pointer))
+            {
+                dragging=false;
+                return true;
+            }
             bool blocked=over || !fieldView.Lens.pixelRect.Contains(pixel);
             siteOverHud=blocked;
             if ((edge.Down&RidgeInputAcquisition.Button.Left)!=0 && over)
@@ -678,12 +685,14 @@ namespace Crossing
             {
                 if (placement.HasValue) { DispatchRidge(v,pixel); return false; }
                 start=pixel;
+                dragSession=fieldView.InputSession;
+                dragSurface=fieldView.Surface;
                 dragging=true;
             }
             if (dragging && (edge.Up&RidgeInputAcquisition.Button.Left)!=0)
             {
                 dragging=false;
-                if (blocked) return true;
+                if (blocked || dragSession!=fieldView.InputSession || !dragSurface.Matches(fieldView.Lens)) return true;
                 message="";
                 Target? marker=RidgeSelection.Click(fieldView.Lens,start,pixel) ? RidgeTarget(v,pixel) : null;
                 if(marker.HasValue && marker.Value.What is Subject.None or Subject.Ground && !RidgeShift && PickSupport(v,pixel))return true;
@@ -764,8 +773,9 @@ namespace Crossing
                     {
                         var current=view;
                         if (!homePending && current!=null && current.Tick==0 && current.Plan==0 && current.Solo &&
-                            current.Winner<0) Send(new Directive(Maneuver.Commit,1));
-                    },true,enabled:!homePending);
+                            current.Winner<0 && current.Seat==v.Seat && current.ConfigRevision==v.ConfigRevision)
+                            Send(new Directive(Maneuver.Commit,1));
+                    },true,enabled:!homePending,binding:new HudTarget(v.Seat,(int)v.Own,revision:v.ConfigRevision));
                 else ui.Button(accept,ready ? "Review rules & ready" : "View rules",
                     ShowAdmin,ready,enabled:!homePending);
             }

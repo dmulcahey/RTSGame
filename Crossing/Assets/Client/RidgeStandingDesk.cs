@@ -181,7 +181,8 @@ namespace Crossing
                 assigned>0 ? $"{GuardCount(assigned)} assigned\n{EscortSpacing(v)} · Stop to end" :
                 $"{GuardCount(guards.Count)} · {EscortSpacing(v)}\n{GuardFire(t)}";
             ui.Button(new Rect(32,530,224,34),label,()=>AssignEscort(guards,id),
-                enabled:CanCommand && ready && (!same || planning),active:same,size:15);
+                enabled:CanCommand && ready && (!same || planning),active:same,size:15,
+                binding:new HudTarget(id,sighting:OrderGroup(guards)));
             int split=hint.IndexOf('\n');
             var colour=held>0 || recovery.Length>0 ? Amber : Quiet;
             if(split<0) ui.Fit(new Rect(265,530,236,34),hint,14,colour);
@@ -262,7 +263,7 @@ namespace Crossing
             {
                 int id=warning.Id;
                 ui.Fill(FirstOrderArea,Slate);
-                ui.Cell(FirstOrderArea,()=>SelectContact(id),warning:true);
+                ui.Cell(FirstOrderArea,()=>SelectContact(id),warning:true,binding:new HudTarget(id));
                 string actor=$"{waits} waiting   ·   #{id}";
                 string key=report.Hint.Length>0 && !ordersOpen ? "   ·   O" : "";
                 string notice=actor+"  "+report.Status+key;
@@ -282,10 +283,10 @@ namespace Crossing
             ui.Card(new Rect(16,119,500,451));
             void Note(int y,string text,Color colour,int size=16,bool strong=false,string compact="") =>
                 CommandLine(new Rect(32,y,468,25),text,size,colour,strong,compact);
-            void Choice(int n,int y,int cols,string title,Action action,bool enabled,bool current)
+            void Choice(int n,int y,int cols,string title,Action action,bool enabled,bool current,HudTarget binding)
             {
                 float w=474f/cols;
-                ui.Button(new Rect(32+n*w,y,w-6,37),title,action,enabled:enabled,active:current,size:15);
+                ui.Button(new Rect(32+n*w,y,w-6,37),title,action,enabled:enabled,active:current,size:15,binding:binding);
             }
             var first=t.First;
             ui.Fit(new Rect(32,130,468,27),SelectionTitle(v,t),20,White,true);
@@ -307,12 +308,15 @@ namespace Crossing
                     // that floor or replacing a loss is what buys a new unit.
                     int next=on ? goal : Math.Clamp(live,1,v.Config.Capacity);
                     Choice(i,217,4,RidgeTitle(kind,v.Own)+"  "+live,()=>SetStrength(id,kind,next),
-                        RidgeAdvance.CanTrain(v,works.Kind,kind),on);
+                        RidgeAdvance.CanTrain(v,works.Kind,kind),on,new HudTarget(id,(int)kind,next));
                 }
                 Note(263,goal>0 ? "Keep "+goal+"  ·  "+RidgeTitle(works.Product,v.Own) : "Maintenance off",White,17,true);
-                ui.Button(new Rect(244,257,52,38),"−",()=>SetStrength(id,works.Product,goal-1),enabled:goal>1);
-                ui.Button(new Rect(302,257,52,38),"+",()=>SetStrength(id,works.Product,goal+1),enabled:goal>0 && goal<v.Config.Capacity);
-                ui.Button(new Rect(360,257,140,38),"Stop replacing",()=>SetStrength(id,works.Product,0),enabled:goal>0,size:15);
+                ui.Button(new Rect(244,257,52,38),"−",()=>SetStrength(id,works.Product,goal-1),enabled:goal>1,
+                    binding:new HudTarget(id,(int)works.Product,goal-1));
+                ui.Button(new Rect(302,257,52,38),"+",()=>SetStrength(id,works.Product,goal+1),enabled:goal>0 && goal<v.Config.Capacity,
+                    binding:new HudTarget(id,(int)works.Product,goal+1));
+                ui.Button(new Rect(360,257,140,38),"Stop replacing",()=>SetStrength(id,works.Product,0),enabled:goal>0,size:15,
+                    binding:new HudTarget(id,(int)works.Product));
                 Note(298,"Counts all live and paid units. A missing role starts at one.",Quiet,15);
                 string rally=works.RallyNode>=0 ? "Worker rally   ·   "+(RidgeLayout.IsRare(v.Layout.Site(works.RallyNode).Type)?"Rare":"Alloy") :
                     works.HasRally ? "Ground rally set" : "Rally   ·   Right-click ground or a friendly seam";
@@ -322,7 +326,7 @@ namespace Crossing
             {
                 Note(190,"WORKERS    /    KNOWN SAFE ROUTES",Mint,14,true);
                 void Job(int col,string title,Duty job,int count,bool can) => Choice(col,217,4,title+(count>0?"  "+count:""),
-                    ()=>SetPolicy(Maneuver.Duty,(int)job),can,count>0);
+                    ()=>SetPolicy(Maneuver.Duty,(int)job),can,count>0,new HudTarget(first?.Id??0,(int)job));
                 Job(0,"Alloy",Duty.Alloy,ore,workers>0);
                 Job(1,"Rare",Duty.Rare,rare,workers>0);
                 Job(2,"Repair here",Duty.Service,service,available>0);
@@ -338,7 +342,7 @@ namespace Crossing
             Note(351,"LOCAL FIRE    /    EXPLICIT TARGETS TAKE PRIORITY",Mint,14,true,
                 "LOCAL FIRE / EXPLICIT TARGETS TAKE PRIORITY");
             void Fire(int i,string title,FirePolicy policy,int n) => Choice(i,377,3,title+(n>0?"  "+n:""),
-                ()=>SetPolicy(Maneuver.Stance,(int)policy),armed>0,n>0);
+                ()=>SetPolicy(Maneuver.Stance,(int)policy),armed>0,n>0,new HudTarget(first?.Id??0,(int)policy));
             Fire(0,"At will",FirePolicy.Free,free);
             Fire(1,"Armed only",FirePolicy.ArmedOnly,defending);
             Fire(2,"Hold fire",FirePolicy.Hold,holding);
@@ -349,8 +353,10 @@ namespace Crossing
                 int step=RidgeStanding.ReserveStep;
                 void Edit(int value) => SetReserve(i==0?value:v.KeepAlloy,i==0?v.KeepRare:value);
                 ui.Text(new Rect(x,460,121,36),label+"   "+current,17,White,true);
-                ui.Button(new Rect(x+123,460,49,36),"−",()=>Edit(Math.Max(0,current-step)),enabled:current>0);
-                ui.Button(new Rect(x+178,460,49,36),"+",()=>Edit(Math.Min(RidgeStanding.ReserveMax,current+step)),enabled:current<RidgeStanding.ReserveMax);
+                var stocks=new HudTarget(i,v.KeepAlloy,v.KeepRare);
+                ui.Button(new Rect(x+123,460,49,36),"−",()=>Edit(Math.Max(0,current-step)),enabled:current>0,binding:stocks);
+                ui.Button(new Rect(x+178,460,49,36),"+",()=>Edit(Math.Min(RidgeStanding.ReserveMax,current+step)),
+                    enabled:current<RidgeStanding.ReserveMax,binding:stocks);
             }
             Reserve(0,"Alloy",v.KeepAlloy);
             Reserve(1,"Rare",v.KeepRare);

@@ -125,15 +125,18 @@ namespace Crossing
                 parked ? "Select land units and right-click this ferry to board." :
                 "Choose a landing to board passengers. Right-click open water to sail.";
             var land=new Rect(row.x,row.y,188,row.height);
-            CommandKey(land,"Choose landing","",()=>ChooseLanding(id,v.ConfigRevision));
+            CommandKey(land,"Choose landing","",()=>ChooseLanding(id,v.ConfigRevision),
+                binding:new HudTarget(id,revision:v.ConfigRevision));
             var unload=new Rect(land.xMax,row.y,146,row.height);
             Divider(unload);
             if(crossing.Id>0 && parked)
             {
                 int rider=crossing.Id;
-                CommandKey(unload,$"Reverse #{rider}","",()=>Send(new Directive(Maneuver.Stop,rider)),enabled:CanCommand);
+                CommandKey(unload,$"Reverse #{rider}","",()=>Send(new Directive(Maneuver.Stop,rider)),enabled:CanCommand,
+                    binding:new HudTarget(id,target:rider));
             }
-            else CommandKey(unload,"Unload here","",()=>RetryLanding(id),enabled:parked && aboard>0);
+            else CommandKey(unload,"Unload here","",()=>RetryLanding(id),enabled:parked && aboard>0,
+                binding:new HudTarget(id));
             var cabin=new Rect(unload.xMax,row.y,row.xMax-unload.xMax,row.height);
             Divider(cabin);
             string manifest="";

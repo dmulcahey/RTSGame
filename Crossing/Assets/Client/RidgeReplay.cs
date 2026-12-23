@@ -315,7 +315,7 @@ namespace Crossing
                 dragEnd=end;
                 previewTick=TimelineTick(ui.PressPoint.x);
                 seeking=true;
-            });
+            },binding:new HudTarget(player.StartTick,player.Playback ? 1 : 0,recording:playingEntry?.Id));
         }
 
         private void DrawReview(float x,float y)
@@ -326,12 +326,12 @@ namespace Crossing
             ui.Button(new Rect(x+10,y+11,101,50),"Back",()=>InspectLive(true),
                 enabled:!player.ReviewPending && tick>player.StartTick);
             ui.Button(new Rect(x+119,y+11,104,50),"Step",()=>ReviewAt(tick+1),
-                enabled:!player.ReviewPending && tick<player.Tick);
+                enabled:!player.ReviewPending && tick<player.Tick,binding:new HudTarget(watchPov,1));
             ui.Fit(new Rect(x+242,y+5,428,28),player.ReviewPending && !continuousReview ? "Loading history…" :
                 $"Review {ElapsedPlay(tick)}    ·    Tick {tick:N0}",17,White,true);
             DrawSeekRail(x,y,player,tick);
             ui.Button(new Rect(x+689,y+11,87,50),reviewPlaying ? "Pause" : "Play",ToggleReview,
-                enabled:player.Reviewing);
+                enabled:player.Reviewing,binding:new HudTarget(watchPov,reviewPlaying ? 1 : 0));
             ui.Fit(new Rect(x+780,y+10,96,50),ElapsedPlay(player.Tick),
                 16,Mint,true,TextAnchor.MiddleCenter);
             ui.Button(new Rect(x+880,y+11,176,50),player.Finished ? "Go to end" : "Return to live",BackToLive,true);
@@ -343,20 +343,28 @@ namespace Crossing
             var entry=playingEntry!;
             int tick=seeking ? previewTick : player.Tick;
             ui.Surface(new Rect(x,y,1066,72));
-            ui.Button(new Rect(x+10,y+11,110,50),player.Finished ? "Restart" : player.PlaybackPaused ? "Play" : "Pause",PlayPause,true);
+            ui.Button(new Rect(x+10,y+11,110,50),player.Finished ? "Restart" : player.PlaybackPaused ? "Play" : "Pause",PlayPause,true,
+                binding:new HudTarget(player.Finished ? 1 : 0,player.PlaybackPaused ? 1 : 0,recording:entry.Id));
             ui.Button(new Rect(x+128,y+11,95,50),"Step",StepReplay,enabled:!player.Finished);
             ui.Fit(new Rect(x+242,y+5,428,28),$"{ElapsedPlay(tick)} / {ElapsedPlay(player.EndTick)}     ·     Tick {tick:N0}",
                 17,White,true);
             DrawSeekRail(x,y,player,tick);
             int first=player.FirstAtTick,last=player.LastAtTick;
-            ui.Button(new Rect(x+692,y+12,41,48),"‹",()=>ReplaySeek(player.Tick,player.Applied-1),enabled:player.Applied>first,size:22);
+            // Relative actions follow playback. A paused recording instead
+            // exposes a specific position, including the input within a tick.
+            HudTarget Position(int delta) => player.PlaybackPaused
+                ? new HudTarget(player.Tick,delta,player.Applied,1,recording:entry.Id)
+                : new HudTarget(0,delta,recording:entry.Id);
+            ui.Button(new Rect(x+692,y+12,41,48),"‹",()=>ReplaySeek(player.Tick,player.Applied-1),enabled:player.Applied>first,size:22,
+                binding:Position(-1));
             ui.Fit(new Rect(x+736,y+11,110,22),"Inputs at tick",14,Quiet,align:TextAnchor.MiddleCenter);
             ui.Fit(new Rect(x+736,y+33,110,27),$"{player.Applied-first} / {last-first}",16,White,true,TextAnchor.MiddleCenter);
-            ui.Button(new Rect(x+849,y+12,41,48),"›",()=>ReplaySeek(player.Tick,player.Applied+1),enabled:player.Applied<last,size:22);
+            ui.Button(new Rect(x+849,y+12,41,48),"›",()=>ReplaySeek(player.Tick,player.Applied+1),enabled:player.Applied<last,size:22,
+                binding:Position(1));
             ui.Button(new Rect(x+902,y+11,154,50),"Practice · West",()=>
             {
                 if(watch==player && player.CanPractice) EnterPosition(entry,player.Tick,player.Applied);
-            },enabled:player.CanPractice);
+            },enabled:player.CanPractice,binding:Position(0));
             if (player.PlaybackPaused && !seeking && view != null)
             {
                 IssueButtons(x+791, y-85, view);

@@ -227,9 +227,11 @@ namespace Crossing
             ui.Button(new Rect(x,y+112,111,39),"Coast",()=>ChangeShore(true),enabled:change,active:board?.Coastal==true);
             ui.Button(new Rect(x+119,y+112,111,39),"Inland",()=>ChangeShore(false),enabled:change,active:board?.Coastal==false);
             var cover=RidgeConfig.Setting(RidgeConfig.CoverIndex);
-            ui.Button(new Rect(x+256,y+112,49,39),"−",()=>ChangeCover(-cover.Step),enabled:board!=null && adminNext.CoverCount>cover.Min);
+            ui.Button(new Rect(x+256,y+112,49,39),"−",()=>ChangeCover(-cover.Step),enabled:board!=null && adminNext.CoverCount>cover.Min,
+                binding:new HudTarget(boardSlot,-cover.Step,adminNext.CoverCount));
             ui.Fit(new Rect(x+308,y+112,139,39),$"Cover   {adminNext.CoverCount} / bank",16,White,true,TextAnchor.MiddleCenter);
-            ui.Button(new Rect(x+450,y+112,49,39),"+",()=>ChangeCover(cover.Step),enabled:board!=null && adminNext.CoverCount<cover.Max);
+            ui.Button(new Rect(x+450,y+112,49,39),"+",()=>ChangeCover(cover.Step),enabled:board!=null && adminNext.CoverCount<cover.Max,
+                binding:new HudTarget(boardSlot,cover.Step,adminNext.CoverCount));
             ui.Button(new Rect(x,y+164,244,44),"Roll new map",()=>RollBoard(board?.Span>0),true);
             ui.Button(new Rect(x+255,y+164,244,44),"Random each game",()=>{board=null;boardSlot=boardCursor=0;boardTitle=boardNote="";},active:board==null);
             ui.Button(new Rect(x,y+220,244,43),$"Compact   ·   {RidgeMap.WidthMetres(true,board?.Flanks??true)} × {board?.Height??RidgeMap.FrontierHeight} m",()=>ChangeBoard(true,0),active:board?.Span>0);

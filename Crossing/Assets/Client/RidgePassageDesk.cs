@@ -245,7 +245,7 @@ namespace Crossing
             ui.Button(new Rect(410,168,144,34),choose ? "View banks" : "View span",()=>
             {
                 if (view!=null) ViewBridgeSite(view,span);
-            },enabled:room,size:15);
+            },enabled:room,size:15,binding:new HudTarget(span,choose ? 1 : 0));
             int top=PassageRows(v,choices);
             int price=permit.Alloy,duration=permit.Ticks;
             int planned=PlannedEngineer(span),exposed=0,attacking=0;
@@ -357,9 +357,11 @@ namespace Crossing
             {
                 var builder=worker==null ? new List<int>() : new List<int>{worker.Id};
                 ui.Button(new Rect(30,473,258,38),breach ? $"Breach {PassageName(v.Layout,span)}   ·   {guns.Count}" : "Breach",
-                    ()=>PassageOrder(Maneuver.Breach,span,guns,v.ConfigRevision),enabled:CanCommand && breach,size:15);
+                    ()=>PassageOrder(Maneuver.Breach,span,guns,v.ConfigRevision),enabled:CanCommand && breach,size:15,
+                    binding:new HudTarget(span,revision:v.ConfigRevision,sighting:OrderGroup(guns)));
                 ui.Button(new Rect(296,473,258,38),build ? $"{job} with #{worker!.Id}" : job,
-                    ()=>PassageOrder(Maneuver.Engineer,span,builder,v.ConfigRevision),enabled:CanCommand && build,size:15);
+                    ()=>PassageOrder(Maneuver.Engineer,span,builder,v.ConfigRevision),enabled:CanCommand && build,size:15,
+                    binding:new HudTarget(worker?.Id??0,target:span,revision:v.ConfigRevision));
             }
             if (held==0) RosterLine(532,v.Layout.WorldScale ?
                 "Direct travel accepts visible risks. Choose cautious travel in Orders   O." :
@@ -371,7 +373,7 @@ namespace Crossing
                 {
                     var now=view;
                     if (crossingsOpen && now!=null && RidgeSelection.Find(now,id)?.RouteHeld==true) SelectContact(id);
-                },size:15);
+                },size:15,binding:new HudTarget(id));
             }
         }
     }

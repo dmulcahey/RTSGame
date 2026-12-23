@@ -20,29 +20,87 @@ namespace Crossing
         public static Color Panel => PanelColor(RidgeDisplay.Active);
         public static Color Slate => SlateColor(RidgeDisplay.Active);
         private readonly Dictionary<int, GUIStyle> styles = new Dictionary<int, GUIStyle>();
-        private readonly List<(Rect box, Action? action)> hits = new List<(Rect, Action?)>(100);
+        internal interface IOrders { void Issue(Directive order); }
+
+        // The method identifies the control. These values identify its
+        // changing subject and arguments, independent of its caption or slot.
+        internal readonly struct HudTarget
+        {
+            private readonly int actor,choice,target,state,revision;
+            private readonly long sighting;
+            // Keep the existing recording identifier and the method behind
+            // a guard when applicable, never its owner or captured callback.
+            private readonly string? recording;
+            private readonly System.Reflection.MethodInfo? handler;
+            internal HudTarget(int actor,int choice=0,int target=0,int state=0,int revision=0,long sighting=0,
+                string? recording=null,Action? guarded=null)
+            {
+                this.actor=actor; this.choice=choice; this.target=target;
+                this.state=state; this.revision=revision; this.sighting=sighting;
+                this.recording=recording; handler=guarded?.Method;
+            }
+            internal bool Same(in HudTarget other) => actor==other.actor && choice==other.choice &&
+                target==other.target && state==other.state && revision==other.revision && sighting==other.sighting &&
+                recording==other.recording && handler==other.handler;
+        }
+
+        // A captured callback can denote a different resident after a
+        // repaint even when its method and rectangle are identical. Order
+        // controls carry the exact value used by dispatch. Other closures
+        // with unproved captures cannot replay across presentations.
+        internal readonly struct HitKey
+        {
+            internal readonly Rect Box;
+            internal readonly Directive? Order;
+            private readonly System.Reflection.MethodInfo? method;
+            private readonly HudTarget? binding;
+            private readonly bool captured;
+            internal HitKey(Rect box,Action? action,Directive? order=null,HudTarget? binding=null)
+            {
+                Box=box;
+                Order=order;
+                method=action?.Method;
+                this.binding=binding;
+                captured=!binding.HasValue && action?.Target is { } target && target is not DuelDesk;
+            }
+
+            internal bool Matches(in HitKey next,bool delayed)
+            {
+                if(Box!=next.Box || method!=next.method || Order.HasValue!=next.Order.HasValue ||
+                    binding.HasValue!=next.binding.HasValue ||
+                    binding.HasValue && !binding.Value.Same(next.binding.GetValueOrDefault()) ||
+                    delayed && (captured || next.captured)) return false;
+                if(!Order.HasValue) return true;
+                var a=Order.Value;
+                var b=next.Order.GetValueOrDefault();
+                return a.Action==b.Action && a.Unit==b.Unit && a.X==b.X && a.Y==b.Y &&
+                    a.Heading==b.Heading && a.Flags==b.Flags && a.X2==b.X2 && a.Y2==b.Y2;
+            }
+        }
+
+        private readonly List<(HitKey key,Action? action,IOrders? receiver)> hits=new(100);
         private Font sans = null!, mono = null!, title = null!;
         private Vector2 pointer;
         internal int TextSize=100;
-        private Rect? focus;
-        private System.Reflection.MethodInfo? focusedMethod;
+        private HitKey? focus;
+        private ulong layout,focusedLayout;
         internal bool Browsing=>focus.HasValue;
-        internal void Blur() { focus=null; focusedMethod=null; }
+        internal void Blur() => focus=null;
 
         // Reuse the exact painted hit list, including disabled controls and
         // opaque panels. A covered or replaced cell cannot receive Enter.
         private int Top(Vector2 at)
         {
             for(int i=hits.Count-1;i>=0;--i)
-                if(hits[i].box.Contains(at)) return i;
+                if(hits[i].key.Box.Contains(at)) return i;
             return -1;
         }
 
         private int Focused()
         {
             if(focus==null) return -1;
-            int i=Top(focus.Value.center);
-            return i>=0 && hits[i].box==focus.Value && hits[i].action?.Method==focusedMethod ? i : -1;
+            int i=Top(focus.Value.Box.center);
+            return i>=0 && focus.Value.Matches(hits[i].key,delayed:focusedLayout!=layout) ? i : -1;
         }
 
         internal bool Traverse(int direction)
@@ -52,11 +110,12 @@ namespace Crossing
             for(int step=1;step<=n;step++)
             {
                 int i=(pos+step*direction+n)%n;
-                var (box,action)=hits[i];
-                if(action==null || box.width<=0 || box.height<=0 || box.center.x<0 || box.center.y<0 ||
+                var (key,action,receiver)=hits[i];
+                var box=key.Box;
+                if(action==null && receiver==null || box.width<=0 || box.height<=0 || box.center.x<0 || box.center.y<0 ||
                     box.center.x>=W || box.center.y>=H || Top(box.center)!=i) continue;
-                focus=box;
-                focusedMethod=action.Method;
+                focus=key;
+                focusedLayout=layout;
                 return true;
             }
             Blur();
@@ -67,14 +126,14 @@ namespace Crossing
         {
             int i=Focused();
             Blur();
-            return i>=0 && Hit(hits[i].box.center*scale,true);
+            return i>=0 && Hit(hits[i].key.Box.center*scale,true);
         }
 
         internal void DrawFocus()
         {
             int i=Focused();
             if(i<0) { Blur(); return; }
-            Rect box=hits[i].box;
+            Rect box=hits[i].key.Box;
             Edge(box,Ink,5);
             Edge(box,White,3);
             Fill(new Rect(box.x+4,box.center.y-5,7,10),White);
@@ -82,9 +141,9 @@ namespace Crossing
 
         internal Font InspectorFont => sans;
         public bool Diagnose { get; set; }
-#if CROSSING_DIAGNOSTICS
-        // Watch has no IMGUI repaint. Register the same controls offscreen
-        // so it can exercise hit ordering, enabled states and real handlers.
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+        // Watch and Editor checks exercise the real controls, repaint
+        // focus and handler ordering outside an IMGUI drawing context.
         internal bool LayoutOnly { get; set; }
 #endif
         private readonly List<Rect> pins = new List<Rect>(15);
@@ -127,12 +186,35 @@ namespace Crossing
                 mono = Font.CreateDynamicFontFromOSFont(new[] { "Menlo", "Courier New" }, 14);
                 title = Font.CreateDynamicFontFromOSFont(new[] { "Avenir Next", "Helvetica Neue", "Arial" }, 24);
             }
-            scale = LayoutScale(Screen.width, Screen.height);
-            W = Screen.width / scale;
-            H = Screen.height / scale;
+            BeginLayout(Screen.width,Screen.height,mouse);
+        }
+
+        internal void BeginLayout(float width,float height,Vector2 mouse)
+        {
+            layout++;
+            scale = LayoutScale(width,height);
+            W = width / scale;
+            H = height / scale;
             pointer = mouse / scale;
             hits.Clear();
             pins.Clear();
+        }
+
+        // A retired field click must never press a newly painted control.
+        // Match the focus rule without retaining actions or report closures.
+        internal void SaveHits(List<HitKey> boxes)
+        {
+            foreach(var entry in hits) boxes.Add(entry.key);
+        }
+
+        internal bool SameHit(List<HitKey> boxes,Vector2 mouse)
+        {
+            if(scale<=0) return boxes.Count==0 && hits.Count==0;
+            var point=mouse/scale;
+            int current=Top(point);
+            for(int i=boxes.Count-1;i>=0;i--)
+                if(boxes[i].Box.Contains(point)) return current>=0 && boxes[i].Matches(hits[current].key,delayed:true);
+            return current<0;
         }
 
         public bool Hit(Vector2 mouse, bool press)
@@ -141,24 +223,28 @@ namespace Crossing
             for (int i = hits.Count - 1; i >= 0; i--)
             {
                 var entry = hits[i];
-                if (!entry.box.Contains(mouse / scale)) continue;
+                if (!entry.key.Box.Contains(mouse / scale)) continue;
                 if (press)
                 {
                     PressPoint = mouse / scale;
-                    if (Diagnose) Debug.Log($"HUD HIT point={mouse / scale} box={entry.box} active={entry.action != null}");
-                    entry.action?.Invoke();
+                    if (Diagnose) Debug.Log($"HUD HIT point={mouse / scale} box={entry.key.Box} active={entry.action != null || entry.receiver!=null}");
+                    if(entry.key.Order is { } order) entry.receiver!.Issue(order);
+                    else entry.action?.Invoke();
                 }
                 return true;
             }
             return false;
         }
 
-        public void Block(Rect box, Action? action = null) => hits.Add((box, action));
+        public void Block(Rect box,Action? action=null,HudTarget? binding=null) =>
+            hits.Add((new HitKey(box,action,binding:binding),action,null));
+        internal void OrderHit(Rect box,IOrders receiver,Directive order) =>
+            hits.Add((new HitKey(box,null,order),null,receiver));
         public Rect Actual(Rect box) => new Rect(Mathf.Round(box.x * scale), Mathf.Round(box.y * scale),
             Mathf.Ceil(box.width * scale), Mathf.Ceil(box.height * scale));
         public void Fill(Rect box, Color color)
         {
-#if CROSSING_DIAGNOSTICS
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             if(LayoutOnly) return;
 #endif
             GUI.color = color.linear;
@@ -200,7 +286,7 @@ namespace Crossing
         public void Text(Rect box, string text, int size, Color color, bool bold = false,
             TextAnchor align = TextAnchor.MiddleLeft, bool fixedWidth = false)
         {
-#if CROSSING_DIAGNOSTICS
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             if(LayoutOnly) return;
 #endif
             // Enlarge in the available space without clipping a label at
@@ -249,14 +335,15 @@ namespace Crossing
             Block(area);
         }
 
-        public Color Cell(Rect area,Action action,bool enabled=true,bool current=false,bool warning=false)
+        public Color Cell(Rect area,Action action,bool enabled=true,bool current=false,bool warning=false,
+            HudTarget? binding=null)
         {
             bool over=enabled && area.Contains(pointer);
             if(over || current) Fill(area,over ? Rgb(0x35555F) : Rgb(0x1C4148));
             else if(!enabled) Fill(area,Rgb(0x041218,.48f));
             if(current || over || warning)
                 Fill(new Rect(area.x+5,area.yMax-3,area.width-10,3),warning ? Amber : Mint);
-            Block(area,enabled ? action : null);
+            Block(area,enabled ? action : null,binding);
             return !enabled ? Quiet : warning ? Amber : over || current ? Mint : White;
         }
 
@@ -264,7 +351,21 @@ namespace Crossing
             Text(new Rect(x, y, width, 22), text, 13, color, false, TextAnchor.MiddleLeft, true);
 
         public void Button(Rect area, string text, Action action, bool primary = false, bool enabled = true,
-            bool active = false, int size = 16)
+            bool active = false, int size = 16,HudTarget? binding=null)
+        {
+            PaintButton(area,text,primary,enabled,active,size);
+            Block(area, enabled ? action : null,binding);
+        }
+
+        internal void Button(Rect area,string text,IOrders receiver,Directive order,bool enabled=true,
+            bool active=false,int size=16)
+        {
+            PaintButton(area,text,false,enabled,active,size);
+            if(enabled) OrderHit(area,receiver,order);
+            else Block(area);
+        }
+
+        private void PaintButton(Rect area,string text,bool primary,bool enabled,bool active,int size)
         {
             bool hover = enabled && area.Contains(pointer);
             Color background = !enabled ? Ink : primary ? (hover ? White : Mint) :
@@ -274,7 +375,6 @@ namespace Crossing
             if(active) Fill(new Rect(area.x+4,area.yMax-4,area.width-8,3),primary ? Ink : White);
             Color color = !enabled ? Quiet : primary ? Ink : active ? Mint : White;
             Text(area, text, size, color, true, TextAnchor.MiddleCenter);
-            Block(area, enabled ? action : null);
         }
 
         public void Drag(Rect box)

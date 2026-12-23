@@ -107,8 +107,13 @@ namespace Crossing
                 if (PlacingBridge) bridgeNudge=y;
                 ridge?.CameraPath.InspectSpan(span,y);
             }
-            ui.Button(new Rect(30,top,70,26),"Prev",()=>Visit(-1),size:14);
-            ui.Button(new Rect(484,top,70,26),"Next",()=>Visit(1),size:14);
+            HudTarget Reach(int step)
+            {
+                var next=ranges[(index+step+ranges.Length)%ranges.Length];
+                return new HudTarget(span,step,next.Min,next.Max,v.ConfigRevision);
+            }
+            ui.Button(new Rect(30,top,70,26),"Prev",()=>Visit(-1),size:14,binding:Reach(-1));
+            ui.Button(new Rect(484,top,70,26),"Next",()=>Visit(1),size:14,binding:Reach(1));
         }
 
         private void ClearBridgeSite()
@@ -350,10 +355,12 @@ namespace Crossing
             {
                 bool ready=available && worker>0;
                 ui.Button(new Rect(30,473,258,38),"Preview near crew",
-                    ()=>BeginBridgeSite(span,worker,v.ConfigRevision,preview:true),enabled:CanCommand && ready,size:15);
+                    ()=>BeginBridgeSite(span,worker,v.ConfigRevision,preview:true),enabled:CanCommand && ready,size:15,
+                    binding:new HudTarget(worker,target:span,revision:v.ConfigRevision));
                 string label=ready ? $"Choose site   ·   {BridgeBuilderName(v,worker)}" : "Choose site…";
                 ui.Button(new Rect(296,473,258,38),label,
-                    ()=>BeginBridgeSite(span,worker,v.ConfigRevision),primary:ready,enabled:CanCommand && ready,size:15);
+                    ()=>BeginBridgeSite(span,worker,v.ConfigRevision),primary:ready,enabled:CanCommand && ready,size:15,
+                    binding:new HudTarget(worker,target:span,revision:v.ConfigRevision));
                 return;
             }
             if (v.Layout.FreeSpans) { SpanButtons(v,span); return; }
@@ -366,7 +373,7 @@ namespace Crossing
                 ()=>{
                     if (chosen.HasValue && bridgeNudge==chosen && bridgeWorker==owner && span==crossing &&
                         view!=null) IssueBridgeSite(view,chosen.Value);
-                },primary:readyHere,enabled:readyHere,size:14);
+                },primary:readyHere,enabled:readyHere,size:14,binding:new HudTarget(owner,span,chosen??0,revision:v.ConfigRevision));
             ui.Button(new Rect(465,473,89,38),"Cancel",CancelBridgePreview,size:15);
         }
 

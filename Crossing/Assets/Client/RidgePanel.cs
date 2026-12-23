@@ -150,6 +150,20 @@ namespace Crossing
         };
 
         private bool showFieldKeys;
+        // The breach and escort panels are mutually exclusive. Keep the
+        // precise member IDs for the active group, never a hash of a roster.
+        private readonly List<int> shownOrderGroup=new();
+        private long orderGroupSerial;
+        private long OrderGroup(List<int> group)
+        {
+            int i=0;
+            while(i<group.Count && i<shownOrderGroup.Count && group[i]==shownOrderGroup[i]) i++;
+            if(i==group.Count && i==shownOrderGroup.Count) return orderGroupSerial;
+            shownOrderGroup.Clear();
+            shownOrderGroup.AddRange(group);
+            return ++orderGroupSerial;
+        }
+
         private void RidgePanel(DuelView v)
         {
             if (operationsOpen && (ordersOpen || rosterOpen || campusOpen || tacticsOpen || utilitiesOpen ||
@@ -283,7 +297,7 @@ namespace Crossing
             {
                 int id=flagged.Id;
                 string issue=t.Blocked!=null ? "Exit blocked" : "Needs worker";
-                ui.Cell(queue,()=>SelectContact(id),warning:true);
+                ui.Cell(queue,()=>SelectContact(id),warning:true,binding:new HudTarget(id));
                 var caption=new Rect(queue.x+4,17,128,21);
                 string summary=$"{RidgeTitle(flagged.Kind,v.Own)} · {t.Queued} queued";
                 if (ui.LabelWidth(summary,13,false)>caption.width)
@@ -442,7 +456,8 @@ namespace Crossing
             var keys=new Rect(follow.xMax,y,selection.xMax-follow.xMax,36);
             CommandKey(overview,"Overview",Shortcut(RidgeKey.Overview),()=>ridge!.SetMode(0));
             Divider(follow);
-            CommandKey(follow,"Follow",Shortcut(RidgeKey.Focus),()=>FocusSelection(v),t.Count>0,alert:t.Count>0 && !onScreen);
+            CommandKey(follow,"Follow",Shortcut(RidgeKey.Focus),()=>FocusSelection(v),t.Count>0,alert:t.Count>0 && !onScreen,
+                binding:new HudTarget(t.First?.Id??0));
             Divider(keys);
             CommandKey(keys,"Keys","",()=>showFieldKeys=!showFieldKeys,active:showFieldKeys);
 
@@ -464,7 +479,7 @@ namespace Crossing
                 v.NetworkBuilt && !v.NetworkActive ? "Link down" : "Tech";
             var tech=Key(525,135);
             CommandKey(tech,status,"",()=>SelectContact(id),id>0 && v.Config.Progression,
-                v.Research>0,v.NetworkBuilt && !v.NetworkActive);
+                v.Research>0,v.NetworkBuilt && !v.NetworkActive,binding:new HudTarget(id));
             bool escCloses=placement.HasValue || ordersOpen || utilitiesOpen || rosterOpen || crossingsOpen ||
                 tacticsOpen || campusOpen || operationsOpen || positioningOperation || fieldGesture!=FieldGesture.Context || dragging;
             CommandKey(Key(660,140),"Surrender…",escCloses ? "" : "Esc",ConfirmConcede,secondary:QuietTools);
@@ -512,7 +527,7 @@ namespace Crossing
                         if (current==null || RidgeSelection.Find(current,id) is not Contact currentLab ||
                             RidgeAdvance.StudyAt(current,currentLab).Id!=project) return;
                         if (here) CancelStudy(id); else SelectContact(id);
-                    },size:15);
+                    },size:15,binding:new HudTarget(id,project,site.Id,here ? 1 : 0,v.ConfigRevision));
                 return null;
             }
             bool choosing=v.Doctrine==0;
@@ -543,7 +558,8 @@ namespace Crossing
                     !earned ? Fee(project) : network ? "Linked" :
                     fit ? "Fitted" : "Complete";
                 ui.Fill(button,Blue);
-                var tint=ui.Cell(button,()=>Study(site.Id,project),allowed,earned,network && earned && !v.NetworkActive);
+                var tint=ui.Cell(button,()=>Study(site.Id,project),allowed,earned,network && earned && !v.NetworkActive,
+                    new HudTarget(site.Id,project,revision:v.ConfigRevision,sighting:site.Sighting));
                 Rect Row(int offset)=>new Rect(button.x+4,button.y+offset,button.width-8,21);
                 ui.Fit(Row(0),RidgeAdvance.Name(v.Own,project),16,earned ? Mint : tint,true,TextAnchor.MiddleCenter);
                 ui.Fit(Row(20),benefit,15,Quiet,align:TextAnchor.MiddleCenter);
@@ -598,7 +614,7 @@ namespace Crossing
                 ui.Fit(new Rect(x+12,band.y,orderWidth-178,band.height),task,17,White,true);
                 var locate=new Rect(x+orderWidth-156,band.y,156,band.height);
                 Divider(locate);
-                CommandKey(locate,"View coast","",()=>ViewCoast(mode));
+                CommandKey(locate,"View coast","",()=>ViewCoast(mode),binding:new HudTarget(landingFerry,(int)mode));
                 CommandKey(new Rect(x+orderWidth,band.y,ActionWidth-orderWidth,band.height),
                     "Cancel","Esc",CancelBuild,active:true);
                 return null;
@@ -658,7 +674,8 @@ namespace Crossing
             {
                 title="Only delivered alloy is credited. A working dock must be reachable.";
                 var button=new Rect(x,band.y,177,band.height);
-                CommandKey(button,"Return load","",()=>ReturnSkimmer(boat.Id,boat.NodeId));
+                CommandKey(button,"Return load","",()=>ReturnSkimmer(boat.Id,boat.NodeId),
+                    binding:new HudTarget(boat.Id,target:boat.NodeId,sighting:boat.Sighting));
                 ui.Fit(new Rect(button.xMax+12,band.y,orderWidth-button.width-24,band.height),
                     "Returns cargo and resumes work if the shoal is available.",15,White);
             }
@@ -677,7 +694,9 @@ namespace Crossing
                         train ? (i==0 ? Hull.Worker : i==1 ? Hull.Patrol : i==2 ? Hull.Scout : Hull.Heavy) :
                         (i==0 ? Hull.Depot : i==1 ? Hull.Tower : i==2 ? Hull.Base : Hull.Dock);
                     string label=RidgeTitle(kind,v.Own);
-                    bool enabled=train ? RidgeOrders.CanTrain(v,selected,kind,t.Roster) : CanBuildSelection(v,kind);
+                    var training=train ? RidgeOrders.Training(v,selected,kind,t.Roster) : null;
+                    bool enabled=train ? training.HasValue : CanBuildSelection(v,kind);
+                    int foundation=0;
                     int price=v.Config.Price(kind),rare=v.Config.RareCost(kind);
                     string cost=rare>0 ? $"{price} A + {rare} R" : $"{price} alloy";
                     int donor=train && kind==Hull.Worker ? t.Roster.RetrainId : -1;
@@ -696,6 +715,7 @@ namespace Crossing
                     {
                         int pad=RidgeOrders.PadFor(v,kind);
                         var site=RidgeBuilding(v,pad);
+                        foundation=site?.Id??0;
                         if (HasBuilder(v,pad)) cost="In progress";
                         else if (site!=null) cost=site.BuildTicks==0 ? "Built" : "Resume free";
                     }
@@ -739,9 +759,11 @@ namespace Crossing
                                 if (RidgeEconomy.RetrainId(now)!=donor)
                                 { Notice("Worker cost changed. Check the new order."); return; }
                             }
-                            if (train) Train(kind); else StartBuild(kind);
+                            if (train) Train(kind,training); else StartBuild(kind);
                         },
-                        enabled:enabled && !studying,current:placement==kind);
+                        enabled:enabled && !studying,current:placement==kind,
+                        binding:new HudTarget(training?.Unit ?? t.First?.Id ?? 0,(int)kind,
+                            train ? donor : foundation,(int)(train ? Maneuver.Train : Maneuver.Build),v.ConfigRevision));
                     var caption=new Rect(button.x+4,button.y+2,stride-8,25);
                     var subline=new Rect(button.x+4,button.y+25,stride-8,23);
                     ui.Fit(caption,(launching ? "Launch " : train ? "Train " : "Build ")+label,17,tint,true,TextAnchor.MiddleCenter);
@@ -784,6 +806,7 @@ namespace Crossing
         private readonly List<(Rect Box,int Id)> ridgeNodes=new List<(Rect,int)>(RidgeLayout.SiteCount);
         private readonly List<(Rect Box,int Id)> ridgePads=new List<(Rect,int)>(RidgeLayout.PadCount);
         private readonly List<(Rect Box,int Id)> ridgeContacts=new List<(Rect,int)>(12);
+        private ulong labelSubmission;
         private readonly List<Rect> ridgePins=new List<Rect>(352);
         private readonly List<(int Id,Vector2 Point,bool Pad,bool Compact)> ridgeSites=
             new List<(int,Vector2,bool,bool)>(RidgeLayout.SiteCount+RidgeLayout.PadCount);
@@ -796,11 +819,11 @@ namespace Crossing
         {
             if (clean || !CanCommand || Scale<=0) return -1;
             var point=new Vector2(pixel.x/Scale,ui.H-pixel.y/Scale);
-            var current=view;
-            if (current==null) return -1;
             foreach (var label in labels)
             {
                 if (!label.Box.Contains(point)) continue;
+                var current=view==null ? null : ridge!.InputReport(view);
+                if (current==null) return -1;
                 if (labels==ridgeNodes && !RidgeSelection.KnownNode(current,label.Id)) return -1;
                 if (labels==ridgePads && !RidgeLayout.Allowed(current.BankOf(current.Seat),current.HomePad,label.Id)) return -1;
                 if (labels==ridgeContacts && RidgeSelection.Find(current,label.Id)==null) return -1;
@@ -981,6 +1004,7 @@ namespace Crossing
             int nodeLabel=inspect ? RidgeNodeLabel(FieldPixel) : -1;
             int padLabel=inspect && !v.Layout.FreePlacement ? RidgePadLabel(FieldPixel) : -1;
             int unitLabel=inspect ? RidgeContactLabel(FieldPixel) : -1;
+            labelSubmission=scene.SubmittedSequence;
             ridgeNodes.Clear();
             ridgePads.Clear();
             ridgeContacts.Clear();

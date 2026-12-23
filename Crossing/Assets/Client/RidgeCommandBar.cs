@@ -99,6 +99,7 @@ namespace Crossing
             bool open,string detail="",bool warning=false)
         {
             var area=ToolArea(tool);
+            var binding=new HudTarget((int)tool,open ? 1 : 0);
             bool compact=CompactCommands;
             if(key.Length>1)
             {
@@ -106,7 +107,7 @@ namespace Crossing
                 // whole line. Preserve an active hold or other status below.
                 ui.Fill(area,Slate);
                 if(tool!=CommandTool.Orders) Divider(area);
-                Color ink=ui.Cell(area,activate,current:open,warning:warning);
+                Color ink=ui.Cell(area,activate,current:open,warning:warning,binding:binding);
                 var head=new Rect(area.x+1,area.y+1,area.width-2,20);
                 string both=label+"  "+key;
                 bool statusHere=detail.Length>0;
@@ -131,7 +132,7 @@ namespace Crossing
                 // guide and all alerts still use the full two-line controls.
                 var button=new Rect(area.x+1,area.y+5,area.width-2,area.height-10);
                 ui.Fill(button,Slate);
-                var ink=ui.Cell(button,activate);
+                var ink=ui.Cell(button,activate,binding:binding);
                 bool over=button.Contains(Pointer/Scale);
                 if(compact)
                 {
@@ -146,7 +147,7 @@ namespace Crossing
             }
             ui.Fill(area,Slate);
             if(tool!=CommandTool.Orders) Divider(area);
-            Color title=ui.Cell(area,activate,current:open,warning:warning);
+            Color title=ui.Cell(area,activate,current:open,warning:warning,binding:binding);
             // Never squeeze a glyph, its name and its hotkey into 88 points.
             // Keep the name present when a hazard needs the second line.
             float x=area.center.x, y=area.y+11;
@@ -245,9 +246,9 @@ namespace Crossing
         private void Divider(Rect cell)=>ui.Fill(new Rect(cell.x,cell.y+7,1,cell.height-14),Rule);
 
         private void CommandKey(Rect cell,string label,string key,Action action,bool enabled=true,
-            bool active=false,bool alert=false,bool secondary=false,string detail="")
+            bool active=false,bool alert=false,bool secondary=false,string detail="",HudTarget? binding=null)
         {
-            var color=ui.Cell(cell,action,enabled,active,alert);
+            var color=ui.Cell(cell,action,enabled,active,alert,binding);
             bool quiet=secondary && !active && !alert && !cell.Contains(Pointer/Scale);
             if(quiet) color=Quiet;
             float keyWidth=key.Length==0 ? 0 : CompactCommands ? ui.LabelWidth(key,13,true,true) : key.Length*9+13;

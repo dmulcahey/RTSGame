@@ -123,7 +123,7 @@ namespace Crossing
                     rosterFirst=target;
                     rosterTicket=0;
                     painted=Sheet.None;
-                },enabled:target>=0 && target<=last && target!=start,size:14);
+                },enabled:target>=0 && target<=last && target!=start,size:14,binding:new HudTarget(host,start,target));
             }
             Page(30,"First",0);
             Page(120,"Previous",start-page);
@@ -152,7 +152,7 @@ namespace Crossing
                 rosterTicket=0;
                 SelectContact(id);
                 painted=Sheet.None;
-            },enabled:id>0 && id!=site?.Id,size:15);
+            },enabled:id>0 && id!=site?.Id,size:15,binding:new HudTarget(id));
             if (site==null)
             {
                 rosterSite=rosterFirst=rosterTicket=0;
@@ -175,7 +175,7 @@ namespace Crossing
                 string role=job.DonorId>0 ? $"Refit #{job.DonorId}" : RidgeTitle(job.Kind,v.Own);
                 string paid=job.DonorId>0 ? "No charge" : $"{job.Alloy} A   {job.Rare} R";
                 ui.Button(new Rect(30,248+36*(i-rosterFirst),524,32),$"#{job.Id}   {role}     ·     {stage}     ·     {paid}",
-                    ()=>PickTicket(host,job,false),active:focus,size:15);
+                    ()=>PickTicket(host,job,false),active:focus,size:15,binding:new HudTarget(host,target:job.Id));
             }
             if (jobs.Length==0)
                 RosterLine(252,RidgeAdvance.StudyAt(v,site).Id!=0 ? "Research in progress." : RidgeDesigns.Added(site.Kind) ?
@@ -194,7 +194,7 @@ namespace Crossing
                     $"Full refund    ·    {picked.Alloy} alloy    ·    {picked.Rare} rare",Amber);
                 ui.Button(new Rect(30,492,244,36),picked.Returning ? "Returning" : planned ? "In plan" :
                     $"Cancel job #{picked.Id}",()=>PickTicket(host,picked,true),
-                    enabled:CanCommand && !planned && !picked.Returning,size:15);
+                    enabled:CanCommand && !planned && !picked.Returning,size:15,binding:new HudTarget(host,target:picked.Id));
                 if (site.Maintain>0) ui.Text(new Rect(286,492,268,36),"Standing orders may replace it.",14,Amber);
             }
             // A missing job also occurs on successful deployment. Only the
@@ -247,7 +247,8 @@ namespace Crossing
                         crewSelection=host;
                         SelectContact(host);
                         painted=Sheet.None;
-                    },enabled:entries.Count>1 || focus!=(item.Host==0 ? item.Unit : item.Host),size:15);
+                    },enabled:entries.Count>1 || focus!=(item.Host==0 ? item.Unit : item.Host),size:15,
+                        binding:new HudTarget(lineage,shift,item.Host));
                 }
                 Step(328,"Previous",-1);
                 Step(440,"Next",1);

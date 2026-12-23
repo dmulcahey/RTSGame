@@ -8,7 +8,7 @@ namespace Crossing
     // reinforcement and loss of contact. No snapshot index survives a pick.
     internal static class RidgeSelection
     {
-        internal enum Subject { None, Ground, Unit, Node, Pad, Water, Shore, Grove }
+        internal enum Subject { None, Ground, Unit, Node, Pad, Water, Shore, Grove, Lost }
         internal readonly struct Target
         {
             internal readonly Subject What;
@@ -68,10 +68,58 @@ namespace Crossing
         internal static void Prune(DuelView view,HashSet<int> selected) =>
             selected.RemoveWhere(id=>!CanSelect(view,Find(view,id)));
 
+        // Selection and hotkeys retain IDs across reports. Retire them on
+        // a cut or replacement before the old ID can name a different unit.
+        internal static bool Reconcile(DuelView prior,DuelView current,HashSet<int> selected,
+            Dictionary<int,HashSet<int>> groups)
+        {
+            if(!SameSession(prior,current))
+            {
+                selected.Clear();
+                groups.Clear();
+                return false;
+            }
+            bool Retired(int id)
+            {
+                var actor=Find(current,id);
+                return !CanSelect(current,actor) || !actor!.SameSighting(Find(prior,id));
+            }
+            if(selected.Count>0) selected.RemoveWhere(Retired);
+            if(groups.Count==0) return true;
+
+            // Owners retain saved crews while sheltered or on deck. Build
+            // each resident lookup only on an actual missing group member.
+            Dictionary<int,Hull>? before=null,after=null;
+            static Hull? Identity(DuelView view,int id,Contact? actor,ref Dictionary<int,Hull>? riders)
+            {
+                if(actor!=null) return actor.Seat==view.Seat ? actor.Kind : null;
+                if(view.Residents.Length==0) return null;
+                if(riders==null)
+                {
+                    riders=new Dictionary<int,Hull>();
+                    foreach(var resident in view.Residents)
+                        if(resident.Health>0 && Find(view,resident.Host)?.Seat==view.Seat)
+                            riders[resident.Id]=resident.Kind;
+                }
+                return riders.TryGetValue(id,out var kind) ? kind : null;
+            }
+            bool LostMember(int id)
+            {
+                var a=Find(prior,id);
+                var b=Find(current,id);
+                if(a!=null && b!=null) return !a.SameSighting(b) || !CanSelect(current,b);
+                var kind=Identity(prior,id,a,ref before);
+                return !kind.HasValue || kind!=Identity(current,id,b,ref after);
+            }
+            foreach(var members in groups.Values) members.RemoveWhere(LostMember);
+            return true;
+        }
+
         internal static Vector3 Pixel(RidgeField field,DuelView view,int index)
         {
             var u=view.Contacts[index];
-            return field.Lens.WorldToScreenPoint(field.Member(view,u)+Vector3.up*RidgeField.Height(view,u));
+            return field.TryPose(view,u,out var position)
+                ? field.Lens.WorldToScreenPoint(position+Vector3.up*RidgeField.Height(view,u)) : Vector3.back;
         }
 
         internal static float Radius(DuelView view,int index,float pixelsPerMetre) =>
@@ -159,12 +207,334 @@ namespace Crossing
             return new Target(kind==Hull.Dock ? Subject.Ground : Subject.Shore,-1,site.X,site.Y);
         }
 
-        internal static Target TargetAt(RidgeField field,DuelView v,Vector2 pixel)
+        // Resolve occlusion in the submitted report first. Filter the winner
+        // against the latest grant, without clicking through a lost contact.
+        private static Contact? Current(DuelView sampled,DuelView current,Contact shown)
+        {
+            if(ReferenceEquals(sampled,current)) return shown;
+            var live=Find(current,shown.Id);
+            return shown.SameSighting(live) && (sampled.Tick<current.Tick || ReferenceEquals(shown,live)) ? live : null;
+        }
+
+        // Only primary colour candidates cross the write to the next frame.
+        // Ordinary walkers store one pose. Mesh instances and animated mounts
+        // contribute local pick geometry, never a renderer, contact or report.
+        internal struct Body
+        {
+            internal long Sighting;
+            internal int Id,Seat,SeenFrom,SeenAfter,First,End,Pad;
+            internal Hull Kind;
+            internal Vector3 Ground;
+            internal float Height,Bearing,Radius,Width,Depth;
+            internal bool Mounted,Shell,Guard,Selectable,Lost;
+            internal Vector3 Center => Ground+Vector3.up*Height;
+
+            internal Body(RidgeField field,DuelView view,Contact u,Vector3 ground)
+            {
+                this=default;
+                Id=u.Id;
+                Seat=u.Seat;
+                Kind=u.Kind;
+                Sighting=u.Sighting;
+                SeenFrom=u.SeenFrom;
+                SeenAfter=u.SeenAfter;
+                Ground=ground;
+                Height=RidgeField.Height(view,u);
+                Pad=u.Pad;
+                Shell=RidgeSpecialistView.PicksShell(u);
+                if(RidgeDesigns.Added(Kind) || RidgeStats.Marine(Kind) || Kind==Hull.Dock) return;
+                Mounted=u.WorldScale && u.Kind!=Hull.Lead;
+                if(Mounted) Bearing=field.CameraPath.Bearing(view,u);
+                else if(RidgeStats.Mobile(u.Kind)) Radius=RidgeField.Radius(view,u);
+                else
+                {
+                    var site=new RidgeSite(u,bank:view.BankOf(u.Seat));
+                    Width=.002f*site.HalfX;
+                    Depth=.002f*site.HalfY;
+                }
+            }
+
+            internal bool Matches(Contact? actor) => !Lost && actor!=null && actor.Id==Id && actor.Seat==Seat &&
+                actor.Kind==Kind && actor.Sighting==Sighting && actor.SeenFrom==SeenFrom && actor.SeenAfter==SeenAfter;
+        }
+
+        internal sealed class History
+        {
+            private struct Shape
+            {
+                internal Matrix4x4 Inverse;
+                internal Bounds Local,World;
+                internal Mesh? Mesh;
+                internal Dictionary<Mesh,RidgeIndustry.PickMesh>? Cache;
+                internal Vector3[]? Rails;
+                internal bool Broad;
+                internal int SupportSeat;
+
+                internal void Test(Ray ray,ref float best)
+                {
+                    if(Broad && !World.Contains(ray.origin) && (!World.IntersectRay(ray,out float at) || at>=best)) return;
+                    if(Rails!=null)
+                    {
+                        if(RidgeFleetView.RampHit(ray,Inverse,Local,Rails,out float ramp)) best=Mathf.Min(best,ramp);
+                        return;
+                    }
+                    if(Cache!=null && !Mesh) return;
+                    var mesh=Cache!=null ? RidgeIndustry.PickKit.Surface(Mesh!,Cache) : null;
+                    RidgeIndustry.PickKit.Intersect(ray,Inverse,mesh,Local,ref best);
+                }
+            }
+
+            private readonly List<Shape> parts=new();
+            private readonly List<bool> nodes=new();
+            private readonly List<RidgeSite> groves=new();
+            private readonly List<(Rect Box,Target Target)> labels=new();
+            private readonly Plane[] frustum=new Plane[6];
+            internal readonly List<Body> Bodies=new();
+            internal readonly List<Vector4> Apertures=new();
+            internal readonly List<FieldHud.HitKey> Hud=new();
+            internal RidgeInputAcquisition.Submission Stamp { get; private set; }
+            private RidgeField.InputSurface surface;
+            private ulong session;
+            private int supportStart;
+            private Matrix4x4 view,projection;
+            private Rect viewport;
+            private Vector3 origin,dx,dy,forward,fx,fy;
+            internal float Near,Far,Focal;
+
+            internal void Clear()
+            {
+                Stamp=default;
+                surface=default;
+                parts.Clear();
+                Bodies.Clear();
+                Apertures.Clear();
+                nodes.Clear();
+                groves.Clear();
+                Hud.Clear();
+                labels.Clear();
+            }
+
+            internal bool Follows(RidgeField field) => Stamp.Sequence!=0 && session==field.InputSession &&
+                surface.Matches(field.Lens);
+
+            internal void Save(RidgeField field,DuelView shown,DuelView next)
+            {
+                Clear();
+                var lens=field.Lens;
+                session=field.InputSession;
+                surface=field.Surface;
+                Near=lens.nearClipPlane;
+                Far=lens.farClipPlane;
+                Focal=FocalPixels(lens);
+                view=lens.worldToCameraMatrix;
+                projection=lens.projectionMatrix;
+                viewport=lens.pixelRect;
+                GeometryUtility.CalculateFrustumPlanes(lens,frustum);
+                // On a flat near plane the ray origins and directions at
+                // unit axial depth are affine in the two pixel coordinates.
+                var a=lens.ScreenPointToRay(viewport.min);
+                var b=lens.ScreenPointToRay(new Vector2(viewport.xMax,viewport.yMin));
+                var c=lens.ScreenPointToRay(new Vector2(viewport.xMin,viewport.yMax));
+                origin=a.origin;
+                dx=b.origin-origin;
+                dy=c.origin-origin;
+                var axis=lens.transform.forward;
+                forward=a.direction/Vector3.Dot(a.direction,axis);
+                fx=b.direction/Vector3.Dot(b.direction,axis)-forward;
+                fy=c.direction/Vector3.Dot(c.direction,axis)-forward;
+                foreach(var actor in shown.Contacts)
+                {
+                    if(!field.TryPose(shown,actor,out var ground)) continue;
+                    var row=new Body(field,shown,actor,ground)
+                    {
+                        First=parts.Count,
+                        Lost=shown.Tick==next.Tick && !ReferenceEquals(shown,next) && Current(shown,next,actor)==null,
+                        Selectable=CanSelect(shown,actor)
+                    };
+                    if(RidgeDesigns.Added(row.Kind)) field.SpecialistHit(shown,actor,default,out _,this);
+                    else if(RidgeStats.Marine(row.Kind) || row.Kind==Hull.Dock)
+                        field.FleetHit(shown,actor,default,out _,this);
+                    else if(row.Mounted)
+                    {
+                        if(RidgeDesigns.Qualifies(row.Kind)) field.CameraPath.StructureHit(shown,actor,ground,default,out _,this);
+                        else if(row.Kind==Hull.Patrol && shown.FactionOf(row.Seat)==Side.Custodians &&
+                            field.GuardParts(shown,actor) is { } fitting)
+                        {
+                            row.Guard=true;
+                            field.CameraPath.FittingHit(fitting,default,out _,this);
+                        }
+                        else if(row.Kind==Hull.Scout)
+                        {
+                            var size=shown.Layout.Scale.For(shown.FactionOf(row.Seat),row.Kind);
+                            for(int i=0;i<2;i++)
+                                if(field.SurveySocket(shown,actor,i==0) is { } glass)
+                                    WorldBox(Instrument(glass.position,size));
+                        }
+                    }
+                    row.End=parts.Count;
+                    Bodies.Add(row);
+                }
+                for(int id=0;id<shown.Layout.SiteTotal;id++) nodes.Add(KnownNode(shown,id));
+                for(int id=RidgeFeature.Fixed;id<shown.Features.Length;id++)
+                    if(RidgeFelling.Visible(shown,id)) groves.Add(RidgeOrders.WoodlotFootprint(shown,id));
+                supportStart=parts.Count;
+                Stamp=field.Submitted;
+            }
+
+            internal Ray ScreenRay(Vector2 pixel)
+            {
+                var uv=Rect.PointToNormalized(viewport,pixel);
+                return new Ray(origin+dx*uv.x+dy*uv.y,forward+fx*uv.x+fy*uv.y);
+            }
+
+            internal Vector3 Pixel(Vector3 world)
+            {
+                var eye=view.MultiplyPoint3x4(world);
+                if(eye.z>=0) return Vector3.back;
+                var clip=projection.MultiplyPoint(eye);
+                return new Vector3(viewport.center.x+viewport.width*.5f*clip.x,
+                    viewport.center.y+viewport.height*.5f*clip.y,-eye.z);
+            }
+
+            internal bool InClip(Ray ray,float depth)
+            {
+                if(!(depth>=0)) return false;
+                float z=-view.MultiplyPoint3x4(ValleyScene.RayPoint(ray,depth)).z;
+                return z>=Near && z<=Far;
+            }
+
+            internal bool CutThrough(Ray ray,float depth)
+            {
+                var p=view.MultiplyPoint3x4(ValleyScene.RayPoint(ray,depth));
+                p.z=-p.z;
+                foreach(var area in Apertures) if(InAperture(p,area)) return true;
+                return false;
+            }
+
+            internal void Box(Vector3 point,Quaternion inverse,Bounds local)
+            {
+                var matrix=Matrix4x4.TRS(inverse*(-point),inverse,Vector3.one);
+                parts.Add(new Shape { Inverse=matrix,Local=local });
+            }
+
+            internal void WorldBox(Bounds world) => parts.Add(new Shape { Inverse=Matrix4x4.identity,Local=world });
+
+            internal void Part(Renderer part,bool oriented,int seat=-1)
+            {
+                if(!part.enabled || part.forceRenderingOff || !part.gameObject.activeInHierarchy) return;
+                var bounds=part.bounds;
+                if(!GeometryUtility.TestPlanesAABB(frustum,bounds)) return;
+                parts.Add(new Shape { Inverse=oriented ? part.worldToLocalMatrix : Matrix4x4.identity,
+                    Local=oriented ? part.localBounds : bounds,World=bounds,Broad=true,SupportSeat=seat });
+            }
+
+            internal void Fitting(Bounds world,Renderer part,Mesh mesh,Dictionary<Mesh,RidgeIndustry.PickMesh> cache)
+            {
+                if(!GeometryUtility.TestPlanesAABB(frustum,world)) return;
+                parts.Add(new Shape { Inverse=part.worldToLocalMatrix,Local=mesh.bounds,World=world,Broad=true,
+                    Mesh=mesh,Cache=mesh.isReadable ? cache : null });
+            }
+
+            internal void Ramp(Matrix4x4 inverse,Bounds local,Vector3[] rails) =>
+                parts.Add(new Shape { Inverse=inverse,Local=local,Rails=rails });
+
+            internal bool Hit(in Body row,Ray ray,out float depth)
+            {
+                depth=float.PositiveInfinity;
+                for(int i=row.First;i<row.End;i++) parts[i].Test(ray,ref depth);
+                return depth<float.PositiveInfinity;
+            }
+
+            internal bool Support(DuelView current,Vector2 pixel)
+            {
+                if(current.HomeWorks.Phase==SitePhase.None) return false;
+                var ray=ScreenRay(pixel);
+                for(int i=supportStart;i<parts.Count;i++)
+                {
+                    var part=parts[i];
+                    float depth=float.PositiveInfinity;
+                    part.Test(ray,ref depth);
+                    if(depth>0 && InClip(ray,depth) && current.WorksFor(part.SupportSeat).Phase!=SitePhase.None) return true;
+                }
+                return false;
+            }
+
+            internal bool Known(int id) => (uint)id<nodes.Count && nodes[id];
+            internal int Grove(int x,int y)
+            {
+                foreach(var grove in groves) if(grove.Contains(x,y)) return grove.Id;
+                return -1;
+            }
+
+            internal bool Valid(Contact? actor)
+            {
+                if(actor!=null) foreach(var row in Bodies) if(row.Id==actor.Id) return row.Matches(actor);
+                return false;
+            }
+
+            internal void SaveLabels(float scale,float height,List<(Rect Box,int Id)> units,
+                List<(Rect Box,int Id)> sites,List<(Rect Box,int Id)> pads)
+            {
+                void Add(List<(Rect Box,int Id)> source,Subject subject)
+                {
+                    foreach(var (box,id) in source)
+                        labels.Add((new Rect(box.x*scale,(height-box.yMax)*scale,box.width*scale,box.height*scale),
+                            new Target(subject,id)));
+                }
+                Add(units,Subject.Unit);
+                Add(sites,Subject.Node);
+                Add(pads,Subject.Pad);
+            }
+
+            internal Target? LabelAt(Vector2 pixel)
+            {
+                foreach(var entry in labels) if(entry.Box.Contains(pixel)) return entry.Target;
+                return null;
+            }
+
+        }
+
+        internal static Target TargetAt(RidgeField field,DuelView current,Vector2 pixel,Target? marker=null)
+        {
+            var sampled=field.InputReport(current);
+            if(sampled==null || !field.Lens.pixelRect.Contains(pixel)) return default;
+            var prior=field.Borrowed;
+            var target=marker ?? HitTest(field,sampled,pixel);
+            if(target.What==Subject.Unit)
+            {
+                var shown=Find(sampled,target.Id);
+                if(shown==null || !(prior?.Valid(shown) ?? field.PresentedPose(sampled,shown)) ||
+                    Current(sampled,current,shown)==null)
+                    return new Target(Subject.Lost,-1);
+            }
+            if(target.What==Subject.Node && (!(prior?.Known(target.Id) ?? KnownNode(sampled,target.Id)) || !KnownNode(current,target.Id)))
+                return new Target(Subject.Lost,-1);
+            if(target.What==Subject.Pad && (current.Layout.FreePlacement ||
+                !RidgeLayout.Allowed(current.BankOf(current.Seat),current.HomePad,target.Id)))
+                return new Target(Subject.Lost,-1);
+            if(target.What==Subject.Grove && !RidgeFelling.Visible(current,target.Id)) return new Target(Subject.Lost,-1);
+            return target;
+        }
+
+        // ScreenPointToRay starts on the near plane. Clip mounted geometry
+        // in axial camera depth, not in oblique ray length.
+        internal static bool InClip(Camera lens,Ray ray,float depth)
+        {
+            if(!(depth>=0)) return false;
+            float z=Vector3.Dot(ValleyScene.RayPoint(ray,depth)-lens.transform.position,lens.transform.forward);
+            return z>=lens.nearClipPlane && z<=lens.farClipPlane;
+        }
+
+        private static Target HitTest(RidgeField field,DuelView v,Vector2 pixel)
         {
             var lens=field.Lens;
-            if (!lens.pixelRect.Contains(pixel)) return default;
-            var ray=lens.ScreenPointToRay(pixel);
-            float focal=FocalPixels(lens);
+            var prior=field.Borrowed;
+            var ray=prior?.ScreenRay(pixel) ?? lens.ScreenPointToRay(pixel);
+            float focal=prior?.Focal ?? FocalPixels(lens);
+            float near=prior?.Near ?? lens.nearClipPlane,far=prior?.Far ?? lens.farClipPlane;
+            Vector3 Screen(Vector3 point) => prior?.Pixel(point) ?? lens.WorldToScreenPoint(point);
+            bool Clipped(float depth) => !(prior?.InClip(ray,depth) ?? InClip(lens,ray,depth));
+            bool Known(int id) => prior?.Known(id) ?? KnownNode(v,id);
             float slop=Mathf.Max(5,9*Mathf.Min(lens.pixelWidth/1440f,lens.pixelHeight/810f));
             float nearest=float.PositiveInfinity, bestSlop=float.PositiveInfinity;
             Target best=default, assisted=default;
@@ -179,24 +549,24 @@ namespace Crossing
                 }
             }
 
-            void Mounted(Contact unit,Vector3 basePoint,Vector3 center)
+            void Mounted(Body unit,Contact? live)
             {
-                var p=lens.WorldToScreenPoint(center);
+                var p=Screen(unit.Center);
                 var size=v.Layout.Scale.For(v.FactionOf(unit.Seat),unit.Kind);
                 bool building=RidgeDesigns.Qualifies(unit.Kind);
                 float depth;
-                bool hit=building ? field.CameraPath.StructureHit(v,unit,basePoint,ray,out depth) :
-                    WalkerHit(field,v,unit,size,basePoint,ray,out depth);
+                bool hit=building ? prior!=null ? prior.Hit(unit,ray,out depth) :
+                    field.CameraPath.StructureHit(v,live!,unit.Ground,ray,out depth) :
+                    WalkerHit(field,v,unit,live,size,ray,out depth);
                 if(hit)
                 {
-                    if(depth<0 || depth>=nearest || building && field.CameraPath.CutThrough(v,ray,depth)) return;
-                    float z=Vector3.Dot(ValleyScene.RayPoint(ray, depth)-lens.transform.position,lens.transform.forward);
-                    if(z<lens.nearClipPlane || z>lens.farClipPlane) return;
+                    if(depth>=nearest || Clipped(depth) || building &&
+                        (prior?.CutThrough(ray,depth) ?? field.CameraPath.CutThrough(v,ray,depth))) return;
                     nearest=depth;
                     best=new Target(Subject.Unit,unit.Id);
                     return;
                 }
-                if(p.z<lens.nearClipPlane || p.z>lens.farClipPlane) return;
+                if(p.z<near || p.z>far) return;
                 // Help survey-size symbols only after a physical miss. A
                 // magnified arch or the gap between legs stays transparent.
                 if(Mathf.Min(size.WidthM,size.DepthM)*focal/p.z>2*slop) return;
@@ -205,8 +575,8 @@ namespace Crossing
 
             void Consider(Subject what,int id,Vector3 center,float radius,Vector3 size)
             {
-                var p=lens.WorldToScreenPoint(center);
-                if (p.z<lens.nearClipPlane || p.z>lens.farClipPlane) return;
+                var p=Screen(center);
+                if (p.z<near || p.z>far) return;
                 float distance=(pixel-(Vector2)p).sqrMagnitude;
                 float r=radius*focal/p.z;
                 // Machinery uses its projected radius. Rectangular buildings
@@ -223,54 +593,45 @@ namespace Crossing
                 else Assist(what,id,distance);
             }
 
-            foreach (var u in v.Contacts)
+            int count=prior?.Bodies.Count ?? v.Contacts.Length;
+            for(int i=0;i<count;i++)
             {
-                if (u.Health<=0) continue;
-                float h=RidgeField.Height(v,u);
-                var ground=field.Member(v,u);
-                var center=ground+Vector3.up*h;
-                if (RidgeDesigns.Added(u.Kind))
-                {
-                    if (field.SpecialistHit(v,u,ray,out float depth) && depth>=0 && depth<nearest)
-                    {
-                        nearest=depth;
-                        best=new Target(Subject.Unit,u.Id);
-                    }
-                    else if (best.What==Subject.None && RidgeSpecialistView.PicksShell(u))
-                    {
-                        // The Eccentric's centre can be open all the way to
-                        // the ground. Any real hit still wins through the gap.
-                        var p=lens.WorldToScreenPoint(center);
-                        if (p.z>=lens.nearClipPlane && p.z<=lens.farClipPlane)
-                            Assist(Subject.Unit,u.Id,(pixel-(Vector2)p).sqrMagnitude);
-                    }
-                }
-                else if (RidgeStats.Marine(u.Kind) || u.Kind==Hull.Dock)
-                {
-                    if (field.FleetHit(v,u,ray,out float depth) && depth>=0 && depth<nearest)
-                    {
-                        nearest=depth;
-                        best=new Target(Subject.Unit,u.Id);
-                    }
-                }
-                else if(u.WorldScale && u.Kind!=Hull.Lead)
-                {
-                    if((uint)u.Pad<RidgeLayout.PadCount && !RidgeStats.Mobile(u.Kind)) occupied|=1<<u.Pad;
-                    Mounted(u,ground,center);
-                }
-                else if (RidgeStats.Mobile(u.Kind))
-                    Consider(Subject.Unit,u.Id,center,RidgeField.Radius(v,u),Vector3.zero);
+                Contact? live=null;
+                Body u;
+                if(prior!=null) u=prior.Bodies[i];
                 else
                 {
-                    if ((uint)u.Pad<RidgeLayout.PadCount) occupied|=1<<u.Pad;
-                    var site=new RidgeSite(u,bank:v.BankOf(u.Seat));
-                    Consider(Subject.Unit,u.Id,center,0,new Vector3(
-                        .002f*site.HalfX,Mathf.Max(.12f,2*h),.002f*site.HalfY));
+                    live=v.Contacts[i];
+                    if(!field.TryPose(v,live,out var ground)) continue;
+                    u=new Body(field,v,live,ground);
                 }
+                bool specialist=RidgeDesigns.Added(u.Kind);
+                if(specialist || RidgeStats.Marine(u.Kind) || u.Kind==Hull.Dock)
+                {
+                    float depth;
+                    bool hit=prior!=null ? prior.Hit(u,ray,out depth) :
+                        specialist ? field.SpecialistHit(v,live!,ray,out depth) : field.FleetHit(v,live!,ray,out depth);
+                    if(hit && depth<nearest && !Clipped(depth))
+                    {
+                        nearest=depth;
+                        best=new Target(Subject.Unit,u.Id);
+                    }
+                    else if(best.What==Subject.None && u.Shell)
+                    {
+                        var p=Screen(u.Center);
+                        if(p.z>=near && p.z<=far) Assist(Subject.Unit,u.Id,(pixel-(Vector2)p).sqrMagnitude);
+                    }
+                    continue;
+                }
+                bool mobile=RidgeStats.Mobile(u.Kind);
+                if(!mobile && (uint)u.Pad<RidgeLayout.PadCount) occupied|=1<<u.Pad;
+                if(u.Mounted) Mounted(u,live);
+                else Consider(Subject.Unit,u.Id,u.Center,u.Radius,mobile ? Vector3.zero :
+                    new Vector3(u.Width,Mathf.Max(.12f,2*u.Height),u.Depth));
             }
             for (int id=0;id<v.Layout.SiteTotal;id++)
             {
-                if (!KnownNode(v,id) || v.Layout.WetNode(id)) continue;
+                if (!Known(id) || v.Layout.WetNode(id)) continue;
                 var p=v.Layout.Site(id);
                 var ore=v.Layout.Scale.DryOre(p.Type);
                 float h=RidgeIndustry.SiteHeight*(v.Layout.WorldScale ? ore.ScaleY : 1);
@@ -300,7 +661,7 @@ namespace Crossing
                 float ry=v.Layout.WorldScale ? radius*v.Layout.Scale.WetOre.ScaleZ : radius;
                 for (int id=0;id<v.Layout.SiteTotal;id++)
                 {
-                    if (!v.Layout.WetNode(id) || !KnownNode(v,id)) continue;
+                    if (!v.Layout.WetNode(id) || !Known(id)) continue;
                     var p=v.Layout.Site(id);
                     long dx=p.X-x,dy=p.Y-y;
                     if (dx*dx/(rx*rx)+dy*dy/(ry*ry)<=1) return new Target(Subject.Node,id);
@@ -308,45 +669,48 @@ namespace Crossing
                 return new Target(Subject.Water,-1,x,y);
             }
             if (!field.TryGround(pixel,out int gx,out int gy)) return default;
-            int grove=RidgeOrders.GroveAt(v,gx,gy);
+            int grove=prior?.Grove(gx,gy) ?? RidgeOrders.GroveAt(v,gx,gy);
             if (grove>=0) return new Target(Subject.Grove,grove,gx,gy);
             return v.Layout.Blocked(gx,gy) ? default : new Target(Subject.Ground,-1,gx,gy);
         }
 
         // The chassis is instanced, without a selectable Transform. Follow
         // the interpolated deck bearing and the attached survey instrument.
-        private static bool WalkerHit(RidgeField field,DuelView view,Contact actor,RidgeSize size,
-            Vector3 ground,Ray ray,out float depth)
+        private static Bounds Instrument(Vector3 position,RidgeSize size) =>
+            new(position,Vector3.one*(size.WidthM*.32f));
+
+        private static bool WalkerHit(RidgeField field,DuelView view,in Body actor,Contact? live,RidgeSize size,
+            Ray ray,out float depth)
         {
-            var inverse=Quaternion.Euler(0,-field.CameraPath.Bearing(view,actor),0);
-            var local=new Ray(inverse*(ray.origin-ground),inverse*ray.direction);
-            // Reserve the same reel height even when cargo information is
-            // private. The Scout instrument has its own live sockets below.
-            float topY=actor.Kind==Hull.Worker ? 2*RidgeField.Height(view,actor) : size.HeightM;
+            var inverse=Quaternion.Euler(0,-actor.Bearing,0);
+            var local=new Ray(inverse*(ray.origin-actor.Ground),inverse*ray.direction);
+            float topY=actor.Kind==Hull.Worker ? 2*actor.Height : size.HeightM;
             var scale=new Vector3(size.WidthM,topY,size.DepthM);
             var body=new Bounds(Vector3.up*(scale.y*.38f),new Vector3(scale.x,scale.y*.76f,scale.z));
             bool hit=body.IntersectRay(local,out depth);
-            if(actor.Kind==Hull.Patrol && size.Faction==Side.Custodians && field.GuardParts(view,actor) is { } parts)
+            bool guard=actor.Guard;
+            if(field.Borrowed is { } prior)
             {
-                if(field.CameraPath.FittingHit(parts,ray,out float fitting) && (!hit || fitting<depth))
-                {
-                    depth=fitting;
-                    return true;
-                }
-                return hit;
+                if(prior.Hit(actor,ray,out float fitting) && (!hit || fitting<depth)) { depth=fitting; hit=true; }
             }
-            var top=new Bounds(Vector3.up*(scale.y*.84f),new Vector3(scale.x*.78f,scale.y*.32f,scale.z*.78f));
-            if(top.IntersectRay(local,out var at) && (!hit || at<depth)) { depth=at; hit=true; }
-            if(actor.Kind==Hull.Scout)
+            else if(actor.Kind==Hull.Patrol && size.Faction==Side.Custodians && field.GuardParts(view,live!) is { } parts)
+            {
+                guard=true;
+                if(field.CameraPath.FittingHit(parts,ray,out float fitting) && (!hit || fitting<depth))
+                { depth=fitting; hit=true; }
+            }
+            else if(actor.Kind==Hull.Scout)
             {
                 for(int i=0;i<2;i++)
                 {
-                    var glass=field.SurveySocket(view,actor,i==0);
-                    if(!glass.HasValue) continue;
-                    var lens=new Bounds(glass.Value.position,Vector3.one*(size.WidthM*.32f));
+                    if(field.SurveySocket(view,live!,i==0) is not { } glass) continue;
+                    var lens=Instrument(glass.position,size);
                     if(lens.IntersectRay(ray,out float t) && (!hit || t<depth)) { depth=t; hit=true; }
                 }
             }
+            if(guard) return hit;
+            var top=new Bounds(Vector3.up*(scale.y*.84f),new Vector3(scale.x*.78f,scale.y*.32f,scale.z*.78f));
+            if(top.IntersectRay(local,out var at) && (!hit || at<depth)) { depth=at; hit=true; }
             return hit;
         }
 
@@ -369,12 +733,14 @@ namespace Crossing
         internal static void Apply(RidgeField field,DuelView v,Vector2 from,Vector2 to,
             bool shift,HashSet<int> selected,Target? marker=null)
         {
+            var sampled=field.InputReport(v);
+            if(sampled==null) return;
             var lens=field.Lens;
             Rect viewport=lens.pixelRect;
             if (!viewport.Contains(from) || !viewport.Contains(to)) return;
             if (Click(lens,from,to))
             {
-                var target=marker ?? TargetAt(field,v,to);
+                var target=TargetAt(field,v,to,marker);
                 int id=target.What==Subject.Unit ? target.Id : -1;
                 if (CanSelect(v,Find(v,id))) Toggle(selected,id,shift);
                 else if (!shift) selected.Clear();
@@ -386,12 +752,25 @@ namespace Crossing
             if (!shift) selected.Clear();
             var box=Rect.MinMaxRect(Mathf.Min(from.x,to.x),Mathf.Min(from.y,to.y),
                 Mathf.Max(from.x,to.x),Mathf.Max(from.y,to.y));
-            for (int i=0;i<v.Contacts.Length;i++)
+            if(field.Borrowed is { } prior)
             {
-                var u=v.Contacts[i];
-                if (!CanSelect(v,u) || !RidgeStats.Mobile(u.Kind)) continue;
-                Vector3 p=Pixel(field,v,i);
-                if (p.z>=lens.nearClipPlane && p.z<=lens.farClipPlane && box.Contains(p))
+                foreach(var row in prior.Bodies)
+                {
+                    if(!row.Selectable || !RidgeStats.Mobile(row.Kind)) continue;
+                    var p=prior.Pixel(row.Center);
+                    if(p.z<prior.Near || p.z>prior.Far || !box.Contains(p)) continue;
+                    var actor=Find(sampled,row.Id);
+                    if(row.Matches(actor) && CanSelect(v,Current(sampled,v,actor!))) selected.Add(row.Id);
+                }
+                return;
+            }
+            for (int i=0;i<sampled.Contacts.Length;i++)
+            {
+                var u=sampled.Contacts[i];
+                if (!CanSelect(sampled,u) || !RidgeStats.Mobile(u.Kind)) continue;
+                Vector3 p=Pixel(field,sampled,i);
+                if (p.z>=lens.nearClipPlane && p.z<=lens.farClipPlane && box.Contains(p) &&
+                    CanSelect(v,Current(sampled,v,u)))
                     selected.Add(u.Id);
             }
         }

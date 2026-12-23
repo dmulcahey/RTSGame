@@ -83,18 +83,15 @@ namespace Crossing
             _=>RidgeDesigns.Added(kind) ? RidgeDesigns.Get(kind).Name : kind.ToString()
         };
 
-        internal static bool CanTrain(DuelView v,IReadOnlyCollection<int> ids,Hull kind) =>
-            CanTrain(v,ids,kind,RidgeRecruitment.From(v));
-
-        internal static bool CanTrain(DuelView v,IReadOnlyCollection<int> ids,Hull kind,RidgeRecruitment roster) =>
-            Active(v) && roster.Next(v,ids,kind,out _)!=null;
-
-        internal static int Train(DuelView v,IReadOnlyCollection<int> ids,Hull kind,Func<Directive,bool> send)
+        internal static Directive? Training(DuelView v,IReadOnlyCollection<int> ids,Hull kind,RidgeRecruitment roster)
         {
-            if (!Active(v)) return 0;
-            var producer=RidgeRecruitment.From(v).Next(v,ids,kind,out int donor);
-            return producer!=null && send(new Directive(Maneuver.Train,producer.Id,(int)kind,donor)) ? 1 : 0;
+            if (!Active(v)) return null;
+            var producer=roster.Next(v,ids,kind,out int donor);
+            return producer==null ? null : new Directive(Maneuver.Train,producer.Id,(int)kind,donor);
         }
+
+        internal static int Train(DuelView v,IReadOnlyCollection<int> ids,Hull kind,Func<Directive,bool> send) =>
+            Training(v,ids,kind,RidgeRecruitment.From(v)) is { } order && send(order) ? 1 : 0;
 
         internal static string OperationNeed(DuelView v,IReadOnlyCollection<int> ids,int id,FieldOp op,int target)
         {

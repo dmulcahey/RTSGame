@@ -11,19 +11,41 @@ namespace Crossing
     {
         [Flags] internal enum Button : byte { None=0, Left=1, Right=2 }
         [Flags] internal enum Chord : byte { None=0, Shift=1, Alt=2, Attack=4 }
+        // InputEvent.time is generation time in realtimeSinceStartup seconds.
+        // A source can deliver an older event after the next render. Retain
+        // its button transition but never bind it to a newer camera.
+        internal readonly struct Submission
+        {
+            internal readonly ulong Sequence;
+            private readonly ulong previous;
+            private readonly double at,prior;
+            internal Submission(ulong sequence,double seconds,Submission retired=default)
+            {
+                Sequence=seconds>0 && seconds<double.PositiveInfinity ? sequence : 0;
+                at=seconds;
+                previous=Sequence!=0 && retired.Sequence+1==Sequence && retired.at<seconds ? retired.Sequence : 0;
+                prior=retired.at;
+            }
+            // Native events generated after Update may arrive only after the
+            // next submission. Each generation owns [its start, next start).
+            internal ulong For(double eventTime) => eventTime>=at && eventTime<double.PositiveInfinity ?
+                Sequence : eventTime>=prior && eventTime<at ? previous : 0;
+        }
+
         internal readonly struct Edge
         {
             internal readonly int Device, Display, Clicks;
+            internal readonly ulong Submission;
             internal readonly double Time;
             internal readonly Vector2 Pixel;
             internal readonly Button Down, Up;
             internal readonly Chord Keys;
-            // InputEvent.time and realtimeSinceStartup share a clock. An invalid
-            // sample has no age, but never changes the command or its ordering.
             internal double DelayMs(double now) =>
                 Time>=0 && Time<=now && now<double.PositiveInfinity ? (now-Time)*1000 : -1;
-            internal Edge(int device,double time,Vector2 pixel,int display,int clicks,Button before,Button after,Chord keys)
+            internal Edge(int device,double time,Vector2 pixel,int display,int clicks,Button before,Button after,Chord keys,
+                ulong submission)
             {
+                Submission=submission;
                 Device=device; Time=time; Pixel=pixel; Display=display; Clicks=clicks;
                 Down=after&~before; Up=before&~after; Keys=keys;
             }
@@ -42,6 +64,7 @@ namespace Crossing
         internal bool Pressed { get; private set; }
         internal bool LeftHeld=>(held&Button.Left)!=0;
         internal int Count=>pending.Count;
+        internal Submission Submitted { get; set; }
 
         internal RidgeInputAcquisition(int capacity=MaxPending)
         {
@@ -86,7 +109,7 @@ namespace Crossing
                 return;
             }
             if (held==buttons) return;
-            var edge=new Edge(device,time,pixel,display,clicks,held,buttons,keys);
+            var edge=new Edge(device,time,pixel,display,clicks,held,buttons,keys,Submitted.For(time));
             owner=device;
             held=buttons;
             if (pending.Count==limit)

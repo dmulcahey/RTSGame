@@ -25,10 +25,11 @@ namespace Crossing
             return actor.FaceX!=0 || actor.FaceY!=0 ? Mathf.Atan2(actor.FaceX,-actor.FaceY)*Mathf.Rad2Deg : actor.Heading*.1f;
         }
 
-        internal bool FittingHit(RidgeIndustry.PickKit fitting,Ray ray,out float depth) =>
-            fitting.Hit(lens,presentation,ray,out depth);
+        internal bool FittingHit(RidgeIndustry.PickKit fitting,Ray ray,out float depth,RidgeSelection.History? save=null) =>
+            fitting.Hit(lens,presentation,ray,out depth,save:save);
 
-        internal bool StructureHit(DuelView report,Contact unit,Vector3 ground,Ray ray,out float depth)
+        internal bool StructureHit(DuelView report,Contact unit,Vector3 ground,Ray ray,out float depth,
+            RidgeSelection.History? save=null)
         {
             depth=float.PositiveInfinity;
             var size=report.Layout.Scale.For(report.FactionOf(unit.Seat),unit.Kind);
@@ -37,9 +38,9 @@ namespace Crossing
             float width=Mathf.Max(size.WidthM,size.DepthM);
             var broad=new Bounds(ground+Vector3.up*(size.HeightM*.5f),
                 new Vector3(width*3,size.HeightM+width,width*3));
-            if(!broad.Contains(ray.origin) && !broad.IntersectRay(ray)) return false;
+            if(save==null && !broad.Contains(ray.origin) && !broad.IntersectRay(ray)) return false;
             if(industry!=null && industry.TryPickKit(report,unit,out var kit))
-                return kit!.Hit(lens,presentation,ray,out depth);
+                return kit!.Hit(lens,presentation,ray,out depth,save:save);
 
             // A report can arrive before LateUpdate installs its renderers.
             // Only the pad is known at this point. Never seal an unseen arch.
@@ -47,7 +48,9 @@ namespace Crossing
             var local=new Ray(turn*(ray.origin-ground),turn*ray.direction);
             var plate=new Bounds(Vector3.up*(RidgeIndustry.PadHeight-.5f*RidgeIndustry.PlateDepth),
                 new Vector3(size.WidthM,RidgeIndustry.PlateDepth,size.DepthM));
-            return plate.IntersectRay(local,out depth);
+            if(save==null) return plate.IntersectRay(local,out depth);
+            save.Box(ground,turn,plate);
+            return false;
         }
 
         // The list is rebuilt after presentation, on the seat's real camera.
@@ -96,11 +99,13 @@ namespace Crossing
 
         // Picking through a live cutaway must agree with the shader. The
         // central clear region uses the same radius and front-depth test.
+        internal bool Cuts(DuelView report) => rig.Apertures>0 && coverageReport!=null && !report.PublicAudience &&
+            RidgeSelection.SamePerspective(coverageReport,report) && coverageReport.Tick<=report.Tick &&
+            coverageReport.Layout.Survey==report.Layout.Survey;
+
         internal bool CutThrough(DuelView report,Ray ray,float distance)
         {
-            if(rig.Apertures==0 || coverageReport==null || report.PublicAudience ||
-                !RidgeSelection.SamePerspective(coverageReport,report) || coverageReport.Tick>report.Tick ||
-                coverageReport.Layout.Survey!=report.Layout.Survey) return false;
+            if(!Cuts(report)) return false;
             var hit=lens.transform.InverseTransformPoint(ValleyScene.RayPoint(ray, distance));
             return rig.ThroughAperture(hit);
         }

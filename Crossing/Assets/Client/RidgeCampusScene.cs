@@ -216,7 +216,7 @@ namespace Crossing
         }
         // A mouse-up checks published, active renderer bounds only. This uses
         // the same transformed meshes at both LODs, with no simulation collider.
-        internal bool Pick(DuelView view,Ray ray)
+        internal bool Pick(DuelView view,Ray ray,RidgeSelection.History? save=null)
         {
             if(view.SeatCount!=RidgeCapacity.PairedSeats || view.HomeWorks.Phase==SitePhase.None || !root.gameObject.activeInHierarchy) return false;
             for(int seat=0;seat<view.SeatCount;seat++)
@@ -235,7 +235,8 @@ namespace Crossing
                     if(i!=current && !(i==3 && current==2))continue;
                     if(!(shapes[seat,i] is Transform site) || !site.gameObject.activeInHierarchy)continue;
                     foreach(var r in parts[seat,i]!)
-                        if(RidgeSpecialistFit.Hit(r,ray,report.WorldScale,out float d) && d>0)return true;
+                        if(save!=null) save.Part(r,report.WorldScale,seat);
+                        else if(RidgeSpecialistFit.Hit(r,ray,report.WorldScale,out float d) && d>0)return true;
                 }
             }
             return false;

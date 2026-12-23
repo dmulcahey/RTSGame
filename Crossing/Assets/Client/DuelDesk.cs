@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Net.NetworkInformation;
 using System.Threading.Tasks;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace Crossing
 {
@@ -14,7 +15,11 @@ namespace Crossing
         private readonly HashSet<int> selected = new HashSet<int>();
         private CommandPost field = null!;
         private RidgeDisplay? display;
-        private void OnApplicationPause(bool paused) { if (!paused) display?.Invalidate(); }
+        private void OnApplicationPause(bool paused)
+        {
+            if (paused) ridge?.RevokeInput();
+            else display?.Invalidate();
+        }
         private Action toggle = null!;
         private string executable = "", message = "";
         private DuelSession? session;
@@ -51,6 +56,7 @@ namespace Crossing
             ConfigureMatch(path, args, isolated ?? MatchProfile);
             display = RidgeDisplay.Open(localSettings, args);
             ridge = new RidgeField(transform,localSettings);
+            RenderPipelineManager.endCameraRendering+=CameraSubmitted;
             StartSound();
         }
 
@@ -140,6 +146,7 @@ namespace Crossing
 
         private void OnDestroy()
         {
+            RenderPipelineManager.endCameraRendering-=CameraSubmitted;
             display?.Dispose();
             Leave();
             if(monitor!=null) Destroy(monitor.gameObject);
@@ -166,11 +173,28 @@ namespace Crossing
                 throw new InvalidOperationException("Two desk presentations shared a render frame.");
             presentationFrame = Time.frameCount;
 #endif
+            if(FieldPointer && SheetReady && view!=null && ridge.RetireInput(view) is { } prior)
+            {
+                ui.SaveHits(prior.Hud);
+                if(!clean && labelSubmission==prior.Stamp.Sequence)
+                    prior.SaveLabels(Scale,ui.H,ridgeContacts,ridgeNodes,ridgePads);
+            }
+            else ridge.RevokeInput();
             ridge.Present(view,side,watch!=null && watchPov==RidgeWatch.All,watch?.SpeedTenths??RidgeWatch.Minimum,
                 watch?.PlaybackPaused == true);
             ridge.CameraPath.Cutaway(view,CanCommand && !clean ? selected : null);
             RefreshMonitor();
             ObserveIssue();
+            if(dragging && !dragSurface.Matches(ridge.Lens)) dragging=false;
+            if(view!=null) ridge.PrepareInput(Time.frameCount);
+        }
+
+        // URP's camera callback seals a CPU submission. GPU completion
+        // and display timing have separate witnesses.
+        private void CameraSubmitted(ScriptableRenderContext _,Camera camera)
+        {
+            if (ridge!=null && ridge.SubmitInput(camera,Time.frameCount,Time.realtimeSinceStartupAsDouble))
+                input.Events.Submitted=ridge.Submitted;
         }
 
         private RidgeInputSystem input=null!;
@@ -178,6 +202,7 @@ namespace Crossing
         private void OnEnable()=>input=new RidgeInputSystem(keys,Application.isFocused);
         private void OnDisable()
         {
+            ridge?.RevokeInput();
             input.Dispose();
             CancelPointer();
         }
@@ -237,6 +262,14 @@ namespace Crossing
                     selected.Clear();
                 }
                 bool first = view == null;
+                int before=selected.Count;
+                if (!first && !RidgeSelection.Reconcile(view!,latest,selected,groups))
+                {
+                    ridge?.RevokeInput();
+                    CancelPointer();
+                    painted=Sheet.None;
+                }
+                if (before!=selected.Count) painted=Sheet.None;
                 view = latest;
                 RidgeSnapshot(latest, first);
                 if (first && continuedFrom!=null) AnnouncePosition(latest);

@@ -321,6 +321,7 @@ namespace Crossing
                 ui.Text(new Rect(left+190,row-12,36,24),"Rare",15,White);
             }
             int code = map.Fingerprint, rev = v.ConfigRevision, seat = v.Seat, pov=watchPov;
+            var survey=new HudTarget(seat,pov,code,large ? 1 : 0,rev);
             bool Fresh() => (CanCommand && CurrentSheet()==Sheet.Command || watch!=null && painted==Sheet.Watch) && !crossingsOpen &&
                 view!=null && view.Seat==seat && watchPov==pov && view.Layout.Fingerprint==code &&
                 view.ConfigRevision==rev && InsetFrame(view.Layout)==frame;
@@ -331,7 +332,7 @@ namespace Crossing
                 if (!Fresh() || planning) return;
                 insetLarge = !insetLarge;
                 painted = Sheet.None;
-            },enabled:!planning);
+            },enabled:!planning,binding:survey);
             GUI.DrawTexture(ui.Actual(box),insetLand!);
             if(!ridge!.Survey.DrawOverlay(v,ui.Actual(box)) && !v.PublicAudience && v.Config.Fog)
                 ui.Fill(box,RidgeShroud.Unknown);
@@ -443,7 +444,7 @@ namespace Crossing
                 if (!Fresh() || ridge==null || view==null) return;
                 var point = InsetTarget(view.Layout,box,ui.PressPoint);
                 ridge.CameraPath.SurveyFocus(point.x,point.y);
-            });
+            },survey);
             return box.Contains(Pointer/Scale) ?
                 "Click to look. Dark ground is unknown. Blue is explored. Broken outlines mark last sightings." : null;
         }

@@ -391,8 +391,13 @@ namespace Crossing
             ChangeRule(shown, revision, index, value, scope, actor);
         }
 
+        // The outer guard has one method for every button. Bind the inner
+        // operation and its displayed argument as well as the edit context.
+        private HudTarget EditTarget(Action action,int control,int value) =>
+            new(adminId,control,value,adminEpoch,view?.ConfigRevision??0,(int)adminScope,guarded:action);
+
         private void AdminButton(Rect box, string text, Action action, bool primary = false,
-            bool enabled = true, int size = 16, bool active = false)
+            bool enabled = true, int size = 16, bool active = false, int control=0, int value=0)
         {
             int epoch = adminEpoch;
             var owner = session;
@@ -400,7 +405,7 @@ namespace Crossing
             {
                 if (adminOpen && !adminClosing && epoch == adminEpoch && owner == session && !(view?.Winner >= 0))
                     action();
-            }, primary, enabled && !adminClosing, active:active, size: size);
+            }, primary, enabled && !adminClosing, active:active, size: size,binding:EditTarget(action,control,value));
         }
 
         private void AdminPage(int page, bool live)
@@ -521,7 +526,7 @@ namespace Crossing
             int current=localSettings[detail];
             AdminButton(new Rect(left+224,y+712,275,43),detail.Label+"    /    "+detail.Format(current),
                 ()=>localSettings.TrySet(detail.Key,current==detail.Max ? detail.Min : current+1),
-                enabled:!adminNaming && !localSettings.IsLocked(detail.Key));
+                enabled:!adminNaming && !localSettings.IsLocked(detail.Key),control:detail.Index,value:current);
             AdminButton(new Rect(left+18,y+712,198,43),"Device settings",()=>SetLocalPanel(true),enabled:!adminNaming);
             if (live && issueDraft != null) DrawIssue(issueDraft);
         }
@@ -641,7 +646,7 @@ namespace Crossing
             LocalButton(ScreenButton(x,y),"Next display",()=>
             {
                 if (generation==RidgeDisplay.Generation && RidgeDisplay.CanMove) RidgeDisplay.MoveNext();
-            },enabled:editable && RidgeDisplay.CanMove);
+            },enabled:editable && RidgeDisplay.CanMove,value:unchecked((int)generation));
             ui.Fit(new Rect(x+684,y+571,660,25),RefreshCaption(RidgeDisplay.RefreshHz,
                 RidgeDisplay.MinRefreshHz,RidgeDisplay.MaxRefreshHz),16,Mint);
             float scale=RidgeOutput.Scale;
@@ -655,11 +660,11 @@ namespace Crossing
         // The Controls route is available in multiplayer, Watch and replays.
         // Never enter Admin, pause a match or authorize a host edit from here.
         private void LocalButton(Rect box,string text,Action action,bool primary=false,
-            bool enabled=true,int size=16,bool active=false)
+            bool enabled=true,int size=16,bool active=false,int control=0,int value=0)
         {
             if (!controlsOpen)
             {
-                AdminButton(box,text,action,primary,enabled,size,active);
+                AdminButton(box,text,action,primary,enabled,size,active,control,value);
                 return;
             }
             int epoch=adminEpoch;
@@ -669,7 +674,7 @@ namespace Crossing
             {
                 if (localPanel && controlsOpen && epoch==adminEpoch && owner==session &&
                     spectator==watch && issueDraft==null) action();
-            },primary,enabled,active,size);
+            },primary,enabled,active,size,binding:EditTarget(action,control,value));
         }
 
         private void DrawLocal(Rect full)
@@ -696,7 +701,8 @@ namespace Crossing
                 if (f==Local.ReferenceDepth) ui.Label(left,top-28,"LINK    /    NEXT CONNECTION",Mint,520);
                 bool locked=localSettings.IsLocked(f.Key);
                 int value=localSettings[f];
-                LocalButton(new Rect(left,top,296,row.height),f.Label,()=>SelectLocal(f),enabled:editable,active:f==localField);
+                LocalButton(new Rect(left,top,296,row.height),f.Label,()=>SelectLocal(f),enabled:editable,
+                    active:f==localField,control:f.Index);
                 ui.Fit(new Rect(left+310,top,123,row.height),f.Format(value),17,
                     value==localSettings.Initial(f) ? White : Amber,true);
                 if ((f==Local.Hdr || f==Local.Quality || f==Local.DynamicResolution) && !locked)
@@ -707,7 +713,7 @@ namespace Crossing
                         LocalButton(OutputOption(row,f,choice),f.Format(choice),()=>
                         {
                             if (localSettings.TrySet(f.Key,choice)) SelectLocal(f);
-                        },enabled:editable,active:value==choice,size:14);
+                        },enabled:editable,active:value==choice,size:14,control:f.Index,value:choice);
                     }
                 }
                 else if (f==Local.Pacing)
@@ -738,15 +744,18 @@ namespace Crossing
                 ui.Fit(new Rect(x+305,y+646,width,41),localEntry+"│",20,valid ? White : Amber);
                 ui.Fit(new Rect(x+308+width,y+646,559-width,41),field.Hint(),16,Quiet);
                 LocalButton(new Rect(x+884,y+646,175,41),"Cancel",BackLocal);
-                LocalButton(new Rect(x+1072,y+646,272,41),"Apply value",CommitLocal,true,valid);
+                LocalButton(new Rect(x+1072,y+646,272,41),"Apply value",CommitLocal,true,valid,control:field.Index,value:n);
             }
             else
             {
-                LocalButton(new Rect(x+305,y+646,58,41),"−",()=>AdjustLocal(field.Key,-1),enabled:change && current>field.Min,size:22);
-                LocalButton(new Rect(x+371,y+646,180,41),field.Format(current),BeginLocalEntry,true,change);
-                LocalButton(new Rect(x+559,y+646,58,41),"+",()=>AdjustLocal(field.Key,1),enabled:change && current<field.Max,size:22);
+                LocalButton(new Rect(x+305,y+646,58,41),"−",()=>AdjustLocal(field.Key,-1),
+                    enabled:change && current>field.Min,size:22,control:field.Index,value:current);
+                LocalButton(new Rect(x+371,y+646,180,41),field.Format(current),BeginLocalEntry,true,change,
+                    control:field.Index,value:current);
+                LocalButton(new Rect(x+559,y+646,58,41),"+",()=>AdjustLocal(field.Key,1),
+                    enabled:change && current<field.Max,size:22,control:field.Index,value:current);
                 LocalButton(new Rect(x+634,y+646,270,41),"Default   ·   "+field.Format(initial),
-                    ()=>localSettings.TrySet(field.Key,initial),enabled:change && current!=initial);
+                    ()=>localSettings.TrySet(field.Key,initial),enabled:change && current!=initial,control:field.Index,value:initial);
                 LocalButton(new Rect(x+1072,y+646,272,41),"Restore defaults…",()=>{confirmLocalReset=true; ++adminEpoch;});
             }
             ui.Label(x,y+697,field.Key+"   /   "+localSettings.Status,Mint,1300);
@@ -776,7 +785,7 @@ namespace Crossing
                 if ((uint)slot>=IndexSize) continue;
                 string caption = adminGroups[g] + (differences == 0 ? "" : $"   • {differences} changed");
                 AdminButton(new Rect(x + slot % 2 * 305, y + 90 + slot / 2 * IndexPitch, 297, IndexPitch - 5), caption,
-                    () => AdminPage(page, live), g == adminGroup, !adminNaming);
+                    () => AdminPage(page, live), g == adminGroup, !adminNaming,control:page);
             }
             ui.Text(new Rect(x, y + 39, 600, 39), $"{RidgeConfig.Count} {(live ? "shared " : "")}settings    /    {changed} changed from Standard", 22, White, true);
             if (v == null)
@@ -1006,9 +1015,9 @@ namespace Crossing
                 if (editable && !toggle)
                 {
                     AdminButton(new Rect(x + 191, top + 2, 44, 39), "−", () => AdjustAdmin(shown,revision,k,-1,scope,id),
-                        enabled: shown[k] > field.Min, size: 20);
+                        enabled: shown[k] > field.Min, size: 20,control:k,value:shown[k]);
                     AdminButton(new Rect(x + 365, top + 2, 44, 39), "+", () => AdjustAdmin(shown,revision,k,1,scope,id),
-                        enabled: shown[k] < field.Max, size: 20);
+                        enabled: shown[k] < field.Max, size: 20,control:k,value:shown[k]);
                 }
                 var middle = new Rect(x + 240, top + 2, 120, 39);
                 if (editable)
@@ -1024,7 +1033,7 @@ namespace Crossing
                         if (view != null && !shown.Equals(LiveSource(view,k,scope,id))) return;
                         if (toggle) ChangeRule(shown,revision,k,1-shown[k],scope,id);
                         else StartEntry(shown,revision,k,scope,id);
-                    });
+                    },binding:new HudTarget(id,k,shown[k],epoch,revision,(int)scope));
                 }
                 bool locked = live && !field.Live;
                 if (locked) ui.Text(new Rect(x + 342, top, 81, 43), "Setup only", 14, Quiet);
@@ -1100,7 +1109,8 @@ namespace Crossing
                         adminPreview != null ? Mint : adminTitle.Length == 0 ? Quiet : Amber, false, TextAnchor.MiddleRight);
                 AdminButton(new Rect(x, y + 93, 186, 43), "Cancel", () => { EndPersonalPreview(); adminNote = ""; });
                 AdminButton(new Rect(x + 196, y + 93, 414, 43), adminEdit < 0 ? "Save new revision" : confirm,
-                    FinishEntry, true, adminEdit < 0 ? !string.IsNullOrWhiteSpace(adminTitle) : allowed && adminPreview != null);
+                    FinishEntry, true, adminEdit < 0 ? !string.IsNullOrWhiteSpace(adminTitle) : allowed && adminPreview != null,
+                    control:adminEdit);
             }
             else if (v == null && adminSlot > 0)
             {
@@ -1109,7 +1119,8 @@ namespace Crossing
                 AdminButton(new Rect(x + 128, y + 67, 120, 45), "Newer", () => ReadPersonalCopy(adminSlot + 1), enabled: adminSlot < adminLast);
                 AdminButton(new Rect(x + 256, y + 67, 120, 45), "Back", () => { EndPersonalPreview(); adminNote = ""; });
                 AdminButton(new Rect(x + 384, y + 67, 226, 45), "Load for next game", () =>
-                    UseDraft(cfg, $"Loaded {adminTitle}    /    Local revision {adminSlot}"), true, adminSaved != null);
+                    UseDraft(cfg, $"Loaded {adminTitle}    /    Local revision {adminSlot}"), true, adminSaved != null,
+                    control:adminSlot);
             }
             else if (v == null || live)
             {
@@ -1122,7 +1133,8 @@ namespace Crossing
                 else
                 {
                     AdminButton(new Rect(x, y + 8, 156, 43), v.Paused ? "Run & inspect" : "Pause",
-                        () => RequestAdmin(new Directive(Maneuver.Pause, v.Paused ? 0 : 1)), enabled: free);
+                        () => RequestAdmin(new Directive(Maneuver.Pause, v.Paused ? 0 : 1)), enabled: free,
+                        value:v.Paused ? 0 : 1);
                     AdminButton(new Rect(x + 164, y + 8, 163, 43), "Step 1 tick",
                         () => RequestAdmin(new Directive(Maneuver.Step)), enabled: free && v.Paused);
                     if (v.Paused) IssueButtons(x + 335, y + 8, v);
@@ -1237,7 +1249,7 @@ namespace Crossing
                 if (adminScope == EditScope.Actor && inspected != null) ShowActorFields(current,inspected);
                 adminNote = "";
                 ++adminEpoch;
-            });
+            },binding:new HudTarget(v.Seat,adminId,state:epoch,revision:v.ConfigRevision));
             var c = RidgeSelection.Find(v, adminId);
             var box = InspectorBox;
             DisplayChoice(v,box.y-45);

@@ -57,17 +57,17 @@ namespace Crossing
             if (pages)
             {
                 int previous=rows[(start==0 ? rows.Count : start)-1],next=rows[start+count==rows.Count ? 0 : start+count];
-                ui.Button(new Rect(30,209,136,27),"Previous",()=>Choose(previous),size:14);
+                ui.Button(new Rect(30,209,136,27),"Previous",()=>Choose(previous),size:14,binding:new HudTarget(previous));
                 ui.Fit(new Rect(168,209,245,27),$"{start+1}–{start+count} of {rows.Count}",14,White,
                     align:TextAnchor.MiddleCenter);
-                ui.Button(new Rect(416,209,138,27),"Next",()=>Choose(next),size:14);
+                ui.Button(new Rect(416,209,138,27),"Next",()=>Choose(next),size:14,binding:new HudTarget(next));
             }
             for (int row=0;row<count;row++)
             {
                 int index=rows[start+row];
                 string summary=PassageReport(v,index);
                 ui.Button(new Rect(30,213+spacing*(row+(pages ? 1 : 0)),524,v.Layout.Wilds ? 28 : 34),
-                    summary,()=>Choose(index),active:index==crossing,size:PassageSize(summary));
+                    summary,()=>Choose(index),active:index==crossing,size:PassageSize(summary),binding:new HudTarget(index));
             }
             return 213+spacing*(pages ? 5 : count);
         }
@@ -194,7 +194,8 @@ namespace Crossing
             {
                 if (selectedPair.HasValue && pinnedSpan==selectedPair && bridgeWorker==owner && span==crossing && view!=null)
                     OrderSpan(view,selectedPair.Value.West,selectedPair.Value.East);
-            },primary:ready,enabled:ready,size:15);
+            },primary:ready,enabled:ready,size:15,
+                binding:new HudTarget(owner,span,selectedPair?.West??0,selectedPair?.East??0,v.ConfigRevision));
             ui.Button(new Rect(428,473,126,38),"Cancel   Esc",CancelBridgePreview,size:15);
         }
     }

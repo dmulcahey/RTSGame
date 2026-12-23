@@ -13,6 +13,7 @@ namespace Crossing
             get => actorOwner.Current;
             set
             {
+                if(value!=actorOwner.Current) ui.Blur();
                 try { actorOwner.Replace(value); }
                 catch
                 {
@@ -212,7 +213,8 @@ namespace Crossing
             int owner=report.Seat;
             var home=new Rect(area.xMax-52,area.y,52,area.height);
             Divider(home);
-            Color baseInk=ui.Cell(home,()=>WatchBase(owner));
+            Color baseInk=ui.Cell(home,()=>WatchBase(owner),
+                binding:new HudTarget(owner,report.HomePad,report.HasHome ? 1 : 0));
             string subject=!report.HasHome ? "Alloy" : "Base";
             ui.Fit(new Rect(home.x,area.y+4,home.width,22),subject,15,baseInk,true,TextAnchor.MiddleCenter);
             ui.Text(new Rect(home.x,area.y+26,home.width,22),owner switch { 0=>"4", 1=>"5", _=>"" },14,accent,true,TextAnchor.MiddleCenter,true);
@@ -251,7 +253,8 @@ namespace Crossing
             {
                 var cell=new Rect(left+dx,y-18,width,45);
                 if(dx>8) Divider(cell);
-                CommandKey(cell,name,key,()=>SwitchReport(bank),enabled:watch.CanObserve(bank),active:watchPov==bank);
+                CommandKey(cell,name,key,()=>SwitchReport(bank),enabled:watch.CanObserve(bank),active:watchPov==bank,
+                    binding:new HudTarget(bank));
             }
             if(watch.SeatCount==RidgeCapacity.PairedSeats)
             {
@@ -267,7 +270,7 @@ namespace Crossing
                 {
                     int seat=i;
                     ui.Button(new Rect(left+88+i*width,y-18,width-1,45),SeatName(seat),()=>SwitchReport(seat),
-                        enabled:watch.CanObserve(seat),active:watchPov==seat,size:14);
+                        enabled:watch.CanObserve(seat),active:watchPov==seat,size:14,binding:new HudTarget(seat));
                 }
             }
 
@@ -283,7 +286,7 @@ namespace Crossing
             {
                 var cell=new Rect(left+dx,y-19,43,43);
                 ui.Fill(cell,Blue);
-                var tint=ui.Cell(cell,()=>SetWatchSpeed(speed+step),enabled);
+                var tint=ui.Cell(cell,()=>SetWatchSpeed(speed+step),enabled,binding:new HudTarget(speed,step));
                 ui.Text(cell,glyph,23,tint,true,TextAnchor.MiddleCenter);
             }
             StepSpeed(504,-1,"−",speed>RidgeWatch.Minimum);

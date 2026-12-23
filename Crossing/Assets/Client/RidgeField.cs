@@ -230,7 +230,7 @@ namespace Crossing
             };
             radiance = new RenderTexture?[probes.Length];
             for (int i=FirstWorkyard;i<probes.Length;i++) probes[i].customBakedTexture = null;
-            output=new RidgeOutput(rig,settings);
+            output=new RidgeOutput(rig,settings,this);
             workload=RidgeWorkload.Open(settings);
         }
 
@@ -359,19 +359,19 @@ namespace Crossing
         public static Vector3 World(int x, int y, int station=0) =>
             new Vector3((x - RidgeLayout.OriginX) * .001f,0,(RidgeLayout.SouthY - y - station) * .001f);
 
-        // Update may see a reinforcement before LateUpdate has its first
-        // pose. Resolve the authorized contact, never the former array slot.
+        // Framing and previews can use a report before its first pose.
+        // Pointer hits instead require a submitted sample below.
         public Vector3 Member(Contact unit) => Member(unit,motion.Visible(unit));
         internal Vector3 Member(DuelView report,Contact unit) => Member(unit,motion.Visible(report,unit));
         private Vector3 Member(Contact unit,bool sampled) => sampled
             ? motion[unit.Id].Position : RidgeFleetView.Afloat(unit.Kind)
             ? RidgeFleetView.Centre(layout,unit) : Ground(unit.X,unit.Y);
 
-        internal bool FleetHit(DuelView v,Contact c,Ray ray,out float depth) =>
-            fleet.Hit(v,c,ray,out depth);
+        internal bool FleetHit(DuelView v,Contact c,Ray ray,out float depth,RidgeSelection.History? save=null) =>
+            fleet.Hit(v,c,ray,out depth,save);
 
-        internal bool SpecialistHit(DuelView v,Contact c,Ray ray,out float depth) =>
-            specialists.Hit(v,c,ray,out depth);
+        internal bool SpecialistHit(DuelView v,Contact c,Ray ray,out float depth,RidgeSelection.History? save=null) =>
+            specialists.Hit(v,c,ray,out depth,save);
 
         internal RidgeIndustry.PickKit? StructureParts(Contact unit,Dictionary<Mesh,RidgeIndustry.PickMesh> meshes) =>
             specialists.StructureParts(unit,meshes);
@@ -478,7 +478,10 @@ namespace Crossing
             return p;
         }
         internal bool PickSupport(DuelView v,Vector2 pixel) =>
-            Lens.pixelRect.Contains(pixel) && campuses.Pick(v,Lens.ScreenPointToRay(pixel));
+            InputReport(v)!=null && Lens.pixelRect.Contains(pixel) && (Borrowed is { } prior ?
+                prior.Support(v,pixel) : campuses.Pick(v,Lens.ScreenPointToRay(pixel)));
+
+        private Ray InputRay(Vector2 pixel) => Borrowed?.ScreenRay(pixel) ?? Lens.ScreenPointToRay(pixel);
 
         public bool TryTarget(Vector2 screen, out int x, out int y) =>
             TryGround(screen,out x,out y) && !layout.Blocked(x,y);
@@ -491,11 +494,11 @@ namespace Crossing
             x=y=0;
             var coast=layout.Coast;
             if (coast==null || !Lens.pixelRect.Contains(pixel)) return false;
-            var ray=Lens.ScreenPointToRay(pixel);
+            var ray=InputRay(pixel);
             if (ray.direction.y>=-.001f) return false;
             float level=(shore ? RidgeCoast.BankHeight : RidgeCoast.Water)*.001f;
             float distance=(level-ray.origin.y)/ray.direction.y;
-            if (distance<0 || distance>Lens.farClipPlane) return false;
+            if (distance<0 || distance>(Borrowed?.Far ?? Lens.farClipPlane)) return false;
             var hit=ValleyScene.RayPoint(ray, distance);
             x=RidgeLayout.OriginX+Mathf.RoundToInt(hit.x*1000);
             y=layout.MainY-Mathf.RoundToInt(hit.z*1000);
@@ -510,9 +513,10 @@ namespace Crossing
             x = y = 0;
             // ValleyScene's rescue camera clamps sky rays to a long horizontal
             // reach. At machine height that can still lie inside the map.
-            if (!Lens.pixelRect.Contains(screen) || Lens.ScreenPointToRay(screen).direction.y >= -.001f)
-                return false;
-            var hit = rig.Ground(screen);
+            if (!Lens.pixelRect.Contains(screen)) return false;
+            var ray=InputRay(screen);
+            if(ray.direction.y>=-.001f) return false;
+            var hit = valley.Ground(ray);
             x = RidgeLayout.OriginX + Mathf.RoundToInt(hit.x*1000);
             y = layout.MainY - Mathf.RoundToInt(hit.z*1000);
             return true;
@@ -599,10 +603,143 @@ namespace Crossing
         internal RidgeScaleSnapshot Presentation { get; private set; } = RidgeScalePresentation.Default;
         internal event Action<RidgeScaleSnapshot,RidgeScaleSnapshot>? PresentationChanged;
         private DuelView? presented;
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+
+        // Events between the input poll and the next camera submission
+        // still refer to the outgoing image. Retire one generation of
+        // pick data before reposing any mounted assemblies.
+        internal readonly struct InputSurface
+        {
+            internal readonly int Display;
+            private readonly Rect viewport;
+            private readonly uint generation;
+            private readonly RenderTexture? target;
+            internal InputSurface(Camera lens)
+            {
+                Display=lens.targetDisplay;
+                viewport=lens.pixelRect;
+                generation=RidgeDisplay.Generation;
+                target=lens.targetTexture;
+            }
+            internal bool Matches(Camera lens) => generation==RidgeDisplay.Generation &&
+                Display==lens.targetDisplay && viewport.Equals(lens.pixelRect) && ReferenceEquals(target,lens.targetTexture);
+        }
+        private Matrix4x4 submittedView,submittedProjection;
+        private int preparedFrame;
+        internal RidgeOutput.InputPass InputPass;
+        internal InputSurface Surface { get; private set; }
+        private ulong preparedSequence;
+        internal RidgeInputAcquisition.Submission Submitted { get; private set; }
+        internal ulong SubmittedSequence => Submitted.Sequence;
+        internal ulong InputSession => motion.Frame.Session;
+        private RidgeSelection.History? history;
+        internal RidgeSelection.History? Borrowed { get; private set; }
+        internal RidgeSelection.History? RetireInput(DuelView next)
+        {
+            if(InputReport(next) is not { } shown) return null;
+            // Terrain queries use the live valley. Retire the interval when
+            // that surface itself is about to change under the saved ray.
+            if(!ReferenceEquals(shown.Layout,next.Layout))
+            {
+                var a=shown.Layout;
+                var b=next.Layout;
+                if(a.OpenMask!=b.OpenMask || a.BuiltMask!=b.BuiltMask || a.ClearedMask!=b.ClearedMask ||
+                    a.CableMask!=b.CableMask || a.SpanCount!=b.SpanCount) return null;
+                for(int i=0;i<a.SpanCount;i++)
+                    if(a.SpanNearY(i)!=b.SpanNearY(i) || a.SpanFarY(i)!=b.SpanFarY(i)) return null;
+            }
+            if(shown.HomePad!=next.HomePad) return null;
+            history??=new RidgeSelection.History();
+            history.Save(this,shown,next);
+            if(CameraPath.Cuts(shown)) rig.SaveApertures(history.Apertures);
+            if(shown.HomeWorks.Phase!=SitePhase.None) campuses.Pick(shown,default,history);
+            return history;
+        }
+
+        private void ReleaseCurrent()
+        {
+            EndInput();
+            Submitted=default;
+            preparedSequence=0;
+            InputPass=default;
+            Surface=default;
+        }
+
+        internal void RevokeInput()
+        {
+            ReleaseCurrent();
+            history?.Clear();
+        }
+
+        internal void PrepareInput(int frame)
+        {
+            ReleaseCurrent();
+            var lens=Lens;
+            submittedView=lens.worldToCameraMatrix;
+            submittedProjection=lens.projectionMatrix;
+            Surface=new InputSurface(lens);
+            preparedFrame=frame;
+            preparedSequence=motion.Frame.Sequence;
+            InputPass.Arm(frame,preparedSequence);
+        }
+
+        private bool SameProjection(Camera lens) =>
+            submittedView.Equals(lens.worldToCameraMatrix) &&
+                submittedProjection.Equals(lens.projectionMatrix);
+
+        // Only the matching tactical callback can release the prepared
+        // sample to input. A mirror or probe may render first.
+        internal bool SubmitInput(Camera camera,int frame,double at)
+        {
+            if(preparedSequence==0 || camera!=Lens) return false;
+            var sequence=preparedSequence;
+            preparedSequence=0;
+            if(!InputPass.Consume(frame,sequence) || frame!=preparedFrame || sequence!=motion.Frame.Sequence ||
+                !Surface.Matches(camera) || !SameProjection(camera)) return false;
+            if(history!=null && !history.Follows(this)) history.Clear();
+            Submitted=new RidgeInputAcquisition.Submission(sequence,at,history?.Stamp ?? default);
+            return SubmittedSequence!=0;
+        }
+
+        internal DuelView? InputReport(DuelView current)
+        {
+            var frame=motion.Frame;
+            if(SubmittedSequence!=0 && !Surface.Matches(Lens))
+            {
+                // Restoring the old dimensions cannot revive its pixels.
+                RevokeInput();
+                return null;
+            }
+            if(SubmittedSequence==0 || SubmittedSequence!=frame.Sequence ||
+                !RidgeSelection.SameSession(frame.Report,current) ||
+                frame.Report.ConfigRevision!=current.ConfigRevision || frame.Report.Config.Fog!=current.Config.Fog)
+                return null;
+            return SameProjection(Lens) ? frame.Report : null;
+        }
+
+        internal bool AcceptsInput(DuelView current,in RidgeInputAcquisition.Edge edge,double now) =>
+            edge.Submission!=0 && edge.Submission==Submitted.For(edge.Time) && edge.DelayMs(now)>=0 &&
+            edge.Display==Surface.Display && InputReport(current)!=null &&
+            (edge.Submission==SubmittedSequence || history!=null && history.Stamp.Sequence==edge.Submission);
+
+        internal bool BeginInput(DuelView current,in RidgeInputAcquisition.Edge edge,double now)
+        {
+            if(!AcceptsInput(current,edge,now)) return false;
+            Borrowed=edge.Submission==SubmittedSequence ? null : history;
+            return true;
+        }
+
+        internal void EndInput() => Borrowed=null;
+
         internal bool PresentedPose(DuelView report,Contact unit) =>
-            ReferenceEquals(presented,report) && motion.Visible(report,unit);
-#endif
+            SubmittedSequence!=0 && SubmittedSequence==motion.Frame.Sequence &&
+            motion.Presented(report,unit,Company);
+
+        internal bool TryPose(DuelView report,Contact unit,out Vector3 position)
+        {
+            bool visible=PresentedPose(report,unit);
+            position=visible ? motion[unit.Id].Position : default;
+            return visible;
+        }
         private bool collecting;
 
         // A stopped local replay and an authoritative pause are distinct.
@@ -623,6 +760,7 @@ namespace Crossing
         {
             var previous = Presentation;
             if (previous.PresentationRevision == next.PresentationRevision) return;
+            RevokeInput();
             const string entrance = "Lift-public/entrance";
             bool lintel = previous.Component(entrance).Height != next.Component(entrance).Height;
             try
@@ -671,6 +809,7 @@ namespace Crossing
         private bool preserveLens;
         internal void CutView(int through,bool preserve=false)
         {
+            RevokeInput();
             RidgeMetalHistory.Cut(Lens);
             plants.Clear();
             // ReadWatch has collected the filtered reports for this tick.
@@ -694,6 +833,8 @@ namespace Crossing
         public void Present(DuelView? match, Side chosen, bool fullMap=false, int speed=RidgeWatch.Minimum,
             bool playbackPaused=false)
         {
+            if(match==null) RevokeInput();
+            else ReleaseCurrent();
             float dt = Mathf.Min(.1f,Time.unscaledDeltaTime);
             float time = Time.time;
             effects.LastContacts(match);

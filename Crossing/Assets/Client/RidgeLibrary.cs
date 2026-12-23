@@ -281,7 +281,10 @@ namespace Crossing
                     int index=startIndex+i;
                     var entry=matches[index];
                     var row=new Rect(x,y+109+i*73,629,69);
-                    var color=ui.Cell(row,()=>SelectMatch(index),!LibraryBusy,index==matchIndex);
+                    var color=ui.Cell(row,()=>
+                    {
+                        if(index<matches.Length && matches[index]==entry) SelectMatch(index);
+                    },!LibraryBusy,index==matchIndex,binding:new HudTarget(index,recording:entry.Id));
                     ui.Text(new Rect(x+15,row.y+5,450,32),FittedTitle(entry.Title,450,19),19,color,true);
                     ui.Text(new Rect(x+15,row.y+34,450,26),MatchTime(entry),15,Quiet);
                     ui.Fit(new Rect(x+452,row.y+5,162,32),MatchKind(entry),16,
@@ -291,11 +294,14 @@ namespace Crossing
                 }
                 ui.Fill(new Rect(x+650,y+112,1,428),Hair);
                 DrawMatchSummary(Highlighted!,x+676,y+109);
-                ui.Button(new Rect(x,y+558,120,40),"Previous",()=>SelectMatch(startIndex-PageSize),enabled:page>0 && !LibraryBusy);
+                int previous=startIndex-PageSize,next=startIndex+PageSize;
+                ui.Button(new Rect(x,y+558,120,40),"Previous",()=>SelectMatch(previous),enabled:previous>=0 && !LibraryBusy,
+                    binding:new HudTarget(previous,recording:previous>=0 ? matches[previous].Id : null));
                 ui.Text(new Rect(x+125,y+558,380,40),$"{page+1}  /  {(matches.Length+PageSize-1)/PageSize}",16,Quiet,
                     false,TextAnchor.MiddleCenter);
-                ui.Button(new Rect(x+509,y+558,120,40),"Next",()=>SelectMatch(startIndex+PageSize),
-                    enabled:startIndex+PageSize<matches.Length && !LibraryBusy);
+                ui.Button(new Rect(x+509,y+558,120,40),"Next",()=>SelectMatch(next),
+                    enabled:next<matches.Length && !LibraryBusy,
+                    binding:new HudTarget(next,recording:next<matches.Length ? matches[next].Id : null));
             }
             else
             {
@@ -341,10 +347,11 @@ namespace Crossing
             ui.Text(new Rect(x,y+292,434,54),entry.CanResume ?
                 "Resume solo play or review earlier orders.\nTry a different decision from any playable tick." :
                 entry.Paired ? "Watch the match, then choose Practice to\ncommand the west side against the AI." : "Watch the recorded match.",16,Quiet);
+            var recording=new HudTarget(entry.EndTick,recording:entry.Id);
             if(entry.CanResume)
-                ui.Button(new Rect(x,y+362,204,53),"Resume solo",()=>EnterPosition(entry),true,!LibraryBusy);
+                ui.Button(new Rect(x,y+362,204,53),"Resume solo",()=>EnterPosition(entry),true,!LibraryBusy,binding:recording);
             ui.Button(new Rect(x+(entry.CanResume ? 216 : 0),y+362,entry.CanResume ? 218 : 434,53),
-                opening!=null ? "Opening…" : "Watch replay",()=>ReviewMatch(entry),!entry.CanResume,!LibraryBusy);
+                opening!=null ? "Opening…" : "Watch replay",()=>ReviewMatch(entry),!entry.CanResume,!LibraryBusy,binding:recording);
         }
     }
 }

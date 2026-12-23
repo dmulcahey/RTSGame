@@ -132,16 +132,18 @@ namespace Crossing
         // use their painted marker. Never turn an ID into an order directly.
         private void AimNext(DuelView v)
         {
-            int first=v.Units.FindIndex(u=>u.Id==nextContact);
-            for(int n=1;n<=v.Units.Length;n++)
+            var sampled=ridge!.InputReport(v);
+            if(sampled==null) return;
+            int first=sampled.Units.FindIndex(u=>u.Id==nextContact);
+            for(int n=1;n<=sampled.Units.Length;n++)
             {
-                int i=(first+n)%v.Units.Length;
-                var u=v.Units[i];
+                int i=(first+n)%sampled.Units.Length;
+                var u=sampled.Units[i];
                 if(u.Health<=0) continue;
-                var p=RidgeSelection.Pixel(ridge!,v,i);
+                var p=RidgeSelection.Pixel(ridge!,sampled,i);
                 if(p.z<=0) continue;
                 Vector2 candidate=p;
-                if(!clean)
+                if(!clean && labelSubmission==ridge.SubmittedSequence)
                     foreach(var (box,id) in ridgeContacts)
                         if(id==u.Id) { candidate=new Vector2(box.center.x,ui.H-box.center.y)*Scale; break; }
                 if(!ridge!.Lens.pixelRect.Contains(candidate) ||
@@ -172,6 +174,7 @@ namespace Crossing
 
         internal static Rect ControlsDeviceButton(float x,float y)=>new Rect(x+642,y+663,222,48);
 
+        private enum ControlOption { Text, Motion, Attack, Defaults }
         private void DrawControls()
         {
             if (localPanel) { DrawLocal(new Rect(0,0,ui.W,ui.H)); return; }
@@ -180,12 +183,13 @@ namespace Crossing
             void Line(int dy,string text,int size,Color color)=>ui.Fit(new Rect(x+24,y+dy,1052,34),text,size,color,true);
             Line(12,"Controls     /     Keyboard and display",24,White);
             Line(52,"F4 browses visible buttons. Use Tab or arrows to move, Enter to press and Esc to leave.",17,Mint);
-            void Option(int dx,string label,Action change,bool active=false)=>
-                ui.Button(new Rect(x+24+dx,y+99,252,47),label,()=>{ change(); keys.Save(); },active:active);
-            Option(0,$"Text    {keys.TextSize}%   ›",()=>keys.TextSize=keys.TextSize switch {100=>115,115=>130,130=>150,_=>100});
-            Option(266,$"Camera    {keys.Motion}%   ›",()=>keys.Motion=keys.Motion>=150 ? 25 : keys.Motion+25);
-            Option(532,keys.TapAttack ? "Attack-move   /   Tap" : "Attack-move   /   Hold",()=>keys.TapAttack=!keys.TapAttack,keys.TapAttack);
-            Option(798,"Restore defaults",()=>{ keys.Reset(); stickyQueue=false; keys.Status="Default controls restored."; });
+            void Option(ControlOption option,string label,Action change,bool active=false)=>
+                ui.Button(new Rect(x+24+266*(int)option,y+99,252,47),label,()=>{ change(); keys.Save(); },active:active,
+                    binding:new HudTarget((int)option));
+            Option(ControlOption.Text,$"Text    {keys.TextSize}%   ›",()=>keys.TextSize=keys.TextSize switch {100=>115,115=>130,130=>150,_=>100});
+            Option(ControlOption.Motion,$"Camera    {keys.Motion}%   ›",()=>keys.Motion=keys.Motion>=150 ? 25 : keys.Motion+25);
+            Option(ControlOption.Attack,keys.TapAttack ? "Attack-move   /   Tap" : "Attack-move   /   Hold",()=>keys.TapAttack=!keys.TapAttack,keys.TapAttack);
+            Option(ControlOption.Defaults,"Restore defaults",()=>{ keys.Reset(); stickyQueue=false; keys.Status="Default controls restored."; });
             const int rows=8,perPage=3*rows;
             int pages=(RidgeBindings.Editable+perPage-1)/perPage;
             for(int n=0;n<perPage && n+perPage*keyPage<RidgeBindings.Editable;n++)
@@ -194,15 +198,18 @@ namespace Crossing
                 float bx=x+24+n/rows*355,by=y+164+n%rows*45;
                 ui.Fit(new Rect(bx,by,225,40),b.Label,16,White);
                 ui.Button(new Rect(bx+234,by,108,39),captureKey==b.Id ? "Press key" : Shortcut(b.Id),
-                    ()=>{ captureKey=b.Id; keys.Status=""; ui.Blur(); },active:captureKey==b.Id);
+                    ()=>{ captureKey=b.Id; keys.Status=""; ui.Blur(); },active:captureKey==b.Id,
+                    binding:new HudTarget((int)b.Id));
             }
             Line(527,captureKey.HasValue ? $"Press a key for {RidgeBindings.Map[(int)captureKey.Value].Label}. Esc cancels.   {keys.Status}" :
                 keys.Status.Length>0 ? keys.Status : "Choose a binding to change it. Watch can reuse game keys. F1, F4, Esc and Enter stay available.",16,Amber);
             Line(568,$"{Shortcut(RidgeKey.Aim)}  keyboard pointer    {PanKeys}  move    Shift  fine    {Shortcut(RidgeKey.Pick)}  select    Enter  issue    {Shortcut(RidgeKey.NextContact)}  next contact",16,White);
             Line(606,$"{Shortcut(RidgeKey.Exact)}  exact move    {Shortcut(RidgeKey.Append)}  toggle queue    Ctrl/Cmd + 1–9  store group    1–9  recall    Alt + 1–9  carriers",16,Quiet);
-            ui.Button(new Rect(x+24,y+663,234,48),"‹  Previous",()=>keyPage=(keyPage+pages-1)%pages);
+            ui.Button(new Rect(x+24,y+663,234,48),"‹  Previous",()=>keyPage=(keyPage+pages-1)%pages,
+                binding:new HudTarget(keyPage,target:(keyPage+pages-1)%pages));
             ui.Text(new Rect(x+268,y+663,118,48),$"{keyPage+1} / {pages}",18,White,true,TextAnchor.MiddleCenter);
-            ui.Button(new Rect(x+396,y+663,234,48),"Next  ›",()=>keyPage=(keyPage+1)%pages);
+            ui.Button(new Rect(x+396,y+663,234,48),"Next  ›",()=>keyPage=(keyPage+1)%pages,
+                binding:new HudTarget(keyPage,target:(keyPage+1)%pages));
             ui.Button(ControlsDeviceButton(x,y),"Device settings",()=>SetLocalPanel(true),enabled:!captureKey.HasValue);
             ui.Button(new Rect(x+876,y+663,200,48),"Done   /   Esc",ShowControls,true);
         }

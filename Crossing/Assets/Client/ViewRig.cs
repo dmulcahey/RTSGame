@@ -60,6 +60,11 @@ namespace Crossing
             return false;
         }
 
+        internal void SaveApertures(System.Collections.Generic.List<Vector4> destination)
+        {
+            for(int i=0;i<Apertures;i++) destination.Add(apertures[i]);
+        }
+
         // As with RidgeFootingCuts, use full-precision point loads without a
         // constant-buffer size limit or a buffer binding on inactive lenses.
         // A pre-order tree lets fragments skip whole groups of circles.

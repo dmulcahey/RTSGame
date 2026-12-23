@@ -10,6 +10,7 @@ namespace Crossing
     internal sealed partial class DuelDesk
     {
         private enum FieldGesture { Context, Move, AttackMove }
+        private enum FieldPreference { Travel, Destination, Rally }
         private FieldGesture fieldGesture;
         private bool cautiousTravel,autoRally,exactGroup;
         private bool RidgeAlt => dispatchEdge.HasValue ? HeldAtEdge(RidgeInputAcquisition.Chord.Alt) : RidgeBindings.Alt;
@@ -112,18 +113,19 @@ namespace Crossing
             ui.Card(new Rect(x,119,362,451));
             void Say(int y,string text,Color colour,bool bold=false) =>
                 ui.Fit(new Rect(x+13,y,336,25),text,15,colour,bold);
-            void Pair(int y,string left,string right,bool second,Action<bool> choose)
+            void Pair(FieldPreference preference,string left,string right,bool second,Action<bool> choose)
             {
-                ui.Button(new Rect(x+13,y,165,33),left,()=>choose(false),active:!second,size:15);
-                ui.Button(new Rect(x+184,y,165,33),right,()=>choose(true),active:second,size:15);
+                int y=182+63*(int)preference;
+                ui.Button(new Rect(x+13,y,165,33),left,()=>choose(false),active:!second,size:15,binding:new HudTarget((int)preference,0));
+                ui.Button(new Rect(x+184,y,165,33),right,()=>choose(true),active:second,size:15,binding:new HudTarget((int)preference,1));
             }
             Say(129,"FIELD ORDERS",Mint,true);
             Say(155,"Travel, hauling and escort",Quiet);
-            Pair(182,"Direct","Cautious",cautiousTravel,b=>cautiousTravel=b);
+            Pair(FieldPreference.Travel,"Direct","Cautious",cautiousTravel,b=>cautiousTravel=b);
             Say(219,"Group destination",Quiet);
-            Pair(245,"Formation","Same point",exactGroup,b=>exactGroup=b);
+            Pair(FieldPreference.Destination,"Formation","Same point",exactGroup,b=>exactGroup=b);
             Say(282,"Rally point or source",Quiet);
-            Pair(308,"Pinned","Automatic",autoRally,b=>autoRally=b);
+            Pair(FieldPreference.Rally,"Pinned","Automatic",autoRally,b=>autoRally=b);
             ui.Button(new Rect(x+13,351,165,36),"Exact move   Alt",()=>ArmGesture(FieldGesture.Move),
                 enabled:t.Movers>0,size:15);
             ui.Button(new Rect(x+184,351,165,36),"Attack-move   "+Shortcut(RidgeKey.AttackMove),()=>ArmGesture(FieldGesture.AttackMove),

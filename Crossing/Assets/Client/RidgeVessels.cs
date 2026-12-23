@@ -52,6 +52,37 @@ namespace Crossing
 
         // The plate is solid. Above it, only the authored handrails and
         // posts can occlude a passenger. Cache their triangles once per kit.
+        internal static bool RampHit(Ray ray,Matrix4x4 inverse,Bounds rampBounds,Vector3[] guardFaces,out float depth)
+        {
+            Vector3 direction=inverse.MultiplyVector(ray.direction);
+            var local=new Ray(inverse.MultiplyPoint3x4(ray.origin),direction);
+            depth=float.PositiveInfinity;
+            if(!rampBounds.IntersectRay(local)) return false;
+            var plate=rampBounds;
+            plate.max=new Vector3(plate.max.x,PlateTop,plate.max.z);
+            if(plate.IntersectRay(local,out float hit)) depth=Mathf.Max(0,hit);
+            // Two-sided ray / triangle test in the turning hinge frame.
+            // A projected rider behind an open rail bay remains pickable.
+            for(int i=0;i<guardFaces.Length;i+=3)
+            {
+                Vector3 u=guardFaces[i+1],v=guardFaces[i+2];
+                var p=Vector3.Cross(local.direction,v);
+                float det=Vector3.Dot(u,p);
+                if(Mathf.Abs(det)<.0000001f) continue;
+                var offset=local.origin-guardFaces[i];
+                float a=Vector3.Dot(offset,p)/det;
+                if(a<0 || a>1) continue;
+                var q=Vector3.Cross(offset,u);
+                float b=Vector3.Dot(local.direction,q)/det;
+                if(b<0 || a+b>1) continue;
+                float t=Vector3.Dot(v,q)/det;
+                if(t>=0 && t<depth) depth=t;
+            }
+            if(float.IsPositiveInfinity(depth)) return false;
+            depth/=direction.magnitude;
+            return true;
+        }
+
         private const float PlateTop=.12f;
         private readonly Dictionary<Mesh,Vector3[]> guards=new();
         private readonly Dictionary<(Mesh,Mesh,Vector3),RidgeRampSupport> receivers=new();
@@ -357,36 +388,13 @@ namespace Crossing
 
             // Test the moving plate in its own frame. Never retain a horizontal
             // pick volume across the water after the lip has left the bank.
-            internal bool RampHit(Ray ray,out float depth)
+            internal bool RampHit(Ray ray,out float depth,RidgeSelection.History? save)
             {
-                var part=hinge!;
-                Vector3 direction=part.InverseTransformVector(ray.direction);
-                var local=new Ray(part.InverseTransformPoint(ray.origin),direction);
+                var inverse=hinge!.worldToLocalMatrix;
+                if(save==null) return RidgeFleetView.RampHit(ray,inverse,rampBounds,guardFaces,out depth);
+                save.Ramp(inverse,rampBounds,guardFaces);
                 depth=float.PositiveInfinity;
-                if(!rampBounds.IntersectRay(local)) return false;
-                var plate=rampBounds;
-                plate.max=new Vector3(plate.max.x,PlateTop,plate.max.z);
-                if(plate.IntersectRay(local,out float hit)) depth=Mathf.Max(0,hit);
-                // Two-sided ray / triangle test in the turning hinge frame.
-                // A projected rider behind an open rail bay remains pickable.
-                for(int i=0;i<guardFaces.Length;i+=3)
-                {
-                    Vector3 u=guardFaces[i+1],v=guardFaces[i+2];
-                    var p=Vector3.Cross(local.direction,v);
-                    float det=Vector3.Dot(u,p);
-                    if(Mathf.Abs(det)<.0000001f) continue;
-                    var offset=local.origin-guardFaces[i];
-                    float a=Vector3.Dot(offset,p)/det;
-                    if(a<0 || a>1) continue;
-                    var q=Vector3.Cross(offset,u);
-                    float b=Vector3.Dot(local.direction,q)/det;
-                    if(b<0 || a+b>1) continue;
-                    float t=Vector3.Dot(v,q)/det;
-                    if(t>=0 && t<depth) depth=t;
-                }
-                if(float.IsPositiveInfinity(depth)) return false;
-                depth/=direction.magnitude;
-                return true;
+                return false;
             }
 
             private static bool Receiving(DuelView v,Contact boat)

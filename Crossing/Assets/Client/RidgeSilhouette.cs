@@ -168,7 +168,7 @@ namespace Crossing
                 return aim;
             }
 
-            private PickMesh Surface(Mesh mesh)
+            internal static PickMesh Surface(Mesh mesh,Dictionary<Mesh,PickMesh> meshes)
             {
                 if(!meshes.TryGetValue(mesh,out var surface))
                 {
@@ -178,7 +178,7 @@ namespace Crossing
                 return surface;
             }
 
-            private static void Intersect(Ray ray,Matrix4x4 inverse,PickMesh? mesh,Bounds fallback,ref float depth)
+            internal static void Intersect(Ray ray,Matrix4x4 inverse,PickMesh? mesh,Bounds fallback,ref float depth)
             {
                 Vector3 direction=inverse.MultiplyVector(ray.direction);
                 float length=direction.magnitude;
@@ -202,7 +202,7 @@ namespace Crossing
                 {
                     parts=new(kit.shown.Count);
                     foreach(var (part,box) in kit.shown)
-                        if(part.Solid) parts.Add((box,part.Body.worldToLocalMatrix,kit.Surface(part.Mesh)));
+                        if(part.Solid) parts.Add((box,part.Body.worldToLocalMatrix,Surface(part.Mesh,kit.meshes)));
                 }
 
                 internal Vector3 Stop(Vector3 start,Vector3 aim)
@@ -223,17 +223,23 @@ namespace Crossing
                 return new LastSurface(this);
             }
 
-            internal bool Hit(Camera lens,int frame,Ray ray,out float depth,bool solidOnly=false)
+            internal bool Hit(Camera lens,int frame,Ray ray,out float depth,bool solidOnly=false,
+                RidgeSelection.History? save=null)
             {
                 Prepare(lens,frame);
                 depth=float.PositiveInfinity;
                 foreach(var (part,box) in shown)
                 {
+                    if(save!=null)
+                    {
+                        save.Fitting(box,part.Body,part.Mesh,meshes);
+                        continue;
+                    }
                     if(!box.Contains(ray.origin) && (!box.IntersectRay(ray,out var near) || near>=depth)) continue;
                     // A selection can use the bounds of an unreadable fitting.
                     // A visible impact must land on an actual opaque triangle.
                     if(solidOnly && !part.Solid) continue;
-                    var surface=part.Mesh.isReadable ? Surface(part.Mesh) : null;
+                    var surface=part.Mesh.isReadable ? Surface(part.Mesh,meshes) : null;
                     Intersect(ray,part.Body.worldToLocalMatrix,surface,surface==null ? part.Mesh.bounds : default,ref depth);
                 }
                 return depth<float.PositiveInfinity;

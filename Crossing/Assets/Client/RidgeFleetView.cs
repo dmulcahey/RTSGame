@@ -244,9 +244,8 @@ namespace Crossing
             }
         }
 
-        // Match the rendered pose, including the two interpolation samples,
-        // but allow a newly authorized ship to be picked before its first render.
-        internal bool Hit(DuelView v,Contact c,Ray ray,out float depth)
+        // Freeze the same hull and ramp geometry before the next pose.
+        internal bool Hit(DuelView v,Contact c,Ray ray,out float depth,RidgeSelection.History? save=null)
         {
             depth=float.PositiveInfinity;
             if(!Afloat(c.Kind) || c.Health<=0) return false;
@@ -269,7 +268,8 @@ namespace Crossing
             {
                 float h=height*factor.y;
                 var b=new Bounds(new Vector3(x,h*.5f,z),new Vector3(w,h,l));
-                if(b.IntersectRay(local,out float t)) nearest=Mathf.Min(nearest,t);
+                if(save!=null) save.Box(centre,inverse,b);
+                else if(b.IntersectRay(local,out float t)) nearest=Mathf.Min(nearest,t);
             }
             if(c.Kind==Hull.Dock)
             {
@@ -296,7 +296,7 @@ namespace Crossing
                 Test(0,-length*.39f,width*.72f,length*.71f,2.7f);
                 if(ferry!=null)
                 {
-                    if(ferry.RampHit(ray,out float t))nearest=Mathf.Min(nearest,t);
+                    if(ferry.RampHit(ray,out float t,save))nearest=Mathf.Min(nearest,t);
                 }
                 else if(c.Kind==Hull.Ferry)
                 {

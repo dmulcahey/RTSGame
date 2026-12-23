@@ -273,7 +273,8 @@ namespace Crossing
                 scaled ? "Click to select this site." : "Ground and access clear. Click to select.";
             ui.Fit(new Rect(left+16,y+8,513,32),detail,18,(plan!=null || crewAim.HasValue) && !HomeAllowed(v) ? Coral : White,true);
             ui.Fit(new Rect(left+16,y+39,513,29),"WASD to pan   ·   Wheel to zoom   ·   Your first HQ is free.",15,Quiet);
-            ui.Button(new Rect(left+543,y+16,156,48),scaled ? "Show home" : "Show ring",scene.CameraPath.InspectHome,enabled:!homePending);
+            ui.Button(new Rect(left+543,y+16,156,48),scaled ? "Show home" : "Show ring",scene.CameraPath.InspectHome,
+                enabled:!homePending,binding:new HudTarget(v.Seat,scaled ? 1 : 0));
             ui.Button(new Rect(left+707,y+16,154,48),"Back   Esc",()=>ExitHomestead(),enabled:!homePending);
             ui.Button(new Rect(left+869,y+16,195,48),"Use site   Enter",AcceptHomestead,true,homePinned && !homePending && HomeAllowed(v));
             return true;

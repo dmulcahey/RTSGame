@@ -192,6 +192,7 @@ namespace Crossing
         {
             public Pose Pose;
             public RidgeActorKey Key;
+            public int CompanyIndex;
             public bool First { get; private set; }
             internal const int History=6;
             private readonly (int tick, Vector3 position, int heading)[] samples = new (int, Vector3, int)[History];
@@ -479,6 +480,12 @@ namespace Crossing
         internal bool Visible(DuelView view,Contact unit) => latest!=null && unit.Health>0 &&
             live.TryGetValue(unit.Id,out var track) && ReferenceEquals(view.ReportedContact(unit.Id),unit) &&
             RidgeSelection.CanReadPose(latest,view,unit) && track.Key.Equals(new RidgeActorKey(view,unit));
+        internal bool Presented(DuelView view,Contact unit,RidgeCompany company)
+        {
+            if(!ReferenceEquals(latest,view) || !Visible(view,unit)) return false;
+            var track=live[unit.Id];
+            return track.CompanyIndex<0 || company.PrimaryColor(Frame,track.CompanyIndex,track.Key);
+        }
         internal RidgeActorKey? Actor(int id) => live.TryGetValue(id,out var track) || aboard.TryGetValue(id,out track)
             ? track.Key : null;
         public int Lead(int seat) => (uint)seat<(uint)leads.Length ? leads[seat] : 0;
@@ -548,7 +555,9 @@ namespace Crossing
                 track.Push(view.Tick,unit,view.Layout.Station,view.Paused || view.Winner>=0);
                 next.Add(unit.Id,track);
                 bool mobile=RidgeStats.Mobile(unit.Kind);
+                int index=Groups.Company.Count;
                 Groups.Add(view,unit,mobile);
+                track.CompanyIndex=Groups.Company.Count>index ? index : -1;
                 if(mobile) movingActors.Add((unit,track));
                 if(view.Layout.WorldScale && unit.State==Work.Board) boarding.Add((unit,track));
                 if (unit.Kind == Hull.Lead) leads[unit.Seat] = unit.Id;

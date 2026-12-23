@@ -221,9 +221,13 @@ namespace Crossing
                 ui.Blur();
                 painted=Sheet.None;
             }
-            ui.Button(new Rect(x,y,110,43),"Capture issue",()=>Open(false),enabled:enabled,size:14);
+            // A live capture follows the latest frame. Frozen positions
+            // additionally bind the exact tick and journal cursor.
+            bool live=player is { Playback:false };
+            var source=new HudTarget(actor,viewer,live ? 0 : applied,epoch,v.ConfigRevision,live ? 0 : v.Tick);
+            ui.Button(new Rect(x,y,110,43),"Capture issue",()=>Open(false),enabled:enabled,size:14,binding:source);
             ui.Button(new Rect(x+116,y,159,43),v.PublicAudience ? "Choose seat for test" : "Create test from here",
-                ()=>Open(true),enabled:enabled && !v.PublicAudience,size:14);
+                ()=>Open(true),enabled:enabled && !v.PublicAudience,size:14,binding:source);
         }
 
         private void CloseIssue()
@@ -350,13 +354,15 @@ namespace Crossing
                     draft.Subject=v.Units[(i+1)%v.Units.Length].Id;
                     draft.Test=IssueTest.Actor;
                 }
-                ui.Button(new Rect(x,y+159,192,36),"Next visible subject",Next,enabled:v.Units.Length>0);
+                ui.Button(new Rect(x,y+159,192,36),"Next visible subject",Next,enabled:v.Units.Length>0,
+                    binding:new HudTarget(draft.Subject,draft.Viewer,draft.Tick,draft.Applied,draft.Revision));
                 ui.Fit(new Rect(x+208,y+159,400,36),subject==null ? "No subject" :
                     $"{Relation(v,subject.Seat)} {subject.Kind} #{subject.Id}",17,White);
                 void Option(float offset,float width,string text,IssueTest choice)
                 {
                     ui.Button(new Rect(x+offset,y+203,width,39),text,()=>draft.Test=choice,
-                        enabled:MatchIssue.Allowed(choice,v,subject),active:draft.Test==choice,size:15);
+                        enabled:MatchIssue.Allowed(choice,v,subject),active:draft.Test==choice,size:15,
+                        binding:new HudTarget(draft.Subject,(int)choice,draft.Tick,draft.Applied,draft.Revision,draft.Viewer));
                 }
                 Option(0,108,"Position",IssueTest.Position);
                 Option(114,112,"HP and place",IssueTest.Actor);
@@ -372,7 +378,8 @@ namespace Crossing
                 "Includes this camera, visible contacts and your order history.",16,Quiet);
             ui.Button(new Rect(x,y+301,166,44),"Cancel",CloseIssue);
             ui.Button(new Rect(x+174,y+301,434,44),test ? "Save private test" : "Save private issue",
-                ()=>ExportIssue(draft),true,IssueAvailable && MatchIssue.Allowed(draft.Test,v,subject));
+                ()=>ExportIssue(draft),true,IssueAvailable && MatchIssue.Allowed(draft.Test,v,subject),
+                binding:new HudTarget(draft.Subject,(int)draft.Test,draft.Tick,draft.Applied,draft.Revision,draft.Viewer));
         }
 
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
@@ -679,6 +686,7 @@ namespace Crossing
                     throw new InvalidDataException("The restored input seat cannot issue orders.");
                 render();
                 yield return null;
+                events.Submitted=fieldView.Submitted;
                 ui.Begin(Vector2.zero);
                 clean=true;
                 DrawRidge();

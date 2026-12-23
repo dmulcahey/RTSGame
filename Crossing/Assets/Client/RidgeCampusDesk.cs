@@ -181,14 +181,15 @@ namespace Crossing
             void Row(int y,string text,Color tint,int size=16)=>ui.Fit(new Rect(31,y,549,25),text,size,tint);
             void Key(int col,int y,string title,WorksAction action,int actor=0,bool allow=true)
             {
-                ui.Button(new Rect(30+col*279,y,269,34),title,()=>Issue(action,actor),enabled:allow,size:16);
+                ui.Button(new Rect(30+col*279,y,269,34),title,()=>Issue(action,actor),enabled:allow,size:16,
+                    binding:new HudTarget(actor,(int)action,k.Target,(int)k.Phase,v.ConfigRevision));
             }
             void SiteKey(string title,int actor,bool allow)
             {
                 ui.Button(new Rect(309,319,269,34),title,()=>
                 {
                     if(Fresh() && view!=null) BeginCampusSite(view,actor);
-                },enabled:allow,size:16);
+                },enabled:allow,size:16,binding:new HudTarget(actor,revision:v.ConfigRevision));
             }
             void ViewGoal(int y)
             {
@@ -196,11 +197,11 @@ namespace Crossing
                 {
                     if(!Fresh() || ridge==null) return;
                     ridge.CameraPath.SurveyFocus(k.TargetX,k.TargetY,true);
-                },size:16);
+                },size:16,binding:new HudTarget(v.Seat,target:k.TargetX,state:k.TargetY));
             }
             Row(166,fs?"FAR SHORE    /    MOBILE FOUNDRY":
                 k.Pending || k.Independent?"CUSTODIANS    /    PLANT":"CUSTODIANS    /    TERRACE",Mint,17);
-            ui.Button(new Rect(420,164,158,32),"Locate works",()=>Frame(true),size:16);
+            ui.Button(new Rect(420,164,158,32),"Locate works",()=>Frame(true),size:16,binding:new HudTarget(v.Seat));
             Row(198,$"{state}    ·    {k.Health} / {k.Max} HP    ·    "+(sponsor?"Support only":"Needs a finished HQ or depot"),sponsor?White:Amber,17);
             if(k.Phase==SitePhase.Cold || k.Phase==SitePhase.Moving)
             {
@@ -315,7 +316,7 @@ namespace Crossing
             {
                 var e=v.WorksFor(opposing);
                 Row(409,$"Spotted support    ·    {e.Health} / {e.Max} HP",Coral);
-                ui.Button(new Rect(30,442,269,33),"View target",()=>Frame(false),size:16);
+                ui.Button(new Rect(30,442,269,33),"View target",()=>Frame(false),size:16,binding:new HudTarget(opposing));
                 Key(1,442,gun>0?$"Attack with #{gun}":"Select a gun in range",WorksAction.Attack,gun,gun!=0);
             }
             else Row(423,free?"Scout to locate opposing works.":"Scout the opposite terrace to find hostile support.",Quiet);
@@ -330,7 +331,7 @@ namespace Crossing
                         Overview(view).AvailableWorkers==0) return;
                     ToggleCampus();
                     FocusFirstOrder(view,FirstFocus.Alloy,alloy);
-                },size:15);
+                },size:15,binding:new HudTarget(v.Seat,target:alloy));
             }
         }
     }

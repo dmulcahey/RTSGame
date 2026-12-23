@@ -5,7 +5,7 @@ using static Crossing.FieldHud;
 
 namespace Crossing
 {
-    internal sealed partial class DuelDesk
+    internal sealed partial class DuelDesk : FieldHud.IOrders
     {
         // As with Standing orders, the displayed state comes only from our
         // authoritative view. Requests never move or duplicate a resident.
@@ -27,7 +27,7 @@ namespace Crossing
         private static bool IsShelter(DuelView v, Contact? u) => u!=null && u.Seat==v.Seat &&
             RidgeShelter.ReadyPost(u);
 
-        private void Utility(Directive d)
+        void FieldHud.IOrders.Issue(Directive d)
         {
             if(!utilitiesOpen || !CanCommand || view==null || !RidgeStanding.Valid(d.Action,d.Unit,d.X,d.Y)) return;
             var v=view;
@@ -53,7 +53,8 @@ namespace Crossing
                         RidgeShelter.Available(v,host)==0)
                     { Notice("Boarding unavailable. Check the crew and open bunks."); return; }
                 }
-                else if(d.Action==Maneuver.Evacuate && !v.Residents.Exists(r=>r.Host==d.Unit && (d.X==0 || r.Id==d.X))) return;
+                else if(d.Action==Maneuver.Evacuate && !v.Residents.Exists(r=>r.Host==d.Unit &&
+                    !r.Leaving && (d.X==0 || r.Id==d.X))) return;
             }
             if(!SendField(d)) return;
             if(planning) { PlannedNotice(); return; }
@@ -164,7 +165,7 @@ namespace Crossing
             int id=site.Id;
             ui.Fit(new Rect(590,125,289,24),$"{RidgeTitle(site.Kind,v.Own)} #{id}   /   Grid priority",16,Mint,true);
             void Mode(int index,int value) => ui.Button(new Rect(590+index*97,155,93,33),GridModeName(value),
-                ()=>Utility(new Directive(Maneuver.Grid,id,value)),active:site.GridMode==value,size:14);
+                this,new Directive(Maneuver.Grid,id,value),active:site.GridMode==value,size:14);
             Mode(0,RidgeGrid.Normal);
             Mode(1,RidgeGrid.First);
             Mode(2,RidgeGrid.Suspended);
@@ -203,7 +204,7 @@ namespace Crossing
             Line(127,$"Power  {v.PowerUsed}/{v.PowerSupply} MW  ·  need {v.PowerDemand}      Compute  {v.ComputeUsed}/{v.ComputeSupply}  ·  need {v.ComputeDemand}",White,17,true);
             void Priority(int slot,string label,int priority) =>
                 ui.Button(new Rect(30+slot*176,158,170,33),label,
-                    ()=>Utility(new Directive(Maneuver.Grid,0,priority)),active:v.GridPriority==priority,size:15);
+                    this,new Directive(Maneuver.Grid,0,priority),active:v.GridPriority==priority,size:15);
             Priority(0,"Production first",RidgeGrid.Production);
             Priority(1,"Research first",RidgeGrid.Research);
             Priority(2,"Defence first",RidgeGrid.Defence);
@@ -211,7 +212,8 @@ namespace Crossing
             else
             {
                 int id=blocked.Id;
-                ui.Button(new Rect(30,195,522,28),$"#{id}    {alert}    ·    Select site",()=>SelectContact(id),size:14);
+                ui.Button(new Rect(30,195,522,28),$"#{id}    {alert}    ·    Select site",()=>SelectContact(id),size:14,
+                    binding:new HudTarget(id));
             }
             if(post==null)
             {
@@ -237,15 +239,16 @@ namespace Crossing
                     count++; if(RidgeShelter.ProvidesCover(r.Kind,v.Own,v.HomeWorks)) armed++;
                 }
                 Line(232,$"Shelter   {RidgeTitle(post.Kind,v.Own)} #{host}    {count}/{v.Config.Bunks}    ·    {inbound} inbound",White,16,true);
-                ui.Button(new Rect(427,228,125,33),"Next site",()=>shelterId=nextId,enabled:sites>1,size:15);
+                ui.Button(new Rect(427,228,125,33),"Next site",()=>shelterId=nextId,enabled:sites>1,size:15,
+                    binding:new HudTarget(host,target:nextId));
                 bool hold=post.HoldPost;
                 ui.Button(new Rect(30,267,170,36),toBoard>0 ? $"Board #{toBoard}" : "Select a unit",
-                    ()=>Utility(new Directive(Maneuver.Shelter,toBoard,host)),
+                    this,new Directive(Maneuver.Shelter,toBoard,host),
                     enabled:toBoard>0 && RidgeShelter.Available(v,post,count,inbound)>0,size:15);
                 ui.Button(new Rect(206,267,170,36),hold ? "Release hold" : "Hold post",
-                    ()=>Utility(new Directive(Maneuver.HoldPost,host,hold ? 0 : 1)),active:hold,size:15);
+                    this,new Directive(Maneuver.HoldPost,host,hold ? 0 : 1),active:hold,size:15);
                 ui.Button(new Rect(382,267,170,36),"Evacuate all",
-                    ()=>Utility(new Directive(Maneuver.Evacuate,host)),enabled:count>0,size:15);
+                    this,new Directive(Maneuver.Evacuate,host),enabled:count>0,size:15);
                 Line(308,hold ? $"HOLD    ·    {RidgeShelter.Reduction(armed,v.Config)}% protection. Crews die if this site falls." :
                     $"Auto exit below {v.Config.EvacPercent}% HP. Hold so eligible crews defend the site.",hold ? Amber : Quiet,15);
                 int slot=0;
@@ -255,7 +258,7 @@ namespace Crossing
                     int id=r.Id;
                     ui.Button(new Rect(30+slot%2*264,336+slot/2*30,258,28),
                         (r.Leaving ? "Leaving " : "Release ")+RidgeOrders.Name(r.Kind)+$" #{id}   {r.Health}/{r.Maximum}",
-                        ()=>Utility(new Directive(Maneuver.Evacuate,host,id)),enabled:!r.Leaving,size:14);
+                        this,new Directive(Maneuver.Evacuate,host,id),enabled:!r.Leaving,size:14);
                     slot++;
                 }
                 if(slot==0) Line(345,toBoard>0 ? $"Board #{toBoard} to enter through a free entrance." :
@@ -286,11 +289,12 @@ namespace Crossing
                 ui.Fit(new Rect(454,482,97,22),$"{i+1}/{v.Wrecks.Length}",14,Quiet,align:TextAnchor.MiddleRight);
                 ui.Fit(new Rect(30,504,521,22),note,15,recovery.CanRebuild ? Mint : White);
                 const int row = 532;
-                ui.Button(new Rect(30,row,112,37),"Next wreck",()=>wreckId=nextScrap,enabled:v.Wrecks.Length>1,size:14);
+                ui.Button(new Rect(30,row,112,37),"Next wreck",()=>wreckId=nextScrap,enabled:v.Wrecks.Length>1,size:14,
+                    binding:new HudTarget(id,target:nextScrap));
                 ui.Button(new Rect(149,row,145,37),"Strip one load",
-                    ()=>Utility(new Directive(Maneuver.Recover,recovery.Carrier,id)),enabled:recovery.CanStrip,size:14);
+                    this,new Directive(Maneuver.Recover,recovery.Carrier,id),enabled:recovery.CanStrip,size:14);
                 ui.Button(new Rect(302,row,249,37),$"Rebuild   {price} alloy  {rare} rare",
-                    ()=>Utility(new Directive(Maneuver.Recover,recovery.Builder,id,1)),
+                    this,new Directive(Maneuver.Recover,recovery.Builder,id,1),
                     enabled:recovery.CanRebuild,size:14);
             }
         }

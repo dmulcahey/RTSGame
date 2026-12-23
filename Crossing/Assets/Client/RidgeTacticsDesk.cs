@@ -132,7 +132,7 @@ namespace Crossing
             {
                 Row(424,"Clearing order    ·    Woodlot out of sight",White,true);
                 Row(456,"Your worker still has the order. Scout the site to inspect it.",Quiet);
-                ui.Button(new Rect(317,481,247,36),"Stop clearing",StopCut,size:15);
+                ui.Button(new Rect(317,481,247,36),"Stop clearing",StopCut,size:15,binding:new HudTarget(u.Id,target:u.AimSite));
             }
             else if(woodlots.Count==0)
             {
@@ -154,19 +154,19 @@ namespace Crossing
                 ui.Button(new Rect(31,481,152,36),"Next woodlot",()=>
                 {
                     if(Current() && RidgeFelling.Visible(view!,next)) woodChoice=next;
-                },enabled:woodlots.Count>1,size:15);
+                },enabled:woodlots.Count>1,size:15,binding:new HudTarget(u.Id,id,next));
                 ui.Button(new Rect(191,481,118,36),"Locate",()=>
                 {
                     if(!Current()) return;
                     var g=RidgeFeature.Woodlot(view!.Layout,id);
                     ridge?.CameraPath.SurveyFocus(g.X,g.Y);
-                },size:15);
+                },size:15,binding:new HudTarget(u.Id,target:id));
                 ui.Button(new Rect(317,481,247,36),active ? "Stop clearing" : "Clear woodlot",()=>
                 {
                     if(!Current()) { Notice("Recheck the selected worker and woodlot."); return; }
                     if(active) StopCut();
                     else FieldCommand(new Directive(Maneuver.ClearSite,u.Id,id));
-                },enabled:active || woodOffer.Allowed,active:active,size:15);
+                },enabled:active || woodOffer.Allowed,active:active,size:15,binding:new HudTarget(u.Id,active ? 1 : 0,id));
                 Row(521,"Right-click a woodlot to clear it. Rock stays in place.",Quiet);
             }
             Row(550,"O    Local resupply         U    Recover a wreck",Quiet);
@@ -274,7 +274,7 @@ namespace Crossing
                     float angle=i*Mathf.PI/4;
                     var dir=new Directive(Maneuver.Face,u.Id,u.X+Mathf.RoundToInt(1200*Mathf.Sin(angle)),u.Y-Mathf.RoundToInt(1200*Mathf.Cos(angle)));
                     ui.Button(new Rect(31+i*67,302,62,38),Compass[i],()=>FieldCommand(dir),enabled:TacticalValid(v,u,dir),
-                        active:ArmourDirection(u)==Compass[i],size:15);
+                        active:ArmourDirection(u)==Compass[i],size:15,binding:new HudTarget(u.Id,i,dir.X,dir.Y));
                 }
                 Line(355,u.Rounds==0?"Empty. Stop here, then select a worker and open T.":
                     "Stop to face. Travel turns the hull. Firing leaves it fixed.",u.Rounds==0?Amber:Quiet);
@@ -295,9 +295,10 @@ namespace Crossing
                     bool heavy=recipient.Kind==Hull.Heavy;
                     var order=new Directive(Maneuver.Resupply,u.Id,recipient.Id);
                     Line(297,$"#{recipient.Id}   {recipient.Kind}   ·   "+(heavy?$"{recipient.Rounds}/{cfg.Magazine} rounds":$"{recipient.AmmoPack} stored"),Mint);
-                    ui.Button(new Rect(31,332,175,37),"Next receiver",()=>supplyTarget=after,enabled:targets.Count>1,size:15);
+                    ui.Button(new Rect(31,332,175,37),"Next receiver",()=>supplyTarget=after,enabled:targets.Count>1,size:15,
+                        binding:new HudTarget(u.Id,target:after));
                     ui.Button(new Rect(214,332,350,37),heavy?"Deliver ammunition":"Return pack to stores",()=>FieldCommand(order),
-                        enabled:TacticalValid(v,u,order),size:15);
+                        enabled:TacticalValid(v,u,order),size:15,binding:new HudTarget(u.Id,target:recipient.Id));
                 }
                 else Line(305,"No Heavy needs ammunition.",Quiet);
                 Line(384,u.ResupplyId>0?$"Serving #{u.ResupplyId}. Stop keeps collected rounds.":"Unload ore first. The receiving Heavy must stop.",Quiet,15);
@@ -312,7 +313,8 @@ namespace Crossing
             {
                 var d=new Directive(Maneuver.Signal,u.Id,u.Jamming?0:1);
                 Line(267,u.Jamming?"Broadcasting   ·   concealment and scan offline":u.Concealed?"Hidden in cover unless detected":"Exposed   ·   stop near a wooded outcrop",White);
-                ui.Button(new Rect(31,301,298,39),u.Jamming?"Return to listening":"Jam opposing scans",()=>FieldCommand(d),active:u.Jamming,enabled:TacticalValid(v,u,d));
+                ui.Button(new Rect(31,301,298,39),u.Jamming?"Return to listening":"Jam opposing scans",()=>FieldCommand(d),
+                    active:u.Jamming,enabled:TacticalValid(v,u,d),binding:new HudTarget(u.Id,d.X));
                 Line(354,$"Close {cfg.CloseDetect/1000f:0.#} m   ·   scan {cfg.ScanRadius/1000f:0.#} m   ·   jam {cfg.JamRadius/1000f:0.#} m",Mint);
                 if(u.JammerId>0)
                 {
@@ -354,10 +356,11 @@ namespace Crossing
                 float dist=Vector2.Distance(new Vector2(p.X,p.Y),new Vector2(u.X,u.Y))*.001f;
                 string item=RidgeFeature.Relay(choice)?"Civil relay":RidgeFeature.IsGrove(choice)?"Blocking grove":"Tree screen";
                 Line(438,$"{item} #{choice+1}   ·   {dist:0.0} m   ·   {v.Features[choice].Health} HP",White,17,true);
-                ui.Button(new Rect(31,474,168,37),"Next site",()=>terrainTarget=following,enabled:total>1,size:15);
+                ui.Button(new Rect(31,474,168,37),"Next site",()=>terrainTarget=following,enabled:total>1,size:15,
+                    binding:new HudTarget(actorId,target:following));
                 var d=new Directive(Maneuver.ClearSite,actorId,choice);
                 ui.Button(new Rect(208,474,352,37),u.AimSite==choice?"Firing   ·   Stop to cancel":"Attack "+item.ToLowerInvariant(),()=>FieldCommand(d),
-                    active:u.AimSite==choice,enabled:u.AimSite!=choice,size:15);
+                    active:u.AimSite==choice,enabled:u.AimSite!=choice,size:15,binding:new HudTarget(actorId,target:choice));
             }
             Line(533,v.Layout.Wilds?"Clear a blocking grove to pass. Rock under tree screens stays solid.":
                 "Trees hide scouts. Relays watch the bank. Rock stays solid.",Quiet,15,

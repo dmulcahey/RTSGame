@@ -53,7 +53,7 @@ namespace Crossing
                 var area=new Rect(left,y+199,176,46);
                 int size=15;
                 while(size>12 && ui.LabelWidth(title,size,true)>area.width) size--;
-                ui.Button(area,title,()=>side=team,active:side==team,enabled:local,size:size);
+                ui.Button(area,title,()=>side=team,active:side==team,enabled:local,size:size,binding:new HudTarget((int)team));
             }
             Choice(x,Side.FarShore);
             Choice(x+188,Side.Custodians);
@@ -182,7 +182,7 @@ namespace Crossing
                 var current=FirstOrder(now);
                 if (current.Focus!=cue.Focus || current.Id!=cue.Id) return;
                 FocusFirstOrder(now,current.Focus,current.Id);
-            });
+            },binding:new HudTarget(cue.Id,(int)cue.Focus,revision:v.ConfigRevision));
             CommandKey(dismiss,"Dismiss","",()=>firstOrdersDismissed=true);
         }
 

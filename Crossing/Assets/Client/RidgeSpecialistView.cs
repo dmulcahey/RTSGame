@@ -294,7 +294,7 @@ namespace Crossing
             return Vector3.Cross(ray.direction,origin-ray.origin).sqrMagnitude <= span*span + fit.Height*fit.Height;
         }
 
-        internal bool Hit(DuelView view,Contact u,Ray ray,out float depth)
+        internal bool Hit(DuelView view,Contact u,Ray ray,out float depth,RidgeSelection.History? save=null)
         {
             bool seen = live.TryGetValue(u.Id,out var actor) && u.SameSighting(actor.Observed);
             if (PicksShell(u))
@@ -302,7 +302,7 @@ namespace Crossing
                 // A newly reported body cannot steal a click before its first
                 // presentation. A miss between the parts belongs to the rear unit.
                 depth = float.PositiveInfinity;
-                return seen && actor!.HitShell(this,view,ray,out depth);
+                return seen && actor!.HitShell(this,view,ray,out depth,save);
             }
             var point = seen ? actor!.Root.position : Ground(view,u);
             var inverse = Quaternion.Inverse(seen ? actor!.Root.rotation : Bearing(view,u));
@@ -318,10 +318,12 @@ namespace Crossing
             // bay remains independently selectable and can still be nearer.
             bool site=u.WorldScale && u.BuildTicks==0 && RidgeDesigns.Building(u.Kind);
             depth=float.PositiveInfinity;
-            bool hit = site ? seen && actor!.HitShell(this,view,ray,out depth)
-                : seen && articulated && u.BuildTicks == 0 ? actor!.HitParts(ray,u.WorldScale,out depth)
-                : body.IntersectRay(local,out depth);
-            if (seen && u.Bay != 0 && actor!.HitBay(view.Layout.Station,u,ray,out var bay) && (!hit || bay < depth))
+            bool hit=false;
+            if(site) hit=seen && actor!.HitShell(this,view,ray,out depth,save);
+            else if(seen && articulated && u.BuildTicks==0) hit=actor!.HitParts(ray,u.WorldScale,out depth,save);
+            else if(save!=null) save.Box(point,inverse,body);
+            else hit=body.IntersectRay(local,out depth);
+            if (seen && u.Bay != 0 && actor!.HitBay(view.Layout.Station,u,ray,out var bay,save) && (!hit || bay < depth))
             {
                 depth = bay;
                 hit = true;
@@ -340,7 +342,8 @@ namespace Crossing
                 upper = new Bounds(Vector3.up * (Kit.DeckHeight * fit.Scale.y + .5f * pack.y),pack);
             }
             else return hit;
-            if (upper.IntersectRay(local,out var top) && (!hit || top < depth))
+            if(save!=null) save.Box(point,inverse,upper);
+            else if (upper.IntersectRay(local,out var top) && (!hit || top < depth))
             {
                 depth = top;
                 return true;
@@ -505,11 +508,11 @@ namespace Crossing
             internal RidgeIndustry.PickKit Parts(Dictionary<Mesh,RidgeIndustry.PickMesh> meshes) =>
                 shell ??= new RidgeIndustry.PickKit(model,meshes);
 
-            internal bool HitShell(RidgeSpecialistView owner,DuelView view,Ray ray,out float depth)
+            internal bool HitShell(RidgeSpecialistView owner,DuelView view,Ray ray,out float depth,RidgeSelection.History? save)
             {
                 depth = float.PositiveInfinity;
-                return fit.WorldScale && NearShell(Kind,fit,Root.position,ray) &&
-                    owner.industry.HitSpecialist(view,model,ref shell,owner.presentation,ray,out depth);
+                return fit.WorldScale && (save!=null || NearShell(Kind,fit,Root.position,ray)) &&
+                    owner.industry.HitSpecialist(view,model,ref shell,owner.presentation,ray,out depth,save);
             }
 
             internal Vector3? HoistPoint(Contact u)
@@ -802,22 +805,24 @@ namespace Crossing
                 assembly != null && Product(u) == assembly.Kind && assembly.Seat == u.Seat
                     ? assembly.partsInBay!.BoundsAt(BayPoint(station,u),BayHeading(u,bank),u.Fabricated) : default;
 
-            internal bool HitBay(int station,Contact u,Ray ray,out float depth)
+            internal bool HitBay(int station,Contact u,Ray ray,out float depth,RidgeSelection.History? save)
             {
                 depth = float.PositiveInfinity;
                 var fitted = BayBounds(station,u);
                 if (fitted.IsEmpty) return false;
-                if (u.WorldScale) return assembly!.HitParts(ray,true,out depth);
+                if (u.WorldScale) return assembly!.HitParts(ray,true,out depth,save);
                 foreach (var part in fitted)
-                    if (part.IntersectRay(ray,out var at) && at < depth) depth = at;
+                    if(save!=null) save.WorldBox(part);
+                    else if (part.IntersectRay(ray,out var at) && at < depth) depth = at;
                 return depth < float.PositiveInfinity;
             }
 
-            internal bool HitParts(Ray ray,bool oriented,out float depth)
+            internal bool HitParts(Ray ray,bool oriented,out float depth,RidgeSelection.History? save)
             {
                 depth = float.PositiveInfinity;
                 foreach (var part in surfaces)
-                    if (RidgeSpecialistFit.Hit(part,ray,oriented,out var at) && at < depth)
+                    if(save!=null) save.Part(part,oriented);
+                    else if (RidgeSpecialistFit.Hit(part,ray,oriented,out var at) && at < depth)
                         depth = at;
                 return depth < float.PositiveInfinity;
             }
@@ -1007,14 +1012,15 @@ namespace Crossing
     {
         // Share the field camera and mesh acceleration structures across
         // every instance. Only the posed list of visible parts is per display.
-        internal bool HitSpecialist(DuelView view,Transform model,ref PickKit? shell,int frame,Ray ray,out float depth)
+        internal bool HitSpecialist(DuelView view,Transform model,ref PickKit? shell,int frame,Ray ray,out float depth,
+            RidgeSelection.History? save)
         {
             depth = float.PositiveInfinity;
             if (perspective==null || !RidgeSelection.SamePerspective(perspective,view) ||
                 view.Tick < tick || view.Config.Fog != fog || view.Layout.Survey != survey)
                 return false;
             shell ??= new PickKit(model,pickMeshes);
-            return shell.Hit(ground.Lens,frame,ray,out depth);
+            return shell.Hit(ground.Lens,frame,ray,out depth,save:save);
         }
     }
 }

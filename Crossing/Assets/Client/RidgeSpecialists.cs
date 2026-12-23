@@ -12,8 +12,8 @@ namespace Crossing
         // Operations extends the ordinary command sheet. Rows hold the IDs the
         // player actually saw. A new snapshot cannot retarget a click by index.
         private const int OperationPageSize=6;
-        private readonly List<(string Name,string Detail,string Quote,string Need,Action Choose)> operationRows=
-            new List<(string,string,string,string,Action)>();
+        private enum OperationChoice { Select, Use, Target, Place, Recruit, Services, Crossings, Research, Jobs, Works }
+        private readonly List<(string Name,string Detail,string Quote,string Need,Action Choose,HudTarget Binding)> operationRows=new();
         private bool operationsOpen;
         private int operationActor,operationCursor,operationRevision;
         private FieldOp operationTarget;
@@ -362,7 +362,7 @@ namespace Crossing
                 {
                     var now=view;
                     if (now!=null) RequestOperation(now,id,op,target);
-                }));
+                },new HudTarget(id,(int)OperationChoice.Target,target,(int)op,v.ConfigRevision,candidate.Sighting)));
             }
         }
 
@@ -374,8 +374,10 @@ namespace Crossing
             foreach (var op in FieldOrders.Options(v,actor))
             {
                 bool aimed=FieldOrders.Targeted(op,actor.Kind);
+                string need=aimed ? "" : FieldOrders.Need(v,actor,op,0);
                 operationRows.Add((OperationLabel(actor,op),OperationGuide(v,actor,op),
-                    aimed ? "Choose target" : "",aimed ? "" : FieldOrders.Need(v,actor,op,0),()=>PickOperation(id,op)));
+                    aimed ? "Choose target" : "",need,()=>PickOperation(id,op),
+                    new HudTarget(id,(int)OperationChoice.Use,(int)op,need.Length>0 ? 1 : 0,v.ConfigRevision,actor.Sighting)));
             }
             foreach (var design in RidgeDesigns.All)
             {
@@ -391,34 +393,38 @@ namespace Crossing
                 {
                     string info=$"{time}   ·   {RidgeSiting.Count(v,kind)}/{v.Config.BuildingLimit(kind)} sites"+
                         $"   ·   {design.Width*.001:0.#} × {design.Depth*.001:0.#} m footprint";
-                    operationRows.Add((label,info,price,RidgeOrders.BuildNeed(v,selected,kind),()=>StartBuild(kind)));
+                    string need=RidgeOrders.BuildNeed(v,selected,kind);
+                    operationRows.Add((label,info,price,need,()=>StartBuild(kind),
+                        new HudTarget(id,(int)OperationChoice.Place,(int)kind,need.Length>0 ? 1 : 0,v.ConfigRevision,actor.Sighting)));
                 }
                 else
                 {
                     string info=(FieldOrders.FarHot(kind) ? "Hot job   ·   " : "")+time+
                         $"   ·   {actor.Queued}/{v.Config.QueueLimit} queued   ·   J for paid jobs";
-                    operationRows.Add((label,info,price,RidgeDesigns.Eligible(v,actor,kind),()=>RequestRecruit(id,kind)));
+                    string need=RidgeDesigns.Eligible(v,actor,kind);
+                    operationRows.Add((label,info,price,need,()=>RequestRecruit(id,kind),
+                        new HudTarget(id,(int)OperationChoice.Recruit,(int)kind,need.Length>0 ? 1 : 0,v.ConfigRevision,actor.Sighting)));
                 }
             }
             if (actor.Kind==Hull.Procession)
                 operationRows.Add(("Passengers","Board or release crews and manage automatic exits.","Services   U","",
-                    ()=>OpenOperationDesk(id,ToggleUtilities)));
+                    ()=>OpenOperationDesk(id,ToggleUtilities),new HudTarget(id,(int)OperationChoice.Services)));
             if (actor.Kind==Hull.Shuttle || actor.Kind==Hull.Cradle && actor.Detail.Fitted)
                 operationRows.Add(("Bridge work","Choose a crossing to build or repair.","Crossings   K","",
-                    ()=>OpenOperationDesk(id,ToggleCrossings)));
+                    ()=>OpenOperationDesk(id,ToggleCrossings),new HudTarget(id,(int)OperationChoice.Crossings)));
             if (actor.Kind==Hull.Depot && v.Config.Progression)
                 operationRows.Add(("Research","Select this depot to see the technology bar below.","Tech","",()=>
                 {
                     CloseOperations();
                     SelectContact(id);
                     painted=Sheet.None;
-                }));
+                },new HudTarget(id,(int)OperationChoice.Research)));
             if (RidgeEconomy.Trainer(actor.Kind) && actor.Queued>0)
                 operationRows.Add(("Paid jobs","Inspect a queued unit or request a cancellation.","Crews   J","",
-                    ()=>OpenOperationDesk(id,ToggleRoster)));
+                    ()=>OpenOperationDesk(id,ToggleRoster),new HudTarget(id,(int)OperationChoice.Jobs)));
             if (actor.Kind==Hull.Worker && !planning && v.HomeWorks.Phase!=SitePhase.None)
                 operationRows.Add(("Founding works","Manage supply, site work and recovery.","Works   V","",
-                    ()=>OpenOperationDesk(id,ToggleCampus)));
+                    ()=>OpenOperationDesk(id,ToggleCampus),new HudTarget(id,(int)OperationChoice.Works)));
         }
 
         private void OperationDirectory(DuelView v)
@@ -436,7 +442,7 @@ namespace Crossing
                 {
                     SelectContact(id);
                     painted=Sheet.None;
-                }));
+                },new HudTarget(id,(int)OperationChoice.Select,(int)u.Kind,sighting:u.Sighting)));
             }
         }
 
@@ -473,14 +479,14 @@ namespace Crossing
             ui.Fit(new Rect(30,124,group ? 263 : 417,30),heading,16,Mint,true);
             if (group)
             {
-                ui.Button(new Rect(303,124,83,29),"Previous",()=>SwitchOperator(-1),size:14);
-                ui.Button(new Rect(390,124,72,29),"Next",()=>SwitchOperator(1),size:14);
+                ui.Button(new Rect(303,124,83,29),"Previous",()=>SwitchOperator(-1),size:14,binding:new HudTarget(operationActor,-1));
+                ui.Button(new Rect(390,124,72,29),"Next",()=>SwitchOperator(1),size:14,binding:new HudTarget(operationActor,1));
             }
             ui.Button(new Rect(467,124,103,29),picking ? "Back   Esc" : "Close   Esc",()=>
             {
                 if (picking) ClearOperationTarget();
                 else ToggleOperations();
-            },size:14);
+            },size:14,binding:new HudTarget(operationActor,(int)operationTarget));
             string title=actor==null ? "Choose a crew or site" : $"{OperationName(v,actor.Kind)}   #{actor.Id}"+
                 (group ? $"    ·    {selected.Count} selected" : "");
             ui.Fit(new Rect(30,161,540,25),title,18,White,true);
@@ -495,7 +501,7 @@ namespace Crossing
                 bool blocked=row.Need.Length>0,active=i==operationCursor;
                 var area=new Rect(29,212+(i-start)*50,542,48);
                 ui.Fill(area,Slate);
-                var color=ui.Cell(area,()=>UseOperationRow(index),current:active);
+                var color=ui.Cell(area,()=>UseOperationRow(index),current:active,binding:row.Binding);
                 ui.Fill(new Rect(area.x,area.y+5,3,38),blocked ? Amber : active ? Mint : Rule);
                 ui.Fit(new Rect(area.x+12,area.y+1,330,23),row.Name,16,color,true);
                 ui.Fit(new Rect(area.x+344,area.y+1,186,23),row.Quote,15,White,align:TextAnchor.MiddleRight);
@@ -522,10 +528,12 @@ namespace Crossing
             if (pages>1)
             {
                 ui.Button(new Rect(397,bottom-31,49,26),"Prev",()=>
-                    MoveOperationCursor((page+pages-1)%pages*OperationPageSize-operationCursor),size:13);
+                    MoveOperationCursor((page+pages-1)%pages*OperationPageSize-operationCursor),size:13,
+                    binding:new HudTarget(operationActor,page,(page+pages-1)%pages));
                 ui.Text(new Rect(447,bottom-32,72,28),$"{page+1} / {pages}",14,Mint,true,TextAnchor.MiddleCenter);
                 ui.Button(new Rect(520,bottom-31,50,26),"Next",()=>
-                    MoveOperationCursor((page+1)%pages*OperationPageSize-operationCursor),size:13);
+                    MoveOperationCursor((page+1)%pages*OperationPageSize-operationCursor),size:13,
+                    binding:new HudTarget(operationActor,page,(page+1)%pages));
             }
         }
     }

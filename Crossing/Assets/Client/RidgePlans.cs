@@ -66,6 +66,7 @@ namespace Crossing
         }
 
         private readonly List<PlanRow> plans=new List<PlanRow>(PlanRow.Limit);
+        private long planVersion;
         private bool planning,addingPlan,resumeRequested;
         private int planSent,planSkipped;
         private Directive plannedResume;
@@ -76,6 +77,7 @@ namespace Crossing
             planning=addingPlan=resumeRequested=false;
             planSent=planSkipped=0;
             plannedResume=default;
+            planVersion++;
             plans.Clear();
         }
 
@@ -171,6 +173,7 @@ namespace Crossing
                     v.Layout.WorldScale && order.Action==Maneuver.Operate && (order.Flags&OrderFlags.Exact)!=0 ?
                     RidgeSelection.Find(v,order.Unit)?.Detail.Load ?? 0 : 0 });
             plans[plans.Count-1].Orders.Add(order);
+            planVersion++;
             addingPlan=true;
             return true;
         }
@@ -235,6 +238,7 @@ namespace Crossing
         {
             if (!planning || !CanCommand || (uint)index>=plans.Count) return;
             plans.RemoveAt(index);
+            planVersion++;
             addingPlan=false;
             painted=Sheet.None;
             Notice($"Removed order {index+1}   ·   {plans.Count} pending.");
@@ -390,7 +394,7 @@ namespace Crossing
                 ui.Button(new Rect(box.x+198,y,66,32),"Cancel",()=>
                 {
                     if (index<plans.Count && plans[index]==row) CancelPlan(index);
-                },enabled:!waiting,size:14);
+                },enabled:!waiting,size:14,binding:new HudTarget(index,sighting:planVersion));
             }
             ui.Text(new Rect(box.x+12,153+37*plans.Count,246,30),"Orders checked on resume.",15,Quiet);
         }

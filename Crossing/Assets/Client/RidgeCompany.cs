@@ -218,6 +218,18 @@ namespace Crossing
         private bool repeatedReport;
         private bool mayRetain,retained;
         private RidgePresentationFrame frame;
+
+        // The primary lens's completed projection drives both submission
+        // paths. A shadow, reflection or retained LOD is not a color hit.
+        internal bool PrimaryColor(in RidgePresentationFrame sample,int index,in RidgeActorKey actor)
+        {
+            if(collecting || !ReferenceEquals(sample.Report,frame.Report) || sample.Sequence!=frame.Sequence ||
+                sample.Session!=frame.Session || (uint)index>=projection.Count || !rows.Current[index].Actor.Equals(actor))
+                return false;
+            var pass=projection.Read(sample,index,actor,false).Pass;
+            return pass is RidgeProjectionJobs.Pass.Color or RidgeProjectionJobs.Pass.Inspection;
+        }
+
         public void Begin(Camera lens, Camera mirror, in RidgePresentationFrame sample)
         {
             if (disposed) throw new ObjectDisposedException(nameof(RidgeCompany));
