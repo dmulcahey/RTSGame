@@ -32,6 +32,8 @@ PYTHON
 
 Measurements are exclusive. The functional limits apply individually. Combined work also has to fit the machine's CPU, memory and graphics budgets. Supported operations share one user queue across checkouts and disposable homes. Older launchers retain their exclusive lock. A waiting measurement drains earlier work, admits no later work and checks for other engines. Unrelated applications can still affect the host. Do not stop them. Reserve idle windows for measurements.
 
+Leave Epic Games Launcher open for functional checks. The scheduler accepts the launcher and EpicWebHelper under a verified functional reservation. Unrelated engine processes such as UnrealEditor still block engine checks. Measurements and calibration still reject both Epic processes. The Atlas routing test runs as a lightweight fixture with a private queue and simulated process and idle readings. The scorecard uses the real measurement queue.
+
 The scheduler samples CPU activity, free memory, compression, swap growth, disk activity and GPU load on demand. A busy host or a sustained decline in completed work reduces new admissions while active jobs finish. It restores capacity after recovery. Missing GPU telemetry limits sharing. Missing essential counters or process inspection can prevent a launch. Use a process with permission to see the job tree. Keep the Editor licence and offline package cache available.
 
 Within a functional class the first eligible project has priority. A preflight blocked by its own queued or active Editor leaves workers available to independent projects. Its budget stays reserved and its original place takes effect as soon as the project is available. Keep a single project’s import, preflight and tests in dependency order. Prefer the existing launchers, which stage those operations automatically.
@@ -40,7 +42,7 @@ Within a functional class the first eligible project has priority. A preflight b
 
 Use `--wait SECONDS` on a `check.sh` profile, `check.sh preflight` or `scenario.sh batch` to set the limit for **each queue request**. For example, `Tools/check.sh targeted BOARD_LIBRARY --wait 2700` from `Crossing` allows up to 45 minutes per request when a measurement is ahead. Choose 0 for immediate admission or failure. The maximum is 86400 seconds. The default is 600 seconds for functional work and 1800 for measurements.
 
-The limit covers build preparation, preflight targets, dispatched checks and suite cases, including build verification with `--no-build`. Profiles and batches use `--timeout` for each command. A command that launches its own work still has that outer wall limit. The scorecard and documented scenario examples keep their own queue settings.
+The limit covers build preparation, preflight targets, dispatched checks and suite cases, including build verification with `--no-build`. Profiles and batches use `--timeout` for each command. A command that launches its own work still has that outer wall limit. The profile’s scorecard uses the measurement wait before its command starts. Documented scenario examples keep their own queue settings.
 
 Use the engine launchers without an enclosing job. The build orchestrator, checks and two-master transfers already split their work by phase. For a custom single operation specify the resource, canonical project and bounded waits. A nested launcher can reuse the same class or a genuine measurement reservation. It cannot upgrade a functional reservation. Leave the scheduler's ownership and worker environment variables alone.
 

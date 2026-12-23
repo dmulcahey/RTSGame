@@ -198,15 +198,19 @@ class Cases(unittest.TestCase):
         self.assertIn("Tools/scenario.sh batch", command[-1])
 
     def test_wait_reaches_preparation_and_only_owned_slots(self):
+        # Keep deliberate dispatch failures out of the enclosing project's
+        # lifecycle counters. Its real light lease still covers this module.
         for profile, args, normal, measure in (("full", [], 600, 1800),
                                                ("targeted", ["--wait", "0"], 0, 0),
                                                ("full", ["--wait", "2700.5"], 2700.5, 2700.5)):
             with self.subTest(profile=profile, args=args), \
+                    patch.object(checks.isolation, "producer", return_value=nullcontext({})) as producer, \
                     patch.object(checks.isolation, "require_counter_access"), \
                     patch.object(checks.scenario, "prepare", side_effect=InterruptedError) as prepare:
                 argv = [profile, "--timeout", "11", *args]
                 with self.assertRaises(InterruptedError):
                     checks.main(argv)
+                producer.assert_called_once_with("checks", checks.PROJECT)
                 prepare.assert_called_once_with(wait=normal)
                 opts = checks.options(argv)
                 plan = dict(selected=["a.sh", "Tools/test_route.py", "scenario-examples", "scorecard"],
@@ -216,9 +220,9 @@ class Cases(unittest.TestCase):
                     self.assertEqual(job.timeout, 11)
                     with patch.object(checks.isolation, "slot") as slot:
                         checks.admission(job, self.root)
-                        if job.name == "a.sh":
+                        if job.name in ("a.sh", "Tools/test_route.py"):
                             slot.assert_called_once_with("light", normal, project=self.root)
-                        elif job.name.endswith("test_route.py"):
+                        elif job.name == "scorecard":
                             slot.assert_called_once_with("measure", measure)
                         else:
                             slot.assert_not_called()
@@ -400,10 +404,12 @@ class Reuse(unittest.TestCase):
 
     def test_provider_only_preserves_gate_without_suite_admission(self):
         with patch.object(checks.scenario, "prepare") as prepare, \
+                patch.object(checks.isolation, "producer", return_value=nullcontext({})) as producer, \
                 patch.object(checks.scenario.projections, "check") as projected, \
                 patch.object(checks.isolation, "require_counter_access") as counters, \
                 patch.object(checks, "dispatch", return_value=0) as dispatch:
             self.assertEqual(0, checks.main(["targeted", "Tools/test_checks.py"]))
+            producer.assert_called_once_with("checks", checks.PROJECT)
             projected.assert_called_once()
             self.assertEqual(dispatch.call_args.args[1]["builds"], 0)
             for args in (["Tools/test_unknown.py"], ["Tools/test_checks.py"] * 2, ["compare"],

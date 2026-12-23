@@ -246,7 +246,7 @@ def independent(plan):
     atlas = None
     for name in plan["selected"]:
         kind = plan["inventory"][name]["provider"]
-        if kind in ("managed", "native", "diagnostic", "examples") or name.endswith("/test_route.py"):
+        if kind in ("managed", "native", "diagnostic", "examples"):
             continue
         if kind in ("python", "atlas"):
             if kind == "atlas" and not atlas:
@@ -276,9 +276,6 @@ def deferred(opts, out, checks, results):
             # batches, within the profile's submission limit.
             command[:0] = ["env", f"CROSSING_MAX_JOBS={submissions.limit(opts.jobs)}"]
         yield "scenario-examples", command, None
-    for name in checks:
-        if name.endswith("/test_route.py"):
-            yield name, [sys.executable, "-B", Path(__file__).resolve(), "_unit", PROJECT / name], "measure"
     if "scorecard" in checks:
         worker = opts.worker
         if worker is None:
@@ -293,7 +290,7 @@ def deferred(opts, out, checks, results):
             if len(workers) != 1:
                 raise ValueError("No unique diagnostic worker after preflight")
             worker = workers[0]
-        yield "scorecard", [BENCH, "--scorecard", "--worker", worker.resolve(strict=True), "--out", out / "scorecard"], None
+        yield "scorecard", [BENCH, "--scorecard", "--worker", worker.resolve(strict=True), "--out", out / "scorecard"], "measure"
     if "compare" in checks:
         if not opts.pair and results["scorecard"]["status"]:
             raise ValueError("Scorecard failed. Its comparison was not run.")

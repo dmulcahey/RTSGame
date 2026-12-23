@@ -48,9 +48,10 @@ def lock_path():
 
 
 LOCK = lock_path()
-BLOCKERS = {"The Crossing", "CrossingServer", "Meridian", "Unity", "UnrealEditor", "UnrealEditor-Cmd", "bee_backend", "Unity Hub", "EpicGamesLauncher",
+MEASUREMENT_ONLY = {"EpicGamesLauncher", "EpicWebHelper"}
+BLOCKERS = MEASUREMENT_ONLY | {"The Crossing", "CrossingServer", "Meridian", "Unity", "UnrealEditor", "UnrealEditor-Cmd", "bee_backend", "Unity Hub",
             "Blender", "ShaderCompileWorker", "UnrealBuildTool", "UnityShaderCompiler",
-            "UnityPackageManager", "zenserver", "EpicWebHelper", "Unity Hub Helper"}
+            "UnityPackageManager", "zenserver", "Unity Hub Helper"}
 
 # Each ceiling applies to that workload alone. Mixed work must also fit the
 # aggregate reservations below. Timings never share an admission.
@@ -865,12 +866,12 @@ def _supports(resource, name):
         return resource in ('blender', 'gpu')
     if name in ('The Crossing', 'Meridian', 'CrossingServer'):
         return resource in ('native', 'editor', 'player', 'gpu')
-    if name in ('Unity Hub', 'Unity Hub Helper', 'EpicGamesLauncher', 'EpicWebHelper'):
+    if name in ('Unity Hub', 'Unity Hub Helper') or name in MEASUREMENT_ONLY:
         return False
     return resource in ('editor', 'gpu')
 
 
-def _other_blockers():
+def _other_blockers(*, trial):
     rows = subprocess.check_output(['/bin/ps', '-axo', 'pid=,ppid=,comm='], text=True)
     parents, tasks = {}, []
     for line in rows.splitlines():
@@ -879,7 +880,7 @@ def _other_blockers():
             pid, ppid, command = fields
             parents[int(pid)] = int(ppid)
             name = Path(command.strip()).name
-            if name in BLOCKERS:
+            if name in BLOCKERS and (trial or name not in MEASUREMENT_ONLY):
                 tasks.append((int(pid), name))
     with _registry() as state:
         owners = [(job['pid'], job['resource']) for job in state['jobs']
@@ -892,14 +893,16 @@ def _other_blockers():
 def check(label):
     # A process survey may run in the calling checkout for an external project.
     # It grants no permission to reuse that project's lease.
-    _check(label, _inherited() and _authenticate()['resource'] in INITIAL)
+    owner = _authenticate() if _inherited() else {}
+    # Calibration children need peer filtering, but they are timed too.
+    _check(label, owner.get('resource') in INITIAL, trial=bool(owner.get('trial')))
 
 
-def _check(label, functional):
+def _check(label, functional, *, trial=False):
     idle = []
     for attempt in range(90):
         if functional:
-            busy = _other_blockers()
+            busy = _other_blockers(trial=trial)
         else:
             busy = blockers(subprocess.check_output(['/bin/ps', '-axo', 'comm='], text=True))
         # The last Editor can release its lease while its processes are still

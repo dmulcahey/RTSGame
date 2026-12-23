@@ -778,6 +778,41 @@ class Isolation(unittest.TestCase):
         self.assertFalse(self.jobs())
         self.assertEqual(self.invoke('--resource', 'measure', 'true').returncode, 0)
 
+    def test_epic_launcher_exemption_requires_a_functional_lease(self):
+        # Keep functional checks usable with a user's launcher open. Revisit
+        # these cheap survey controls when lease classes or process names change.
+        epic = ['/apps/EpicGamesLauncher', '/apps/EpicWebHelper']
+        for app in epic:
+            self.assertFalse(isolation._supports('editor', Path(app).name))
+        with mock.patch.dict(os.environ, MERIDIAN_TICKET='fixture'), \
+                mock.patch.object(isolation, '_authenticate') as auth, \
+                mock.patch.object(isolation.subprocess, 'check_output') as ps:
+            for resource in isolation.INITIAL:
+                auth.return_value = dict(resource=resource)
+                ps.return_value = '11 1 ' + epic[0] + '\n12 11 ' + epic[1]
+                with self.subTest(resource=resource):
+                    isolation.check('crossing-editor-preview')
+                    isolation.check('watch-start')
+                    # Functional children still share a measured trial with
+                    # their peers. A mid-trial launch must invalidate it.
+                    auth.return_value = dict(resource=resource, trial='experiment')
+                    with self.assertRaisesRegex(SystemExit, 'blocked by EpicGamesLauncher, EpicWebHelper$'):
+                        isolation.check('watch-start')
+                    auth.return_value = dict(resource=resource)
+                    ps.return_value += '\n13 11 /apps/UnrealEditor'
+                    with self.assertRaisesRegex(SystemExit, 'blocked by UnrealEditor$'):
+                        isolation.check('watch-exit')
+            for resource in (*isolation.EXCLUSIVE, None):
+                auth.return_value = dict(resource=resource)
+                if resource is None:
+                    os.environ.pop('MERIDIAN_TICKET')
+                for app in epic:
+                    ps.return_value = app
+                    for label in ('start-mesh-preview', 'scorecard-start', 'watch-exit'):
+                        with self.subTest(resource=resource, app=app, label=label), \
+                                self.assertRaisesRegex(SystemExit, 'blocked by ' + Path(app).name):
+                            isolation.check(label)
+
     def test_watch_start_rechecks_transient_editor_exit_only_before_functional_capture(self):
         # A failed Editor can briefly leave Unity and its shader workers visible
         # after their lease ends. No Watch process may start until both are gone.
