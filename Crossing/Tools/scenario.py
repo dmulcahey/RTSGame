@@ -579,12 +579,15 @@ def main(argv):
     os.umask(0o077)
     if argv[:1] == ["batch"]:
         return batch(argv[1:])
-    if not argv or argv[0] in ("help", "--help", "-h"):
+    command_help = len(argv) == 2 and argv[1] in ("--help", "-h")
+    if not argv or argv[0] in ("help", "--help", "-h") or command_help:
         # Keep a single usage string and make help work before the first SDK build.
         text = (TESTS / "ScenarioCommand.cs").read_text()
         usage = re.search(r'const string Usage = @"((?:""|[^"])*)";', text)
         if not usage:
             raise ValueError("ScenarioCommand.Usage is missing")
+        if command_help and argv[0] not in re.findall(r"^(?:Tools/scenario\.sh | +)([a-z][a-z-]*)\b", usage[1], re.M):
+            raise ValueError(f"Unknown scenario command {argv[0]}")
         print(usage[1].replace('""', '"'))
         print("Tools/scenario.sh batch --out NEW_FOLDER [--jobs N] [--compare RECEIPT] SUITE... (batch --help for options)")
         return 0

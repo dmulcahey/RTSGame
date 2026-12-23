@@ -35,6 +35,17 @@ class Batches(unittest.TestCase):
         return scenario.cohort(Namespace(**{**defaults, **opts}), self.names,
                                runner.read(source)["results"] if source else None)
 
+    def test_command_help_needs_no_build_or_reservation(self):
+        # A mistaken help probe once admitted both a compiler and a worker.
+        # Keep the real usage source, including flags for private recordings.
+        with patch.object(scenario.isolation, "producer", side_effect=AssertionError("admission")), \
+                patch.object(scenario, "prepare", side_effect=AssertionError("build")), patch("builtins.print") as show:
+            for args in (["--help"], ["verify", "-h"], ["record", "--help"], ["suite", "--help"]):
+                self.assertEqual(scenario.main(args), 0)
+                self.assertIn("record --output FILE --active-roster", show.call_args_list[-2].args[0])
+            with self.assertRaisesRegex(ValueError, "Unknown scenario command"):
+                scenario.main(["missing", "--help"])
+
     def test_record_pins_the_exact_rules_used_by_retry_and_comparison(self):
         source = self.root / "match rules.txt"
         source.write_text("capacity=128\n")

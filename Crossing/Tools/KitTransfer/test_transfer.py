@@ -507,6 +507,18 @@ class Guard(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'winding'):
             t.native_mesh(self.source,key,'Heavy',self.root)
 
+    def test_clean_import_starts_at_current_settings_and_rejects_other_writes(self):
+        # A stale input digest blocks every cold transfer. Keep both ends
+        # pinned to the reviewed import when updating the Editor or pipeline.
+        before={key:t.editor.sha(t.ROOT/key) for key in t.editor.IMPORTS}
+        after={key:pair[1] for key,pair in t.editor.IMPORTS.items()}
+        self.assertEqual(t.editor.guard(before,after,set()),t.editor.IMPORTS)
+        for key in before:
+            for side in (before,after):
+                with self.subTest(key=key), patch.dict(side,{key:'0'*64}):
+                    with self.assertRaisesRegex(ValueError,'Unexpected editor write'):
+                        t.editor.guard(before,after,set())
+
     def test_reject_unexpected_writes(self):
         for before,after in (({}, {'unlisted':1}),({'protected':1},{}),({'protected':1},{'protected':2})):
             with self.assertRaisesRegex(ValueError,'Unexpected'):

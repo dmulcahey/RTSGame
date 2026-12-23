@@ -25,7 +25,7 @@ FBX = 'Crossing/Assets/Editor/Cutwater.fbx'
 # Two known first-import changes. Neither can enter the collected native payload.
 IMPORTS = {
     'Crossing/Assets/Settings/UniversalRenderPipelineGlobalSettings.asset': (
-        'cdd386f6aa662c4f5ffcf22ab4e32c957378af04584a6d51daed77e4ed13389f',
+        'b236df5075a0f7fe9caf35aab0df7e4f840c1511c4bc3946bb9b2096303858f9',
         'ddff43483244e2f8f68d4b97cf2be8f3e0106d7935215ad527f663c70634b35a'),
     'Crossing/Assets/Valley/Resources/Valley/wasteland_clouds_puresky_2k.hdr.meta': (
         '9e08a2bad38fdfa1ee3109ee7de3bc99f1112fcd8d22cd725c6d798486029072',
