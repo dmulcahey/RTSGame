@@ -271,6 +271,78 @@ namespace Crossing.Editor
             Check(Submit(false,2).Input!=second.Input,"A new viewer inherited the earlier page.");
             second.Finish!(false);
             Check(!second.Input.IsValid() && owner.Pending==0 && owner.Waits==0,"Input lease was not retired.");
+
+            foreach (Gap change in Enum.GetValues(typeof(Gap))) BusyInputGap(change);
+        }
+
+        private enum Gap { Identical,Current,Previous,Shorter,Viewer,Failed }
+
+        // Keep one lease per output page. A skipped draw may share exact
+        // read-only pose bytes across the gap, including the previous pose.
+        // Revisit this small Metal control if the pose layout or lease owner changes.
+        private static void BusyInputGap(Gap change)
+        {
+            static RidgeMetalPose Pose(float current,float previous)
+            {
+                var world=Matrix4x4.identity;
+                var prior=Matrix4x4.identity;
+                world.m03=current;
+                prior.m03=previous;
+                return new RidgeMetalPose(world,0,0,0,0,default,default,default,
+                    prior,default,default,default,default,default,default,default,false,out _);
+            }
+
+            using var owner=new RidgeMetalFrame();
+            var poses=new RidgeMetalTable<RidgeMetalPose>(owner);
+            var visible=new RidgeMetalTable<uint>(owner);
+            var original=new[]{Pose(1,1),Pose(1,1)};
+            using var rows=new NativeArray<RidgeMetalPose>(original,Allocator.Temp);
+            var read=new RidgeMetalPose[rows.Length];
+            ulong sequence=0;
+            Action<bool>? failure=null;
+            (GraphicsBuffer Input,GraphicsBuffer Output,Action<bool> Finish) Submit(int count,ulong session=1)
+            {
+                var sample=Sample(++sequence,session);
+                Check(owner.TryBegin(sample),"No free output after a reader finished.");
+                Check(poses.TryUpload(rows,count,sample,out var input),"Pose lease refused.");
+                Check(visible.TryOutput(count,sample,out var output),"Visibility allocation failed.");
+                input.GetData(read,0,0,count);
+                Check(MemoryMarshal.AsBytes(rows.AsReadOnlySpan().Slice(0,count))
+                    .SequenceEqual(MemoryMarshal.AsBytes(read.AsSpan(0,count))),"Incorrect pose bytes after gap.");
+                var finish=owner.HoldReadback();
+                if (change==Gap.Failed && sequence==(ulong)owner.Depth) failure=owner.HoldReadback();
+                owner.CompleteInspection();
+                owner.End();
+                return (input,output,finish);
+            }
+
+            var held=new (GraphicsBuffer Input,GraphicsBuffer Output,Action<bool> Finish)[owner.Depth];
+            for (int i=0;i<held.Length;i++) held[i]=Submit(rows.Length);
+            var old=held[held.Length-1].Input;
+            Check(owner.SharedPublishes==held.Length-1 && !owner.TryBegin(Sample(++sequence)) &&
+                owner.Busy==1 && owner.Waits==0,"Expected a nonblocking gap with every output held.");
+            long bytes=owner.BytesUploaded,shared=owner.SharedPublishes;
+            failure?.Invoke(true); // Poison the last lease while the first page can still reopen.
+            held[0].Finish(false);
+            float next=BitConverter.Int32BitsToSingle(BitConverter.SingleToInt32Bits(1f)+1);
+            if (change==Gap.Current) rows.AsSpan()[1]=Pose(next,1);
+            if (change==Gap.Previous) rows.AsSpan()[1]=Pose(1,next);
+            var resumed=Submit(change==Gap.Shorter ? rows.Length-1 : rows.Length,change==Gap.Viewer ? 2UL : 1UL);
+            bool same=change==Gap.Identical;
+            Check((resumed.Input==old)==same && owner.SharedPublishes==shared+(same ? 1 : 0) &&
+                (owner.BytesUploaded==bytes)==same,"Incorrect sharing after a busy gap: "+change);
+            for (int i=1;i<held.Length;i++)
+                Check(resumed.Output!=held[i].Output,"A live writable output was reused.");
+            old.GetData(read);
+            Check(MemoryMarshal.AsBytes(original.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(read.AsSpan())),
+                "The older reader saw a later pose.");
+            owner.Clear();
+            resumed.Finish(false);
+            Check(old.IsValid() && resumed.Input.IsValid()==same && !resumed.Output.IsValid(),
+                "Out-of-order completion released the wrong input or kept a dead output.");
+            for (int i=held.Length-1;i>0;i--) held[i].Finish(false);
+            Check(!old.IsValid() && owner.Pending==0 && owner.Errors==(change==Gap.Failed ? 1 : 0) &&
+                owner.NativeMirrors==owner.ReleasedMirrors,"A delayed lease leaked or missed quarantine.");
         }
 
         private static void StagedInputs<T>(RidgeWalkerCompute compute) where T:unmanaged

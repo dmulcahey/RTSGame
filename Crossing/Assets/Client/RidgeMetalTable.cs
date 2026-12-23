@@ -534,7 +534,9 @@ namespace Crossing
             var last=recent;
             // Exact row bytes include current, interpolation, previous pose,
             // motion validity and cut zeros. Never alias a different prefix.
-            if (last!=null && !last.Retired && last.Readers>0 && sequence==last.Sequence+1 &&
+            // A busy page can skip a submission. The new sample has already
+            // rebuilt its motion history. Cuts detach the resident in Reset.
+            if (last!=null && !last.Retired && last.Readers>0 && sequence>last.Sequence &&
                 last.Data.Valid==count && MemoryMarshal.AsBytes(rows.AsReadOnlySpan().Slice(0,count))
                     .SequenceEqual(MemoryMarshal.AsBytes(last.Data.Prior.AsReadOnlySpan().Slice(0,count))))
             {
