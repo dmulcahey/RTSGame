@@ -42,6 +42,12 @@ namespace Crossing
             }
         }
 
+        private static void PlaceBridgeCrew(Duel game,int seat,int id,int x,int y)
+        {
+            Require(RidgeHomestead.CanPlaceCrew(game.View(seat),id,x,y),"Invalid bridge deployment");
+            Scenario.Order(game,seat,new Directive(Maneuver.FoundHome,id,x,y,flags:OrderFlags.Exact));
+        }
+
         // The desk emits individual exact commands. The server rechecks
         // the destination on its own report, without trusting the preview.
         internal static void BridgeMarch()
@@ -57,15 +63,10 @@ namespace Crossing
             var east=map.BridgeAnchor(span,1);
             int victim=Own(game,1,Hull.Worker).Id;
             int gap=map.Scale.Gap(Hull.Patrol,Hull.Patrol),goal=east.X+gap;
-            void Place(int seat,int id,int x,int y)
-            {
-                Require(RidgeHomestead.CanPlaceCrew(game.View(seat),id,x,y),"Invalid bridge deployment");
-                Scenario.Order(game,seat,new Directive(Maneuver.FoundHome,id,x,y,flags:OrderFlags.Exact));
-            }
             Require(ids.Length==2 && map.FreeSpans && map.Open(span),"Missing bridge or patrol pair");
-            Place(0,ids[0],west.X-gap,west.Y-gap);
-            Place(0,ids[1],west.X-gap,west.Y+gap);
-            Place(1,victim,goal+game.Config.Reach(Hull.Patrol)+gap,east.Y);
+            PlaceBridgeCrew(game,0,ids[0],west.X-gap,west.Y-gap);
+            PlaceBridgeCrew(game,0,ids[1],west.X-gap,west.Y+gap);
+            PlaceBridgeCrew(game,1,victim,goal+game.Config.Reach(Hull.Patrol)+gap,east.Y);
             CapacityStart(game);
             var start=game.View(0);
             Require(game.BothReady && start.ReportedContact(victim)==null &&
@@ -140,6 +141,117 @@ namespace Crossing
                 Require(SeatPacket(fresh.View(seat)).SequenceEqual(SeatPacket(replay.WatchReport(seat))),
                     $"Bridge replay changed private seat {seat}");
             Console.WriteLine($"PASS bridge patrols={ids.Length} endpointTests={work.EndpointTests-prior.EndpointTests} hits={work.EndpointHits-prior.EndpointHits} fireTick={game.Tick}");
+        }
+
+        // The marine chart stops at the river mouth. Keep both witnesses on
+        // their legal surfaces in one played match, including the build and launch.
+        internal static void ShoreRain()
+        {
+            const int seed=68231,span=1;
+            var survey=RidgeMap.Generate(seed,false).WithFrontier(true,true).WithWilds().WithCoast().WithBights();
+            int cost=RidgeConfig.Standard.Price(Hull.Dock)+RidgeConfig.Standard.Price(Hull.Cutter);
+            var config=CapacityRules(("fog",1),("weatherTicks",40*Rate),("startAlloy",cost));
+            var game=CapacityGame(config,solo:false,survey:survey);
+            using var history=Scenario.Record(game,seed:seed,watch:true);
+            var map=game.View(0).Layout;
+            var shore=map.Coast!;
+            var edge=shore.Shores.ToArray().First(e=>e.Region==0 && e.DY==-1 && e.Length>=2*shore.Pier.DockHalf);
+            var pier=edge.At(edge.Length/2);
+            int worker=Own(game,0,Hull.Worker).Id,witness=Own(game,1,Hull.Worker).Id;
+            int guard=Own(game,0,Hull.Patrol).Id,gap=map.Scale.Gap(Hull.Patrol,Hull.Patrol);
+            var west=map.BridgeAnchor(span,0);
+            var east=map.BridgeAnchor(span,1);
+            // Leave room for the cutter's turning disc beside the glazed dock.
+            int offset=-(pier.Pier.DockHalf+map.Marine.HullRadius+gap);
+            var bank=pier.At(-gap,-pier.Pier.DockHalf-2*gap);
+            var near=pier.At(pier.Pier.BerthDistance,offset);
+            var far=pier.At(pier.Pier.ExitDistance,offset);
+            PlaceBridgeCrew(game,0,worker,pier.Service.X,pier.Service.Y);
+            PlaceBridgeCrew(game,1,witness,bank.X,bank.Y);
+            PlaceBridgeCrew(game,0,guard,west.X-gap,west.Y);
+            CapacityStart(game);
+            Scenario.Order(game,0,new Directive(Maneuver.PlaceDock,worker,pier.X,pier.Y,pier.Heading));
+            Until(game,config.Duration(Hull.Dock)+Rate,()=>game.View(0).Units.Any(c=>c.Kind==Hull.Dock && c.BuildTicks==0),
+                "Completed Custodian dock");
+            var dock=Own(game,0,Hull.Dock);
+            Order(game,0,Maneuver.Train,dock.Id,(int)Hull.Cutter);
+            Advance(game,config.Duration(Hull.Cutter)+config.DeployTicks);
+            var boat=Own(game,0,Hull.Cutter);
+            int id=boat.Id,launch=game.Tick,rain=config.WeatherTicks;
+            var water=game.View(0).Layout;
+            Require(At(boat,pier.Berth) && game.View(0).Stock==0 && map.Open(span) &&
+                RidgeFleet.Navigable(water,near.X,near.Y,0) && !RidgeFleet.Navigable(water,OriginX,map.SpanY(span),0),
+                "Invalid launch, shore or river control");
+            Order(game,0,Maneuver.Stance,id,(int)FirePolicy.Hold);
+            March(game,0,id,near);
+            Require(!game.Apply(0,new Directive(Maneuver.March,id,OriginX,map.SpanY(span))) &&
+                !game.Apply(1,new Directive(Maneuver.March,id,far.X,far.Y)),
+                "Cutter accepted an underpass or a rival order");
+
+            // Time the guard's ordinary crossing to the first rain phase.
+            int approach=(OriginX-west.X+gap)*Rate/Actor(game,0,guard).Speed;
+            Require(game.Tick<rain-approach,"Launch missed the daylight approach");
+            Advance(game,rain-approach-game.Tick);
+            March(game,0,guard,(east.X+gap,east.Y));
+            Advance(game,approach-Rate/2);
+            var sun=Actor(game,0,id);
+            var entering=Actor(game,0,guard);
+            Require(RidgeTactics.Phase(config,game.Tick)==0 && map.OnFailedSection(span,entering.X,entering.Y) &&
+                entering.X<OriginX && !At(sun,pier.Berth),"Missing daylight crossing or departure");
+            Advance(game,Rate);
+            var wet=Actor(game,0,id);
+            var leaving=Actor(game,0,guard);
+            Require(RidgeTactics.Phase(config,game.Tick)==1 && map.OnFailedSection(span,leaving.X,leaving.Y) &&
+                leaving.X>OriginX && (wet.X,wet.Y)!=(sun.X,sun.Y),"Missing motion into rain");
+            Until(game,rain,()=>At(Actor(game,0,id),near),"Cutter alongside dock");
+            Require(At(Actor(game,0,guard),(east.X+gap,east.Y)) && game.View(0).ReportedContact(witness)!=null,
+                "Patrol failed to cross or target stayed hidden");
+            Order(game,0,Maneuver.Attack,id,witness);
+            game.Step();
+            int fire=game.Tick;
+            var shot=game.View(0).Events.Single(e=>e.Source==id && e.Target==witness);
+            Require(shot.Tick==fire && shot.Damage>0 && RidgeTactics.Phase(config,fire)==1,"No rainy shore hit");
+            March(game,0,id,far);
+            Until(game,rain,()=>game.View(1).ReportedContact(id)==null,"Cutter left rival sight");
+            int lost=game.Tick;
+            Until(game,rain,()=>At(Actor(game,0,id),far),"Cutter offshore");
+            int offshore=game.Tick;
+            Require(fire<lost && lost<offshore && game.View(1).ReportedContact(id)==null,
+                "Rival retained cutter out of sight");
+            March(game,0,id,near);
+            Until(game,rain,()=>game.View(1).ReportedContact(id)!=null,"Rival reacquired cutter");
+            int seen=game.Tick;
+            Until(game,rain,()=>At(Actor(game,0,id),near),"Cutter returned alongside");
+            var watch=new RidgeWatch(history.Capture());
+            watch.Seek(fire-1);
+            var first=watch.Display(1).ReportedContact(id)!;
+            watch.SingleStep();
+            var volley=watch.Display(1);
+            Require(first is {HasOwnerFacts:false} && volley.Events.Any(e=>e.Source==id && e.Target==witness &&
+                e.Tick==fire && e.Serial>volley.EffectsThrough),"Missing authorized shot after playback");
+            watch.Seek(lost-1);
+            Require(watch.Display(1).ReportedContact(id) is {HasOwnerFacts:false},"Cutter vanished early");
+            watch.SingleStep();
+            Require(watch.Display(1).ReportedContact(id)==null,"Stale cutter after sight loss");
+            watch.Seek(offshore);
+            var hidden=watch.Display(1);
+            Require(hidden.ReportedContact(id)==null && watch.Display(0).ReportedContact(id) is {HasOwnerFacts:true} own &&
+                At(own,far) && watch.Display(1).ReportedContact(id)==null,"Viewer change leaked a hidden cutter");
+            watch.Seek(seen-1);
+            Require(offshore<seen && seen<game.Tick && watch.Display(1).ReportedContact(id)==null,
+                "Cutter returned too soon");
+            watch.SingleStep();
+            Require(watch.Display(1).ReportedContact(id) is {HasOwnerFacts:false} returned &&
+                !returned.SameSighting(first),"Rival retained the prior sighting");
+            watch.PlaybackPaused=false;
+            watch.Advance(long.MaxValue);
+            var last=watch.Display(1);
+            Require(watch.Finished && last.ReportedContact(id) is {HasOwnerFacts:false} again && At(again,near) &&
+                !again.SameSighting(first) && hidden.ReportedContact(id)==null &&
+                SeatPacket(watch.Observe(1)).SequenceEqual(SeatPacket(game.View(1))),"Stale or divergent shore replay");
+            Console.WriteLine($"PASS shore guard={guard} dock={dock.Id} cutter={id} witness={witness} launch={launch} "+
+                $"rain={rain} fire={fire} lost={lost} offshore={offshore} seen={seen} return={game.Tick} "+
+                $"sun={sun.X},{sun.Y} wet={wet.X},{wet.Y}");
         }
 
         internal static void PreparedMarchOrders()
@@ -584,6 +696,7 @@ internal static class SharedRouteChecks
             Invalidation(map);
             Passages();
             DuelChecks.BridgeMarch();
+            DuelChecks.ShoreRain();
             Scenario.Isolated(()=>OwnedRoutes(map));
             Scenario.Isolated(DuelChecks.PreparedMarchOrders);
             Scenario.Isolated(MarchGroups);
