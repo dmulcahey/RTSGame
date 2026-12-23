@@ -87,10 +87,23 @@ namespace Crossing
                 throw new InvalidDataException("Could not stage a real repair order.");
         }
 
+        // One direct leg per clear lane, then alternating queued waypoints.
+        // Size for unobstructed motion. The real AI can replace these orders
+        // and real traffic can delay them. Never silently truncate the queue.
+        internal static int WatchReturns(int distance,int speed,int ticks)
+        {
+            if(distance<=0 || speed<=0) throw new ArgumentException("Invalid worker lane.");
+            long leg=((long)distance*Rate+speed-1)/speed;
+            if(ticks<leg*2 || (ticks-1)/leg>DirectiveCodec.QueueLimit)
+                throw new ArgumentOutOfRangeException(nameof(ticks),
+                    $"Worker shuttles require {leg*2} to {leg*(DirectiveCodec.QueueLimit+1)} ticks at this speed.");
+            return (int)((ticks-1)/leg);
+        }
+
         // A staged cut begins after the real simultaneous deployment. Keep the
         // headquarters, leads, guards and harvesters. No actor or order is
         // injected once the recording starts.
-        internal void StageWatchRoster(int active,bool crossfire)
+        internal void StageWatchRoster(int active,bool crossfire,int shuttleTicks=0)
         {
             using var edit=new Scenario.Edit(this);
             int[] need=Enumerable.Range(0,SeatCount)
@@ -223,8 +236,24 @@ namespace Crossing
                 $"Only {active-missing}/{active} legal mobile lanes on {layout.Code}. Missing per seat {string.Join(',',need)}.");
             InvalidateDerived();
             RefreshBuildings();
+            int workers=0;
             foreach(var (seat,order) in marches)
+            {
                 if(!Apply(seat,order)) throw new InvalidOperationException($"Rejected staged march for actor {order.Unit}.");
+                if(shuttleTicks==0 || Find(order.Unit) is not { Kind:Hull.Worker } worker) continue;
+                int returns=WatchReturns(stride,worker.Speed,shuttleTicks);
+                int origin=worker.MapX;
+                for(int i=0;i<returns;i++)
+                {
+                    var leg=new Directive(Maneuver.March,worker.Id,i%2==0 ? origin : order.X,order.Y,
+                        flags:OrderFlags.Direct|OrderFlags.Append);
+                    if(!Apply(seat,leg) || worker.Orders?.Count!=i+1)
+                        throw new InvalidOperationException($"Rejected queued march for worker {worker.Id}.");
+                }
+                workers++;
+            }
+            if(shuttleTicks!=0 && workers==0)
+                throw new ArgumentException("This roster has no staged worker lanes for shuttles.");
             Inherit(true,SourceSeed);
         }
     }
@@ -233,12 +262,14 @@ namespace Crossing
     {
         // The integrated profile owns the qualification ladder. A smaller
         // installed profile must refuse at admission, before allocating lanes.
-        internal static RecordedMatch ActiveRoster(int active,int participants,int ticks,bool crossfire=false)
+        internal static RecordedMatch ActiveRoster(int active,int participants,int ticks,bool crossfire=false,
+            bool shuttle=false)
         {
             const int seed=ScenarioRules.DefaultSeed;
             if(participants!=RidgeCapacity.PairedSeats && participants!=RidgeCapacity.Participants)
                 throw new ArgumentOutOfRangeException(nameof(participants));
             if(ticks<(crossfire ? 2 : 1)) throw new ArgumentOutOfRangeException(nameof(ticks));
+            if(shuttle && crossfire) throw new ArgumentException("Choose worker shuttles or crossfire.");
             var standard=RidgeConfig.Standard;
             int limit=RidgeCapacity.MobilePerSeat(participants,RidgeCapacity.Default);
             if(active/participants<=RidgeCapacity.OpeningMobiles(standard) ||
@@ -256,7 +287,7 @@ namespace Crossing
             game.OpenAudience();
             game.WatchTick();
             long openingDamage=game.WatchDamage;
-            game.StageWatchRoster(active,crossfire);
+            game.StageWatchRoster(active,crossfire,shuttle ? ticks : 0);
             game.CheckWatchOpening(active);
             using var recording=Scenario.Record(game,watch:true);
             for(int i=0;i<ticks && game.Winner<0;i++) game.WatchTick();
@@ -266,6 +297,7 @@ namespace Crossing
                     i.Origin is InputOrigin.Controller or InputOrigin.Decision),
                 "Staged Watch stopped early, had no combat or accepted a non-AI input.");
             if(crossfire) CheckCrossfire(match);
+            if(shuttle) CheckWorkerShuttle(match);
             return match;
         }
 
@@ -486,9 +518,72 @@ namespace Crossing
             game.CheckWatchHandles(end);
         }
 
+        // The opening can be busy while its workers run out of orders a few
+        // ticks later. Check the actual restored queues and return travel, not
+        // just the option or final displacement. AI may replace any order.
+        private static void CheckWorkerShuttle(RecordedMatch history)
+        {
+            int duration=history.EndTick-history.StartTick;
+            var cursor=history.Open(history.StartTick,0);
+            var opening=cursor.Game.WatchReport(RidgeWatch.All);
+            var starts=new Dictionary<int,(int X,int Y,int End)>();
+            foreach(var u in opening.Units)
+            {
+                if(u.Kind!=Hull.Worker || u.State!=Work.Move || u.X==u.TargetX) continue;
+                Require(u.Speed>0,"Worker cannot advance.");
+                int dx=u.TargetX-u.X;
+                int steps=0;
+                for(long d=Math.Abs(dx)*Duel.Rate;d>0;d-=u.Speed) steps++;
+                if(u.Y!=u.TargetY || u.Orders.Length!=(duration-1)/steps || u.Orders.Length==0)
+                    throw new InvalidDataException("Missing queued worker return in restored opening.");
+                for(int i=0;i<u.Orders.Length;i++)
+                {
+                    var order=u.Orders[i];
+                    Require(order.Unit==u.Id && order.Action==Maneuver.March && order.Y==u.Y &&
+                        order.Flags==(OrderFlags.Append|OrderFlags.Direct) &&
+                        order.X==(i%2==0 ? u.X : u.TargetX),"Changed worker waypoint.");
+                }
+                starts.Add(u.Id,(u.X,u.Y,u.TargetX));
+            }
+            if(starts.Count==0) throw new InvalidDataException("No staged workers carried queued marches.");
+            var outbound=new HashSet<int>();
+            int next=0;
+            for(int tick=history.StartTick+1;tick<=history.EndTick;tick++)
+            {
+                // A new controller order must not masquerade as a return.
+                int limit=history.Position(tick,beforeOrders:true);
+                while(next<limit)
+                {
+                    var input=history.Inputs[next++];
+                    if(input.Origin==InputOrigin.Controller && input.Accepted) starts.Remove(input.Order.Unit);
+                }
+                cursor.Advance(tick,limit);
+                foreach(var u in cursor.Game.WatchReport(RidgeWatch.All).Units)
+                {
+                    if(!starts.TryGetValue(u.Id,out var start)) continue;
+                    if(u.X==start.End && u.Y==start.Y) outbound.Add(u.Id);
+                    if(u.X!=start.X || u.Y!=start.Y || !outbound.Contains(u.Id)) continue;
+                    Console.Error.WriteLine($"Verified queued worker {u.Id} reached both endpoints by tick {tick}.");
+                    return;
+                }
+            }
+            throw new InvalidDataException("No staged worker completed a queued return.");
+        }
+
         internal static void ActiveRosterChecks()
         {
             const int active=100,ticks=2;
+            // Exactly one millimetre per tick, two ticks per leg. The queue
+            // excludes the outbound order, including at its last legal slot.
+            const int last=2*(DirectiveCodec.QueueLimit+1);
+            Require(WatchReturnsAt(last)==DirectiveCodec.QueueLimit,"Lost the last worker waypoint.");
+            foreach(int invalid in new[]{3,last+1})
+                Require(WatchReturnsAt(invalid)==-1,"Accepted a missing or overlong worker queue.");
+            static int WatchReturnsAt(int steps)
+            {
+                try { return Duel.WatchReturns(2,Duel.Rate,steps); }
+                catch(ArgumentOutOfRangeException e) when(e.ParamName=="ticks") { return -1; }
+            }
             foreach(int participants in new[]{RidgeCapacity.PairedSeats,RidgeCapacity.Participants})
             {
                 static void Reject(int count,int seats,int duration,string parameter,bool crossfire=false)
@@ -506,10 +601,13 @@ namespace Crossing
                 Reject(active,participants,0,"ticks");
                 Reject(active,participants+1,ticks,"participants");
                 Reject(active,participants,ticks-1,"ticks",crossfire:true);
+                var shuttle=ActiveRoster(512,participants,Duel.Rate,shuttle:true);
+                RecordedMatch.Read(shuttle.Encode()).Verify();
                 var bytes=ActiveRoster(active,participants,ticks).Encode();
                 var history=RecordedMatch.Read(bytes);
                 history.Verify();
                 RejectRecording(()=>CheckCrossfire(history),"ordinary opening offered as automatic reacquisition");
+                RejectRecording(()=>CheckWorkerShuttle(history),"ordinary opening offered as queued worker returns");
                 if(participants==RidgeCapacity.PairedSeats) WatchDamageWindow(history,active,participants);
                 RejectRecording(()=>RecordedMatch.Decode(bytes),"staged Watch player import");
                 RejectRecording(()=>new RidgeWatch(history),"staged ordinary Watch");

@@ -20,6 +20,7 @@ BINDINGS = {
                                         'seat*Stride/duel.SeatCount'),
     'Crossing/Server/DuelHost.cs': ('bySeat=newPeer?[game.SeatCount];',),
     'Crossing/Tests/ActiveRosterChecks.cs': ('RidgeCapacity.MobilePerSeat(participants,RidgeCapacity.Default)',
+                                              '(ticks-1)/leg>DirectiveCodec.QueueLimit',
                                               'participants!=RidgeCapacity.PairedSeats&&participants!=RidgeCapacity.Participants'),
     'Crossing/Tests/ScenarioCommand.cs': ('RidgeMap.PairedDrawCount-1',),
     'Crossing/Tests/RoleHost.cs': ('start<RidgeMap.PairedDrawCount',),
