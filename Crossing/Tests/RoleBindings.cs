@@ -18,6 +18,8 @@ namespace Crossing
             SpecialistSettings();
             CheckDerivedRoles();
             CheckProfileReuse();
+            CheckInteractions();
+            CheckColdPresets();
 
             // The signed v11 positions, v13 limits and v14 maritime roles. A dash (-1)
             // means the actor has no such ability or uses fixed 19 m sight.
@@ -85,6 +87,98 @@ namespace Crossing
             Require(!RidgeScope.Supported(-1) && !RidgeScope.Renewable(RidgeConfig.Count) &&
                 !RidgeScope.Matches(int.MaxValue, Hull.Base, Side.FarShore), "Invalid role field accepted");
             Console.WriteLine("PASS Ridge 144 role fields, both factions, typed scope, v11-v16 catalogues and v1-v16 preset fingerprints");
+        }
+
+        // Other checks have already warmed the presets. A first read of
+        // a slot must not construct them with partially initialized keys.
+        // Load the same assembly with fresh static fields in this process.
+        private static void CheckColdPresets()
+        {
+            var cold=new System.Runtime.Loader.AssemblyLoadContext("cold rule slots",isCollectible:true);
+            try
+            {
+                var assembly=cold.LoadFromAssemblyPath(typeof(RidgeConfig).Assembly.Location);
+                var rules=assembly.GetType(typeof(RidgeConfig).FullName!,throwOnError:true)!;
+                var fog=rules.GetProperty(nameof(RidgeConfig.FogIndex),
+                    System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+                Require((int)fog.GetValue(null)! == GridField("fog"),"Cold fog binding");
+                foreach(string key in new[]{nameof(RidgeConfig.Default),nameof(RidgeConfig.Standard)})
+                {
+                    var preset=rules.GetProperty(key)!.GetValue(null);
+                    int ticks=(int)rules.GetProperty(nameof(RidgeConfig.GatherTicks))!.GetValue(preset)!;
+                    var basis=key==nameof(RidgeConfig.Default) ? RidgeConfig.Default : RidgeConfig.Standard;
+                    int expected=(basis[GridField("gatherTicks")]*basis[GridField("gatherPercent")]+50)/100;
+                    Require(ticks==expected,$"Cold {key} gathering terms were bound before the slots");
+                }
+            }
+            finally { cold.Unload(); }
+        }
+
+        // Matchup, protection and extraction terms must follow the exact
+        // snapshot quoted by Admin. Compare the small cross product here
+        // so live battle checks need only exercise representative hits.
+        private static void CheckInteractions()
+        {
+            var roles=Enum.GetValues<Hull>();
+            int[] damages={0,1,5,100};
+            var fields=new[]{"guardVsHeavy","heavyVsGuard","siege","guardVsBuilding",
+                "frontalGuard","flankExposure","coverGuard","gatherPercent","yieldPercent",
+                "gatherTicks","alloyLoad","rareLoad"}.Select(GridField).ToArray();
+            void Verify(RidgeConfig c)
+            {
+                int Value(string key)=>c[RidgeConfig.IndexOf(key)];
+                int Rounded(int basis,int percent)=>(int)Math.Round((decimal)basis*percent/100,
+                    MidpointRounding.AwayFromZero);
+                Require(c.GatherTicks==Rounded(Value("gatherTicks"),Value("gatherPercent")) &&
+                    c.Load(false)==Rounded(Value("alloyLoad"),Value("yieldPercent")) &&
+                    c.Load(true)==Rounded(Value("rareLoad"),Value("yieldPercent")),"Stale extraction terms");
+                foreach(var attacker in roles)
+                foreach(var target in roles)
+                {
+                    int pct=(attacker,target) switch
+                    {
+                        (Hull.Patrol,Hull.Heavy)=>Value("guardVsHeavy"),
+                        (Hull.Heavy,Hull.Patrol)=>Value("heavyVsGuard"),
+                        (Hull.Patrol,_) when RidgeDesigns.Building(target)=>Value("guardVsBuilding"),
+                        (Hull.Heavy,_) when RidgeDesigns.Building(target)=>Value("siege"),
+                        _=>100
+                    };
+                    // Zero damage, the one-point floor, half steps and
+                    // a full percentage unit distinguish all multipliers.
+                    foreach(int raw in damages)
+                    {
+                        int hit=raw==0 ? 0 : Math.Max(1,Rounded(raw,pct));
+                        if(c.Shot(attacker,target,raw)!=hit)
+                            throw new InvalidOperationException($"Shot {attacker} against {target} for {raw} in {c.Digest}");
+                    }
+                }
+                for(int sector=-1;sector<=1;sector++)
+                foreach(bool cover in new[]{false,true})
+                {
+                    int hit=100;
+                    if(cover) hit-=Value("coverGuard");
+                    if(sector==1) hit-=Value("frontalGuard");
+                    if(sector==-1) hit+=Value("flankExposure");
+                    Require(c.ProtectionPercent(sector,cover)==Math.Max(0,hit),"Stale directional protection");
+                }
+            }
+            Verify(RidgeConfig.Default);
+            Verify(RidgeConfig.Standard);
+            var low=Preset(fields.Select(i=>(i,RidgeConfig.Setting(i).Min)).ToArray());
+            Verify(low);
+            var rules=low;
+            foreach(int i in fields.Concat(fields.Reverse()))
+            {
+                var setting=RidgeConfig.Setting(i);
+                Require(!rules.TrySet(i,setting.Max+1,out var rejected) && ReferenceEquals(rejected,rules),
+                    "Rejected interaction edit changed rules");
+                int value=rules[i]==setting.Min ? setting.Max : setting.Min;
+                Require(rules.TrySet(i,value,out var edited),"Legal interaction edit was rejected");
+                Verify(edited);
+                rules=edited;
+            }
+            Require(low.Equals(rules),"Interaction edits did not reverse");
+            Verify(low);
         }
 
         private static void CheckProfileReuse()

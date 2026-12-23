@@ -101,10 +101,6 @@ namespace Crossing
             var p=RidgeFeature.Point(map,edge,x,y);
             return (long)dx*(p.X-x)+(long)dy*(p.Y-y)>0;
         }
-        internal static int DamagePercent(RidgeConfig cfg,int sector,bool covered) =>
-            Math.Max(0,100 + (sector>0 ? -cfg.FrontalGuard : sector<0 ? cfg.FlankExposure : 0)
-                - (covered ? cfg.CoverGuard : 0));
-
         // This describes the current bearing of one visible weapon, never
         // the inferred origin of a previous or redacted impact.
         public static (int Source,int Sector,bool Covered,int Percent) Incoming(DuelView v,Contact target)
@@ -126,7 +122,7 @@ namespace Crossing
                 int edge=Edge(target);
                 bool covered=CrossesEdge(v.Layout,edge,x,y,dx,dy) && Edge(source)!=edge ||
                     RidgeActions.DeployedCover(v,target);
-                return (source.Id,sector,covered,DamagePercent(v.Config,sector,covered));
+                return (source.Id,sector,covered,v.Config.ProtectionPercent(sector,covered));
             }
             return default;
         }
@@ -465,7 +461,7 @@ namespace Crossing
             int sector=target.Kind==Hull.Heavy?RidgeTactics.Sector(target.FaceX,target.FaceY,dx,dy):0;
             int id=Fringe(target);
             bool covered=RidgeTactics.CrossesEdge(layout,id,x,y,dx,dy) && Fringe(source)!=id || DeployedCover(target);
-            int pct=RidgeTactics.DamagePercent(Config,sector,covered);
+            int pct=Config.ProtectionPercent(sector,covered);
             return Math.Max(1,(raw*pct+50)/100);
         }
         private bool SiteReach(Unit u,int id,int range)

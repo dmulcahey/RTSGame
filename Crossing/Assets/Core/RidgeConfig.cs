@@ -386,10 +386,6 @@ namespace Crossing
         // v17 widens the ranges for text presets and startup arguments.
         // The fixed field layout and the hash of existing rules stay at v16.
         public const int WorldVersion = 17;
-        public static RidgeConfig Default { get; } =
-            new RidgeConfig(Array.ConvertAll(settings, s => s.Initial));
-        public static RidgeConfig Standard { get; } =
-            new RidgeConfig(Array.ConvertAll(worldSettings, s => s.Initial));
         public static RidgeSetting Setting(int index) => settings[index];
         public static RidgeSetting WorldSetting(int index) => worldSettings[index];
 
@@ -398,6 +394,20 @@ namespace Crossing
         // cannot change which setting a reader uses. The catalogue remains
         // the sole owner of serialization order, limits and initial values.
         private static readonly Dictionary<string,int> byKey = BindKeys();
+        // A first read of Slot.Fog can itself initialize byKey. Construct
+        // presets only on demand, after the catalogue has been bound.
+        private static class Presets
+        {
+            internal static readonly RidgeConfig Default,Standard;
+            static Presets()
+            {
+                Default=new RidgeConfig(Array.ConvertAll(settings,s=>s.Initial));
+                Standard=new RidgeConfig(Array.ConvertAll(worldSettings,s=>s.Initial));
+            }
+        }
+        public static RidgeConfig Default => Presets.Default;
+        public static RidgeConfig Standard => Presets.Standard;
+
         private static Dictionary<string,int> BindKeys()
         {
             var indices = new Dictionary<string,int>(settings.Length, StringComparer.Ordinal);
@@ -716,14 +726,68 @@ namespace Crossing
         public bool CanTrain(Hull works, Hull kind) => RidgeEconomy.CanTrain(works, kind) &&
             (kind != Hull.Heavy || !HeavyYard || works == Hull.Depot);
 
+        // Only two attackers have counterplay modifiers. Bind targets to
+        // catalogue positions once. Every shot reads its own snapshot, so a
+        // live rules edit never leaves a stale multiplier on an actor.
+        private static class Counters
+        {
+            private static readonly (int Patrol,int Heavy)[] slots=new (int,int)[RoleCount];
+
+            static Counters()
+            {
+                for(int i=0;i<slots.Length;i++)
+                {
+                    var role=(Hull)i;
+                    bool mobile=RidgeStats.Mobile(role);
+                    slots[i]=(role==Hull.Heavy ? Slot.GuardVsHeavy : mobile ? -1 : Slot.GuardVsBuilding,
+                        role==Hull.Patrol ? Slot.HeavyVsGuard : mobile ? -1 : Slot.Siege);
+                }
+            }
+
+            internal static int Index(Hull attacker,Hull target)
+            {
+                if((int)target>=slots.Length) throw new ArgumentOutOfRangeException(nameof(target));
+                return attacker==Hull.Patrol ? slots[(int)target].Patrol : slots[(int)target].Heavy;
+            }
+        }
+
         public int Shot(Hull attacker, Hull target, int damage)
         {
-            int multiplier = attacker == Hull.Patrol && target == Hull.Heavy ? values[Slot.GuardVsHeavy] :
-                attacker == Hull.Heavy && target == Hull.Patrol ? values[Slot.HeavyVsGuard] :
-                attacker == Hull.Heavy && !RidgeStats.Mobile(target) ? values[Slot.Siege] :
-                attacker == Hull.Patrol && !RidgeStats.Mobile(target) ? values[Slot.GuardVsBuilding] : 100;
-            return damage == 0 ? 0 : Math.Max(1, Scale(damage, multiplier));
+            int index=attacker is Hull.Patrol or Hull.Heavy ? Counters.Index(attacker,target) : -1;
+            return damage==0 ? 0 : Math.Max(1,index<0 ? damage : Scale(damage,values[index]));
         }
+
+        // Keep the six independent percentages and three extraction
+        // quantities inline. Bind them once with the validated snapshot.
+        // Sector, current cover, cargo and veteran damage remain live.
+        private readonly struct FieldTerms
+        {
+            internal readonly int Gather,Alloy,Rare;
+            private readonly (int Front,int Side,int Rear) exposed,covered;
+
+            internal FieldTerms(RidgeConfig rules)
+            {
+                Gather=Scale(rules[Slot.GatherTicks],rules.GatherPercent);
+                Alloy=Scale(rules[Slot.AlloyLoad],rules.YieldPercent);
+                Rare=Scale(rules[Slot.RareLoad],rules.YieldPercent);
+                (int,int,int) Protection(int reduction)
+                {
+                    int side=100-reduction;
+                    return (Math.Max(0,side-rules.FrontalGuard),Math.Max(0,side),
+                        Math.Max(0,side+rules.FlankExposure));
+                }
+                exposed=Protection(0);
+                covered=Protection(rules.CoverGuard);
+            }
+
+            internal int Percent(int sector,bool cover)
+            {
+                ref readonly var row=ref (cover ? ref covered : ref exposed);
+                return sector>0 ? row.Front : sector<0 ? row.Rear : row.Side;
+            }
+        }
+        private readonly FieldTerms fieldTerms;
+        internal int ProtectionPercent(int sector,bool covered)=>fieldTerms.Percent(sector,covered);
 
         public string Name => Equals(Standard) ? "Standard" : Equals(Default) ? "Classic" : "Custom";
         public int PresetVersion { get; }
@@ -733,6 +797,7 @@ namespace Crossing
         private RidgeConfig(int[] snapshot,RidgeConfig? source=null,Hull? changed=null)
         {
             values = snapshot;
+            fieldTerms=new FieldTerms(this);
             // A single setting edit or a future quote changes at most one
             // role when the shared multipliers are unchanged. Never link
             // snapshots into a chain or mutate a previous profile.
@@ -1105,8 +1170,8 @@ namespace Crossing
         public int Price(Hull kind) => Profile(kind).Price;
         public int RareCost(Hull kind) => (int)kind<RoleCount ? Profile(kind).Rare : 0;
         public int Duration(Hull kind) => Profile(kind).Duration;
-        public int GatherTicks => Scale(values[Slot.GatherTicks], GatherPercent);
-        public int Load(bool rare) => Scale(rare ? values[Slot.RareLoad] : values[Slot.AlloyLoad], YieldPercent);
+        public int GatherTicks => fieldTerms.Gather;
+        public int Load(bool rare) => rare ? fieldTerms.Rare : fieldTerms.Alloy;
         public int Deposit(int siteId) => (uint)siteId < Slot.Deposits.Length
             ? values[Slot.Deposits[siteId]] : throw new ArgumentOutOfRangeException(nameof(siteId));
 
