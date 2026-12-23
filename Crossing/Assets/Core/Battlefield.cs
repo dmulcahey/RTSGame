@@ -627,7 +627,14 @@ namespace Crossing
             if(prime==null)
             {
                 if (Free(x,y,tx,ty)) return route;
-                if ((oriented!=null || piers!=null) && !Free(tx,ty,tx,ty)) return null;
+                if(oriented!=null || piers!=null)
+                {
+                    bool? prior=batch?.GoalClear;
+                    batch?.Clearance(true,prior.HasValue);
+                    bool clear=prior ?? Free(tx,ty,tx,ty);
+                    if(batch!=null) batch.GoalClear=clear;
+                    if(!clear) return null;
+                }
             }
 
             // Only static tests between known map corners are cacheable.
@@ -648,6 +655,15 @@ namespace Crossing
             bool traffic=false;
             bool Edge(int a,int b,double ax,double ay,int bx,int by)
             {
+                if(batch!=null && a>=0 && b<0 && bx==tx && by==ty)
+                {
+                    bool? prior=batch.Approach(a);
+                    batch.Clearance(false,prior.HasValue);
+                    if(prior.HasValue) return prior.Value;
+                    bool clear=Free(ax,ay,bx,by);
+                    batch.RememberApproach(a,clear);
+                    return clear;
+                }
                 if(a<0 || b<0) return Free(ax,ay,bx,by);
                 if(frozen!=null) return frozen.AllowsShared(oriented!,index,a,b,ax,ay,bx,by);
                 return cache!.Allows(game,oriented!,index,a,b,ax,ay,bx,by) &&

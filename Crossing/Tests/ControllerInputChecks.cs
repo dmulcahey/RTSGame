@@ -490,7 +490,11 @@ namespace Crossing
                 Require(work.Batches>0 && work.Hints>work.Batches && work.Revisions>0 && routes.Used>0 &&
                     serial.CheckScoutScratch(true).Batches==0 && serial.PreparedMarchWork.Used==0,
                     "Missing scout batch, route consumption, revision or serial control");
-                Console.WriteLine($"Scout batches={work.Batches} hints={work.Hints} revised={work.Revisions} used={routes.Used}");
+                Require(routes.PreparedFits>0 && routes.GoalHits>0 && routes.ApproachHits>0,
+                    "Live scout orders did not consume shared destination and directed corner clearance");
+                Console.WriteLine($"Scout batches={work.Batches} hints={work.Hints} revised={work.Revisions} used={routes.Used} "+
+                    $"endpoints={routes.EndpointTests}/{routes.EndpointHits} preparedFits={routes.PreparedFits} goals={routes.GoalTests}/{routes.GoalHits} "+
+                    $"approaches={routes.ApproachTests}/{routes.ApproachHits}");
                 var history=log.Capture();
                 history.Verify();
                 reference.Capture().Verify();

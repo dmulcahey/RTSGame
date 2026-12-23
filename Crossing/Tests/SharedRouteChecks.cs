@@ -12,6 +12,136 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        // Staged reports isolate the group key. Production scale changes
+        // rebuild the match. Never mutate the live scale to emulate an edit.
+        internal static void MarchRevisions()
+        {
+            var survey=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
+            var basis=survey.Scale;
+            var worker=basis.For(Side.FarShore,Hull.Worker);
+            int wall=basis.Wall(Hull.Worker);
+            var wide=basis.With(new RidgeScaleEdit(worker.Key,width:3*wall));
+            Require(wide.Wall(Hull.Worker)>wall+1,"Edited profile did not widen the passage test");
+            // Reuse the same reader across rebuilds so an unchanged
+            // coordinate cannot mask a missing profile or passage key.
+            var endpoint=new RidgeConvoy.Endpoint();
+            foreach(var profile in new[]{basis,wide,basis})
+            {
+                var game=CapacityGame(CapacityRules(("fog",1)),survey:survey.WithScale(profile));
+                CapacityStart(game);
+                var map=game.View(0).Layout;
+                int y=map.MainY, gap=profile.Gap(Hull.Worker,Hull.Worker);
+                int first=game.StageScaleActor(0,Hull.Worker,(OriginX-Bank-2*gap,y));
+                int second=game.StageScaleActor(0,Hull.Worker,(OriginX-Bank-3*gap,y));
+                int x=OriginX+Bank+2*gap;
+                int edge=OriginX+map.Margin-wall-1;
+                Require(endpoint.Fits(map,Hull.Worker,edge,y,out bool warm)==(profile==basis) && !warm &&
+                    endpoint.Fits(map,Hull.Worker,edge,y,out warm)==(profile==basis) && warm,
+                    "Changed profile reused an endpoint or bypassed a warm answer");
+                game.CheckMarchSurface(first,second,x,y,edge,profile==basis);
+            }
+        }
+
+        // The desk emits individual exact commands. The server rechecks
+        // the destination on its own report, without trusting the preview.
+        internal static void BridgeMarch()
+        {
+            const int seed=68231,span=1;
+            var survey=RidgeMap.Generate(seed,false).WithFrontier(true,true).WithWilds();
+            var game=CapacityGame(CapacityRules(("fog",1)),solo:false,survey:survey);
+            using var history=Scenario.Record(game,seed:seed,watch:true);
+            var entry=game.View(0);
+            var ids=entry.Units.Where(c=>c.Seat==0 && c.Kind==Hull.Patrol).Take(2).Select(c=>c.Id).ToArray();
+            var map=entry.Layout;
+            var west=map.BridgeAnchor(span,0);
+            var east=map.BridgeAnchor(span,1);
+            int victim=Own(game,1,Hull.Worker).Id;
+            int gap=map.Scale.Gap(Hull.Patrol,Hull.Patrol),goal=east.X+gap;
+            void Place(int seat,int id,int x,int y)
+            {
+                Require(RidgeHomestead.CanPlaceCrew(game.View(seat),id,x,y),"Invalid bridge deployment");
+                Scenario.Order(game,seat,new Directive(Maneuver.FoundHome,id,x,y,flags:OrderFlags.Exact));
+            }
+            Require(ids.Length==2 && map.FreeSpans && map.Open(span),"Missing bridge or patrol pair");
+            Place(0,ids[0],west.X-gap,west.Y-gap);
+            Place(0,ids[1],west.X-gap,west.Y+gap);
+            Place(1,victim,goal+game.Config.Reach(Hull.Patrol)+gap,east.Y);
+            CapacityStart(game);
+            var start=game.View(0);
+            Require(game.BothReady && start.ReportedContact(victim)==null &&
+                !game.Apply(0,new Directive(Maneuver.Attack,ids[0],victim)),"Unseen bridge target accepted");
+
+            var host=new DuelHost.Commands();
+            var pending=ids.Select(id=>start.ReportedContact(id)!).OrderBy(u=>u.Id).ToList();
+            bool Send(Directive order)
+            {
+                var exact=new Directive(order.Action,order.Unit,order.X,order.Y,flags:OrderFlags.Exact);
+                using var frame=new System.IO.MemoryStream();
+                using var writer=new System.IO.BinaryWriter(frame);
+                DuelTransport.WriteCommand(writer,ArmyEpoch,host.Received+1,exact);
+                frame.Position=0;
+                using var reader=new System.IO.BinaryReader(frame);
+                var message=DuelTransport.ReadCommand(reader);
+                return message.Epoch==ArmyEpoch && message.Next==null &&
+                    host.Decide(game,0,message.Sequence,message.Order,out bool changed,out var decision) &&
+                    changed && decision.Stage==RidgeOrderStage.Accepted;
+            }
+            var prior=game.PreparedMarchWork;
+            Require(RidgeFormation.WriteExact(start.Layout,pending,goal,east.Y,false,Send)==ids.Length,
+                "Host lost an exact bridge command");
+            var work=game.PreparedMarchWork;
+            Require(work.EndpointTests-prior.EndpointTests==1 && work.EndpointHits-prior.EndpointHits==ids.Length-1 &&
+                ids.All(id=>game.DeliveredTurns(id).SequenceEqual(new[]{(goal,east.Y)})),
+                "Compatible bridge orders repeated endpoint clearance or changed the straight crossing");
+            game.CheckBridgeStep(ids);
+            Require(ids.All(id=>Actor(game,0,id).X>start.ReportedContact(id)!.X),"Shared crossing never moved");
+
+            // Give the patrols distinct arrival points before they
+            // converge. Use the production formation and host decision path.
+            var moving=game.View(0);
+            var formation=RidgeFormation.Prepare(moving,ids.Select(id=>moving.ReportedContact(id)!).ToArray(),
+                goal,east.Y,RidgeFormation.DefaultPitch);
+            var slots=formation.Assigned.Select(slot=>new Directive(Maneuver.March,slot.Id,slot.X,slot.Y)).ToArray();
+            Require(slots.Length==ids.Length && slots.All(order=>
+                host.Decide(game,0,host.Received+1,order,out bool changed,out _) && changed),
+                "Bridge formation lost a member");
+            var publish=game.LivePublisher();
+            var held=publish(0);
+            var initial=held.View(0);
+            var packet=SeatPacket(initial);
+            var delayed=SeatPacket(game.WatchReport(1));
+            Require(initial.ReportedContact(victim)==null && slots.All(o=>o.X>east.X &&
+                initial.ReportedContact(o.Unit) is {HasOwnerFacts:true} u && (u.TargetX,u.TargetY)==(o.X,o.Y)),
+                "Hidden target disclosed or assigned bridge slot lost");
+            int budget=slots.Max(o=>TravelTicks(game,0,o.Unit,(o.X,o.Y)))+Rate;
+            Until(game,budget,()=>ids.All(id=>{var u=Actor(game,0,id);return map.OnFailedSection(span,u.X,u.Y);}),
+                "Both patrols on the same bridge");
+            Until(game,budget,()=>slots.All(o=>At(Actor(game,0,o.Unit),(o.X,o.Y))),"Both patrols on the far bank");
+            Require(game.View(0).ReportedContact(victim) is {HasOwnerFacts:false},"Missing lawful bridge contact");
+            foreach(var id in ids) Order(game,0,Maneuver.Attack,id,victim);
+            game.CheckBridgeStep(ids);
+            Require(slots.All(o=>Actor(game,0,o.Unit) is {State:Work.Attack} u && u.AttackId==victim && u.X>o.X),
+                "Pursuit did not rebook and move both patrols");
+            Until(game,budget,()=>
+            {
+                var events=game.View(0).Events;
+                return ids.All(id=>events.Any(e=>e.Source==id && e.Target==victim && e.Damage>0));
+            },"Damaging fire from each crossing patrol");
+
+            var fresh=publish(0);
+            var report=fresh.View(0);
+            Require(fresh.Number==held.Number+1 && held.Materialized==1 && held.View(0)==initial &&
+                SeatPacket(initial).SequenceEqual(packet) && SeatPacket(held.View(1)).SequenceEqual(delayed) &&
+                SeatPacket(report).SequenceEqual(SeatPacket(game.WatchReport(0))) &&
+                ids.All(id=>report.Events.Any(e=>e.Source==id && e.Target==victim && e.Damage>0)),
+                "Fresh fire missing or held bridge knowledge changed");
+            var replay=CapacityReplay(history,game);
+            for(int seat=0;seat<game.SeatCount;seat++)
+                Require(SeatPacket(fresh.View(seat)).SequenceEqual(SeatPacket(replay.WatchReport(seat))),
+                    $"Bridge replay changed private seat {seat}");
+            Console.WriteLine($"PASS bridge patrols={ids.Length} endpointTests={work.EndpointTests-prior.EndpointTests} hits={work.EndpointHits-prior.EndpointHits} fireTick={game.Tick}");
+        }
+
         internal static void PreparedMarchOrders()
         {
             // The geometric plan owns no clock. Actual movement must see
@@ -107,6 +237,21 @@ namespace Crossing
 
     public sealed partial class Duel
     {
+
+        internal void CheckBridgeStep(int[] group)
+        {
+            int first=(Tick+1)%units.Count;
+            var expected=units.Skip(first).Concat(units.Take(first)).Select(u=>u.Id).Where(group.Contains).ToArray();
+            Require(TravelTrace.Owner==null && expected.Length==group.Length,"Invalid bridge travel trace");
+            var visits=new List<int>();
+            TravelTrace.Owner=this;
+            TravelTrace.Visits=visits;
+            try { Step(); }
+            finally { TravelTrace.Owner=null; TravelTrace.Visits=null; }
+            Require(visits.Select(i=>units[i].Id).Where(group.Contains).SequenceEqual(expected),
+                $"Bridge group did not travel in rotating roster order on tick {Tick}");
+        }
+
         internal sealed partial class RouteBatch
         {
             internal Action<int>? OnGroup;
@@ -128,6 +273,62 @@ namespace Crossing
             using var lease=new Battlefield.RouteStorage.Lease(Navigation);
             return Battlefield.MarchGraph(this,map,map.ConvoyWalls(Hull.Worker),tx,ty,
                 new RouteBatch.Lane())?.Prepared ?? 0;
+        }
+
+        internal void CheckMarchSurface(int first,int second,int x,int y,int edge,bool fits)
+        {
+            var saved=reports[0];
+            var open=TravelFor(0);
+            var closed=open.WithPassages(0);
+            var endpoint=new RidgeConvoy.Endpoint();
+            foreach(var map in new[]{open,closed,open})
+                Require(endpoint.Fits(map,Hull.Worker,OriginX,y,out bool warm)==(map==open) && !warm,
+                    "Changed crossing reused another deck's endpoint");
+            var pair=new[]{first,second};
+            void Check(RidgeMap layer,int goal,bool accepted,bool restored=false)
+            {
+                reports[0]=layer;
+                var orders=pair.Select(id=>new Directive(Maneuver.March,id,goal,y,flags:OrderFlags.Direct)).ToArray();
+                var expected=pair.Select(id=>FieldRoute(Find(id)!,goal,y,layer)).ToArray();
+                Require(expected.All(path=>(path!=null)==accepted),$"Unexpected exact route at {goal}, openings {layer.OpenMask}, wall {Scale.Wall(Hull.Worker)}");
+                var prior=PreparedMarchWork;
+                BeginPreparedMarch(0,orders);
+                try
+                {
+                    for(int i=0;i<pair.Length;i++)
+                    {
+                        Require(Apply(0,orders[i])==accepted && (!accepted ||
+                            DeliveredTurns(pair[i]).SequenceEqual(expected[i]!)),"Wrong turns after changing a passage or profile");
+                    }
+                    var work=PreparedMarchWork;
+                    // A closed bridge denies a valid destination during
+                    // installation. A hull crossing the map boundary fails
+                    // the earlier destination check before installation.
+                    int installs=goal==edge && !fits ? 0 : pair.Length;
+                    Require(work.Groups==prior.Groups+1 && work.Prepared==prior.Prepared+pair.Length &&
+                        work.Used==prior.Used+installs && work.Stale==prior.Stale &&
+                        work.EndpointTests-prior.EndpointTests+work.GoalTests-prior.GoalTests==(restored ? 0 : 1) &&
+                        work.PreparedFits-prior.PreparedFits+work.EndpointHits-prior.EndpointHits+
+                            work.EndpointTests-prior.EndpointTests==pair.Length &&
+                        (accepted || work.NoPath==prior.NoPath+pair.Length &&
+                            work.GoalTests==prior.GoalTests+1 && work.GoalHits==prior.GoalHits+1),
+                        $"March goal {goal} mask={layer.OpenMask} wall={Scale.Wall(Hull.Worker)} " +
+                        $"used={work.Used-prior.Used} tests={work.GoalTests-prior.GoalTests} hits={work.GoalHits-prior.GoalHits}");
+                }
+                finally { EndPreparedMarch(); }
+                if(accepted) foreach(int id in pair)
+                    Require(Apply(0,new Directive(Maneuver.Stop,id)),"Reset changed passage order");
+            }
+            try
+            {
+                Check(open,x,true);
+                Check(closed,x,false);
+                // The blocked plan supplied its own endpoint proof. It
+                // did not evict the previous immutable open-layer answer.
+                Check(open,x,true,restored:true);
+                Check(open,edge,fits);
+            }
+            finally { reports[0]=saved; }
         }
 
         internal void CheckRouteLease(Directive[] orders)
@@ -382,9 +583,11 @@ internal static class SharedRouteChecks
             Sectors(map);
             Invalidation(map);
             Passages();
+            DuelChecks.BridgeMarch();
             Scenario.Isolated(()=>OwnedRoutes(map));
             Scenario.Isolated(DuelChecks.PreparedMarchOrders);
             Scenario.Isolated(MarchGroups);
+            Scenario.Isolated(DuelChecks.MarchRevisions);
             Scenario.Isolated(DuelChecks.OwnedSkimmerRoute);
             DuelChecks.BerthOrders();
         }
@@ -538,6 +741,21 @@ internal static class SharedRouteChecks
         var lease=new Duel.GridAllocator();
         using(game.OwnActorColumns(lease))
         {
+            // A retained blocked edge must not survive a new group,
+            // including a reused worker after a failed dispatch.
+            var probe=new Duel.RouteBatch.Lane();
+            probe.ReserveApproaches(game);
+            int last=Battlefield.CornerRows.Limit-1;
+            probe.BeginGroup();
+            probe.RememberApproach(0,false);
+            probe.RememberApproach(last,true);
+            Require(probe.Approach(0)==false && probe.Approach(last)==true,"Lost packed approach boundary");
+            probe.RememberApproach(last+1,true);
+            Require(probe.Approach(last+1)==null && probe.Approach(0)==false,"Approach overflow aliased a valid row");
+            probe.BeginGroup();
+            probe.RememberApproach(1,true);
+            Require(probe.Approach(0)==null && probe.Approach(last)==null && probe.Approach(1)==true,
+                "Retained a prior group's answer after recycled or untouched word");
             var batch=game.Navigation.Marches;
             bool eligible=Environment.ProcessorCount>1 && !game.CandidateKernel.Serial;
             void Compare(int workers,bool reverse=false,bool retry=false)
@@ -559,6 +777,13 @@ internal static class SharedRouteChecks
                     var delta=(Guides:work.Guides-before.Guides,Guided:work.Guided-before.Guided,
                         Rows:work.ReverseRows-before.ReverseRows,Scans:work.Scans-before.Scans,
                         Turns:work.Turns-before.Turns,NoPath:work.NoPath-before.NoPath);
+                    long goals=work.GoalTests-before.GoalTests,hits=work.GoalHits-before.GoalHits;
+                    long edges=work.ApproachTests-before.ApproachTests,reused=work.ApproachHits-before.ApproachHits;
+                    Require(goals==groups && hits==count-groups-(work.Aliases-before.Aliases) &&
+                        edges>0 && reused>0,
+                        $"Expected one clearance per group and shared approaches, got {goals}+{hits} goals and {edges}+{reused} edges");
+                    if(workers==1)
+                        Console.WriteLine($"Serial clearance tests/hits goals={goals}/{hits} approaches={edges}/{reused}");
                     long least=Battlefield.SmallGraph+1;
                     Require(delta.Guides==2 && delta.Guided>=delta.Guides &&
                         delta.Rows>=delta.Guides*least*least && delta.Rows==delta.Guides*nodes*nodes &&
@@ -630,8 +855,11 @@ internal static class SharedRouteChecks
                 }
                 catch(InvalidOperationException e) when(e.Message=="Retry refused") { }
                 finally { batch.OnGroup=null; }
-                Require(!batch.Install(game,orders[0].Unit,orders[0].X,orders[0].Y,out _),
-                    "A failed group left a published range");
+                long used=game.PreparedMarchWork.Used;
+                Require(game.Apply(1,new Directive(Maneuver.Stop,orders[0].Unit)) &&
+                    game.Apply(1,orders[0]) && game.PreparedMarchWork.Used==used &&
+                    game.DeliveredTurns(orders[0].Unit).SequenceEqual(expected[0]!),
+                    "A failed group left a published range on the command path");
                 Compare(2);
             }
             game.BeginPreparedMarch(1,orders);

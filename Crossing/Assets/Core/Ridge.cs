@@ -65,7 +65,7 @@ namespace Crossing
             if (RidgeStats.Marine(u.Kind)) return SeaRoute(u,x,y);
             var known = TravelFor(u.Seat);
             if (u.Speed <= 0 || !known.Contains(x,y) ||
-                !(known.WorldScale && RidgeConvoy.Large(u.Kind)) && !RidgeConvoy.Fits(known,u.Kind,x,y))
+                !(known.WorldScale && RidgeConvoy.Large(u.Kind)) && !DestinationFits(known,u,x,y))
                 return RouteResult(u,RidgeRouteSignal.DestinationInvalid,false);
             if (u.TargetX == x && u.TargetY == y && (u.Path?.Count > 0 || Distance2(u, x, y) < .000001))
                 return RouteResult(u,RidgeRouteSignal.Cached,true);
@@ -82,6 +82,26 @@ namespace Crossing
             return RouteResult(u,RidgeRouteSignal.Planned,true);
         }
 
+        private bool DestinationFits(RidgeMap known,Unit actor,int x,int y)
+        {
+            var kind=actor.Kind;
+            if(!known.WorldScale || Phase!=RidgePhase.Command) return RidgeConvoy.Fits(known,kind,x,y);
+            var batch=Navigation.Marches;
+            if(batch.PreparedFit(known,actor.Seat,kind,x,y) is bool prepared)
+            {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                batch.Work.PreparedFits++;
+#endif
+                return prepared;
+            }
+            bool clear=batch.Destination.Fits(known,kind,x,y,out bool reused);
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+            if(reused) batch.Work.EndpointHits++;
+            else batch.Work.EndpointTests++;
+#endif
+            return clear;
+        }
+
         // Hints can be missing, stale or refused. Only the normal command
         // path owns validation, application, observations and recording.
         internal void BeginPreparedMarch(int seat,ReadOnlySpan<Directive> hints) =>
@@ -91,6 +111,8 @@ namespace Crossing
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
         public struct MarchWork
         {
+            public long EndpointTests,EndpointHits,PreparedFits;
+            public long GoalTests,GoalHits,ApproachTests,ApproachHits;
             public long Hints,Groups,Prepared,Guides,Guided,Scans,ReverseRows,Turns,Used,Stale;
             // Prepared includes negative answers. NoPath is the subset
             // with zero turns, distinct from an unprepared overflow.
@@ -105,11 +127,13 @@ namespace Crossing
         // Only the issuer reads the completed cut, in original command order.
         internal sealed partial class RouteBatch
         {
+            internal RidgeConvoy.Endpoint Destination;
             private enum Plan : byte { Pending, Serial, Joined }
             private struct Request
             {
                 internal int Slot,X,Y,Next,GroupSize,Offset,Count;
                 internal Plan Preparation;
+                internal sbyte Endpoint;
                 internal ulong Generation;
                 internal Hull Kind;
                 internal OrderFlags Flags;
@@ -145,11 +169,51 @@ namespace Crossing
                 internal readonly RouteColumn<double> Distance=new();
                 internal readonly RouteColumn<ushort> Portals=new();
 
+                // One group fixes the ordered clearance layer and destination.
+                // Only directed corner -> goal tests are reusable. The start
+                // and any corner without a stable graph row stay exact.
+                // Two bits per corner, 16 corners per word. A single mask
+                // covers the current table. Larger graphs use exact tests
+                // outside the mask instead of wrapping the shift count.
+                private const int ApproachWords=sizeof(ulong)*8;
+                private readonly RouteColumn<uint> approaches=new(bits:true);
+                private ulong initialized;
+                internal bool? GoalClear;
+
+                internal void ReserveApproaches(Duel game) =>
+                    approaches.Reserve(game,Math.Min(ApproachWords,(Battlefield.CornerRows.Limit+15)/16));
+
+                internal void BeginGroup()
+                {
+                    initialized=0;
+                    GoalClear=null;
+                }
+
+                internal bool? Approach(int row)
+                {
+                    int word=row>>4;
+                    if(word>=ApproachWords || (initialized&(1UL<<word))==0) return null;
+                    uint code=(approaches.Span[word]>>((row&15)*2))&3;
+                    return code==0 ? null : code==1;
+                }
+
+                internal void RememberApproach(int row,bool clear)
+                {
+                    int word=row>>4;
+                    if(word>=ApproachWords) return;
+                    ulong bit=1UL<<word;
+                    uint code=(clear ? 1u : 2u)<<((row&15)*2);
+                    ref uint entry=ref approaches.Span[word];
+                    entry=(initialized&bit)==0 ? code : entry|code;
+                    initialized|=bit;
+                }
+
                 internal void Bind(Duel game,Battlefield.CornerRows graph)
                 {
                     // Grow each lane by complete membership words. Small
                     // differences between seat surveys stay in one bucket.
                     int words=(graph.Prepared+31)>>5,n=words*32;
+                    ReserveApproaches(game);
                     Search.Reserve(game,n);
                     Closed.Reserve(game,words);
                     Distance.Reserve(game,n);
@@ -170,6 +234,14 @@ namespace Crossing
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 internal MarchWork Work;
 #endif
+                internal void Clearance(bool goal,bool hit)
+                {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    if(goal) { if(hit) Work.GoalHits++; else Work.GoalTests++; }
+                    else { if(hit) Work.ApproachHits++; else Work.ApproachTests++; }
+#endif
+                }
+
                 internal void Guided(bool built,int nodes)
                 {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
@@ -191,6 +263,10 @@ namespace Crossing
             {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 var work=lane.Work;
+                Work.GoalTests+=work.GoalTests;
+                Work.GoalHits+=work.GoalHits;
+                Work.ApproachTests+=work.ApproachTests;
+                Work.ApproachHits+=work.ApproachHits;
                 Work.Groups+=work.Groups;
                 Work.Prepared+=work.Prepared;
                 Work.Guides+=work.Guides;
@@ -325,6 +401,8 @@ namespace Crossing
             {
                 var rows=requests.Span;
                 int wall=geometry.HalfX;
+                if(writer!=null) lane.ReserveApproaches(writer);
+                lane.BeginGroup();
                 lane.Remaining=rows[head].GroupSize;
                 lane.Forward=lane.Samples=0;
                 if(writer==null)
@@ -410,6 +488,19 @@ namespace Crossing
                     int k=0;
                     foreach(var p in path) dst[k++]=p;
                 }
+                // A straight route need never have tested the point
+                // independently. In that case leave the answer unknown.
+                rows[head].Endpoint=lane.GoalClear switch { true=>(sbyte)1,false=>(sbyte)-1,_=>(sbyte)0 };
+            }
+
+            // Only the point on this exact authorized layer is shared.
+            // Install still validates the entire actor, path and warning cut.
+            internal bool? PreparedFit(RidgeMap known,int owner,Hull kind,int x,int y)
+            {
+                if(!ready || owner!=seat || known!=layer ||
+                    !groups.TryGetValue((x,y,known.Scale.Wall(kind)),out int head)) return null;
+                int answer=requests[head].Endpoint;
+                return answer==0 ? null : answer>0;
             }
 
             internal void Begin(Duel game,int owner,ReadOnlySpan<Directive> hints)

@@ -49,6 +49,28 @@ namespace Crossing
                 : site.ToWorld(along * hx,-sign * (hy + distance));
         }
 
+        // Single-writer cache for adjacent land orders. The immutable
+        // clearance layer belongs to one authorized survey and resolved
+        // hull extent. Never infer reachability or occupancy from a fit.
+        internal struct Endpoint
+        {
+            private RidgeMap.ClearanceLayer? layer;
+            private int x,y;
+            private bool clear;
+
+            internal bool Fits(RidgeMap map,Hull kind,int tx,int ty,out bool reused)
+            {
+                var current=map.ConvoyWalls(kind);
+                reused=current==layer && tx==x && ty==y;
+                if(!reused)
+                {
+                    bool result=RidgeConvoy.Fits(map,kind,tx,ty);
+                    layer=current; x=tx; y=ty; clear=result;
+                }
+                return clear;
+            }
+        }
+
         public static bool Fits(RidgeMap map, Hull kind, int x, int y) =>
             map.WorldScale ? map.Contains(x,y) && map.TurnClear(kind,x,y,x,y) :
             !map.Blocked(x,y) && (!Large(kind) || Battlefield.Clear(map.ConvoyWalls(kind).Boxes,x,y,x,y));

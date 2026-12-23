@@ -627,17 +627,7 @@ namespace Crossing
             if (view.Layout.WorldScale)
             {
                 pending.Sort((a,b)=>a.Id.CompareTo(b.Id));
-                if (exact)
-                {
-                    int sent=0;
-                    foreach (var u in pending)
-                    {
-                        if (!water && !PointFits(view.Layout,u.Kind,x,y)) continue;
-                        if (!send(new Directive(Maneuver.March,u.Id,x,y))) break;
-                        sent++;
-                    }
-                    return sent;
-                }
+                if (exact) return RidgeFormation.WriteExact(view.Layout,pending,x,y,water,send);
             }
             if (pending.Count==1)
             {

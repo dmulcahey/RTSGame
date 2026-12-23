@@ -50,6 +50,23 @@ namespace Crossing
             public int RepairRegions { get; internal set; }
         }
 
+        // The desk has already filtered and sorted this exact move.
+        // Reuse clearance locally. No proof travels with a directive.
+        public static int WriteExact(RidgeMap map,List<Contact> pending,int x,int y,bool water,
+            Func<Directive,bool> send)
+        {
+            if(!map.WorldScale) throw new ArgumentException("Exact group movement requires world scale.");
+            var endpoint=new RidgeConvoy.Endpoint();
+            int sent=0;
+            foreach(var actor in pending)
+            {
+                if(!water && !RidgeConvoy.Large(actor.Kind) && !endpoint.Fits(map,actor.Kind,x,y,out _)) continue;
+                if(!send(new Directive(Maneuver.March,actor.Id,x,y))) break;
+                sent++;
+            }
+            return sent;
+        }
+
         // Re-read membership from the authorized report. A Contact from a
         // stale, rival or all-seats view must never supply a point or radius.
         public static Result Prepare(DuelView view,IReadOnlyList<Contact> eligible,
