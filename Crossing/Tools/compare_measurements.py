@@ -104,7 +104,7 @@ def capture(folder, source, shot=None):
     # travel together when the player is the explicitly tested factor.
     binaries = {k: identity["inputs"].pop(k) for k in list(identity["inputs"])
                 if k.endswith(".dll") or k in ("The Crossing", "GameAssembly.dylib", "global-metadata.dat")}
-    fixed = dict(binding=identity, viewport=stops.SIZE, frames={}, machine=machine(folder / "unity.log"),
+    fixed = dict(binding=identity, viewport=stops.resolution(report["resolution"]), frames={}, machine=machine(folder / "unity.log"),
                  features=feature_evidence.fixed(report["features"]))
     claim = report["binding"].get("experiment")
     factors = {}
@@ -147,7 +147,8 @@ def watch_batch(path):
     data = stops.batch_receipt(path.parent)
     require(data["complete"] and data["results"] and data["failures"] == sum(
         bool(r["status"]) for r in data["results"]), "Incomplete Watch receipt")
-    fixed = dict(kind="watch", cases={}, **pick(data, ("batch", "expected", "harness")))
+    fixed = dict(kind="watch", cases={}, viewport=stops.resolution(data["resolution"]),
+                 **pick(data, ("batch", "expected", "harness")))
     outcomes, failures, factors = {}, [], None
     counts, classifications, observed = [], [], {}
     for row in data["results"]:
@@ -163,9 +164,10 @@ def watch_batch(path):
             continue
         report, view, results, bundle = capture(folder, row["source"])
         executed = watch_experiment.execution(read(folder / "unity.log").decode(errors="replace"), bundle)
+        observed[key] = dict(sceneResolution=report["sceneResolution"])
         if "metal" in report:
             executed["arm"] = report["metal"]["frames"]
-            observed[key] = feature_evidence.classify(report["metal"]["execution"], executions=executed["arm"])
+            observed[key].update(feature_evidence.classify(report["metal"]["execution"], executions=executed["arm"]))
         counts.append(executed)
         require(bundle["player"] == data["player"] and factors in (None, bundle), "Mixed Watch players or settings")
         factors = bundle
@@ -311,6 +313,7 @@ def probe(path, data, label):
                  **pick(data, ("reader", "settings", "overlay")))
     metrics, coverage = {}, {}
     if config["timed"]:
+        fixed["sceneResolution"] = record["sceneResolution"]
         sample = result["samples"]
         require(mode == sample["mode"] == "timing" and sample["held"] and not sample["instrumented"]
                 and not any(config[k] for k in ("profile", "visible", "natural", "development"))
@@ -333,7 +336,8 @@ def probe(path, data, label):
     executed = dict(player=sample["window"], mirror=sample["window"] if mirror else 0) if config["timed"] else {}
     return Evidence(source, fixed, dict(bundle, mirror=mirror), outcomes, metrics, coverage,
                     executed=executed, timing=sample["gpuEvidence"] if config["timed"] else {},
-                    observations={"hdrPresentation":feature_evidence.classify(record["features"]["hdrPresentation"])})
+                    observations={"hdrPresentation":feature_evidence.classify(record["features"]["hdrPresentation"]),
+                                  "sceneResolution":record["sceneResolution"]})
 
 
 def scale(path, data):

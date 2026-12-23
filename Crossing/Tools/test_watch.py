@@ -3,11 +3,12 @@ from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import os
-import struct
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+from PIL import Image
 
 import watch
 import watch_defaults
@@ -33,6 +34,13 @@ PATHS = ("Ridge visibility shared RG16\nRidge trace mesh True\nRidge ground wear
          "candidates=28 commands=2 emitted=28 original=0 fallback=0\n"
          "Plant completion fences=0 readbacks=1 pending=0 errors=0 deferredFenceFrames=0\n")
 TEST_DRAWS = 13  # Synthetic build. Exercise an exported count independent of the installed game.
+NATIVE = (3472, 2266)  # Step 1 target. A workload input, never a device capability.
+
+
+def scene_log(size):
+    width, height = size
+    return ("Watch camera target R16G16B16A16_SFloat, Linear space\n"
+            f"Watch scene requested=1 scale=1 width={width} height={height} format=R16G16B16A16_SFloat generation=1\n")
 
 
 def walker_snapshot(frames, session, busy=0):
@@ -126,12 +134,20 @@ class ReplayTests(unittest.TestCase):
                                     "--pose", "1", "2", "3", "40", "45", "-24"]
         self.args = watch.parse_case(self.command)
         self.frame = self.folder / "bridge.png"
-        self.frame.write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", 1440, 900) +
-                               b"synthetic frame\0\0\0\0IEND\xaeB\x60\x82")
         self.stop = dict(name="bridge", tick=23, pov=1, camera="pose", sourceSha256=watch.digest(self.source),
                          seats=watch.stops.participant_limits()[0], paired=True,
                          first=6, applied=6, last=13, rate=30, rendered=3, seconds=23/30, distance=40,
-                         centre=dict(x=1, y=2, z=3), pitch=45, yaw=336, frameSha256=watch.digest(self.frame))
+                         centre=dict(x=1, y=2, z=3), pitch=45, yaw=336, frame=43)
+        self.write_stop(watch.stops.SIZE)
+
+    def write_stop(self, size):
+        (self.folder / "case.json").write_text(json.dumps(vars(self.args)))
+        image = Image.new("RGB", size)
+        image.putpixel((0, 0), (1, 2, 3))
+        image.save(self.frame, compress_level=1)
+        self.stop.update(frameSha256=watch.digest(self.frame),
+                         pixelsSha256=watch.stops.sha(image.transpose(Image.Transpose.FLIP_TOP_BOTTOM).tobytes()))
+        (self.folder / "unity.log").write_text(scene_log(size) + "Ridge readback sync\n")
 
     def test_input_to_motion_receipt(self):
         host, opening, saved = "a"*64, "b"*32, "c"*32
@@ -214,7 +230,7 @@ class ReplayTests(unittest.TestCase):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             watch.parse_case(stop + ["--timing", "--gpu"])
 
-    def test_configuration_and_resolution_belong_to_live_only(self):
+    def test_fixed_replay_and_live_resolutions(self):
         live = self.base[:2]
         width, height = watch.stops.SIZE
         default = watch.parse_case(live)
@@ -234,8 +250,13 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(watch.watch_graphics.MODES[default.graphics][0], ("-force-gfx-jobs", "native"))
         same = [*self.command, "--configuration", "fixed", "--resolution", str(width), str(height)]
         self.assertEqual(watch.parse_case(same).graphics, "native")
+        self.assertEqual((self.args.width, self.args.height), (width, height))
+        native = watch.parse_case([*self.command, "--resolution", *map(str, NATIVE)])
+        self.assertEqual((native.width, native.height), NATIVE)
+        env = watch.player_environment(self.folder, vars(native))
+        self.assertEqual(tuple(int(env["CROSSING_WATCH_" + k]) for k in ("WIDTH", "HEIGHT")), NATIVE)
         for args in (self.command + ["--configuration", "defaults"],
-                     self.command + ["--resolution", str(width+1), str(height)],
+                     self.command + ["--resolution", "0", str(height)],
                      live + ["--resolution", "1", "0"], live + ["--resolution", str(2**31), "1"]):
             with self.subTest(args=args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 watch.parse_case(args)
@@ -350,7 +371,7 @@ class ReplayTests(unittest.TestCase):
         def capture(args, folder, config, plan, available):
             (folder / "stop.json").write_text(json.dumps(self.stop))
             (folder / self.frame.name).write_bytes(self.frame.read_bytes())
-            text = native_startup()
+            text = native_startup() + (self.folder / "unity.log").read_text()
             (folder / "unity.log").write_text(text)
             return watch.watch_graphics.confirm(folder, args, text, "IL2CPP", None)["features"]
         output = self.folder / "captured"
@@ -363,6 +384,8 @@ class ReplayTests(unittest.TestCase):
         evidence = json.loads((output / "features.json").read_bytes())
         self.assertEqual(evidence["hdrPresentation"]["environment"], "unavailable")
         self.assertEqual(evidence["graphicsThreading"]["active"], "NativeGraphicsJobs")
+        self.assertEqual(evidence["resolution"], list(watch.stops.SIZE))
+        self.assertEqual(evidence["scenes"][0]["outcome"], "native")
 
     def test_timed_experiment_proves_the_selected_walker_path_and_implicit_sync(self):
         settings = self.folder/"trial.json"
@@ -413,7 +436,64 @@ class ReplayTests(unittest.TestCase):
 
     def check(self, **changes):
         (self.folder / "stop.json").write_text(json.dumps(dict(self.stop, **changes)))
-        return watch.check_stop(self.folder, self.args)
+        return watch.check_stop(self.folder, self.args)[0]
+
+    def test_stop_requires_the_actual_native_scene_output_and_async_readback(self):
+        self.args = watch.parse_case([*self.command, "--resolution", *map(str, NATIVE)])
+        with self.assertRaises(ValueError):
+            self.check()
+        self.write_stop(NATIVE)
+        self.assertEqual(self.stop, self.check())
+        log = self.folder / "unity.log"
+        text = log.read_text()
+        for change in (text.splitlines()[-1], text.replace("requested=1", "requested=0.75"),
+                       text.replace("scale=1", "scale=0.75"), text.replace("width=3472", "width=1440"),
+                       text + scene_log(watch.stops.SIZE).splitlines()[1].replace("generation=1", "generation=2")):
+            log.write_text(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.check()
+        log.write_text(text.replace("readback sync", "readback async"))
+        entry = dict(self.stop, generation=1, published=45, width=NATIVE[0], height=NATIVE[1],
+                     mode="async", format="B8G8R8A8_SRGB", controlPixels="", controlFrame="")
+        audit = self.folder / "readback.jsonl"
+        audit.write_text(json.dumps(entry))
+        self.assertEqual(self.stop, self.check())
+        audit.write_text(json.dumps(dict(entry, width=watch.stops.SIZE[0])))
+        with self.assertRaisesRegex(ValueError, "readback"):
+            self.check()
+        self.write_stop(watch.stops.SIZE)
+        audit.unlink()
+        log.write_text(text)
+        with self.assertRaisesRegex(ValueError, "size"):
+            self.check()
+
+    def test_fixed_replay_never_infers_native_quality_from_a_metal_study(self):
+        size = watch.stops.SIZE
+        half = tuple(n//2 for n in size)
+        text = scene_log(half).replace("scale=1", "scale=0.5")
+        trial = dict(arm="combined", mask="off", opaque="full")
+        self.assertEqual(watch_defaults.replay_scenes(text, size, config=trial)["sceneResolution"]["outcome"], "reduced")
+        with self.assertRaises(ValueError):
+            watch_defaults.replay_scenes(text, size)
+        with self.assertRaises(ValueError):
+            watch_defaults.replay_scenes(text.replace(f"width={half[0]}", f"width={half[0]+1}"), size, config=trial)
+        for arm in ("temporal", "combined"):
+            for changed in (scene_log(size), text.replace("requested=1", "requested=0.5")):
+                with self.subTest(arm=arm, changed=changed), self.assertRaises(ValueError):
+                    watch_defaults.replay_scenes(changed, size, config=dict(trial, arm=arm))
+        path = self.folder / "trial.json"
+        path.write_text(json.dumps(dict(version=1, arm="native", opaque="full", mask="off")))
+        args = watch.parse_case([*self.base, "--sequence", str(path), "--gpu", "--dry-run",
+                                 "--resolution", *map(str, NATIVE)])
+        with patch.dict(os.environ, CROSSING_EXPERIMENT=str(path)), patch.object(watch.stops, "bind") as bind, \
+             self.assertRaisesRegex(ValueError, "reference resolution"):
+            watch.prepare_case(args, self.folder / "bad-study", None, None)
+        bind.assert_not_called()
+        args = watch.parse_case([*self.base, "--sequence", str(path), "--dry-run"])
+        with patch.dict(os.environ, CROSSING_EXPERIMENT=str(path)), patch.object(watch.stops, "bind") as bind, \
+             self.assertRaisesRegex(ValueError, "graphics reservation"):
+            watch.prepare_case(args, self.folder / "bad-reservation", None, None)
+        bind.assert_not_called()
 
     def test_before_first_input_and_default_after_all(self):
         self.assertEqual(self.stop, self.check())
@@ -1039,7 +1119,7 @@ class RetryTests(unittest.TestCase):
 
     @staticmethod
     def summary(folder, source, plan):
-        return dict(version=2, identity=watch.digest(folder / "identity.json"), source=source,
+        return dict(version=2, resolution=plan["resolution"], identity=watch.digest(folder / "identity.json"), source=source,
                     sequence=watch.digest(folder / "sequence.json"), frames=len(plan["shots"]), metadata="a"*64)
 
     def batch(self, plan, output, *extra):
@@ -1067,6 +1147,19 @@ class RetryTests(unittest.TestCase):
         receipt = watch.stops.batch_receipt(self.root / "again")
         self.assertEqual((receipt["retryOf"], receipt["expected"], receipt["failures"]), (original, ["one", "signal"], 0))
         self.assertEqual(watch.digest(self.run / "receipt.json"), original)
+
+    def test_retry_inherits_the_capture_resolution_before_launch(self):
+        self.assertEqual(self.batch(self.plan, self.run, "--resolution", *map(str, NATIVE)), 1)
+        self.calls.clear()
+        self.assertEqual(self.batch(self.plan, self.output, "--retry", str(self.run)), 0)
+        with self.assertRaisesRegex(ValueError, "resolution"):
+            self.batch(self.retry, self.root / "wrong", "--resolution", *map(str, watch.stops.SIZE))
+        self.assertFalse(self.calls)
+        replay = self.root / "replay"
+        self.assertEqual(self.batch(self.retry, replay), 0)
+        self.assertEqual(watch.stops.batch_receipt(replay)["resolution"], list(NATIVE))
+        for key, *_ in self.calls:
+            self.assertEqual(watch.stops.requested_size(replay / key), NATIVE)
 
     def test_changed_parent_inputs_or_keys_refused_before_submission(self):
         self.prepare()

@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import re
 import stat
-import struct
 import subprocess
 import sys
 
@@ -578,15 +577,27 @@ def check_stop(folder, args):
                                    for a, b in zip(pose[:5], args.pose[:5])) or
                            abs((pose[5] - args.pose[5] + 180) % 360 - 180) > .0001)):
         raise ValueError("Camera did not reach the requested pose")
-    image = folder / (args.stop + ".png")
-    with image.open("rb") as file:
-        header = file.read(24)
-        file.seek(max(0, image.stat().st_size - 12))
-        end = file.read()
-    if (header != b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", *stops.SIZE) or
-            end != b"\0\0\0\0IEND\xaeB\x60\x82" or stop["frameSha256"] != digest(image)):
-        raise ValueError("Wrong, incomplete or damaged Watch image")
-    return stop
+    size = (args.width, args.height)
+    require(stops.requested_size(folder) == size, "Changed Watch stop resolution")
+    log = stops.read(folder / "unity.log").decode(errors="replace")
+    scenes = watch_defaults.replay_scenes(log, size)
+    readback = stops.readback_evidence(folder, log, [dict(name=args.stop, action="seek")], [stop], size)
+    stops.decode(folder, stop, size)
+    return stop, dict(resolution=list(size), readback=readback, **scenes)
+
+
+def resolution_option(parser):
+    parser.add_argument("--resolution", type=int, nargs=2, metavar=("WIDTH", "HEIGHT"),
+                        help=f"Offscreen pixels. Default {stops.SIZE[0]} x {stops.SIZE[1]}. "
+                             "Offline checks use the recorded resolution unless explicitly constrained.")
+
+
+def parse_resolution(parser, args):
+    if args.resolution is not None:
+        try:
+            args.resolution = stops.resolution(args.resolution)
+        except ValueError as exc:
+            parser.error(str(exc))
 
 
 def parse_case(argv=None):
@@ -596,6 +607,7 @@ def parse_case(argv=None):
                                          allow_abbrev=False)
         parser.add_argument("--batch", type=Path, required=True, help="Private JSON inventory and sequence paths")
         parser.add_argument("--output", type=Path, required=True, help="New private result directory")
+        resolution_option(parser)
         parser.add_argument("--jobs", type=submissions.jobs, help="Bound submissions. Use 1 for serial replay.")
         parser.add_argument("--verify-batch", type=Path, metavar="RUN", help="Recheck retained captures without Unity")
         parser.add_argument("--retry", type=Path, metavar="RUN",
@@ -604,7 +616,8 @@ def parse_case(argv=None):
         parser.add_argument("--dry-run", action="store_true", help="Validate every case without launching players")
         parser.add_argument("--timeout", type=int, default=600, help="Seconds per player after admission")
         args = parser.parse_args(argv)
-        if args.retry and (args.jobs or args.compare or args.verify_batch or args.dry_run):
+        parse_resolution(parser, args)
+        if args.retry and (args.jobs or args.compare or args.verify_batch or args.dry_run or args.resolution):
             parser.error("Use --batch PLAN --retry RUN --output NEW to plan a retry")
         if not 0 < args.timeout <= 86400:
             parser.error("Invalid timeout")
@@ -613,8 +626,7 @@ def parse_case(argv=None):
     parser.add_argument("--cycles", type=int, default=3)
     parser.add_argument("--configuration", choices=("fixed", "defaults"), default="fixed",
                         help="Live Watch reference or clean ordinary settings and offline audio")
-    parser.add_argument("--resolution", type=int, nargs=2, metavar=("WIDTH", "HEIGHT"), default=stops.SIZE,
-                        help="Live camera pixels. Replays keep the reference size.")
+    resolution_option(parser)
     parser.add_argument("--graphics", choices=tuple(watch_graphics.MODES),
                         help="Verify Metal threading (default native). The build control passes no mode switch.")
     parser.add_argument("--metal-walkers", choices=watch_graphics.WALKERS, default="production",
@@ -652,14 +664,13 @@ def parse_case(argv=None):
     camera.add_argument("--pose", type=float, nargs=6, metavar=("X", "Y", "Z", "RANGE", "PITCH", "YAW"))
     args = parser.parse_args(argv)
     args.verify_live_issues |= args.verify_field_orders
-    args.width, args.height = args.resolution
+    parse_resolution(parser, args)
+    args.width, args.height = args.resolution or ((None, None) if args.verify_sequence else stops.SIZE)
     if args.starts is not None and args.starts < 0:
         parser.error("--starts must be nonnegative")
     del args.resolution
-    if not all(0 < value < 2**31 for value in (args.width, args.height)):
-        parser.error("Resolution requires positive 32-bit dimensions")
-    if args.replay and (args.configuration != "fixed" or (args.width, args.height) != stops.SIZE):
-        parser.error("Replay requires the fixed configuration at the reference resolution")
+    if args.replay and args.configuration != "fixed":
+        parser.error("Replay requires the fixed configuration")
     # On this Mac even a player packaged for native jobs can start
     # NonThreaded under -batchmode. Keep build as a separate unforced test.
     args.graphics = args.graphics or "native"
@@ -792,6 +803,11 @@ def prepare_case(args, folder, recording, player_hash):
     plan = None
     if args.sequence:
         try:
+            size = args.width, args.height
+            if manifest := os.getenv("CROSSING_EXPERIMENT"):
+                watch_experiment.launch_settings(stops.read(Path(manifest)), resource_for(args), size)
+            require(size == stops.SIZE or watch_experiment.ENV["arm"] not in os.environ,
+                    "Use the reference resolution for MetalFX trials")
             plan = stops.bind(folder, Path(args.sequence), recording, PLAYER, ROOT, player_hash)
             if args.compare:
                 stops.compatible(Path(args.compare), folder)
@@ -821,7 +837,7 @@ def capture(args, folder, config, plan, available, leases=None):
             settings = None
             if "CROSSING_EXPERIMENT" in environment:
                 require(args.sequence, "Experiments require a Watch sequence")
-                settings = watch_experiment.prepare(command, environment, folder, resource)
+                settings = watch_experiment.prepare(command, environment, folder, resource, (args.width, args.height))
             elif timed_replay:
                 require(environment.setdefault(watch_experiment.ENV["readback"], "sync") == "sync",
                         "Separate capture trials from timing")
@@ -978,6 +994,7 @@ def retry_plan(path, root, output, manifest):
                 and result["resource"] == ("gpu" if row.get("gpu") else "player")
                 and result["identity"] == digest(folder / "identity.json"), f"{key} changed Watch inputs")
         spec, _, identity = stops.bound(folder, result["source"])
+        require(stops.requested_size(folder) == stops.resolution(prior["resolution"]), "Mixed Watch retry resolutions")
         require("session" not in spec and spec["expected"] == result["labels"]
                 and identity["request"] == result["request"] and identity["player"] == prior["player"]
                 and all(identity[k] == prior["harness"][k] for k in ("numpy", "pillow"))
@@ -1035,6 +1052,8 @@ class Sequence:
         if self.stamp:
             require(player_stamp() == self.stamp, "Player changed after batch preparation")
         spec, plan, identity = stops.bound(self.folder, self.inputs["source"])
+        require(stops.resolution(plan["resolution"]) == (self.args.width, self.args.height),
+                f"{self.key} wrong Watch replay resolution")
         require(identity["request"] == self.inputs["request"] and spec["expected"] == self.inputs["labels"],
                 f"{self.key} wrong retained sequence")
         return plan
@@ -1045,7 +1064,7 @@ def prepare_sequence(row, opts, stamp, player):
     replay = (opts.batch.parent / row["replay"]).resolve(strict=True)
     request = (opts.batch.parent / row["sequence"]).resolve(strict=True)
     flags = ["--replay", str(replay), "--sequence", str(request), "--output", str(out),
-             "--timeout", str(opts.timeout)]
+             "--timeout", str(opts.timeout), "--resolution", *map(str, opts.resolution)]
     if row.get("gpu"):
         flags.append("--gpu")
     if opts.dry_run:
@@ -1090,7 +1109,7 @@ def run_sequence(job):
             source = job.inputs["source"]
             summary = stops.verify(folder, source, plan) if job.config else stops.recheck(folder, source)
             if args.compare:
-                summary["comparison"] = stops.compare(Path(args.compare), folder)
+                summary["comparison"] = stops.compare(Path(args.compare), folder, summary)
             report = save_summary(job.output, summary)
             result.update(status=0, summary=digest(report), metadata=summary["metadata"],
                           frames=summary["frames"], sequence=summary["sequence"])
@@ -1147,6 +1166,15 @@ def _batch(opts):
     # Offline replay uses the sealed capture's settings even when the shell names another experiment.
     manifest = controls[opts.verify_batch].get("experiment") if opts.verify_batch else experiment_input()
     parent = retry_control(data, opts.output, manifest) if "retry" in data else None
+    for pinned in (parent, controls.get(opts.verify_batch)):
+        if pinned:
+            size = stops.resolution(pinned["resolution"])
+            require(opts.resolution in (None, size), "Conflicting Watch replay resolution")
+            opts.resolution = size
+    opts.resolution = opts.resolution or stops.SIZE
+    if opts.compare:
+        require(opts.resolution == stops.resolution(controls[opts.compare]["resolution"]),
+                "Different Watch replay resolution")
     stamp = None
     if opts.verify_batch:
         player = controls[opts.verify_batch]["player"]
@@ -1171,11 +1199,11 @@ def _batch(opts):
     resources = {"light"} if opts.verify_batch else {"light", *(j.inputs["resource"] for j in jobs)}
     if not opts.verify_batch:
         toolchain.scratch(opts.output, sum(len(job.inputs["labels"]) for job in jobs) *
-                          stops.SIZE[0] * stops.SIZE[1] * 3)
+                          opts.resolution[0] * opts.resolution[1] * 3)
     width = min(len(jobs), submissions.width(opts.jobs, *resources))
     receipt = opts.output / "receipt.json"
     results = [dict(key=job.key, **job.inputs, status=None) for job in jobs]
-    status = dict(version=1, expected=keys, results=results, complete=False, width=width,
+    status = dict(version=1, expected=keys, results=results, complete=False, width=width, resolution=list(opts.resolution),
                   mode="dry-run" if opts.dry_run else "verify" if opts.verify_batch else "capture",
                   player=player, batch=stops.sha(stops.canonical(data)),
                   verify=digest(opts.verify_batch / "receipt.json") if opts.verify_batch else None,
@@ -1241,9 +1269,11 @@ def main():
 def _single(args):
     if args.verify_sequence:
         folder = Path(args.verify_sequence).resolve(strict=True)
+        require(args.width is None or (args.width, args.height) == stops.requested_size(folder),
+                "Conflicting Watch replay resolution")
         result = stops.recheck(folder, digest(Path(args.replay)))
         if args.compare:
-            result["comparison"] = stops.compare(Path(args.compare), folder)
+            result["comparison"] = stops.compare(Path(args.compare), folder, result)
         print(json.dumps(result, indent=2))
         return
     folder = Path(args.output).resolve()
@@ -1269,6 +1299,7 @@ def _single(args):
     player = digest(PLAYER)
     binding = digest(folder / "identity.json") if args.sequence else None
     case = digest(folder / "case.json")
+    frames = len(json.loads(stops.read(folder / "request.json"))["expected"]) if args.sequence else 1
     def available():
         if args.verify_live_issues:
             require(not HOST.is_symlink() and digest(HOST) == native_host, "Input host changed during capture")
@@ -1277,6 +1308,8 @@ def _single(args):
         elif not args.replay:
             require(paired_draws(args.starts) == args.paired_draws, "Paired deployment catalogue changed")
         required = Path(args.replay).stat().st_size if args.replay else 1
+        if args.replay:
+            required += frames * args.width * args.height * 3
         if args.workload and not (folder / "workload.csv").exists():
             required = (args.cycles + 1) * Path(args.workload).stat().st_size
         toolchain.scratch(folder, required)
@@ -1302,11 +1335,11 @@ def _single(args):
             result = stops.verify(folder, recording, plan)
             require(result.get("identity") == binding, "Sequence identity changed during analysis")
             if args.compare:
-                result["comparison"] = stops.compare(Path(args.compare), folder)
+                result["comparison"] = stops.compare(Path(args.compare), folder, result)
         elif args.replay:
-            result = check_stop(folder, args)
+            result, evidence = check_stop(folder, args)
             # Single-stop consumers compare summary.json to the exact player record.
-            (folder / "features.json").write_bytes(stops.canonical(features))
+            (folder / "features.json").write_bytes(stops.canonical(dict(features, **evidence)))
         else:
             available()
             result = live_result(folder, args, contents)

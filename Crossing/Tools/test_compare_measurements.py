@@ -66,6 +66,18 @@ class Comparisons(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "drift"):
             pairs.compare(self.left, self.right, "assembly")
 
+    def test_mixed_watch_viewports_fail_before_timing(self):
+        from test_watch import NATIVE
+        for row in self.left + self.right:
+            row.identity.update(kind="probe", viewport=list(NATIVE))
+        self.assertEqual(pairs.compare(self.left, self.right, "assembly")["status"], "noise")
+        self.right[-1].identity["viewport"] = list(pairs.stops.SIZE)
+        with patch.object(pairs, "screen") as timing, self.assertRaisesRegex(
+                pairs.feature_evidence.InvalidExperiment, "viewport") as failure:
+            pairs.compare(self.left, self.right, "assembly")
+        self.assertEqual(failure.exception.classification, "invalid comparison")
+        timing.assert_not_called()
+
     def test_aliases_and_incomplete_repeats(self):
         for before, after in ((self.left, self.left), (self.left, self.right[:1]),
                              (self.left, [self.right[0]]*2), ([], [])):

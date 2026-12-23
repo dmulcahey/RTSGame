@@ -6,7 +6,8 @@ import re
 from pathlib import Path
 
 from workspace import unique
-from watch_stops import canonical, integers, participant_limits, read, readback_evidence, require, roster_size, sha
+from watch_stops import (SIZE, canonical, check_experiment_size, integers, participant_limits, read,
+                         readback_evidence, require, roster_size, sha)
 
 # Provide only the factors under test. No arbitrary launch switches or paths.
 VALUES = {
@@ -44,6 +45,30 @@ def local_rows(local):
     return "".join(f"{k}={local[k]}\n" for k in sorted(local)).encode("ascii")
 
 
+def local_profile(folder):
+    profile = read(folder/"local-effective.txt")
+    observed = {}
+    for row in profile.decode("ascii").splitlines():
+        key, sep, value = row.partition("=")
+        require(sep and re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", key) and key not in observed
+                and value.isdecimal(), "Malformed local receipt")
+        observed[key] = int(value)
+    return profile, observed
+
+
+def requested_workload(values):
+    return (VALUES["workload"].index(values["workload"]) if "workload" in values
+            else values.get("local", {}).get("workload"))
+
+
+def check_workload(values, observed, text):
+    mode = requested_workload(values)
+    require(mode in range(len(VALUES["workload"])) and observed.get("workload") == mode,
+            "Conflicting local workload")
+    require(re.findall(r"^Ridge workload (.*)$", text, re.M) ==
+            [f"adaptive={bool(mode & 1)} memory={bool(mode & 2)}"], "Missing or conflicting effective workload")
+
+
 def decode(raw, *, timing=False):
     config = json.loads(raw, object_pairs_hook=unique)
     require(isinstance(config, dict) and type(config.get("version")) is int and config["version"] == 1,
@@ -72,14 +97,20 @@ def decode(raw, *, timing=False):
     return values
 
 
-def prepare(command, environment, folder, resource):
-    raw = read(Path(environment.pop("CROSSING_EXPERIMENT")))
+def launch_settings(raw, resource, size):
     values = decode(raw, timing=resource == "measure")
-    require(not set(environment).intersection(ENV.values()), "Experiment conflicts with inherited factors")
+    check_experiment_size(values, size)
     if "arm" in values:
         require(resource == "gpu", "Use a functional graphics reservation for MetalFX")
     if "instrumentation" in values:
         require(resource == "measure", "Instrumentation requires the isolated timing launcher")
+    return values
+
+
+def prepare(command, environment, folder, resource, size=SIZE):
+    raw = read(Path(environment.pop("CROSSING_EXPERIMENT")))
+    values = launch_settings(raw, resource, size)
+    require(not set(environment).intersection(ENV.values()), "Experiment conflicts with inherited factors")
     for k, v in values.items():
         if k in ENV:
             indexed = k in ("visibility", "wear", "instrumentation", "walkers")
@@ -295,21 +326,13 @@ def check_paths(folder, values, text, *, exports=None):
         composed = "Public ground submitted " in text
         check("ground", {"detail": detail and not composed, "mip1": mip and composed and not detail,
                          "reference": composed and not mip and not detail}[values["ground"]])
-    if "workload" in values:
-        v = values["workload"]
-        only("workload", r"^Ridge workload (.+)$",
-             f"adaptive={v in ('adaptive','both')} memory={v in ('memory','both')}")
     profile, observed = None, {}
-    if "device" in values or "local" in values:
-        profile = read(folder/"local-effective.txt")
-        for row in profile.decode("ascii").splitlines():
-            key, sep, value = row.partition("=")
-            require(sep and re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", key) and key not in observed
-                    and value.isdecimal(), "Malformed local receipt")
-            observed[key] = int(value)
+    if "device" in values or "local" in values or "workload" in values:
+        profile, observed = local_profile(folder)
+        if requested_workload(values) is not None:
+            check_workload(values, observed, text)
         if "workload" in values:
-            require(observed.get("workload") == VALUES["workload"].index(values["workload"]),
-                    "Conflicting local workload")
+            found["workload"] = values["workload"]
     if "device" in values:
         check("device", observed and re.findall(r"^Device panel verified (\d+) fields$", text, re.M)
               == [str(len(observed))])

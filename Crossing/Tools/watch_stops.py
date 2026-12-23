@@ -44,6 +44,26 @@ def integers(obj, names):
     return all(type(obj.get(k)) is int and -(2**31) <= obj[k] < 2**31 for k in names)
 
 
+def resolution(values):
+    # Unity accepts Int32 dimensions. The running device owns texture admission.
+    require(isinstance(values, (tuple, list)) and len(values) == 2 and
+            all(type(n) is int and 0 < n < 2**31 for n in values),
+            'Resolution requires two positive 32-bit dimensions')
+    return tuple(values)
+
+
+def requested_size(folder):
+    from workspace import unique
+    case = json.loads(read(folder/'case.json'), object_pairs_hook=unique)
+    require(case.get('configuration') == 'fixed', 'Replay requires the fixed configuration')
+    return resolution((case.get('width'), case.get('height')))
+
+
+def check_experiment_size(config, size):
+    # WatchMetal owns a fixed reference output and a separate half-size input.
+    require(size == SIZE or 'arm' not in config, 'Use the reference resolution for MetalFX trials')
+
+
 @cache
 def participant_limits():
     """Read the verified capacity once per launcher, never once per frame."""
@@ -144,16 +164,19 @@ def channels():
     return re.findall('"([a-z]+)"', declared[1])
 
 
-def rectangle(box):
+def rectangle(box, size=SIZE):
     if not isinstance(box, list) or len(box) != 4 or any(type(n) is not int for n in box):
         return False
     x, y, w, h = box
-    return x >= 0 and y >= 0 and w > 0 and h > 0 and x+w <= SIZE[0] and y+h <= SIZE[1]
+    return x >= 0 and y >= 0 and w > 0 and h > 0 and x+w <= size[0] and y+h <= size[1]
 
 
-def prepare(request, source):
+def prepare(request, source, size=SIZE):
     """Resolve SUITE cursor positions. Expected labels are independently pinned by the caller."""
     require(type(request.get('version')) is int and request['version'] == 1, 'Unsupported sequence version')
+    size = resolution(size)
+    require(size == SIZE or not {'session','inspection'}.intersection(request),
+            'Use the reference resolution for scale sessions and Atlas inspection presets')
     require(not set(request)-{'version', 'shots', 'expected', 'privacy', 'identical', 'motion', 'inspection', 'session'},
             'Unknown sequence option')
     cases = request.get('inspection', {}).get('cases', [])
@@ -248,7 +271,8 @@ def prepare(request, source):
         shots.append(shot)
         labels.append(name)
         if isolate:
-            require(actor and rectangle(item.get('guard')) and ('region' not in item or rectangle(item['region'])),
+            require(actor and rectangle(item.get('guard'), size) and
+                    ('region' not in item or rectangle(item['region'], size)),
                     f'{name} supply a resolved actor and a separate guard rectangle in pixels')
             labels.extend([name+'-absent', name+'-restored'])
         else:
@@ -283,7 +307,7 @@ def prepare(request, source):
                 require(set(seats) == positions[position], 'Missing perspective in privacy group')
                 required.discard(position)
     require(not required, 'Missing privacy group for shared replay positions')
-    plan = dict(sourceSha256=source, shots=shots, requestSha256=sha(canonical(request)))
+    plan = dict(sourceSha256=source, shots=shots, requestSha256=sha(canonical(request)), resolution=list(size))
     if roster is not None:
         plan['seats'], plan['paired'] = roster
     if request.get('privacy'):
@@ -332,7 +356,7 @@ def backend_inputs(contents):
 
 
 def bind(folder, request_path, source, player, root, player_hash):
-    # This preflight is local to the optional overlay. The existing single stop needs no extra dependencies.
+    # Only sequences require an installed inspection overlay.
     import numpy
     import PIL
     from workspace import unique
@@ -351,7 +375,9 @@ def bind(folder, request_path, source, player, root, player_hash):
                 f'Overlay changed {path}')
     request = read(request_path)
     spec = json.loads(request, object_pairs_hook=unique)
-    plan = prepare(spec, source)
+    size = requested_size(folder)
+    require(size == SIZE or not lod, 'Use the reference resolution for the LOD inspection overlay')
+    plan = prepare(spec, source, size)
     (folder/'request.json').write_bytes(request)
     (folder/'sequence.json').write_bytes(canonical(plan))
     if 'inspection' in spec:
@@ -403,7 +429,7 @@ def vec(data, keys='xyz'):
     return [data[c] for c in keys]
 
 
-def check_camera(row, shot):
+def check_camera(row, shot, size):
     import numpy as np
     name = row['name']
     eye, centre = (np.array(vec(row[k])) for k in ('eye','centre'))
@@ -422,7 +448,7 @@ def check_camera(row, shot):
             np.max(abs(forward+view[2,:3])) < .0001 and
             projected_centre[3] > 0 and np.max(abs(projected_centre[:2])) < .00001*projected_centre[3] and
             abs(projection[1,1] - 1/np.tan(np.radians(row['fov']/2))) < .001 and
-            abs(projection[0,0]*SIZE[0]/SIZE[1]-projection[1,1]) < .001,
+            abs(projection[0,0]*size[0]/size[1]-projection[1,1]) < .001,
             f'{name} inconsistent lens or projection', Inconclusive)
     if shot['camera'] in ('pose','subject'):
         p = shot['pose']
@@ -437,7 +463,7 @@ def check_camera(row, shot):
         require(row['focus'] == shot['actor'], f'{name} wrong focus', Inconclusive)
 
 
-def check_row(row, shot, item, plan_hash, source):
+def check_row(row, shot, item, plan_hash, source, size=SIZE):
     name = row['name']
     count = roster_size(row.get('seats'), row.get('paired'))
     require(integers(row, ('pov','actor','seat')) and -1 <= row['pov'] < count and
@@ -468,7 +494,8 @@ def check_row(row, shot, item, plan_hash, source):
         actor = receipt.get('cursor', receipt)['actors'][item['actor']]
         match(dict(actor, name='SUITE'), row, ('kind','seat','x','y','heading'))
         require(row['actor'] in row['contacts'], f'{name} actor is not a displayed contact')
-    check_camera(row,shot)
+    require(size == SIZE or not row.get('lod'), 'Use the reference resolution for LOD inspection')
+    check_camera(row, shot, size)
     key = vec(row['key'], 'xyzw')
     require(row['sky'] and numbers([row['sun']], 1) and row['sun'] >= 0 and
             numbers(key,4) and abs(sum(c*c for c in key) - 1) < .0001, f'{name} invalid lighting')
@@ -508,13 +535,14 @@ def check_cut(row, action):
                 f"{row['name']} stale particles, traces or lights after cut")
 
 
-def decode(folder, row):
+def decode(folder, row, size=SIZE):
     from PIL import Image
     from io import BytesIO
     data = read(folder/(row['name']+'.png'))
-    require(sha(data) == row['frameSha256'], f"{row['name']} changed PNG")
+    require(data.endswith(b'\0\0\0\0IEND\xaeB\x60\x82') and sha(data) == row['frameSha256'],
+            f"{row['name']} incomplete or changed PNG image")
     with Image.open(BytesIO(data)) as im:
-        require(im.format == 'PNG' and im.mode == 'RGB' and im.size == SIZE, f"{row['name']} format or size changed")
+        require(im.format == 'PNG' and im.mode == 'RGB' and im.size == size, f"{row['name']} format or size changed")
         im.verify()
     with Image.open(BytesIO(data)) as im:
         im.load()
@@ -530,7 +558,7 @@ def delta(folder, left, right):
         return np.max(abs(np.asarray(a,dtype=np.int16)-np.asarray(b,dtype=np.int16)),axis=2)
 
 
-def visibility(folder, spec, rows):
+def visibility(folder, spec, rows, size=SIZE):
     import numpy as np
     from Atlas.inspection.stop_geometry import contribution
     name, selector = spec['name'], spec['isolate']
@@ -552,10 +580,10 @@ def visibility(folder, spec, rows):
         for xyz in product(*zip(b[:3],b[3:])):
             x, y, _, w = camera @ [*xyz,1]
             if w > 0:
-                points.append(((1+x/w)*SIZE[0]/2,(1-y/w)*SIZE[1]/2))
+                points.append(((1+x/w)*size[0]/2,(1-y/w)*size[1]/2))
     require(points, f'{name} no projected subject', Inconclusive)
     low = np.maximum(np.floor(np.min(points,axis=0)).astype(int),0)
-    high = np.minimum(np.ceil(np.max(points,axis=0)).astype(int),SIZE)
+    high = np.minimum(np.ceil(np.max(points,axis=0)).astype(int), size)
     if 'region' in spec:
         x,y,w,h = spec['region']
         low = np.maximum(low,[x,y])
@@ -570,7 +598,7 @@ def visibility(folder, spec, rows):
     count = int(np.count_nonzero(changed[y0:y1,x0:x1]))
     require(count, f'{name} submitted but invisible, stale image or displaced mask', Inconclusive)
     try:
-        evidence = contribution(target, camera, SIZE, changed, (x0,y0,x1,y1))
+        evidence = contribution(target, camera, size, changed, (x0,y0,x1,y1))
     except ValueError as error:
         raise Inconclusive(f'{name} {error}') from error
     require(evidence['onMesh'], f'{name} no changed pixels on submitted triangles', Inconclusive)
@@ -586,7 +614,7 @@ def bound(folder, source, plan=None):
     from workspace import unique
     raw = read(folder/'request.json')
     spec = json.loads(raw, object_pairs_hook=unique)
-    expected = prepare(spec, source)
+    expected = prepare(spec, source, requested_size(folder))
     encoded = read(folder/'sequence.json')
     identity = json.loads(read(folder/'identity.json'))
     require((plan is None or plan == expected) and encoded == canonical(expected) and
@@ -597,7 +625,7 @@ def bound(folder, source, plan=None):
     return spec, expected, identity
 
 
-def readback_evidence(folder, log, shots=None, records=None):
+def readback_evidence(folder, log, shots=None, records=None, size=None):
     """Bind the actual path to each draw, even without an experiment manifest."""
     from workspace import unique
     modes = re.findall(r'^Ridge readback (.*)$', log, re.M)
@@ -612,8 +640,12 @@ def readback_evidence(folder, log, shots=None, records=None):
     entries = [json.loads(line, object_pairs_hook=unique) for line in raw.splitlines()]
     if records is None:
         records = [json.loads(line, object_pairs_hook=unique) for line in read(folder/'frames.jsonl').splitlines()]
-    if shots is None:
-        shots = json.loads(read(folder/'sequence.json'), object_pairs_hook=unique)['shots']
+    if shots is None or size is None:
+        plan = json.loads(read(folder/'sequence.json'), object_pairs_hook=unique)
+        if shots is None:
+            shots = plan['shots']
+        if size is None:
+            size = resolution(plan.get('resolution'))
     require(shots and entries and len(entries) == len(records), 'Incomplete Watch readback')
     formats = {'R8G8B8A8_SRGB', 'R8G8B8A8_UNorm', 'B8G8R8A8_SRGB', 'B8G8R8A8_UNorm'}
     index = generation = 0
@@ -631,7 +663,7 @@ def readback_evidence(folder, log, shots=None, records=None):
         require(index and isinstance(entry, dict) and integers(entry, ('frame', 'published', 'generation', 'width', 'height'))
                 and type(frame) is int and previous < frame <= entry['published'] and published <= entry['published']
                 and entry['generation'] == generation and entry.get('mode') == mode
-                and (entry['width'], entry['height']) == SIZE and entry.get('format') in formats
+                and (entry['width'], entry['height']) == size and entry.get('format') in formats
                 and entry.get('name') == name and entry['frame'] == frame,
                 f'{name} inconsistent Watch readback')
         require(valid_hash(png) and valid_hash(pixels)
@@ -656,6 +688,7 @@ def check_privacy(group, rows):
 
 def verify(folder, source, plan=None):
     spec, expected, identity = bound(folder, source, plan)
+    size = resolution(expected['resolution'])
     from workspace import unique
     records = [json.loads(line, object_pairs_hook=unique) for line in read(folder/'frames.jsonl').splitlines()]
     rows = {r['name']: r for r in records}
@@ -671,7 +704,12 @@ def verify(folder, source, plan=None):
     log = read(folder/'unity.log').decode(errors='replace')
     import watch_graphics
     features = watch_graphics.retained(folder, log, identity)
-    readback = readback_evidence(folder, log, expected['shots'], records)
+    readback = readback_evidence(folder, log, expected['shots'], records, size)
+    request = folder/'experiment.json'
+    import watch_experiment
+    config = watch_experiment.decode(read(request)) if request.exists() else {}
+    import watch_defaults
+    scenes = watch_defaults.replay_scenes(log, size, folder=folder, config=config)
     pres = spec.get('inspection',{}).get('cases',[])
     if pres:
         from Atlas.inspection.verify import check_view, matches
@@ -691,7 +729,7 @@ def verify(folder, source, plan=None):
             group += inspected_names
         for label in group:
             r = rows[label]
-            check_row(r, shot, item, identity['sequence'], source)
+            check_row(r, shot, item, identity['sequence'], source, size)
             match(records[0],r,('build','unity','gpu','quality','board','seats','paired'))
             if 'seats' in expected:
                 require((r['seats'], r['paired']) == (expected['seats'], expected['paired']),
@@ -703,9 +741,9 @@ def verify(folder, source, plan=None):
             match(disclosures.setdefault((*key, r['pov']), r), r, ('contacts','owners','sight','events','serial'))
             if '-inspect-' not in label:
                 match(positions[key],r,LIGHT)
-            decode(folder,r)
+            decode(folder, r, size)
         if shot['isolate']:
-            coverage[name] = visibility(folder,item,rows)
+            coverage[name] = visibility(folder, item, rows, size)
         if shot['inspect']:
             for c,label in zip(inspected,inspected_names):
                 row = rows[label]
@@ -724,13 +762,10 @@ def verify(folder, source, plan=None):
     for group in spec.get('privacy',[]):
         check_privacy(group, rows)
     metal = None
-    request = folder/'experiment.json'
-    if request.exists() or (folder/'metal').exists():
-        config = json.loads(read(request), object_pairs_hook=unique)
-        if 'arm' in config or (folder/'metal').exists():
-            import watch_metal
-            require('arm' in config, 'Unexpected MetalFX output')
-            metal = watch_metal.verify(folder, rows, expected['shots'], spec.get('identical',[]), config)
+    if 'arm' in config or (folder/'metal').exists():
+        import watch_metal
+        require('arm' in config, 'Unexpected MetalFX output')
+        metal = watch_metal.verify(folder, rows, expected['shots'], spec.get('identical',[]), config)
     for group in spec.get('identical',[]):
         a = rows[group[0]]
         for n in group[1:]:
@@ -756,7 +791,7 @@ def verify(folder, source, plan=None):
         require(valid_hash(identity['player']), 'Invalid diagnostic player identity')
         extra['identity'] = sha(canonical(identity))
     return dict(**extra, version=2 if 'player' in identity else 1, build=records[0]['build'], readback=readback,
-                features=features,
+                features=features, resolution=list(size), **scenes,
                 sequence=identity['sequence'], source=source,
                 metadata=sha(read(folder/'frames.jsonl')), frames=len(rows), positions=len(positions),
                 uniqueImages=len({r['pixelsSha256'] for r in records}), coverage=coverage, tiers=tiers)
@@ -774,6 +809,7 @@ def batch_receipt(root, optional=False):
     if not optional or data['complete'] is not False or pin.exists():
         require(sha(raw) == read(pin).decode().strip(), 'Changed Watch receipt')
     keys = data['expected']
+    resolution(data.get('resolution'))
     require(data['version'] == 1 and data['mode'] == 'capture' and type(data['complete']) is bool
             and valid_hash(data['player'])
             and [r['key'] for r in data['results']] == keys and len(keys) == len(set(keys)),
@@ -788,6 +824,8 @@ def retained(folder, batch=None):
     saved = read(folder/'summary.json')
     from workspace import unique
     report = json.loads(saved, object_pairs_hook=unique)
+    size = resolution(report.get('resolution'))
+    require(size == requested_size(folder), 'Changed Watch replay resolution')
     raw = read(folder/'identity.json')
     identity = json.loads(raw)
     pin = folder/'summary.sha256'
@@ -801,6 +839,7 @@ def retained(folder, batch=None):
         batch = batch_receipt(folder.parent, optional=True)
     result = None
     if batch is not None:
+        require(size == resolution(batch.get('resolution')), 'Mixed Watch batch resolutions')
         require(folder.name in batch['expected'] and not folder.is_symlink(), f'Wrong Watch control {folder}')
         result = batch['results'][batch['expected'].index(folder.name)]
         require(result['identity'] == sha(raw) and result['request'] == identity['request']
@@ -821,7 +860,8 @@ def retained(folder, batch=None):
 
 
 def compatible(previous, folder):
-    _, before = retained(previous)
+    report, before = retained(previous)
+    require(resolution(report['resolution']) == requested_size(folder), 'Different Watch replay resolution', Inconclusive)
     prior_experiment = before.get('experiment')
     require(not prior_experiment or prior_experiment['pinned'], 'Unpinned Watch experiment', Inconclusive)
     if (folder/'summary.json').exists():
@@ -843,7 +883,7 @@ def recheck(folder, source):
     return dict(result, binding=scope)
 
 
-def compare(previous, folder):
+def compare(previous, folder, verified=None):
     """Recheck the old private evidence. Never rewrite a baseline after a difference."""
     require(previous.resolve() != folder.resolve(), 'Use two independent captures')
     result = recheck(previous, compatible(previous, folder))
@@ -854,16 +894,19 @@ def compare(previous, folder):
         prior = result['binding'].get('experiment')
         require((current and current['observed']) == (prior and prior['observed']),
                 'Different Watch experiment', Inconclusive)
-    def frames(path):
-        return [json.loads(line) for line in read(path/'frames.jsonl').splitlines()]
-    a,b = frames(previous),frames(folder)
-    import watch_graphics
-    log = read(folder/'unity.log').decode(errors='replace')
-    features = watch_graphics.retained(folder, log, json.loads(read(folder/'identity.json')))
-    require(feature_evidence.fixed(result['features']) == feature_evidence.fixed(features),
+    def frames(path, report):
+        raw = read(path/'frames.jsonl')
+        require(sha(raw) == report['metadata'], 'Changed Watch comparison frames')
+        return [json.loads(line) for line in raw.splitlines()]
+    # The launcher passes the just-verified result. Standalone callers must
+    # also decode both sides and check every descriptor and readback.
+    candidate = verified if verified is not None else verify(folder, result['source'])
+    require(candidate['resolution'] == result['resolution'], 'Different Watch replay resolution', Inconclusive)
+    require(candidate['scenes'] == result['scenes'], 'Different Watch internal scene resolutions', Inconclusive)
+    require(feature_evidence.fixed(result['features']) == feature_evidence.fixed(candidate['features']),
             'Different Watch graphics or display mode', Inconclusive)
-    mode = readback_evidence(folder, log, records=b)['mode']
-    require(result['readback']['mode'] == mode, 'Different Watch readback paths', Inconclusive)
+    require(result['readback']['mode'] == candidate['readback']['mode'], 'Different Watch readback paths', Inconclusive)
+    a,b = frames(previous, result), frames(folder, candidate)
     require(len(a) == len(b), 'Different numbers of frames')
     for old,new in zip(a,b):
         match(old,new,('name','build')+POSITION+PRIVATE+CAMERA+LIGHT+SUBJECT+('cue','pixelsSha256'))

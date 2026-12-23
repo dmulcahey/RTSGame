@@ -229,6 +229,60 @@ def adaptation(text, settings):
     return dict(adaptive=bool(active & 1), memory=bool(active & 2), samples=counters, timing=timing)
 
 
+def scene_targets(text, size, *, temporal=False):
+    """Read the tactical URP descriptor at startup and every resolution transition."""
+    width, height = size
+    camera = re.findall(r"^Watch camera target (.+)$", text, re.M)
+    require(camera == ["R16G16B16A16_SFloat, Linear space"], "Missing linear FP16 capture target")
+    scenes = probes(text, "Watch scene ", "requested scale width height format generation")
+    for index, scene in enumerate(scenes, 1):
+        numbers(scene, ("width", "height", "generation"))
+        requested = scene["requested"] = float(scene["requested"])
+        scale = scene["scale"] = float(scene["scale"])
+        # Preserve a request that stayed native. A requested scale alone
+        # cannot demonstrate that the render descriptor was smaller.
+        require(scene["generation"] == index and 0 < requested <= 1 and 0 < scale <= 1
+                and (abs(requested - scale) < 1e-6 or scale == 1 or temporal and scale == .5)
+                and scene["format"] == "R16G16B16A16_SFloat"
+                and all(0 < scene[key] <= extent and abs(scene[key] - extent * scale) <= (0 if temporal or scale == 1 else 1)
+                        for key, extent in (("width", width), ("height", height))),
+                "Invalid internal scene resolution or format")
+        smaller = scene["width"] < width or scene["height"] < height
+        scene["outcome"] = "reduced" if smaller else "retained-native" if requested < 1 else "native"
+    return camera[0], scenes
+
+
+def replay_scenes(text, size, *, folder=None, config=None):
+    """Keep the output request separate from the observed URP scene transitions."""
+    config = config or {}
+    watch_experiment.check_experiment_size(config, size)
+    temporal = config.get("arm") in ("temporal", "combined")
+    adaptive = False
+    if watch_experiment.requested_workload(config) is not None:
+        _, settings = watch_experiment.local_profile(folder)
+        watch_experiment.check_workload(config, settings, text)
+        require(settings.get("dynamicResolution") in (0, 1) and
+                all(settings.get(k) == v for k, v in config.get("local", {}).items()),
+                "Conflicting replay device settings")
+        adaptive = bool(settings["workload"] & 1 and settings["dynamicResolution"])
+    _, scenes = scene_targets(text, size, temporal=temporal)
+    if adaptive and any(scene["requested"] < 1 for scene in scenes):
+        require({"cpuSteps", "gpuSteps", "thermalSteps", "qualityFloor"} <= settings.keys(),
+                "Incomplete adaptive Watch settings")
+        samples = adaptation(text, settings)["samples"]
+        require(samples["maxGpu"] > 0 and all(scene["requested"] + 1e-6 >= settings["qualityFloor"]/100
+                                              for scene in scenes), "Unverified GPU resolution reduction")
+    else:
+        # Only WatchMetal overrides pipeline scale inside the camera submission.
+        # Its controller request remains 1 and it verifies every input and output.
+        require(all(scene["requested"] == 1 and scene["scale"] == (.5 if temporal else 1)
+                    for scene in scenes), "Unexpected fixed Watch replay scale")
+    internal = list(dict.fromkeys((s["width"], s["height"]) for s in scenes))
+    outcome = next(key for key in ("reduced", "retained-native", "native") if any(s["outcome"] == key for s in scenes))
+    return dict(scenes=scenes, sceneResolution=dict(mode="temporal" if temporal else "adaptive" if adaptive else "fixed",
+                                                   outcome=outcome, internal=[list(v) for v in internal]))
+
+
 def observe(folder, args, fields):
     run, extras = launched(folder, args)
     text = read(folder / "unity.log").decode(errors="replace")
@@ -263,23 +317,7 @@ def observe(folder, args, fields):
     require(start["scale"] == 1 and fields.get("size") == f"{args.width}x{args.height}"
             and fields.get("target") == str(start["fps"])
             and fields.get("vSync") == str(start["vsync"]), "Player metadata changed or disagrees with device controls")
-    camera = re.findall(r"^Watch camera target (.+)$", text, re.M)
-    require(camera == ["R16G16B16A16_SFloat, Linear space"], "Missing linear FP16 capture target")
-    scenes = probes(text, "Watch scene ", "requested scale width height format generation")
-    for index, scene in enumerate(scenes, 1):
-        numbers(scene, ("width", "height", "generation"))
-        requested = scene["requested"] = float(scene["requested"])
-        scale = scene["scale"] = float(scene["scale"])
-        # Preserve a request that stayed native. A requested scale alone
-        # cannot demonstrate that the render descriptor was smaller.
-        require(scene["generation"] == index and 0 < requested <= 1 and 0 < scale <= 1
-                and (abs(requested - scale) < 1e-6 or scale == 1)
-                and scene["format"] == "R16G16B16A16_SFloat"
-                and all(0 < scene[key] <= extent and abs(scene[key] - extent * scale) <= (0 if scale == 1 else 1)
-                        for key, extent in (("width", args.width), ("height", args.height))),
-                "Invalid internal scene resolution or format")
-        smaller = scene["width"] < args.width or scene["height"] < args.height
-        scene["outcome"] = "reduced" if smaller else "retained-native" if requested < 1 else "native"
+    camera, scenes = scene_targets(text, (args.width, args.height))
     require(end["scale"] == scenes[-1]["scale"], "Last device scale disagrees with the observed scene")
     samples = adaptation(text, settings)
     if not samples["adaptive"] or not settings["dynamicResolution"]:
@@ -288,7 +326,7 @@ def observe(folder, args, fields):
     runtime = watch_graphics.confirm(folder, args, text, run["backend"], workers)
     features = runtime["features"]
     require(features["hdrPresentation"]["requested"] == policy["hdr"], "HDR request changed")
-    device = dict(start=start, end=end, scenes=scenes, camera=camera[0], workload=samples,
+    device = dict(start=start, end=end, scenes=scenes, camera=camera, workload=samples,
                   requestedWorkers=workers, combatAudio=audio(text, defaults), backend=run["backend"], overrides=extras)
     comparison = configuration(folder, args, run, text, runtime, device, differences)
     return device, comparison, features

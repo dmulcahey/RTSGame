@@ -313,9 +313,18 @@ class ExperimentTests(unittest.TestCase):
         raw = self.prepare(traces="mesh", workload="both")
         self.assertEqual(self.cmd, ["-ridge-workload","both"])
         log = "Ridge trace mesh True\nRidge workload adaptive=True memory=True\n"
+        profile = self.directory/"local-effective.txt"
+        profile.write_text("workload=3\ndynamicResolution=1\n")
         self.assertEqual(experiment.proof(self.directory,raw,log)[0], experiment.decode(raw))
         with self.assertRaises(ValueError):
             experiment.proof(self.directory,raw,log.replace("memory=True","memory=False"))
+        (self.directory/"unity.log").write_text(log)
+        experiment.confirm(self.directory, raw)
+        binding = experiment.binding(self.directory, experiment.sha(raw))
+        self.assertEqual(binding["fixed"], experiment.sha(experiment.canonical(dict(dynamicResolution=1))))
+        profile.write_text("workload=1\ndynamicResolution=1\n")
+        with self.assertRaisesRegex(ValueError, "workload"):
+            experiment.proof(self.directory, raw, log)
 
     def test_line_reference_requires_a_diagnostic_override(self):
         raw = self.prepare(traces="line")
@@ -340,6 +349,12 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(experiment.proof(self.directory, raw, "Ridge readback sync\n", timing=True)[0]["instrumentation"], "metal")
 
     def test_temporal_agreement(self):
+        from test_watch import NATIVE
+        config = dict(version=1, arm="combined", mask="on", opaque="full")
+        self.input.write_text(json.dumps(config))
+        with self.assertRaisesRegex(ValueError, "reference resolution"):
+            experiment.prepare(self.cmd, dict(self.env), self.directory, "gpu", NATIVE)
+        self.assertFalse((self.directory/"experiment.json").exists())
         raw = self.prepare("gpu", arm="combined", mask="on", opaque="full")
         (self.directory/"metal").mkdir()
         p = self.directory/"metal/evidence.jsonl"
@@ -355,7 +370,7 @@ class ExperimentTests(unittest.TestCase):
     def capture(self, folder, mode):
         frame = dict(name="west", frame=61, frameSha256="ab"*32, pixelsSha256="cd"*32)
         (folder/"frames.jsonl").write_text(json.dumps(frame))
-        (folder/"sequence.json").write_text(json.dumps(dict(shots=[dict(name="west", action="seek")])))
+        (folder/"sequence.json").write_text(json.dumps(dict(resolution=[1440,900], shots=[dict(name="west", action="seek")])))
         audit = dict(frame, mode=mode, published=65, generation=1, width=1440, height=900,
                      format="R8G8B8A8_SRGB", controlFrame=frame["frameSha256"] if mode=="verify" else "",
                      controlPixels=frame["pixelsSha256"] if mode=="verify" else "")
