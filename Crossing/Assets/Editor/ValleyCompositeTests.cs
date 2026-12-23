@@ -146,6 +146,37 @@ namespace Crossing.Editor
             }
         }
 
+        // A batch executeMethod can run before the first camera. Let the
+        // configured pipeline initialize its own render state, without a
+        // scene draw or a display. The caller owns the offscreen target.
+        internal static void RenderEmptyTarget(RenderTexture target)
+        {
+            Check(target!=null && (target.IsCreated() || target.Create()),"A live offscreen target is required.");
+            var previous=RenderTexture.active;
+            bool srgb=GL.sRGBWrite;
+            bool asynchronous=UnityEditor.ShaderUtil.allowAsyncCompilation;
+            var host=new GameObject("Offscreen pipeline control");
+            try
+            {
+                UnityEditor.ShaderUtil.allowAsyncCompilation=false;
+                var lens=host.AddComponent<Camera>();
+                lens.enabled=false;
+                lens.cullingMask=0;
+                lens.clearFlags=CameraClearFlags.SolidColor;
+                lens.backgroundColor=Color.clear;
+                lens.targetTexture=target;
+                lens.Render();
+                lens.targetTexture=null;
+            }
+            finally
+            {
+                Object.DestroyImmediate(host);
+                RenderTexture.active=previous;
+                GL.sRGBWrite=srgb;
+                UnityEditor.ShaderUtil.allowAsyncCompilation=asynchronous;
+            }
+        }
+
         // Offscreen graphics test. Compare every channel of every retained
         // mip, including zero coverage and the seam between real shelf tiles.
         // Invoke separately with -batchmode -force-metal -executeMethod.
@@ -165,23 +196,11 @@ namespace Crossing.Editor
                 bool asynchronous=UnityEditor.ShaderUtil.allowAsyncCompilation;
                 try
                 {
-                    // A batch executeMethod can run before the first camera.
-                    // Initialise the active render pipeline on an isolated,
-                    // empty target, without touching a scene or display.
                     UnityEditor.ShaderUtil.allowAsyncCompilation=false;
                     var target=new RenderTexture(Width,Height(map),24,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear);
                     owned.Add(target);
                     Check(target.Create(),"Cannot create the offscreen survey target.");
-                    var host=new GameObject("Offscreen survey control");
-                    owned.Add(host);
-                    var lens=host.AddComponent<Camera>();
-                    lens.enabled=false;
-                    lens.cullingMask=0;
-                    lens.clearFlags=CameraClearFlags.SolidColor;
-                    lens.backgroundColor=new Color(0,0,0,0);
-                    lens.targetTexture=target;
-                    lens.Render();
-                    lens.targetTexture=null;
+                    RenderEmptyTarget(target);
                     RenderTexture.active=target;
                     GL.Viewport(new Rect(0,0,target.width,target.height));
                     GL.sRGBWrite=false;

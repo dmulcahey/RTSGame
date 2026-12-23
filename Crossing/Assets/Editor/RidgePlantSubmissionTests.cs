@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
 using Stream=Crossing.RidgePlantSubmission;
 
 namespace Crossing.Editor
@@ -387,9 +388,35 @@ namespace Crossing.Editor
                 mesh!=null,"Lost material, pass or bounds.");
         }
 
+        // A previous graphics test used to initialize URP implicitly. The
+        // isolated fixture needs the same active batcher as the player.
+        // Check activation independently of asset settings and device support.
+        private static void RequirePlantPipeline()
+        {
+            bool cold=RenderPipelineManager.currentPipeline==null;
+            bool before=GraphicsSettings.useScriptableRenderPipelineBatching;
+            bool configured=GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset { useSRPBatcher:true };
+            if(cold && configured)
+            {
+                // No pixels are inspected. This small target only starts URP.
+                const int side=64;
+                var target=RenderTexture.GetTemporary(side,side,24,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear);
+                try { ValleyCompositeTests.RenderEmptyTarget(target); }
+                finally { RenderTexture.ReleaseTemporary(target); }
+            }
+            bool running=RenderPipelineManager.currentPipeline is UniversalRenderPipeline;
+            bool active=GraphicsSettings.useScriptableRenderPipelineBatching;
+            var buffer=BatchRendererGroup.BufferTarget;
+            Debug.Log($"Plant pipeline device={SystemInfo.graphicsDeviceType} cold={cold} configured={configured} " +
+                $"batcherBefore={before} urp={running} batcherActive={active} buffer={buffer}");
+            Check(configured && running && active && buffer==BatchBufferTarget.RawBuffer,
+                "Plant BRG requires active URP with the configured SRP Batcher and raw buffers.");
+        }
+
         // Inspect the real Metal buffers separately from the visual replay.
         private static void ResidentSites(Material leaves,Transform root)
         {
+            RequirePlantPipeline();
             var lens=new GameObject("Plantation camera").AddComponent<Camera>();
             lens.enabled=false;
             lens.transform.SetPositionAndRotation(new Vector3(0,20,-65),Quaternion.Euler(18,0,0));
