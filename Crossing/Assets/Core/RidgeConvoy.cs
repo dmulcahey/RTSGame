@@ -73,7 +73,7 @@ namespace Crossing
 
         public static bool Fits(RidgeMap map, Hull kind, int x, int y) =>
             map.WorldScale ? map.Contains(x,y) && map.TurnClear(kind,x,y,x,y) :
-            !map.Blocked(x,y) && (!Large(kind) || Battlefield.Clear(map.ConvoyWalls(kind).Boxes,x,y,x,y));
+            !map.Blocked(x,y) && (!Large(kind) || map.ConvoyWalls(kind).Clear(x,y,x,y));
 
         // The two feeder roads are straight but too narrow to turn a long
         // chassis around. Enter and leave in line. An interrupted trip can
@@ -93,8 +93,8 @@ namespace Crossing
         internal static bool Clear(RidgeMap map,Hull kind,double x,double y,double tx,double ty,int heading=-1) =>
             map.WorldScale ? map.TurnClear(kind,x,y,tx,ty) || Large(kind) && Aligned(map,kind,x,y,tx,ty,heading) :
             !Large(kind) ? map.Clear(x,y,tx,ty) :
-            Battlefield.Clear(map.ConvoyWalls(kind).Boxes,x,y,tx,ty) ||
-            x==tx && InGate(map,kind,x,y,ty) && Battlefield.Clear(map.ConvoyWalls(kind,true).Boxes,x,y,tx,ty);
+            map.ConvoyWalls(kind).Clear(x,y,tx,ty) ||
+            x==tx && InGate(map,kind,x,y,ty) && map.ConvoyWalls(kind,true).Clear(x,y,tx,ty);
 
         // The caller supplies the same map it uses for ordinary orders.
         // Optional known traffic boxes already include both vehicles' radii.
@@ -123,7 +123,7 @@ namespace Crossing
             if (!Large(kind)) return map.Route(x,y,tx,ty,traffic,game);
             if (!Fits(map,kind,tx,ty)) return null;
             var walls = map.ConvoyWalls(kind);
-            bool turning = map.WorldScale ? map.TurnClear(kind,x,y,x,y) : Battlefield.Clear(walls.Boxes,x,y,x,y,index:walls.Index);
+            bool turning = map.WorldScale ? map.TurnClear(kind,x,y,x,y) : walls.Clear(x,y,x,y);
             if (turning)
             {
                 var route = map.WorldScale ? map.TurnRoute(kind,x,y,tx,ty,traffic,game) :
@@ -143,7 +143,7 @@ namespace Crossing
                 double from = turning ? enter : y;
                 if (!InGate(map,kind,at,from,leave) || !Fits(map,kind,at,leave) ||
                     !(map.WorldScale ? Aligned(map,kind,at,from,at,leave,turning ? -1 : heading) :
-                        Battlefield.Clear(map.ConvoyWalls(kind,true).Boxes,at,from,at,leave)) ||
+                        map.ConvoyWalls(kind,true).Clear(at,from,at,leave)) ||
                     parked != null && !Battlefield.Clear(parked,at,from,at,leave)) return;
                 var approach = !turning ? null : map.WorldScale ? map.TurnRoute(kind,x,y,at,enter,traffic,game) :
                     Battlefield.Route(x,y,at,enter,traffic,map,walls.Boxes,index:walls.Index,game:game);
@@ -188,6 +188,11 @@ namespace Crossing
                 Boxes=boxes;
                 Index=Battlefield.WallIndex.Build(boxes);
             }
+
+            // Plain boxes only. World-scale sweeps need TurnClear's survey
+            // and oriented site tests. Battlefield retains fractional fallback.
+            internal bool Clear(double x,double y,double tx,double ty) =>
+                Battlefield.Clear(Boxes,x,y,tx,ty,index:Index);
         }
 
         private ClearanceLayer?[]? convoyWalls;

@@ -138,6 +138,10 @@ namespace Crossing
             return enter <= leave;
         }
 
+        // Tests observe the effective selection and the rows actually visited.
+        // Both calls compile away outside the checks assembly.
+        static partial void ClearanceWork(Array walls,ref WallIndex? index,bool visit);
+
         internal static bool Clear((int L, int T, int R, int B)[] walls, double x, double y, double tx, double ty,
             bool siteSight = false, ReadOnlySpan<RidgeSite> structures = default, RidgeMap? survey=null,
             int halfX=RidgeLayout.Clearance,int halfY=RidgeLayout.Clearance,int first=0,
@@ -152,6 +156,7 @@ namespace Crossing
             static bool Lattice(double v) => v>=int.MinValue && v<=int.MaxValue && Math.Truncate(v)==v;
             if(index!=null && !oriented && !(Lattice(x) && Lattice(y) && Lattice(tx) && Lattice(ty)))
                 index=null;
+            ClearanceWork(walls,ref index,visit:false);
             var rows=index==null ? default : new WallIndex.Rows(index,x,y,tx,ty);
             for (int i=first;i<walls.Length;i++)
             {
@@ -161,6 +166,7 @@ namespace Crossing
                     i=rows.Next();
                     if(i==walls.Length) break;
                 }
+                ClearanceWork(walls,ref index,visit:true);
                 var w=walls[i];
                 if (oriented || siteSight && !structures.IsEmpty && i<structures.Length && structures[i].WorldScale)
                 {

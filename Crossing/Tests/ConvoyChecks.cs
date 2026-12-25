@@ -6,6 +6,39 @@ using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
+    public static partial class Battlefield
+    {
+        [ThreadStatic] private static ClearanceSample? clearance;
+
+        internal sealed class ClearanceSample : IDisposable
+        {
+            internal readonly RidgeMap.ClearanceLayer Layer;
+            internal readonly bool Bypass;
+            internal int Selected,Unindexed,Visits;
+
+            internal ClearanceSample(RidgeMap.ClearanceLayer layer,bool bypass)
+            {
+                Layer=layer;
+                Bypass=bypass;
+                clearance=this;
+            }
+            public void Dispose() => clearance=null;
+        }
+
+        static partial void ClearanceWork(Array walls,ref WallIndex? index,bool visit)
+        {
+            if (clearance is not { } sample || !ReferenceEquals(walls,sample.Layer.Boxes)) return;
+            if (visit) sample.Visits++;
+            else if (index==null) sample.Unindexed++;
+            else
+            {
+                if (index!=sample.Layer.Index) throw new InvalidOperationException("Wrong convoy clearance index");
+                sample.Selected++;
+                if (sample.Bypass) index=null;
+            }
+        }
+    }
+
     public sealed partial class Duel
     {
         // Complete the prerequisite lots and doctrine in the fixture. The
@@ -79,6 +112,7 @@ namespace Crossing
             positions[2]=y;
             var steel=map.WithWorks(4,positions,7,0);
             var cable=map.WithWorks(4,positions,7,0,4);
+            ConvoyClearance(steel,positions);
             foreach (int direction in new[]{1,-1})
             foreach (var kind in new[]{Hull.Thimble,Hull.Shuttle,Hull.Cradle,Hull.Mover})
             {
@@ -88,6 +122,65 @@ namespace Crossing
                     (RidgeConvoy.Plan(cable,kind,from,y,to,y)!=null)==(kind==Hull.Thimble),
                     $"{kind} used a narrow deck or missed a clear deck.");
             }
+        }
+
+        // Focused terrain control. The last legal centre on the steel deck
+        // must fail at the same coordinate after either widening or closure.
+        // Count candidates only for clear integer rays that visit every row.
+        private static void ConvoyClearance(RidgeMap steel,int[] positions)
+        {
+            const Hull kind=Hull.Shuttle;
+            const int span=2;
+            int y=steel.SpanY(span), room=steel.LaneClearance(span)-steel.Scale.Radius(kind);
+            int edge=y+room, west=OriginX-Bank, east=OriginX+Bank;
+            var size=steel.Scale.Site(kind);
+            var wider=steel.Scale.With(new RidgeScaleEdit(size.Key,width:size.Width+size.Width/4));
+            var resized=steel.Survey.WithScale(wider).WithSites(Array.Empty<RidgeSite>())
+                .WithWorks(steel.OpenMask,positions,steel.BuiltMask,steel.ClearedMask);
+            var lost=steel.WithPassages(0);
+            var reopened=lost.WithPassages(steel.OpenMask);
+            var endpoint=new RidgeConvoy.Endpoint();
+            int candidates=0,total=0;
+            void Probe(RidgeMap map,bool open)
+            {
+                bool cold=endpoint.Fits(map,kind,OriginX,edge,out bool reused);
+                var layer=map.ConvoyWalls(kind);
+                Require(cold==open && !reused &&
+                    endpoint.Fits(map,kind,OriginX,edge,out reused)==open && reused &&
+                    map.ConvoyWalls(kind)==layer && Battlefield.Clear(layer.Boxes,west,edge,east,edge)==open,
+                    "A changed deck or turning radius reused stale endpoint clearance");
+                foreach(bool direct in new[]{false,true})
+                {
+                    using var sample=new Battlefield.ClearanceSample(layer,direct);
+                    Require(RidgeConvoy.Fits(map,kind,OriginX,edge)==open &&
+                        RidgeConvoy.Clear(map,kind,west,edge,east,edge)==open &&
+                        RidgeConvoy.Clear(map,kind,east,edge,west,edge)==open,
+                        "Point or segment changed the last legal centre");
+                    Require(sample.Selected==(map.Blocked(OriginX,edge) ? 2 : 3) && sample.Unindexed==0,
+                        "Point or segment skipped indexed clearance");
+                    Require(!RidgeConvoy.Clear(map,kind,west,edge+.5,east,edge+.5) && sample.Unindexed==1 &&
+                        !RidgeConvoy.Fits(map,kind,OriginX,edge+1),"Convoy lost fractional fallback or clipped the edge");
+                    if (!open) continue;
+                    int start=sample.Visits;
+                    var lanes=new[]{y-room,y,edge};
+                    foreach(int at in lanes)
+                        Require(RidgeConvoy.Clear(map,kind,west,at,east,at),"Clear deck ray rejected");
+                    int visits=sample.Visits-start;
+                    if (direct)
+                    {
+                        Require(visits==lanes.Length*layer.Boxes.Length,"Incomplete direct deck scan");
+                        total+=visits;
+                    }
+                    else candidates+=visits;
+                }
+            }
+            Probe(steel,true);
+            Probe(resized,false);
+            Probe(steel,true);
+            Probe(lost,false);
+            Probe(reopened,true);
+            Require(candidates<total,"Short deck crossings scanned every distant obstacle");
+            Console.WriteLine($"PASS convoy clearance candidates {candidates}/{total} on clear integer crossings");
         }
 
         // These surveyed roads admit the full width when facing along the
@@ -104,9 +197,18 @@ namespace Crossing
                 $"{kind} turned against the cutting, passed through traffic or failed to back out.");
             foreach (var (from,to) in new[]{(north,south),(south,north)})
             {
-                var route=RidgeConvoy.Plan(map,kind,x,from,x,to);
-                Require(route!=null && route.All(p=>p.X==x) && route.Last()==(x,to),
-                    $"{kind} failed the aligned gate transfer.");
+                Stack<(int X,int Y)>? expected=null;
+                foreach(bool direct in new[]{false,true})
+                {
+                    using var sample=new Battlefield.ClearanceSample(map.ConvoyWalls(kind,true),direct);
+                    Require(RidgeConvoy.Clear(map,kind,x,from,x,to) && sample.Selected==1,
+                        $"{kind} skipped aligned clearance through the gate.");
+                    var route=RidgeConvoy.Plan(map,kind,x,from,x,to);
+                    Require(route!=null && sample.Selected>1 && sample.Unindexed==0 &&
+                        (!direct || expected!=null && route.SequenceEqual(expected)) &&
+                        route.All(p=>p.X==x) && route.Last()==(x,to), $"{kind} changed the aligned gate transfer.");
+                    expected=route;
+                }
                 int side=(RidgeDesigns.Get(kind).Width+1)/2;
                 Require(map.Clear(x-side,from,x-side,to) && map.Clear(x+side,from,x+side,to),
                     $"{kind} swept into the hillside.");
