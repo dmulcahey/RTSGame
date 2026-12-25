@@ -592,6 +592,7 @@ namespace Crossing
 #endif
                 }
 #if CROSSING_SPATIAL_SHADOW
+                using var comparison=SightReference.Begin();
                 var rows=new CandidateRows(selection,count);
                 var physical=pass.Detected.Span;
                 for(int i=rows.Next();i>=0;i=rows.Next())

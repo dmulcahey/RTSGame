@@ -1437,10 +1437,13 @@ namespace Crossing
                         if(cost!=null) cost.Queries.Probes++;
                         point=grid.Origin(game,index);
 #if CROSSING_SPATIAL_SHADOW
-                        var live=game.units[index];
-                        if(!game.CanSeeThrough(seat,live.Seat) || !ObserverEligible(live) ||
-                           point.X!=Round(live.X) || point.Y!=Round(live.Y) || point.Sensor!=game.FieldSensor(live,fullDay))
-                            throw new InvalidOperationException($"Stale observer {live.Id} at {game.Tick}.");
+                        using(SightReference.Begin())
+                        {
+                            var live=game.units[index];
+                            if(!game.CanSeeThrough(seat,live.Seat) || !ObserverEligible(live) ||
+                               point.X!=Round(live.X) || point.Y!=Round(live.Y) || point.Sensor!=game.FieldSensor(live,fullDay))
+                                throw new InvalidOperationException($"Stale observer {live.Id} at {game.Tick}.");
+                        }
 #endif
                         return true;
                     }

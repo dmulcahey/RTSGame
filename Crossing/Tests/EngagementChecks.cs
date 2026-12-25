@@ -491,14 +491,19 @@ namespace Crossing
                 bool exact=RidgeVisible(eye.Seat,target);
                 int full=counters.Probes;
                 counters.Probes=0;
+#if CROSSING_SPATIAL_SHADOW
+                long prior=referenceProbes;
+#endif
                 bool seen=FocusVisible(eye.Seat,target,ref focus);
                 if(exact!=expected || seen!=exact || focus==null || focus.Focus.Count!=0)
                     throw new InvalidOperationException($"Scout focus after {change}: expected {expected}, " +
                         $"ordered {exact} in {full} probes, indexed {seen} in {counters.Probes}");
-#if !CROSSING_SPATIAL_SHADOW
+#if CROSSING_SPATIAL_SHADOW
+                if(SightReference.Active || referenceProbes-prior<full)
+                    throw new InvalidOperationException($"Missing independent focus scan after {change}");
+#endif
                 if(counters.Probes>=full)
                     throw new InvalidOperationException($"Full observer walk after {change} at {full} probes");
-#endif
             }
 
             try
@@ -567,9 +572,7 @@ namespace Crossing
                     if(!Attack()) throw new InvalidOperationException("Lost the ordered attack");
                 grid.Probes=0;
                 if(!Attack() || !grid.CommandOrigins(this)) throw new InvalidOperationException("No shared attack index");
-#if !CROSSING_SPATIAL_SHADOW
                 if(grid.Probes>=full) throw new InvalidOperationException("Repeated attack walked the roster");
-#endif
                 signal.SetJamming(units,true);
                 if(Attack()) throw new InvalidOperationException("Kept sight through jamming");
                 signal.SetJamming(units,false);
@@ -602,9 +605,7 @@ namespace Crossing
                 if(!grid.CommandOrigins(this) ||
                     !Disclosed(gun.Seat,target,new MapSight(grid,grid.Selection()),confirmMiss:true))
                     throw new InvalidOperationException("Missing indexed command control");
-#if !CROSSING_SPATIAL_SHADOW
                 if(grid.Probes>=ordered) throw new InvalidOperationException("Queued-leg controls were indistinguishable");
-#endif
                 grid.Probes=0;
                 if(!Execute(gun.Seat,order) || grid.Probes!=ordered)
                     throw new InvalidOperationException($"Queued leg borrowed command origins {grid.Probes}/{ordered}");

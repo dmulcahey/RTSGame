@@ -890,13 +890,10 @@ namespace Crossing
                     // Mixed edits already prune unrelated seats in the oracle.
                     Require(a.Tests<b.Tests && a.Visits<b.Visits && (mixed || a.Tests<limit && b.Tests>=limit),
                         $"Dense search did not remove repeated rows {a} vs {b}, bound {limit}");
-#if !CROSSING_SPATIAL_SHADOW
                     // The reserve deliberately has coincident eyes on each
                     // bank. Count actual calls, independently of query totals.
-                    // A second oracle scan is part of the shadow build only.
                     Require(a.Rays>0 && a.Rays<=b.Rays,
                         $"Repeated clear sight lines in the shared search {a.Rays} vs {b.Rays}");
-#endif
                     for(int seat=0;seat<live.SeatCount;seat++)
                     {
                         var actual=live.View(seat);

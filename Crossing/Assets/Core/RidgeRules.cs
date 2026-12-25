@@ -1188,7 +1188,11 @@ namespace Crossing
         [System.Diagnostics.Conditional("CROSSING_CHECKS"),System.Diagnostics.Conditional("CROSSING_DIAGNOSTICS")]
         private static void CountQuery(ref long count,long rows=1) => count+=rows;
 
-        private SurveyCost? RefreshCost => dependencies.Knowledge?.Publication.ActiveQueries;
+        private SurveyCost? RefreshCost =>
+#if CROSSING_SPATIAL_SHADOW
+            SightReference.Active ? null :
+#endif
+            dependencies.Knowledge?.Publication.ActiveQueries;
 
         // One instance per prepared lens. The serial writer computes any
         // common depot stage before worker handoff. Linked-site readiness

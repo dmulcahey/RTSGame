@@ -102,6 +102,19 @@ namespace Crossing
 
         partial void CountSensorProbe();
 
+#if CROSSING_SPATIAL_SHADOW
+        // An ordered comparison reads the same match as the production
+        // query. Keep its work out of every active query meter. A reference
+        // aim can itself test disclosure. These scans are synchronous.
+        private readonly ref struct SightReference
+        {
+            [ThreadStatic] private static int depth;
+            internal static bool Active => depth!=0;
+            internal static SightReference Begin() { depth++; return default; }
+            public void Dispose() => depth--;
+        }
+#endif
+
         // Use the same rounded positions as the snapshots and pad footprints.
         private bool RidgeSees(Unit observer, int x, int y, int reach)
         {
@@ -177,6 +190,7 @@ namespace Crossing
                 Detect(seat,actor,eyes.Bounded(SensorBounds(actor)));
             if(!visible && confirmMiss) visible=RidgeVisible(seat,actor);
 #if CROSSING_SPATIAL_SHADOW
+            using var comparison=SightReference.Begin();
             if(visible!=RidgeVisible(seat,actor))
                 throw new InvalidOperationException($"Disclosure mismatch for {actor.Id} at {Tick} during {Phase}.");
 #endif
@@ -373,6 +387,7 @@ namespace Crossing
                 if(!scout) focus.Focus.Add(key,visible);
             }
 #if CROSSING_SPATIAL_SHADOW
+            using var comparison=SightReference.Begin();
             if(visible!=RidgeVisible(seat,target))
                 throw new InvalidOperationException($"Focus mismatch for {target.Id} in {Phase}");
 #endif
@@ -629,6 +644,7 @@ namespace Crossing
                     target=AimRows(u,potential,grid,index,eyes);
             }
 #if CROSSING_SPATIAL_SHADOW
+            using var comparison=SightReference.Begin();
             if (grid!=null && target!=AimRows(u,potential,null))
                 throw new InvalidOperationException($"Aim mismatch for {u.Id} at {Tick}.");
 #endif

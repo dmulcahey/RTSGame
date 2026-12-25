@@ -294,14 +294,22 @@ namespace Crossing
         private CandidateGrid SensorReader => sightings![0]!.Readers??=new CandidateGrid();
         internal bool SensorsCurrent => sightings?[0]?.Readers?.Ready(this,RidgePhase.Idle)==true;
         internal bool HasSensorRun => sightings?[0]?.Readers?.Run!=null;
+#if CROSSING_SPATIAL_SHADOW
+        [ThreadStatic] private static long referenceProbes;
+#endif
         partial void CountSensorProbe()
         {
+            var run=sightings?[0]?.Readers?.Run;
+            run?.CheckOwner();
+#if CROSSING_SPATIAL_SHADOW
+            if(SightReference.Active) { referenceProbes++; return; }
+#endif
             if (candidates is { Probes: >=0 } grid)
             {
                 Interlocked.Increment(ref grid.Probes);
                 if(Phase==RidgePhase.Combat) ++grid.CombatProbes;
             }
-            if (sightings?[0]?.Readers?.Run is SensorRun run) { run.CheckOwner(); ++run.Probes; }
+            if(run!=null) ++run.Probes;
         }
 
         internal (DuelView View,int Probes) SensorReport(int seat,bool scan,bool partitions=false,bool cold=false)
@@ -797,6 +805,9 @@ namespace Crossing
 
         partial void CountGradeProbe()
         {
+#if CROSSING_SPATIAL_SHADOW
+            if(SightReference.Active) return;
+#endif
             if(candidates!=null) Interlocked.Increment(ref candidates.Grades);
         }
 
