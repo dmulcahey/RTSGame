@@ -19,11 +19,9 @@ namespace Crossing
         // persistent ID. Never queue a contextual click for later resolution.
         public static bool Queueable(Maneuver action) => action is Maneuver.March or Maneuver.Attack or
             Maneuver.Gather or Maneuver.Repair or Maneuver.Escort or Maneuver.Resupply;
-        public static bool Producer(Hull h) => RidgeEconomy.CanTrain(h,Hull.Worker);
-        public static bool Armed(Hull h) => h==Hull.Base || h==Hull.Tower || h==Hull.Patrol ||
-            h==Hull.Heavy || h==Hull.Lead || h==Hull.Cutter || RidgeDesigns.Added(h) && RidgeDesigns.Get(h).Damage>0;
-        public static bool Recruit(Hull h) => h==Hull.Patrol || h==Hull.Heavy || h==Hull.Worker ||
-            h==Hull.Scout || RidgeStats.Marine(h) || RidgeDesigns.Added(h) && !RidgeDesigns.Building(h);
+        public static bool Producer(Hull h) => RidgeDesigns.Roles.Has(h, RidgeDesigns.Role.WorkerProducer);
+        public static bool Armed(Hull h) => RidgeDesigns.Roles.Has(h, RidgeDesigns.Role.Armed);
+        public static bool Recruit(Hull h) => RidgeDesigns.Roles.Has(h, RidgeDesigns.Role.Recruit);
         public static bool Valid(Maneuver op,int id,int x,int y) => op switch
         {
             Maneuver.Escort => id>0 && x>0 && id!=x && y==0,

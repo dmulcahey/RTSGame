@@ -84,7 +84,11 @@ namespace Crossing
         public static bool Supports(Side side, Hull k) => k <= Hull.Ferry || Added(k) && Get(k).Side == side;
         public static bool Landmark(Hull k) => k is Hull.Procession or Hull.Mover;
         public static bool Industrial(Hull k) => k is Hull.Sluice or Hull.Sifter or Hull.Thimble;
-        public static bool CanProduce(Hull producer, Hull product) => product switch
+
+        // Specialist menus are a strict subset of the economy's training rights.
+        public static bool CanProduce(Hull producer, Hull product) => Added(product) && Roles.CanTrain(producer, product);
+
+        private static bool SpecialistProduct(Hull producer, Hull product) => product switch
         {
             Hull.Sluice => producer == Hull.Depot,
             Hull.Cradle or Hull.Ward or Hull.Bailiff => producer == Hull.Hall,
@@ -93,6 +97,52 @@ namespace Crossing
             Hull.Procession or Hull.Mover => RidgeFabrication.Product(producer) == product,
             _ => false
         };
+
+        [Flags]
+        internal enum Role : byte { Recruit = 1, Armed = 2, Trainer = 4, WorkerProducer = 8 }
+
+        // Only installed hull facts. No match settings, faction permission,
+        // research or site state may enter this table. The nested initializer
+        // reads the finished catalogue without constructing a RidgeConfig.
+        internal static class Roles
+        {
+            private const int Bits = sizeof(uint) * 8, Words = (RidgeConfig.RoleCount + Bits - 1) / Bits;
+            private static readonly Role[] roles = new Role[RidgeConfig.RoleCount];
+            private static readonly uint[] products = new uint[RidgeConfig.RoleCount * Words];
+
+            static Roles()
+            {
+                for (int i = 0; i < roles.Length; ++i)
+                {
+                    var kind = (Hull)i;
+                    if (RidgeStats.Damage(kind) > 0) roles[i] |= Role.Armed;
+                    bool marine = RidgeStats.Marine(kind);
+                    bool specialist = Added(kind);
+                    bool recruit = specialist ? !Building(kind) :
+                        marine || kind is Hull.Patrol or Hull.Heavy or Hull.Worker or Hull.Scout;
+                    if (recruit) roles[i] |= Role.Recruit;
+                    else if (!specialist) continue;
+                    for (int j = 0; j < roles.Length; ++j)
+                    {
+                        var producer = (Hull)j;
+                        bool offers = specialist ? SpecialistProduct(producer, kind) :
+                            marine ? producer == Hull.Dock : producer is Hull.Base or Hull.Depot;
+                        if (!offers) continue;
+                        products[j * Words + i / Bits] |= 1u << (i % Bits);
+                        roles[j] |= Role.Trainer;
+                        if (kind == Hull.Worker) roles[j] |= Role.WorkerProducer;
+                    }
+                }
+            }
+
+            internal static bool Has(Hull kind, Role role) =>
+                kind <= Last && (roles[(int)kind] & role) != 0;
+
+            internal static bool CanTrain(Hull producer, Hull kind) =>
+                producer <= Last && kind <= Last &&
+                (products[(int)producer * Words + (int)kind / Bits] & (1u << ((int)kind % Bits))) != 0;
+        }
+
         public static string Name(Side side, Hull k) => k switch
         {
             Hull.Base => "HQ", Hull.Lead => side == CU ? "April" : "Lintel",

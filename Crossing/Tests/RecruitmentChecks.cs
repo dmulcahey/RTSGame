@@ -11,6 +11,8 @@ namespace Crossing
         // cancels, shelters, commissions and creates recruitment tickets.
         public static void RecruitmentChecks()
         {
+            RecruitmentRoles();
+            RecruitmentRules();
             foreach (int seat in new[] { 0, 1 })
             {
                 RecruitmentFloor(seat);
@@ -19,6 +21,75 @@ namespace Crossing
                 RecruitmentEscrow(seat);
             }
             Console.WriteLine("PASS both banks: live, housed, full queue and tail, reserve hysteresis, study exclusion, blocked donor, private worker escrow");
+        }
+
+        // Independent menus by site. Check the entire byte domain so an
+        // unknown role cannot alias a valid bit after a shift. Review these
+        // expectations when adding a hull or changing its production rights.
+        private static void RecruitmentRoles()
+        {
+            static bool Offers(Hull site, Hull kind) => site switch
+            {
+                Hull.Base => kind is Hull.Worker or Hull.Scout or Hull.Patrol or Hull.Heavy or Hull.Thimble,
+                Hull.Depot => Offers(Hull.Base, kind) ||
+                    kind is Hull.Sluice or Hull.Sifter or Hull.Parasol or Hull.Shuttle or Hull.Eccentric,
+                Hull.Dock => kind is Hull.Skimmer or Hull.Cutter or Hull.Ferry,
+                Hull.Hall => kind is Hull.Cradle or Hull.Ward or Hull.Bailiff,
+                Hull.Substation => kind == Hull.Procession,
+                Hull.Workshop => kind is Hull.Thimble or Hull.Sifter or Hull.Parasol or Hull.Shuttle or Hull.Eccentric,
+                Hull.Crane => kind == Hull.Mover,
+                _ => false
+            };
+
+            for (int i = 0; i <= byte.MaxValue; ++i)
+            {
+                var role = (Hull)i;
+                bool trainer = false, recruit = false;
+                for (int j = 0; j <= byte.MaxValue; ++j)
+                {
+                    var product = (Hull)j;
+                    bool expected = Offers(role, product);
+                    if (RidgeEconomy.CanTrain(role, product) != expected ||
+                        RidgeDesigns.CanProduce(role, product) != (expected && product > Hull.Ferry))
+                        Require(false, $"Unexpected training rights for {role} and {product}");
+                    trainer |= expected;
+                    recruit |= Offers(product, role);
+                }
+                bool armed = role is Hull.Base or Hull.Tower or Hull.Patrol or Hull.Heavy or
+                    Hull.Lead or Hull.Cutter or Hull.Eccentric;
+                Require(RidgeStanding.Armed(role) == armed && RidgeStanding.Recruit(role) == recruit &&
+                    RidgeStanding.Producer(role) == Offers(role, Hull.Worker) && RidgeEconomy.Trainer(role) == trainer,
+                    $"Unexpected standing or training role for {role}");
+            }
+        }
+
+        // Progression is fixed at setup. A live yard restriction changes
+        // the next order, even on the same tick, without revoking a paid one.
+        private static void RecruitmentRules()
+        {
+            int yard = GridField("heavyYard"), progression = GridField("progression");
+            Duel Start(int research) => Match(Preset((yard, 0), (progression, research),
+                (GridField("startAlloy"), 500), (GridField("startRare"), 100)), solo:true);
+            var study = Start(1);
+            var locked = new Directive(Maneuver.Train, Own(study, 0, Hull.Base).Id, (int)Hull.Heavy);
+            Require(!RidgeAdvance.CanTrain(study.View(0), Hull.Base, Hull.Heavy) && !study.Apply(0, locked),
+                "HQ bypassed siege research");
+
+            var d = Start(0);
+            d.Step(); // Admin edits open after the first simulation tick.
+            Require(!d.Apply(0, new Directive(Maneuver.Tune, progression, 1, d.ConfigRevision)),
+                "Progression changed after setup");
+            int home = Own(d, 0, Hull.Base).Id;
+            var order = new Directive(Maneuver.Train, home, (int)Hull.Heavy);
+            bool Allowed() => RidgeAdvance.CanTrain(d.View(0), Hull.Base, Hull.Heavy);
+            Require(Allowed() && !d.Apply(1, order) && d.Apply(0, order), "Unrestricted heavy training or ownership");
+            int ticket = Actor(d, 0, home).Jobs.Single().Id;
+            Adjust(d, yard, 1);
+            Require(!Allowed() && RidgeAdvance.CanTrain(d.View(0), Hull.Depot, Hull.Heavy) && !d.Apply(0, order) &&
+                Actor(d, 0, home).Jobs.Single().Id == ticket, "Depot restriction missed or revoked a heavy");
+            Adjust(d, yard, 0);
+            Require(Allowed() && d.Apply(0, order) && !RidgeAdvance.CanTrain(study.View(0), Hull.Base, Hull.Heavy),
+                "HQ did not reopen or shared progression across matches");
         }
 
         private static void RecruitmentFloor(int seat)

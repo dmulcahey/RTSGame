@@ -26,13 +26,9 @@ namespace Crossing
             Hull.Dock => 450, Hull.Skimmer => 240, Hull.Cutter => 420, Hull.Ferry => 330, _ => RidgeDesigns.Added(kind) ? RidgeDesigns.Get(kind).Ticks : 0
         };
 
-        public static bool Trainer(Hull kind) =>
-            kind is Hull.Base or Hull.Depot or Hull.Dock or Hull.Hall or Hull.Substation or Hull.Workshop or Hull.Crane;
+        public static bool Trainer(Hull kind) => RidgeDesigns.Roles.Has(kind, RidgeDesigns.Role.Trainer);
 
-        public static bool CanTrain(Hull producer, Hull kind) =>
-            RidgeDesigns.Added(kind) ? RidgeDesigns.CanProduce(producer,kind) :
-            (producer is Hull.Base or Hull.Depot or Hull.Dock) && RidgeStanding.Recruit(kind) &&
-            (producer == Hull.Dock) == RidgeStats.Marine(kind);
+        public static bool CanTrain(Hull producer, Hull kind) => RidgeDesigns.Roles.CanTrain(producer, kind);
 
         public static bool CanRetrain(DuelView view) => RetrainId(view) > 0;
 
