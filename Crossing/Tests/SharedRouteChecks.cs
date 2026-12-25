@@ -143,6 +143,100 @@ namespace Crossing
             Console.WriteLine($"PASS bridge patrols={ids.Length} endpointTests={work.EndpointTests-prior.EndpointTests} hits={work.EndpointHits-prior.EndpointHits} fireTick={game.Tick}");
         }
 
+        // A speed edit must change motion on an existing path without
+        // replacing its geometry or another role's terms. Two straight
+        // lanes make one second of displacement an independent mm/s oracle.
+        internal static void MovementProfiles()
+        {
+            const int seed=ScenarioRules.DefaultSeed,span=1;
+            var survey=RidgeMap.Generate(seed,false).WithFrontier(true,true).WithWilds();
+            var game=CapacityGame(CapacityRules(("fog",1)),solo:true,survey:survey);
+            using var record=Scenario.Record(game,Rate,Rate,seed:seed);
+            var entry=game.View(0);
+            var ids=entry.Units.Where(c=>c.Seat==0 && c.Kind==Hull.Patrol).Take(2).Select(c=>c.Id).ToArray();
+            var west=entry.Layout.BridgeAnchor(span,0);
+            var east=entry.Layout.BridgeAnchor(span,1);
+            int gap=game.Scale.Gap(Hull.Patrol,Hull.Patrol);
+            Require(ids.Length==2 && west.Y==east.Y && entry.Layout.Open(span),"Missing parallel bridge lanes");
+            int[] lanes={west.Y-gap,west.Y+gap};
+            for(int i=0;i<ids.Length;i++) PlaceBridgeCrew(game,0,ids[i],west.X-gap,lanes[i]);
+            CapacityStart(game);
+            for(int i=0;i<ids.Length;i++) March(game,0,ids[i],(east.X+gap,lanes[i]));
+
+            int field=GridField("Patrol.speedMm");
+            var setting=RidgeConfig.WorldSetting(field);
+            var initial=game.Config;
+            int basis=initial[field],edited=setting.Min+2*setting.Step;
+            Require(initial.SpeedPercent==100 && basis>edited,"Need distinct unscaled patrol speeds");
+            var original=initial.Profile(Hull.Patrol);
+            var others=entry.Units.Where(c=>c.Seat==0 && c.Kind!=Hull.Patrol).Select(c=>c.Kind)
+                .Distinct().ToDictionary(kind=>kind,initial.Profile);
+            var sensor=RidgeAdvance.Observe(initial,game.Tick,entry.Own,Hull.Patrol,0,false,false);
+            var publish=game.NetworkPublisher();
+            var held=publish(game.Participants.All).View(0);
+            var packet=SeatPacket(held);
+            var clearance=held.Layout.ConvoyWalls(Hull.Patrol);
+            bool Reused(DuelView report)=>others.Count>0 &&
+                others.All(pair=>ReferenceEquals(pair.Value,report.Config.Profile(pair.Key))) &&
+                ReferenceEquals(sensor,report.Config.BoundSensor(sensor.Key)) &&
+                ReferenceEquals(clearance,report.Layout.ConvoyWalls(Hull.Patrol));
+            void Walk(int first,int second)
+            {
+                var start=ids.Select(id=>Actor(game,0,id).X).ToArray();
+                Advance(game,Rate);
+                for(int i=0;i<ids.Length;i++)
+                {
+                    var unit=Actor(game,0,ids[i]);
+                    int expected=i==0 ? first : second;
+                    Require(unit.X-start[i]==expected && unit.Y==lanes[i] && unit.Speed==expected,
+                        $"Patrol {unit.Id} moved {unit.X-start[i]} mm in one second, expected {expected}");
+                }
+            }
+            ChangeActor(game,ids[0],setting.Key,setting.Min);
+            FutureTerm(game,setting.Key,setting.Min+setting.Step);
+            Require(ReferenceEquals(game.Config,initial),"Scoped movement edit replaced live rules");
+            Walk(setting.Min,basis);
+
+            Order(game,0,Maneuver.Pause,1);
+            int tick=game.Tick;
+            Adjust(game,field,edited);
+            var changed=game.Config.Profile(Hull.Patrol);
+            var view=publish(game.Participants.All).View(0);
+            bool Matches(RidgeConfig.RoleTerms row)=>row.Speed(view.Own)==edited;
+            Require(Matches(changed) && !Matches(original) && Reused(view) && view.FutureStats[field]==edited &&
+                ids.All(id=>view.ReportedContact(id)!.Speed==edited) && SeatPacket(held).SequenceEqual(packet),
+                "Stale patrol terms, altered held report or unrelated profile invalidation");
+            int applied=record.InputCount;
+            var paused=game.SaveState();
+            Require(!game.Apply(0,new Directive(Maneuver.Tune,field,basis,game.ConfigRevision-1)) &&
+                !game.Apply(0,new Directive(Maneuver.Tune,field,setting.Max+setting.Step,game.ConfigRevision)) &&
+                game.SaveState().SequenceEqual(paused),"Invalid speed edit changed the paused match");
+            Adjust(game,field,basis);
+            Require(game.Tick==tick && game.Config.Equals(initial) && !Matches(game.Config.Profile(Hull.Patrol)) &&
+                Matches(changed) && Reused(game.View(0)) &&
+                ids.All(id=>Actor(game,0,id).Speed==basis),"Same-tick reversal left stale patrol terms");
+            Order(game,0,Maneuver.Pause,0);
+            Walk(basis,basis);
+            Adjust(game,field,edited);
+            Walk(edited,edited);
+            Adjust(game,field,basis);
+            Walk(basis,basis);
+
+            var history=RecordedMatch.Read(record.Capture().Encode());
+            history.Verify();
+            var cursor=history.Open(tick,applied);
+            Require(!history.Staged && cursor.RestoredTick>history.StartTick && cursor.Tick==tick &&
+                cursor.Applied==applied && cursor.Game.SaveState().SequenceEqual(paused) &&
+                SeatPacket(cursor.Game.View(0)).SequenceEqual(SeatPacket(view)),"Paused speed edit lost on replay");
+            cursor.Advance(game.Tick,history.InputCount);
+            Require(cursor.Game.SaveState().SequenceEqual(game.SaveState()),"Restored movement diverged");
+            // The solo bot has a private observation but no human network connection.
+            for(int seat=0;seat<game.SeatCount;seat++)
+                Require(ObservationBytes(cursor.Game.View(seat)).SequenceEqual(ObservationBytes(game.View(seat))),
+                    $"Movement replay changed seat {seat}");
+            Console.WriteLine($"PASS patrol speed personal={setting.Min} live={edited} restored={basis} mm/s, paused replay at {tick}/{applied}");
+        }
+
         // The marine chart stops at the river mouth. Keep both witnesses on
         // their legal surfaces in one played match, including the build and launch.
         internal static void ShoreRain()
@@ -769,6 +863,7 @@ internal static class SharedRouteChecks
             Invalidation(map);
             Passages();
             DuelChecks.BridgeMarch();
+            DuelChecks.MovementProfiles();
             DuelChecks.ShoreRain();
             Scenario.Isolated(()=>OwnedRoutes(map));
             Scenario.Isolated(DuelChecks.RecordedScoutMarch);
