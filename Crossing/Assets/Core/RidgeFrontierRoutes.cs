@@ -16,16 +16,32 @@ namespace Crossing
             public readonly int Id,X,Y,Radius;
             public readonly bool Elevated,Deployed;
 
-            internal Source(int id,int x,int y,int radius,bool elevated=false,bool deployed=false)
+            // Hull is a byte. Its variants across four phases fit in the
+            // padding beside the two flags. Zero denotes a fixed source or
+            // a contact with no disclosure of the owner's optics.
+            private readonly ushort sensor;
+            internal Source(int id,int x,int y,int radius)
             {
                 Id=id; X=x; Y=y; Radius=radius;
-                Elevated=elevated; Deployed=deployed;
+                Elevated=Deployed=false;
+                sensor=0;
             }
+
+            internal Source(int id,int x,int y,RidgeAdvance.Sensor? sensor,bool deployed=false)
+            {
+                Id=id; X=x; Y=y; Radius=sensor?.Radius ?? 0;
+                Elevated=true; Deployed=deployed;
+                this.sensor=sensor==null ? (ushort)0 : checked((ushort)(sensor.Key+1));
+            }
+
+            public RidgeTactics.SightRange Range(RidgeConfig rules) =>
+                sensor!=0 && rules.BoundSensor(sensor-1) is { } row && row.Radius==Radius ? row.Range :
+                new RidgeTactics.SightRange(rules,Radius,Elevated);
 
             public bool Covers(DuelView view,int x,int y)
             {
                 long dx=x-X,dy=y-Y;
-                var range=new RidgeTactics.SightRange(view.Config,Radius,Elevated);
+                var range=Range(view.Config);
                 return range.Contains(view.Layout,X,Y,x,y,dx*dx+dy*dy) &&
                     view.Layout.FireLine(X,Y,x,y);
             }
@@ -44,7 +60,7 @@ namespace Crossing
                 {
                     var u=units[cursor++];
                     if((view.SightMask & (1<<u.Seat))==0 || u.Health<=0 || u.BuildTicks!=0) continue;
-                    source=new Source(u.Id,u.X,u.Y,RidgeAdvance.Sight(view,u),true,
+                    source=new Source(u.Id,u.X,u.Y,RidgeAdvance.Observe(view,u),
                         u.Kind==Hull.Scout && u.Detail.Deployed);
                     return true;
                 }
@@ -289,9 +305,9 @@ namespace Crossing
                     int index=move.Index;
                     var u=game.units[index];
                     if(game.Hostile(seat,u.Seat)) Include(rows,index>>5,1u<<(index&31));
-                    if(!move.Observer || !game.Config.Fog || !game.CanSeeThrough(seat,u.Seat) || ranges[index]<0)
+                    if(!move.Observer || !game.Config.Fog || !game.CanSeeThrough(seat,u.Seat) || sensorKeys[index]<0)
                         continue;
-                    int reach=RidgeTactics.MaximumSight(game.Config,ranges[index])+rim;
+                    int reach=game.Config.SensorAt(sensorKeys[index]).Range.Limit+rim;
                     int x=sensorX[index],y=sensorY[index];
                     int first=Row(Math.Min(y,move.Y)-reach),last=Row(Math.Max(y,move.Y)+reach);
                     int a=Column(Math.Min(x,move.X)-reach),b=Column(Math.Max(x,move.X)+reach);

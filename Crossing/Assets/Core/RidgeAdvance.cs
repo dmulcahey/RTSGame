@@ -9,21 +9,67 @@ namespace Crossing
     {
         public const int Optics=4, Tools=5, Network=6, LastProject=Network;
 
-        // A fitting changes future work or legal sight. It never changes the
-        // branch, resets earned qualifications, or re-quotes work in flight.
-        internal static int Sight(RidgeConfig cfg, Side side, Hull kind, int fit, bool linked, bool deployed=false)
+        // Only these three modifiers change a hull's sensor. A stationary
+        // scout gains exactly one optics fitting, including its rounding.
+        private const int Enhanced=RidgeConfig.RoleCount,Combined=Enhanced+1,Linked=Combined+1,
+            Unknown=Linked+1,Variants=Unknown+1;
+        internal const int SensorCount=Variants*RidgeTactics.Phases;
+        private static int Variant(Side side,Hull kind,int fit,bool linked,bool deployed)
         {
-            int pct=kind==Hull.Scout && fit==Optics ? cfg.OpticsPercent :
-                linked && kind==Hull.Depot && side==Side.FarShore ? cfg.NetworkPercent : 0;
-            // A stationary field report adds the same configured gain as
-            // fitted optics. Apply both to base sight before light and grade.
-            if(kind==Hull.Scout && deployed) pct+=cfg.OpticsPercent;
-            return (cfg.Sight(kind)*(100+pct)+50)/100;
+            if(kind==Hull.Scout)
+            {
+                if(fit==Optics) return deployed ? Combined : Enhanced;
+                if(deployed) return Enhanced;
+            }
+            if(kind==Hull.Depot && linked && side==Side.FarShore) return Linked;
+            // Preserve the catalogue's fixed sight for an unknown hull.
+            return (int)kind<RidgeConfig.RoleCount ? (int)kind : Unknown;
         }
-        public static int Sight(DuelView v,Hull kind) => RidgeTactics.Ambient(v.Config,v.Tick,Sight(v.Config,v.Own,kind,v.Fit,v.NetworkActive));
-        public static int Sight(DuelView v,Contact observer) => observer.Seat!=v.Seat ? 0 :
-            RidgeTactics.Ambient(v.Config,v.Tick,Sight(v.Config,v.Own,observer.Kind,v.Fit,
-                v.NetworkActive,observer.Detail.Deployed));
+
+        // A published sensor retains only values. It cannot keep a chain of
+        // earlier rules alive. Position, grants, blockers and grade stay live.
+        internal sealed class Sensor
+        {
+            internal readonly int Key;
+            internal readonly RidgeTactics.SightRange Range;
+            internal int Radius => Range.Radius;
+            private static Hull Role(int variant) => variant switch
+            {
+                Enhanced or Combined => Hull.Scout, Linked => Hull.Depot, _ => (Hull)variant
+            };
+            private static int Gain(RidgeConfig rules,int variant) => variant switch
+            {
+                Enhanced => rules.OpticsPercent, Combined => 2*rules.OpticsPercent,
+                Linked => rules.NetworkPercent, _ => 0
+            };
+
+            internal Sensor(RidgeConfig rules,int key)
+            {
+                Key=key;
+                int variant=key%Variants;
+                int fitted=(rules.Sight(Role(variant))*(100+Gain(rules,variant))+50)/100;
+                int light=RidgeTactics.PhaseLight(rules,key/Variants);
+                Range=new RidgeTactics.SightRange(rules,RidgeTactics.Lit(fitted,light));
+            }
+
+            internal bool Reusable(RidgeConfig before,RidgeConfig after,Hull? changedSight)
+            {
+                int variant=Key%Variants,phase=Key/Variants;
+                return Role(variant)!=changedSight && Gain(before,variant)==Gain(after,variant) &&
+                    RidgeTactics.PhaseLight(before,phase)==RidgeTactics.PhaseLight(after,phase);
+            }
+        }
+
+        internal static Sensor Observe(RidgeConfig cfg,int tick,Side side,Hull kind,int fit,bool linked,bool deployed=false)
+        {
+            int key=cfg.SensorPhase(tick)*Variants+Variant(side,kind,fit,linked,deployed);
+            return cfg.SensorAt(key);
+        }
+        public static int Sight(DuelView v,Hull kind) =>
+            Observe(v.Config,v.Tick,v.Own,kind,v.Fit,v.NetworkActive).Radius;
+        internal static Sensor? Observe(DuelView v,Contact observer) => observer.Seat!=v.Seat ? null :
+            Observe(v.Config,v.Tick,v.Own,observer.Kind,v.Fit,v.NetworkActive,observer.Detail.Deployed);
+        public static int Sight(DuelView v,Contact observer) => Observe(v,observer)?.Radius ?? 0;
         public static string Name(Side side, int project) => project switch
         {
             1 => side == Side.Custodians ? "Mutual aid" : "Light frames",
@@ -230,10 +276,11 @@ namespace Crossing
             return lab!=null && LinkedSites(seat,cost) && GridRuns(lab) ? 1 : 2;
         }
 
+        private RidgeAdvance.Sensor FieldSensor(Unit observer,bool fullDay=false,SurveyCost? cost=null) =>
+            RidgeAdvance.Observe(Config,fullDay?0:Tick,sides[observer.Seat],observer.Kind,study[observer.Seat].Fit,
+                observer.Kind==Hull.Depot && NetworkOn(observer.Seat,cost),observer.Detail.Deployed);
         private int FieldSight(Unit observer,bool fullDay=false,SurveyCost? cost=null) =>
-            RidgeTactics.Ambient(Config,fullDay?0:Tick,
-            RidgeAdvance.Sight(Config,sides[observer.Seat],observer.Kind,study[observer.Seat].Fit,
-                observer.Kind==Hull.Depot && NetworkOn(observer.Seat,cost),observer.Detail.Deployed));
+            FieldSensor(observer,fullDay,cost).Radius;
 
         private static int FasterCycle(int ticks,int percent) =>
             Math.Max(1,(ticks*100+(100+percent)/2)/(100+percent));

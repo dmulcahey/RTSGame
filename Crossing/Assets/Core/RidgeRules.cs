@@ -1739,7 +1739,9 @@ namespace Crossing
                 internal readonly SurveyCost Cost=new SurveyCost();
                 internal readonly WorldClock Clock;
                 private readonly SwitchFacts source;
-                private readonly SensorOrigin[] eyes;
+                // Keep pooled state unmanaged. A held world resolves these keys
+                // only against its own frozen rules, even after a live edit.
+                private readonly (int X,int Y,int Key)[] eyes;
                 private readonly int grants,seat;
                 private readonly int count;
                 private readonly bool personal;
@@ -1752,12 +1754,12 @@ namespace Crossing
                     seat=pov;
                     if(seat==RidgeWatch.All || !Clock.Rules.Fog || (Clock.Active&(1<<seat))==0)
                     {
-                        eyes=Array.Empty<SensorOrigin>();
+                        eyes=Array.Empty<(int,int,int)>();
                         return;
                     }
                     grants=Clock.Participants.SightMask(seat)&Clock.Active;
                     personal=source.Opening && Clock.Tick==0;
-                    eyes=System.Buffers.ArrayPool<SensorOrigin>.Shared.Rent(world.count);
+                    eyes=System.Buffers.ArrayPool<(int,int,int)>.Shared.Rent(world.count);
                     try
                     {
                         for(int p=0;p<world.pages.Length;p++)
@@ -1768,9 +1770,9 @@ namespace Crossing
                             int owner=u.Seat;
                             if((grants&(1<<owner))==0 || personal && owner!=seat ||
                                 u.Health<=0 || u.BuildTicks!=0) continue;
-                            int range=RidgeAdvance.Sight(Clock.Rules,Clock.Participants[owner].Faction,u.Kind,source.Fit[owner],
+                            var sensor=RidgeAdvance.Observe(Clock.Rules,Clock.Tick,Clock.Participants[owner].Faction,u.Kind,source.Fit[owner],
                                 source.Linked[owner],u.Detail.Deployed);
-                            eyes[count++]=new SensorOrigin(u.X,u.Y,RidgeTactics.Ambient(Clock.Rules,Clock.Tick,range));
+                            eyes[count++]=(u.X,u.Y,sensor.Key);
                         }
                         Cost.SightBytes=(long)world.count*3*sizeof(int);
                     }
@@ -1779,7 +1781,7 @@ namespace Crossing
 
                 public void Dispose()
                 {
-                    if(eyes.Length>0) System.Buffers.ArrayPool<SensorOrigin>.Shared.Return(eyes);
+                    if(eyes.Length>0) System.Buffers.ArrayPool<(int,int,int)>.Shared.Return(eyes);
                 }
 
                 private bool Test(int x,int y,int feature=-1,int campus=-1)
@@ -1794,7 +1796,8 @@ namespace Crossing
                         if(campus>=0) (x,y)=source.Works[campus].Face(source.Map,campus,
                             Clock.Participants[campus].Faction,o.X,o.Y);
                         Tests++;
-                        if(GroundLine(Clock.Rules,source.Map,line,o,x,y,int.MaxValue,out _)) return true;
+                        var eye=new SensorOrigin(o.X,o.Y,Clock.Rules.SensorAt(o.Key));
+                        if(GroundLine(source.Map,line,eye,x,y,int.MaxValue,out _)) return true;
                     }
                     return false;
                 }

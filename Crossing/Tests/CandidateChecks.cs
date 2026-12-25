@@ -270,7 +270,7 @@ namespace Crossing
                 static long HeadBytes(CellHeads cells) =>
                     (long)(cells.Short?.Length ?? 0)*sizeof(ushort)+(long)cells.Full.Length*sizeof(int);
                 long retained=HeadBytes(heads)+HeadBytes(coarse)+
-                    (sensorX.Length+sensorY.Length+ranges.Length+originIds.Length+opticsProfiles.Length)*sizeof(int)+
+                    (sensorX.Length+sensorY.Length+sensorKeys.Length+originIds.Length+opticsProfiles.Length)*sizeof(int)+
                     hints.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<SightLine>()+
                     originTraits.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<OriginTraits>()+
                     windows.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<AimWindow>()+
@@ -806,6 +806,7 @@ namespace Crossing
             var o=Find(id)!;
             int x=Round(o.X), y=Round(o.Y), sight=FieldSight(o);
             int maximum=RidgeTactics.MaximumSight(Config,sight);
+            int builds=RidgeTactics.RangeBuilds;
             foreach(int d in new[]{0,sight-1,sight,sight+1,maximum-1,maximum,maximum+1})
             foreach(int cap in new[]{sight,int.MaxValue})
             foreach(int sign in new[]{-1,1})
@@ -818,6 +819,8 @@ namespace Crossing
                 if(expected!=seen || grid.Grades-before!=budget)
                     throw new InvalidOperationException($"Grade sight changed at {tx},{y}, cap {cap} and range {sight}..{maximum}");
             }
+            if(builds!=RidgeTactics.RangeBuilds)
+                throw new InvalidOperationException("A warm ground ray rebuilt its sensor bounds.");
         }
 
         internal int StageServiceContact(int seat,bool relay)

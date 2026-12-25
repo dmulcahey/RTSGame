@@ -757,13 +757,14 @@ namespace Crossing
             return damage==0 ? 0 : Math.Max(1,index<0 ? damage : Scale(damage,values[index]));
         }
 
-        // Keep the six independent percentages and three extraction
-        // quantities inline. Bind them once with the validated snapshot.
+        // Bind the protection, extraction and weather terms once with
+        // the validated snapshot. Keep these short tables inline.
         // Sector, current cover, cargo and veteran damage remain live.
         private readonly struct FieldTerms
         {
             internal readonly int Gather,Alloy,Rare;
             private readonly (int Front,int Side,int Rear) exposed,covered;
+            private readonly byte rain,night,dawn;
 
             internal FieldTerms(RidgeConfig rules)
             {
@@ -778,7 +779,19 @@ namespace Crossing
                 }
                 exposed=Protection(0);
                 covered=Protection(rules.CoverGuard);
+                // The knowledge index refreshes on a change of light. Equal
+                // phases must select the same profile even on a sparse cut.
+                byte First(int phase)
+                {
+                    int light=RidgeTactics.PhaseLight(rules,phase);
+                    for(byte i=0;i<phase;i++)
+                        if(RidgeTactics.PhaseLight(rules,i)==light) return i;
+                    return (byte)phase;
+                }
+                rain=First(1); night=First(2); dawn=First(3);
             }
+
+            internal int SensorPhase(int phase) => phase switch { 1=>rain, 2=>night, 3=>dawn, _=>0 };
 
             internal int Percent(int sector,bool cover)
             {
@@ -788,6 +801,7 @@ namespace Crossing
         }
         private readonly FieldTerms fieldTerms;
         internal int ProtectionPercent(int sector,bool covered)=>fieldTerms.Percent(sector,covered);
+        internal int SensorPhase(int tick)=>fieldTerms.SensorPhase(RidgeTactics.Phase(this,tick));
 
         public string Name => Equals(Standard) ? "Standard" : Equals(Default) ? "Classic" : "Custom";
         public int PresetVersion { get; }
@@ -812,6 +826,7 @@ namespace Crossing
                 }
             }
             else profiles=new RoleTerms?[RoleCount];
+            if(source!=null) sensors=ReuseSensors(source,changed);
             // Reuse Drill's fingerprint for display and ready acknowledgements.
             // Semantic comparisons also verify every field below.
             ulong h = 14695981039346656037UL;
@@ -1112,6 +1127,49 @@ namespace Crossing
         // scope, hashes and equality. An unused specialist has no compiled row.
         internal const int RoleCount=(int)RidgeDesigns.Last+1;
         private readonly RoleTerms?[] profiles;
+
+        // The key names a fitting and a weather phase, never a seat or
+        // actor. Published slots never change. A clock edit selects a new
+        // phase at the legal tick without changing what each phase means.
+        private RidgeAdvance.Sensor?[]? sensors;
+        private RidgeAdvance.Sensor?[]? ReuseSensors(RidgeConfig source,Hull? changed)
+        {
+            var prior=Volatile.Read(ref source.sensors);
+            if(prior==null || SightPercent!=source.SightPercent || HighSight!=source.HighSight) return null;
+            Hull? changedSight=changed is Hull role &&
+                BaseStat(role,RidgeStat.Sight)!=source.BaseStat(role,RidgeStat.Sight) ? role : null;
+            if(changedSight==null && OpticsPercent==source.OpticsPercent && NetworkPercent==source.NetworkPercent &&
+                RainSight==source.RainSight && NightSight==source.NightSight) return prior;
+            // Copy only already materialized unaffected rows. A concurrent
+            // builder on the old snapshot can safely miss this copy.
+            RidgeAdvance.Sensor?[]? next=null;
+            for(int i=0;i<prior.Length;i++)
+                if(Volatile.Read(ref prior[i]) is { } sensor && sensor.Reusable(source,this,changedSight))
+                    (next??=new RidgeAdvance.Sensor?[prior.Length])[i]=sensor;
+            return next;
+        }
+
+        // An older observation may reach a reader with different rules.
+        // A miss must not materialize a private fitting in the new table.
+        internal RidgeAdvance.Sensor? BoundSensor(int key)
+        {
+            var table=Volatile.Read(ref sensors);
+            return table==null ? null : Volatile.Read(ref table[key]);
+        }
+
+        internal RidgeAdvance.Sensor SensorAt(int key)
+        {
+            var table=Volatile.Read(ref sensors);
+            if(table==null)
+            {
+                var fresh=new RidgeAdvance.Sensor?[RidgeAdvance.SensorCount];
+                table=Interlocked.CompareExchange(ref sensors,fresh,null) ?? fresh;
+            }
+            ref var slot=ref table[key];
+            if(Volatile.Read(ref slot) is { } existing) return existing;
+            var row=new RidgeAdvance.Sensor(this,key);
+            return Interlocked.CompareExchange(ref slot,row,null) ?? row;
+        }
 
         private bool SameMultipliers(RidgeConfig prior) =>
             DamagePercent==prior.DamagePercent && HealthPercent==prior.HealthPercent &&

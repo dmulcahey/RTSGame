@@ -177,7 +177,7 @@ namespace Crossing
             Check(true,13000,true);
             var peer=ShelterPacket(d,other);
             Require(RidgeAdvance.Sight(peer,peer.Units.Single(c=>c.Id==scout))==0 &&
-                RidgeAdvance.Sight(cfg,peer.Own,Hull.Scout,RidgeAdvance.Optics,false,true)==16000,
+                RidgeAdvance.Observe(cfg,0,peer.Own,Hull.Scout,RidgeAdvance.Optics,false,true).Radius==16000,
                 "Opponent-owned observer or compounded optical gain");
             Order(d,bank,Maneuver.Operate,scout,(int)FieldOp.StandDown);
             Check(false,10000,false);

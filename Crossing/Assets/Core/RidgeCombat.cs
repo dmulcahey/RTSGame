@@ -124,25 +124,24 @@ namespace Crossing
         // The grade bonus is nonnegative and capped at one full rise.
         // Only points between the two radii need the terrain profile.
         private bool GroundSight(Unit o,int x,int y,int cap=int.MaxValue) =>
-            GroundSight(new SensorOrigin(o.MapX,o.MapY,FieldSight(o)),x,y,cap);
+            GroundSight(new SensorOrigin(o.MapX,o.MapY,FieldSensor(o)),x,y,cap);
 
         private bool GroundSight(SensorOrigin o,int x,int y,int cap=int.MaxValue,RidgeMap? proposal=null)
         {
             CountSensorProbe();
-            bool visible=GroundLine(Config,layout,proposal??CurrentPassages,o,x,y,cap,out bool sampled);
+            bool visible=GroundLine(layout,proposal??CurrentPassages,o,x,y,cap,out bool sampled);
             if(sampled) CountGradeProbe();
             return visible;
         }
 
-        private static bool GroundLine(RidgeConfig rules,RidgeMap map,RidgeMap line,SensorOrigin o,
+        private static bool GroundLine(RidgeMap map,RidgeMap line,SensorOrigin o,
             int x,int y,int cap,out bool sampled)
         {
             int ox=o.X,oy=o.Y;
             sampled=false;
             long distance=RidgeSpan(ox,oy,x,y);
             if(distance>(long)cap*cap) return false;
-            var range=new RidgeTactics.SightRange(rules,o.Sight);
-            return range.Contains(map,ox,oy,x,y,distance,out sampled) && line.FireLine(ox,oy,x,y);
+            return o.Sensor.Range.Contains(map,ox,oy,x,y,distance,out sampled) && line.FireLine(ox,oy,x,y);
         }
 
         private bool SeesPoint(int seat,int x,int y,MapSight sight) =>

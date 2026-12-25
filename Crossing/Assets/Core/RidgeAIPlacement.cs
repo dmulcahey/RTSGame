@@ -67,7 +67,7 @@ namespace Crossing
             int total=0;
             var lot=new RidgeSite(tower,bank:view.BankOf(tower.Seat));
             var gun=RidgeBody.From(tower);
-            var sight=new RidgeTactics.SightRange(view.Config,RidgeAdvance.Sight(view,tower));
+            var sight=RidgeAdvance.Observe(view,tower)?.Range ?? default;
             foreach(var p in lanes)
             {
                 if(lot.Blocks(p.X,p.Y) || !gun.To(RidgeBody.Point(p.X,p.Y)).Within(view.Layout,tower.Reach)) continue;

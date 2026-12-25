@@ -316,12 +316,12 @@ namespace Crossing
 #if UNITY_EDITOR
         internal int SurveyRays { get; private set; }
 #endif
-        private void Reveal(Survey sheet,DuelView v,int ox,int oy,int radius,bool elevated)
+        private void Reveal(Survey sheet,DuelView v,in RidgeVision.Source source)
         {
-            var range=new RidgeTactics.SightRange(v.Config,radius,elevated);
-            int bound=range.Limit;
+            var range=source.Range(v.Config);
+            int ox=source.X,oy=source.Y,bound=range.Limit;
             var sight=sheet.Sight;
-            var patch=sheet.Window(ox,oy,radius,elevated,bound);
+            var patch=sheet.Window(ox,oy,source.Radius,source.Elevated,bound);
             bool started=false;
             int x0=Math.Max(0,(ox-left-bound)/Cell), x1=Math.Min(width-1,(ox-left+bound)/Cell);
             int z0=Math.Max(0,(bottom-oy-bound)/Cell), z1=Math.Min(height-1,(bottom-oy+bound)/Cell);
@@ -484,7 +484,7 @@ namespace Crossing
                 var sight=sheet.Sight;
                 Array.Clear(sight,0,sight.Length);
                 foreach(var p in sheet.Sources)
-                    Reveal(sheet,v,p.X,p.Y,p.Radius,p.Elevated);
+                    Reveal(sheet,v,p);
                 rays.Clear();
                 sheet.EndSample();
             }

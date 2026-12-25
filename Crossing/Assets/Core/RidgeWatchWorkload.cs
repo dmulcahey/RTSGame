@@ -103,7 +103,7 @@ namespace Crossing
                     var u=game.units[i];
                     var eye=eyes[i];
                     Check(eye.Life==u.Generation && eye.Id==u.Id,"Stale observer lifetime in workload.");
-                    if(eye.Alive && eye.Radius>=0 && Member(u.Key)) sensing++;
+                    if(eye.Alive && eye.SensorKey>=0 && Member(u.Key)) sensing++;
                 }
                 return new RidgeWatchActivity(movement,combat,economy,directed,sensing,
                     actors,minimum,maximum,steps,actorTicks);

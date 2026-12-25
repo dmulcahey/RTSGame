@@ -6,38 +6,42 @@ using static Crossing.RidgeLayout;
 namespace Crossing
 {
     // Public terrain and public light. A hidden occupant is never an input here.
-    public static class RidgeTactics
+    public static partial class RidgeTactics
     {
         public const int SensorHeight=600;
+        internal const int Phases=4;
         public static int Phase(RidgeConfig c,int tick) =>
-            c.WeatherTicks==0 ? 0 : (tick/c.WeatherTicks)%4;
-        public static int Light(RidgeConfig c,int tick) => Phase(c,tick) switch
+            c.WeatherTicks==0 ? 0 : (tick/c.WeatherTicks)%Phases;
+        public static int Light(RidgeConfig c,int tick) => PhaseLight(c,Phase(c,tick));
+        internal static int PhaseLight(RidgeConfig c,int phase) => phase switch
         {
             1=>c.RainSight, 2=>c.NightSight, 3=>(100+c.NightSight)/2, _=>100
         };
         public static string Sky(int phase)=>phase switch {1=>"Rain",2=>"Night",3=>"Dawn",_=>"Day"};
-        public static int Ambient(RidgeConfig c,int tick,int sight) =>
-            (sight*Light(c,tick)+50)/100;
+        public static int Ambient(RidgeConfig c,int tick,int sight) => Lit(sight,Light(c,tick));
+        internal static int Lit(int sight,int light) => (sight*light+50)/100;
         public static int Ground(int x) => (int)Math.Round(Level((x-OriginX)*.001f)*1000f);
-        private static int Raised(RidgeConfig c,int sight,int rise) =>
-            sight+(int)(((long)sight*c.HighSight*rise+50L*FirstRise)/(100L*FirstRise));
-        internal static int MaximumSight(RidgeConfig c,int sight) => Raised(c,sight,FirstRise);
+        private static int Raised(int bonus,int sight,int rise) =>
+            sight+(int)(((long)sight*bonus*rise+50L*FirstRise)/(100L*FirstRise));
+        internal static int MaximumSight(RidgeConfig c,int sight) => Raised(c.HighSight,sight,FirstRise);
         // Weather and optics have already set the base radius. Height can
         // only extend it, up to one full rise. All readers share the same
         // integer bound and only ambiguous samples need terrain lookups.
+        static partial void RangeBuilt();
         public readonly struct SightRange
         {
-            private readonly RidgeConfig config;
-            private readonly int radius;
+            private readonly int bonus;
+            internal readonly int Radius;
             private readonly long inner, outer;
             public readonly int Limit;
             public SightRange(RidgeConfig config,int radius,bool elevated=true)
             {
-                this.config=config;
-                this.radius=radius;
+                bonus=config.HighSight;
+                Radius=radius;
                 Limit=elevated ? MaximumSight(config,radius) : radius;
                 inner=(long)radius*radius;
                 outer=(long)Limit*Limit;
+                RangeBuilt();
             }
 
             public bool Contains(RidgeMap map,int x,int y,int tx,int ty,long distanceSquared) =>
@@ -50,7 +54,7 @@ namespace Crossing
                 if(distanceSquared<=inner) return true;
                 if(distanceSquared>outer) return false;
                 sampled=true;
-                int reach=Elevated(config,map,x,y,tx,ty,radius);
+                int reach=Elevated(bonus,map,x,y,tx,ty,Radius);
                 return distanceSquared<=(long)reach*reach;
             }
         }
@@ -62,7 +66,7 @@ namespace Crossing
             map.Extended ? map.Grade(x,y) : Ground(x);
 
         internal static int GradedSight(RidgeConfig c,int high,int low,int sight) =>
-            Raised(c,sight,Math.Clamp(high-low,0,FirstRise));
+            Raised(c.HighSight,sight,Math.Clamp(high-low,0,FirstRise));
 
         public static int Downhill(RidgeConfig c,int x,int tx,int sight)
         {
@@ -70,10 +74,13 @@ namespace Crossing
         }
         public static int Sight(DuelView v,Contact observer,int tx,int ty) =>
             Elevated(v.Config,v.Layout,observer.X,observer.Y,tx,ty,RidgeAdvance.Sight(v,observer));
-        public static int Elevated(RidgeConfig cfg,RidgeMap layout,int x,int y,int tx,int ty,int sight)
+        public static int Elevated(RidgeConfig cfg,RidgeMap layout,int x,int y,int tx,int ty,int sight) =>
+            Elevated(cfg.HighSight,layout,x,y,tx,ty,sight);
+        private static int Elevated(int bonus,RidgeMap layout,int x,int y,int tx,int ty,int sight)
         {
-            if(!layout.Extended || !layout.Flanks && Math.Min(y,ty)>=MinY) return Downhill(cfg,x,tx,sight);
-            return GradedSight(cfg,layout.Grade(x,y),layout.Grade(tx,ty),sight);
+            int rise=!layout.Extended || !layout.Flanks && Math.Min(y,ty)>=MinY
+                ? Ground(x)-Ground(tx) : layout.Grade(x,y)-layout.Grade(tx,ty);
+            return Raised(bonus,sight,Math.Clamp(rise,0,FirstRise));
         }
         public static int Sector(int fx,int fy,int x,int y)
         {

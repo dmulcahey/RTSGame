@@ -152,7 +152,7 @@ namespace Crossing
                 Keep(sensorY,positionCount);
                 Keep(originIds,positionCount);
                 Keep(originTraits,positionCount);
-                Keep(ranges,Math.Min(ranges.Length,positionCount));
+                Keep(sensorKeys,Math.Min(sensorKeys.Length,positionCount));
                 Keep(hints,hints.Length);
                 Keep(opticsProfiles,0);
                 Keep(targets,Math.Min(targets.Length,positionCount));
@@ -282,7 +282,7 @@ namespace Crossing
             private bool MatchesOrigin(Unit actor,int i) => originIds[i]==actor.Id && originTraits[i].Matches(actor);
             private RidgeRoster? originRoster;
             private int originActive;
-            private readonly PhaseColumn<int> sensorX=new(ColumnUse.Spatial),sensorY=new(ColumnUse.Spatial),ranges=new(ColumnUse.Spatial);
+            private readonly PhaseColumn<int> sensorX=new(ColumnUse.Spatial),sensorY=new(ColumnUse.Spatial),sensorKeys=new(ColumnUse.Spatial);
             private int? audience;
             // A hint is a slot, never an identity. A ground sight proof
             // binds the two rounded endpoints to this map and rule set.
@@ -322,7 +322,8 @@ namespace Crossing
                 CheckResumedHint(id,observer);
             }
             partial void CheckResumedHint(int id,int observer);
-            internal SensorOrigin Origin(int i) => new SensorOrigin(sensorX[i],sensorY[i],ranges[i]);
+            internal SensorOrigin Origin(Duel game,int i) =>
+                new SensorOrigin(sensorX[i],sensorY[i],game.Config.SensorAt(sensorKeys[i]));
 
             // The committed knowledge grid already partitions roster rows
             // by owner. Combine two words in roster order on every platform.
@@ -438,7 +439,8 @@ namespace Crossing
             }
 
             // The sole grid writer owns this workspace until FillOrigins
-            // ends. Worker scans consume only the finalized per-row ranges.
+            // ends. Each row keeps one key into the immutable sensor profiles.
+            // A negative key is reserved for an ineligible observer.
             private readonly PhaseColumn<int> opticsProfiles=new(ColumnUse.Spatial);
             partial void CountOriginWalk(int count);
             private void FillOrigins(Duel game,int? seat,bool index)
@@ -448,17 +450,17 @@ namespace Crossing
                 EnsurePositions(game,game.units.Count);
                 int n=game.units.Count;
                 bool reset=hints.Length<n || ground!=game.CurrentPassages || optics!=game.ConfigRevision;
-                ranges.Reserve(game,n>ranges.Length ? sensorX.Length : n);
+                sensorKeys.Reserve(game,n>sensorKeys.Length ? sensorX.Length : n);
                 hints.Reserve(game,n>hints.Length ? sensorX.Length : hints.Length,reset ? 0 : hints.Length);
                 if(reset) hints.Span.Clear();
                 ground=game.CurrentPassages;
                 optics=game.ConfigRevision;
                 // Within a pass only seat, hull and deployment distinguish
                 // optics. Refresh after every rules, weather or study change.
-                const int hulls=(int)RidgeDesigns.Last+1;
+                const int hulls=RidgeConfig.RoleCount;
                 int count=game.SeatCount*hulls*2;
                 var profiles=opticsProfiles.Reserve(game,count);
-                profiles.Clear();
+                profiles.Fill(-1);
                 sight=0;
                 for (int i=0;i<game.units.Count;++i)
                 {
@@ -473,15 +475,18 @@ namespace Crossing
                     if (!ObserverEligible(o) || !game.InPlay(o.Seat))
                     {
                         // Foundations are valid targets but never observers.
-                        ranges[i]=-1;
+                        sensorKeys[i]=-1;
                         continue;
                     }
-                    ref int range=ref profiles[(o.Seat*hulls+(int)o.Kind)*2+(o.Detail.Deployed?1:0)];
-                    if(range==0) range=game.FieldSight(o);
-                    ranges[i]=range;
-                    sight=Math.Max(sight,ranges[i]);
+                    ref int key=ref profiles[(o.Seat*hulls+(int)o.Kind)*2+(o.Detail.Deployed?1:0)];
+                    if(key<0)
+                    {
+                        var sensor=game.FieldSensor(o);
+                        key=sensor.Key;
+                        sight=Math.Max(sight,sensor.Range.Limit);
+                    }
+                    sensorKeys[i]=key;
                 }
-                sight=RidgeTactics.MaximumSight(game.Config,sight);
                 sensorRevision=game.Revision;
                 originStamp=new SensorStamp(game);
             }
@@ -507,7 +512,7 @@ namespace Crossing
             internal bool LiveObserver(Duel game,int seat,int slot)
             {
                 var actor=game.units[slot];
-                return ranges[slot]>=0 && ObserverEligible(actor) && game.CanSeeThrough(seat,actor.Seat) &&
+                return sensorKeys[slot]>=0 && ObserverEligible(actor) && game.CanSeeThrough(seat,actor.Seat) &&
                     MatchesOrigin(actor,slot) && sensorX[slot]==actor.MapX && sensorY[slot]==actor.MapY;
             }
 
@@ -518,7 +523,7 @@ namespace Crossing
                 if(cost!=null) cost.Queries.HintRows++;
 #endif
                 if(!LiveObserver(game,seat,slot)) return false;
-                var eye=Origin(slot);
+                var eye=Origin(game,slot);
                 if(!line.Covers(eye,x,y))
                 {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
@@ -1380,8 +1385,10 @@ namespace Crossing
 
         private readonly struct SensorOrigin
         {
-            internal readonly int X,Y,Sight;
-            internal SensorOrigin(int x,int y,int sight) { X=x; Y=y; Sight=sight; }
+            internal readonly int X,Y;
+            internal readonly RidgeAdvance.Sensor Sensor;
+            internal int Sight => Sensor.Radius;
+            internal SensorOrigin(int x,int y,RidgeAdvance.Sensor sensor) { X=x; Y=y; Sensor=sensor; }
         }
 
         private static bool ObserverEligible(Unit o) => o.Health>0 && o.BuildTicks==0;
@@ -1428,11 +1435,11 @@ namespace Crossing
                     {
                         if(!grid.LiveObserver(game,seat,index)) continue;
                         if(cost!=null) cost.Queries.Probes++;
-                        point=grid.Origin(index);
+                        point=grid.Origin(game,index);
 #if CROSSING_SPATIAL_SHADOW
                         var live=game.units[index];
                         if(!game.CanSeeThrough(seat,live.Seat) || !ObserverEligible(live) ||
-                           point.X!=Round(live.X) || point.Y!=Round(live.Y) || point.Sight!=game.FieldSight(live,fullDay))
+                           point.X!=Round(live.X) || point.Y!=Round(live.Y) || point.Sensor!=game.FieldSensor(live,fullDay))
                             throw new InvalidOperationException($"Stale observer {live.Id} at {game.Tick}.");
 #endif
                         return true;
@@ -1440,7 +1447,7 @@ namespace Crossing
                     var o=Observer(index);
                     if(!ObserverEligible(o) || !game.CanSeeThrough(seat,o.Seat)) continue;
                     if(cost!=null) cost.Queries.Probes++;
-                    point=new SensorOrigin(o.MapX,o.MapY,game.FieldSight(o,fullDay,cost));
+                    point=new SensorOrigin(o.MapX,o.MapY,game.FieldSensor(o,fullDay,cost));
                     return true;
                 }
                 point=default;

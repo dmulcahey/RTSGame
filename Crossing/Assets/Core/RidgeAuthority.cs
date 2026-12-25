@@ -299,7 +299,7 @@ namespace Crossing
         {
             // The indexed prefix is in roster order, independent of the
             // physical hot row. A detached and reattached ID has a new Life.
-            internal readonly int X,Y,Radius,Heading,FX,FY,Id;
+            internal readonly int X,Y,SensorKey,Heading,FX,FY,Id;
             internal readonly byte Seat;
             private readonly byte conditions;
             internal bool Scanner => (conditions&1)!=0;
@@ -307,24 +307,24 @@ namespace Crossing
             internal bool Alive => (conditions&4)!=0;
             internal readonly ulong Life,Exposure;
             internal EyeState(Duel game,Unit u,ulong generation,EyeState previous)
-                : this(u,new SensorOrigin(u.MapX,u.MapY,
-                    ObserverEligible(u) && game.InPlay(u.Seat) ? game.FieldSight(u) : -1),generation,previous) { }
+                : this(u,u.MapX,u.MapY,ObserverEligible(u) && game.InPlay(u.Seat) ?
+                    game.FieldSensor(u).Key : -1,generation,previous) { }
 
-            internal EyeState(Unit u,SensorOrigin origin,ulong generation=0,EyeState previous=default)
+            internal EyeState(Unit u,int x,int y,int key,ulong generation=0,EyeState previous=default)
             {
                 Id=u.Id;
                 Seat=checked((byte)u.Seat);
                 Life=u.Generation;
-                X=origin.X; Y=origin.Y; Radius=origin.Sight;
+                X=x; Y=y; SensorKey=key;
                 Heading=u.Heading;
                 FX=u.FaceX; FY=u.FaceY;
                 conditions=(byte)((u.Kind==Hull.Scout && Stationary(u) ? 1 : 0) |
                     (u.Emitting ? 2 : 0) | (u.Health>0 ? 4 : 0));
-                Exposure=Life!=previous.Life || X!=previous.X || Y!=previous.Y || Radius!=previous.Radius
+                Exposure=Life!=previous.Life || X!=previous.X || Y!=previous.Y || SensorKey!=previous.SensorKey
                     ? generation : previous.Exposure;
             }
 
-            internal bool Optics(in EyeState other) => Life!=other.Life || X!=other.X || Y!=other.Y || Radius!=other.Radius ||
+            internal bool Optics(in EyeState other) => Life!=other.Life || X!=other.X || Y!=other.Y || SensorKey!=other.SensorKey ||
                 Scanner!=other.Scanner || Emitter!=other.Emitter;
             internal bool Changed(in EyeState other) => Alive!=other.Alive || Optics(other) ||
                 Heading!=other.Heading || FX!=other.FX || FY!=other.FY;
@@ -461,7 +461,7 @@ namespace Crossing
                 internal readonly ReadOnlySpan<RidgeCandidateKernel.SightWindow> Windows;
                 internal readonly Span<CellEyes> Groups;
                 internal readonly Span<int> Slots,Owners,Witnesses;
-                internal readonly ReadOnlySpan<int> X,Y,Radius;
+                internal readonly ReadOnlySpan<int> X,Y,SensorKeys;
                 internal readonly ReadOnlySpan<OriginTraits> Traits;
                 internal readonly Span<SightLine> Rays;
 
@@ -476,7 +476,7 @@ namespace Crossing
                     Slots=pass.Slots.Span;
                     Owners=pass.CellOwners.Span;
                     Witnesses=pass.Witnesses.Span;
-                    X=grid.X; Y=grid.Y; Radius=grid.ranges.Span;
+                    X=grid.X; Y=grid.Y; SensorKeys=grid.sensorKeys.Span;
                     Traits=grid.originTraits.Span;
                     Rays=rays;
                 }
@@ -715,7 +715,7 @@ namespace Crossing
                             // A stationary hidden point cannot be disclosed by an
                             // unchanged origin. Changed permissions, terrain or
                             // rules already force the affected viewer to rebuild.
-                            int revisit=eye.Exposure==index.Generation || eye.Radius<0 || game.units[i].Kind==Hull.Scout
+                            int revisit=eye.Exposure==index.Generation || eye.SensorKey<0 || game.units[i].Kind==Hull.Scout
                                 ? game.ActiveMask : previous;
                             int visible=PointViewers(game,cut,i,eye.X,eye.Y,direct,viewers,prior,
                                 inputs,revisit,prior==0 ? 0 : checkedAt[i],out physical[i],ref work);
@@ -742,7 +742,7 @@ namespace Crossing
                 int owners=0,link=heads[cell];
                 var entries=links.Span;
                 var traits=originTraits.Span;
-                var radius=ranges.Span;
+                var keys=sensorKeys.Span;
                 var xs=X; var ys=Y;
                 while(link!=0)
                 foreach(ref readonly var entry in Range(entries,ref link))
@@ -751,14 +751,14 @@ namespace Crossing
                     while(bits!=0)
                     {
                         int slot=(entry.Word<<5)+RidgeBits.TakeBit(ref bits);
-                        if(radius[slot]<0) continue;
+                        if(keys[slot]<0) continue;
                         int owner=traits[slot].Seat,mark=1<<owner;
                         ref var pair=ref bins[cell*game.SeatCount+owner];
                         if((owners&mark)==0) { pair=default; owners|=mark; }
                         ref var group=ref (inputs[slot].Exposure==generation ? ref pair.Changed : ref pair.Still);
-                        int r=radius[slot],limit=RidgeTactics.MaximumSight(game.Config,r);
+                        var sensor=game.Config.SensorAt(keys[slot]);
                         int grade=RidgeTactics.SightGrade(game.layout,xs[slot],ys[slot]);
-                        group.Add(xs[slot],ys[slot],r,grade,limit);
+                        group.Add(xs[slot],ys[slot],sensor.Radius,grade,sensor.Range.Limit);
                     }
                 }
                 if(owners==0) return 0;
@@ -779,7 +779,7 @@ namespace Crossing
                     while(bits!=0)
                     {
                         int i=(entry.Word<<5)+RidgeBits.TakeBit(ref bits);
-                        if(radius[i]<0) continue;
+                        if(keys[i]<0) continue;
                         ref var pair=ref bins[first+traits[i].Seat];
                         ref var group=ref (inputs[i].Exposure==generation ? ref pair.Changed : ref pair.Still);
                         slots[--group.Start]=i;
@@ -982,7 +982,7 @@ namespace Crossing
                 var witnessesForTarget=cut.Witnesses.Slice(index*game.SeatCount,game.SeatCount);
                 var masks=cut.Owners;
                 var xs=cut.X; var ys=cut.Y;
-                var radius=cut.Radius;
+                var keys=cut.SensorKeys;
                 // Most dense contacts remain visible. Retry their actual
                 // witness before traversing whole groups. Recheck even an
                 // untouched target against this cut's owner, grants, live
@@ -996,18 +996,18 @@ namespace Crossing
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     work.Queries.HintRows++;
 #endif
-                    if((uint)i>=(uint)positionCount || radius[i]<0 || cut.Traits[i].Seat!=seat) continue;
+                    if((uint)i>=(uint)positionCount || keys[i]<0 || cut.Traits[i].Seat!=seat) continue;
                     // Only the ray is reusable. The same roster, optics
                     // and map must still apply, and neither endpoint may
                     // have moved or changed range since that exact test.
-                    var eye=new SensorOrigin(xs[i],ys[i],radius[i]);
+                    var eye=new SensorOrigin(xs[i],ys[i],game.Config.SensorAt(keys[i]));
                     ref var line=ref Ray(cut.Rays,eye,x,y);
                     if((inputs[i].Exposure>checkedAt || inputs[index].Exposure>checkedAt) &&
                         !line.Covers(eye,x,y))
                     {
                         // A witness from the prior cut can be well beyond
                         // the current search after a move or a range loss.
-                        long limit=RidgeTactics.MaximumSight(game.Config,eye.Sight);
+                        long limit=eye.Sensor.Range.Limit;
                         if(RidgeSpan(eye.X,eye.Y,x,y)>limit*limit) continue;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                         work.Queries.HintTests++;
@@ -1070,7 +1070,7 @@ namespace Crossing
                                 if((prior&(1<<seat))!=0 && witnessesForTarget[seat]==i+1) continue;
                                 int ox=xs[i],oy=ys[i];
                                 if(RidgeSpan(ox,oy,x,y)>bound) continue;
-                                var eye=new SensorOrigin(ox,oy,radius[i]);
+                                var eye=new SensorOrigin(ox,oy,game.Config.SensorAt(keys[i]));
                                 // GroupEyes admitted only live eyes in this cut.
                                 // FillOrigins clears geometry on map/rule changes.
                                 ref var line=ref Ray(cut.Rays,eye,x,y);
@@ -1104,7 +1104,7 @@ namespace Crossing
             // Reuse removed links, keeping one entry at most per actor.
             private int spare,knowledgeVisit;
             private readonly PhaseColumn<int> knowledgeCells=new(ColumnUse.Knowledge);
-            internal ReadOnlySpan<int> KnowledgeRadii => ranges.Span.Slice(0,positionCount);
+            internal ReadOnlySpan<int> KnowledgeSensors => sensorKeys.Span.Slice(0,positionCount);
             internal void BuildKnowledge(Duel game)
             {
                 DropPointHints();
@@ -1145,8 +1145,8 @@ namespace Crossing
                     }
                 }
                 IndexOrigin(u,index,false);
-                ranges[index]=eye.Radius;
-                if(eye.Radius>0) sight=Math.Max(sight,RidgeTactics.MaximumSight(game.Config,eye.Radius));
+                sensorKeys[index]=eye.SensorKey;
+                if(eye.SensorKey>=0) sight=Math.Max(sight,game.Config.SensorAt(eye.SensorKey).Range.Limit);
                 return old!=cell;
             }
 
@@ -1189,8 +1189,8 @@ namespace Crossing
                     if(!game.Config.Fog || !a.Optics(b)) continue;
                     if(!seat.HasValue || game.CanSeeThrough(seat.Value,i<0 ? a.Seat : b.Seat))
                     {
-                        if(a.Life!=0 && a.Radius>=0) Affected(rows,cells,a,RidgeTactics.MaximumSight(game.Config,a.Radius)+rim);
-                        if(b.Life!=0 && b.Radius>=0) Affected(rows,cells,b,RidgeTactics.MaximumSight(game.Config,b.Radius)+rim);
+                        if(a.Life!=0 && a.SensorKey>=0) Affected(rows,cells,a,game.Config.SensorAt(a.SensorKey).Range.Limit+rim);
+                        if(b.Life!=0 && b.SensorKey>=0) Affected(rows,cells,b,game.Config.SensorAt(b.SensorKey).Range.Limit+rim);
                     }
                     // A jammer can hide a scout through a second observer.
                     // Bound both legs, then apply the real line and scan.
@@ -1328,14 +1328,14 @@ namespace Crossing
                 var rows=origins.Span;
                 var x=Grid.X;
                 var y=Grid.Y;
-                var radius=Grid.KnowledgeRadii;
+                var keys=Grid.KnowledgeSensors;
                 int start=block*CandidateGrid.MinRoster;
                 int end=Math.Min(start+CandidateGrid.MinRoster,held);
                 int maximum=0;
                 for(int i=start;i<end;i++)
                 {
                     var actor=game.units[i];
-                    rows[i]=new EyeState(actor,new SensorOrigin(x[i],y[i],radius[i]));
+                    rows[i]=new EyeState(actor,x[i],y[i],keys[i]);
                     maximum=Math.Max(maximum,RidgeBody.Bound(actor.Kind,game.Scale));
                 }
                 extents[block]=maximum;
@@ -1388,7 +1388,7 @@ namespace Crossing
                 var rows=origins.Reserve(game,count>capacity ? Math.Max(count,checked(capacity*2)) : capacity,held);
                 var x=Grid.X;
                 var y=Grid.Y;
-                var radius=Grid.KnowledgeRadii;
+                var keys=Grid.KnowledgeSensors;
                 int old=0;
                 ulong previous=0;
                 rim=0;
@@ -1409,7 +1409,7 @@ namespace Crossing
                         before.Id!=actor.Id || before.Seat!=actor.Seat)) || (i>=kept && old!=held))
                         throw new InvalidOperationException("Observer attachment order changed.");
                     previous=actor.Generation;
-                    var after=new EyeState(actor,new SensorOrigin(x[i],y[i],radius[i]),Generation,before);
+                    var after=new EyeState(actor,x[i],y[i],keys[i],Generation,before);
                     if(before.Changed(after)) journal.Add(new SightChange(i,before,after));
                     rows[i]=after;
                     rim=Math.Max(rim,RidgeBody.Bound(actor.Kind,game.Scale));
@@ -2170,14 +2170,14 @@ namespace Crossing
             {
                 // Same authorized optics as RidgeVision.Observers.
                 // A shared contact supplies no private fitting details.
-                int radius=eye.Seat==seat ? eye.Radius : 0;
-                Source(rules,new RidgeVision.Source(eye.Id,eye.X,eye.Y,radius,true));
+                var sensor=eye.Seat==seat ? rules.SensorAt(eye.SensorKey) : null;
+                Source(rules,new RidgeVision.Source(eye.Id,eye.X,eye.Y,sensor));
             }
 
             internal void Observe(Duel game,int seat,Unit actor,int rank,in EyeState eye,bool moved)
             {
                 if(map==null) return;
-                if(moved && game.CanSeeThrough(seat,actor.Seat) && eye.Radius>=0)
+                if(moved && game.CanSeeThrough(seat,actor.Seat) && eye.SensorKey>=0)
                 {
                     if(Collect==null) Observer(game.Config,seat,eye);
                     else Collect.Add(rank);
@@ -2285,7 +2285,7 @@ namespace Crossing
 
             private void Source(RidgeConfig rules,RidgeVision.Source origin)
             {
-                var range=new RidgeTactics.SightRange(rules,origin.Radius,origin.Elevated);
+                var range=origin.Range(rules);
                 const int cell=RidgeExploration.Cell;
                 int ox=origin.X,oy=origin.Y,bound=range.Limit;
                 int x0=Math.Max(0,(ox-left-bound)/cell),x1=Math.Min(width-1,(ox-left+bound)/cell);

@@ -7,6 +7,14 @@ using System.Text;
 
 namespace Crossing
 {
+    public static partial class RidgeTactics
+    {
+        // Count constructions at the consumer, including accidental direct
+        // rebuilds. Only compare deltas on the calling test thread.
+        [ThreadStatic] internal static int RangeBuilds;
+        static partial void RangeBuilt() => RangeBuilds++;
+    }
+
     public static partial class DuelChecks
     {
         private const int FixedRoleSightMm = 19000;
@@ -18,6 +26,7 @@ namespace Crossing
             SpecialistSettings();
             CheckDerivedRoles();
             CheckProfileReuse();
+            CheckSensorProfiles();
             CheckInteractions();
             CheckColdPresets();
 
@@ -204,6 +213,85 @@ namespace Crossing
 
         // RoleBindings owns this in-memory check for stale or cross-faction stats.
         // Keep the oracle tied to catalogue semantics when role rules change.
+        // An omitted weather, fitting or role dependency can disclose an
+        // unseen opponent. Exercise legal snapshot changes with an independent
+        // integer oracle, including cases with two separate rounding steps.
+        private static void CheckSensorProfiles()
+        {
+            static int Payload<T>() where T:unmanaged => System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
+            Require(Payload<RidgeVision.Source>()==5*sizeof(int) && RidgeAdvance.SensorCount<=ushort.MaxValue,
+                "A shroud source grew beyond four integers and a packed flag word");
+            static int Percent(int n,int p) =>
+                (int)Math.Round(n*p/100m,MidpointRounding.AwayFromZero);
+            static void Verify(RidgeConfig c)
+            {
+                var lights=new[]{100,c.RainSight,c.NightSight,(100+c.NightSight)/2,100};
+                var switches=new[]{false,true};
+                foreach(var role in Enum.GetValues<Hull>().Append((Hull)RidgeConfig.RoleCount))
+                foreach(var side in Enum.GetValues<Side>())
+                for(int phase=0;phase<lights.Length;phase++)
+                foreach(bool fitted in switches)
+                foreach(bool deployed in switches)
+                {
+                    int gain=role==Hull.Scout ? ((fitted ? 1 : 0)+(deployed ? 1 : 0))*c.OpticsPercent :
+                        role==Hull.Depot && fitted && side==Side.FarShore ? c.NetworkPercent : 0;
+                    int tick=c.WeatherTicks*phase;
+                    int radius=Percent(Percent(c.Sight(role),100+gain),tick==0 ? 100 : lights[phase]);
+                    int limit=Percent(radius,100+c.HighSight);
+                    var sensor=RidgeAdvance.Observe(c,tick,side,role,fitted ? RidgeAdvance.Optics : 0,fitted,deployed);
+                    if(sensor.Radius!=radius || sensor.Range.Limit!=limit || sensor!=c.SensorAt(sensor.Key))
+                        throw new InvalidOperationException($"Wrong sensor for {role} {side} at {tick} in {c.Digest}");
+                    int first=Array.IndexOf(lights,lights[phase]);
+                    if(first!=phase && sensor!=RidgeAdvance.Observe(c,c.WeatherTicks*first,side,role,
+                        fitted ? RidgeAdvance.Optics : 0,fitted,deployed))
+                        throw new InvalidOperationException("Equal light split a retained sensor across weather phases");
+                }
+            }
+            Verify(RidgeConfig.Default);
+            Verify(RidgeConfig.Standard);
+            int scout=GridField("Scout.sightMm"),weather=GridField("weatherTicks");
+            var fields=new[]{scout,weather,GridField("sightPercent"),GridField("opticsPercent"),
+                GridField("networkPercent"),GridField("highSight"),GridField("rainSight"),GridField("nightSight")};
+            var low=Preset(fields.Select(i=>(i,RidgeConfig.Setting(i).Min)).ToArray());
+            RidgeAdvance.Sensor Read(RidgeConfig c,Hull role,bool fitted=false,bool deployed=false) =>
+                RidgeAdvance.Observe(c,0,Side.FarShore,role,fitted ? RidgeAdvance.Optics : 0,false,deployed);
+            int start=RidgeTactics.RangeBuilds;
+            var active=Read(low,Hull.Scout,true);
+            Require(Read(low,Hull.Scout,false,true)==active && RidgeTactics.RangeBuilds-start==1,
+                "Equivalent scout fittings did not share one cold build");
+            var worker=Read(low,Hull.Worker);
+            var held=new RidgeVision.Source(1,0,0,active);
+            Require(held.Range(low).Radius==active.Radius && RidgeTactics.RangeBuilds-start==2,
+                "Shroud source rebuilt the live observer bounds");
+            Require(low.TrySet(scout,RidgeConfig.Setting(scout).Max,out var edited) &&
+                Read(edited,Hull.Scout,true)!=active && Read(edited,Hull.Worker)==worker &&
+                Read(low,Hull.Scout,true)==active && RidgeTactics.RangeBuilds-start==3,
+                "A sight edit replaced unrelated optics or retained the stale sensor");
+            Require(held.Range(edited).Radius==active.Radius && held.Range(low).Radius==active.Radius &&
+                RidgeTactics.RangeBuilds-start==4,"A held shroud source borrowed a later fitting");
+            int armor=GridField("Worker.hp");
+            Require(edited.TrySet(armor,RidgeConfig.Setting(armor).Max,out var tougher) &&
+                Read(tougher,Hull.Worker)==worker,"Health invalidated optics");
+            var readers=new RidgeAdvance.Sensor[Enum.GetValues<Side>().Length];
+            System.Threading.Tasks.Parallel.For(0,readers.Length,i=>readers[i]=Read(edited,Hull.Scout,true,true));
+            Require(readers.All(v=>v==readers[0]),"Concurrent readers split an immutable sensor");
+            Verify(low);
+            var rules=low;
+            foreach(int i in fields.Concat(fields.Reverse()))
+            {
+                var setting=RidgeConfig.Setting(i);
+                Require(!rules.TrySet(i,setting.Max+1,out var invalid) && invalid==rules,"Bad sensor edit accepted");
+                Require(rules.TrySet(i,rules[i]==setting.Min ? setting.Max : setting.Min,out var next),
+                    "Legal sensor edit rejected");
+                Verify(next);
+                rules=next;
+            }
+            int warm=RidgeTactics.RangeBuilds;
+            Verify(rules);
+            Verify(low);
+            Require(low.Equals(rules) && warm==RidgeTactics.RangeBuilds,"Reversal changed optics or rebuilt warm rows");
+        }
+
         private static void CheckDerivedRoles()
         {
             var fields = Enumerable.Range(0, RidgeConfig.Count).Select(RidgeConfig.WorldSetting).ToArray();
