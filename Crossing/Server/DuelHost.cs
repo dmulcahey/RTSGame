@@ -15,7 +15,7 @@ namespace Crossing
 {
     internal static class DuelHost
     {
-        public static int Run(string[] args)
+        public static int Run(string[] args, Func<string,long?>? freeSpace = null)
         {
             bool bot = args[0] == "--bot";
             IPAddress? address = args[1] == "0.0.0.0" && !bot ? IPAddress.Any : DuelWire.Address(args[1]);
@@ -35,7 +35,7 @@ namespace Crossing
             var players = new List<Peer>(RidgeCapacity.PairedSeats);
             try
             {
-                using var owner = HostLibrary.Open(bot);
+                using var owner = HostLibrary.Open(bot, freeSpace);
                 listener.Start(8);
                 Console.WriteLine("READY " + ((IPEndPoint)listener.LocalEndpoint).Port);
                 Console.Out.Flush();
@@ -66,7 +66,7 @@ namespace Crossing
                     if (!peers.Bind(seat, players[seat])) return 3;
                 var local = players[0];
                 if (owner?.Restored != null) local.Resume(game.WatchSerial(0));
-                using var recording = HostRecordings.Start(game, owner);
+                using var recording = HostRecordings.Start(game, owner, freeSpace);
                 peers.Play(recording, owner == null ? null : () => owner.Poll(game, local.ReceivedOrders));
                 return 0;
             }

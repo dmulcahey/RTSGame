@@ -63,7 +63,8 @@ namespace Crossing
                 {
                     if (Time.realtimeSinceStartupAsDouble>deadline)
                         throw new TimeoutException($"Stage tick={view?.Tick} orders={decided}/{submitted} "+
-                            $"damage={stageDamage} status={session?.Link?.Status} save={session?.SaveStatus} retired={retiredHosts}");
+                            $"damage={stageDamage} status={session?.Link?.Status} save={session?.SaveStatus} retired={retiredHosts} "+
+                            $"sheet={CurrentSheet()} busy={LibraryBusy} pending={pendingWarning!=null} draining={retiring!=null}");
                     if (session!=null && view!=null)
                         foreach (var hit in view.Events) stageDamage=Math.Max(stageDamage,hit.Damage);
                     more=run.MoveNext();
@@ -226,9 +227,12 @@ namespace Crossing
             while (view is {Paused:false}) yield return null;
             RequireStage(CanSaveMatch && view?.KeepAlloy==reserve,"accepted command");
             int tick=view!.Tick;
+            // No yield or poll between Save and Leave. The retiring
+            // session, not a frame wait, owns the pending request.
             SaveMatch();
-            while (session!.Saving) yield return null;
             foreach (var step in StageReturn()) yield return step;
+            RequireStage(!ShowingWriteWarning && pendingWarning==null && LibraryAlert.Length==0,
+                "confirmed save reported a warning");
             var entry=Highlighted!;
             var archive=library!.Read(entry.Id);
             archive.Verify();
@@ -243,7 +247,24 @@ namespace Crossing
             }
             RequireStage(view.Paused && view.Tick==tick && view.KeepAlloy==reserve && view.Layout.Code==survey.Code,
                 "saved position");
+            // Deliberately invalid. The helper must reject the title.
+            // Its response can arrive after the last poll of this session.
+            RequireStage(CanSaveMatch,"restored save access");
+            matchName="<bad title>";
+            SaveMatch();
             foreach (var step in StageReturn(entry.Id)) yield return step;
+            // Batch mode has no guaranteed IMGUI repaint. Exercise the
+            // ordinary pre-paint handoff after input, without claiming display.
+            if (pendingWarning!=null)
+            {
+                libraryNote="Staged library error";
+                ShowWriteWarning();
+                RequireStage(pendingWarning!=null && LibraryAlert==libraryNote,"write hid library error");
+                libraryNote="";
+                ShowWriteWarning();
+            }
+            RequireStage(ShowingWriteWarning && pendingWarning==null && libraryNote.Length==0 &&
+                LibraryAlert=="A save or recording could not be written.","missed write refusal");
             foreach (var step in StageLibraryPressure(entry.Id)) yield return step;
             ReviewMatch(Highlighted!);
             while (LibraryBusy) yield return null;
@@ -252,12 +273,31 @@ namespace Crossing
             ReplaySeek(tick);
             RequireStage(watch?.Finished==true && watch.Applied==archive.InputCount &&
                 view?.Tick==tick && view.KeepAlloy==reserve,"replay endpoint");
+            // Staged outcomes on real close paths. A failure finishing after
+            // its panel closes must not expose details to another reader.
+            issueDraft=new IssueDraft(null,watch,0,view!,0,false) { Writing=Task.FromResult((true,"private detail")) };
+            CloseIssue();
+            while (retiring!=null) yield return null;
+            RequireStage(pendingWarning==null,"successful capture reported a warning");
+            var late=new TaskCompletionSource<(bool Saved,string Note)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            issueDraft=new IssueDraft(null,watch,0,view!,0,false) { Writing=late.Task };
+            Retire(late.Task);
+            CloseIssue();
+            late.SetResult((false,"private detail"));
+            while (retiring!=null) yield return null;
+            ShowWriteWarning();
+            RequireStage(pendingWarning=="A replay or private capture could not be saved." && watch!=null,
+                "late issue outcome in replacement view");
+            writingReplay=Task.FromResult((false,"private replay detail"));
             Leave();
-            yield return null;
-            RequireStage(session==null && retiring==null && watch==null && !LibraryBusy,"retirement");
+            while (retiring!=null) yield return null;
+            ShowWriteWarning();
+            RequireStage(session==null && watch==null && !LibraryBusy && ShowingWriteWarning &&
+                pendingWarning==null && message==SeveralWrites,"closed replay and capture coalescing");
             Debug.Log($"Stage smoke IL2CPP {SystemInfo.graphicsDeviceType} {SystemInfo.renderingThreadingMode} "+
                 $"seed={seed} board={survey.Code} invalid=refused tick={tick} damage={stageDamage} "+
-                $"inputs={archive.InputCount} replay={archive.FinalFingerprint} retired={retiredHosts}");
+                $"inputs={archive.InputCount} replay={archive.FinalFingerprint} retired={retiredHosts} "+
+                "save=confirmed refusal=reported reads=revoked closed=combined");
         }
 #endif
     }

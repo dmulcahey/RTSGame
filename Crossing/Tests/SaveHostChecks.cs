@@ -2,10 +2,39 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Crossing;
 
 internal static class SaveHostChecks
 {
+    // Checks-only child. Use the real host, private parent pipe and loopback
+    // orders. Inject pressure at the ordinary free-space check before append.
+    // No player executable, peer frame or host setting can enable this gate.
+    internal static int HeldHost(string[] args)
+    {
+        if (args[0]!="--bot" || args[1]!="127.0.0.1" || args[2]!="0" ||
+            Environment.GetEnvironmentVariable(DuelSession.LibraryPipe)!="1") return 2;
+        int slot=0;
+        long? Space(string folder)
+        {
+            int index=Interlocked.Increment(ref slot);
+            using (new FileStream(Path.Combine(folder,"entered-"+index),FileMode.CreateNew)) { }
+            if (File.Exists(Path.Combine(folder,"exit"))) Environment.Exit(3);
+            if (File.Exists(Path.Combine(folder,"full"))) return 0;
+            string release=Path.Combine(folder,"release-"+index);
+            var clock=System.Diagnostics.Stopwatch.StartNew();
+            while (!File.Exists(release))
+            {
+                if (clock.ElapsedMilliseconds>DuelSession.StorageTimeoutMs)
+                    throw new IOException("Test gate not released");
+                Thread.Sleep(25);
+            }
+            return File.Exists(Path.Combine(folder,"refuse")) ? 0 : long.MaxValue;
+        }
+        return DuelHost.Run(args,Space);
+    }
+
     internal static void Run(string executable)
     {
         // macOS's temporary directory can begin with the /var symlink. A real
@@ -24,6 +53,7 @@ internal static class SaveHostChecks
             Environment.SetEnvironmentVariable("CROSSING_RECORD_DIR", null);
             NetworkChecks.SavedPractice(executable, library);
             NetworkChecks.SavedVolley(executable, library);
+            NetworkChecks.StorageRetirement(root);
             foreach (var entry in library.List()) library.Read(entry.Id).Verify();
             Console.WriteLine($"PASS reopened and verified {library.List().Length} private library entries");
         }
@@ -42,6 +72,190 @@ internal static class SaveHostChecks
 
 internal static partial class NetworkChecks
 {
+    // This exercises extra real teardown time only in SAVE_HOST. Revisit the
+    // holds when the original 5 s request + 2 s process failure is covered by
+    // a cheaper cross-process control. Never extend measured gameplay waits.
+    internal static void StorageRetirement(string root)
+    {
+        string helper=Path.Combine(root,"held-host");
+        static string Quoted(string value) => "'"+value.Replace("'","'\\''")+"'";
+        string runtime=Environment.ProcessPath!;
+        string command=Quoted(runtime);
+        if (Path.GetFileName(runtime)=="dotnet")
+            command+=" "+Quoted(typeof(SaveHostChecks).Assembly.Location);
+        File.WriteAllText(helper,$"#!/bin/sh\nexec {command} --storage-pressure \"$@\"\n");
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(helper,UnixFileMode.UserRead|UnixFileMode.UserExecute);
+        foreach (string mode in new[]{"recover","timeout","replay","full","exit","refuse","developer"})
+        {
+            bool developer=mode=="developer";
+            bool manual=mode!="replay" && !developer;
+            string target=HostRecordings.PrivateDirectory(Path.Combine(root,"pressure-"+mode)).FullName;
+            string folder=developer ? Path.Combine(target,"completed") : target;
+            var library=new MatchLibrary(folder);
+            void Signal(string name) => File.WriteAllText(Path.Combine(folder,name),"");
+            void Entered(int slot) => Wait(()=>File.Exists(Path.Combine(folder,"entered-"+slot)),
+                "Storage worker did not reach "+mode+" slot "+slot);
+            if (mode is "full" or "exit" or "refuse") Signal(mode);
+            DuelSession Start()
+            {
+                string? prior=Environment.GetEnvironmentVariable(DuelSession.DeveloperRecordingDirectory);
+                try
+                {
+                    if (developer) Environment.SetEnvironmentVariable(DuelSession.DeveloperRecordingDirectory,target);
+                    return new DuelSession(helper,Side.Custodians,Arena.Ridge,true,"127.0.0.1",library:developer ? null : library);
+                }
+                finally { Environment.SetEnvironmentVariable(DuelSession.DeveloperRecordingDirectory,prior); }
+            }
+            using var session=Start();
+            void WaitForExtension(Task stop)
+            {
+                Wait(()=>session.HostGraceMs>DuelSession.RecordingGraceMs || stop.IsCompleted,"No private drain extension");
+                Require(!stop.IsCompleted,"Stopped before the held recording could drain");
+            }
+            try
+            {
+                if (mode=="recover")
+                {
+                    foreach (int invalid in new[]{-1,DuelSession.StorageTimeoutMs+1})
+                    {
+                        try { session.Retire(invalid); throw new InvalidOperationException("Invalid retirement budget admitted"); }
+                        catch (ArgumentOutOfRangeException) { }
+                    }
+                }
+                SavedReport(session,v=>v.Tick==0,"Pressure deployment");
+                var link=session.Link!;
+                Require(link.Send(new Directive(Maneuver.Commit,1)),"Pressure commit");
+                SavedReport(session,v=>v.Tick>0,"Pressure start");
+                Require(link.Send(new Directive(Maneuver.Pause,1)),"Pressure pause");
+                int tick=SavedReport(session,v=>v.Paused,"Pressure paused").Tick;
+                if (manual)
+                {
+                    Require(session.CanSave,"Pressure save unavailable");
+                    if (mode=="exit")
+                    {
+                        session.Save("<bad title>");
+                        Wait(()=>!session.Saving,"First refusal before EOF");
+                        Require(session.RequestState==DuelSession.WriteState.Failed,"Expected rejected title before EOF");
+                    }
+                    session.Save("Held copy");
+                    Entered(1);
+                }
+                if (mode=="refuse")
+                {
+                    // The disk denial arrives after the last desk poll but
+                    // before the retiring worker starts. Never read SaveStatus.
+                    Require(session.Saving,"Storage denial was not held");
+                    Signal("release-1");
+                    Wait(()=>!session.Saving,"Missing manual refusal");
+                    session.Dispose();
+                    Require(session.HostExit==ServerProcess.Exit.Exited &&
+                        session.RequestState==DuelSession.WriteState.Failed &&
+                        session.ReplayState==DuelSession.WriteState.None && session.RetirementWarning.Length>0 &&
+                        library.List().Length==0,"Silenced a manual refusal between poll and retirement");
+                    continue;
+                }
+                if (mode!="exit")
+                {
+                    Require(link.Send(new Directive(Maneuver.Concede)),"Pressure concede");
+                    SavedReport(session,v=>v.Winner==1,"Terminal report blocked by storage");
+                    if (mode!="full")
+                        Wait(()=>(developer ? session.CaptureState : session.ReplayState)==DuelSession.WriteState.Pending,
+                            "Missing pending recording");
+                    if (!manual) Entered(1);
+                }
+                if (developer)
+                {
+                    var stop=Task.Run(session.Dispose);
+                    try { WaitForExtension(stop); }
+                    finally { Signal("release-1"); stop.GetAwaiter().GetResult(); }
+                    var completed=RecordedMatch.Decode(File.ReadAllBytes(Directory.GetFiles(folder,"*.rcm").Single()));
+                    completed.Verify();
+                    Require(completed.EndTick==tick && completed.Fork(tick).Winner==1 &&
+                        session.CaptureState==DuelSession.WriteState.Confirmed && session.ReplayState==DuelSession.WriteState.None &&
+                        session.HostExit==ServerProcess.Exit.Exited && session.HostGraceMs>DuelSession.RecordingGraceMs &&
+                        session.RetirementWarning=="","Failed to drain a developer-only capture");
+                    continue;
+                }
+                if (mode=="recover")
+                {
+                    Require(session.RequestState==DuelSession.WriteState.Pending && library.List().Length==0,
+                        "Premature storage acknowledgement");
+                    using var started=new ManualResetEventSlim();
+                    var stop=Task.Run(()=>{started.Set();session.Dispose();});
+                    const int formerSaveMs=5000;
+                    try
+                    {
+                        Require(started.Wait(formerSaveMs) &&
+                            !stop.Wait(formerSaveMs+DuelSession.RecordingGraceMs+250),
+                            "Retired during the held manual write");
+                        Signal("release-1");
+                        Entered(2);
+                        Wait(()=>!session.Saving,"No manual acknowledgement");
+                        Require(session.RequestState==DuelSession.WriteState.Confirmed &&
+                            session.ReplayState==DuelSession.WriteState.Pending,"Missing manual reply or pending replay");
+                        WaitForExtension(stop);
+                    }
+                    finally
+                    {
+                        Signal("release-1");
+                        Signal("release-2");
+                        stop.GetAwaiter().GetResult();
+                    }
+                    Require(session.HostExit==ServerProcess.Exit.Exited && session.RetirementWarning=="" &&
+                        session.ReplayState==DuelSession.WriteState.Confirmed &&
+                        session.HostGraceMs>DuelSession.RecordingGraceMs &&
+                        session.HostGraceMs<=DuelSession.StorageTimeoutMs-formerSaveMs &&
+                        session.SaveStatus=="Saved to your library.","Missing successful retirement receipt or restarted deadline");
+                    var slots=library.List();
+                    var live=library.Read(slots.Single(row=>row.CanResume).Id);
+                    var final=library.Read(slots.Single(row=>!row.CanResume).Id);
+                    live.Verify();
+                    final.Verify();
+                    var paused=live.Fork(live.EndTick);
+                    Require(paused.Paused && paused.Winner==RidgeOutcome.Playing && live.EndTick==tick &&
+                        final.EndTick==tick && final.Fork(final.EndTick).Winner==1 &&
+                        final.Fork(tick,live.InputCount).SaveState().SequenceEqual(paused.SaveState()),
+                        "Reopened private files drifted from the admitted owner cuts");
+                }
+                else
+                {
+                    if (mode is "timeout" or "replay")
+                    {
+                        // A short injected budget exercises the same deadline
+                        // without spending a full minute per stopped helper.
+                        const int shortBudgetMs=250;
+                        var stop=Task.Run(()=>session.Retire(shortBudgetMs));
+                        try { Require(stop.Wait(TimeSpan.FromSeconds(5)),"Private shutdown exceeded its bounded grace"); }
+                        finally
+                        {
+                            Signal("release-1");
+                            Signal("release-2");
+                            stop.GetAwaiter().GetResult();
+                        }
+                        Require(mode=="timeout" ? session.HostGraceMs==0 : session.HostGraceMs<=shortBudgetMs,
+                            "Restarted the process deadline after exhausting the private request budget");
+                    }
+                    else session.Dispose();
+                    bool expired=mode is "timeout" or "replay";
+                    var outcome=mode=="full" ? DuelSession.WriteState.Failed : DuelSession.WriteState.Unconfirmed;
+                    Require(session.HostExit==(expired ? ServerProcess.Exit.Escalated : ServerProcess.Exit.Exited) &&
+                        session.RequestState==(manual ? outcome : DuelSession.WriteState.None) &&
+                        session.ReplayState==(mode=="exit" ? DuelSession.WriteState.None : outcome) &&
+                        session.RetirementWarning.Length>0 && !session.RetirementWarning.Contains(folder) &&
+                        (mode!="exit" || session.RetirementWarning=="A recording failed and another could not be confirmed.") &&
+                        library.List().Length==0,$"Incorrect {mode} retirement {session.HostExit} " +
+                        $"{session.RequestState} / {session.ReplayState} / {session.RetirementWarning}");
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(folder)) { Signal("release-1"); Signal("release-2"); }
+            }
+        }
+        Console.WriteLine("PASS held private save, terminal replay and developer capture, exact readbacks, shared deadline, late refusal, full disk and EOF");
+    }
+
     private static DuelView SavedReport(DuelSession session, Func<DuelView,bool> condition, string label)
     {
         try
@@ -67,7 +281,8 @@ internal static partial class NetworkChecks
         Require(session.CanSave, "Save unavailable for " + title);
         session.Save(title);
         SavedReport(session, _ => !session.Saving, "Save " + title);
-        Require(session.SaveStatus == "Saved to your library.", session.SaveStatus);
+        Require(session.SaveStatus == "Saved to your library." &&
+            session.RequestState == DuelSession.WriteState.Confirmed, session.SaveStatus);
         var entry = library.List().Single(e => e.Title == title);
         Require(entry.CanResume && entry.CanWatchAll && entry.West == session.Link!.Latest!.Own, "Saved permissions");
         var match = library.Read(entry.Id);
@@ -141,6 +356,9 @@ internal static partial class NetworkChecks
                 issue.applied==held.InputCount+1 && link.Latest!.Paused && link.Latest.ConfigRevision==1 &&
                 library.List().Length==2 && library.Read(library.List().Single(e=>e.Title==paused).Id).FinalFingerprint==held.FinalFingerprint,
                 "Capture lost the refusal, changed the live game or published a new slot");
+            session.Dispose();
+            Require(session.RetirementWarning=="" && session.HostExit==ServerProcess.Exit.Exited,
+                "A successful retry did not clear the earlier title refusal");
             Console.WriteLine("PASS private owner pipe, exact refused edit, reopened scenario and untouched player library");
         }
         var entries = library.List();
@@ -192,6 +410,10 @@ internal static partial class NetworkChecks
             Require(!result.Paused && Headquarters(result).Queued == 0 && result.Stock == view.Config.StartAlloy &&
                 link.Send(new Directive(Maneuver.Concede)), "Cancelled job refund");
             SavedReport(session, v => v.Winner == 1, "Completed solo");
+            session.Dispose();
+            Require(session.HostExit==ServerProcess.Exit.Exited && session.RetirementWarning=="" &&
+                session.ReplayState==DuelSession.WriteState.Confirmed && session.CaptureState==DuelSession.WriteState.Confirmed,
+                "Missing private replay or developer receipt");
         }
         var replay = library.List().Single(e => !e.CanResume);
         var completed = library.Read(replay.Id);
@@ -226,9 +448,14 @@ internal static partial class NetworkChecks
             Require(!session.CanSave && !guest.CanSave && !session.Saving && !guest.Saving &&
                 session.Link.Send(new Directive(Maneuver.Train, Headquarters(west).Id, (int)Hull.Patrol)), "Paired save exposed");
             SavedReport(session, v => Headquarters(v).Queued == 1, "Saved pair payment");
+            string guestStatus=guest.SaveStatus;
             Require(library.List().Length == before && guest.Link!.Send(new Directive(Maneuver.Concede)), "Live pair published");
             SavedReport(session, v => v.Winner == 0, "Saved pair result");
             SavedReport(guest, v => v.Winner == 0, "Saved guest result");
+            session.Dispose();
+            Require(session.ReplayState==DuelSession.WriteState.Confirmed && session.RetirementWarning=="" &&
+                guest.ReplayState==DuelSession.WriteState.None && guest.SaveStatus==guestStatus,
+                "Private replay status missing or disclosed to guest");
         }
         var pair = library.List().Single(e => !e.Solo);
         var source = library.Read(pair.Id);

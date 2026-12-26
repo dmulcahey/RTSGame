@@ -160,7 +160,8 @@ namespace Crossing
             internal int Subject;
             internal IssueTest Test;
             internal string Text = "";
-            internal Task<string>? Writing;
+            internal Task<(bool Saved,string Note)>? Writing;
+            internal bool Shown;
 
             internal IssueDraft(DuelSession? owner, RidgeWatch? player, int viewer, DuelView v, int id, bool test)
             {
@@ -230,6 +231,12 @@ namespace Crossing
                 ()=>Open(true),enabled:enabled && !v.PublicAudience,size:14,binding:source);
         }
 
+        private void ForgetIssue()
+        {
+            if (issueDraft is { Shown:false } draft) RetireUnseen(draft.Writing);
+            issueDraft=null;
+        }
+
         private void CloseIssue()
         {
             if (issueDraft?.Player is { Playback:false } player && player==watch)
@@ -237,7 +244,7 @@ namespace Crossing
                 player.ResumeAfterIssue();
                 sampledAt=achieved=lastFrame=0;
             }
-            issueDraft=null;
+            ForgetIssue();
             ui.Blur();
             painted=Sheet.None;
         }
@@ -310,14 +317,14 @@ namespace Crossing
                 try
                 {
                     string? id=await stage.ConfigureAwait(false);
-                    if (id==null) return "Position changed or recording unavailable. Capture again while paused.";
+                    if (id==null) return (false,"Position changed or recording unavailable. Capture again while paused.");
                     local.FinishIssue(id,issue,item=>JsonUtility.ToJson(item));
-                    return $"Saved privately in {MatchLibrary.IssueFolder}/{id}";
+                    return (true,$"Saved privately in {MatchLibrary.IssueFolder}/{id}");
                 }
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
                 catch (Exception error) { throw new IOException("Could not save the private capture.",error); }
 #else
-                catch (Exception) { return "Could not save this capture. Check private storage and try again."; }
+                catch (Exception) { return (false,"Could not save this capture. Check private storage and try again."); }
 #endif
             });
             Retire(draft.Writing);
@@ -335,8 +342,10 @@ namespace Crossing
             ui.Fit(new Rect(x,y+42,608,27),$"Tick {draft.Tick:N0}   ·   Private recording includes both sides. Nothing is shared.",16,Quiet);
             if (draft.Writing!=null)
             {
-                ui.Fit(new Rect(x,y+131,608,39),draft.Writing.IsCompleted ? draft.Writing.Result :
-                    "Saving the recording and checking the position…",17,Mint);
+                bool done=draft.Writing.IsCompleted;
+                var result=done ? draft.Writing.Result : (Saved:true,Note:"Saving the recording and checking the position…");
+                ui.Fit(new Rect(x,y+131,608,39),result.Note,17,result.Saved ? Mint : Amber);
+                draft.Shown=done;
                 ui.Button(new Rect(x,y+301,608,44),"Close",CloseIssue,true);
                 return;
             }
@@ -469,7 +478,7 @@ namespace Crossing
                             throw new TimeoutException($"Live export stalled on viewer {viewer} at {player.Tick}/{player.Applied}.");
                         yield return null;
                     }
-                    string result=writing.GetAwaiter().GetResult();
+                    string result=writing.GetAwaiter().GetResult().Note;
                     const string prefix="Saved privately in "+MatchLibrary.IssueFolder+"/";
                     if (!result.StartsWith(prefix,StringComparison.Ordinal) ||
                         !Guid.TryParseExact(result.Substring(prefix.Length),"N",out var id))

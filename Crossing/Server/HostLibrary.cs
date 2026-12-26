@@ -50,12 +50,12 @@ namespace Crossing
             else if (!warned && capture.NearLimit) { warned = true; Warn(DuelSession.RecordingLow); }
         }
 
-        internal static HostLibrary? Open(bool solo)
+        internal static HostLibrary? Open(bool solo, Func<string,long?>? freeSpace = null)
         {
             if (Environment.GetEnvironmentVariable(DuelSession.LibraryPipe) != "1") return null;
             if (!Console.IsInputRedirected || !Console.IsOutputRedirected)
                 throw new InvalidDataException();
-            try { return new HostLibrary(solo, new BinaryReader(Console.OpenStandardInput()), Console.Out, Console.Error); }
+            try { return Connect(solo, new BinaryReader(Console.OpenStandardInput()), Console.Out, Console.Error, freeSpace); }
             catch (Exception e) when (HostRecordings.OptionalCaptureError(e))
             {
                 // Do not echo local filenames or data from an unreadable file.
@@ -63,13 +63,26 @@ namespace Crossing
             }
         }
 
-        internal HostLibrary(bool solo, BinaryReader input, TextWriter replies, TextWriter notices,
+        internal static HostLibrary? Connect(bool solo, BinaryReader input, TextWriter replies, TextWriter notices,
             Func<string,long?>? freeSpace = null)
+        {
+            if (input.ReadInt32() != DuelSession.LibraryPipeVersion) throw new InvalidDataException();
+            // A developer capture can use the status pipe without opening a
+            // player library, reading owner requests or accepting a path.
+            return input.ReadByte() switch
+            {
+                0 => null,
+                1 => new HostLibrary(solo, input, replies, notices, freeSpace),
+                _ => throw new InvalidDataException()
+            };
+        }
+
+        private HostLibrary(bool solo, BinaryReader input, TextWriter replies, TextWriter notices,
+            Func<string,long?>? freeSpace)
         {
             this.input = input;
             this.replies = replies;
             this.notices = notices;
-            if (input.ReadInt32() != DuelSession.LibraryPipeVersion) throw new InvalidDataException();
             Library = new MatchLibrary(input.ReadString(), RidgeScale.Default, freeSpace ?? MatchLibrary.Available);
             West = (Side)input.ReadByte();
             string id = input.ReadString();
@@ -166,7 +179,11 @@ namespace Crossing
             if(completed is { } result)
             {
                 completed=null;
-                try { Library.Store(result.Title,result.Frozen.Value); }
+                try
+                {
+                    Library.Store(result.Title,result.Frozen.Value);
+                    Warn(DuelSession.ReplaySaved);
+                }
                 catch(Exception e) when(HostRecordings.OptionalCaptureError(e)) { Warn(DuelSession.ReplayUnavailable); }
             }
         }
@@ -185,7 +202,11 @@ namespace Crossing
         // The recorder seals before the final peer report. The owning
         // session outlives Play, so a slow or unavailable player library
         // cannot hold that report. Reuse the same immutable capture.
-        internal void AfterResult(string title, Lazy<RecordedMatch> frozen) => completed = (title, frozen);
+        internal void AfterResult(string title, Lazy<RecordedMatch> frozen)
+        {
+            completed = (title, frozen);
+            Warn(DuelSession.ReplayPending);
+        }
 
         public void Dispose()
         {

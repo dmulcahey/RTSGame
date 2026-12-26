@@ -27,7 +27,7 @@ namespace Crossing
 
         private void ResetControls()
         {
-            issueDraft=null;
+            ForgetIssue();
             if (controlsOpen && localPanel) SetLocalPanel(false);
             controlsOpen=keyboardAim=stickyQueue=false;
             nextContact=0;

@@ -21,6 +21,8 @@ namespace Crossing
     internal sealed class ServerProcess : IDisposable
     {
         internal int Id { get; }
+        private volatile int grantedGraceMs;
+        internal int GrantedGraceMs => grantedGraceMs;
         internal Stream Input { get; }
         internal StreamReader Output { get; }
         private readonly StreamReader? errors;
@@ -144,16 +146,46 @@ namespace Crossing
             catch { Stop(0); throw; }
         }
 
-        // A connected server can finish its recording after the link closes.
-        // An abandoned handshake has no peer and can be stopped immediately.
-        internal bool Stop(int graceMs)
+        internal static BinaryWriter RequestWriter(Stream input)
         {
-            if(Interlocked.Exchange(ref closed,1)!=0) return true;
+            // Cancellation may close stdin before a queued writer even starts.
+            try { return new BinaryWriter(input, Encoding.UTF8, leaveOpen:true); }
+            catch (ArgumentException e) when (!input.CanWrite)
+            {
+                throw new IOException("Local server input closed.", e);
+            }
+        }
+
+        // Exited means no forced stop was requested. The native waiter does
+        // not return an exit code. Escalation records a missed deadline even
+        // in a race before the signal. Reaping cannot acknowledge storage.
+        internal enum Exit { Exited, Escalated, Unreaped, AlreadyStopped }
+
+        private bool Wait(int milliseconds)
+        {
+#if CROSSING_MAC_HOST
+            int result=CrossingServerWait(Id,milliseconds,0);
+            if(result<0) throw Failure("wait",result);
+            return result>0;
+#else
+            return child.WaitForExit(milliseconds);
+#endif
+        }
+
+        // Recheck owner-only work after ordinary grace. A final replay may
+        // have been admitted while the link was closing.
+        internal Exit Stop(int graceMs,Func<int>? remainingDrain=null)
+        {
+            if(Interlocked.Exchange(ref closed,1)!=0) return Exit.AlreadyStopped;
             try
             {
+                grantedGraceMs=graceMs;
+                if(Wait(graceMs)) return Exit.Exited;
+                int remaining=remainingDrain?.Invoke() ?? 0;
+                grantedGraceMs+=remaining;
+                if(remaining>0 && Wait(remaining)) return Exit.Exited;
 #if CROSSING_MAC_HOST
-                int result=CrossingServerWait(Id,graceMs,0);
-                if(result==0) result=CrossingServerWait(Id,500,1);
+                int result=CrossingServerWait(Id,500,1);
                 if(result<0) throw Failure("wait",result);
                 // A slow kernel exit must still be reaped. Only this worker
                 // owns the outstanding wait, and never signals the pid again.
@@ -163,12 +195,11 @@ namespace Crossing
                     new Thread(() => { while(CrossingServerWait(pending,1000,0)==0) { } })
                         { IsBackground=true, Name="Local server exit" }.Start();
                 }
-                return result>0;
+                return result>0 ? Exit.Escalated : Exit.Unreaped;
 #else
-                if(child.WaitForExit(graceMs)) return true;
                 try { child.Kill(); }
-                catch(InvalidOperationException) when(child.HasExited) { return true; }
-                return child.WaitForExit(500);
+                catch(InvalidOperationException) when(child.HasExited) { return Exit.Escalated; }
+                return child.WaitForExit(500) ? Exit.Escalated : Exit.Unreaped;
 #endif
             }
             finally

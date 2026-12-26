@@ -1048,6 +1048,10 @@ internal static partial class NetworkChecks
         using var next = new DuelSession(exe, Side.FarShore, Arena.Ridge, true, "127.0.0.1");
         Wait(() => { next.Poll(); return next.Link?.Latest != null; }, "Ridge rematch ready");
         Task.WhenAll(first, second).GetAwaiter().GetResult();
+        Require(starting.RetirementWarning=="" && waiting.RetirementWarning=="" &&
+            starting.HostExit is (ServerProcess.Exit.Exited or ServerProcess.Exit.Escalated) &&
+            waiting.HostExit is (ServerProcess.Exit.Exited or ServerProcess.Exit.Escalated),
+            "Abandoned startup or lobby reported a lost recording");
         var link = next.Link!;
         var initial = link.Latest!;
         Require(waiting.Link!.Closed && next.Invite.Length == 0 && initial.Solo && !initial.Paused &&

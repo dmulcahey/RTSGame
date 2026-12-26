@@ -35,6 +35,11 @@ internal static partial class Checks
 
     public static void Main(string[] args)
     {
+        if (args.Length == 6 && args[0] == "--storage-pressure")
+        {
+            Environment.ExitCode = SaveHostChecks.HeldHost(args[1..]);
+            return;
+        }
         if (args.Length > 0)
         {
             if (args[0] != "scenario") throw new ArgumentException("Expected scenario command.");

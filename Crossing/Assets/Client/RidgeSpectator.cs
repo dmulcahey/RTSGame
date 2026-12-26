@@ -73,7 +73,8 @@ namespace Crossing
                 audienceCapture?.Dispose();
                 audienceCapture=null;
             }
-            writingReplay=null; // Retire still drains any pending save.
+            RetireUnseen(writingReplay);
+            writingReplay=null;
             seeking=continuousReview=false;
             PauseReview();
             watchNote="";
@@ -302,6 +303,11 @@ namespace Crossing
             bool review=watch.Reviewing || watch.ReviewPending;
             if(watch.Playback) DrawTimeline(left,ui.H-176);
             else if(review) DrawReview(left,ui.H-176);
+            if(writingReplay?.IsCompleted==true)
+            {
+                WatchNote(writingReplay.Result.Note);
+                writingReplay=null;
+            }
             if(watchNote.Length!=0 && Time.unscaledTime<watchNoteUntil) survey=watchNote;
             if(survey!=null)
             {

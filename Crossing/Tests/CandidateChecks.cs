@@ -2474,8 +2474,95 @@ namespace Crossing
             Console.WriteLine($"PASS lowered to {initial} with {perSeat} live per side, {report.EventSerial} events intact");
         }
 
+        // Staged dense march and two scouts on a wooded lip. Changing
+        // the donor's scan affects the viewer's orders, never the physical
+        // neighbors. Withdrawal also removes movers, so rebuild once.
+        private static void TravelKnowledge()
+        {
+            const int viewer=0,donor=1,enemy=2;
+            var game=MatchFixtures.Create(3,teamSize:2,sight:true);
+            using var history=Scenario.Record(game,watch:true);
+            CommitRoster(game);
+            game.StageScaleDuel();
+            int bank=game.BankOf(donor);
+            int eye=game.AtScreen(bank,donor,Hull.Scout,game.Config.ScanRadius,0);
+            int target=game.AtScreen(bank,enemy,Hull.Scout,game.Config.EdgeDepth,0);
+            int crew=game.SeatCount*((Duel.IndexedRoster+1)/2);
+            Require(game.StageMarchingLines(crew,true)==crew,"Incomplete march through a sight change");
+            var start=history.Capture();
+            var direct=start.Fork(game.Tick);
+            direct.UseCandidateScans(blockers:true,shooters:true);
+            int patrol=game.View(viewer).Units.First(u=>u.Seat==viewer && u.Kind==Hull.Patrol).Id;
+            var attack=new Directive(Maneuver.Attack,patrol,target,flags:OrderFlags.Append);
+
+            void Both(int seat,Directive order,bool expected=true)
+            {
+                Require(game.Apply(seat,order)==expected && direct.Apply(seat,order)==expected,
+                    $"Unexpected {order.Action} admission on tick {game.Tick}");
+            }
+            Duel.NeighborhoodWork Advance(bool grant,bool visible)
+            {
+                game.Step(); direct.Step();
+                var w=game.TravelNeighborhoods;
+                Require(w.Moved>0 && direct.TravelBuilds==0,"Missing indexed and direct movement controls");
+                for(int seat=0;seat<game.SeatCount;++seat)
+                {
+                    if(!game.InPlay(seat)) continue;
+                    var report=game.View(seat);
+                    game.CheckViewerRows(report);
+                    Require(SeatPacket(report).SequenceEqual(SeatPacket(direct.View(seat))),
+                        $"Travel changed seat {seat} on tick {game.Tick}");
+                }
+                Require(game.CanSeeThrough(viewer,donor)==grant && game.KnowsActor(viewer,target)==visible &&
+                    (game.View(viewer).ReportedContact(target)!=null)==visible && game.KnowsActor(enemy,target) &&
+                    game.SaveState().SequenceEqual(direct.SaveState()),$"Stale travel sight on tick {game.Tick}");
+                return w;
+            }
+            int Build(bool grant)
+            {
+                var cold=Advance(grant,grant);
+                Require(cold.Built>0 && cold.Reused==0,"Changed roster reused retired neighbors");
+                // Multi-neighbor rows reserve storage on the next pass.
+                if(cold.PendingQueries!=0)
+                {
+                    var pending=Advance(grant,grant);
+                    Require(pending.Built==cold.PendingQueries && pending.Fallback==0,
+                        "Unrelated gathers while filling pending neighborhoods");
+                }
+                return cold.Built;
+            }
+            int Warm(bool grant,bool visible)
+            {
+                var w=Advance(grant,visible);
+                Require(w.ReusedPopulated>0 && w.Visits>=w.ReusedPopulated && w.Built==0 && w.Gathered==0 &&
+                    w.Fallback==0,$"Unexpected travel work on tick {game.Tick}, moved={w.Moved} " +
+                    $"built={w.Built} populated={w.ReusedPopulated} gathered={w.Gathered}");
+                return w.ReusedPopulated;
+            }
+
+            Build(true);
+            var held=game.View(viewer);
+            var original=SeatPacket(held);
+            Both(donor,new Directive(Maneuver.Signal,eye,1));
+            Both(viewer,attack,false);
+            int lost=Warm(true,false);
+            Both(donor,new Directive(Maneuver.Signal,eye,0));
+            Both(viewer,attack);
+            int regained=Warm(true,true);
+            Require(!Actor(game,viewer,target).SameSighting(held.ReportedContact(target)!),
+                "Borrowed sight resumed a stale contact");
+            Both(donor,new Directive(Maneuver.Concede));
+            Both(viewer,attack,false);
+            int rebuilt=Build(false);
+            int warm=Warm(false,false);
+            Require(original.SequenceEqual(SeatPacket(held)),"Sight loss rewrote a prior report");
+            CapacityReplay(history,game);
+            Console.WriteLine($"Travel sight lost={lost} regained={regained} withdrawnBuilt={rebuilt} warm={warm}");
+        }
+
         internal static void CandidateChecks()
         {
+            TravelKnowledge();
             AimExpiryChecks();
             StandardVolleyHistory();
             ReducedVolleyHistory();

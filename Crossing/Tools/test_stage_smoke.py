@@ -30,11 +30,16 @@ class StageSmoke(unittest.TestCase):
     def test_completion(self):
         text = ("GfxDevice: creating device client; kGfxThreadingModeClientWorkerNativeJobs\n"+BATCH+
                 "Stage smoke IL2CPP Metal NativeGraphicsJobs seed=1 board=A0001111 invalid=refused "
-                "tick=32 damage=5 inputs=8 replay="+"A"*64+" retired=2\n"
+                "tick=32 damage=5 inputs=8 replay="+"A"*64+" retired=2 save=confirmed refusal=reported reads=revoked closed=combined\n"
                 "Input System module state changed to: Shutdown.\n")
-        self.assertEqual(smoke.results(text)["damage"], 5)
+        result = smoke.results(text)
+        self.assertEqual(result["damage"], 5)
+        self.assertEqual(result["closed"], "combined")
+        self.assertEqual((result["save"], result["refusal"], result["reads"]), ("confirmed", "reported", "revoked"))
         for original, changed in (("IL2CPP","other"), ("Metal","Null"), ("ClientWorkerNativeJobs","NonThreaded"),
                                   ("refused","accepted"), ("damage=5","damage=0"), ("retired=2","retired=1"),
+                                  ("save=confirmed", "save=unknown"), ("refusal=reported", "refusal=lost"),
+                                  ("closed=combined", "closed=lost"), ("reads=revoked", "reads=held"),
                                   ("Shutdown.","ShutdownInProgress."), ("tick=32","tick=0")):
             with self.subTest(field=original), self.assertRaises(ValueError):
                 smoke.results(text.replace(original, changed))

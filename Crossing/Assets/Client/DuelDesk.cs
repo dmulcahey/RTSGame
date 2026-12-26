@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Net.NetworkInformation;
+using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -26,6 +27,11 @@ namespace Crossing
         // A retired host can outlive its desk when switching to the rescue
         // exercise. Only the Unity thread touches this shutdown handle.
         private static Task? retiring;
+        // Workers publish only a fixed, private-data-free outcome. Drain it
+        // after the last join, including if another desk has taken over.
+        private static string? retiringWarning, pendingWarning;
+        private string? shownWarning;
+        private const string SeveralWrites = "One or more private writes need checking.";
         private DuelView? view;
         private float resultTime;
         private Side side;
@@ -121,7 +127,31 @@ namespace Crossing
             if (previous == null) return;
 
             // The worker owns this exact old session, never its replacement.
-            Retire(Task.Run(previous.Dispose));
+            Retire(Task.Run(() =>
+            {
+                try { previous.Dispose(); }
+                finally { ReportWriteFailure(previous.RetirementWarning); }
+            }));
+        }
+
+        private static void ReportWriteFailure(string warning)
+        {
+            if (warning.Length!=0 && Interlocked.CompareExchange(ref retiringWarning,warning,null)!=null)
+                Interlocked.Exchange(ref retiringWarning,SeveralWrites);
+        }
+
+        // A panel can close between completion and its first repaint.
+        // Keep the original writer in the drain. Only an unseen result
+        // needs a handoff, and its private note must stay with the panel.
+        private static void RetireUnseen(Task<(bool Saved,string Note)>? write)
+        {
+            if (write!=null) Retire(CheckClosedWrite(write));
+        }
+
+        private static async Task CheckClosedWrite(Task<(bool Saved,string Note)> write)
+        {
+            if (!(await write.ConfigureAwait(false)).Saved)
+                ReportWriteFailure("A replay or private capture could not be saved.");
         }
 
         private static void Retire(Task stop)
@@ -142,6 +172,22 @@ namespace Crossing
             retiring = null;
             try { stop.GetAwaiter().GetResult(); }
             catch (Exception e) { Debug.LogException(e); }
+            var warning=Interlocked.Exchange(ref retiringWarning,null);
+            if (warning==null) return;
+            Debug.LogWarning(warning);
+            pendingWarning=pendingWarning==null ? warning : SeveralWrites;
+        }
+
+        private void ShowWriteWarning()
+        {
+            // Never attribute an old write to a replacement match or hide a
+            // library error. The lobby and library share this one notice.
+            if (pendingWarning==null || retiring!=null || watch!=null || session!=null ||
+                CurrentSheet() is not (Sheet.Lobby or Sheet.Library) || LibraryBusy || libraryNote.Length!=0 ||
+                (Time.unscaledTime<until && message.Length!=0)) return;
+            shownWarning=pendingWarning;
+            pendingWarning=null;
+            Notice(shownWarning);
         }
 
         private void OnDestroy()
@@ -318,6 +364,7 @@ namespace Crossing
             if (Event.current.type != EventType.Repaint || Scale <= 0) return;
             ui.TextSize=keys.TextSize;
             ui.Begin(Pointer);
+            ShowWriteWarning();
             DrawRidge();
             DrawKeyboardAim();
             ui.DrawFocus();

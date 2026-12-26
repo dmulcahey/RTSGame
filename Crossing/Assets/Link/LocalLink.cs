@@ -172,7 +172,7 @@ namespace Crossing
             try
             {
                 using var pipe = input;
-                using var writer = new BinaryWriter(pipe, Encoding.UTF8, true);
+                using var writer = ServerProcess.RequestWriter(pipe);
                 writer.Write(hello);
                 writer.Flush();
                 foreach (byte[] request in requests.GetConsumingEnumerable())
@@ -223,7 +223,8 @@ namespace Crossing
             {
                 try
                 {
-                    if (!child.Stop(350)) error = "Local server did not exit in time.";
+                    if (child.Stop(350) is ServerProcess.Exit.Escalated or ServerProcess.Exit.Unreaped)
+                        error = "Local server did not exit in time.";
                 }
                 catch (Exception failure) when (failure is IOException or Win32Exception)
                 {

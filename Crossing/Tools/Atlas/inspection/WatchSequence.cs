@@ -375,13 +375,14 @@ namespace Crossing
                     Press(x+391, y+323); // Save private issue / test
                     var writing = draft.Writing ?? throw new InvalidOperationException("Issue export did not start.");
                     while (!writing.IsCompleted) yield return null;
-                    string result = writing.GetAwaiter().GetResult();
+                    var (saved, result) = writing.GetAwaiter().GetResult();
                     string prefix = "Saved privately in "+MatchLibrary.IssueFolder+"/";
-                    if (!result.StartsWith(prefix, StringComparison.Ordinal) ||
+                    if (!saved || !result.StartsWith(prefix, StringComparison.Ordinal) ||
                         !Guid.TryParseExact(result.Substring(prefix.Length), "N", out var id))
                         throw new InvalidDataException(result);
                     ids[i] = id.ToString("N");
                     Paint();
+                    if (!draft.Shown) throw new InvalidDataException("Issue result did not reach its panel.");
                     Press(x+304, y+323); // Close
                     if (issueDraft != null || !IssueAvailable || watch != player || view != report ||
                         !draft.SamePosition(session, player, watchPov, view) || player.StopFingerprint() != fingerprint)

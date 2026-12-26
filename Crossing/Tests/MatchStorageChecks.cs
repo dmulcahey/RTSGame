@@ -18,6 +18,7 @@ namespace Crossing
             using var bytes = new MemoryStream();
             using var writer = new BinaryWriter(bytes);
             writer.Write(DuelSession.LibraryPipeVersion);
+            writer.Write(true);
             writer.Write(root);
             writer.Write((byte)Side.Custodians);
             writer.Write("");
@@ -63,6 +64,32 @@ namespace Crossing
 
         internal static void ArchiveAsyncChecks()=>Scenario.Isolated(()=>
         {
+            // Cancellation can win the race before either session's
+            // background writer is scheduled. Both owners handle pipe EOF.
+            var closedPipe=new MemoryStream();
+            closedPipe.Dispose();
+            bool cancelled=false;
+            try { using var writer=ServerProcess.RequestWriter(closedPipe); }
+            catch (IOException) { cancelled=true; }
+            Require(cancelled,"Late writer faulted outside the pipe shutdown path");
+
+            // Status-only owners must not consume a path or admit a save.
+            // Reject stale and malformed frames before either private mode.
+            static void Header(int version,byte library)
+            {
+                using var stream=new MemoryStream();
+                using var output=new BinaryWriter(stream);
+                output.Write(version);
+                output.Write(library);
+                output.Write("unread");
+                stream.Position=0;
+                using var input=new BinaryReader(stream);
+                using var owner=HostLibrary.Connect(true,input,TextWriter.Null,TextWriter.Null);
+                Require(owner==null && input.ReadString()=="unread","Status pipe consumed a library path");
+            }
+            Header(DuelSession.LibraryPipeVersion,0);
+            RejectRecording(()=>Header(DuelSession.LibraryPipeVersion-1,0),"stale private pipe version");
+            RejectRecording(()=>Header(DuelSession.LibraryPipeVersion,2),"invalid private pipe mode");
             DecisionStorageChecks();
             ReviewPressure();
             var bytes=new byte[2*RecordedMatch.ArchiveBuffer.PageSize+3];
@@ -106,7 +133,7 @@ namespace Crossing
                     if(!resume.Wait(timeout)) throw new TimeoutException("Held archive");
                     return write==1 ? 0 : long.MaxValue;
                 }
-                var owner=new HostLibrary(true,request,reply,new StringWriter(),Hold);
+                var owner=HostLibrary.Connect(true,request,reply,new StringWriter(),Hold)!;
                 byte[] second;
                 try
                 {
@@ -193,7 +220,7 @@ namespace Crossing
             {
                 using var pipe = SaveRequest(library.Folder,null,6,tick,revision);
                 var reply = new SaveReply();
-                using var owner = new HostLibrary(true,pipe,reply,new StringWriter(),_=>space);
+                using var owner = HostLibrary.Connect(true,pipe,reply,new StringWriter(),_=>space)!;
                 Require(SpinWait.SpinUntil(()=>{ owner.Poll(game,received); return reply.Received; },5000),
                     "Missing private capture reply");
                 return reply.ToString().Trim();
@@ -324,7 +351,7 @@ namespace Crossing
                 var responses = new SaveReply();
                 var notices = new StringWriter();
                 using (var source = SaveRequest(folder,"No room"))
-                using (var owner = new HostLibrary(true,source,responses,notices,_=>0))
+                using (var owner = HostLibrary.Connect(true,source,responses,notices,_=>0)!)
                 {
                     owner.Observe(record);
                     Require(SpinWait.SpinUntil(() => {
@@ -342,7 +369,7 @@ namespace Crossing
                 string developer = Path.Combine(root,"developer");
                 bool attempted = false;
                 using (var source = SaveRequest(folder,"Unused",long.MaxValue))
-                using (var owner = new HostLibrary(true,source,new StringWriter(),notices,_=>{attempted=true;return 0;}))
+                using (var owner = HostLibrary.Connect(true,source,new StringWriter(),notices,_=>{attempted=true;return 0;})!)
                 {
                     using (new HostRecordings(developer,completed,owner))
                     {
@@ -355,7 +382,9 @@ namespace Crossing
                 var outcome = RecordedMatch.Decode(File.ReadAllBytes(file));
                 outcome.Verify();
                 Require(attempted && completed.Winner == 1 && outcome.Fork(outcome.EndTick).Winner == completed.Winner &&
-                    notices.ToString().Trim() == DuelSession.ReplayUnavailable, "Failed write blocked completion");
+                    notices.ToString().Split(Environment.NewLine,StringSplitOptions.RemoveEmptyEntries)
+                        .SequenceEqual(new[]{DuelSession.ReplayPending,DuelSession.ReplayUnavailable}),
+                    "Failed write blocked completion or reported success");
                 Preserved();
 
                 // Hold an admitted write after the synchronous freeze. The
@@ -365,11 +394,11 @@ namespace Crossing
                 using var release = new ManualResetEventSlim();
                 using var request = SaveRequest(folder,"After recovery",3);
                 var reply = new SaveReply();
-                var writerOwner = new HostLibrary(true,request,reply,notices,_ => {
+                var writerOwner = HostLibrary.Connect(true,request,reply,notices,_ => {
                     writing.Set();
                     if (!release.Wait(10000)) throw new IOException("Delayed write timeout");
                     return long.MaxValue;
-                });
+                })!;
                 try
                 {
                     writerOwner.Observe(record);
@@ -412,7 +441,7 @@ namespace Crossing
                 using var request = SaveRequest(folder,"Position after full",1);
                 var reply = new SaveReply();
                 var notices = new StringWriter();
-                using var owner = new HostLibrary(true,request,reply,notices);
+                using var owner = HostLibrary.Connect(true,request,reply,notices)!;
                 owner.Observe(record);
                 while (game.Recording != null && !record.NearLimit && game.Tick < 100000 && game.Winner == -1)
                 {

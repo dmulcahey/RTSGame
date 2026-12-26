@@ -9,7 +9,8 @@ namespace Crossing
     internal sealed partial class DuelDesk
     {
         private MatchRecording? audienceCapture;
-        private Task<bool>? writingReplay;
+        private Task<(bool Saved,string Note)>? writingReplay;
+        private const string ReplaySaveError="Could not save this replay. Check your local match folder.";
         private bool seeking;
         private int previewTick;
         private bool reviewPlaying,continuousReview;
@@ -77,13 +78,13 @@ namespace Crossing
                     string title=$"AI match · Ridge {view.Layout.Code} · {winner}";
                     writingReplay=Task.Run(()=>
                     {
-                        try { local.Store(title,history); return true; }
-                        catch(Exception) { return false; }
+                        try { local.Store(title,history); return (true,"Replay saved in Saves & replays."); }
+                        catch(Exception) { return (false,ReplaySaveError); }
                     });
                     Retire(writingReplay);
                     WatchNote("Saving replay…");
                 }
-                catch(Exception) { WatchNote("Could not save this replay. Check your local match folder."); }
+                catch(Exception) { writingReplay=Task.FromResult((false,ReplaySaveError)); }
             }
         }
 
@@ -164,11 +165,6 @@ namespace Crossing
                 audienceCapture=null;
             }
             if(watch.Finished && audienceCapture!=null) FinishAudience();
-            if(writingReplay?.IsCompleted==true)
-            {
-                WatchNote(writingReplay.Result ? "Replay saved in Saves & replays." : "Could not save this replay. Check your local match folder.");
-                writingReplay=null;
-            }
             return true;
         }
 

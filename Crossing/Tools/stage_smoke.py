@@ -61,11 +61,13 @@ def results(text):
     markers = [s for s in text.splitlines() if s.startswith("Stage smoke ")]
     require(len(markers) == 1, "Missing or duplicate Stage completion")
     match = re.fullmatch(rf"Stage smoke IL2CPP Metal {mode} seed=(\d+) board=([A-F0-9]{{8}}) invalid=refused "
-                         r"tick=([1-9]\d*) damage=([1-9]\d*) inputs=([1-9]\d*) replay=([A-F0-9]{64}) retired=2", markers[0])
+                         r"tick=([1-9]\d*) damage=([1-9]\d*) inputs=([1-9]\d*) replay=([A-F0-9]{64}) retired=2 "
+                         r"save=confirmed refusal=reported reads=revoked closed=combined", markers[0])
     require(match and "Input System module state changed to: Shutdown." in text.split(markers[0], 1)[1],
             "Incomplete Stage run or shutdown")
     seed, board, tick, damage, inputs, digest = match.groups()
     return dict(seed=int(seed), board=board, tick=int(tick), damage=int(damage), inputs=int(inputs),
+                save="confirmed", refusal="reported", reads="revoked", closed="combined",
                 replay=digest, requestedGraphics="native", graphics=mode,
                 display=feature_evidence.display(text, scope="offscreen"))
 

@@ -27,6 +27,8 @@ namespace Crossing
         private string? preferredMatch;
         private bool CanSaveMatch => view is {Solo:true,Winner:-1,Tick:>0} && session?.CanSave==true &&
             adminPending==null && !adminNaming && watch==null;
+        private bool ShowingWriteWarning => ReferenceEquals(shownWarning,message) && Time.unscaledTime<until;
+        private string LibraryAlert => libraryNote.Length>0 ? libraryNote : ShowingWriteWarning ? message : "";
         private bool Listing => listRequested || listing!=null;
         private bool LibraryBusy => Listing || opening!=null;
         private MatchEntry? Highlighted => matchIndex>=0 && matchIndex<matches.Length ? matches[matchIndex] : null;
@@ -326,8 +328,9 @@ namespace Crossing
                         "Finished solo games, hosted matches and AI games you watch to the end are added automatically.",
                         18,Quiet,false,centre);
             }
-            ui.Fit(new Rect(x,y+608,1110,32),libraryNote.Length>0 ? libraryNote :
-                "Local copies stay on this Mac. Saving again always creates a separate entry.",16,libraryNote.Length>0 ? Amber : Quiet);
+            string alert=LibraryAlert;
+            ui.Fit(new Rect(x,y+608,1110,32),alert.Length>0 ? alert :
+                "Local copies stay on this Mac. Saving again always creates a separate entry.",16,alert.Length>0 ? Amber : Quiet);
         }
 
         private static string MatchResult(int winner,bool paired) =>

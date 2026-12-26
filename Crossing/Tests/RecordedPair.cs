@@ -129,6 +129,10 @@ internal static partial class NetworkChecks
             RidgePair(final[0], final[1]);
             // The terminal report is independent of compression and fsync.
             Wait(()=>Files().Except(before).Any(),"recorded private publication");
+            host.Dispose();
+            Require(host.CaptureState==DuelSession.WriteState.Confirmed && host.ReplayState==DuelSession.WriteState.None &&
+                host.RetirementWarning=="" && guest.CaptureState==DuelSession.WriteState.None,
+                "Developer status-only pipe missing or disclosed to guest");
             string path = Files().Except(before).Single();
             if (!OperatingSystem.IsWindows())
                 Require(File.GetUnixFileMode(path) == (UnixFileMode.UserRead | UnixFileMode.UserWrite), "public recording");

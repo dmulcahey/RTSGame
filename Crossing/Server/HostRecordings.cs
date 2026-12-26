@@ -18,7 +18,7 @@ namespace Crossing
         private readonly MatchRecording recording;
         private readonly Func<string,long?> freeSpace;
         private bool closed;
-        private Task? pending;
+        private Task<bool>? pending;
 
         private static int Read(string key, int fallback, int maximum = int.MaxValue) =>
             int.TryParse(Environment.GetEnvironmentVariable("CROSSING_RECORD_" + key),
@@ -40,7 +40,14 @@ namespace Crossing
             owner?.Observe(recording);
         }
 
-        internal static HostRecordings? Start(Duel game, HostLibrary? owner = null)
+        private static void CaptureStatus(string code)
+        {
+            if (Environment.GetEnvironmentVariable(DuelSession.LibraryPipe) != "1") return;
+            try { Console.Error.WriteLine(code); }
+            catch (IOException) { }
+        }
+
+        internal static HostRecordings? Start(Duel game, HostLibrary? owner = null, Func<string,long?>? freeSpace = null)
         {
             string? root = Environment.GetEnvironmentVariable(DuelSession.DeveloperRecordingDirectory);
             string? directory = null;
@@ -49,14 +56,16 @@ namespace Crossing
                 try { directory = PrivateDirectory(root).FullName; }
                 catch (Exception e) when (OptionalCaptureError(e))
                 {
+                    CaptureStatus(DuelSession.CaptureUnavailable);
                     Console.Error.WriteLine("Private development capture unavailable.");
                 }
             }
             if (directory == null && owner == null) return null;
-            try { return new HostRecordings(directory, game, owner); }
+            try { return new HostRecordings(directory, game, owner, freeSpace); }
             catch (Exception e) when (OptionalCaptureError(e) && owner?.Restored == null)
             {
                 owner?.Warn(DuelSession.RecordingStopped);
+                if (directory != null) CaptureStatus(DuelSession.CaptureUnavailable);
                 Console.Error.WriteLine("Private match capture unavailable. Continuing without recording.");
                 return null;
             }
@@ -140,10 +149,12 @@ namespace Crossing
                 $"Last checkpoint {recording.LastCheckpoint}. {recording.Error}",freeSpace);
         }
 
-        private static Task Write(string folder,Lazy<RecordedMatch> frozen,string? failure,Func<string,long?> space) => Task.Run(()=>
+        private static Task<bool> Write(string folder,Lazy<RecordedMatch> frozen,string? failure,Func<string,long?> space) => Task.Run(()=>
         {
             string path=Store(folder,frozen.Value,failure!=null,space);
             if(failure!=null) WriteNew(Path.ChangeExtension(path,".txt"),Encoding.UTF8.GetBytes(failure));
+            // A retained failure prefix is not a complete recording.
+            return failure==null;
         });
 
         private bool AbandonedSolo(MatchTimeline match)
@@ -157,11 +168,13 @@ namespace Crossing
         {
             if (closed) return;
             closed = true;
+            if (directory != null) CaptureStatus(DuelSession.CapturePending);
             using (recording)
             {
                 try { Finish(); }
                 catch (Exception e) when (OptionalCaptureError(e))
                 {
+                    if (directory != null) CaptureStatus(DuelSession.CaptureUnavailable);
                     Console.Error.WriteLine("Could not store the private match capture.");
                 }
             }
@@ -172,9 +185,14 @@ namespace Crossing
             Seal();
             var job=pending;
             pending=null;
-            try { job?.GetAwaiter().GetResult(); }
+            if (job == null) return;
+            try
+            {
+                CaptureStatus(job.GetAwaiter().GetResult() ? DuelSession.CaptureSaved : DuelSession.CaptureUnavailable);
+            }
             catch(Exception e) when(OptionalCaptureError(e))
             {
+                CaptureStatus(DuelSession.CaptureUnavailable);
                 Console.Error.WriteLine("Could not store the private match capture.");
             }
         }
