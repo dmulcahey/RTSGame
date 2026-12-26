@@ -15,6 +15,41 @@ namespace Crossing
         private const int LocalCapacity = Side * Side;
         public const int RegionalMinimum = 64, DiamondRings = 24, DefaultPitch = 1800;
 
+        // One row-major lattice, independent of pitch, seat and world geometry.
+        // Keep columns and rows uncentred to preserve checked arithmetic order.
+        private static readonly (int column,int row)[] LocalSlots=BuildLocalSlots();
+
+        private static (int,int)[] BuildLocalSlots()
+        {
+            var slots=new (int,int)[LocalCapacity];
+            for(int i=0;i<slots.Length;i++) slots[i]=(i%Side,i/Side);
+            return slots;
+        }
+
+        // Each kind resumes at its last productive region. Visit the centre
+        // once, then interleave the four rotations at each step along an edge.
+        private struct RingCursor
+        {
+            internal int Ring;
+            private int offset;
+
+            internal (int x,int y) Current()
+            {
+                int k=offset/4-Ring;
+                return (offset%4) switch
+                {
+                    0=>(Ring,k), 1=>(-k,Ring), 2=>(-Ring,-k), _=>(k,-Ring)
+                };
+            }
+
+            internal void Advance()
+            {
+                if(++offset<8*Ring) return;
+                offset=0;
+                Ring++;
+            }
+        }
+
         // A slot refusal and a send interruption are distinct. These are
         // local facts only, never an acknowledgement from the authority.
         public readonly struct Preview
@@ -298,9 +333,9 @@ namespace Crossing
                     if (!cursor.TryGetValue(key,out int next)) result.RepairRegions++;
                     while (next<LocalCapacity)
                     {
-                        int x=checked(aimX+(rx*Side+next%Side-Side/2)*pitch);
-                        int y=checked(aimY+(ry*Side+next/Side-Side/2)*pitch);
-                        next++;
+                        var (column,row)=LocalSlots[next++];
+                        int x=checked(aimX+(rx*Side+column-Side/2)*pitch);
+                        int y=checked(aimY+(ry*Side+row-Side/2)*pitch);
                         if (!Place(index,x,y)) continue;
                         cursor[key]=next;
                         return true;
@@ -310,32 +345,25 @@ namespace Crossing
                 }
                 foreach (var (index,rx,ry) in repair) Region(index,rx,ry);
 
-                // Allocate overflow regions from the aim outward. The search
+                // Visit overflow regions from the aim outward. The search
                 // footprint grows with population. Exhaustion is reported, never
                 // interpreted as proof that the rest of the map is impassable.
                 int radius=(int)Math.Ceiling(Math.Sqrt(ordered.Count)/Side);
-                IEnumerable<(int,int)> Regions()
-                {
-                    yield return (0,0);
-                    for (int r=1;r<=radius;r++)
-                    for (int k=-r;k<r;k++)
-                    {
-                        yield return (r,k);
-                        yield return (-k,r);
-                        yield return (-r,-k);
-                        yield return (k,-r);
-                    }
-                }
-                var regions=new List<(int x,int y)>(Regions());
-                var overflow=new Dictionary<Hull,int>();
+                Dictionary<Hull,RingCursor>? overflow=null;
                 foreach (var (index,_,_) in repair)
                 {
                     if (taken[index].Id==0)
                     {
                         var kind=ordered[index].Kind;
-                        overflow.TryGetValue(kind,out int r);
-                        while (r<regions.Count && !Region(index,regions[r].x,regions[r].y)) r++;
-                        overflow[kind]=r;
+                        overflow??=new Dictionary<Hull,RingCursor>();
+                        overflow.TryGetValue(kind,out var scan);
+                        while (scan.Ring<=radius)
+                        {
+                            var (x,y)=scan.Current();
+                            if (Region(index,x,y)) break;
+                            scan.Advance();
+                        }
+                        overflow[kind]=scan;
                     }
                     if (taken[index].Id>0) result.Displaced.Add(ordered[index].Id);
                     else result.Unassigned.Add(ordered[index].Id);

@@ -6,7 +6,7 @@ namespace Crossing
 {
     // The drawn basin determines the starting seam, independently of the
     // chosen base. Older recordings used a ring around that seam.
-    public sealed class RidgeHomestead
+    public sealed partial class RidgeHomestead
     {
         public const int Radius = 18000; // millimetres from the starting seam
         public readonly RidgeSite Site;
@@ -86,10 +86,13 @@ namespace Crossing
             var face=new RidgeSite(map.WorldScale,id,seat,Hull.Base,0,0,scale:map.Scale,bank:bank)
                 .Delivery(SlotCount/2,false);
             int x=pickup.X-face.X, y=pickup.Y-face.Y-4*Clearance;
+            // Share only the empty rehearsal ground for this search. Each
+            // candidate still gets its own rotated HQ and crew occupancy.
+            RidgeMap? land=null;
             RidgeHomestead? Try(int px,int py)
             {
                 if(available!=null && RidgeBridgePermit.BankOf(px)!=bank) return null;
-                var candidate=Survey(map,seat,basin,config,px,py,0,id,bank,game);
+                var candidate=SurveyAt(map,seat,basin,config,px,py,0,id,bank,game,ref land);
                 return candidate.Allowed && (available==null || available(candidate)) ? candidate : null;
             }
             var plan=Try(x,y);
@@ -120,6 +123,25 @@ namespace Crossing
 
         internal static RidgeHomestead Survey(RidgeMap map,int seat,int basin,RidgeConfig config,int x,int y,int heading=0,int? hq=null,int? bank=null,Duel? game=null)
         {
+            RidgeMap? land=null;
+            return SurveyAt(map,seat,basin,config,x,y,heading,hq,bank,game,ref land);
+        }
+
+        static partial void ColdGround(ref RidgeMap? land);
+        static partial void GroundProbe(RidgeMap source,RidgeMap ground);
+        static partial void MusterProbe(Hull role,ref int flank,ref int berth);
+        static partial void CrewProbe();
+
+        private static RidgeMap EmptyGround(RidgeMap map)
+        {
+            var ground=map.Survey.WithSites(Array.Empty<RidgeSite>(),map.WorldScale ? map.Supports : null);
+            GroundProbe(map.Survey,ground);
+            return ground;
+        }
+
+        private static RidgeHomestead SurveyAt(RidgeMap map,int seat,int basin,RidgeConfig config,int x,int y,
+            int heading,int? hq,int? bank,Duel? game,ref RidgeMap? land)
+        {
             if(!DirectiveCodec.Bearing(heading) || !map.WorldScale && heading!=0 || !map.Contains(x,y))
                 return new RidgeHomestead(default,"Choose a position and facing on the map.");
             var site=new RidgeSite(map.WorldScale,hq??InitialHQ(seat,true),seat,Hull.Base,x,y,heading,map.Scale,bank:bank);
@@ -131,7 +153,8 @@ namespace Crossing
                 return new RidgeHomestead(site,"Keep the HQ centre inside the starting ring.");
             // Tick zero is a private rehearsal. Never test against the old
             // HQ, an unseen actor, or previously explored seat geometry.
-            var land=map.Survey.WithSites(Array.Empty<RidgeSite>(),map.WorldScale ? map.Supports : null);
+            ColdGround(ref land);
+            land??=EmptyGround(map);
             if(!land.Fits(site))
                 return new RidgeHomestead(site,"The HQ needs open ground with a supported grade.");
             var field=land.WithSites(new[]{site},map.WorldScale ? land.Supports : null);
@@ -198,6 +221,7 @@ namespace Crossing
             var crew=new (int X,int Y)[1+SlotCount+RidgeMap.GuardStartCount];
             bool Try(int i,(int X,int Y) p)
             {
+                CrewProbe();
                 if(!RidgeConvoy.Fits(field,Role(i),p.X,p.Y)) return false;
                 for(int j=0;j<i;++j)
                 {
@@ -208,9 +232,15 @@ namespace Crossing
                 crew[i]=p;
                 return true;
             }
+            // For the same role, a failed berth stays blocked and a chosen
+            // berth is now occupied. Only the role changes the clearance.
+            int flank=0,berth=0;
+            Hull role=Hull.Lead;
             for(int i=0;i<crew.Length;i++)
             {
                 if(!Included(config,i)) continue;
+                if(Role(i)!=role) { role=Role(i); flank=berth=0; }
+                MusterProbe(role,ref flank,ref berth);
                 bool found=false;
                 if(i>0 && i<=SlotCount)
                 {
@@ -222,10 +252,11 @@ namespace Crossing
                 }
                 // Put the suggested watch along the flanks first. Front and
                 // back remain available, including for deliberate blockades.
-                if(Role(i)!=Hull.Worker)
-                    for(int n=0;!found && n<BerthCount;n++)
-                        if(n%4<2) found=Try(i,site.Muster(n));
-                for(int n=0;!found && n<BerthCount;n++) found=Try(i,site.Muster(n));
+                if(role!=Hull.Worker)
+                    for(;!found && flank<BerthCount;flank++)
+                        if(flank%4<2) found=Try(i,site.Muster(flank));
+                for(;!found && berth<BerthCount;berth++)
+                    if(role==Hull.Worker || berth%4>=2) found=Try(i,site.Muster(berth));
                 // A cliff or a small island can enclose a base. Find a valid
                 // nearby spot on available land without requiring a path home.
                 int step=field.Scale.Gap(Hull.Patrol,Hull.Patrol);

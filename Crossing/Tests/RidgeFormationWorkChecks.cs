@@ -101,10 +101,113 @@ namespace Crossing
             Console.WriteLine($"PASS formation storage {field.Length} members {least} bytes for {rowBytes} output bytes");
         }
 
+        // SCALE pins the existing 12x12 search order, including all four
+        // corners and the radius change one member beyond a full square.
+        // Revisit this independent fixture if the placement policy changes.
+        private static void FormationRings()
+        {
+            const int side=12, area=side*side;
+            var scale=RidgeScale.Default;
+            int gap=scale.Gap(Hull.Worker,Hull.Worker);
+            static Member Worker(int id,int x=0)=>new Member(id,Hull.Worker,x,0);
+            foreach(var (count,radius) in new[]{(1,1),(area,1),(area+1,2),(64*area+1,9)})
+            {
+                var members=Enumerable.Range(1,count).Select(i=>Worker(i)).ToArray();
+                int pitch=gap+radius;
+                const int aimX=-127,aimY=339;
+                var expected=new List<(int,int)>();
+                void Add(int rx,int ry)
+                {
+                    for(int y=-side/2;y<side/2;y++)
+                    for(int x=-side/2;x<side/2;x++)
+                        expected.Add((aimX+(rx*side+x)*pitch,aimY+(ry*side+y)*pitch));
+                }
+                Add(0,0);
+                for(int r=1;r<=radius;r++)
+                for(int k=-r;k<r;k++)
+                {
+                    Add(r,k); Add(-k,r); Add(-r,-k); Add(k,-r);
+                }
+                int probe=0;
+                bool Closed(Hull kind,int x,int y)
+                {
+                    int i=probe++-count;
+                    if((x,y)!=(i<0 ? (aimX,aimY) : expected[i]))
+                        throw new InvalidOperationException($"Formation region order changed at {count}/{i}");
+                    return false;
+                }
+                var plan=RidgeFormation.Assign(scale,pitch,members,Array.Empty<Member>(),Closed,0,0,aimX,aimY);
+                Require(probe==count+expected.Count && plan.Probes==probe && plan.Comparisons==0 &&
+                    plan.RepairRegions==expected.Count/area && plan.Unassigned.SequenceEqual(Enumerable.Range(1,count)),
+                    $"Formation exhausted the wrong footprint for {count} members");
+            }
+
+            // One beyond a full square enables ring two. Reverse which
+            // kind finds the closer slot. Even after a heavy exhausts its
+            // search, the worker resumes in its own productive region.
+            for(int ring=1;ring<=2;ring++)
+            {
+                int pitch=Math.Max(gap,Math.Max(scale.Gap(Hull.Heavy,Hull.Heavy),scale.Gap(Hull.Worker,Hull.Heavy)));
+                int span=side*pitch,w=ring*span,h=(3-ring)*span;
+                var members=Enumerable.Range(1,area+1).Select(i=>i switch
+                {
+                    1 or 4=>Worker(i), 2 or 3=>new Member(i,Hull.Heavy,0,0),
+                    _=>Worker(i,3*span+2*i*pitch)
+                }).ToArray();
+                bool Open(Hull kind,int x,int y)=>x>3*span || (kind==Hull.Heavy
+                    ? (x,y)==(h,-h) : y==-w && (x==w || x==w+2*pitch));
+                var plan=RidgeFormation.Assign(scale,pitch,members,Array.Empty<Member>(),Open,0,0,0,0);
+                var assigned=new[]{new Member(1,Hull.Worker,w,-w),new Member(2,Hull.Heavy,h,-h),
+                    new Member(4,Hull.Worker,w+2*pitch,-w)}.Concat(members.Skip(4));
+                int earlier=(2*ring-1)*(2*ring-1);
+                int workerSlots=earlier*area+side/2*side+side/2+3;
+                const int heavyRegions=5*5;
+                Require(plan.Assigned.SequenceEqual(assigned) && plan.Displaced.SequenceEqual(new[]{1,2,4}) &&
+                    plan.Unassigned.SequenceEqual(new[]{3}) && plan.RepairRegions==heavyRegions+earlier+1 &&
+                    plan.Probes==members.Length+heavyRegions*area+workerSlots && plan.Comparisons==0,
+                    "Interleaved kinds skipped or repeated a productive overflow region");
+                Console.WriteLine($"PASS formation interleaved worker ring {ring} after heavy success and exhaustion");
+            }
+
+            // Exactly one worker needs the first overflow slot. Subtract
+            // intact plan storage at the same population. A materialized
+            // square of unused regions grows even for this constant repair.
+            long Extra(int count)
+            {
+                var members=Enumerable.Range(1,count).Select(i=>Worker(i,i==1 ? 0 : 2*(side+i)*gap)).ToArray();
+                int edge=side/2*gap;
+                bool Fits(Hull kind,int x,int y)=>x>2*edge || (x,y)==(edge,-3*edge);
+                long Bytes(Func<Hull,int,int,bool> fits,bool repair)
+                {
+                    long least=long.MaxValue;
+                    for(int trial=0;trial<4;trial++)
+                    {
+                        long start=GC.GetAllocatedBytesForCurrentThread();
+                        var plan=RidgeFormation.Assign(scale,gap,members,Array.Empty<Member>(),fits,0,0,0,0);
+                        long bytes=GC.GetAllocatedBytesForCurrentThread()-start;
+                        if(trial>0) least=Math.Min(least,bytes);
+                        Require(plan.Assigned.Count==count && plan.Comparisons==0 &&
+                            plan.Probes==count+(repair ? area+1 : 0) && plan.RepairRegions==(repair ? 2 : 0) &&
+                            (plan.Assigned[0].X,plan.Assigned[0].Y)==(repair ? (edge,-3*edge) : (0,0)),
+                            "Formation repair allocation control changed placement or work");
+                    }
+                    return least;
+                }
+                return Bytes(Fits,true)-Bytes((_,_,_)=>true,false);
+            }
+            const int large=64*area+1;
+            long smallBytes=Extra(1),largeBytes=Extra(large);
+            Require(largeBytes<=smallBytes,$"One overflow repair grew from {smallBytes} to {largeBytes} bytes");
+            Console.WriteLine($"PASS formation ordered rings, one overflow at 1/{large} members {smallBytes}/{largeBytes} extra bytes");
+        }
+
         private static void FormationWork(RidgeScaleSnapshot scale,int pitch)
         {
             ScratchChecks();
             FormationStorage(scale,pitch);
+            WithColdRules("cold formation",assembly=>assembly.GetType(typeof(DuelChecks).FullName!,true)!
+                .GetMethod(nameof(FormationRings),System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!
+                .CreateDelegate<Action>()());
             // On the same crowded workload, allow region edges to cost extra
             // but reject a return to scanning all pairs (roughly 4x per doubling).
             static bool WithinBudget(long prior,long next) => prior>0 && next>0 && next<=3*prior;
