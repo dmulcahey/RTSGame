@@ -17,7 +17,8 @@ namespace Crossing
         internal struct Voice
         {
             internal Binding Owner;
-            internal int Generation, Seat, Tick, Serial, Kind, Slot;
+            internal int Generation, Seat, Tick, Kind, Slot;
+            internal long Serial;
             internal bool Playing, Gated, Counted;
             internal readonly bool Concurrent => Serial > 0 && Playing && Gated;
         }

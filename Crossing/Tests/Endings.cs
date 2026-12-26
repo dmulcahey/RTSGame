@@ -366,8 +366,68 @@ namespace Crossing
                 "New Watch match inherited result, events or fleet");
         }
 
+        // Stage only the last forces on a public survey. An instant countershot
+        // kills the gun in the launch tick. For a miss the other HQ also
+        // kills the Heavy, leaving the flight with an empty line of fire.
+        private static void LastGuardRound(bool miss, bool concede = false)
+        {
+            var map = RidgeMap.Generate(ScenarioRules.DefaultSeed).WithFrontier(true, true).WithCoast().WithCapes();
+            var cfg = CapacityRules(("worksEnabled", 0), ("fog", 0));
+            var d = Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore, cfg, survey: map,
+                combatRules: RidgeCombatRules.Transit);
+            Scenario.Order(d, 0, Ready);
+            Scenario.Order(d, 1, Ready);
+            d.LastBanks(0);
+            var hq = Own(d, miss ? 0 : 1, Hull.Base);
+            // Eight metres from the HQ centre, parallel to its service face.
+            int x = hq.X, y = hq.Y - 8000;
+            var board = d.View(0).Layout;
+            Require(RidgeConvoy.Fits(board, Hull.Patrol, x, y), "No room for the last Patrol");
+            int gun = d.FleetActor(0, Hull.Patrol, (x, y), hp: 1);
+            int target = hq.Id;
+            if (miss)
+            {
+                // Same seven-metre shot as GuardLane, clear of the HQ wall.
+                int flank = x + 7000;
+                Require(RidgeConvoy.Fits(board, Hull.Heavy, flank, y), "No room for the last Heavy");
+                target = d.FleetActor(1, Hull.Heavy, (flank, y), hp: 1);
+                Order(d, 1, Maneuver.Attack, target, gun);
+            }
+            else d.DamagePost(target, 1);
+            Order(d, 0, Maneuver.Attack, gun, target);
+            d.Step();
+            var start = d.View(0);
+            Require(start.Units.Length == 2 && start.Units.All(u => u.Kind == Hull.Base) &&
+                start.Events.Any(e => e.Phase == RidgeEventPhase.Instant && e.Target == gun && e.Lethal) &&
+                start.Events.Any(e => e.Phase == RidgeEventPhase.Launch && e.Source == gun) &&
+                d.GuardRoundsForCheck() == 1, "Expected a live round after the last Patrol fell");
+            Require(d.Winner == RidgeOutcome.Playing && !start.DeadPosition,
+                $"Premature draw with one pending round, miss={miss}");
+            if (concede)
+            {
+                Scenario.Order(d, 0, new Directive(Maneuver.Concede));
+                d.Step();
+                Require(d.Winner == 1 && d.Tick == start.Tick && !d.View(1).DeadPosition,
+                    "A pending round delayed surrender");
+                return;
+            }
+            FinishGuard(d, 1);
+            foreach (int seat in new[] { 0, 1 })
+            {
+                var view = d.View(seat);
+                var end = GuardTrace(view, gun, miss ? -1 : target);
+                Require(end.Tick == view.Tick && view.DeadPosition == miss &&
+                    (miss ? view.Winner == RidgeOutcome.Draw && end.Damage == 0 && !end.Lethal :
+                        view.Winner == 0 && end.Damage > 0 && end.Lethal),
+                    $"Last round failed to settle seat {seat} on {end.Phase} at {end.Tick}");
+            }
+        }
+
         public static void Endings()
         {
+            LastGuardRound(miss: false);
+            LastGuardRound(miss: true);
+            LastGuardRound(miss: false, concede: true);
             var cfg = Preset((GridField("worksEnabled"), 0), (GridField("renewTicks"), 30),
                 (GridField("Worker.alloy"), 40));
             foreach (int seat in new[] { 0, 1 })

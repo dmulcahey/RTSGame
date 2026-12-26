@@ -91,6 +91,49 @@ namespace Crossing.Editor
                     var bounds=Array.ConvertAll(lods,l=>l.renderers[0].GetComponent<MeshFilter>().sharedMesh.bounds);
                     return library[name]=(bounds,RidgePlanting.PlantFactor(name,model.transform.localScale,map.Scale));
                 }
+                // Low meadow sprays previously overtopped the smaller patrol.
+                // Check native bounds independently of the production envelope
+                // and retain a sheltered peak, slender fringe and small shoots.
+                float stock=Math.Min(RidgeScale.For(Side.Custodians,Hull.Patrol).HeightM,
+                    RidgeScale.For(Side.FarShore,Hull.Patrol).HeightM);
+                float Height(string key,float scale)
+                {
+                    var (boxes,factor)=Native(key);
+                    float top=0;
+                    foreach (var b in boxes) top=Math.Max(top,b.max.y);
+                    return top*factor.y*scale;
+                }
+                foreach (string key in new[] { "FieldBarley","NurseryBloom","NurseryGreen","StrandSedge" })
+                {
+                    var tall=new Vector3(1.8f,key=="FieldBarley" ? 1.06f : 2f,1.5f);
+                    var rim=ValleyTerrain.MeadowCrown(key,tall,0);
+                    var peak=ValleyTerrain.MeadowCrown(key,tall,1);
+                    var small=tall*.08f;
+                    Check(Height(key,tall.y)>stock && Height(key,peak.y)<stock &&
+                        Height(key,peak.y)>stock*.5f && rim.y<peak.y && 0<rim.y &&
+                        rim.x<peak.x && peak.x<tall.x && rim.z<peak.z && peak.z<tall.z &&
+                        ValleyTerrain.MeadowCrown(key,small,0)==small,
+                        $"Lost open-ground height or taper control for {key}.");
+                }
+                var shore=survey.WithCapes().AtScale().WithSites(Array.Empty<RidgeSite>());
+                var scrub=new ValleyMesh();
+                ValleyTerrain.Riparian(shore,shore.Coast!,scrub);
+                int herbs=0,trees=0;
+                float highHerb=0;
+                foreach (var (key,m) in scrub.Plants!)
+                {
+                    if (key is "FirWide" or "LarchWide") { trees++;continue; }
+                    herbs++;
+                    int x=RidgeLayout.OriginX+Mathf.RoundToInt(1000*m.m03);
+                    int y=shore.MainY-Mathf.RoundToInt(1000*m.m23);
+                    float top=Height(key,m.m11);
+                    highHerb=Math.Max(highHerb,top);
+                    Check(top>0 && top<stock && Mathf.RoundToInt(1000*m.m13)==shore.Grade(x,y)-44,
+                        $"Unrooted or oversized {key} at {x},{y}, rise {top} m.");
+                }
+                Check(herbs>0 && trees>0 && highHerb>stock*.5f,"Missing low cover or young trees.");
+                Debug.Log($"Riparian {shore.Code} herbs={herbs} trees={trees} tallest={highHerb:F3}m.");
+
                 // DDCAF301 at t15600. A conservative broadleaf box, before
                 // cutout and wind, must clear the patrol's upper body at the
                 // two recorded poses. Actual visibility needs the player.
@@ -110,9 +153,10 @@ namespace Crossing.Editor
                     }
                     return false;
                 }
-                void Inside(string key,Matrix4x4 m,int seat,int index)
+                void Inside(string key,Matrix4x4 m,int seat,int index,RidgeMap? chart=null)
                 {
-                    var g=map.Grove(seat,index);
+                    var layout=chart??map;
+                    var g=layout.Grove(seat,index);
                     var (bounds,factor)=Native(key);
                     var pose=RidgePlanting.PlantPose(m,factor);
                     foreach (var box0 in bounds)
@@ -121,12 +165,45 @@ namespace Crossing.Editor
                         var p=pose.MultiplyPoint3x4(box0.center+Vector3.Scale(box0.extents,
                             new Vector3((j&1)==0 ? -1:1,(j&2)==0 ? -1:1,(j&4)==0 ? -1:1)));
                         float dx=Mathf.Abs(p.x-.001f*(g.X-RidgeLayout.OriginX));
-                        float dz=Mathf.Abs(p.z-.001f*(map.MainY-g.Y));
+                        float dz=Mathf.Abs(p.z-.001f*(layout.MainY-g.Y));
                         if (Mathf.Min(g.Width*.001f-dx,g.Depth*.001f-dz)<RidgePlanting.WindMargin-.001f)
                             throw new InvalidOperationException($"{key} crossed grove {seat}/{index} at {p}.");
                     }
                 }
-                string Cost(ValleyMesh leaves,ValleyMesh wood)
+                // Pin the authoring target from actual native submissions.
+                // E-cross and E-toe share both heights and depths. Keep the
+                // cost comparison below at the original single viewpoint.
+                void Leaders(ValleyMesh leaves,string pine,float x,string label)
+                {
+                    var field=new RidgePlanting(surface,8);
+                    field.Add(leaves,root.transform);
+                    var lods=RidgeKit.RequirePrefab(pine).GetComponent<LODGroup>().GetLODs();
+                    var meshes=Array.ConvertAll(lods,l=>l.renderers[0].GetComponent<MeshFilter>().sharedMesh);
+                    void Read(Vector3 eye,string distance)
+                    {
+                        eye.x=x;
+                        var counts=new int[meshes.Length];
+                        int level=-1;
+                        var tallest=Matrix4x4.zero;
+                        field.Inspect(eye,projection,box,(_,mesh,poses,start,count)=>{
+                            int tier=Array.IndexOf(meshes,mesh);
+                            if (tier<0) return;
+                            counts[tier]+=count;
+                            for (int j=start;j<start+count;j++)
+                                if (poses[j].GetColumn(1).sqrMagnitude>tallest.GetColumn(1).sqrMagnitude)
+                                {
+                                    tallest=poses[j];
+                                    level=tier;
+                                }
+                        });
+                        Check(level>=0,label+" did not submit a native conifer.");
+                        Debug.Log($"{label}-{distance} {pine} levels={string.Join(",",counts)} leader={level} "+
+                            $"position={tallest.GetColumn(3):F6} rotation={tallest.rotation:F6} scale={tallest.lossyScale:F6}");
+                    }
+                    Read(near,"low");
+                    Read(command,"cmd");
+                }
+                string Cost(ValleyMesh leaves,ValleyMesh wood,Vector3? lowEye=null,Vector3? highEye=null)
                 {
                     var field=new RidgePlanting(surface,8);
                     field.Add(leaves,root.transform);
@@ -141,8 +218,127 @@ namespace Crossing.Editor
                         });
                         return $"{total}/{calls}/{triangles}";
                     }
-                    return At(near)+" "+At(command);
+                    return At(lowEye??near)+" "+At(highEye??command);
                 }
+
+                // C2376D5A. The first cut shoulder west of the working
+                // quay formerly received no low plants. Check the actual
+                // pilot window independently of the contour loop.
+                var shoulder=new ValleyMesh();
+                bool nearLip=false,backshore=false;
+                foreach (var (key,m) in scrub.Plants!)
+                {
+                    if (m.m03< -260 || m.m03> -243 || m.m23<439 || m.m23>449) continue;
+                    int x=RidgeLayout.OriginX+Mathf.RoundToInt(m.m03*1000);
+                    int y=shore.MainY-Mathf.RoundToInt(m.m23*1000);
+                    Check(key is "NurseryGreen" or "StrandSedge","Tall stem on the service shoulder.");
+                    var (boxes,factor)=Native(key);
+                    foreach (var bounds in boxes)
+                    {
+                        float rx=Math.Max(Math.Abs(bounds.min.x),Math.Abs(bounds.max.x))*factor.x*m.GetColumn(0).magnitude;
+                        float rz=Math.Max(Math.Abs(bounds.min.z),Math.Abs(bounds.max.z))*factor.z*m.GetColumn(2).magnitude;
+                        float radius=Mathf.Sqrt(rx*rx+rz*rz)+RidgePlanting.WindMargin;
+                        int dry=Mathf.FloorToInt(1000*(radius+2*ValleyTerrain.StrandRadius));
+                        Check(radius<=ValleyTerrain.StrandRadius+.001f && shore.Coast!.Dry(x,y,dry,dry),
+                            $"Wet or oversized return tuft at {x},{y}.");
+                    }
+                    nearLip|=m.m23>445;
+                    backshore|=m.m23<444;
+                    shoulder.AddStand(key,m);
+                }
+                Check(nearLip && backshore,"Missing low-to-deep cover on the first cut return.");
+
+                // The C2376D5A working-quay survey left a bare shelf between
+                // the two windward stands and the strand. Count actual roots
+                // there independently of the flora generator's clipped runs.
+                var edgePlants=new ValleyMesh();
+                foreach (var (key,m) in scrub.Plants!)
+                {
+                    if (m.m03< -230 || m.m03> -195 || m.m23<390 || m.m23>416) continue;
+                    Check(key is "NurseryGreen" or "NurseryBloom" or "StrandSedge",
+                        $"Unexpected tree on the open shelf at {m.GetColumn(3)}.");
+                    int x=RidgeLayout.OriginX+Mathf.RoundToInt(m.m03*1000);
+                    int y=shore.MainY-Mathf.RoundToInt(m.m23*1000);
+                    Check(shore.Coast!.Dry(x,y,RidgeCoast.ServiceDistance,RidgeCoast.ServiceDistance),
+                        $"Shelf plant reached the working beach at {x},{y}.");
+                    edgePlants.AddStand(key,m);
+                }
+                int fringe=edgePlants.Plants?.Count??0;
+                Check(fringe>0,"West exposed shelf still has no low cover.");
+                foreach (int id in new[] { 16,17 })
+                {
+                    var wood=new ValleyMesh();
+                    var open=ValleyTerrain.WoodlotSites(shore,0,id,wood,0);
+                    var growth=ValleyTerrain.Woodlot(shore,0,id,new ValleyMesh()).Plants!;
+                    int original=open.Leaves.Plants!.Count;
+                    bool fallen=false;
+                    float shortest=float.PositiveInfinity,tallest=0;
+                    for (int i=original;i<growth.Count;i++)
+                    {
+                        var (key,m)=growth[i];
+                        Inside(key,m,0,id,shore);
+                        float Ground(Vector3 p)=>shore.Grade(RidgeLayout.OriginX+Mathf.RoundToInt(1000*p.x),
+                            shore.MainY-Mathf.RoundToInt(1000*p.z))*.001f;
+                        var foot=m.MultiplyPoint3x4(Vector3.zero);
+                        Check(Mathf.Abs(Ground(foot)-foot.y-.065f)<.001f,$"Unrooted {key} on lot {id}.");
+                        var tip=m.MultiplyPoint3x4(Vector3.up*Height(key,1));
+                        var axis=m.GetColumn(1).normalized;
+                        if (Math.Abs(axis.y)<.35f)
+                        {
+                            // Reject the old axis-aligned pair and a free
+                            // end floating farther than two root depths.
+                            Check(Math.Abs(axis.z)>.1f && Math.Abs(tip.y-Ground(tip))<=2*.065f,
+                                $"Unsettled windfall on lot {id} at {tip}.");
+                            fallen=true;
+                        }
+                        else if (axis.y>.9f)
+                        {
+                            shortest=Math.Min(shortest,tip.y-foot.y);
+                            tallest=Math.Max(tallest,tip.y-foot.y);
+                        }
+                        edgePlants.AddStand(key,m);
+                    }
+                    Check(fallen && tallest>2*shortest,$"Missing windfall or age spread on west lot {id}.");
+                }
+                // C2376D5A t1504. Test three rays over the upper chassis,
+                // including an intentionally misplaced sapling. Private
+                // player views also check cutout, lighting and lower feet.
+                var worker=RidgeScale.For(Side.Custodians,Hull.Worker);
+                void Sight(ValleyMesh cover,RidgeSize chassis,float x,float z,Vector3 eye)
+                {
+                    float h=.001f*shore.Grade(RidgeLayout.OriginX+Mathf.RoundToInt(x*1000),shore.MainY-Mathf.RoundToInt(z*1000));
+                    var body=new Vector3(x,h+chassis.HeightM*.67f,z);
+                    var across=Vector3.Cross(Vector3.up,eye-body).normalized*(chassis.WidthM*.28f);
+                    bool Blocks(string key,Matrix4x4 m)
+                    {
+                        var (bounds,factor)=Native(key);
+                        var inv=RidgePlanting.PlantPose(m,factor).inverse;
+                        var start=inv.MultiplyPoint3x4(eye);
+                        for (int j=-1;j<=1;j++)
+                        {
+                            var ray=inv.MultiplyPoint3x4(body+j*across)-start;
+                            foreach (var b in bounds)
+                                if (b.IntersectRay(new Ray(start,ray),out float t) && t<ray.magnitude) return true;
+                        }
+                        return false;
+                    }
+                    Check(Blocks("Fir",Matrix4x4.TRS(new Vector3(x,h,z),Quaternion.identity,Vector3.one*3)),
+                        "The staged conifer failed to block the chassis.");
+                    foreach (var (key,m) in cover.Plants!)
+                        if (Blocks(key,m)) throw new InvalidOperationException($"{key} hid the chassis at {x},{z}.");
+                }
+                var bough=new Vector3(-207.559f,8.65f,403.569f);
+                var standEye=new Vector3(-215.932f,18.397f,417.681f);
+                Sight(edgePlants,worker,-217,395,bough);
+                Sight(edgePlants,worker,-217,395,standEye);
+                Sight(edgePlants,worker,-221,414,new Vector3(-208.301f,5.126f,416.011f));
+                var offshore=new Vector3(-249.47f,12.899f,488.879f);
+                Sight(shoulder,RidgeScale.For(Side.Custodians,Hull.Patrol),-248.55f,450.9f,offshore);
+                Sight(shoulder,RidgeScale.For(Side.FarShore,Hull.Patrol),-241.15f,450.9f,offshore);
+                Debug.Log($"Cut shoulder {shore.Code} offshore sites/batches/triangles: "+
+                    Cost(shoulder,new ValleyMesh(),offshore,standEye));
+                Debug.Log($"Shelf {shore.Code} low={fringe} extra sites/batches/triangles (bough stand): "+
+                    Cost(edgePlants,new ValleyMesh(),bough,standEye));
 
                 for (int bank=0;bank<RidgeMap.Banks;bank++)
                 for (int id=0;id<map.GroveCount;id++)
@@ -201,6 +397,8 @@ namespace Crossing.Editor
                     planted+=b.Count+trunks.Plants!.Count;
                     if (bank==1 && id is 6 or 7 or 25 or 26)
                     {
+                        if (id==6) Leaders(stand,raw.Pine,near.x,"e-toe");
+                        if (id==7) Leaders(stand,raw.Pine,81,"e-cross");
                         RidgeGrove.LayerWoodlot(raw.Leaves,raw.Pine,raw.Radius);
                         if (id==6)
                             Check(Obstructs(raw.Leaves,near) && !Obstructs(stand,near) && !Obstructs(stand,command),

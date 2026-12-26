@@ -71,7 +71,7 @@ namespace Crossing
         internal const float PlateDepth = .30f;
 
         // Only a disclosed, commissioned weapon may supply a firing socket.
-        internal Vector3? Muzzle(Contact unit, int serial, Vector3 aim)
+        internal Vector3? Muzzle(Contact unit, long serial, Vector3 aim)
         {
             if (!buildings.TryGetValue(unit.Id,out var site) || !unit.SameSighting(site.Observed))
                 return null;
@@ -449,7 +449,8 @@ namespace Crossing
             internal readonly Light? loadingLight;
             private readonly Quaternion rest;
             internal Contact? Observed { get; private set; }
-            private int x, y, heading, buildTime, lastShot;
+            private int x, y, heading, buildTime;
+            private long lastShot;
 
             private readonly RidgeBuildingCabin cabins;
 
@@ -600,7 +601,7 @@ namespace Crossing
             private static Transform Turret(Transform tower) => tower.Find("Turret")
                 ?? throw new InvalidOperationException("Missing watch tower bearing");
 
-            internal Vector3? Muzzle(int serial, Vector3 aim)
+            internal Vector3? Muzzle(long serial, Vector3 aim)
             {
                 if (battery != null) return battery.Fire(serial, aim);
                 if (head == null || muzzle == null || !muzzle.gameObject.activeInHierarchy) return null;

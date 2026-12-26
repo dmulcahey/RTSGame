@@ -64,7 +64,7 @@ namespace Crossing
             var capture = d.Recording!;
             var arm = new Arm { Opening = d.SaveState() };
             int start = d.Tick, events = 0, lastDamage = -1, lastPressure = 0, lastEvent = 0;
-            int[] serial = { d.View(0).EventSerial, d.View(1).EventSerial };
+            long[] serial = { d.View(0).EventSerial, d.View(1).EventSerial };
             int drain = -1;
             long producer = 0, nested = 0, producerMax = 0, nestedMax = 0;
             long baseline = GC.GetTotalMemory(false), maxHeap = baseline;

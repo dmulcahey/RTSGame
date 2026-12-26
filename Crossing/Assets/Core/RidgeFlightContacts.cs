@@ -62,6 +62,9 @@ namespace Crossing
         {
             private readonly PhaseColumn<FlightBody> bodies=new(ColumnUse.Spatial);
             internal readonly CandidateGrid Grid=new();
+            // Travel owns this reusable ordering scratch until Combat
+            // consumes it on the following revision. No checkpoint rows.
+            internal FlightStep[] steps=Array.Empty<FlightStep>();
             private long revision=-1;
             private ulong membership;
             private bool collecting,ready;
@@ -104,6 +107,7 @@ namespace Crossing
             {
                 if(Terrain(shot,game.CurrentPassages,out hit)==TerrainResult.Unsupported)
                     throw new ArgumentOutOfRangeException(nameof(shot),"Flight outside the authoritative survey.");
+                hit=hit.FromSegment(duration);
                 // Solid ground wins a simultaneous contact, then frozen
                 // roster rank and part. Paired actor IDs need not be ordered.
                 int bestRank=-1;

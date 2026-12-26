@@ -202,7 +202,7 @@ namespace Crossing
             var game = Duel.RidgeVolleyFixture(repair:true,scaled:true);
             var reference = Duel.RestoreState(game.SaveState());
             var cadence = new HostCadence(frequency);
-            var through = new int[game.SeatCount];
+            var through = new long[game.SeatCount];
             var pending = new bool[game.SeatCount];
             game.OrderChanged += result => { if ((uint)result.Seat < pending.Length) pending[result.Seat] = true; };
             var stride = new int[polls];
@@ -227,7 +227,7 @@ namespace Crossing
                 game.Step();
                 for (int seat=0; seat<game.SeatCount; seat++)
                 {
-                    int serial = game.WatchSerial(seat);
+                    long serial = game.WatchSerial(seat);
                     if (cadence.CanWait(game,seat,now,false) && through[seat] == serial && !pending[seat]) continue;
                     var view = game.View(seat);
                     Require(view.EventSerial == serial && view.Events.Length >= serial-through[seat],

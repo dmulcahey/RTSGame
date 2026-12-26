@@ -286,7 +286,7 @@ internal static partial class NetworkChecks
         var fast=new DuelHost.ViewWriter();
         slow.Start(gate);
         fast.Start(ready);
-        int through;
+        long through;
         try
         {
             var opening=Offer(slow,game,0,publish) ?? throw new InvalidOperationException("missing first projection");
@@ -335,7 +335,7 @@ internal static partial class NetworkChecks
         Require(last.Winner==0 && last.KeepAlloy==2*RidgeStanding.ReserveStep &&
             decisions.Select(x=>x.Sequence).SequenceEqual(new long[]{1,1,2}) &&
             decisions[0].Result.Equals(decisions[1].Result) && last.EventSerial==through &&
-            last.Events.Select(e=>e.Serial).SequenceEqual(Enumerable.Range(1,through)) &&
+            last.Events.Length==through && last.Events.Select((e,i)=>e.Serial==i+1L).All(ok=>ok) &&
             gate.Position==gate.Length,"lost, repeated or reordered state, decision or cue");
     }
 
@@ -464,7 +464,7 @@ internal static partial class NetworkChecks
         var writer=new DuelHost.ViewWriter();
         using var gate=new DelayedStream();
         writer.Start(gate,true);
-        int serial;
+        long serial;
         try
         {
             Require(Offer(writer,game,seat,publish)?.Controls(ally)==true && gate.Entered.Task.Wait(2000),

@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using static Crossing.RidgeLayout;
 
 namespace Crossing
@@ -2160,7 +2161,7 @@ namespace Crossing
         internal ulong KnownMembers(int seat,int page) => sightings![seat]!.Members(page);
         internal bool KnowsActor(int seat,int id) => Find(id) is Unit u &&
             sightings![seat]!.Visible(units.Hot.Rank(u.Row));
-        internal (long Serial,int Since,int After) KnownSighting(int seat,int id) => sightings![seat]!.Mark(id);
+        internal (long Serial,int Since,long After) KnownSighting(int seat,int id) => sightings![seat]!.Mark(id);
         internal RidgeExploration? Exploration(int seat) => sightings![seat]!.Explored;
 
         // Snapshots are an in-memory acceleration for the same recorded
@@ -2168,21 +2169,21 @@ namespace Crossing
         // to a different viewer. Revalidate membership after a staged edit.
         internal sealed class KnowledgeSnapshot
         {
-            private readonly (long Serial,int Through,RidgeExploration? Land,
+            private readonly (long Serial,long Through,RidgeExploration? Land,
                 Disclosure[] Rows)[] seats;
             internal readonly long Bytes;
             private readonly object directory;
             internal KnowledgeSnapshot(Duel source)
             {
                 directory=source.dependencies.Knowledge!.Directory;
-                seats=new (long,int,RidgeExploration?,Disclosure[])[source.SeatCount];
+                seats=new (long,long,RidgeExploration?,Disclosure[])[source.SeatCount];
                 Bytes=40;
                 for(int i=0;i<seats.Length;i++)
                 {
                     var s=source.sightings![i]!;
                     var rows=s.Current.Active.ToArray();
                     seats[i]=(s.Serial,s.Through,s.Explored,rows);
-                    Bytes+=64L+40L*rows.Length+(s.Explored?.Bytes??0);
+                    Bytes+=64L+MemoryMarshal.AsBytes(rows.AsSpan()).Length+(s.Explored?.Bytes??0);
                 }
             }
 
@@ -2223,9 +2224,9 @@ namespace Crossing
 
         private struct Disclosure
         {
-            internal long Serial;
+            internal long Serial,After;
             internal ulong Generation;
-            internal int Id,Owner,Since,After,Observer;
+            internal int Id,Owner,Since,Observer;
             internal Hull Kind;
         }
 
@@ -2308,6 +2309,15 @@ namespace Crossing
             }
         }
 
+        // The in-memory cue includes alignment around the tick. Account for
+        // the same managed stride in both live switches and frozen pages.
+        private static readonly int SightingMarkBytes=SightingMarkStride();
+        private static int SightingMarkStride()
+        {
+            (long,int,long) mark=default;
+            return MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref mark,1)).Length;
+        }
+
         private sealed class Sightings
         {
             private readonly int seat;
@@ -2316,7 +2326,7 @@ namespace Crossing
             private int grants;
             private bool opening;
             internal long Serial;
-            internal int Through;
+            internal long Through;
             internal long Updates;
             internal CandidateGrid? Readers,Controllers;
             internal Disclosures Current=new();
@@ -2327,16 +2337,16 @@ namespace Crossing
             // A live switch must still see its old audience if a later
             // tick changes identity. Seal foreign marks in the existing
             // disclosure pass. Allocate a payload only on pages with marks.
-            private (long,int,int)[]?[]? cues;
+            private (long,int,long)[]?[]? cues;
             private bool[]? sharedCues;
             internal long CopiedCueBytes,CopiedCuePages;
             private void AllocateCues(int count)
             {
-                cues=new (long,int,int)[count][];
+                cues=new (long,int,long)[count][];
                 sharedCues=new bool[count];
             }
 
-            private void RecordCue(int index,(long,int,int) value)
+            private void RecordCue(int index,(long,int,long) value)
             {
                 if(cues==null) return;
                 int page=index/PublicationWidth,slot=index%PublicationWidth;
@@ -2346,21 +2356,21 @@ namespace Crossing
                 if(rows==null ? value.Item1==0 : rows[slot]==value) return;
                 if(rows==null || sharedCues![page])
                 {
-                    var moved=new (long,int,int)[PublicationWidth];
+                    var moved=new (long,int,long)[PublicationWidth];
                     if(rows!=null)
                     {
                         rows.CopyTo(moved,0);
-                        CopiedCueBytes+=PublicationWidth*(sizeof(long)+2*sizeof(int));
+                        CopiedCueBytes+=PublicationWidth*SightingMarkBytes;
                     }
                     CopiedCuePages++;
                     rows=cues[page]=moved;
                     sharedCues![page]=false;
                 }
                 rows[slot]=value;
-                CopiedCueBytes+=sizeof(long)+2*sizeof(int);
+                CopiedCueBytes+=SightingMarkBytes;
             }
 
-            internal (long,int,int)[]? FreezeCues(Duel game,int page,ref long visits)
+            internal (long,int,long)[]? FreezeCues(Duel game,int page,ref long visits)
             {
                 if(cues==null)
                 {
@@ -2379,7 +2389,7 @@ namespace Crossing
                 {
                     // The old payload may still back a prior switch. Rebuild
                     // just this page from finalized foreign disclosures.
-                    var rows=new (long,int,int)[PublicationWidth];
+                    var rows=new (long,int,long)[PublicationWidth];
                     ulong visible=members[page]&~game.dependencies.Knowledge!.Grid.PublicationOwners(seat,page);
                     while(visible!=0)
                     {
@@ -2389,7 +2399,7 @@ namespace Crossing
                         if(seen.Generation!=actor.Generation) throw new InvalidOperationException("Retired cue identity.");
                         rows[slot]=(seen.Serial,seen.Since,seen.After);
                         visits++;
-                        CopiedCueBytes+=sizeof(long)+2*sizeof(int);
+                        CopiedCueBytes+=SightingMarkBytes;
                     }
                     cues![page]=rows;
                     CopiedCuePages++;
@@ -2400,7 +2410,7 @@ namespace Crossing
 
             internal Sightings(int seat) => this.seat=seat;
             internal bool Visible(int i) => (members[i/PublicationWidth]&(1UL<<(i%PublicationWidth)))!=0;
-            internal (long Serial,int Since,int After) Mark(int id)
+            internal (long Serial,int Since,long After) Mark(int id)
             {
                 var entry=Current[id];
                 return (entry.Serial,entry.Since,entry.After);
@@ -2514,7 +2524,7 @@ namespace Crossing
                     // Append-only changes preserve old slot positions. The
                     // ordinary cue writer fills just the new foreign rows.
                     if(cues==null || retired.IsEmpty || p>=pageCount) continue;
-                    cues[p]=Array.Empty<(long,int,int)>();
+                    cues[p]=Array.Empty<(long,int,long)>();
                     sharedCues![p]=false;
                 }
                 cueMembership=game.units.MembershipVersion;

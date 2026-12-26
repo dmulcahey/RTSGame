@@ -136,14 +136,77 @@ namespace Crossing.Editor
         private static Contact Body(int id, Hull kind = Hull.Patrol, int seat = 0) =>
             new() { Id = id, Seat = seat, Health = 1, Kind = kind, Sighting = 1 };
 
-        private static BattleEvent Hit(int serial, int target, int y, int tick = Tick,
+        private static BattleEvent Hit(long serial, int target, int y, int tick = Tick,
             bool loss = false, int x = RidgeLayout.OriginX) =>
             new() { Serial = serial, Tick = tick, Source = -1, Target = target, X = x, Y = y, TX = x, TY = y,
                 Damage = 1, Lethal = loss };
 
-        private static DuelView Frame(int tick, int serial, BattleEvent[] events, params Contact[] bodies) =>
+        private static DuelView Frame(int tick, long serial, BattleEvent[] events, params Contact[] bodies) =>
             new DuelView { Tick = tick, Map = Arena.Ridge, Layout = RidgeMap.Reference, EventSerial = serial,
                 Events = events, Units = bodies }.PairedView();
+
+        // Deliberately staged owner-only controls for the compact advisory. The
+        // production proof is the paid gather and dock repair in the private replay.
+        private static void RepairFeedback()
+        {
+            var selected=new System.Collections.Generic.HashSet<int> { 5, 7, 9 };
+            var paid=new BattleEvent { Serial=1, Tick=Tick, Source=7, Target=21, Repaired=8 };
+            DuelView Sample(int hp,Work state,BattleEvent? receipt=null,int ticks=0,int now=Tick,
+                int sourceSeat=0,int targetSeat=0,bool missing=false)
+            {
+                var worker=Body(7,Hull.Worker,sourceSeat);
+                worker.State=state; worker.WorkTicks=ticks;
+                worker.RepairId=state==Work.Repair ? 21 : -1;
+                var dock=Body(21,Hull.Dock,targetSeat);
+                dock.Health=hp; dock.Maximum=600;
+                var events=receipt.HasValue ? new[] { receipt.Value } : Array.Empty<BattleEvent>();
+                return Frame(now,events.Length,events,missing ? new[] { worker } : new[] { worker,dock });
+            }
+            var enRoute=DuelDesk.RepairAdvice(Sample(582,Work.Repair),selected,7);
+            var onSite=DuelDesk.RepairAdvice(Sample(582,Work.Repair,ticks:1),selected,7);
+            var patch=paid; patch.Repaired=10;
+            var progress=DuelDesk.RepairAdvice(Sample(592,Work.Repair,patch),selected,7);
+            Check(enRoute?.Title=="Dock #21 repair assigned" && onSite?.Title=="Repairing Dock #21" &&
+                onSite?.Detail=="Worker #7 · 582/600 HP" && progress?.Detail=="+10 HP · 592/600 HP",
+                "assignment, execution and paid progress must stay distinct");
+            var finished=Sample(600,Work.Idle,paid,now:Tick+BattleEvent.PresentationTicks);
+            var done=DuelDesk.RepairAdvice(finished,selected,0);
+            Check(done?.Id==21 && done?.Title=="Dock #21 repaired" && done?.Detail=="+8 HP · 600/600 HP",
+                "owner lost the final partial repair at the presentation boundary");
+            var mixed=paid; mixed.Damage=1;
+            var future=paid; future.Tick++;
+            foreach(var sample in new[] {
+                Sample(600,Work.Idle), Sample(600,Work.Idle,mixed), Sample(600,Work.Idle,future),
+                Sample(600,Work.Idle,paid,now:Tick+BattleEvent.PresentationTicks+1),
+                Sample(592,Work.Idle,paid), Sample(600,Work.Move,paid), Sample(600,Work.Idle,paid,sourceSeat:1),
+                Sample(600,Work.Idle,paid,targetSeat:1), Sample(600,Work.Idle,paid,missing:true)
+            }) Check(!DuelDesk.RepairAdvice(sample,selected,0).HasValue,
+                "ineligible, stale or unconfirmed completion reached the advisory");
+            selected.Remove(7);
+            Check(!DuelDesk.RepairAdvice(finished,selected,0).HasValue &&
+                !DuelDesk.RepairAdvice(Sample(582,Work.Repair),selected,7).HasValue,
+                "selection change kept repair authority");
+            Check(DuelDesk.CarriedOre(8,false)=="8 raw alloy" && DuelDesk.CarriedOre(2,true)=="2 rare ore",
+                "cargo was labelled as spendable stock");
+        }
+
+        // A stale button and the current alert share the low 32 bits.
+        // They must remain distinct for keyboard, pointer and direct reads.
+        private static void WideAlerts()
+        {
+            const long key = (1L << 32) + 1;
+            var reader = new Reader();
+            var report = reader.Show(Frame(Tick, key + 1,
+                new[] { Hit(key, 1, North), Hit(key + 1, 2, South) }, Body(1), Body(2)));
+            Check(report.Count == 2 && !report.TryGet(1, out _) && report.TryGet(key, out var first) &&
+                first.AlertSerial == key && first.Impact.Serial == key && report.TryNext(key, out var second) &&
+                second.Key == key + 1 && !report.Acknowledge(key, 1) && report.Acknowledge(key, key),
+                "incident alias or stale acknowledgement");
+            var live = new FieldHud.HudTarget(key, target:key);
+            Check(live.Same(new FieldHud.HudTarget(key, target:key)) &&
+                !live.Same(new FieldHud.HudTarget(1, target:key)) &&
+                !live.Same(new FieldHud.HudTarget(key, target:1)), "stale incident retained focus");
+        }
 
         private static void Fronts()
         {
@@ -303,12 +366,14 @@ namespace Crossing.Editor
         public static void Verify()
         {
             Fronts();
+            WideAlerts();
             ZeroHull();
+            RepairFeedback();
             var reader=new Reader();
             var active=reader.Show(Frame(Tick,3,new[] {Hit(1,1,North),Hit(2,2,South),
                 Hit(3,3,North,x:RidgeLayout.OriginX+3*RidgeLayout.Bank)},
                 Body(1),Body(2),Body(3,Hull.Worker)));
-            int current=0;
+            long current=0;
             foreach(int expect in new[]{3,1,2,3})
             {
                 Check(DuelDesk.IncidentPair(active,current,out var shown,out var next) &&

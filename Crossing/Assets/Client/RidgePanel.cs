@@ -46,7 +46,7 @@ namespace Crossing
             public int Count => Group.Owned;
             public int Movers, Builders, Recon, AlloyLoad, RareLoad, RoundsLoad, Health, Maximum;
             public Contact? First, Producer, Lab, Blocked, Unstaffed;
-            public int Guards, Linked, ScrapLoad;
+            public int Guards, Linked, ScrapLoad, Repairer;
             public CrewTasks Crew;
             public Contact? Guard, Ally, HeldGuard;
             public bool MixedFire, ShowConvoy, Skimmer, Collector, Directing, Yard, CanStop;
@@ -130,6 +130,7 @@ namespace Crossing
                 if (u.Kind==Hull.Worker)
                 {
                     t.Builders++;
+                    if(t.Repairer==0 && u.State==Work.Repair && u.RepairId>0) t.Repairer=u.Id;
                     t.Crew.Include(u);
                     t.RoundsLoad+=u.AmmoPack;
                     t.ScrapLoad+=u.Scrap;
@@ -383,15 +384,13 @@ namespace Crossing
 
         private bool showCompany;
         private bool showActivity;
-        private Rect CompanyButton=>new Rect(FieldMargin,HeaderY,44,LedgerHeight);
-
         private void RidgeEconomyStrip(DuelView v,RidgeTotals t)
         {
             var faction=CompanyButton;
             FactionMark(faction.center,v.Own,true);
             ui.Cell(faction,()=>showCompany=!showCompany,binding:new HudTarget(v.Seat,(int)v.Own));
             var flagged=t.Blocked??t.Unstaffed;
-            var ledger=HeaderLine(new Rect(faction.xMax+6,HeaderY,658,LedgerHeight),flagged!=null);
+            var ledger=HeaderLine(LedgerSlot,flagged!=null);
             PanelFace(ledger,HudSurface.Resources,Enamel,true);
             Rect Slot(int left,int width)
             {
@@ -423,7 +422,7 @@ namespace Crossing
             if(showCompany || ui.Highlight(faction) || MoreHud)
             {
                 // Only disclose the other faction in a paired match.
-                var badge=new Rect(ledger.xMax+8,HeaderY,200,LedgerHeight);
+                var badge=CompanySlot;
                 PanelFace(badge,HudSurface.Resources,Enamel,true);
                 ui.Fit(new Rect(badge.x+9,badge.y,badge.width-18,20),NameOf(v.Own),16,White,true);
                 string versus=practicing ? "Solo practice" : v.SeatCount==RidgeCapacity.PairedSeats ?
@@ -500,7 +499,7 @@ namespace Crossing
                 };
                 if (u.Scrap>0) return $"{job}   ·   {u.Scrap} scrap";
                 if (u.AmmoPack>0) return $"{job}   ·   {u.AmmoPack} "+(u.AmmoPack==1?"round":"rounds");
-                return $"{job}   ·   "+(u.Cargo==0 ? "Empty" : $"Carrying {u.Cargo} "+(u.CargoKind==1 ? "rare" : "alloy"));
+                return $"{job}   ·   "+(u.Cargo==0 ? "Empty" : "Carrying "+CarriedOre(u.Cargo,u.CargoKind==1));
             }
             if(u.Kind==Hull.Heavy) return HeavyStatus(v,u);
             if(u.AimSite>=0) return "Clearing site #"+(u.AimSite+1);
@@ -556,7 +555,7 @@ namespace Crossing
             ui.Fit(new Rect(x+width-label,y+43,label,23),hp,16,White,true,TextAnchor.MiddleRight);
             string detail=t.ShowConvoy ? RidgeStatus(v,t.Ally!) : t.Count==1 ? RidgeStatus(v,t.First) :
                 t.Convoy ? ConvoyLine(v,t) : t.Builders>0 || t.Collector ? GroupLoad(t) :
-                t.Vessels>0 ? $"{t.Vessels} at sea   ·   {t.AlloyLoad} alloy aboard" :
+                t.Vessels>0 ? $"{t.Vessels} at sea   ·   {CarriedOre(t.AlloyLoad,false)} aboard" :
                 t.Count==t.Recon ? "Scouting group" : t.Count==t.Movers && t.Recon==0 ? "Mobile group" :
                 t.Movers==0 ? "Buildings" : "Mixed group";
             string activity=t.Crew.Summary(t.Count);
@@ -570,10 +569,13 @@ namespace Crossing
             }
         }
 
+        // Cargo is still subject to delivery and refinery rules, including fractions.
+        internal static string CarriedOre(int amount,bool rare) => amount+(rare ? " rare ore" : " raw alloy");
+
         private static string GroupLoad(RidgeTotals t)
         {
-            string cargo=t.AlloyLoad>0 ? t.AlloyLoad+" alloy" : "";
-            if(t.RareLoad>0) cargo+=(cargo.Length==0 ? "" : " · ")+t.RareLoad+" rare";
+            string cargo=t.AlloyLoad>0 ? CarriedOre(t.AlloyLoad,false) : "";
+            if(t.RareLoad>0) cargo+=(cargo.Length==0 ? "" : " · ")+CarriedOre(t.RareLoad,true);
             if(t.RoundsLoad>0) cargo+=(cargo.Length==0 ? "" : " · ")+t.RoundsLoad+(t.RoundsLoad==1 ? " round" : " rounds");
             if(t.ScrapLoad>0) cargo+=(cargo.Length==0 ? "" : " · ")+t.ScrapLoad+" scrap";
             if(cargo.Length==0) cargo="Empty cargo";
@@ -1560,10 +1562,10 @@ namespace Crossing
             siteBounds.Clear();
             if (watch==null)
             {
-                var first=ToolArea(CommandTool.Orders);
-                var last=ToolArea(CommandTool.Operations);
+                var first=ToolArea(CommandTool.Orders,ui);
+                var last=ToolArea(CommandTool.Operations,ui);
                 ridgePins.Add(Rect.MinMaxRect(first.x,first.y,last.xMax,last.yMax));
-                ridgePins.Control(ui,FirstOrderArea);
+                Rail.Reserve(ridgePins,ui);
                 ReserveCommandCards(v);
             }
             if (!crossingsOpen && v.Player(v.Seat)) ReserveInset(v,projects);

@@ -19,6 +19,7 @@ namespace Crossing
         // The rock, ledge and planted seams share this public cross
         // section. Distances are measured from the dry bearing in metres.
         private const float StrandStep = .46f;
+        private const float TalusShoulder = 3.6f;
         private readonly struct TidalFace
         {
             internal readonly float Fault, Bay, Run, Shoulder, Fall;
@@ -248,6 +249,7 @@ namespace Crossing
             var strand=new ValleyMesh();
             var uplands=new Landscape(canopy ?? new ValleyMesh(),map.Dress(0)+9817,true);
             var wash=new Landscape(new ValleyMesh(),map.Dress(1)+9329,true,strand);
+            var beachStone=map.Capes ? new Landscape(new ValleyMesh(),map.Dress(1)+13579,true,strand) : null;
             float X(int x)=>(x-RidgeLayout.OriginX)*.001f;
             float Z(int y)=>(map.MainY-y)*.001f;
             const float water=ValleyFall.Water;
@@ -389,7 +391,8 @@ namespace Crossing
             // Keep the dry bearing coincident with its survey and round the
             // shoulder below it. Fade to zero runout at every return, then
             // continue below the lowest wave into the sampled bed.
-            void Edge(Vector3 start,Vector3 finish,Vector3 normal,bool tidal=false,bool talus=true)
+            void Edge(Vector3 start,Vector3 finish,Vector3 normal,bool tidal=false,bool talus=true,
+                bool folded=false,bool junction=false)
             {
                 float length=(finish-start).magnitude;
                 int count=Mathf.Max(1,Mathf.CeilToInt(length/(tidal ? StrandStep : .83f)));
@@ -401,42 +404,120 @@ namespace Crossing
                     float sand=tidal ? ValleySea.Sediment(p.x,p.z) : 0;
                     var cut=new TidalFace(p,remaining,tidal,sand);
                     float fault=cut.Fault, bay=cut.Bay, run=cut.Run;
-                    int V(float reach,float level,float shade,float rake)
+                    // At the turn the same rock continues behind the toe
+                    // stones. Keep the sand on the dry bearing and wash it
+                    // down into the pockets, away from the exposed face.
+                    float turn=junction ? 1-Smooth(0,TalusShoulder,Mathf.Abs(Mathf.Abs(p.x)-coast.SideStart*.001f)) : 0;
+                    int V(float reach,float level,float shade,float rake,bool inland=false,float deposit=1)
                     {
                         byte tone=(byte)(shade*(106+54*fault));
                         var q=new Vector3(p.x,level,p.z)+normal*(reach*run);
-                        var facing=(normal+Vector3.up*(rake*run)).normalized;
+                        var facing=((inland ? -normal : normal)+Vector3.up*(rake*run)).normalized;
                         return strand.Add(q,facing,new Color32(tone,tone,tone,0),
-                            new Vector4(sand,0,level-water,21));
+                            new Vector4(sand*deposit,0,level-water,21));
                     }
-                    int top=V(0,p.y,1,6);
-                    V(cut.Shoulder,p.y-cut.Fall,1.09f,2.2f);
-                    if (tidal) V(.74f+.19f*fault,water+.10f+.23f*bay*(1-sand),.81f+.13f*sand,1.1f);
-                    else V(.39f+.43f*fault,water+.14f+.26f*bay,.81f,1.1f);
-                    V(1,water-.14f,.88f,1.7f);
+                    int top;
+                    float toe=1;
+                    if (folded)
+                    {
+                        // CU-N01 / FS-N01. Roll the exposed bed up from the
+                        // surveyed bearing. The low broken ridge and its
+                        // seaward nose stay inside the original runout.
+                        float bed=Smooth(.25f,.68f,fault+.17f*(bay-.5f)-.10f*sand);
+                        float grain=Smooth(.24f,.76f,Mathf.PerlinNoise(89+p.z*1.13f,43+p.x));
+                        float spur=Smooth(.32f,.69f,.51f*grain+.49f*fault);
+                        float rise=.015f+.31f*spur+.10f*bed;
+                        float ridge=.16f+.17f*grain;
+                        float fines=1-.88f*spur;
+                        float joint=.09f+.74f*(1-grain);
+                        float bevel=.17f+.11f*grain, lower=joint, upper=joint+.12f;
+                        float plate=0;
+                        // The first point and its lee carry two dipping
+                        // plates. One broad shelf fractures into a shorter
+                        // step, then into the existing stones at the wash.
+                        // Keep every plan coordinate and wet edge fixed.
+                        float at=(Mathf.Abs(p.x)*1000-coast.SideStart-RidgeCoast.DryLength)/RidgeCoast.DockHalf;
+                        if (at>0 && at<1)
+                        {
+                            const float split=.58f;
+                            bool first=at<split;
+                            float dip=first ? at/split : (at-split)/(1-split);
+                            plate=Smooth(0,first ? .10f : .18f,dip)*(1-Smooth(.71f,1,dip));
+                            float tilt=(first ? 1 : .73f)*(1-dip);
+                            rise=Mathf.Lerp(rise,.079f+.31f*tilt+.035f*fault,plate);
+                            bevel=Mathf.Lerp(bevel,.055f+.05f*grain,plate);
+                            fines=Mathf.Lerp(fines,.09f+.12f*grain,plate);
+                            lower=Mathf.Lerp(lower,.08f+.42f*tilt,plate);
+                            upper=Mathf.Lerp(upper,.32f+.42f*tilt+.10f*fault,plate);
+                        }
+                        float peak=Mathf.Lerp(p.y-.18f*cut.Fall,p.y+rise,Smooth(0,.82f,remaining));
+                        // Split normals at the fracture. The scan projects
+                        // along each face without reversing midway across it.
+                        top=V(0,p.y,.78f,1.1f,true);
+                        V(ridge,peak,1.18f,3.1f,true,fines);
+                        V(ridge,peak,1.18f,5.2f,deposit:fines);
+                        V(ridge+.16f+.14f*bed,Mathf.Lerp(peak,p.y-cut.Fall,bevel),
+                            1.04f+.21f*plate,1.7f+1.8f*plate,deposit:fines);
+                        // Expose the tilted beds in short lenses. Where
+                        // one dies out, carry a continuous slope down to
+                        // the wash instead of an unbroken ledge and shadow.
+                        float shoulder=p.y-cut.Fall;
+                        float spray=water+.10f+.23f*bay*(1-sand);
+                        float pocket=Smooth(.29f,.73f,.68f*(1-fault)+.32f*bay);
+                        float washLine=.63f+.15f*bed-.35f*pocket;
+                        float face=Mathf.Lerp(washLine,cut.Shoulder,joint);
+                        float ledge=Mathf.Lerp(washLine,cut.Shoulder,joint+.12f);
+                        V(cut.Shoulder,shoulder,1.03f-.24f*plate,1.4f-1.18f*plate,deposit:fines);
+                        V(Mathf.Lerp(ledge,.52f+.35f*bed,spur),Mathf.Lerp(spray,shoulder,upper),
+                            1+.18f*spur+.13f*plate,1.3f+1.4f*spur,deposit:fines);
+                        V(Mathf.Lerp(face,.31f+.16f*bed,spur),Mathf.Lerp(spray,shoulder,lower),
+                            .95f-.26f*spur-.09f*plate,1.3f-1.5f*spur,deposit:fines);
+                        V(washLine,spray,.91f+.13f*sand,1.1f,deposit:.40f+.41f*pocket);
+                        toe=.89f-.36f*pocket;
+                    }
+                    else
+                    {
+                        top=V(0,p.y,1,6);
+                        V(cut.Shoulder,p.y-cut.Fall,1.09f,2.2f,deposit:1-.63f*turn);
+                        if (tidal) V(.74f+.19f*fault,water+.10f+.23f*bay*(1-sand),
+                            .81f+.13f*sand,1.1f,deposit:1-.89f*turn);
+                        else V(.39f+.43f*fault,water+.14f+.26f*bay,.81f,1.1f);
+                    }
+                    V(toe,water-.14f,.88f,1.7f);
                     V(.84f,water-RidgeCoast.Draft*.001f,.63f,0);
                     if (k!=0)
-                        for (int r=0;r<4;r++) strand.Face(last+r,last+r+1,top+r+1,top+r);
+                        for (int r=0;r<(folded ? 9 : 4);r++)
+                            if (!folded || r!=1) strand.Face(last+r,last+r+1,top+r+1,top+r);
                     last=top;
                     if(tidal && talus && remaining>.34f)
-                        wash.Talus(p,normal,run,fault,bay,remaining,sand);
+                        wash.Talus(p-normal*(turn*.07f)-Vector3.up*(turn*.09f),normal,run,fault,bay,remaining,sand);
+                    if(folded && remaining>.82f)
+                        beachStone!.CapeToe(p,normal,run*toe,remaining,fault,bay,sand);
                 }
             }
             foreach (var edge in coast.Shores)
             {
                 var end=edge.At(edge.Length);
+                bool point=map.Capes && edge.Region<RidgeMap.Banks && edge.DY<0 &&
+                    Mathf.Abs(edge.X-RidgeLayout.OriginX)==coast.SideStart;
+                bool junction=point || map.Capes && edge.Region<RidgeMap.Banks && edge.DY<0 &&
+                    Mathf.Abs(end.X-RidgeLayout.OriginX)==coast.SideStart;
                 Edge(new Vector3(X(edge.X),lip,Z(edge.Y)),new Vector3(X(end.X),lip,Z(end.Y)),
-                     new Vector3(edge.DX,0,-edge.DY),true);
-                wash.ReturnStone(new Vector3(X(edge.X),lip,Z(edge.Y)));
+                     new Vector3(edge.DX,0,-edge.DY),true,junction:junction);
+                wash.ReturnStone(new Vector3(X(edge.X),point ? lip-.13f : lip,Z(edge.Y)));
             }
             // Carry the existing cut section along each oblique shoulder.
-            // The lip follows the public segment, with no new rock scatter
-            // or change to the seeded stream on the working faces.
+            // The lip follows the public segment. The outer deposits use
+            // a separate stream from the working faces and island trees.
             foreach (var cut in coast.Cuts)
             {
                 var normal=new Vector3(cut.EndY-cut.Y,0,cut.EndX-cut.X).normalized;
+                // Only the free return carries the fold. The first chord
+                // shares the working face's mineral exposure at the turn.
+                int radius=Mathf.Min(Mathf.Abs(cut.X-RidgeLayout.OriginX),Mathf.Abs(cut.EndX-RidgeLayout.OriginX));
+                bool outer=map.Capes && cut.Region<RidgeMap.Banks && Mathf.Max(cut.Y,cut.EndY)<coast.BaseY;
                 Edge(new Vector3(X(cut.X),lip,Z(cut.Y)),new Vector3(X(cut.EndX),lip,Z(cut.EndY)),
-                    normal,true,false);
+                    normal,true,false,outer && radius>coast.SideStart,outer && radius==coast.SideStart);
             }
             // A separate stream preserves the inlet, talus and island trees.
             // Keep the ledges in the same apron-clipped visual strata.
@@ -852,7 +933,7 @@ namespace Crossing
             {
                 // Large fractured lenses give way to runs of smaller
                 // chips. Leave open stretches of the darker cut between.
-                float shoulder=1-Mathf.SmoothStep(0,1,remaining/3.6f);
+                float shoulder=1-Mathf.SmoothStep(0,1,remaining/TalusShoulder);
                 if (Unit()>.14f+.68f*bay+.72f*shoulder) return;
                 float angle=normal.x==0 ? 0 : Mathf.PI*.5f;
                 float reach=TalusReach*.001f;
@@ -874,6 +955,38 @@ namespace Crossing
                 // A chip on the outward shelf stays below the dominant crest.
                 var chip=root+Radial(angle)*(width*.71f*sign)+normal*(depth*.33f);
                 Slab(chip,width*scale,rise*scale,depth*scale,angle,Granite(random.Next(6)),5,tidal:true);
+            }
+
+            // The same tilted stone rings as the inlet, in the actual
+            // tangent frame of the exposed point. Their bases penetrate
+            // the submerged cut and even their high corners stay below
+            // the dry bearing. Leave the entire turning reserve intact.
+            public void CapeToe(Vector3 lip,Vector3 normal,float toe,float remaining,float fault,float bay,float sand)
+            {
+                float mass=Smooth(.27f,.71f,.61f*fault+.39f*bay);
+                if(Unit()>.17f+.37f*mass+.16f*(1-sand))return;
+                var along=Vector3.Cross(Vector3.up,normal);
+                float angle=Mathf.Atan2(along.z,along.x);
+                const float reach=TalusReach*.001f;
+                const float water=ValleyFall.Water;
+                const float root=water-RidgeCoast.Draft*.001f;
+                void Stone(float shift,float width,float depth,float exposure,int sides)
+                {
+                    // Slab spans less than 1.37 radii on either axis.
+                    // Clamp against the surveyed face and both ends of
+                    // its chord, including each smaller companion chip.
+                    float margin=1.37f*depth;
+                    float outcrop=Mathf.Clamp(toe-depth*.16f,margin,reach-margin);
+                    float span=Mathf.Min(width,(remaining*.66f-Mathf.Abs(shift))/1.37f);
+                    var foot=lip+along*shift+normal*outcrop;
+                    foot.y=root;
+                    Slab(foot,span,water-root+exposure,depth,angle,Granite(random.Next(6)),sides,tidal:true);
+                }
+                float scale=Range(.56f,1)*(.45f+.55f*mass);
+                float radius=.21f+.50f*scale;
+                Stone(0,radius,.11f+.08f*scale,.09f+.22f*scale,7);
+                if(Unit()<.44f+.23f*sand)
+                    Stone(radius*.63f,Range(.08f,.22f),Range(.06f,.10f),Range(.03f,.12f),5);
             }
 
             public void TidalRock(RidgeCoast coast,(int L,int T,int R,int B) box,int station,int seed,RidgeScaleSnapshot scaleSnapshot)

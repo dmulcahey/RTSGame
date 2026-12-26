@@ -205,7 +205,7 @@ namespace Crossing
         {
             int entries=Verify();
             DuelChecks.CapacityBudgets();
-            Console.WriteLine($"PASS match schema {entries} entries, paired state v{Duel.StateFormat}, combat v{(int)RidgeCombatRules.Original}/v{(int)RidgeCombatRules.District}");
+            Console.WriteLine($"PASS match schema {entries} entries, paired state v{Duel.StateFormat}, combat v{(int)RidgeCombatRules.Original}/v{(int)RidgeCombatRules.District}/v{(int)RidgeCombatRules.Transit}");
         }
 
         // Excluding the outer cache must not silently exempt a new
@@ -242,6 +242,40 @@ namespace Crossing
                 cache.GetField("Dry",fields)?.FieldType!=typeof(int) ||
                 cache.GetField("Pickups",fields)?.FieldType!=typeof((int,int)[]))
                 throw new InvalidOperationException("Review derived survey storage and match persistence.");
+        }
+
+        // The flight codec stores the ledger prefix and frozen launch data.
+        // Path length and step count are reconstructed from the clipped ray
+        // and speed. Any new field needs its own persistence decision.
+        private static void CheckFlightStorage(FieldInfo field)
+        {
+            const BindingFlags nested=BindingFlags.NonPublic;
+            const BindingFlags local=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+            static void Fields(Type type,params (Type Kind,string Names)[] groups)
+            {
+                var actual=type.GetFields(local).ToDictionary(f=>f.Name,f=>f.FieldType);
+                foreach(var group in groups)
+                    foreach(string name in group.Names.Split(','))
+                        if(!actual.Remove(name,out var value) || value!=group.Kind)
+                            throw new InvalidOperationException($"Review archived field {type.Name}.{name}.");
+                if(actual.Count!=0)
+                    throw new InvalidOperationException($"Unmapped {type.Name} fields: {string.Join(",",actual.Keys)}.");
+            }
+            var ledger=field.FieldType;
+            var round=typeof(Duel).GetNestedType("GuardRound",nested);
+            var links=typeof(Duel).GetNestedType("FlightLinks",nested);
+            if(!field.IsPrivate || ledger.DeclaringType!=typeof(Duel) || ledger.Name!="FlightLedger" ||
+                !ledger.IsSealed || round==null || !round.IsValueType || links==null || !links.IsValueType)
+                throw new InvalidOperationException("Review persistent flight storage.");
+            Fields(ledger,(round.MakeArrayType(),"rounds"),(typeof(int),"count"));
+            Fields(round,(typeof(int),"Tick,Source,Seat,Fringe,StationX,StationY,Reach,FaceX,FaceY,AimX,AimY,AimZ"),
+                (typeof(RidgeFlightPath),"Path"),(typeof(RidgeLaunchContext),"Launch"),(links,"Links"));
+            Fields(links,(typeof(long),"All,A,B,C,D,E,F,G,H"));
+            Fields(typeof(RidgeFlightPath),(typeof(RidgeFlightSweep.Segment),"Ray"),
+                (typeof(int),"speed,Steps"),(typeof(double),"scaledLength"));
+            Fields(typeof(RidgeFlightSweep.Segment),(typeof(int),"X,Y,Z,TX,TY,TZ"));
+            Fields(typeof(RidgeLaunchContext),(typeof(Hull),"Attacker"),(typeof(RidgeCombatRules),"Rules"),
+                (typeof(int),"Damage,special,structure"));
         }
 
         internal static int Verify()
@@ -336,6 +370,14 @@ namespace Crossing
                             continue;
                         }
                     }
+                    // FlightState writes the live prefix in launch order.
+                    // Backing array capacity must never enter a fingerprint.
+                    if(type==typeof(Duel) && field.Name=="flights")
+                    {
+                        CheckFlightStorage(field);
+                        schema.Add(Name(type)+"."+field.Name,Name(stored));
+                        continue;
+                    }
                     // Only the logical queue goes into the checkpoint.
                     if(type==typeof(Duel) && field.Name is "recentShots" or "audience")
                     {
@@ -390,7 +432,7 @@ namespace Crossing
             Visit(typeof(Duel));
             Visit(typeof(Directive));
             // Keep the entire historical graph pinned independently. These
-            // four additions are the complete reviewed combat delta. The
+            // additions are the reviewed combat delta. The
             // simulation word selects the event payload at each checkpoint.
             int storedCount=schema.Count;
             void Combat(string key,string contract)
@@ -399,9 +441,30 @@ namespace Crossing
                     throw new InvalidOperationException($"Review combat state contract {key} ({actual}).");
             }
             Combat("Crossing.Duel.<CombatRules>k__BackingField","Crossing.RidgeCombatRules");
-            Combat("Crossing.RidgeCombatRules","System.Byte:Original=1,District=2");
+            Combat("Crossing.RidgeCombatRules","System.Byte:Original=1,District=2,Transit=3");
+            Combat("Crossing.Duel.<GuardSpeedMmPerSecond>k__BackingField","System.Int32");
+            Combat("Crossing.Duel.flights","Crossing.Duel+FlightLedger");
             Combat("Crossing.BattleEvent.Outcome","Crossing.RidgeImpactOutcome");
             Combat("Crossing.RidgeImpactOutcome","System.Byte:None=0,ZeroHull=1,Hull=2");
+            Combat("Crossing.BattleEvent.Phase","Crossing.RidgeEventPhase");
+            Combat("Crossing.RidgeEventPhase","System.Byte:Instant=0,Launch=1,Segment=2,Impact=3,Expire=4");
+            Combat("Crossing.BattleEvent.LaunchSerial","System.Int64");
+            Combat("Crossing.BattleEvent.Z","System.Int32");
+            Combat("Crossing.BattleEvent.TZ","System.Int32");
+            Combat("Crossing.BattleEvent.BoreX","System.Int16");
+            Combat("Crossing.BattleEvent.BoreY","System.Int16");
+            Combat("Crossing.BattleEvent.BoreZ","System.Int16");
+            // All in-memory event cursors are Int64. Preserve the exact
+            // Original and District logical contract under the pinned digest.
+            void Cursor(string key,bool array=false)
+            {
+                Combat(key,array ? "System.Int64[]" : "System.Int64");
+                schema.Add(key,array ? "System.Int32[]" : "System.Int32");
+            }
+            Cursor("Crossing.BattleEvent.Serial");
+            Cursor("Crossing.Duel.shotSerial",true);
+            Cursor("Crossing.Duel.retiredEffects",true);
+            Cursor("Crossing.Duel.audienceSerial");
             string fields = string.Join("\n",schema.Select(k => $"{k.Key}:{k.Value}"));
             string actual = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fields)));
             // V2 state carries local extents, bearings, bridge endpoints,

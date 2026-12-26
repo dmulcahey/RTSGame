@@ -710,8 +710,8 @@ namespace Crossing.Editor
             {
                 hud.BeginLayout(w,h,default);
                 const DuelDesk.CommandTool tab=DuelDesk.CommandTool.Tactics;
-                var hit=DuelDesk.ToolArea(tab);
-                var (inner,detail)=DuelDesk.ToolText(tab,hud.PixelScale);
+                var hit=DuelDesk.ToolArea(tab,hud);
+                var (inner,detail)=DuelDesk.ToolText(tab,hud);
                 Check(detail.x==inner.x && detail.width==inner.width && detail.x>hit.x && detail.xMax<hit.xMax &&
                     detail.y>hit.y && detail.yMax<=hit.yMax,"Tactics detail escaped its tab");
                 float available=hud.Actual(detail).width/hud.PixelScale;
@@ -747,19 +747,106 @@ namespace Crossing.Editor
             Check(rejected,"Tactics control never exercised an oversized subtitle");
         }
 
+        // Guard both lines at the actual snapped scale. The old underline
+        // overlapped the descender rows of pending counts and Works hints.
+        // Keep a live hit on the marker, without spilling into the field.
+        private static void StackedCommands()
+        {
+            var hud=new FieldHud { LayoutOnly=true,Display=new RidgeHudSettings() };
+            hud.Begin(default);
+            foreach(var (w,h) in new[]{(640,480),(960,540),(1440,900),(1920,1080),(3440,1440)})
+            foreach(int type in new[]{100,115,130,150})
+            foreach(bool plan in new[]{true,false})
+            {
+                hud.TextSize=type;
+                hud.BeginLayout(w,h,-Vector2.one);
+                float scale=hud.PixelScale;
+                const DuelDesk.CommandTool works=DuelDesk.CommandTool.Works;
+                var cell=plan ? new DuelDesk.HeaderControls(hud.W,true,scale).Plan : DuelDesk.ToolArea(works,hud);
+                var (title,detail)=plan ? DuelDesk.KeyText(cell,scale,0,true) : DuelDesk.ToolText(works,hud);
+                var box=hud.Actual(cell);
+                var old=hud.Actual(FieldHud.CellRule(cell,false));
+                var rule=hud.Actual(FieldHud.CellRule(cell,true));
+                var first=hud.Actual(title);
+                var last=hud.Actual(detail);
+                float rail=FieldHud.StackRail(scale);
+                bool Clear(Rect line)=>line.x>=box.x+rail+1 && line.xMax<=box.xMax-rail-1 &&
+                    line.y>=box.y && line.yMax<=box.yMax;
+                string text=plan ? "0 pending" : "Pick supply";
+                Check(last.yMax>=old.y && old.yMax==box.yMax && old.x>box.x,
+                    "missing old underline collision control");
+                Check(Clear(first) && Clear(last) && rule.width>0 && rule.height>0 &&
+                    rule.x>=box.x && rule.xMax<=box.x+rail && rule.y>box.y && rule.yMax<box.yMax &&
+                    hud.LabelWidth(text,13,false)*scale<=last.width,
+                    $"stacked label or focus clipped {text} at {w} and {type}%");
+                int calls=0;
+                hud.Cell(cell,()=>calls++,current:plan,warning:!plan,
+                    binding:new FieldHud.HudTarget(1),stacked:true);
+                Check(hud.Traverse(1),"stacked focus unavailable");
+                hud.DrawFocus();
+                Check(hud.Activate() && hud.Hit(rule.center,true) && hud.Hit(box.max-Vector2.one*.5f,true) &&
+                    !hud.Hit(box.max-Vector2.right*.5f,true) && calls==3,"stacked target or focus changed");
+            }
+        }
+
+        // The former second row intercepted the upper hull in a matched
+        // 1920x1080 command view. Use that measured patch as a negative
+        // control. Exercise pointer and marker reservations independently.
+        private static void AdvisoryDock()
+        {
+            var hud=new FieldHud { LayoutOnly=true,Display=new RidgeHudSettings() };
+            var pins=new DuelDesk.MarkerLayout();
+            var hull=new Rect(1620,96,24,8);
+            foreach(var (w,h) in new[]{(960,540),(1440,900),(1920,1080),(3440,1440)})
+            foreach(bool solo in new[]{false,true})
+            {
+                hud.BeginLayout(w,h,-Vector2.one);
+                var rail=new DuelDesk.HeaderControls(hud.W,solo,hud.PixelScale);
+                var last=DuelDesk.ToolArea(DuelDesk.CommandTool.Operations,hud);
+                var notice=rail.Advisory;
+                bool raised=notice.y<last.y;
+                var edge=new DuelDesk.HeaderControls(1440,solo,1);
+                Check(raised==(w>=1920) && notice.size==edge.Advisory.size &&
+                    notice.xMax==hud.W-16 && !notice.Overlaps(DuelDesk.CompanySlot) &&
+                    !notice.Overlaps(last) && rail.View.xMax==rail.Settings.x,
+                    "advisory shrank or covered an expanded badge or command");
+                var field=Rect.MinMaxRect(0,74,hud.W,hud.H);
+                pins.Begin(field,hud.PixelScale);
+                rail.Reserve(pins,hud);
+                pins.EndControls();
+                hud.Block(notice);
+                foreach(var key in new[]{rail.Admin,rail.View,rail.Settings,rail.Plan})
+                {
+                    if(key.width==0) continue;
+                    Check(!key.Overlaps(last) && !key.Overlaps(notice) && !key.Overlaps(DuelDesk.CompanySlot) &&
+                        key.xMax<=hud.W && !hud.Hit(hud.Actual(key).center,false),
+                        "utility target obscures the ledger, alert or another control");
+                    hud.Block(key);
+                    if(raised) Check(!pins.OnField(new Rect(key.center,Vector2.one)),
+                        "world marker can occupy a utility target");
+                }
+                if(w!=1920) continue;
+                var old=new DuelDesk.HeaderControls(hud.W,solo,.9f);
+                var patch=new Rect(hull.position/hud.PixelScale,hull.size/hud.PixelScale);
+                Check(hud.Actual(old.Advisory).Overlaps(hull) && !hud.Hit(hull.center,false) &&
+                    pins.OnField(patch) && hud.Hit(hud.Actual(notice).center,false),
+                    "alert or its stale reservation still covers the upper hull");
+            }
+        }
+
         // Client geometry, independent of rendering and report contents. Keep
         // this cheap guard with the hit tests until map layout is replaced.
         // A height-only chart stole Stop/Surrender on the wide coastal board.
         private static void SurveyContainment()
         {
-            var original=new DuelDesk.HeaderControls(1440,false);
+            var original=new DuelDesk.HeaderControls(1440,false,1);
             var view=original.View;
             var settings=original.Settings;
             var notice=original.Advisory;
             foreach(float width in new[]{1440,1600,1920,2560})
             foreach(bool solo in new[]{false,true})
             {
-                var rail=new DuelDesk.HeaderControls(width,solo);
+                var rail=new DuelDesk.HeaderControls(width,solo,.9f);
                 Check(rail.Advisory.xMax==width-16 && rail.Settings.xMax==rail.Advisory.xMax &&
                     rail.Admin.x>932 && rail.Admin.xMax<(solo ? rail.Plan.x : rail.View.x) &&
                     rail.View.xMax==rail.Settings.x && rail.View.yMax<rail.Advisory.y &&
@@ -775,10 +862,12 @@ namespace Crossing.Editor
             }
             Check(FieldHud.RequestedSize(18,100,90)==20 && FieldHud.RequestedSize(18,150,100)==27,
                 "A smaller panel shrank requested type or ignored the text setting.");
+            var headerHud=new FieldHud { LayoutOnly=true };
+            headerHud.BeginLayout(1440,810,default);
             float edge=16;
             foreach (DuelDesk.CommandTool tab in System.Enum.GetValues(typeof(DuelDesk.CommandTool)))
             {
-                var hit=DuelDesk.ToolArea(tab);
+                var hit=DuelDesk.ToolArea(tab,headerHud);
                 Check(hit.x==edge && !notice.Overlaps(hit) && hit.y==notice.y && hit.yMax==notice.yMax &&
                     !view.Overlaps(hit) && !settings.Overlaps(hit),"A command obscures the notice or presentation switch.");
                 edge=hit.xMax;
@@ -1130,6 +1219,25 @@ namespace Crossing.Editor
 #endif
         public static void VerifyManaged()
         {
+            // Exercise the production factory. A Light keeps its authored bias
+            // even when URP ignores it, so checking the two floats alone misses this.
+            static bool LocalBias(Light key) =>
+                key.TryGetComponent<UnityEngine.Rendering.Universal.UniversalAdditionalLightData>(out var data) &&
+                !data.usePipelineSettings;
+            var lighting = new GameObject("Shadow binding control");
+            try
+            {
+                var ridge = ValleyScene.Sunlight(lighting.transform, true);
+                var rescue = ValleyScene.Sunlight(lighting.transform, false);
+                var asset = UnityEditor.AssetDatabase.LoadAssetAtPath<UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset>(
+                    "Assets/Settings/PC_RPAsset.asset");
+                Check(LocalBias(ridge) && !LocalBias(rescue), "Only the Ridge sun should bind local shadow bias.");
+                Check(asset != null && ridge.shadowBias > 0 && ridge.shadowBias < asset.shadowDepthBias &&
+                    ridge.shadowNormalBias > 0 && ridge.shadowNormalBias < asset.shadowNormalBias,
+                    "Ridge sun contact bias must stay positive and below PC defaults.");
+            }
+            finally { Object.DestroyImmediate(lighting); }
+
             using var primary = new Lens(512);
             using var reflection = new Lens(128);
             var a = primary.Camera;
@@ -1140,6 +1248,8 @@ namespace Crossing.Editor
             RoleProjection(a);
             SurveyContainment();
             CommandForecast();
+            StackedCommands();
+            AdvisoryDock();
             DigitalContactControls();
             RepaintedInset(a);
             Reject<ArgumentOutOfRangeException>(() => new Jobs(0));
@@ -1451,12 +1561,81 @@ namespace Crossing.Editor
                 "Recovery inherited a failed reader or lost a lens.");
         }
 
+        // One staged patrol reproduces the command-distance inspection band.
+        // The second camera independently straddles its ordinary mesh cut.
+        private static void FrozenReturn(DuelView report,bool retain)
+        {
+            using var main=new Lens(512);
+            using var river=new Lens(512);
+            using var jobs=new Jobs(1);
+            var a=main.Camera;
+            var b=river.Camera;
+            var body=new RidgeCompany.Chassis(false,false,"PatrolCU");
+            var row=new Row { Actor=new RidgeActorKey(1,0,Side.Custodians,Hull.Patrol,1),
+                Body=body,Direct=-1,Mirror=-1,Motion=-1 };
+            float keep=RidgeCompany.AssistHysteresis;
+            var projection=new RidgeProjection(a,false);
+            float pixels=projection.detailedHeight*(1+keep)/2;
+            float size=pixels/projection.focalPixels;
+            var box=new Bounds(Vector3.zero,Vector3.one*size);
+            float start=a.orthographicSize;
+            float reflected=start*pixels/((body.Policy.rise[0]+body.Policy.fall[0])/2);
+            b.transform.position-=Vector3.right*(size/2);
+            ulong sequence=0;
+            float seconds=0;
+            void Run(float zoom,int primary,int mirror,bool advance=false,bool replace=false)
+            {
+                a.orthographicSize=start/zoom;
+                b.orthographicSize=reflected/zoom;
+                if(advance) seconds++;
+                var sample=new RidgePresentationFrame(report,++sequence,1,seconds,advance ? 1 : 0);
+                jobs.Begin(sample,a,b);
+                var prior=row;
+                if(replace) row.Actor=new RidgeActorKey(1,0,Side.Custodians,Hull.Patrol,2);
+                if(retain && sequence>1 && !advance && !replace) jobs.Retain(0,prior);
+                else jobs.Add(0,box,size,row,prior);
+                jobs.Schedule();
+                jobs.Complete();
+                var direct=jobs.Read(sample,0,row.Actor,false);
+                var water=jobs.Read(sample,0,row.Actor,true);
+                // A single visible inspection candidate always wins the budget.
+                row.Direct=direct.Pass==Pass.Inspection ? 0 : direct.Level;
+                row.Mirror=water.Level;
+                var input=jobs.GpuInput(sample,0,row.Actor,direct.Pass==Pass.Inspection,out _,out _);
+                Check(direct.Pass==(primary==0 ? Pass.Inspection : Pass.Color) && water.Pass==Pass.Color &&
+                    row.Direct==primary && row.Mirror==mirror &&
+                    input.DirectMask==(1u<<primary) && input.MirrorMask==(1u<<mirror),
+                    $"Frozen return {sequence} retain={retain} expected {primary}/{mirror}, got {row.Direct}/{row.Mirror}.");
+            }
+            float near=2-keep,far=keep;
+            Run(1,1,1);
+            Run(near,0,0);
+            Run(1,1,1); // A close-up must not promote the original view.
+            Run(1,1,1);
+            Run(near,0,0);
+            Run(1,0,0,advance:true); // New time keeps normal hysteresis.
+            Run(far,1,1);
+            Run(1,0,0); // A distant view must not demote the original view.
+            Run(far,1,1);
+            a.transform.position+=Vector3.right*size;
+            Run(1,1,0); // Same tick and size, only the reflection returned.
+            Run(near,0,0);
+            b.transform.position-=Vector3.right*(size/2);
+            Run(1,1,0); // Only the primary returned.
+            Run(near,0,0);
+            Run(1,0,0,advance:true);
+            Run(far,1,1);
+            Run(1,1,1,replace:true); // A new sighting must not inherit the old promotion.
+        }
+
         private static void RetainedRoster(Camera a,Camera b)
         {
             var watch=new RidgeWatch(Side.Custodians,RidgeConfig.Standard,RidgeMap.Generate(68231),7);
             var view=watch.Observe(RidgeWatch.All);
             var worker=view.Units.Find(c=>c.Kind==Hull.Worker && c.Health>0) ??
                 throw new InvalidOperationException("Missing worker in public roster.");
+            FrozenReturn(view,false);
+            FrozenReturn(view,true);
             var key=new RidgeActorKey(view,worker);
             int direct=0,mirror=0;
             using var company=new RidgeCompany((draw,mesh,n)=>{

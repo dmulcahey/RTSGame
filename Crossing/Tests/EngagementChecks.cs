@@ -716,7 +716,7 @@ namespace Crossing
                         $"targets={hit.Targets}/{visible} sources={hit.Sources}/{disclosed}.");
                 if(selected!=1 || sources!=1)
                     throw new Exception($"Impact broad searches hint={hint} target={selected} source={sources}.");
-                var start=(int[])shotSerial.Clone();
+                var start=(long[])shotSerial.Clone();
                 hit.Publish(this);
                 for(int i=0;i<SeatCount;i++)
                 {

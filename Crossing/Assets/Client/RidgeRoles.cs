@@ -29,7 +29,7 @@ namespace Crossing
         private DuelView? report;
         private RidgePresentationFrame frame;
         private float time;
-        private int retired;
+        private long retired;
         private bool readable;
         internal bool CanRetain { get; private set; }
         // A retained roster keeps its clock and outstanding unloads. Count
@@ -284,6 +284,18 @@ namespace Crossing
                 RidgeSelection.CanReadPose(report,view,unit) && root.gameObject.activeInHierarchy &&
                 collectors.Socket(new RidgeActorKey(view,unit),right) is { } sight) return sight;
             return CurrentFitting(view,unit)?.SurveySocket(right);
+        }
+
+        // Only the current, continuously disclosed fitting may react. A
+        // vanished shooter has no fallback transform and no target lookup.
+        internal void PatrolLaunch(DuelView view,Contact unit,in BattleEvent shot)
+        {
+            if (unit.Kind!=Hull.Patrol || !unit.WorldScale || unit.Health<=0 ||
+                shot.Phase!=RidgeEventPhase.Launch || shot.Source!=unit.Id ||
+                shot.Tick>view.Tick || shot.Serial<=view.EffectsThrough || !unit.InSighting(shot) ||
+                !ReferenceEquals(report,view) || !ReferenceEquals(view.ReportedContact(unit.Id),unit)) return;
+            CurrentFitting(view,unit)?.Weapon?.PatrolLaunch(RidgeField.PatrolBore(shot),time,
+                (view.Tick-shot.Tick)/(float)Duel.Rate);
         }
 
         internal Vector3 CombatPort(DuelView view, Contact unit, Vector3 ground, Vector3 aim)

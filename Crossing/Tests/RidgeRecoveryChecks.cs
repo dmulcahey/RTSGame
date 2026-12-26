@@ -187,7 +187,7 @@ namespace Crossing
             int load = Actor(d, 0, worker).Cargo;
             var injured = Actor(d, 0, left);
             int stock = d.View(0).Stock;
-            int prior = d.View(0).EventSerial;
+            long prior = d.View(0).EventSerial;
             Order(d, 0, Maneuver.Repair, worker, left);
             Require(!d.Apply(0, new Directive(Maneuver.Repair, other, left)), "Stacked mobile repairs");
             March(d, 0, left, (-8000, 5500));

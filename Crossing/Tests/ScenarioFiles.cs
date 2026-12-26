@@ -140,6 +140,9 @@ namespace Crossing
             }).ToArray();
             return new {
                 revision = RecordedMatch.GameRevision, simulation = (int)match.CombatRules, state = match.StateVersion,
+                game.BoardVersion, aimRevision=match.CombatRules==RidgeCombatRules.Transit ? RidgeMountGeometry.AimRevision : 0,
+                guardSpeedMmPerSecond=match.GuardSpeedMmPerSecond,
+                patrolGeometry=match.CombatRules==RidgeCombatRules.Transit ? RidgeMountGeometry.Identity : null,
                 archive = match.SourceVersion, rate = Duel.Rate, arena = game.Map.ToString(), game.BoardCode,
                 game.FreeSites, match.WorldScale, StartDraw = paired ? game.StartDraw : (int?)null,
                 paired, game.SeatCount, participants, match.Seed, rulesVersion = RidgeConfig.Version,
@@ -166,11 +169,15 @@ namespace Crossing
                         .Select(a => new { a.Id, kind = a.Kind.ToString(), state = a.State.ToString(), a.QueueTicks,
                             a.DeployTicks, a.PaidAlloy, a.PaidRare, tickets = a.Jobs.Select(j => j.Id).ToArray() }).ToArray(),
                     events = v.Events.TakeLast(16).Select(e => new { e.Serial, e.Tick, e.Source, e.Target,
-                        e.Damage, e.Repaired, e.Lethal, Outcome = e.Outcome.ToString() }).ToArray()
+                        e.Damage, e.Repaired, e.Lethal, Outcome = e.Outcome.ToString(),
+                        Phase=e.Phase.ToString(), e.LaunchSerial, e.BoreX, e.BoreY, e.BoreZ, e.X, e.Y, e.Z, e.TX, e.TY, e.TZ }).ToArray()
                 };
             }).ToArray();
             return new { game.Tick, game.Paused, game.Winner, game.ActiveMask, game.ConfigRevision,
-                simulation = (int)game.CombatRules, rules = game.Config.Encode(), inputs, seats };
+                simulation = (int)game.CombatRules, guardSpeedMmPerSecond=game.GuardSpeedMmPerSecond,
+                game.BoardCode, game.BoardVersion, aimRevision=game.CombatRules==RidgeCombatRules.Transit ? RidgeMountGeometry.AimRevision : 0,
+                patrolGeometry=game.CombatRules==RidgeCombatRules.Transit ? RidgeMountGeometry.Identity : null,
+                rules = game.Config.Encode(), inputs, seats };
         }
 
         // A failed step can leave the live object graph half-mutated. Keep

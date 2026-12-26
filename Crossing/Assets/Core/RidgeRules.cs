@@ -324,7 +324,10 @@ namespace Crossing
             EnterPhase(RidgePhase.Pursuit);
             RidgePursuit();
             EnterPhase(RidgePhase.Travel);
+            bool inFlight=flights is { count: >0 };
+            if(inFlight) BeginFlightContacts();
             RidgeTravel();
+            if(inFlight) EndFlightContacts();
             EnterPhase(RidgePhase.Combat);
             RidgeCombat();
             EnterPhase(RidgePhase.Features);
@@ -1132,6 +1135,7 @@ namespace Crossing
         {
             internal readonly int Tick,Winner,Active,Revision;
             internal readonly RidgeCombatRules Combat;
+            internal readonly int GuardSpeed;
             internal readonly Arena Map;
             internal readonly bool Conflict,Solo,Paused,Dead;
             internal readonly RidgeConfig Rules,Future;
@@ -1140,6 +1144,7 @@ namespace Crossing
             {
                 Tick=game.Tick; Winner=game.Winner; Active=game.ActiveMask; Revision=game.ConfigRevision;
                 Combat=game.CombatRules;
+                GuardSpeed=game.GuardSpeedMmPerSecond;
                 Map=game.map; Conflict=game.deploymentConflict; Solo=game.Solo; Paused=game.Paused;
                 Dead=game.deadPosition; Rules=game.Config; Future=game.futureStats??Rules;
                 Participants=game.Participants;
@@ -1175,6 +1180,7 @@ namespace Crossing
             internal DuelView Rules(in WorldClock clock) => new DuelView
             {
                 Map=clock.Map,CombatRules=clock.Combat,Tick=clock.Tick,Seat=seat,Plan=plan,KeepAlloy=keepAlloy,KeepRare=keepRare,
+                GuardSpeedMmPerSecond=clock.GuardSpeed,
                 Doctrine=branch,Siege=siege,Fit=fit,NetworkReady=ready,NetworkBuilt=linked,
                 NetworkActive=linked && ready,StudyPaidAlloy=paid,StudyPaidRare=paidRare,
                 AlloyFraction=Stock.AlloyFraction,RareFraction=Stock.RareFraction,Delivered=delivered,
@@ -1188,7 +1194,8 @@ namespace Crossing
             private readonly PlanningBalance balance;
             internal RidgeSeatStock Stock => balance.Stock;
             internal bool Ready => balance.Ready;
-            private readonly int evacuated,lost,serial,retired;
+            private readonly int evacuated,lost;
+            private readonly long serial,retired;
             private readonly Job cancelled;
             private readonly CrewInfo[] honours;
             internal readonly GridForecast Grid;
@@ -1487,7 +1494,6 @@ namespace Crossing
             private readonly (long Origins,long Inserts) indexWork;
             private readonly bool transport;
             private static readonly int ActorBytes=IntPtr.Size;
-            private const int MarkBytes=sizeof(long)+2*sizeof(int);
 
             internal struct Delta
             {
@@ -1677,10 +1683,10 @@ namespace Crossing
             private readonly struct Knowledge
             {
                 internal readonly ulong Version,Members,Foreign;
-                internal readonly (long Serial,int Since,int After)[]? Marks;
-                internal Knowledge(ulong version,ulong members,ulong foreign,(long,int,int)[]? marks)
+                internal readonly (long Serial,int Since,long After)[]? Marks;
+                internal Knowledge(ulong version,ulong members,ulong foreign,(long,int,long)[]? marks)
                 { Version=version; Members=members; Foreign=foreign; Marks=marks; }
-                internal Knowledge(ulong version,ulong members,ulong foreign,ReadOnlySpan<(long,int,int)> marks,
+                internal Knowledge(ulong version,ulong members,ulong foreign,ReadOnlySpan<(long,int,long)> marks,
                     in Knowledge old)
                 {
                     Version=version;
@@ -1700,7 +1706,7 @@ namespace Crossing
                 internal readonly Knowledge[][] Pages;
                 internal readonly ReportRows<BattleEvent>[] Events;
                 internal readonly RidgeExploration?[] Land;
-                internal readonly int[] Serial;
+                internal readonly long[] Serial;
                 internal readonly long CueBytes,CuePages;
                 internal readonly List<(int Rank,int X,int Y,Contact.Exposure Values)>? Jobs;
                 private readonly List<(int Rank,BuilderFact Fact)>? crews;
@@ -1726,7 +1732,7 @@ namespace Crossing
                     ref var work=ref world.work;
                     Pages=new Knowledge[seats][];
                     Events=new ReportRows<BattleEvent>[seats+1];
-                    Serial=new int[seats+1];
+                    Serial=new long[seats+1];
                     Land=new RidgeExploration?[seats];
                     Fit=new int[seats]; Linked=new bool[seats]; Routes=new RidgeMap[seats];
                     for(int i=0;i<Events.Length;i++)
@@ -1825,7 +1831,7 @@ namespace Crossing
                     // Payload byte counts are exclusive of array headers,
                     // reference-bearing campus rows and existing event batches.
                     work.SwitchBytes+=(long)(Pads.Length+Discovered.Length+Remaining.Length+Damage.Length+
-                        witnessed.Length+Fit.Length+(hosts?.Length??0)+Serial.Length)*sizeof(int)+
+                        witnessed.Length+Fit.Length+(hosts?.Length??0))*sizeof(int)+(long)Serial.Length*sizeof(long)+
                         (long)(Routes.Length+Land.Length+Pages.Length+Events.Length)*IntPtr.Size+Linked.Length+
                         System.Runtime.InteropServices.MemoryMarshal.AsBytes(spans.AsSpan()).Length*2L+
                         System.Runtime.InteropServices.MemoryMarshal.AsBytes(wrecks.AsSpan()).Length;
@@ -2041,7 +2047,7 @@ namespace Crossing
                 internal readonly int Count,Updates;
                 internal readonly RidgeExploration? Exploration;
                 internal readonly ReportRows<BattleEvent> Events;
-                internal readonly int Serial;
+                internal readonly long Serial;
                 internal readonly Dictionary<int,Contact.Exposure>? Assemblies;
                 internal readonly long Visits,AssemblyChecks,Rebuilt,Copied;
                 internal ulong[]? Changed,Moves;
@@ -2102,7 +2108,7 @@ namespace Crossing
                     int length=world.pages.Length;
                     var directory=frozen??(all ? Array.Empty<Knowledge>() :
                         priorPages!=null && priorPages.Length==length ? priorPages : new Knowledge[length]);
-                    Span<(long,int,int)> marks=stackalloc (long,int,int)[Width];
+                    Span<(long,int,long)> marks=stackalloc (long,int,long)[Width];
                     for(int p=0;p<length;p++)
                     {
                         ref readonly var delta=ref deltas[p];
@@ -2140,7 +2146,7 @@ namespace Crossing
                                     Copied+=(long)length*(3*sizeof(ulong)+IntPtr.Size);
                                 }
                                 Rebuilt++;
-                                if(page.Marks!=prior.Marks) Copied+=(long)used*MarkBytes;
+                                if(page.Marks!=prior.Marks) Copied+=(long)used*SightingMarkBytes;
                             }
                             if(frozen==null && (priorPages==null || priorPages.Length!=length || prior.Version!=version))
                             {

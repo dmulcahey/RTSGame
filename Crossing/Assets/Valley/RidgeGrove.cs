@@ -133,6 +133,56 @@ namespace Crossing
                 }
                 plants[i]=(key,m);
             }
+            if (ValleyTerrain.WindwardReach(map,lot)>0)
+                YoungGrowth(growth,map,lot,pine,belt,tree.Radius,tree.Rise);
+        }
+
+        // The young cohort and a wind-thrown sapling share the standing
+        // timber's species, wind envelope, visibility and removal lifetime.
+        // Keep the entire bole inside the existing blocked compartment.
+        private static void YoungGrowth(ValleyMesh leaves,RidgeMap map,
+            (int X,int Y,int Width,int Depth) lot,string pine,Vector2 belt,float radius,float rise)
+        {
+            float side=belt.x<0 ? -1 : 1;
+            void Grow(float along,float height,float width,float tilt,bool fallen=false)
+            {
+                float span=radius*width+RidgePlanting.WindMargin;
+                float reach=rise*height;
+                // The longer edge opens a different lane into the wind.
+                // Turn the bole off the lot axis and settle the far end
+                // against the surveyed grade, including cross-slope falls.
+                var heading=new Vector2(side*tilt,0);
+                if (fallen)
+                {
+                    float cross=(lot.Depth-lot.Width)/(float)Mathf.Min(lot.Depth,lot.Width);
+                    heading=new Vector2(heading.x,Mathf.Clamp(2.6f*cross,-.8f,.8f)).normalized;
+                }
+                float half=lot.Width*.001f-span-Mathf.Abs(heading.x)*reach;
+                float depth=lot.Depth*.001f-span-Mathf.Abs(heading.y)*reach;
+                if (half<=0 || depth<=0) return;
+                float offset=along+.11f*belt.y;
+                int x=lot.X+Mathf.RoundToInt(1000*side*offset*half);
+                int y=lot.Y-Mathf.FloorToInt(1000*depth*(1-.12f*Mathf.Abs(along+belt.y)));
+                int grade=map.Grade(x,y);
+                float up=1;
+                if (fallen)
+                {
+                    int tipX=x+Mathf.RoundToInt(1000*heading.x*reach);
+                    int tipY=y-Mathf.RoundToInt(1000*heading.y*reach);
+                    up=(map.Grade(tipX,tipY)-grade)*.001f/reach+.04f;
+                }
+                var direction=new Vector3(heading.x,up,heading.y);
+                var turn=Quaternion.FromToRotation(Vector3.up,direction)*
+                    Quaternion.Euler(0,Mathf.Atan2(belt.y,belt.x)*Mathf.Rad2Deg+along*150,0);
+                var foot=new Vector3(x-RidgeLayout.OriginX,grade-65,map.MainY-y)*.001f;
+                leaves.AddStand(pine,Matrix4x4.TRS(foot,turn,new Vector3(width,height,width)));
+            }
+            float vigor=.87f+.21f*Mathf.Abs(belt.y);
+            Grow(-.64f,3.65f*vigor,3.76f,-.093f);
+            Grow(-.37f,2.05f,2.43f,.14f);
+            Grow(-.79f,1.23f,1.62f,-.16f);
+            Grow(.75f,1.81f*vigor,2.24f,.18f);
+            Grow(.68f,3.35f*vigor,1.43f,-1,true);
         }
 
         // The straight service tubes in ValleyMesh give the right end points

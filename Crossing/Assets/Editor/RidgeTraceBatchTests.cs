@@ -76,6 +76,41 @@ namespace Crossing.Editor
             }
         }
 
+        // Feed both paths a valid muzzle point and a tempting nonzero line.
+        // Neither supplied geometry nor an allocated slot can turn it into a beam.
+        [Test]
+        public void OnlyInstantReceiptsCanExposeARibbon()
+        {
+            const RidgeCombatRules rules = RidgeCombatRules.Transit;
+            var launch = new BattleEvent { Phase=RidgeEventPhase.Launch, Tick=1, Source=10, Target=-1,
+                Serial=1, LaunchSerial=1, BoreX=short.MaxValue, Z=1200, TZ=1200 };
+            var segment = new BattleEvent { Phase=RidgeEventPhase.Segment, Tick=2, Source=-1, Target=-1,
+                Serial=2, LaunchSerial=1, Z=1200, TZ=1200, TX=1000 };
+            var end = new BattleEvent { Phase=RidgeEventPhase.Expire, Tick=2, Source=-1, Target=-1,
+                Serial=3, LaunchSerial=1, Z=1200, TZ=1200, X=1000, TX=1000 };
+            var impact = end;
+            impact.Phase=RidgeEventPhase.Impact;
+            impact.Target=20;
+            impact.Outcome=RidgeImpactOutcome.Hull;
+            impact.Damage=1;
+            var instant=Shot(4);
+            instant.Outcome=RidgeImpactOutcome.Hull;
+            foreach (bool batched in new[] { false, true })
+            {
+                using var pool=new Pool(batched);
+                foreach (var fact in new[] { launch, segment, end, impact })
+                {
+                    Assert.IsTrue(fact.ValidPayload(rules));
+                    Assert.AreEqual(-1,pool.Add(fact,rules,Vector3.zero,Vector3.right,20,0,new Gun(true,Hull.Patrol)));
+                }
+                Assert.AreEqual(0,pool.Allocated);
+                Assert.AreEqual(0,pool.Dropped);
+                Assert.AreEqual(0,pool.Add(instant,rules,Vector3.zero,Vector3.right,20,0,new Gun(true,Hull.Heavy)));
+                Assert.AreEqual(1,pool.Count);
+                Assert.IsTrue(pool.Live[0].Gun.Heavy);
+            }
+        }
+
         [Test]
         public void FrozenReplacementRetiresBothSightingsAndScrubsTheBorrowedPrefix()
         {

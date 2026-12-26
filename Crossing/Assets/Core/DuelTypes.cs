@@ -623,7 +623,8 @@ namespace Crossing
             internal FieldSnapshot? Detail;
             internal InspectionRows<Job> Jobs;
             internal long Sighting;
-            internal int SeenFrom,SeenAfter;
+            internal int SeenFrom;
+            internal long SeenAfter;
 
             internal Annotation Detach()
             {
@@ -635,7 +636,7 @@ namespace Crossing
             // Only the previous row of this audience can supply a mark.
             // Neither identity nor a matching pose authorizes a private job.
             internal static Annotation? Capture(in Exposure value,Annotation? prior,
-                InspectionRows<Job> jobs=default,long serial=0,int since=0,int after=0)
+                InspectionRows<Job> jobs=default,long serial=0,int since=0,long after=0)
             {
                 var detail=FieldSnapshot.Capture(value.Detail,prior?.Detail);
                 bool site=value.Pad!=-1 || value.Bay!=0 || value.Fabricated!=0 ||
@@ -764,7 +765,7 @@ namespace Crossing
             get => annotation?.SeenFrom ?? 0;
             set { RequireWriter(); if(value!=SeenFrom) EditAnnotation().SeenFrom=value; }
         }
-        public int SeenAfter
+        public long SeenAfter
         {
             get => annotation?.SeenAfter ?? 0;
             set { RequireWriter(); if(value!=SeenAfter) EditAnnotation().SeenAfter=value; }
@@ -1137,7 +1138,7 @@ namespace Crossing
             Bay==other.Bay && Fabricated==other.Fabricated && SameDetail(Detail,other.Detail) &&
             FiringAt==other.FiringAt;
 
-        private Contact Expose(in Exposure value,Contact? prior=null,long serial=0,int since=0,int after=0)
+        private Contact Expose(in Exposure value,Contact? prior=null,long serial=0,int since=0,long after=0)
         {
             var row=new Contact(picture,FiringAt)
             {
@@ -1188,7 +1189,7 @@ namespace Crossing
 
         // The only source shared across audiences is the public picture.
         // Never put an owner's contact or a fork of it in a foreign slot.
-        internal Contact Foreign(in Exposure value,Contact? prior,long serial,int since,int after)
+        internal Contact Foreign(in Exposure value,Contact? prior,long serial,int since,long after)
         {
             if(prior!=null && !prior.HasOwnerFacts && prior.Sighting==serial &&
                 prior.SeenFrom==since && prior.SeenAfter==after && SharesPresentation(prior) &&
@@ -1359,7 +1360,9 @@ namespace Crossing
 
     // This match identity is independent of survey and field format.
     // Rules are immutable for the lifetime of the host and its recording.
-    public enum RidgeCombatRules : byte { Original=1, District=2 }
+    public enum RidgeCombatRules : byte { Original=1, District=2, Transit=3 }
+
+    public enum RidgeEventPhase : byte { Instant, Launch, Segment, Impact, Expire }
 
     // Serial is local to one seat. A hidden shooter is represented by Source = -1
     // and both endpoints at the visible impact, even if visibility changes later.
@@ -1379,13 +1382,23 @@ namespace Crossing
             ? RidgeCapacity.Wire.Contacts : RidgeCapacity.ObserverFloor;
         // A missing prefix is legal only when the complete seat state
         // explicitly retires every omitted cue. Never accept overlap.
-        public static bool Follows(int previous, int through, int count, int retired)
+        public static bool Follows(long previous, long through, int count, long retired)
         {
-            int start = through - count;
+            if(previous<0 || count<0 || through<count || retired<0 || retired>through) return false;
+            long start = through - count;
             return start == previous || (start > previous && start <= retired);
         }
         public static int HistoryLimit(bool worldScale) => worldScale ? Limit :
             RidgeCapacity.PairedSeats*(RidgeEconomy.Capacity + RidgeConfig.MaxBuildingsPerSide);
+        // A single publication may hold an instant/launch and a repair per
+        // actor plus one segment and one terminal per earlier round. Reserve
+        // against the installed roster, never the concealed current count.
+        private static int Reserve(int actors, RidgeCombatRules rules) =>
+            rules==RidgeCombatRules.Transit ? checked(2*actors+2*Duel.FlightLimit) : actors;
+        public static int HistoryLimit(bool worldScale, RidgeCombatRules rules) =>
+            Reserve(HistoryLimit(worldScale),rules);
+        public static int NetworkLimit(RidgeCombatRules rules) => Reserve(Backlog,rules);
+
         // The recent tail participates in checkpoint fingerprints. A bigger
         // installation must not change a replay of the same match rules.
         // Preserve the paired opening allowance. Extended deployments reserve
@@ -1415,14 +1428,98 @@ namespace Crossing
             events.Enqueue(item,reserve);
         }
 
-        public int Serial, Tick, Source, Target, X, Y, TX, TY, Damage, Repaired;
+        // One pass per contiguous audience history or delivery batch. Only
+        // rows this viewer received can establish a launch or close a link.
+        // Call after ValidPayload. Overwrite each rented slot before use.
+        internal ref struct FlightLinks
+        {
+            private readonly Span<byte> open;
+            private HashSet<long>? closedOlderFlights;
+            internal FlightLinks(Span<byte> slots)
+            {
+                open=slots;
+                closedOlderFlights=null;
+            }
+
+            internal bool Accept(int index,in BattleEvent item)
+            {
+                bool launch=item.Phase==RidgeEventPhase.Launch;
+                open[index]=launch ? (byte)1 : (byte)0;
+                if(launch || item.LaunchSerial==0) return true;
+                bool terminal=item.Phase is RidgeEventPhase.Impact or RidgeEventPhase.Expire;
+                long distance=item.Serial-item.LaunchSerial;
+                if(distance<=index)
+                {
+                    int origin=index-(int)distance;
+                    if(open[origin]==0) return false;
+                    if(terminal) open[origin]=0;
+                    return true;
+                }
+                // The launch preceded this window. Only a terminal retained
+                // here rules out another observation of that same flight.
+                if(!terminal || index==open.Length-1)
+                    return closedOlderFlights?.Contains(item.LaunchSerial)!=true;
+                return (closedOlderFlights??=new HashSet<long>()).Add(item.LaunchSerial);
+            }
+        }
+
+        public long Serial, LaunchSerial;
+        // A visible launch can orient its articulated port. This is a
+        // direction, in east/south/up order, never an aim point or range.
+        public short BoreX, BoreY, BoreZ;
+
+        internal void PointBore(int dx,int dy,int dz)
+        {
+            double length=Math.Sqrt((double)dx*dx+(double)dy*dy+(double)dz*dz);
+            if(length<=0) throw new ArgumentException("Empty launch bearing.");
+            double scale=short.MaxValue/length;
+            BoreX=checked((short)Math.Round(dx*scale,MidpointRounding.AwayFromZero));
+            BoreY=checked((short)Math.Round(dy*scale,MidpointRounding.AwayFromZero));
+            BoreZ=checked((short)Math.Round(dz*scale,MidpointRounding.AwayFromZero));
+        }
+
+        private readonly bool ValidBore()
+        {
+            if(Phase!=RidgeEventPhase.Launch) return BoreX==0 && BoreY==0 && BoreZ==0;
+            // Rounding quantizes each component to a box of half-width
+            // 0.5. Its nearest and furthest corners must straddle the unit
+            // sphere. Double all lengths to keep the check integral.
+            static long Edge(short component,int offset)
+            {
+                long n=Math.Max(0,2*Math.Abs((int)component)+offset);
+                return n*n;
+            }
+            const long unit=4L*short.MaxValue*short.MaxValue;
+            return Edge(BoreX,-1)+Edge(BoreY,-1)+Edge(BoreZ,-1)<=unit &&
+                   Edge(BoreX,1)+Edge(BoreY,1)+Edge(BoreZ,1)>=unit;
+        }
+        public int Tick, Source, Target, X, Y, Z, TX, TY, TZ, Damage, Repaired;
+        public RidgeEventPhase Phase;
         public RidgeImpactOutcome Outcome;
 
         // Packet readers own time, map and serial validation. In particular,
         // zero health loss alone never establishes an intercepted shot.
         public readonly bool ValidPayload(RidgeCombatRules rules)
         {
-            if(Target<=0 || rules is not (RidgeCombatRules.Original or RidgeCombatRules.District)) return false;
+            if(!RidgeImpactResult.Known(rules) || !ValidBore()) return false;
+            if(Phase!=RidgeEventPhase.Instant)
+            {
+                if(rules!=RidgeCombatRules.Transit || Repaired!=0 || Serial<=0 ||
+                    LaunchSerial<0 || LaunchSerial>Serial) return false;
+                bool point=X==TX && Y==TY && Z==TZ;
+                bool empty=Damage==0 && !Lethal && Outcome==RidgeImpactOutcome.None;
+                if(Phase==RidgeEventPhase.Launch)
+                    return Source>0 && Target==-1 && LaunchSerial==Serial && point && empty;
+                // A viewer who missed the launch has no identifier for it.
+                // A phase can never disclose a hidden source or future target.
+                if(Source!=-1 || LaunchSerial==Serial) return false;
+                if(Phase==RidgeEventPhase.Impact)
+                    return Target>0 && point && (Damage>0 ? Outcome==RidgeImpactOutcome.Hull :
+                        Damage==0 && !Lethal && Outcome==RidgeImpactOutcome.ZeroHull);
+                return Target==-1 && empty && (Phase==RidgeEventPhase.Segment && !point ||
+                    Phase==RidgeEventPhase.Expire && point);
+            }
+            if(Target<=0 || LaunchSerial!=0 || Z!=0 || TZ!=0) return false;
             // A Thimble can mend itself at a cold workshop. The actor may
             // already be gone when the event is read, so check its endpoints.
             if(Repaired!=0)
@@ -1544,6 +1641,8 @@ namespace Crossing
         public Side Own { get => storedOwn; set { RequireWriter(); storedOwn=value; } }
         private RidgeCombatRules storedCombatRules=RidgeCombatRules.Original;
         public RidgeCombatRules CombatRules { get => storedCombatRules; set { RequireWriter(); storedCombatRules=value; } }
+        private int storedGuardSpeed;
+        public int GuardSpeedMmPerSecond { get => storedGuardSpeed; set { RequireWriter(); storedGuardSpeed=value; } }
         private Arena storedMap;
         public Arena Map { get => storedMap; set { RequireWriter(); storedMap=value; } }
         private RidgeExploration? exploration;
@@ -1613,12 +1712,12 @@ namespace Crossing
         public bool Observed(int id) => (uint)id<Layout.SiteTotal && (ObservedSeams & (1UL<<id))!=0;
         private ReportRows<int> storedRemaining=Array.Empty<int>();
         public ReportRows<int> Remaining { get => storedRemaining; set { RequireWriter(); storedRemaining=value; } }
-        private int storedEventSerial;
-        public int EventSerial { get => storedEventSerial; set { RequireWriter(); storedEventSerial=value; } }
+        private long storedEventSerial;
+        public long EventSerial { get => storedEventSerial; set { RequireWriter(); storedEventSerial=value; } }
         // Suppress transient cues through this serial after sight narrows,
         // a replay cut, or expiration at either end of the live connection.
-        private int storedEffectsThrough;
-        public int EffectsThrough { get => storedEffectsThrough; set { RequireWriter(); storedEffectsThrough=value; } }
+        private long storedEffectsThrough;
+        public long EffectsThrough { get => storedEffectsThrough; set { RequireWriter(); storedEffectsThrough=value; } }
         private CampusReport storedHomeWorks;
         public CampusReport HomeWorks { get => storedHomeWorks; set { RequireWriter(); storedHomeWorks=value; } }
         private ReportRows<RidgeFeature> storedFeatures=Array.Empty<RidgeFeature>();
@@ -1995,7 +2094,7 @@ namespace Crossing
                 return pages==null ? array![i] : pages.At(i/Width,i%Width);
             }
 
-            internal void Stamp(int i,long serial,int since,int after)
+            internal void Stamp(int i,long serial,int since,long after)
             {
                 var row=Writer[i];
                 row.Sighting=serial;
@@ -2153,7 +2252,7 @@ namespace Crossing
 
         // Published contact arrays are read-only snapshots. Attach a consumer's
         // unread batch without mutating the frame seen by other readers.
-        public DuelView WithEvents(ReportRows<BattleEvent> events,int? effectsThrough=null)
+        public DuelView WithEvents(ReportRows<BattleEvent> events,long? effectsThrough=null)
         {
             var copy=(DuelView)MemberwiseClone();
             if(published && !events.Closed)

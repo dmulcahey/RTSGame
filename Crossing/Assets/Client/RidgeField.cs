@@ -580,7 +580,7 @@ namespace Crossing
 
         internal RidgeCombatMount? PatrolLeaf(Contact unit) => roles.PatrolLeaf(unit);
 
-        internal Vector3? SiteMuzzle(Contact unit, int serial, Vector3 aim) =>
+        internal Vector3? SiteMuzzle(Contact unit, long serial, Vector3 aim) =>
             industry.Muzzle(unit, serial, aim);
 
         // Only service a currently presented surface. A terminal event can
@@ -596,6 +596,14 @@ namespace Crossing
             if (!RidgeStats.Mobile(target.Kind)) return industry.DamagePoint(target);
             return roles.DamagePoint(view,target);
         }
+
+        // The flight report uses east, south, elevation. Both the discharge
+        // and the visible mount consume the same authorized launch direction.
+        internal static Vector3 PatrolBore(in BattleEvent shot) =>
+            new Vector3(shot.BoreX,shot.BoreZ,-shot.BoreY).normalized;
+
+        internal void PatrolLaunch(DuelView view,Contact unit,in BattleEvent shot) =>
+            roles.PatrolLaunch(view,unit,shot);
 
         internal Vector3 CombatPort(DuelView view, Contact unit, Vector3 ground, Vector3 aim) =>
             unit.Kind==Hull.Cutter ? fleet.Fire(view,unit,ground,aim,UnitTime)
@@ -1035,7 +1043,7 @@ namespace Crossing
         }
 
         private bool preserveLens;
-        internal void CutView(int through,bool preserve=false)
+        internal void CutView(long through,bool preserve=false)
         {
             RevokeInput();
             RidgeMetalHistory.Cut(Lens);

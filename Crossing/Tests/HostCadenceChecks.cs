@@ -240,7 +240,7 @@ namespace Crossing
             using var capture = Scenario.Record(reference, 10, 3);
             var clock = new HostCadence(Duel.Rate * budget);
             int seats = game.Solo ? 1 : game.SeatCount;
-            var through = new int[seats];
+            var through = new long[seats];
             var pending = new bool[seats];
             game.OrderChanged += result => { if ((uint)result.Seat < seats) pending[result.Seat] = true; };
             long now = 0, next = budget;
@@ -262,7 +262,7 @@ namespace Crossing
                 for (int seat = 0; seat < seats; seat++)
                 {
                     _ = reference.View(seat);
-                    int serial = game.WatchSerial(seat);
+                    long serial = game.WatchSerial(seat);
                     if (clock.CanWait(game, seat, now, i == 0) && serial == through[seat] && !pending[seat]) continue;
                     var report = game.View(seat);
                     Require(report.EventSerial == serial && report.Events.Length >= serial - through[seat],

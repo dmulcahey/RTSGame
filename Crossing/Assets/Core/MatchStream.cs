@@ -105,6 +105,12 @@ namespace Crossing
             return order;
         }
 
+        internal void Field(ref short value)
+        {
+            if (input != null) value = input.ReadInt16();
+            else output!.Write(value);
+        }
+
         internal void Field(ref int value)
         {
             if (input != null) value = input.ReadInt32();

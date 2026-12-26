@@ -78,11 +78,74 @@ namespace Crossing.Editor
                 "A listener cut left an occupied slot.");
         }
 
+        // The paid coastal opening in MatchLibraryChecks.LegalGuardTransit.
+        // Keep the eastern guard on hold and make the first impact lethal.
+        // An authorized contact can lie off centre without naming a shooter.
+        private static void WitnessedTransitLoss()
+        {
+            const int seed = 68231, west = 17, east = 16;
+            var map = RidgeMap.Generate(seed).WithFrontier(true,true).WithCoast().WithCapes();
+            var draft = RidgeConfig.Standard.ToArray();
+            int Index(string key) => Enumerable.Range(0, RidgeConfig.Count).Single(i => RidgeConfig.Setting(i).Key == key);
+            draft[Index("startAlloy")] = 310;
+            draft[Index("weatherTicks")] = 40 * Duel.Rate;
+            int health = Index("Patrol.hp"), damage = Index("Patrol.damage");
+            draft[health] = RidgeConfig.Setting(health).Min;
+            draft[damage] = RidgeConfig.Setting(damage).Max;
+            Check(RidgeConfig.TryCreate(draft, true, out var rules), "Invalid Transit loss preset.");
+            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, rules, survey: map,
+                combatRules: RidgeCombatRules.Transit, guardProjectileSpeed: Duel.GuardProjectileSpeed.Min);
+            using var journal = game.Record(snapshotEvery: 1, watch: true, seed: seed);
+            void Place(int seat, int id, int x, int y) =>
+                Check(game.Apply(seat, new Directive(Maneuver.FoundHome, id, x, y, flags: OrderFlags.Exact)),
+                    "Guard deployment refused " + id);
+            Place(0,5,-218950,-428000);
+            Place(1,east,-235150,-436900);
+            Place(0,15,-8600,-11000);
+            Place(0,west,-242550,-436900);
+            Check(game.Apply(0, new Directive(Maneuver.Commit, 1)) &&
+                  game.Apply(1, new Directive(Maneuver.Commit, 1)) &&
+                  game.Apply(1, new Directive(Maneuver.Stance, east, (int)FirePolicy.Hold)) &&
+                  game.Apply(0, new Directive(Maneuver.Stance, west, (int)FirePolicy.Hold)) &&
+                  game.Apply(0, new Directive(Maneuver.Attack, west, east)), "Guard exchange refused.");
+            int speed = game.GuardSpeedMmPerSecond;
+            int limit = 1 + (game.Config.Range(Hull.Patrol) * Duel.Rate + speed - 1) / speed;
+            while (game.Tick < limit && game.Winner < 0)
+            {
+                game.Step();
+                if (game.View(0).Wrecks.Any(w => w.Id == east)) break;
+            }
+            var tape = journal.Capture();
+            var previous = tape.Fork(game.Tick - 1);
+            var before = previous.View(0);
+            var now = tape.Fork(game.Tick).View(0);
+            var wreck = now.Wrecks.Single(w => w.Id == east && w.Kind == Hull.Patrol && w.Reusable);
+            var hit = now.Events.Single(e => e.Target == east && e.Lethal);
+            Check(hit.Phase == RidgeEventPhase.Impact && hit.Source == -1 && hit.LaunchSerial > 0 &&
+                  (hit.TX != wreck.X || hit.TY != wreck.Y), "Expected a linked off-centre loss.");
+            var cue = ListenerEvent.Hit(now, before, Array.FindIndex(now.Events.ToArray(), e => e.Serial == hit.Serial));
+            Check(cue.Allows(now) && cue.Kind(false) == 2 && !cue.Allows(now, true) &&
+                  RidgeIndustry.Witness(before, now, wreck).Paint == Side.FarShore,
+                  "The impact lost its loss cue or witnessed equipment, or replayed a launch.");
+
+            // Negative controls alter only disclosure, not the saved encounter.
+            bool Bare(DuelView? prior, DuelView view) => !RidgeIndustry.Witness(prior, view, wreck).Paint.HasValue;
+            Check(Bare(null, now) && Bare(previous.View(1), now) && Bare(before, now.WithEvents(Array.Empty<BattleEvent>())) &&
+                  Bare(before, now.WithEvents(now.Events, hit.Serial)), "A hidden or retired loss disclosed paint.");
+            var wrong = hit;
+            wrong.Target = west;
+            Check(Bare(before, now.WithEvents(new[] { wrong })), "A different target supplied the loss.");
+            wrong = hit;
+            wrong.LaunchSerial = 0;
+            Check(Bare(before, now.WithEvents(new[] { wrong })), "A redacted point bypassed the centre check.");
+        }
+
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
         public void SaturatedPrivateVolleyKeepsAuthorizedLosses()
         {
+            WitnessedTransitLoss();
             // Record a legal two-crossing fight. The northern patrols exchange
             // fire, then each southern escort kills the opposing front guard.
             // Test admission at event centres, independent of mesh ports or DSP.
@@ -110,7 +173,7 @@ namespace Crossing.Editor
             }
             var west = March(0, 2000);
             var east = March(1, -2000);
-            int through = 0;
+            long through = 0;
             while (game.Tick < 40 * Duel.Rate && game.Winner < 0)
             {
                 game.Step();
@@ -535,6 +598,15 @@ namespace Crossing.Editor
             // sounds and a missing listener must never substantiate combat.
             // Revisit if the source gate or offline render boundary changes.
             var slots = new WatchCombatAudio.Voice[RidgeEffects.VoicesPerClass];
+            // A combat receipt with zero low word is still a combat voice.
+            const long wide = 1L << 32;
+            var probe = new WatchCombatAudio.Pool();
+            var voice = new WatchCombatAudio.Voice();
+            probe.Bind(ref voice, 0, 0, 1, new BattleEvent { Serial = wide, Tick = 1, Source = 1, Target = 2, Damage = 1 });
+            voice.Playing = voice.Gated = true;
+            Check(voice.Serial == wide && voice.Concurrent, "Wide event misidentified as a site sound.");
+            probe.Release(ref voice);
+            Check(!voice.Concurrent && voice.Serial == 0, "Retired event kept its voice.");
             var signal = new[] { -.3f, .15f };
             stats.Observe(Array.Empty<float>(), slots, true);
             Check(stats.Result() == ("failed", "no-samples"), "Empty mixer credited.");

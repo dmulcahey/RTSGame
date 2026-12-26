@@ -22,10 +22,10 @@ namespace Crossing
             const int owner=0,masked=1,hidden=2;
             var host=units.First(u=>u.Kind==Hull.Base && u.Seat==owner);
             var source=units.First(u=>u.Kind==Hull.Worker && u.Seat==owner);
-            var start=(int[])shotSerial.Clone();
-            int full=audienceSerial;
+            var start=(long[])shotSerial.Clone();
+            long full=audienceSerial;
             var batch=new ImpactBatch(this);
-            int size=BattleEvent.HistoryLimit(layout.WorldScale);
+            int size=BattleEvent.HistoryLimit(layout.WorldScale,CombatRules);
             Reject(()=>batch.Begin(size+1,size),"Accepted an undersized event batch");
             batch.Begin(size,size);
             Impact Hit(int amount) => new Impact(new BattleEvent {
@@ -103,7 +103,7 @@ namespace Crossing
             for(int i=1;i<=3;i++)
                 BattleEvent.Retain(ring,new BattleEvent{Tick=i,Serial=i},2,2);
             var tail=new BattleEventBatch(owner,3,3,0,ring,0);
-            Expect(tail.Retired==1 && tail.Revoked==0 && tail.Events.Select(e=>e.Serial).SequenceEqual(new[]{2,3}),
+            Expect(tail.Retired==1 && tail.Revoked==0 && tail.Events.Select(e=>e.Serial).SequenceEqual(new long[]{2,3}),
                 "Lost prefix was not retired or wrap order changed");
             BattleEvent.Expire(ring,3+BattleEvent.RetentionTicks);
             var empty=new BattleEventBatch(owner,3+BattleEvent.RetentionTicks,3,0,ring,0);
@@ -146,7 +146,7 @@ namespace Crossing
                     "Wrapped event directory lost its head, middle or tail");
             }
             var wrapped=log.Snapshot();
-            Expect(wrapped.Select(e=>e.Serial).SequenceEqual(Enumerable.Range(serial-capacity+1,capacity)) &&
+            Expect(wrapped.Select(e=>e.Serial).SequenceEqual(Enumerable.Range(serial-capacity+1,capacity).Select(n=>(long)n)) &&
                 Enumerable.Range(0,capacity).All(i=>log[i].Serial==wrapped[i].Serial),
                 "Checkpoint iteration differed from a wrapped publication");
             BattleEvent.Expire(log,wrapped[0].Tick+BattleEvent.RetentionTicks);
@@ -161,7 +161,7 @@ namespace Crossing
             log.Enqueue(new BattleEvent{Serial=1,Source=-1},capacity);
             var totals=log.Work;
             Expect(log.Snapshot()[0].Source==-1 && cleared[0].Source==source.Id &&
-                old.Select(e=>e.Serial).SequenceEqual(Enumerable.Range(1,old.Length)) &&
+                old.Select(e=>e.Serial).SequenceEqual(Enumerable.Range(1,old.Length).Select(n=>(long)n)) &&
                 cursor.Events.Single().Serial==cursor.Through && surviving[^1].Serial==serial-1 &&
                 totals.Detached==0 && totals.References<totals.Rows && totals.Blocks<totals.Rows/2 &&
                 totals.Published>totals.Rows*width,"Held history changed or published rows were recopied");

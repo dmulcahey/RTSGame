@@ -162,19 +162,20 @@ namespace Crossing
     // an expired/evicted prefix as well as the explicit revocation fence.
     public readonly struct BattleEventBatch
     {
-        public readonly int Seat,Tick,Through,Retired,Revoked;
+        public readonly int Seat,Tick;
+        public readonly long Through,Retired,Revoked;
         public readonly ReportRows<BattleEvent> Events;
 
-        internal BattleEventBatch(int seat,int tick,int through,int revoked,BattleHistory history,int after)
+        internal BattleEventBatch(int seat,int tick,long through,long revoked,BattleHistory history,long after)
         {
-            if(through<history.Count || (uint)revoked>(uint)through ||
+            if(through<history.Count || (ulong)revoked>(ulong)through ||
                 history.Count!=0 && history[history.Count-1].Serial!=through)
                 throw new InvalidOperationException("Event cursor disagrees with its history.");
-            if((uint)after>(uint)through) throw new ArgumentOutOfRangeException(nameof(after));
+            if((ulong)after>(ulong)through) throw new ArgumentOutOfRangeException(nameof(after));
             Seat=seat; Tick=tick; Through=through; Revoked=revoked;
-            int prefix=through-history.Count;
+            long prefix=through-history.Count;
             Retired=Math.Max(revoked,prefix);
-            Events=history.Suffix(Math.Max(after,Retired)-prefix);
+            Events=history.Suffix(checked((int)(Math.Max(after,Retired)-prefix)));
         }
     }
 
@@ -182,12 +183,12 @@ namespace Crossing
     {
         // Read at a committed writer boundary. A cursor belongs to a single
         // match and seat. A lens switch or seek establishes a new fence.
-        public int EventsRetired(int seat) => Player(seat) ? retiredEffects[seat]
+        public long EventsRetired(int seat) => Player(seat) ? retiredEffects[seat]
             : throw new ArgumentOutOfRangeException(nameof(seat));
 
-        public BattleEventBatch EventsSince(int seat,int after)
+        public BattleEventBatch EventsSince(int seat,long after)
         {
-            int revoked=EventsRetired(seat);
+            long revoked=EventsRetired(seat);
             return new BattleEventBatch(seat,Tick,shotSerial[seat],revoked,recentShots[seat],after);
         }
 
@@ -197,11 +198,19 @@ namespace Crossing
         {
             internal readonly BattleEvent Fact;
             internal readonly int Targets,Sources,NeutralX,NeutralY;
+            private readonly int launchRow;
             internal Impact(BattleEvent fact,int targets,int sources,int x,int y)
-            { Fact=fact; Targets=targets; Sources=sources; NeutralX=x; NeutralY=y; }
+            { Fact=fact; Targets=targets; Sources=sources; NeutralX=x; NeutralY=y; launchRow=-1; }
+            internal Impact(BattleEvent fact,int viewers,int row)
+            { Fact=fact; Targets=Sources=viewers; NeutralX=NeutralY=0; launchRow=row; }
 
             internal void Publish(Duel game)
             {
+                if(launchRow>=0)
+                {
+                    game.PublishLaunch(Fact,Targets,launchRow);
+                    return;
+                }
                 game.AudienceEvent(Fact);
                 uint seats=(uint)Targets;
                 while(seats!=0)

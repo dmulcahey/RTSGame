@@ -52,7 +52,7 @@ Shader "Crossing/RidgeShroud"
             // Limit the wide lobe to keep narrow authorized openings legible.
             // A short taper approaches the solid bank on bare land.
             static const float ShoulderLimit = .78;
-            half2 Coverage(float2 uv, float surfaceY, float localView, float commandView)
+            half2 Coverage(float2 uv, float surfaceY, float localView, float commandView, bool surveyWater)
             {
                 float2 tile = uv*_SightGrid.xy;
                 float2 cell = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile,0).rg;
@@ -86,13 +86,17 @@ Shader "Crossing/RidgeShroud"
                     {
                         uint width, height;
                         _Sight.GetDimensions(width,height);
-                        float2 r = .88/float2(width,height);
+                        const float radius = .88;
+                        float2 r = radius/float2(width,height);
                         float2 s = float2(r.x,-r.y);
-                        float a = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile+r,0).g;
-                        float b = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile-r,0).g;
-                        float c = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile+s,0).g;
-                        float d = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile-s,0).g;
-                        float bank = a+b+c+d;
+                        float2 a = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile+r,0).rg;
+                        float2 b = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile-r,0).rg;
+                        float2 c = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile+s,0).rg;
+                        float2 d = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile-s,0).rg;
+                        float bank = a.g+b.g+c.g+d.g;
+                        float diagonal = max(max(a.g,b.g),max(c.g,d.g));
+                        float current = min(min(a.r,b.r),min(c.r,d.r));
+                        float contact = 0.;
                         float roll = max(shoulder.y/ShoulderLimit,smoothstep(.01,.40,.25*bank*strength));
                         float lift = min(.25*ShoulderLimit,(ShoulderLimit-shoulder.x)*roll);
                         // A corner contributes just one diagonal instead of
@@ -121,11 +125,13 @@ Shader "Crossing/RidgeShroud"
                                    * smoothstep(0.,.18,surfaceY-_WaterLevel);
                         UNITY_BRANCH if(bare>0.)
                         {
-                            float axis = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile+float2(r.x,0.),0).g;
-                            axis = max(axis,SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile-float2(r.x,0.),0).g);
-                            axis = max(axis,SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile+float2(0.,r.y),0).g);
-                            axis = max(axis,SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile-float2(0.,r.y),0).g);
-                            float rim = max(axis,max(max(a,b),max(c,d)));
+                            float2 east = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile+float2(r.x,0.),0).rg;
+                            float2 west = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile-float2(r.x,0.),0).rg;
+                            float2 north = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile+float2(0.,r.y),0).rg;
+                            float2 south = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile-float2(0.,r.y),0).rg;
+                            float axis = max(max(east.g,west.g),max(north.g,south.g));
+                            float rim = max(axis,diagonal);
+                            current = min(current,min(min(east.r,west.r),min(north.r,south.r)));
                             // Diagonals reach sqrt(2) times farther. Weight
                             // only their excess by inverse distance. Restore
                             // support as the centre enters the same cell.
@@ -135,8 +141,31 @@ Shader "Crossing/RidgeShroud"
                             float bend = smoothstep(.32,.60,tide);
                             float taper = smoothstep(.06-.045*bend,.88-.20*bend,rim+3.*cell.y);
                             lift = lerp(lift,1.-shoulder.x,.84*bare*taper);
+
+                            // A coarse bank can cover the foot of a visible tree.
+                            // Require a fully current centre. All eight nearest
+                            // cells must also be current (each weighs at least
+                            // .25). Fade across the remaining subcell margin.
+                            float interior = all(cell==0.) ? smoothstep(radius,1.,current) : 0.;
+                            float dry = smoothstep(.18,.36,min(grade,surfaceY)-_WaterLevel);
+                            // Only the overlap of current and unknown in the
+                            // broad footprint contributes. Subtract the same
+                            // amount from both channels to preserve memory.
+                            float overlap = 2.*(1.-wide.x)*min(wide.x,wide.y);
+                            contact = land*bare*dry*interior*overlap*min(shoulder.x,shoulder.y);
                         }
                         fringe = land*(1.-required.x)*smoothstep(0.,.01,shoulder.y)*lift;
+                        shoulder -= contact;
+                    }
+                    // The public water plane has no raised silhouette. Share
+                    // the remaining transmission with the outer mist as the
+                    // broad footprint approaches a half-unknown shoreline.
+                    // Add equally to both channels to preserve memory.
+                    if (surveyWater)
+                    {
+                        float seaBank = smoothstep(0.,.5,wide.y*strength);
+                        float seaLift = localView*(1.-required.x)*(1.-shoulder.x)*shoulder.y*seaBank;
+                        fringe = max(fringe,seaLift);
                     }
                     shoulder *= 1.-localView*raised*(1.-required.x);
                 }
@@ -171,6 +200,7 @@ Shader "Crossing/RidgeShroud"
                 // Stop only submerged rays crossing the public survey. A
                 // closer bank, vessel or bridge still wins its depth test.
                 float3 eye = GetCameraPositionWS();
+                bool surveyWater = false;
                 if (eye.y > _WaterLevel && world.y < _WaterLevel)
                 {
                     float along = (eye.y - _WaterLevel) / (eye.y - world.y);
@@ -178,6 +208,7 @@ Shader "Crossing/RidgeShroud"
                     if (all(onWater.xz >= _Survey.xy) && all(onWater.xz <= _Survey.xy+_Survey.zw))
                     {
                         world = onWater;
+                        surveyWater = true;
                         farPlane = false;
                     }
                 }
@@ -198,7 +229,7 @@ Shader "Crossing/RidgeShroud"
                 float depth = dot(world-eye,ray);
                 float localView=smoothstep(0.,2.,-edge)*(1.-smoothstep(68.,108.,depth));
                 half2 cover=backdrop ? half2(0,0) :
-                    max(Coverage(p/_Survey.zw,world.y,localView,commandView),smoothstep(0.,12.,edge));
+                    max(Coverage(p/_Survey.zw,world.y,localView,commandView,surveyWater),smoothstep(0.,12.,edge));
                 half level=1.-smoothstep(.015,.365,abs(ray.y));
                 // An observed distant roof still has air between it and the
                 // eye. Keep the near field and steep command rays clear.

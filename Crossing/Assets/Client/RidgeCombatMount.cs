@@ -62,7 +62,8 @@ namespace Crossing
         private Quaternion firingTurn;
         private float shotTime = float.NegativeInfinity;
         private int load = -1;
-        private bool second, tubeSeated;
+        private bool second, tubeSeated, worldBore;
+        private const float RecoilSeconds = .16f;
 
 
         // Fixed rig anchor. The native kits and their socket transforms are
@@ -189,7 +190,9 @@ namespace Crossing
             Vector3 station=seatOffset;
             if(scaled && firing)
             {
-                turn=firingTurn;
+                // The launch axis is a world direction. Keep the bearing
+                // seated as the hull turns and the deck pitches under it.
+                turn=worldBore ? Quaternion.LookRotation(deck.InverseTransformDirection(eventAim)) : firingTurn;
                 station+=pivot-turn*pivot;
             }
             else
@@ -217,14 +220,27 @@ namespace Crossing
             tubeSeated = !firing;
         }
 
+        private static float Stroke(float t) => .014f * (4*t*(1-t));
+
+        // The flight owns its original world point. Traversal and recoil
+        // stay on this visible deck, even when playback interpolates behind.
+        internal void PatrolLaunch(Vector3 bore,float seconds,float age)
+        {
+            if (age<0 || age>=RecoilSeconds || bore==Vector3.zero) return;
+            worldBore=true;
+            eventAim=bore;
+            shotTime=seconds-age;
+            Point(bore,Stroke(age/RecoilSeconds),true);
+        }
+
         internal void Track(Vector3 position, Vector3 aim, int rounds, float seconds)
         {
             chassis = position;
             // Replay only the short response to an already authorized exposure.
             // A simulation pause freezes the movement. Roster loss resets it.
-            float t = (seconds - shotTime) / .16f;
+            float t = (seconds - shotTime) / RecoilSeconds;
             bool kick = t >= 0 && t < 1;
-            float slide = kick ? .014f * (4*t*(1-t)) : 0;
+            float slide = kick ? Stroke(t) : 0;
             Point(kick ? eventAim : aim,slide,kick);
             if (reel == null || load == rounds) return;
             load = rounds;
@@ -236,6 +252,7 @@ namespace Crossing
         // ground point even if the visible body has since taken another step.
         internal Vector3 Fire(Vector3 ground, Vector3 aim, float seconds)
         {
+            worldBore = false;
             eventAim = aim;
             shotTime = seconds;
             Transform port = second && portB != null ? portB : muzzle;
@@ -266,6 +283,7 @@ namespace Crossing
         {
             shotTime = float.NegativeInfinity;
             eventAim = Vector3.zero;
+            worldBore = false;
             second = false;
             tubeSeated = false;
         }

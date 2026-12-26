@@ -26,16 +26,23 @@ namespace Crossing
             if (args.Length >= 6 && !RidgeConfig.TryParse(args[5], out config)) return 2;
 
             RidgeMap? board=null;
-            if(args.Length==7)
+            if(args.Length>=7)
             {
                 if(!RidgeMap.TryBlueprint(args[6],out var specified) || specified.CoverCount!=config.CoverCount) return 2;
                 board=specified;
+            }
+            int? guardSpeed=null;
+            if (args.Length==8)
+            {
+                if (!DuelSession.ReadTransit(bot,board,args[7],out int speed)) return 2;
+                guardSpeed=speed;
             }
             using var listener = new TcpListener(address, port);
             var players = new List<Peer>(RidgeCapacity.PairedSeats);
             try
             {
                 using var owner = HostLibrary.Open(bot, freeSpace);
+                if (guardSpeed.HasValue && owner?.Restored != null) return 2;
                 listener.Start(8);
                 Console.WriteLine("READY " + ((IPEndPoint)listener.LocalEndpoint).Port);
                 Console.Out.Flush();
@@ -58,7 +65,9 @@ namespace Crossing
                     int Draw(int bank) => survey.StartBasin(bank, RandomNumberGenerator.GetInt32(survey.Slots(bank)),
                         RandomNumberGenerator.GetInt32(RidgeMap.StartsPerBank * 2));
                     int starts = Draw(0) + RidgeMap.StartsPerBank * Draw(1);
-                    game = new Duel(Arena.Ridge, first, other, config, bot, survey, starts, worldScale:true);
+                    game = new Duel(Arena.Ridge, first, other, config, bot, survey, starts, worldScale:true,
+                        combatRules:guardSpeed.HasValue ? RidgeCombatRules.Transit : RidgeCombatRules.Original,
+                        guardProjectileSpeed:guardSpeed);
                 }
                 // Only the public paired lobby assigns seats by invitation order.
                 using var peers = new MatchPeers(game);
@@ -349,7 +358,7 @@ namespace Crossing
                 else views.Fail(DuelTransport.OrderFailure);
             }
 
-            public void Resume(int serial) => views.Resume(serial);
+            public void Resume(long serial) => views.Resume(serial);
 
             public Peer(TcpClient client)
             {
@@ -537,9 +546,11 @@ namespace Crossing
             private readonly Queue<(BattleEvent Event, long At)> pending = new Queue<(BattleEvent, long)>();
             private readonly Queue<(long Sequence, RidgeOrderResult Result)> outcomes =
                 new Queue<(long, RidgeOrderResult)>();
-            private int queuedSerial, sentSerial, eventTick, expired;
+            private long queuedSerial, sentSerial, expired, revoked;
+            private int eventTick;
             private long queuedOrders, sentOrders, queuedGeneration, releasedGeneration, lastSource;
-            private int viewer = -1, active, revoked;
+            private int viewer = -1, active, speed;
+            private RidgeCombatRules combatRules;
             private bool deferred, completed;
             private volatile byte failed;
             private Task? pump;
@@ -588,10 +599,11 @@ namespace Crossing
                 pump = WriteViews(stream, gzip, policy);
 
             internal bool CanDefer(Duel game, int seat) =>
+                game.CombatRules == combatRules && game.GuardSpeedMmPerSecond == speed &&
                 active == game.ActiveMask && revoked == game.EventsRetired(seat) &&
                 CanDefer(game.WatchSerial(seat));
 
-            internal bool CanDefer(int serial)
+            internal bool CanDefer(long serial)
             {
                 lock (pending)
                     return !deferred && failed == 0 && Failure.Length == 0 && serial == queuedSerial &&
@@ -603,7 +615,7 @@ namespace Crossing
                 get { lock (pending) return !completed && failed == 0 && outcomes.Count < DuelOrders.OutcomeLimit - DuelOrders.TransitionReserve; }
             }
 
-            public void Resume(int serial)
+            public void Resume(long serial)
             {
                 lock (pending) queuedSerial = sentSerial = serial;
             }
@@ -641,8 +653,9 @@ namespace Crossing
             internal bool Request(Duel game, int seat, out bool due)
             {
                 due = false;
-                if (!game.Player(seat) || viewer >= 0 && seat != viewer) return Fail(DuelWire.EventFailure);
-                int serial = game.WatchSerial(seat), retired = game.EventsRetired(seat);
+                if (!game.Player(seat) || viewer >= 0 && (seat != viewer || game.CombatRules != combatRules ||
+                    game.GuardSpeedMmPerSecond != speed)) return Fail(DuelWire.EventFailure);
+                long serial = game.WatchSerial(seat), retired = game.EventsRetired(seat);
                 if (serial < queuedSerial || retired < revoked) return Fail(DuelWire.EventFailure);
                 // Sample outside the writer lock. The simulation owns
                 // queuedSerial, and the pump only advances sentSerial.
@@ -654,12 +667,14 @@ namespace Crossing
                     if (changed && (batch.Seat != seat || batch.Tick != game.Tick || batch.Through != serial ||
                         batch.Revoked != retired || batch.Retired < retired || batch.Retired > serial ||
                         !Append(batch.Tick, serial, batch.Retired > queuedSerial ? batch.Retired : retired,
-                            batch.Events, Stopwatch.GetTimestamp())))
+                            batch.Events, Stopwatch.GetTimestamp(), game.ScaledMatch, game.CombatRules)))
                         return Fail(DuelWire.EventFailure);
                     // Fixed roster grants shrink with the active mask. Retire
                     // at demand, even when a slow reader defers the new view.
                     if (viewer >= 0 && (active != game.ActiveMask || revoked != retired)) RetireGrant();
                     viewer = seat;
+                    combatRules = game.CombatRules;
+                    speed = game.GuardSpeedMmPerSecond;
                     active = game.ActiveMask;
                     revoked = retired;
                     // Keep the demand live across skipped or failed preparation.
@@ -681,13 +696,17 @@ namespace Crossing
                         source == 0 && lastSource != 0) return false;
                     if (view != null)
                     {
-                        if (view.PublicAudience || viewer >= 0 && view.Seat != viewer ||
+                        if (view.PublicAudience || viewer >= 0 && (view.Seat != viewer ||
+                            view.CombatRules != combatRules || view.GuardSpeedMmPerSecond != speed) ||
                             view.EffectsThrough < revoked ||
-                            !Append(view.Tick, view.EventSerial, view.EffectsThrough, view.Events, now))
+                            !Append(view.Tick, view.EventSerial, view.EffectsThrough, view.Events, now,
+                                view.Layout.WorldScale, view.CombatRules))
                             return Fail(DuelWire.EventFailure);
                         if (granted?.Changed(view) == true) RetireGrant();
                         granted = new DuelTransport.Audience(view);
                         viewer = view.Seat;
+                        combatRules = view.CombatRules;
+                        speed = view.GuardSpeedMmPerSecond;
                         active = view.ActiveMask;
                         revoked = view.EffectsThrough;
                         queuedGeneration++;
@@ -699,9 +718,12 @@ namespace Crossing
                 }
             }
 
-            private bool Append(int tick, int through, int cut, ReportRows<BattleEvent> events, long now)
+            private bool Append(int tick, long through, long cut, ReportRows<BattleEvent> events, long now,
+                bool scaled, RidgeCombatRules rules)
             {
-                if (through < queuedSerial || cut < 0 || cut > through || events.Length > BattleEvent.Limit ||
+                // Legacy synthetic pressure batches may span more than a small map's local history.
+                int limit = rules == RidgeCombatRules.Transit ? BattleEvent.HistoryLimit(scaled, rules) : BattleEvent.Limit;
+                if (through < queuedSerial || cut < 0 || cut > through || events.Length > limit ||
                     (events.Length != 0 && events[^1].Serial != through)) return false;
                 // A lost sight grant retires cues even if this peer skipped the
                 // report containing them. Do not shorten our own backlog just
@@ -712,14 +734,16 @@ namespace Crossing
                     queuedSerial = Math.Max(queuedSerial, expired);
                     while (pending.Count != 0 && pending.Peek().Event.Serial <= expired) pending.Dequeue();
                 }
-                int first = events.Length - (through - queuedSerial);
-                if (first < 0) return false;
+                long due = through - queuedSerial;
+                if (due > events.Length) return false;
+                int first = events.Length - (int)due;
+                int backlog = BattleEvent.NetworkLimit(rules);
                 for (int i = first; i < events.Length; i++)
                 {
                     var e = events[i];
                     if (e.Serial != queuedSerial + 1 || e.Tick < eventTick || e.Tick > tick ||
                         tick - e.Tick >= BattleEvent.NetworkTicks) return false;
-                    if (pending.Count == BattleEvent.Backlog) expired = pending.Dequeue().Event.Serial;
+                    if (pending.Count == backlog) expired = pending.Dequeue().Event.Serial;
                     pending.Enqueue((e, now));
                     queuedSerial = e.Serial;
                     eventTick = e.Tick;
@@ -746,13 +770,13 @@ namespace Crossing
                         return null;
                     }
                     selected = SentFrames + 1;
-                    int serial = view.EventSerial;
-                    int cut = Math.Min(serial, expired);
-                    int count = serial - Math.Max(sentSerial,cut);
+                    long serial = view.EventSerial;
+                    long cut = Math.Min(serial, expired);
+                    long count = serial - Math.Max(sentSerial,cut);
                     long orders = through - sentOrders;
-                    if ((uint)count > pending.Count || orders < 0 || orders > outcomes.Count)
+                    if (count < 0 || count > pending.Count || orders < 0 || orders > outcomes.Count)
                         throw new InvalidDataException();
-                    events = count == 0 ? Array.Empty<BattleEvent>() : new BattleEvent[count];
+                    events = count == 0 ? Array.Empty<BattleEvent>() : new BattleEvent[(int)count];
                     decisions = orders == 0 ? Array.Empty<(long, RidgeOrderResult)>() :
                         new (long, RidgeOrderResult)[orders];
                     int i = 0;

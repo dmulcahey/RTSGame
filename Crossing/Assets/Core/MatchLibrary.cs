@@ -27,6 +27,8 @@ namespace Crossing
         public bool Solo { get; }
         public int SeatCount { get; }
         public bool Paired { get; }
+        public RidgeCombatRules CombatRules { get; }
+        public int GuardSpeedMmPerSecond { get; }
         // Every eligible recording supports the seat reports. Only a
         // recorder with audience history can supply the combined view.
         public bool CanWatch => Error.Length == 0;
@@ -43,7 +45,8 @@ namespace Crossing
         }
 
         internal MatchEntry(string id, string title, DateTime created, string board, Side west,
-            int start, int end, int winner, bool solo, bool audience, IReadOnlyList<PlanRow>? draft, int seats, bool paired)
+            int start, int end, int winner, bool solo, bool audience, IReadOnlyList<PlanRow>? draft, int seats, bool paired,
+            RidgeCombatRules combat,int speed)
         {
             MatchStream.Check(west is Side.Custodians or Side.FarShore && start >= 0 && end >= start &&
                 seats >= RidgeCapacity.PairedSeats && seats <= RidgeCapacity.Participants &&
@@ -61,6 +64,8 @@ namespace Crossing
             Solo = solo;
             SeatCount = seats;
             Paired = paired;
+            CombatRules=combat;
+            GuardSpeedMmPerSecond=speed;
             CanWatchAll = audience;
             if (draft != null && draft.Count>0)
             {
@@ -139,7 +144,8 @@ namespace Crossing
                     row.Orders.All(d => DirectiveCodec.ValidExtension(d,match.WorldScale))),
                     "Save the plan on its original paused rules.");
             return new MatchEntry(id, title, created, end.BoardCode, end.West, match.StartTick, match.EndTick,
-                end.Winner, end.Solo, end.CanWatch, draft, end.SeatCount, end.Participants.Paired);
+                end.Winner, end.Solo, end.CanWatch, draft, end.SeatCount, end.Participants.Paired,
+                end.CombatRules,end.GuardSpeedMmPerSecond);
         }
 
         private static byte[] Header(MatchEntry entry, RecordedMatch.ArchiveBuffer body, RecordedMatch match)
@@ -157,6 +163,7 @@ namespace Crossing
             writer.Write(Duel.Rate);
             var io = new MatchStream(writer);
             if (Duel.HasPhysical(match.StateVersion)) io.Physical(match.Scale);
+            if(match.CombatRules==RidgeCombatRules.Transit) Duel.TransitProfile(io,match.Scale,match.GuardSpeedMmPerSecond);
             if (!entry.Paired) writer.Write(entry.SeatCount);
             writer.Write(new Guid(entry.Id).ToByteArray());
             writer.Write(entry.CreatedUtc.Ticks);
@@ -343,11 +350,11 @@ namespace Crossing
             if (!ValidTitle(title)) throw new ArgumentException("Choose a short, single-line match title.", nameof(title));
             // Describe seeks from the last checkpoint. Check the same headers
             // the file reader will require before writing an in-memory match.
-            RidgeDeployment? opening = null;
+            Duel.CheckpointIdentity opening=default;
             foreach (var mark in match.Marks)
                 if (mark.State != null)
-                    MatchStream.Check(Duel.InspectCheckpoint(mark.State, scale, null, opening, out opening, out var combat) == match.StateVersion &&
-                    combat==match.CombatRules,
+                    MatchStream.Check(Duel.InspectCheckpoint(mark.State,scale,null,ref opening)==match.StateVersion &&
+                        opening.Combat==match.CombatRules && opening.Speed==match.GuardSpeedMmPerSecond,
                         "Incompatible checkpoint in match.");
             var entry = Describe(Guid.NewGuid().ToString("N"), title, DateTime.UtcNow, match, draft);
             using var body=match.Compress();
@@ -379,7 +386,7 @@ namespace Crossing
             return header;
         }
 
-        private MatchEntry ReadHeader(BinaryReader file, string id, out int length, out byte[] digest, out int archive, out RidgeCombatRules combat)
+        private MatchEntry ReadHeader(BinaryReader file, string id, out int length, out byte[] digest, out int archive)
         {
             using var data = new BinaryReader(new MemoryStream(SummaryBytes(file), false));
             MatchStream.Check(data.ReadInt32() == Magic, "Unknown match library format.");
@@ -387,12 +394,13 @@ namespace Crossing
             int revision = data.ReadInt32();
             archive = data.ReadInt32();
             int state = RecordedMatch.ArchiveState(archive, scale);
-            combat=Duel.ReadCombatRules(data.ReadInt32(),state);
+            var combat=Duel.ReadCombatRules(data.ReadInt32(),state);
             MatchStream.Check(revision == RecordedMatch.GameRevision && data.ReadInt32() == state &&
                 data.ReadInt32() == RidgeConfig.Version && data.ReadInt32() == RidgeMap.Version &&
                 data.ReadInt32() == Duel.Rate, "Incompatible match. Open with its original game version.");
             var io = new MatchStream(data);
             if (Duel.HasPhysical(state)) io.Physical(scale);
+            int speed=combat==RidgeCombatRules.Transit ? Duel.TransitProfile(io,scale) : 0;
             bool paired = state != Duel.RosterStateFormat;
             int seats = paired ? RidgeCapacity.PairedSeats : io.Count(0, RidgeCapacity.Participants);
             MatchStream.Check(data.ReadBytes(16).SequenceEqual(new Guid(id).ToByteArray()), "Incorrect match identifier.");
@@ -412,7 +420,7 @@ namespace Crossing
             catch (DecoderFallbackException e) { throw new InvalidDataException("Invalid match title encoding.", e); }
             MatchStream.Check(ValidTitle(title), "Invalid match title.");
             return new MatchEntry(id, title, new DateTime(ticks, DateTimeKind.Utc), board, west, start, end, winner,
-                solo, audience, draft, seats, paired);
+                solo, audience, draft, seats, paired,combat,speed);
         }
 
         private static BinaryReader Open(string path)
@@ -432,7 +440,7 @@ namespace Crossing
                 try
                 {
                     using var reader = Open(path);
-                    entries.Add(ReadHeader(reader, id, out _, out _, out _, out _));
+                    entries.Add(ReadHeader(reader, id, out _, out _, out _));
                 }
                 catch (InvalidDataException e) { entries.Add(new MatchEntry(id, e.Message)); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
@@ -451,12 +459,13 @@ namespace Crossing
 
         private RecordedMatch Read(BinaryReader file, string id)
         {
-            var entry = ReadHeader(file, id, out int length, out byte[] digest, out int archive, out var combat);
+            var entry = ReadHeader(file, id, out int length, out byte[] digest, out int archive);
             byte[] body = file.ReadBytes(length);
             MatchStream.Check(body.Length == length && file.BaseStream.Position == file.BaseStream.Length &&
                 MatchRecording.Fingerprint(body).SequenceEqual(digest), "Damaged saved match.");
             var match = RecordedMatch.Decode(body, scale);
-            MatchStream.Check(match.SourceVersion == archive && match.CombatRules==combat, "Match summary disagrees with its recording format.");
+            MatchStream.Check(match.SourceVersion==archive && match.CombatRules==entry.CombatRules &&
+                match.GuardSpeedMmPerSecond==entry.GuardSpeedMmPerSecond,"Match summary disagrees with its recording format.");
             var actual = Describe(id, entry.Title, entry.CreatedUtc, match, entry.Draft);
             MatchStream.Check(entry.StartTick == actual.StartTick && entry.EndTick == actual.EndTick &&
                 entry.Winner == actual.Winner && entry.Solo == actual.Solo && entry.CanWatchAll == actual.CanWatchAll &&

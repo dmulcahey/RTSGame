@@ -220,8 +220,9 @@ namespace Crossing
         private static void ActiveHistoryPacket(DuelView view)
         {
             var worker = view.Units.First(c => c.Kind == Hull.Worker);
-            view.EventSerial = BattleEvent.HistoryLimit(true);
-            view.Events = Enumerable.Range(1,view.EventSerial).Select(s => new BattleEvent {
+            int size=BattleEvent.HistoryLimit(true,view.CombatRules);
+            view.EventSerial = size;
+            view.Events = Enumerable.Range(1,size).Select(s => new BattleEvent {
                 Serial=s, Tick=view.Tick, Source=-1, Target=worker.Id, Damage=1,
                 X=worker.X, TX=worker.X, Y=worker.Y, TY=worker.Y
             }).ToArray();

@@ -192,6 +192,8 @@ namespace Crossing.Editor
                     using var parts=new RidgeRigParts();
                     var paint=Resources.Load<Material>("Valley/RidgeWorks");
                     var weapon=new RidgeCombatMount(deck,Hull.Patrol,side,paint,paint,fitting,parts);
+                    var head=deck.GetChild(0);
+                    var muzzle=head.Find(side==Side.Custodians ? "Sliding tube/Muzzle" : "Muzzle");
                     foreach (var face in new[]{(x:0,y:-1),(x:3,y:4)})
                     foreach (int z in new[]{0,1800})
                     {
@@ -209,6 +211,25 @@ namespace Crossing.Editor
                         // Sub-mm seat and port rounding, integer world position
                         // and the angular change induced at this range.
                         Assert.Less((live*1000-expected).magnitude,3f,side+" mounted port");
+                        // Stage only a direction from the authoritative line.
+                        // Neither the launch point nor an actor is an aim target.
+                        var direction=(aim-expected*.001f).normalized;
+                        short Encode(float v) => (short)Mathf.RoundToInt(v*short.MaxValue);
+                        var shot=new BattleEvent { Phase=RidgeEventPhase.Launch, Source=1, Target=-1,
+                            Serial=1, LaunchSerial=1, BoreX=Encode(direction.x), BoreY=Encode(-direction.z),
+                            BoreZ=Encode(direction.y) };
+                        var bore=RidgeField.PatrolBore(shot);
+                        weapon.PatrolLaunch(bore,1,0);
+                        Assert.Less((head.forward-direction).magnitude,.00004f,side+" launch axis");
+                        Assert.Less((muzzle.position*1000-expected).magnitude,3f,side+" launch port");
+                        var rest=muzzle.position;
+                        weapon.Track(Vector3.zero,-aim,0,1.0625f);
+                        var kick=rest-muzzle.position;
+                        Assert.Greater(Vector3.Dot(kick,bore),0,side+" recoil");
+                        Assert.Less(Vector3.Cross(kick,bore).magnitude,.00001f,side+" recoil transverse");
+                        deck.SetPositionAndRotation(Vector3.left,Quaternion.Euler(5,-31,3));
+                        weapon.Track(Vector3.left,-aim,0,1.125f);
+                        Assert.Less((head.forward-direction).magnitude,.00004f,side+" moving launch axis");
                         // LastPort has no heading input. Check it in its
                         // declared neutral frame, without synthesizing a pose.
                         if (face.x!=0) continue;
@@ -220,6 +241,64 @@ namespace Crossing.Editor
             }
         }
 
+        // Deliberately staged reports. No target exists. Reacquiring the same
+        // source ID or receiving a delayed packet must not restart the stroke.
+        private static void DisclosedGuardLaunch()
+        {
+            var root=new GameObject("Launch sighting");
+            int clock=Shader.PropertyToID("_FieldTime");
+            float saved=Shader.GetGlobalFloat(clock);
+            try
+            {
+                using var roles=new RidgeRoles(root.transform);
+                var groups=new RidgeMotion.ReportGroups();
+                var roster=RidgeRoster.Pair(Side.Custodians,Side.FarShore,false);
+                const int tick=90;
+                DuelView Show(long sight,long after)
+                {
+                    var unit=new Contact { Id=7, Kind=Hull.Patrol, WorldScale=true, Health=1, Maximum=1,
+                        Sighting=sight, SeenAfter=after };
+                    var view=new DuelView { Tick=tick, Seat=0, Layout=RidgeMap.Reference, Map=Arena.Ridge,
+                        CombatRules=RidgeCombatRules.Transit, EventSerial=3, Units=new[]{unit} }.WithRoster(roster);
+                    roles.Begin(view,groups);
+                    roles.Add(unit,Side.Custodians,Vector3.zero,Quaternion.identity,0,0);
+                    roles.Draw();
+                    return view;
+                }
+                Shader.SetGlobalFloat(clock,tick/(float)Duel.Rate);
+                var first=Show(1,0);
+                var tube=Array.Find(root.GetComponentsInChildren<Transform>(),p=>p.name=="Sliding tube")!;
+                var rest=tube.localPosition;
+                var shot=new BattleEvent { Phase=RidgeEventPhase.Launch, Source=7, Target=-1,
+                    Tick=tick-1, Serial=2, LaunchSerial=2, BoreX=short.MaxValue };
+                roles.PatrolLaunch(first,first.Units[0],shot);
+                Assert.Less((tube.forward-Vector3.right).magnitude,.00001f);
+                Assert.Less(tube.localPosition.z,rest.z,"coalesced launch began at zero age");
+                var replacement=Show(2,2);
+                var held=tube.localToWorldMatrix;
+                Assert.AreEqual(rest,tube.localPosition);
+                roles.PatrolLaunch(first,first.Units[0],shot);
+                roles.PatrolLaunch(replacement,replacement.Units[0],shot);
+                Assert.AreEqual(held,tube.localToWorldMatrix,"reacquired prior launch");
+                shot.Serial=shot.LaunchSerial=3;
+                shot.Tick=tick-Duel.Rate;
+                roles.PatrolLaunch(replacement,replacement.Units[0],shot);
+                Assert.AreEqual(held,tube.localToWorldMatrix,"expired recoil");
+                shot.Tick=tick;
+                shot.Source=-1;
+                roles.PatrolLaunch(replacement,replacement.Units[0],shot);
+                Assert.AreEqual(held,tube.localToWorldMatrix,"hidden source");
+                shot.Source=7;
+                roles.PatrolLaunch(replacement,replacement.Units[0],shot);
+                Assert.Less((tube.forward-Vector3.right).magnitude,.00001f,"current launch");
+            }
+            finally
+            {
+                Shader.SetGlobalFloat(clock,saved);
+                RidgeRoles.DestroyOwned(root);
+            }
+        }
+
         // Replay the previous two writes on a sibling with the same parent.
         // The firing solution stays owned by the mount. Exercise both a
         // traversing head and a partially recoiled one with a moving origin.
@@ -227,6 +306,7 @@ namespace Crossing.Editor
         public void CombinedHeadMatchesSeparateWrites()
         {
             NeutralPatrolBores();
+            DisclosedGuardLaunch();
             foreach (Side side in new[] { Side.Custodians,Side.FarShore })
             foreach (Hull kind in new[] { Hull.Heavy,Hull.Patrol })
             foreach (bool scaled in new[] { true,false })

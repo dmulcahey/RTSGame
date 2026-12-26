@@ -502,8 +502,8 @@ namespace Crossing
         internal sealed class Lens
         {
             private int? current;
-            private int through;
-            private int[]? cut;
+            private long through;
+            private long[]? cut;
 
             internal void Invalidate() { current=null; cut=null; }
 
@@ -512,7 +512,7 @@ namespace Crossing
                 // The desk may advance before drawing its first post-seek
                 // frame. Keep all events since the requested position.
                 current = null;
-                cut = new int[match.SeatCount+1];
+                cut = new long[match.SeatCount+1];
                 for (int pov=All;pov<match.SeatCount;++pov)
                     cut[pov+1] = match.WatchSerial(pov);
                 match.BeginWatchSightings();
@@ -546,13 +546,13 @@ namespace Crossing
         // Only the local observer has a report backlog. The regular view is
         // still bounded by the existing packet format and wire limits.
         private BattleHistory[]? audience;
-        private int audienceSerial;
+        private long audienceSerial;
         // A seat can be read for the first time after several playback
         // steps. Track disclosed endpoints from the seek fence without
         // constructing reports or attributing pre-seek events to them.
         internal void BeginWatchSightings() => PrepareKnowledge();
 
-        internal int WatchSerial(int pov)
+        internal long WatchSerial(int pov)
         {
             RidgeWatch.Index(pov,SeatCount);
             return pov==RidgeWatch.All ? audienceSerial : shotSerial[pov];
@@ -582,7 +582,7 @@ namespace Crossing
             Probe.Event(pov,item);
 #endif
             int window = BattleEvent.ObserverWindow(layout.WorldScale, Config, Participants);
-            BattleEvent.Retain(log, item, window, BattleEvent.Backlog);
+            BattleEvent.Retain(log, item, window, BattleEvent.NetworkLimit(CombatRules));
         }
 
         private void AudienceEvent(BattleEvent item)
@@ -593,6 +593,7 @@ namespace Crossing
 #endif
             item.Tick=Tick;
             item.Serial=checked(audienceSerial+1);
+            if(item.Phase==RidgeEventPhase.Launch) item.LaunchSerial=item.Serial;
             WatchRecord(RidgeWatch.All,item);
             audienceSerial=item.Serial;
         }

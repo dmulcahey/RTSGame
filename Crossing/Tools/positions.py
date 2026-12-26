@@ -337,7 +337,7 @@ def issue_opening(note, steps):
     seat, tick, applied = note['viewer'], note['tick'], note['applied']
     _, maximum = stops.participant_limits()
     require(stops.integers(note, ('version','viewer','tick','applied','inputs','inspected','checkpoint'))
-            and stops.integers(note, ('stock','rare','revision','eventSerial','seed'))
+            and stops.integers(note, ('stock','rare','revision','seed')) and stops.event_serial(note.get('eventSerial'))
             and note['version'] == 1 and 0 <= seat < maximum and 0 <= note['inputs'] <= applied
             and type(note['paused']) is bool and type(note['hasSeed']) is bool
             and 0 <= note['checkpoint'] <= tick and type(note['replay']) is bool

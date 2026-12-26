@@ -562,7 +562,8 @@ internal static partial class NetworkChecks
         BadSighting(1,-1,0);
         BadSighting(1,returned.Tick+1,0);
         BadSighting(1,0,-1);
-        BadSighting(1,0,returned.EventSerial+1);
+        // This fixture patches the Original report's Int32 sighting fence.
+        BadSighting(1,0,checked((int)returned.EventSerial+1));
         Require(Actor(Receive(reader,valid,initial),scout).SameSighting(Actor(returned,scout)),
             "valid sighting failed after rejected reports");
         Console.WriteLine("PASS paused scout loss and reacquisition across skipped observation and raw or compressed delivery");

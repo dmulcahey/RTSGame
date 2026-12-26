@@ -44,7 +44,7 @@ namespace Crossing
             Require(Repairs(cut[0])==1 && cut[owner+1].Events.Single(e=>e.Repaired>0).Repaired==1 &&
                 cut.Skip(1).Take(owner).All(report=>Repairs(report)==0),"Service crossed a private audience");
             var lens=new RidgeWatch.Lens();
-            int original=cut[owner+1].EffectsThrough;
+            long original=cut[owner+1].EffectsThrough;
             var displayed=lens.Cut(cut[owner+1],owner);
             Require(displayed.EffectsThrough==cut[owner+1].EventSerial &&
                 cut[owner+1].EffectsThrough==original,"A perspective cut mutated a held publication");

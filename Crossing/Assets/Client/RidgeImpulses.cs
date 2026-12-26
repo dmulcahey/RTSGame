@@ -83,6 +83,7 @@ namespace Crossing
             internal Vector2 TraceSpan(float metres) =>
                 new(metres * ((RailShot ? -1 : 1) / Weight), Heavy ? -1 : 1);
             internal float Range => Weight * (Bronze ? 1.56f : 1.94f);
+            internal float TipDiameter => (RailShot ? .074f : .115f) * Weight;
             internal AnimationCurve Taper => Cone ? Curves.Cone : Bronze ? Curves.Rail : Curves.Slit;
             private static class Curves
             {
@@ -101,11 +102,11 @@ namespace Crossing
 
         // Perceived size assistance ends before survey distance. Never scale
         // an emitter's world offset, the gun socket, or the struck footprint.
-        private float Apparent(Vector3 point, float diameter)
-        {
-            float distance = Vector3.Distance(field.Lens.transform.position, point);
-            return diameter * (1 + .86f * Mathf.InverseLerp(12, 58, distance));
-        }
+        private float Apparent(Vector3 point, float diameter) =>
+            Apparent(Vector3.Distance(field.Lens.transform.position, point), diameter);
+
+        private static float Apparent(float distance, float diameter) =>
+            diameter * (1 + .86f * Mathf.InverseLerp(12, 58, distance));
 
         private int Quantity(int count) => level == 2 ? count : level == 1 ? (count + 2) / 3 : 0;
 
@@ -157,6 +158,15 @@ namespace Crossing
         {
             var gun = Gun.At(view, actor);
             Streak(port, hit, now, gun, shot, view.CombatRules);
+            Pressure(actor, ground, port, (hit - port).normalized, gun,
+                Mathf.Min(gun.Weight, Vector3.Distance(port, hit) * .8f), 0);
+        }
+
+        // Both fire paths share the modelled gas at the bore. A travelling
+        // round supplies direction only. No vent sample represents its flight.
+        private void Pressure(Contact actor, Vector3 ground, Vector3 port, Vector3 bore,
+            in Gun gun, float reach, float age)
+        {
             int count = Mathf.Min(receiptLimit, Quantity(4));
             if (count == 0) return;
 
@@ -164,16 +174,22 @@ namespace Crossing
             // Tag only this dedicated world-space pool for selective sight loss.
             void Gas(Vector3 at, Vector3 velocity, Color tint, float size, float life)
             {
+                if (age >= life) return;
+                if (age > 0)
+                {
+                    // A coalesced report must not replay a fresh flash.
+                    at += velocity * age;
+                    tint.a *= 1 - age / life;
+                    life -= age;
+                }
                 Element(muzzle, at, velocity, tint, size, life, source: (uint)actor.Id);
             }
             emitters.Add(actor.Id);
-            Vector3 bore = (hit - port).normalized;
             bool ship = actor.Kind == Hull.Cutter;
             bool ivory = !gun.Bronze;
             bool rail = gun.RailShot;
             float scale = gun.Weight;
-            // One pressure node centred on the live socket. The already
-            // resolved line carries the leading flare along the same axis.
+            // One pressure node centred on the live socket.
             Color centre = ivory && !ship ? Arc : new Color(1, .79f, .40f);
             float crown = rail ? .254f : gun.Bronze ? .418f : .348f;
             Gas(port, bore * .12f, centre, Apparent(port, crown * scale), gun.Duration);
@@ -181,10 +197,9 @@ namespace Crossing
 
             // FS-N07/11 reach a needle just ahead of the crown. CU-N12
             // has a white core and pale exhaust. CU-N03 has a warmer lip.
-            float reach = Mathf.Min(scale, Vector3.Distance(port, hit) * .8f);
             Vector3 tip = port + bore * ((rail ? .085f : .047f) * reach);
             Gas(tip, bore * ((rail ? 10.2f : 5.3f) * reach),
-                rail || ship && ivory ? Ember : Spark, Apparent(port, (rail ? .074f : .115f) * scale),
+                rail || ship && ivory ? Ember : Spark, Apparent(port, gun.TipDiameter),
                 rail ? .084f : .073f);
             if (count == 2) return;
 

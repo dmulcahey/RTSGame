@@ -23,8 +23,8 @@ namespace Crossing
         private readonly struct ControllerPage
         {
             internal readonly ulong Members;
-            internal readonly (long Serial,int Since,int After)[]? Cues;
-            internal ControllerPage(ulong members,(long,int,int)[]? cues)
+            internal readonly (long Serial,int Since,long After)[]? Cues;
+            internal ControllerPage(ulong members,(long,int,long)[]? cues)
             { Members=members; Cues=cues; }
         }
 
@@ -146,6 +146,7 @@ namespace Crossing
             var view=patrol ? new DuelView
             {
                 Tick=Tick,Map=map,CombatRules=CombatRules,Config=Config,Seat=seat,Fit=study[seat].Fit,NetworkActive=NetworkOn(seat),
+                GuardSpeedMmPerSecond=GuardSpeedMmPerSecond,
                 Layout=ReportedPassages(seat,false,null,null,out _,sight)
             }.WithRoster(Participants,ActiveMask) : new PlanningBalance(this,seat).Rules(clock);
 
@@ -164,7 +165,7 @@ namespace Crossing
             for(int p=0;p<pages;p++)
             {
                 ulong bits=knowledge.Members(p),members=bits;
-                (long,int,int)[]? cues=null;
+                (long,int,long)[]? cues=null;
                 while(bits!=0)
                 {
                     int rank=p*PublicationWidth+WorldGeneration.Take(ref bits);

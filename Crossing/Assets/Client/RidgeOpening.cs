@@ -1,4 +1,5 @@
 #nullable enable
+using System.Collections.Generic;
 using UnityEngine;
 using static Crossing.FieldHud;
 
@@ -89,6 +90,34 @@ namespace Crossing
             return -1;
         }
 
+        // Use the existing owner-selection pass and only the latest private receipt.
+        // A new report, selection, perspective or seek needs no retained contact or timer.
+        internal static (int Id,string Title,string Detail)? RepairAdvice(DuelView v,HashSet<int> selection,int assigned)
+        {
+            if(selection.Count==0 || v.PublicAudience || !v.Player(v.Seat)) return null;
+            var last=v.Events.Length==0 ? default : v.Events[v.Events.Length-1];
+            bool paid=last.Repaired>0 && last.Serial>0 && last.Serial==v.EventSerial &&
+                last.Tick>=0 && last.Tick<=v.Tick && v.Tick-last.Tick<=BattleEvent.PresentationTicks &&
+                last.ValidPayload(v.CombatRules);
+            int source=assigned>0 ? assigned : paid ? last.Source : 0;
+            if(source<=0 || !selection.Contains(source)) return null;
+            var worker=RidgeSelection.Find(v,source);
+            if(worker==null || worker.Seat!=v.Seat || worker.Kind!=Hull.Worker) return null;
+            bool working=worker.State==Work.Repair;
+            if(!working && (assigned>0 || worker.State!=Work.Idle || !paid)) return null;
+            int id=working ? worker.RepairId : last.Target;
+            if(id<=0 || id==source) return null;
+            var target=RidgeSelection.Find(v,id);
+            if(target==null || target.Seat!=v.Seat || target.BuildTicks!=0 || target.Maximum<target.Health)
+                return null;
+            paid=paid && last.Source==source && last.Target==id;
+            if(!working && (target.Health!=target.Maximum || !paid)) return null;
+            string name=$"{RidgeTitle(target.Kind,v.Own)} #{id}";
+            string title=!working ? name+" repaired" : worker.WorkTicks>0 || paid ? "Repairing "+name : name+" repair assigned";
+            string detail=paid ? $"+{last.Repaired} HP" : $"Worker #{source}";
+            return (id,title,$"{detail} · {target.Health}/{target.Maximum} HP");
+        }
+
         private (FirstFocus Focus,int Id,string Title,string Detail,string Link) FirstOrder(DuelView v)
         {
             if (firstOrdersDismissed || !CanCommand || clean || planning || placement.HasValue ||
@@ -98,6 +127,8 @@ namespace Crossing
             var facts=Overview(v);
             var group=CountRidge(v);
             if(facts.Waiting || group.Directing) return default;
+            if(RepairAdvice(v,selected,group.Repairer) is { } repair)
+                return (FirstFocus.Follow,repair.Id,repair.Title,repair.Detail,"Look");
             var marching=group.Marching;
             var hauler=facts.Hauler;
             var producer=facts.Producer;
@@ -108,14 +139,14 @@ namespace Crossing
             if (marching!=null)
             {
                 float dx=marching.TargetX-marching.X,dy=marching.TargetY-marching.Y;
-                string load=marching.CargoKind==1 ? "rare" : "alloy";
-                return (FirstFocus.Follow,marching.Id,$"{marching.Cargo} {load} aboard",
+                string load=CarriedOre(marching.Cargo,marching.CargoKind==1);
+                return (FirstFocus.Follow,marching.Id,load+" aboard",
                     $"{Mathf.Sqrt(dx*dx+dy*dy)*.001f:0.#} m to destination","Follow");
             }
             bool alloy=v.Delivered>0 || v.AlloyFraction>0;
             bool paid=alloy || v.DeliveredRare>0 || v.RareFraction>0;
-            string receipt=alloy ? StockAmount(v.Delivered,v.AlloyFraction)+" alloy credited" :
-                paid ? StockAmount(v.DeliveredRare,v.RareFraction)+" rare credited" : "";
+            string receipt=alloy ? "Total earned · "+StockAmount(v.Delivered,v.AlloyFraction)+" alloy" :
+                paid ? "Total earned · "+StockAmount(v.DeliveredRare,v.RareFraction)+" rare" : "";
             if (producer==null && pausedDepot==0) return default;
             if (!depot && pausedDepot>0)
                 return (FirstFocus.Resume,pausedDepot,"Depot needs a worker","Right-click to resume free.","Find depot");
@@ -169,7 +200,7 @@ namespace Crossing
         // reselect the casualty or point back toward a concealed attacker.
         private RidgeCamera.ReturnView? incidentReturn;
         private ulong incidentCut;
-        private int currentFront;
+        private long currentFront;
 
         private void ClearIncidents()
         {
@@ -239,7 +270,7 @@ namespace Crossing
 
         // One displayed incident and one actual successor for the mouse,
         // focus and bindings. A changed listener cannot reuse either target.
-        internal static bool IncidentPair(RidgeIncidents.Read log,int current,
+        internal static bool IncidentPair(RidgeIncidents.Read log,long current,
             out RidgeIncident item,out RidgeIncident next)
         {
             next=default;

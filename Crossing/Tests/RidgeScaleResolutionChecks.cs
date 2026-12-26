@@ -465,7 +465,7 @@ namespace Crossing
                 limit.PlanBudget == limit.Mobile*PlanRow.OrdersPerActor &&
                 limit.Contacts == Capacity.Contacts-missing &&
                 limit.Walkers == Capacity.Walkers-missing &&
-                Capacity.Contacts == BattleEvent.HistoryLimit(true) && BattleEvent.Backlog >= Capacity.Contacts,
+                Capacity.Contacts == BattleEvent.HistoryLimit(true,RidgeCombatRules.Original) && BattleEvent.Backlog >= Capacity.Contacts,
                 "Physical profile or simulation history mismatch");
             Require(Capacity.Render.Apertures >= Capacity.Mobile && Capacity.Render.DrawBatch > 0 &&
                 Capacity.Render.Walkers >= Capacity.Walkers && Capacity.Render.Contacts >= Capacity.Contacts &&

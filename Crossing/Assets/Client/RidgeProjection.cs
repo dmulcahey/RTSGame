@@ -265,10 +265,27 @@ namespace Crossing
 #endif
             internal RidgeProjection View { get; private set; }
             private Camera? lens;
-            internal bool Continuous { get; private set; }
-            internal bool Capture(Camera? camera,bool mirror,bool continuing,int capacity,bool compare)
+            private bool continuous;
+
+            // Keep the submitted levels of the last distinct view only while the
+            // same published pose is frozen. An exact return after inspection
+            // must not inherit the close-up's detail bonus (or a distant cull).
+            // Each lens swaps its own levels. Movement to any other view still
+            // uses ordinary hysteresis, even when the game clock is stopped.
+            private readonly Plane[] departurePlanes = new Plane[6];
+            private RidgeProjection departure;
+            private int[]? levels;
+            private int remembered;
+            private bool leaving,returning;
+            internal bool HasDeparture => remembered!=0;
+            private static bool SamePlane(Plane a,Plane b) =>
+                a.normal.Equals(b.normal) && a.distance==b.distance;
+
+            internal bool Capture(Camera? camera,bool mirror,bool continuing,int capacity,bool compare,int frozen)
             {
-                Continuous = continuing && camera != null && camera == lens;
+                continuous = continuing && camera != null && camera == lens;
+                leaving=returning=false;
+                if(!continuous || frozen!=remembered) remembered=0;
                 bool absent = lens is null;
                 lens = camera;
                 if (!camera) return compare && absent;
@@ -276,15 +293,38 @@ namespace Crossing
                 if (!Output.IsCreated) Output = new NativeArray<Decision>(capacity,Allocator.Persistent);
                 GeometryUtility.CalculateFrustumPlanes(camera!,planes);
                 var next = new RidgeProjection(camera!,mirror);
-                bool same = compare && Continuous && View.Same(next);
-                for (int i=0;same && i<planes.Length;i++)
+                bool same = (compare || frozen>0) && continuous && View.Same(next);
+                for (int i=0;same && i<planes.Length;i++) same=SamePlane(frustum[i],planes[i]);
+                if (continuous && frozen>0 && !same)
                 {
-                    var prior=frustum[i];
-                    same=prior.normal.Equals(planes[i].normal) && prior.distance==planes[i].distance;
+                    returning=remembered!=0 && departure.Same(next);
+                    for(int i=0;returning && i<planes.Length;i++)
+                        returning=SamePlane(departurePlanes[i],planes[i]);
+                    departure=View;
+                    frustum.CopyTo(departurePlanes);
+                    levels ??= new int[capacity];
+                    remembered=frozen;
+                    leaving=true;
                 }
                 frustum.CopyFrom(planes);
                 View = next;
-                return same;
+                return compare && same;
+            }
+
+            internal int Prior(int index,int previous,bool samePose=true)
+            {
+                if (!continuous) return -1;
+                if (index>=remembered) return previous;
+                // -1 (outside the frustum) is a real prior. A changed slot
+                // cannot use or seed a return, even if its actor comes back.
+                if (!samePose) levels![index]=int.MinValue;
+                else if (leaving)
+                {
+                    int saved=levels![index];
+                    levels[index]=previous;
+                    if (returning && saved!=int.MinValue) return saved;
+                }
+                return previous;
             }
             internal void CopyPlanes(Vector4[] destination)
             {
@@ -374,6 +414,7 @@ namespace Crossing
             {
                 if (Output.IsCreated) Output.Dispose();
                 if (frustum.IsCreated) frustum.Dispose();
+                levels = null;
                 lens = null;
             }
         }
@@ -449,8 +490,10 @@ namespace Crossing
 #endif
             available = continuing && ReferenceEquals(sample.Report,frame.Report) ? count : 0;
             stage = Stage.Empty;
-            SameInputs=direct.Capture(primary,false,continuing,actors.Length,available>0);
-            SameInputs=mirror.Capture(reflection,true,continuing,actors.Length,SameInputs);
+            int frozen = available>0 && sample.Report.IsPublished && sample.Delta==0 &&
+                sample.Seconds==frame.Seconds ? available : 0;
+            SameInputs=direct.Capture(primary,false,continuing,actors.Length,available>0,frozen);
+            SameInputs=mirror.Capture(reflection,true,continuing,actors.Length,SameInputs,frozen);
             reflecting = reflection != null;
             frame = sample;
             count = 0;
@@ -491,13 +534,16 @@ namespace Crossing
                 policies.Add(profile,policy);
             }
             bool same = previous.Body == current.Body && previous.Actor.Equals(current.Actor);
+            bool samePose = !(direct.HasDeparture || mirror.HasDeparture) || same && !local && index<available &&
+                actors[index].Equals(current.Actor) && rows[index].Family==current.Body.Family &&
+                rows[index].Bounds.Equals(bounds) && rows[index].Breadth==breadth;
             actors[index] = current.Actor;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             if (references != null) references[index] = profile;
 #endif
             rows[index] = new Sweep { Bounds=bounds, Local=local, Breadth=breadth, Policy=policy, Family=current.Body.Family,
-                Direct=same && direct.Continuous ? previous.Direct : -1,
-                Mirror=same && mirror.Continuous ? previous.Mirror : -1 };
+                Direct=direct.Prior(index,same ? previous.Direct : -1,samePose),
+                Mirror=mirror.Prior(index,same ? previous.Mirror : -1,samePose) };
             ++count;
         }
 
@@ -509,8 +555,8 @@ namespace Crossing
             var row=rows[index];
             // Same transforms alone do not fix hysteresis or the ordered
             // detail budget. The previous levels must have settled as well.
-            int primary=direct.Continuous ? previous.Direct : -1;
-            int reflected=mirror.Continuous ? previous.Mirror : -1;
+            int primary=direct.Prior(index,previous.Direct);
+            int reflected=mirror.Prior(index,previous.Mirror);
             SameInputs &= row.Direct==primary && row.Mirror==reflected;
             row.Direct=primary;
             row.Mirror=reflected;

@@ -255,6 +255,32 @@ class StopTests(unittest.TestCase):
         stops.failure(self.out, TimeoutError('deadline'))
         self.assertEqual(json.loads((self.out/'failure.json').read_text())['observed'],state)
 
+    def test_event_cursors_are_nonnegative_signed_longs_only(self):
+        # Exercise the display reader. A matching low word, boolean or rounded
+        # float must never establish that a seat received a particular hit.
+        self.synthetic()
+        shot = self.ready()['shots'][0]
+        row = self.rows[0]
+
+        def check(**changes):
+            stops.check_row(dict(row, **changes), shot, self.shot, row['plan'], self.source)
+
+        maximum = 2**63 - 1
+        check(serial=0, through=0, events=[], cue=[0,0,0,0])
+        check(serial=maximum, through=maximum, cue=[maximum,0,0,0],
+              events=[1,2**31,2**32+1,maximum])
+        for value in (True, False, -1, maximum+1, 1.0, '1', None, [], {}):
+            for change in (dict(serial=value, through=value, cue=[value,0,0,0], events=[]),
+                           dict(serial=value), dict(through=value), dict(cue=[value,0,0,0]),
+                           dict(events=[value])):
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'event stream'):
+                    check(**change)
+        for change in (dict(events=[0]), dict(events=[1,1]), dict(events=[2]), dict(events=None),
+                       dict(cue=[]), dict(cue=[1,2**31,0,0]), dict(cue=[1,False,0,0]),
+                       dict(through=2), dict(cue=[0,0,0,0])):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'event stream'):
+                check(**change)
+
     def test_tune_uses_current_rules(self):
         self.synthetic()
         item = dict(self.shot,cursor=dict(Tick=2,Applied=6,cursor=dict(self.cursor),fingerprint='f'*64,

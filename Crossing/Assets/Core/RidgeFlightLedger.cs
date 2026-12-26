@@ -1,0 +1,532 @@
+#nullable enable
+using System;
+using static Crossing.RidgeFlightSweep;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        // At most one launch per field slot per tick. Do not rely on reload
+        // to justify the reserve: destroyed launchers may have replacements.
+        internal static int FlightLimit { get; } = checked(RidgeCapacity.Walkers*RidgeFlightPath.LongestLife);
+
+        // Never expose the simulation's array index. Each audience has its
+        // own monotone, revocable launch reference. No per-round GC objects.
+        private struct FlightLinks
+        {
+            internal long All,A,B,C,D,E,F,G,H;
+            internal readonly long Get(int seat) => seat switch
+            {
+                0=>A,1=>B,2=>C,3=>D,4=>E,5=>F,6=>G,7=>H,
+                _=>throw new ArgumentOutOfRangeException(nameof(seat))
+            };
+            internal void Set(int seat,long value)
+            {
+                switch(seat)
+                {
+                    case 0:A=value; break;
+                    case 1:B=value; break;
+                    case 2:C=value; break;
+                    case 3:D=value; break;
+                    case 4:E=value; break;
+                    case 5:F=value; break;
+                    case 6:G=value; break;
+                    case 7:H=value; break;
+                    default:throw new ArgumentOutOfRangeException(nameof(seat));
+                }
+            }
+        }
+
+        // No target handle, mutable unit or live config is retained. The
+        // record order is the launch tiebreak, even across compacted holes.
+        private struct GuardRound
+        {
+            internal int Tick,Source,Seat,Fringe,StationX,StationY,Reach;
+            internal int FaceX,FaceY,AimX,AimY,AimZ;
+            internal RidgeFlightPath Path;
+            internal RidgeLaunchContext Launch;
+            internal FlightLinks Links;
+        }
+
+        private sealed class FlightLedger
+        {
+            internal GuardRound[] rounds=Array.Empty<GuardRound>();
+            internal int count;
+
+            internal int Add(in GuardRound item)
+            {
+                if(count>=FlightLimit) throw new InvalidOperationException("Exhausted Guard flight reserve.");
+                if(count==rounds.Length)
+                    Array.Resize(ref rounds,Math.Min(FlightLimit,Math.Max(1,checked(count*2))));
+                rounds[count]=item;
+                return count++;
+            }
+
+            internal void Revoke(int seat)
+            {
+                for(int i=0;i<count;i++) rounds[i].Links.Set(seat,0);
+            }
+        }
+
+        private FlightLedger? flights;
+
+        // The same immutable scale, survey and launch inputs drive a new
+        // shot and a restored one. Never take an independent endpoint from
+        // disk or look up the target or the shooter's current pose on load.
+        private bool FitGuard(RidgeMap map,in GuardRound round,out RidgeFlightPath path)
+        {
+            path=default;
+            int x=round.StationX,y=round.StationY;
+            if(!RidgeFlightPath.Inside(map,x,y) || !RidgeFlightPath.Inside(map,round.AimX,round.AimY) ||
+                !RidgeMountGeometry.TryPatrol(Scale,sides[round.Seat],out var mount)) return false;
+            var station=new Segment(x,y,map.Grade(x,y),round.AimX,round.AimY,round.AimZ);
+            return mount.TryAim(station,round.FaceX,round.FaceY,out var bore) &&
+                RidgeFlightPath.TryGuard(map,x,y,round.Reach,GuardSpeedMmPerSecond,bore,out path);
+        }
+
+        private bool LaunchGuard(Unit source,Unit target,MapSight eyes,out Impact launch)
+        {
+            launch=default;
+            var map=CurrentPassages;
+            int x=source.MapX,y=source.MapY,reach=LiveReach(source);
+            int floor=RidgeStats.Marine(target.Kind) ? RidgeCoast.Water : map.Grade(target.MapX,target.MapY);
+            int aim=floor+Scale.For(sides[target.Seat],target.Kind).Height/2;
+            var line=FiringLine(source,target);
+            var item=new GuardRound
+            {
+                Tick=Tick, Source=source.Id, Seat=source.Seat, Fringe=Fringe(source),
+                StationX=x, StationY=y, Reach=reach, FaceX=source.FaceX, FaceY=source.FaceY,
+                AimX=line.TX, AimY=line.TY, AimZ=aim,
+                Launch=Config.CaptureLaunch(source.Kind,VeteranBonus(source,source.Damage),CombatRules)
+            };
+            if(!FitGuard(map,item,out var path)) return false;
+            item.Path=path;
+            var bore=path.Ray;
+            var shooter=new DisclosureQuery(this,source,eyes);
+            int viewers=0;
+            for(int seat=0;seat<SeatCount;seat++)
+                if(InPlay(seat) && shooter.Visible(seat)) viewers|=1<<seat;
+
+            int row=(flights??=new FlightLedger()).Add(item);
+            var fact=FlightPoint(RidgeEventPhase.Launch,bore.X,bore.Y,bore.Z);
+            fact.Source=source.Id;
+            fact.PointBore(item.AimX-bore.X,item.AimY-bore.Y,item.AimZ-bore.Z);
+            launch=new Impact(fact,viewers,row);
+            return true;
+        }
+
+        // Defer serial binding until the existing ordered impact batch
+        // commits. Interleaved instant shots keep the same roster ordering.
+        private void PublishLaunch(BattleEvent fact,int viewers,int row)
+        {
+            ref var round=ref flights!.rounds[row];
+            if(round.Tick!=Tick || round.Source!=fact.Source || fact.Phase!=RidgeEventPhase.Launch)
+                throw new InvalidOperationException("Stale Guard launch slot.");
+            AudienceEvent(fact);
+            if(audience!=null) round.Links.All=audienceSerial;
+            uint bits=(uint)viewers;
+            while(bits!=0)
+            {
+                int seat=RidgeBits.TakeBit(ref bits);
+                RidgeRecord(seat,fact);
+                round.Links.Set(seat,shotSerial[seat]);
+            }
+        }
+
+        private static BattleEvent FlightPoint(RidgeEventPhase phase,int x,int y,int z) =>
+            new BattleEvent{Phase=phase,Source=-1,Target=-1,X=x,Y=y,Z=z,TX=x,TY=y,TZ=z};
+
+        // This transient row is valid only for the immediately preceding
+        // travel cut. The fraction in Hit is relative to the actual interval.
+        private struct FlightStep : IComparable<FlightStep>
+        {
+            internal int Row,Target;
+            internal double Time;
+            internal Segment Span;
+            internal bool Terminal;
+            internal int CreditSource;
+            public readonly int CompareTo(FlightStep other)
+            {
+                int order=Time.CompareTo(other.Time);
+                return order!=0 ? order : Row.CompareTo(other.Row);
+            }
+        }
+
+        private int ResolveFlights(CandidateGrid? index,MapSight eyes,ref int oldestWreck)
+        {
+            var ledger=flights!;
+            int count=ledger.count;
+            var cut=flightContacts??throw new InvalidOperationException("Missing Guard travel cut.");
+            if(cut.steps.Length<count)
+                Array.Resize(ref cut.steps,Math.Min(FlightLimit,Math.Max(count,checked(cut.steps.Length*2))));
+            var order=cut.steps;
+            bool sorted=true;
+            for(int i=0;i<count;i++)
+            {
+                ref var round=ref ledger.rounds[i];
+                int age=Tick-round.Tick;
+                if(!round.Path.Interval(age,out var step,out double duration))
+                    throw new InvalidOperationException("Expired Guard round survived a travel cut.");
+                bool contact=FirstFlightContact(step,round.Source,out var hit,out int target,duration);
+                if(contact)
+                    step=new Segment(step.X,step.Y,step.Z,RidgeFlightPath.At(step.X,step.TX,hit.Time),
+                        RidgeFlightPath.At(step.Y,step.TY,hit.Time),RidgeFlightPath.At(step.Z,step.TZ,hit.Time));
+                order[i]=new FlightStep
+                {
+                    Row=i,Target=target,Time=contact ? hit.Elapsed : duration,Span=step,
+                    Terminal=contact || age==round.Path.Steps
+                };
+                if(i!=0 && order[i].Time<order[i-1].Time) sorted=false;
+            }
+            if(!sorted) Array.Sort(order,0,count);
+            // All contacts see the same pre-casualty cut, including a
+            // simultaneous attacker's last shot. Only one crosses zero.
+            // A lethal contact can grant at most one credit. Pack IDs into
+            // the visited prefix in impact order before retiring the rounds.
+            // The step scratch survives compaction and this tick's launches.
+            int keep=0,credits=0;
+            for(int i=0;i<count;i++)
+            {
+                ref var step=ref order[i];
+                ref var round=ref ledger.rounds[step.Row];
+                var span=step.Span;
+                var end=FlightPoint(RidgeEventPhase.Expire,span.TX,span.TY,span.TZ);
+                Unit? victim=null;
+                if(step.Target>0)
+                {
+                    victim=Find(step.Target)??throw new InvalidOperationException("Missing swept contact.");
+                    var ray=round.Path.Ray;
+                    var line=new RidgeShotLine(ray.X,ray.Y,ray.TX,ray.TY);
+                    var result=ResolveImpact(round.Launch,victim,line,round.Fringe);
+                    end.Phase=RidgeEventPhase.Impact;
+                    end.Target=victim.Id;
+                    end.Damage=result.HullDamage;
+                    end.Outcome=result.Outcome;
+                    if(end.Damage>0)
+                    {
+                        end.Lethal=victim.Pending<victim.Health && victim.Pending+end.Damage>=victim.Health;
+                        victim.Pending+=end.Damage;
+                        if(index!=null) index.MarkWounded(units.Hot.Rank(victim.Row));
+                        if(end.Lethal)
+                        {
+                            GridSalvage(round.Seat,victim,eyes,ref oldestWreck);
+                            if(Config.Progression && Hostile(round.Seat,victim.Seat))
+                                order[credits++].CreditSource=round.Source;
+                        }
+                    }
+                }
+                PublishTravel(ref round,step,end,victim,eyes);
+                if(step.Terminal) round.Source=0;
+            }
+            for(int i=0;i<count;i++)
+            {
+                if(ledger.rounds[i].Source==0) continue;
+                if(keep!=i) ledger.rounds[keep]=ledger.rounds[i];
+                ++keep;
+            }
+            ledger.count=keep;
+            return credits;
+        }
+
+        private void CommitFlightCredits(int count)
+        {
+            var order=flightContacts!.steps;
+            for(int i=0;i<count;i++)
+                if(Find(order[i].CreditSource) is Unit gun) RidgeCredit(gun);
+        }
+
+        // Only ordered commands and completed ticks commit sight loss.
+        // A view, seek or restore can refresh knowledge without mutating links.
+        // Persist the break immediately: an unobserved same-tick stand-down
+        // followed by redeployment must survive even a bare checkpoint.
+        private void CommitKnowledge()
+        {
+            if(!Config.Fog || flights is not { count: >0 } ledger)
+            {
+                PrepareKnowledge();
+                return;
+            }
+            // Acquisitions increment both counts. A lost contact changes
+            // their difference, including when another contact replaces it.
+            static long Losses(Sightings? s) => s==null ? -1 : s.Serial-s.Current.Active.Length;
+            FlightLinks prior=default;
+            for(int seat=0;seat<SeatCount;seat++) prior.Set(seat,Losses(sightings?[seat]));
+            PrepareKnowledge();
+            for(int seat=0;seat<SeatCount;seat++)
+            {
+                var viewer=sightings![seat]!;
+                bool lost=Losses(viewer)!=prior.Get(seat);
+                if(!lost && Phase==RidgePhase.Command) continue;
+                // Without losses only new launches need an end-of-tick check.
+                for(int i=ledger.count-1;i>=0;i--)
+                {
+                    ref var round=ref ledger.rounds[i];
+                    if(!lost && round.Tick!=Tick) break;
+                    long link=round.Links.Get(seat);
+                    if(link!=0 && !FlightSight(viewer,seat,round,link)) round.Links.Set(seat,0);
+                }
+            }
+        }
+
+        private static bool FlightSight(Sightings viewer,int seat,in GuardRound round,long link) =>
+            seat==round.Seat || viewer.Current.TryGetValue(round.Source,out var seen) &&
+            seen.Owner==round.Seat && seen.Kind==Hull.Patrol && seen.After<link;
+
+        private void PublishTravel(ref GuardRound round,in FlightStep step,BattleEvent end,Unit? victim,MapSight eyes)
+        {
+            var s=step.Span;
+            bool travelled=s.X!=s.TX || s.Y!=s.TY || s.Z!=s.TZ;
+            var segment=new BattleEvent
+            {
+                Source=-1,Target=-1,Phase=RidgeEventPhase.Segment,LaunchSerial=round.Links.All,
+                X=s.X,Y=s.Y,Z=s.Z,TX=s.TX,TY=s.TY,TZ=s.TZ
+            };
+            if(travelled) AudienceEvent(segment);
+            if(step.Terminal)
+            {
+                end.LaunchSerial=round.Links.All;
+                AudienceEvent(end);
+            }
+            // Recheck both the shooter and contact independently. Never
+            // connect a later observation to a launch across a gap, disclose
+            // a hidden contact point, or name an unseen source by its path.
+            var gun=Find(round.Source);
+            eyes.Grid?.VolleyOrigins(this);
+            for(int seat=0;seat<SeatCount;seat++)
+            {
+                if(!InPlay(seat)) continue;
+                long link=round.Links.Get(seat);
+                bool struck=victim!=null && new DisclosureQuery(this,victim,eyes).Visible(seat);
+                bool follow=link!=0 && (!Config.Fog ||
+                    gun!=null && FlightSight(sightings![seat]!,seat,round,link) &&
+                    new DisclosureQuery(this,gun,eyes).Visible(seat) &&
+                    TravelVisible(seat,s,eyes));
+                if(!follow || victim!=null && !struck)
+                {
+                    if(link!=0) round.Links.Set(seat,0);
+                    if(struck)
+                    {
+                        var neutral=end;
+                        neutral.LaunchSerial=0;
+                        neutral.X=neutral.TX=victim!.MapX;
+                        neutral.Y=neutral.TY=victim.MapY;
+                        neutral.Z=neutral.TZ=RidgeStats.Marine(victim.Kind) ? RidgeCoast.Water :
+                            CurrentPassages.Grade(victim.MapX,victim.MapY);
+                        RidgeRecord(seat,neutral);
+                    }
+                    continue;
+                }
+                if(travelled)
+                {
+                    segment.LaunchSerial=link;
+                    RidgeRecord(seat,segment);
+                }
+                if(step.Terminal)
+                {
+                    end.LaunchSerial=link;
+                    RidgeRecord(seat,end);
+                }
+            }
+        }
+
+        // A grant at several points does not authorize the path between them.
+        // Reuse the current observer window and ownership filters. Intersect
+        // each sensor disc with the segment, then extend only a connected
+        // prefix whose complete sight fan is clear. A change of observer is
+        // legal, including two closed intervals meeting at one point.
+        private bool TravelVisible(int seat,Segment s,MapSight eyes)
+        {
+            if(!SeesPoint(seat,s.X,s.Y,eyes)) return false;
+            int dx=s.TX-s.X,dy=s.TY-s.Y;
+            if(!Config.Fog || dx==0 && dy==0) return true;
+            int cx=s.X+dx/2,cy=s.Y+dy/2;
+            if(!SeesPoint(seat,s.TX,s.TY,eyes) || !SeesPoint(seat,cx,cy,eyes)) return false;
+            var nearby=eyes.Near((cx,cy,(Math.Max(Math.Abs(dx),Math.Abs(dy))+1)/2));
+            return TravelCovered(seat,s,nearby,ProposalTerrain(seat),0,1);
+        }
+
+        private bool TravelCovered(int seat,Segment s,MapSight eyes,RidgeMap? proposal,double left,double right)
+        {
+            int dx=s.TX-s.X,dy=s.TY-s.Y;
+            var line=proposal??CurrentPassages;
+            var heights=line.FanHeight(s.X+left*dx,s.Y+left*dy,s.X+right*dx,s.Y+right*dy);
+            double start=left;
+            while(start<right)
+            {
+                double next=start;
+                var scan=new ObserverScan(this,seat,eyes,personal:proposal!=null);
+                while(scan.Next(out var o,out _))
+                {
+                    var range=o.Sensor.Range;
+                    int radius=range.Radius;
+                    if(range.Limit>radius)
+                        radius=RidgeTactics.GradedSight(Config,layout.Grade(o.X,o.Y),heights.High,radius);
+                    if(Extend(line,o.X,o.Y,radius)) return true;
+                }
+                if(Participants.Paired)
+                for(int owner=0;owner<SeatCount;owner++)
+                {
+                    if(!CanSeeThrough(seat,owner)) continue;
+                    var map=ProposalTerrain(owner)??CurrentPassages;
+                    if(ServiceSensor(owner,false) is {} a && Extend(map,a.X,a.Y,a.Radius) ||
+                       ShopSensor(owner,false) is {} b && Extend(map,b.X,b.Y,b.Radius)) return true;
+                }
+                if(next==start) break;
+                start=next;
+
+                bool Extend(RidgeMap map,int x,int y,int radius)
+                {
+                    double u=s.X-x,v=s.Y-y,length=(double)dx*dx+(double)dy*dy;
+                    double cross=u*dy-v*dx,disc=(double)radius*radius*length-cross*cross;
+                    if(disc<0) return false;
+                    double centre=-u*dx-v*dy,half=Math.Sqrt(disc);
+                    if((centre-half)/length>start) return false;
+                    double end=Math.Min(right,(centre+half)/length);
+                    if(end>next && map.SightFan(x,y,s.X+start*dx,s.Y+start*dy,s.X+end*dx,s.Y+end*dy))
+                        next=end;
+                    return next==right;
+                }
+            }
+            // A crest or facade can split a sensor's disc. Retry smaller
+            // fans at the terrain mesh scale. Ambiguity never grants sight.
+            if((right-left)*(Math.Abs(dx)+Math.Abs(dy))<=RidgeMap.ReliefPitch/2) return false;
+            double middle=(start+right)*.5;
+            return TravelCovered(seat,s,eyes,proposal,start,middle) &&
+                TravelCovered(seat,s,eyes,proposal,middle,right);
+        }
+    }
+
+    public sealed partial class RidgeMap
+    {
+        private bool InlandFan(int l,int t,int r,int b) =>
+            l>=RidgeLayout.OriginX-LandMargin && r<=RidgeLayout.OriginX+LandMargin && t>=ShelfTop && b<=Bottom;
+
+        // Each relief triangle rises by at most CellRise per pitch on
+        // either axis. On the coast use the actual profile and wet cut
+        // bounds, separating the northern and return slopes at their seams.
+        internal (int Low,int High) FanHeight(double x,double y,double tx,double ty) =>
+            FanBox((int)Math.Floor(Math.Min(x,tx)),(int)Math.Floor(Math.Min(y,ty)),
+                (int)Math.Ceiling(Math.Max(x,tx)),(int)Math.Ceiling(Math.Max(y,ty)));
+
+        private (int Low,int High) FanBox(int l,int t,int r,int b)
+        {
+            int lo=int.MaxValue,hi=int.MinValue;
+            int west=RidgeLayout.OriginX-LandMargin,east=RidgeLayout.OriginX+LandMargin;
+            if(r>=west && l<=east && b>=ShelfTop)
+            {
+                int u=Math.Max(west,l),v=Math.Min(east,r),top=Math.Max(t,ShelfTop);
+                int h=ReliefSurface.Sample((u+v)/2,(top+b)/2);
+                int delta=FanRise((v-u+1)/2+(b-top+1)/2);
+                lo=h-delta; hi=h+delta;
+            }
+            if(l<west) Slope(l,t,Math.Min(west,r),b);
+            if(r>east) Slope(Math.Max(l,east),t,r,b);
+            if(t<ShelfTop && r>=west && l<=east) Slope(Math.Max(l,west),t,Math.Min(r,east),Math.Min(ShelfTop,b));
+            return (lo,hi);
+
+            void Slope(int x,int y,int tx,int ty)
+            {
+                var band=Coast!.FanSlope(x,y,tx,ty);
+                lo=Math.Min(lo,band.Low); hi=Math.Max(hi,band.High);
+            }
+        }
+
+        private static int FanRise(int span) => (span*CellRise+ReliefPitch-1)/ReliefPitch;
+
+        internal bool SightFan(int x,int y,double ax,double ay,double bx,double by)
+        {
+            int l=(int)Math.Floor(Math.Min(x,Math.Min(ax,bx))),t=(int)Math.Floor(Math.Min(y,Math.Min(ay,by)));
+            int r=(int)Math.Ceiling(Math.Max(x,Math.Max(ax,bx))),b=(int)Math.Ceiling(Math.Max(y,Math.Max(ay,by)));
+            if(!Walls(terrain,terrainIndex,false) || !Walls(footprints,footprintIndex,true)) return false;
+            if(InlandFan(l,t,r,b))
+            {
+                // At fraction u, every ray differs from the centre ray
+                // by at most u*span in L1. Lower its target by BOTH the
+                // maximum target drop and the maximum intervening rise.
+                // ReliefClear then checks the same exact mesh crossings.
+                int cx=(int)Math.Round((ax+bx)*.5),cy=(int)Math.Round((ay+by)*.5);
+                int span=(int)Math.Ceiling(Math.Max(Math.Abs(ax-cx)+Math.Abs(ay-cy),
+                    Math.Abs(bx-cx)+Math.Abs(by-cy)));
+                int debit=2*FanRise(span);
+                return debit<RidgeTactics.SensorHeight && ReliefClear(x,y,cx,cy,debit);
+            }
+            int eye=Grade(x,y),target=FanHeight(ax,ay,bx,by).Low;
+            return Band(0,1);
+
+            // Enclose each ruled strip by its four corners. A dry edge
+            // inside the water prefix is a blocker even on a grazing ray.
+            bool Band(double a,double z)
+            {
+                double ux=Math.Min(ax,bx)-x,vx=Math.Max(ax,bx)-x;
+                double uy=Math.Min(ay,by)-y,vy=Math.Max(ay,by)-y;
+                int left=(int)Math.Floor(x+Math.Min(a*ux,z*ux)),right=(int)Math.Ceiling(x+Math.Max(a*vx,z*vx));
+                int top=(int)Math.Floor(y+Math.Min(a*uy,z*uy)),bottom=(int)Math.Ceiling(y+Math.Max(a*vy,z*vy));
+                int high=FanBox(left,top,right,bottom).High;
+                if(high<eye+RidgeTactics.SensorHeight+(target-eye)*(eye<target ? a : z)) return true;
+                if((z-a)*Math.Max(r-l,b-t)<=ReliefPitch/2) return false;
+                double m=(a+z)*.5;
+                return Band(a,m) && Band(m,z);
+            }
+
+            bool Walls((int L,int T,int R,int B)[] boxes,Battlefield.WallIndex? index,bool sites)
+            {
+                var rows=index==null ? default : new Battlefield.WallIndex.Rows(index,l,t,r,b);
+                for(int i=0;i<boxes.Length;i++)
+                {
+                    if(index!=null && (i=rows.Next())==boxes.Length) break;
+                    var w=boxes[i];
+                    if(r<w.L || l>w.R || b<w.T || t>w.B) continue;
+                    if(sites && i<Structures.Length && Structures.Span[i].WorldScale)
+                    {
+                        var site=Structures.Span[i];
+                        var o=site.ToLocal(x,y); var a=site.ToLocal(ax,ay); var z=site.ToLocal(bx,by);
+                        int hx=site.LocalHalfX,hy=site.LocalHalfY;
+                        // SightEndpoint exempts the eye at a building's
+                        // centre, and a whole strip on the same near face.
+                        if(o==(0,0) || site.Kind==Hull.Dock && site.Contains(x,y)) continue;
+                        if(RidgeBody.RoundRadius(site.Kind,hx,hy)==0 &&
+                           (Face(o.X,a.X,z.X,a.Y,z.Y,hx,hy,site.Rounding) ||
+                            Face(o.Y,a.Y,z.Y,a.X,z.X,hy,hx,site.Rounding))) continue;
+                        if(FanHits(o,a,z,-hx,-hy,hx,hy)) return false;
+                    }
+                    else if(FanHits((x,y),(ax,ay),(bx,by),w.L,w.T,w.R,w.B)) return false;
+                }
+                return true;
+            }
+
+            static bool Face(double eye,double a,double z,double u,double v,int m,int n,double margin) =>
+                Math.Max(Math.Abs(u),Math.Abs(v))<=n+margin &&
+                (eye>m+.5 && Math.Min(a,z)>=m-margin || eye< -m-.5 && Math.Max(a,z)<=-m+margin);
+        }
+
+        // A box touches the fan if an edge enters it or the fan encloses
+        // it. Use Battlefield's half-mm closed boundary in the wall's frame.
+        private static bool FanHits((double X,double Y) o,(double X,double Y) a,(double X,double Y) b,
+            int l,int t,int r,int d)
+        {
+            if(Edge(o,a) || Edge(o,b) || Edge(a,b)) return true;
+            double i=Side(o,a),j=Side(a,b),k=Side(b,o);
+            return i>0 && j>0 && k>0 || i<0 && j<0 && k<0;
+
+            bool Edge((double X,double Y) p,(double X,double Y) q)
+            {
+                double enter=0,leave=1;
+                return Battlefield.Clip(p.X,q.X-p.X,l,r,ref enter,ref leave) &&
+                    Battlefield.Clip(p.Y,q.Y-p.Y,t,d,ref enter,ref leave);
+            }
+            double Side((double X,double Y) p,(double X,double Y) q) =>
+                (q.X-p.X)*((t+d)*.5-p.Y)-(q.Y-p.Y)*((l+r)*.5-p.X);
+        }
+    }
+
+    public sealed partial class RidgeCoast
+    {
+        internal (int Low,int High) FanSlope(int l,int t,int r,int b)
+        {
+            if(OpenWater(l,t,r,b)) return (Water,Water);
+            var dry=DryBounds(l,t,r,b);
+            bool wet=WaterIndex.Intersects((l,t,r,b)) || IntersectsCut(l,t,r,b,false);
+            return (wet ? Water : dry.Low,dry.High);
+        }
+    }
+}

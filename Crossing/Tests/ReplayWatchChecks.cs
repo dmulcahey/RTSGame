@@ -905,7 +905,8 @@ namespace Crossing
             using var record = game.Record(120, 30, watch:true);
             for (int seat = 0; seat < 2; seat++)
                 March(game, seat, Own(game, seat, Hull.Patrol).Id, (RidgeLayout.OriginX, RidgeMap.Reference.MainY));
-            int first = 0, prior = 0;
+            int first = 0;
+            long prior = 0;
             while (game.Tick < 3000 && game.Winner < 0)
             {
                 game.Step();
@@ -919,7 +920,7 @@ namespace Crossing
             foreach (int pov in new[] { RidgeWatch.All, 0, 1 })
             {
                 watch.Seek(first);
-                int cut = watch.Display(pov).EventSerial;
+                long cut = watch.Display(pov).EventSerial;
                 Require(cut > 0 && watch.Display(pov).EffectsThrough == cut, "Stale seek cues");
                 watch.Seek(first - 1);
                 watch.SingleStep();

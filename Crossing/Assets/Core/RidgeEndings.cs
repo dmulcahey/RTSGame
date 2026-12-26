@@ -50,6 +50,7 @@ namespace Crossing
                 if((Participants.SightMask(i) & lost)==0) continue;
                 if(sightings!=null) sightings[i]=null;
                 retiredEffects[i]=shotSerial[i];
+                if(flights!=null) flights.Revoke(i);
                 recentShots[i].Clear();
                 audience?[i+1].Clear();
             }
@@ -62,6 +63,9 @@ namespace Crossing
         // an empty map, one failed path or a seat's incomplete observations.
         private bool RidgeDeadPosition()
         {
+            // A departed gun can still decide the match. Elimination and
+            // surrender settle first. Recheck the draw on the terminal segment.
+            if(flights is { count: >0 }) return false;
             for(int i=0;i<SeatCount;i++) if(HousedCount(i)!=0) return false;
             int fleets = 0, docks = 0;
             foreach (var u in units)

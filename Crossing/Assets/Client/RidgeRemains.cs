@@ -15,7 +15,7 @@ namespace Crossing
         private DuelView? wreckReport;
         private int visibleWrecks;
 
-        private readonly struct Loss
+        internal readonly struct Loss
         {
             internal readonly Side? Paint;
             internal readonly Quaternion Heading;
@@ -36,23 +36,28 @@ namespace Crossing
             internal bool Matches(Wreck w) => Kind == w.Kind && X == w.X && Y == w.Y;
         }
 
-        private static Loss Witness(DuelView? before, DuelView now, Wreck w)
+        internal static Loss Witness(DuelView? before, DuelView now, Wreck w)
         {
-            if (before == null || now.Tick <= before.Tick || now.EventSerial <= before.EventSerial)
-                return default;
-            // An impact can be visible while the shooter is redacted. Match
-            // only the victim, the actual impact and the prior local contact.
+            if (before == null || now.Tick <= before.Tick || now.EventSerial <= before.EventSerial ||
+                !w.Reusable || w.Kind is not (Hull.Patrol or Hull.Heavy) ||
+                !RidgeSelection.SamePerspective(before, now)) return default;
+            // GridSalvage keeps the victim ID and centre. A linked Transit
+            // impact reports the swept contact instead. Never infer a shooter
+            // or recover paint without the previously reported live victim.
             foreach (var shot in now.Events)
             {
                 if (!shot.Lethal || shot.Damage <= 0 || shot.Target != w.Id ||
                     shot.Serial <= before.EventSerial || shot.Serial <= now.EffectsThrough ||
-                    shot.Tick < before.Tick || shot.Tick > now.Tick ||
-                    shot.TX != w.X || shot.TY != w.Y) continue;
-                foreach (var victim in before.Contacts)
-                    if (victim.Id == w.Id && victim.Health > 0 && victim.Kind == w.Kind)
-                        return new Loss(w, before.FactionOf(victim.Seat),
-                            victim.FaceX == 0 && victim.FaceY == 0 ? Quaternion.identity :
-                            Quaternion.LookRotation(new Vector3(victim.FaceX, 0, -victim.FaceY)));
+                    shot.Serial > now.EventSerial || shot.Tick < before.Tick || shot.Tick > now.Tick) continue;
+                if (shot.Phase != RidgeEventPhase.Instant &&
+                    (shot.Phase != RidgeEventPhase.Impact || !shot.ValidPayload(now.CombatRules))) continue;
+                if ((shot.TX != w.X || shot.TY != w.Y) &&
+                    (shot.Phase != RidgeEventPhase.Impact || shot.LaunchSerial == 0)) continue;
+                var victim = RidgeSelection.Find(before, w.Id);
+                if (victim != null && victim.Health > 0 && victim.Kind == w.Kind && victim.InSighting(shot))
+                    return new Loss(w, before.FactionOf(victim.Seat),
+                        victim.FaceX == 0 && victim.FaceY == 0 ? Quaternion.identity :
+                        Quaternion.LookRotation(new Vector3(victim.FaceX, 0, -victim.FaceY)));
             }
             return default;
         }

@@ -20,24 +20,48 @@ namespace Crossing
         private bool BriefHud => hudSettings.Density==HudDensity.Compact;
         private bool MoreHud => hudSettings.Pinned || hudSettings.Density==HudDensity.Detailed;
         private bool QuietHud => hudSettings.AutoFade && !ui.Browsing && !showFieldKeys && !MoreHud;
-        // The advisory occupies the remaining space on the command line.
-        // Keep the backing, pointer target and label exclusions in lockstep.
         private const float ToolTop=60, ToolDepth=42;
+        private static Rect CompanyButton=>new Rect(FieldMargin,HeaderY,44,LedgerHeight);
+        private static Rect LedgerSlot=>new Rect(CompanyButton.xMax+6,HeaderY,658,LedgerHeight);
+        internal static Rect CompanySlot=>new Rect(LedgerSlot.xMax+8,HeaderY,200,LedgerHeight);
+
+        // The complete advisory, including all incident actions, needs more
+        // room than the gap before Admin. At native scale or above, dock it
+        // over the tools only if the expanded company badge also fits. The
+        // utility group then follows Operations, even when no alert is live.
         internal readonly struct HeaderControls
         {
             internal readonly Rect Advisory,View,Settings,Plan,Admin;
-            internal HeaderControls(float width,bool solo)
+            internal HeaderControls(float width,bool solo,float scale)
             {
+                const float gap=10, viewWidth=120, settingsWidth=88, adminWidth=88, planWidth=158;
+                const float adminGap=4, planGap=8;
                 float right=Mathf.Max(1440,width)-FieldMargin;
-                float available=1440-FieldMargin-ToolEdges[ToolEdges.Length-1]-10;
-                Advisory=new Rect(right-available,ToolTop,available,ToolDepth);
-                View=new Rect(right-208,HeaderY,120,LedgerHeight);
-                Settings=new Rect(View.xMax,HeaderY,right-View.xMax,LedgerHeight);
-                Plan=new Rect(View.x-166,HeaderY,158,LedgerHeight);
-                Admin=new Rect((solo ? Plan.x : View.x)-92,HeaderY,88,LedgerHeight);
+                float toolsEnd=ToolEdges[ToolEdges.Length-1]+gap;
+                float available=1440-FieldMargin-toolsEnd;
+                bool raised=scale>=1 && right-available>=CompanySlot.xMax+gap;
+                Advisory=new Rect(right-available,raised ? HeaderY : ToolTop,available,ToolDepth);
+                float y=raised ? ToolTop+(ToolDepth-LedgerHeight)*.5f : HeaderY;
+                float viewX=raised ? toolsEnd+adminWidth+adminGap : right-viewWidth-settingsWidth;
+                View=new Rect(viewX,y,viewWidth,LedgerHeight);
+                Settings=new Rect(View.xMax,y,settingsWidth,LedgerHeight);
+                Plan=solo ? new Rect(raised ? Settings.xMax+planGap : View.x-planGap-planWidth,
+                    y,planWidth,LedgerHeight) : default;
+                Admin=new Rect((solo && !raised ? Plan.x : View.x)-adminWidth-adminGap,y,adminWidth,LedgerHeight);
+            }
+
+            // Reserve only the second row in the marker field. The first
+            // row is already above it. Keep the full expandable slot clear.
+            internal void Reserve(MarkerLayout pins,FieldHud hud)
+            {
+                if(Advisory.y==ToolTop) { pins.Control(hud,Advisory); return; }
+                pins.Control(hud,Admin);
+                pins.Control(hud,View);
+                pins.Control(hud,Settings);
+                if(Plan.width>0) pins.Control(hud,Plan);
             }
         }
-        private HeaderControls Rail=>new HeaderControls(ui.W,view!=null && SoloAdmin(view));
+        private HeaderControls Rail=>new HeaderControls(ui.W,view!=null && SoloAdmin(view),Scale);
         private Rect FirstOrderArea=>Rail.Advisory;
         private Rect ViewButton=>HeaderLine(Rail.View,
             keys.Key(RidgeKey.Clean)!=RidgeBindings.Map[(int)RidgeKey.Clean].Default);
@@ -49,10 +73,25 @@ namespace Crossing
         private Rect AdminBadge=>HeaderLine(Rail.Admin);
         internal enum CommandTool { Orders, Roster, Services, Crossings, Tactics, Works, Operations }
         private static readonly int[] ToolEdges={16,108,198,302,418,542,680,821};
-        internal static Rect ToolArea(CommandTool tool)
+        // At the eight-pixel font floor, Dawn 100% needs 46 device pixels
+        // including Fit's padding. Move the following two tools together
+        // into spare space before the advisory. Never depend on live weather.
+        private const int WeatherCaptionPixels=46;
+        internal static Rect ToolArea(CommandTool tool,FieldHud hud)
         {
+            const int tactics=(int)CommandTool.Tactics;
             int i=(int)tool;
-            return new Rect(ToolEdges[i],ToolTop,ToolEdges[i+1]-ToolEdges[i],ToolDepth);
+            float left=ToolEdges[i],right=ToolEdges[i+1];
+            float scale=hud.PixelScale;
+            if(i>=tactics && hud.W>1440 && scale>0 && CompactAt(scale))
+            {
+                float span=Mathf.Round(ToolEdges[tactics+1]*scale)-Mathf.Round(ToolEdges[tactics]*scale);
+                float need=WeatherCaptionPixels+2*StackMargin(scale);
+                float extra=Mathf.Clamp((need-span)/scale,0,hud.W-1440);
+                if(i>tactics) left+=extra;
+                right+=extra;
+            }
+            return new Rect(left,ToolTop,right-left,ToolDepth);
         }
 
         // Small engraved silhouettes. Bake the vector masters once, outside
@@ -301,11 +340,25 @@ namespace Crossing
         private Rect HeaderLine(Rect slot,bool stacked=false)=>
             HeaderLine(slot,Scale,keys.TextSize,stacked || showFieldKeys || MoreHud || hudSettings.HighContrast);
 
-        internal static (Rect Inner,Rect Detail) ToolText(CommandTool tool,float scale)
+        // Reserve the same lane in all interaction states so focus and hover
+        // cannot move a label. Leave a full device pixel after its snapped edge.
+        private static float StackMargin(float scale)=>StackRail(scale)+1;
+        private static Rect ClearSideRule(Rect cell,Rect content,float scale)
         {
-            var area=ToolArea(tool);
+            if(scale<=0) return content;
+            float margin=StackMargin(scale);
+            content.xMin=Mathf.Max(content.xMin,(Mathf.Round(cell.x*scale)+margin)/scale);
+            content.xMax=Mathf.Min(content.xMax,(Mathf.Round(cell.xMax*scale)-margin)/scale);
+            return content;
+        }
+
+        internal static (Rect Inner,Rect Detail) ToolText(CommandTool tool,FieldHud hud,bool stacked=true)
+        {
+            float scale=hud.PixelScale;
+            var area=ToolArea(tool,hud);
             float pad=CompactAt(scale) ? 3 : 8;
             var inner=new Rect(area.x+pad,area.y,area.width-2*pad,area.height);
+            if(stacked) inner=ClearSideRule(area,inner,scale);
             return (inner,new Rect(inner.x,inner.y+ToolTitleHeight-2,inner.width,20));
         }
 
@@ -336,24 +389,25 @@ namespace Crossing
             // Match the engraved metal stops around the faction mark.
             ui.Fill(new Rect(area.x,area.y,1,area.height),Ink);
             var rim=warning ? Amber : Steel;
-            ui.Fill(new Rect(area.x+1,area.y+2,3,5),rim);
-            ui.Fill(new Rect(area.x+1,area.yMax-7,3,5),rim);
+            var rule=CellRule(area,true);
+            ui.Fill(Rect.MinMaxRect(rule.x,area.y+2,rule.xMax,rule.y),rim);
+            ui.Fill(Rect.MinMaxRect(rule.x,rule.yMax,rule.xMax,area.yMax-2),rim);
         }
 
         private void CommandTab(CommandTool tool,string key,string label,Action activate,
             bool open,string detail="",bool warning=false)
         {
             bool status=detail.Length>0;
-            var area=HeaderLine(ToolArea(tool),status || warning);
+            var area=HeaderLine(ToolArea(tool,ui),status || warning);
             var binding=new HudTarget((int)tool,open ? 1 : 0);
             NavigationFace(area,tool,warning);
-            Color title=ui.Cell(area,activate,current:open,warning:warning,binding:binding);
             if(!showFieldKeys) key="";
             // Give a remapped key its own line when there is no live status.
-            var (inner,subtitle)=ToolText(tool,Scale);
+            var (inner,subtitle)=ToolText(tool,ui,status || key.Length>0);
             float keyWidth=key.Length==0 ? 0 : Mathf.Max(24,ui.LabelWidth(key,15,true)+8);
             bool split=keyWidth>0 && ui.LabelWidth(label,15,true)+keyWidth>inner.width;
             if(split) keyWidth=0;
+            Color title=ui.Cell(area,activate,current:open,warning:warning,binding:binding,stacked:status || split);
             float height=status || split ? ToolTitleHeight : area.height;
             var name=new Rect(inner.x,area.y,inner.width-keyWidth,height);
             ui.Fit(name,label,status ? 17 : 18,title,status || open,TextAnchor.MiddleCenter,minimum:13);
@@ -479,29 +533,36 @@ namespace Crossing
 
         private void Divider(Rect cell)=>ui.Fill(new Rect(cell.x,cell.y+7,1,cell.height-14),Rule);
 
+        private static float KeyInset(float scale)=>CompactAt(scale) ? 1 : 6;
+        internal static (Rect Name,Rect Detail) KeyText(Rect cell,float scale,float keyWidth,bool stacked)
+        {
+            float inset=KeyInset(scale);
+            var name=new Rect(cell.x+inset,cell.y,cell.width-2*inset,cell.height);
+            if(stacked) name=ClearSideRule(cell,name,scale);
+            name.width-=keyWidth;
+            if(!stacked) return (name,default);
+            name.height*=.5f;
+            return (name,new Rect(name.x,name.yMax,name.width,name.height));
+        }
+
         private void CommandKey(Rect cell,string label,string key,Action action,bool enabled=true,
             bool active=false,bool alert=false,bool secondary=false,string detail="",HudTarget? binding=null,bool permanent=false)
         {
             if(cell.height<=ToolDepth) ProtectLabel(cell);
-            var color=ui.Cell(cell,action,enabled,active,alert,binding);
+            if(!showFieldKeys && !permanent) key="";
+            float keyWidth=key.Length==0 ? 0 : Mathf.Max(CompactCommands ? 14 : 25,
+                ui.LabelWidth(key,15,true)+(CompactCommands ? 0 : 8));
+            bool stacked=keyWidth>0 && ui.LabelWidth(label,15,active)>cell.width-2*KeyInset(Scale)-keyWidth;
+            if(stacked) keyWidth=0;
+            bool twoLines=detail.Length>0 || stacked;
+            var color=ui.Cell(cell,action,enabled,active,alert,binding,stacked:twoLines);
             bool quiet=secondary && !active && !alert && !cell.Contains(Pointer/Scale);
             // An enabled secondary action must remain distinct from the
             // disabled steel controls even against sunlit water.
             if(quiet && enabled) color=Snow;
-            if(!showFieldKeys && !permanent) key="";
-            float keyWidth=key.Length==0 ? 0 : Mathf.Max(CompactCommands ? 14 : 25,
-                ui.LabelWidth(key,15,true)+(CompactCommands ? 0 : 8));
-            float inset=CompactCommands ? 1 : 6;
-            bool stacked=keyWidth>0 && ui.LabelWidth(label,15,active)>cell.width-2*inset-keyWidth;
-            if(stacked) keyWidth=0;
-            var name=new Rect(cell.x+inset,cell.y,cell.width-2*inset-keyWidth,cell.height);
-            if(detail.Length>0 || stacked)
-            {
-                if(detail.Length==0) detail=key;
-                name.height*=.5f;
-                ui.Fit(new Rect(name.x,name.yMax,name.width,name.height),detail,15,color,
-                    align:TextAnchor.MiddleCenter);
-            }
+            var (name,subtitle)=KeyText(cell,Scale,keyWidth,twoLines);
+            if(twoLines)
+                ui.Fit(subtitle,detail.Length==0 ? key : detail,15,color,align:TextAnchor.MiddleCenter);
             ui.Fit(name,label,18,color,active,TextAnchor.MiddleCenter);
             if(keyWidth>0) KeyStamp(new Rect(name.xMax,cell.y,keyWidth,cell.height),key,
                 enabled ? Snow : Steel);

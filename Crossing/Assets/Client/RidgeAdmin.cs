@@ -32,7 +32,8 @@ namespace Crossing
         private const int IndexSize=2*(IndexHeight/IndexPitch);
         private int adminIndex;
         private int adminGroup, adminSlot, adminLast, adminEpoch, adminId = -1;
-        private bool adminMenu, adminClosing;
+        private bool adminMenu, adminClosing, soloPilotPage;
+        private int? soloGuardSpeed;
         private int adminEdit = -1, adminRevision;
         private enum EditScope { Type, Actor, Future }
         private EditScope adminScope, entryScope;
@@ -90,6 +91,7 @@ namespace Crossing
         }
 
         private string AdminSummary() => adminError.Length != 0 ? "Check default" :
+            soloGuardSpeed is int speed ? $"Solo • Transit {Duel.GuardProjectileSpeed.Format(speed)}" :
             $"{adminNext.Name}   {adminNext.Digest}";
 
         private RidgeConfig HostOptions()
@@ -261,7 +263,7 @@ namespace Crossing
             localPanel=confirmLocalReset=false;
             localEntry=null;
             EndPersonalPreview();
-            adminClosing = adminMenu = false;
+            adminClosing = adminMenu = soloPilotPage = false;
             adminIndex = adminGroup = 0;
             adminNote = "";
             adminPending = null;
@@ -767,10 +769,139 @@ namespace Crossing
                 $"↑ ↓   Select       ← →   Adjust       Shift   Larger step       Enter   Type value       {Shortcut(RidgeKey.Browse)}   Browse buttons       Esc   Back",16,Quiet);
         }
 
+        // The physical Guard pilot belongs to the next fresh Solo match,
+        // never to a personal preset, spectator session or invited opponent.
+        private void SetSoloPilot(bool open)
+        {
+            soloPilotPage=open;
+            ++adminEpoch;
+        }
+
+        private void PilotMap()
+        {
+            // Opt in explicitly. The previous survey and saved files stay intact.
+            var fresh=board;
+            if (fresh==null && !TryFreshBoard(false,out fresh))
+            {
+                adminNote=boardNote;
+                return;
+            }
+            var chosen=fresh!;
+            if (!chosen.FeederWoods) { adminNote="Roll a current map before preparing relief."; return; }
+            var candidate=chosen.Coastal ? chosen.WithCapes() : chosen.WithRelief();
+            if (!candidate.Playable()) { adminNote="The new relief blocks a route. Roll a different map."; return; }
+            UseBoard(candidate,"Relief draft ready. Save a copy to keep this map.");
+            adminNote=boardNote;
+            ++adminEpoch;
+        }
+
+        private void PilotSpeed(int? speed)
+        {
+            if (speed is int value && (!DuelSession.ValidTransit(true,board,value) || adminError.Length!=0)) return;
+            soloGuardSpeed=speed;
+            ++adminEpoch;
+        }
+
+        private void DrawSoloPilot(float x, float y)
+        {
+            var rule=Duel.GuardProjectileSpeed;
+            bool active=soloGuardSpeed.HasValue;
+            int speed=soloGuardSpeed ?? rule.Initial;
+            bool free=adminSlot==0 && adminSaved==null && !adminNaming;
+            bool ready=free && board?.Relief==true && adminError.Length==0;
+            ui.Label(x,y+17,"SOLO    /    COMBAT PILOT",Mint,415);
+            AdminButton(new Rect(x+431,y+8,170,38),"Back to rules",()=>SetSoloPilot(false),enabled:!adminNaming);
+            ui.Text(new Rect(x,y+64,600,46),"Guard projectile travel",26,White,true);
+            ui.Text(new Rect(x,y+117,600,72),
+                "Transit uses District damage and real Guard travel.\n" +
+                "It applies once at Solo launch. You cannot change it in play.",18,Quiet);
+            string map=board==null ? "No map selected" : $"Map {board.Code}   ·   v{board.BoardVersion}";
+            ui.Text(new Rect(x,y+205,600,34),map+(board?.Relief==true ? "    /    Relief ready" : "    /    Relief required"),19,White,true);
+            AdminButton(new Rect(x,y+251,296,43),"Prepare relief map",PilotMap,enabled:free && board?.Relief!=true);
+            ui.Text(new Rect(x+310,y+243,290,60),"Changes the map draft.\nSaved maps stay intact.",16,Quiet);
+            AdminButton(new Rect(x,y+327,296,45),"Original",()=>PilotSpeed(null),!active,free);
+            AdminButton(new Rect(x+306,y+327,296,45),"Transit",()=>PilotSpeed(rule.Initial),active,ready && !active);
+            ui.Text(new Rect(x,y+400,600,30),rule.Label,19,White,true);
+            AdminButton(new Rect(x,y+445,90,45),"−",()=>PilotSpeed(speed-rule.Step),
+                enabled:ready && active && speed>rule.Min,size:22,value:speed);
+            ui.Text(new Rect(x+100,y+445,400,45),active ? rule.Format(speed) : "Instant",23,Mint,true,TextAnchor.MiddleCenter);
+            AdminButton(new Rect(x+511,y+445,90,45),"+",()=>PilotSpeed(speed+rule.Step),
+                enabled:ready && active && speed<rule.Max,size:22,value:speed);
+            ui.Text(new Rect(x,y+505,600,38),$"{rule.Format(rule.Min)} to {rule.Format(rule.Max)}    ·    Step {rule.Format(rule.Step)}",17,Quiet);
+            ui.Text(new Rect(x,y+559,600,86),active && !ready ? "Choose a relief map and valid rules, or switch to Original." :
+                "Invites, saved rules and Watch keep their own settings.\nResuming a match restores its recorded speed.",
+                17,active && !ready ? Amber : Quiet);
+        }
+
+#if UNITY_EDITOR
+        // Exercise the same submitted pointer targets under the Admin guard.
+        internal void CheckSoloPilot(string home, Action<bool,string> check, bool launch=false)
+        {
+            InitAdmin(home);
+            var display=ui.Display;
+            bool layout=ui.LayoutOnly;
+            try
+            {
+                ui.LayoutOnly=true;
+                ui.Display=hudSettings;
+                ExercisePilot(check,launch);
+            }
+            finally
+            {
+                ui.LayoutOnly=layout;
+                ui.Display=display;
+                SetAdmin(false);
+            }
+        }
+
+        private void ExercisePilot(Action<bool,string> check, bool launch)
+        {
+            adminOpen=true;
+            var unchanged=adminNext.Encode();
+            var rule=Duel.GuardProjectileSpeed;
+            check(RidgeMap.TryRollBoard(68231,false,adminNext.CoverCount,null,out var starting),"Solo pilot map");
+            board=starting;
+            void Click(float x,float y)
+            {
+                ui.BeginLayout(1440,900,-Vector2.one);
+                DrawAdminIndex(adminNext,null,false,0);
+                check(ui.Hit(ui.Actual(new Rect(x,y,1,1)).center,true),"Solo pilot target");
+            }
+            Click(540,62);
+            check(soloPilotPage && !soloGuardSpeed.HasValue && !starting.Relief,"open Solo pilot");
+            PilotSpeed(rule.Initial);
+            check(!soloGuardSpeed.HasValue,"historical board admitted");
+            Click(170,267);
+            check(board?.Relief==true && !starting.Relief,"relief draft or old survey changed");
+            Click(450,350);
+            check(soloGuardSpeed==rule.Initial,"Guard speed default");
+            Click(592,464);
+            check(soloGuardSpeed==rule.Initial+rule.Step,"Guard speed step");
+            PilotSpeed(rule.Max);
+            PilotSpeed(rule.Max+rule.Step);
+            check(soloGuardSpeed==rule.Max,"Guard speed upper bound");
+            PilotSpeed(rule.Min);
+            PilotSpeed(rule.Min+1);
+            check(soloGuardSpeed==rule.Min,"Guard speed lower bound or off-step value");
+            Click(166,350);
+            Click(540,27);
+            check(!soloPilotPage && !soloGuardSpeed.HasValue && adminNext.Encode()==unchanged,
+                "Original control or preset drift");
+            if (launch)
+            {
+                Click(540,62);
+                Click(450,350);
+                Click(92,465);
+                check(soloGuardSpeed==rule.Initial-rule.Step,"Solo launch adjustment");
+            }
+        }
+#endif
+
         private void DrawAdminIndex(RidgeConfig cfg, DuelView? v, bool live, float y)
         {
             float x = 44;
             ui.Card(new Rect(x - 20, y, 642, 682));
+            if (v==null && soloPilotPage) { DrawSoloPilot(x,y); return; }
             int sheets = (adminGroups.Count + IndexSize - 1)/IndexSize;
             ui.Label(x, y + 17, $"RULES BY CATEGORY     {adminIndex+1} / {sheets}", Mint, 425);
             int first = adminIndex*IndexSize;
@@ -791,7 +922,14 @@ namespace Crossing
                 AdminButton(new Rect(x + slot % 2 * 305, y + 90 + slot / 2 * IndexPitch, 297, IndexPitch - 5), caption,
                     () => AdminPage(page, live), g == adminGroup, !adminNaming,control:page);
             }
-            ui.Text(new Rect(x, y + 39, 600, 39), $"{RidgeConfig.Count} {(live ? "shared " : "")}settings    /    {changed} changed from Standard", 22, White, true);
+            bool transit=v?.CombatRules==RidgeCombatRules.Transit;
+            ui.Fit(new Rect(x,y+43,v==null || transit ? 388 : 600,38),
+                $"{RidgeConfig.Count} preset settings   /   {changed} changed",20,White);
+            if (v==null)
+                AdminButton(new Rect(x+398,y+47,203,36),soloGuardSpeed.HasValue ? "Solo • Transit" : "Solo pilot",
+                    ()=>SetSoloPilot(true),enabled:!adminNaming && adminSaved==null && adminSlot==0);
+            else if (transit)
+                ui.Fit(new Rect(x+396,y+47,205,36),"Guard "+Duel.GuardProjectileSpeed.Format(v.GuardSpeedMmPerSecond),17,Mint);
             if (v == null)
             {
                 bool free = adminSaved == null && adminSlot == 0;

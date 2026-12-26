@@ -525,6 +525,27 @@ namespace Crossing
             }
         }
 
+        // Open ground has a lower, wind-pruned rim around a sheltered heart.
+        // Use the shorter stock patrol as a public art reference, independent
+        // of the occupying side, live units, player or camera. The plants are
+        // authored at different heights, so compare their full LOD envelopes.
+        private static readonly float MeadowRise = Mathf.Min(
+            RidgeScale.For(Side.Custodians,Hull.Patrol).HeightM,
+            RidgeScale.For(Side.FarShore,Hull.Patrol).HeightM);
+
+        internal static Vector3 MeadowCrown(string key,Vector3 size,float shelter)
+        {
+            float rise=PlantEnvelope(key).Rise*size.y;
+            float room=MeadowRise*(.5f+.5f*shelter);
+            if (rise+rise<=room) return size;
+            // Roll off above half height without clipping the tops to a
+            // single plane. Taper area with height to avoid flattened fans.
+            float ratio=room/(rise+rise);
+            float gain=ratio*(2-ratio);
+            float span=Mathf.Sqrt(gain);
+            return new Vector3(size.x*span,size.y*gain,size.z*span);
+        }
+
         // A second scale of planting. Little overlapping crowns make a
         // legible mass at command distance, with breaks between runs. Use
         // only ground cover that recedes under a visible building. Trunks
@@ -612,8 +633,9 @@ namespace Crossing
                         }
                         int grade=map.Grade(RidgeLayout.OriginX+x,map.MainY-z);
                         var root=new Vector3(x,grade-26,z)*.001f;
-                        leaves.AddStand(key,Matrix4x4.TRS(root,Quaternion.Euler(0,draw.Next(360),0),
-                            new Vector3(spread,tall,spread*.88f)));
+                        var size=new Vector3(spread,tall,spread*.88f);
+                        if (map.Relief) size=MeadowCrown(key,size,strength);
+                        leaves.AddStand(key,Matrix4x4.TRS(root,Quaternion.Euler(0,draw.Next(360),0),size));
                     }
                 }
             }

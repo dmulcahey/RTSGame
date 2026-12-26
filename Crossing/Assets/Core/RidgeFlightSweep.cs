@@ -22,15 +22,23 @@ namespace Crossing
         internal readonly struct Hit
         {
             internal readonly bool Found;
-            internal readonly double Time;
             internal readonly int Part;
-            internal Hit(double time,int part=0)
-            { Found=true; Time=time; Part=part; }
+            // Time interpolates this segment. Elapsed orders contacts
+            // across the tick, even if one round expires partway through.
+            internal readonly double Time,Elapsed;
+            internal Hit(double time,int part=0) : this(time,time,part) { }
+            internal Hit(double time,double elapsed,int part)
+            { Found=true; Time=time; Elapsed=elapsed; Part=part; }
+
+            // Only a solver working entirely in segment coordinates needs
+            // this conversion. Never reconstruct an elapsed-clock root.
+            internal Hit FromSegment(double duration) =>
+                Found && duration!=1 ? new Hit(Time,Time*duration,Part) : this;
 
             // No pairwise tolerance. It would make this reduction depend
             // on traversal order. Rank is frozen by the caller before sweep.
             internal bool Before(in Hit other,long stableOrder,long otherStableOrder) =>
-                Found && (!other.Found || Time<other.Time || Time==other.Time &&
+                Found && (!other.Found || Elapsed<other.Elapsed || Elapsed==other.Elapsed &&
                     (stableOrder<otherStableOrder || stableOrder==otherStableOrder && Part<other.Part));
         }
 
@@ -120,7 +128,7 @@ namespace Crossing
             double overlap=Math.Min(shotDuration,otherDuration);
             double x=(double)shot.X-other.X,y=(double)shot.Y-other.Y,z=(double)shot.Z-other.Z;
             double tx,ty,tz,leave=1;
-            if(shotDuration==otherDuration)
+            if(shotDuration==1 && otherDuration==1)
             {
                 tx=(double)shot.TX-other.TX;
                 ty=(double)shot.TY-other.TY;
@@ -145,7 +153,8 @@ namespace Crossing
             }
             if(Outside(x,tx,combinedRadius) || Outside(y,ty,combinedRadius) || Outside(z,tz,combinedRadius) ||
                 !Ball(x,y,z,tx,ty,tz,combinedRadius,0,leave,out double first)) return false;
-            hit=new Hit(leave==1 ? first*(overlap/shotDuration) : first/shotDuration);
+            hit=leave==1 ? new Hit(first*(overlap/shotDuration),first*overlap,0) :
+                new Hit(first/shotDuration,first,0);
             return true;
         }
 
@@ -214,7 +223,8 @@ namespace Crossing
                 if(Axis(a.X,b.X,-w,w,ref first,ref last) && Axis(a.Y,b.Y,-h,h,ref first,ref last))
                     Take(ref hit,first,i);
             }
-            if(hit.Found && limit!=1) hit=new Hit(hit.Time/limit,hit.Part);
+            if(hit.Found && duration!=1)
+                hit=limit==1 ? hit.FromSegment(duration) : new Hit(hit.Time/limit,hit.Time,hit.Part);
             return hit.Found;
         }
 

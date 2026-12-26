@@ -12,10 +12,10 @@ namespace Crossing.Editor
     public sealed class RidgeEffectEventTests
     {
         private const int Age = BattleEvent.PresentationTicks, Tick = Age + 1;
-        private static BattleEvent Shot(int serial, int tick = Tick, int source = 1, int target = 2) =>
+        private static BattleEvent Shot(long serial, int tick = Tick, int source = 1, int target = 2) =>
             new() { Tick = tick, Serial = serial, Source = source, Target = target, Damage = 1 };
 
-        private static DuelView Report(int tick, int through, int retired, params BattleEvent[] events) =>
+        private static DuelView Report(int tick, long through, long retired, params BattleEvent[] events) =>
             new DuelView { Tick = tick, Map = Arena.Ridge, Layout = RidgeMap.Reference, Events = events,
                 EventSerial = through, EffectsThrough = retired }.PairedView();
 
@@ -30,8 +30,10 @@ namespace Crossing.Editor
         public static void Verify()
         {
             CursorBoundaries();
+            WideCursor();
             PlayerImpacts();
             ZeroHullContacts();
+            PatrolTransit();
             ImmediateExposure();
             NativePublication();
             DenseVolley();
@@ -170,6 +172,131 @@ namespace Crossing.Editor
             }
         }
 
+        // Staged private delivery. Keep the real cursor, sighting and marker
+        // paths, with explicit adverse rows outside the normal host stream.
+        private static void PatrolTransit()
+        {
+            const long launchId = (1L << 32) + 1;
+            var fire = new BattleEvent { Serial=launchId, LaunchSerial=launchId, Tick=Tick,
+                Phase=RidgeEventPhase.Launch, Source=1, Target=-1, BoreX=short.MaxValue,
+                X=1000, TX=1000, Y=-2500, TY=-2500, Z=-1250, TZ=-1250 };
+            var move = new BattleEvent { Serial=launchId+1, LaunchSerial=launchId, Tick=Tick+1,
+                Phase=RidgeEventPhase.Segment, Source=-1, Target=-1,
+                X=fire.TX, Y=fire.TY, Z=fire.TZ, TX=5000, TY=fire.TY, TZ=fire.TZ };
+            var end = new BattleEvent { Serial=launchId+2, LaunchSerial=launchId, Tick=move.Tick,
+                Phase=RidgeEventPhase.Expire, Source=-1, Target=-1,
+                X=move.TX, Y=move.TY, Z=move.TZ, TX=move.TX, TY=move.TY, TZ=move.TZ };
+            var hit=end;
+            hit.Phase=RidgeEventPhase.Impact;
+            hit.Target=2;
+            hit.Outcome=RidgeImpactOutcome.Hull;
+            hit.Damage=1;
+            var gun=new Contact { Id=1, Seat=1, Kind=Hull.Patrol, Health=12, Sighting=1 };
+            var target=new Contact { Id=2, Seat=0, Kind=Hull.Worker, Health=8, Sighting=1 };
+            DuelView Frame(Contact? source, params BattleEvent[] events)
+            {
+                var last=events[events.Length-1];
+                return new DuelView { Map=Arena.Ridge, Layout=RidgeMap.Reference, Tick=last.Tick,
+                    CombatRules=RidgeCombatRules.Transit, EventSerial=last.Serial, Events=events,
+                    Units=source==null ? new[]{target} : new[]{source!,target} }.PairedView();
+            }
+            var first=Frame(gun,fire);
+            var next=Frame(gun,move);
+            var finish=Frame(gun,move,end);
+            var launch=RidgeEffects.ListenerEvent.Fire(first,0);
+            var marks=new RidgeEffects.FlightMarks();
+            var point=new ParticleSystem.Particle[1];
+            int Sample(DuelView view) => marks.Sample(view,Vector3.zero,point);
+            void Begin()
+            {
+                marks.Clear();
+                Check(marks.Start(first,launch) && !marks.Start(first,launch) && Sample(first)==0 &&
+                    marks.Count==1,"launch missing, replayed or moved before travel");
+            }
+            Check(launch.Allows(first,true) && !launch.Allows(first) && !launch.Allows(next,true) &&
+                launch.Target==null && !RidgeEffects.ListenerEvent.Hit(first,null,0).Allows(first),
+                "muzzle became a hit, target or cross-report voice");
+            var absent=Frame(null,fire);
+            var wrongHull=Frame(new Contact { Id=1, Seat=1, Kind=Hull.Heavy, Health=12, Sighting=1 },fire);
+            Check(!RidgeEffects.ListenerEvent.Fire(absent,0).Allows(absent,true) &&
+                !RidgeEffects.ListenerEvent.Fire(wrongHull,0).Allows(wrongHull,true) &&
+                !marks.Start(next,launch),"absent, unsupported or displaced launch admitted");
+            var stale=Frame(new Contact { Id=1, Kind=Hull.Patrol, Health=12, Sighting=2, SeenAfter=launchId },fire);
+            Check(!RidgeEffects.ListenerEvent.Fire(stale,0).Allows(stale,true),"stale launch admitted");
+            for(int i=0;i<2;i++)
+                Check(!RidgeEffects.ListenerEvent.Fire(finish,i).Allows(finish,true) &&
+                    !RidgeEffects.ListenerEvent.Hit(finish,next,i).Allows(finish),"travel or expiry produced sound");
+            Begin();
+            marks.Read(move);
+            var expected=RidgeField.World(move.TX,move.TY,next.Layout.Station) + Vector3.down*1.25f;
+            Check(Sample(next)==1 && point[0].position==expected && point[0].velocity==Vector3.zero &&
+                Sample(next)==1 && point[0].position==expected,"flight position, elevation or hold");
+            Check((expected-RidgeEffects.FlightPoint(first,fire)-Vector3.right*4).sqrMagnitude<.000001f,
+                "launch and segment did not share the survey transform");
+            marks.Read(end);
+            Check(Sample(finish)==0 && marks.Count==0,"expiry retained a point");
+            marks.Read(move);
+            Check(Sample(next)==0,"unlinked segment revived a flight");
+            Begin();
+            marks.Read(move);
+            marks.Read(hit);
+            Check(marks.Count==0,"terminal sample appeared beside an impact");
+            foreach(bool linked in new[]{false,true})
+            foreach(bool zero in new[]{false,true})
+            {
+                var arrival=hit;
+                if(!linked) arrival.LaunchSerial=0;
+                if(zero) { arrival.Damage=0; arrival.Outcome=RidgeImpactOutcome.ZeroHull; }
+                var view=Frame(null,arrival);
+                var cue=RidgeEffects.ListenerEvent.Hit(view,null,0);
+                Check(cue.Allows(view) && !cue.Allows(view,true) && cue.Source==null &&
+                    cue.Target?.Id==2 && cue.ContactOnly==zero && RidgeEffects.FlightPoint(view,cue.Shot)==expected &&
+                    default(RidgeEffects.OwnImpact).Observe(view,cue).Damage==arrival.Damage,
+                    "receiver disclosure, elevation or consequence");
+            }
+            var wrong=move;
+            wrong.Z++;
+            var skipped=move;
+            skipped.Tick++;
+            var low=move;
+            low.LaunchSerial=1;
+            foreach(var rejected in new[]{wrong,skipped,low})
+            {
+                Begin();
+                marks.Read(rejected);
+                Check(Sample(Frame(gun,rejected))==0 && marks.Count==0,"broken or truncated link survived");
+            }
+            foreach(var hidden in new[]{ Frame(null,move), Frame(new Contact {
+                Id=1, Seat=1, Kind=Hull.Patrol, Health=12, Sighting=2 },move) })
+            {
+                Begin();
+                marks.Read(move);
+                Check(Sample(hidden)==0 && marks.Count==0 && Sample(next)==0,"lost or reacquired source survived");
+            }
+            var both=Frame(gun,fire,move);
+            var queued=RidgeEffects.ListenerEvent.Fire(both,0);
+            Check(marks.Start(both,queued),"coalesced launch refused");
+            marks.Read(move);
+            Check(Sample(both)==1 && point[0].position==expected,"coalesced travel did not settle at the latest point");
+            marks.Clear();
+            marks.Read(move);
+            Check(Sample(both)==0 && marks.Count==0,"seek resurrected an earlier launch");
+            var cursor=new Cursor();
+            Consume(ref cursor,both,false,move.Serial,fire.Serial,move.Serial);
+            Consume(ref cursor,both,false,move.Serial);
+            var outgoing=Frame(gun,move);
+            outgoing.SwitchPairedViewer(1);
+            Consume(ref cursor,outgoing,true,move.Serial);
+            Consume(ref cursor,first,true,fire.Serial);
+            cursor.Cut(move.Serial);
+            Consume(ref cursor,both,false,move.Serial);
+            var forged=move;
+            forged.Source=1;
+            var invalid=Frame(gun,forged);
+            cursor=default;
+            Consume(ref cursor,invalid,false,move.Serial);
+        }
+
         // Staged optical controls for the observed harbor and Heavy shots.
         // A shared linear fade or unweighted foil used to merge the cues.
         private static void ImmediateExposure()
@@ -197,7 +324,7 @@ namespace Crossing.Editor
                 "superposed foil or invented ejection direction");
         }
 
-        private static void Consume(ref Cursor reader, DuelView view, bool retire, int serial, params int[] expected)
+        private static void Consume(ref Cursor reader, DuelView view, bool retire, long serial, params long[] expected)
         {
             Check(reader.Begin(view) == retire, "wrong retirement boundary");
             if (retire) Check(reader.Previous == null, "retired report retained");
@@ -338,6 +465,30 @@ namespace Crossing.Editor
             var active = Present(Frame(gather, moving, load, carry));
             Check(active.Active.Count == 2 && active.Active[0] == gather && active.Active[1] == carry &&
                 !active.Candidates.Contains(moving), "active extraction, loading or inactive scout misclassified");
+        }
+
+        // Staged discontinuities cross both signed and unsigned low-word
+        // boundaries without replaying a retired hit or losing its successor.
+        private static void WideCursor()
+        {
+            var cursor = new Cursor();
+            foreach (long fence in new long[] { int.MaxValue, uint.MaxValue, long.MaxValue - 1 })
+            {
+                long next = fence + 1;
+                var view = Report(Tick, next, fence, Shot(fence), Shot(next));
+                Consume(ref cursor, view, true, next, next);
+                Consume(ref cursor, view, false, next);
+                Check(cursor.Retired == fence, "narrow retirement fence");
+                var unit = new Contact { Sighting = 1, SeenFrom = Tick, SeenAfter = fence };
+                Check(!unit.InSighting(Shot(fence)) && unit.InSighting(Shot(next)), "reacquisition crossed the fence");
+            }
+            Consume(ref cursor, Report(Tick, 1, 0, Shot(1)), true, 1);
+            using var pool = new Pool(true);
+            var gun = new Gun(false, Hull.Heavy);
+            const long high = (1L << 32) + 1;
+            Check(Add(pool, Shot(1), 0, gun) == 0 && Add(pool, Shot(high), 1, gun) == 1 &&
+                pool.Live[0].Sample.Serial == pool.Live[1].Sample.Serial &&
+                pool.Live[0].Serial == 1 && pool.Live[1].Serial == high, "packed trace replaced the receipt");
         }
 
         private static void CursorBoundaries()

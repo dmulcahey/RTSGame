@@ -270,8 +270,8 @@ namespace Crossing
         // contribute local pick geometry, never a renderer, contact or report.
         internal struct Body
         {
-            internal long Sighting;
-            internal int Id,Seat,SeenFrom,SeenAfter,First,End,Pad;
+            internal long Sighting,SeenAfter;
+            internal int Id,Seat,SeenFrom,First,End,Pad;
             internal Hull Kind;
             internal Vector3 Ground;
             internal float Height,Bearing,Radius,Width,Depth;

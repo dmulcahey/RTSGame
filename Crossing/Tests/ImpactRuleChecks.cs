@@ -119,7 +119,7 @@ namespace Crossing
         // Replay the complete legal command stream through the actual
         // constructor and recorded dispatcher. A changed survey, staging,
         // refusal or dropped command invalidates the paired comparison.
-        internal static RecordedMatch RerecordImpact(RecordedMatch source,RidgeCombatRules rules)
+        internal static RecordedMatch RerecordImpact(RecordedMatch source,RidgeCombatRules rules,int? guardProjectileSpeed=null)
         {
             var start=source.Fork(0,0);
             Require(start.CombatRules==RidgeCombatRules.Original && start.Participants.Paired &&
@@ -127,15 +127,22 @@ namespace Crossing
                 source.Inputs.All(i=>i.Origin==InputOrigin.Player),"Expected paid original");
             var board=start.View(0).Layout.Survey.WithScale(source.Scale);
             var game=new Duel(start.Map,start.West,start.East,start.Config,start.Solo,board,
-                start.StartDraw,start.FreeSites,source.WorldScale,combatRules:rules);
+                start.StartDraw,start.FreeSites,source.WorldScale,combatRules:rules,guardProjectileSpeed:guardProjectileSpeed);
             using var recording=Scenario.Record(game,source.SnapshotEvery,source.FingerprintEvery,
                 start.CanWatch,source.Seed);
             var replay=recording.ReplayPlayerPrefix(source,source.EndTick,source.InputCount);
             var result=RecordedMatch.Read(replay.Encode());
             result.Verify();
+            var opening=result.Fork(0,0);
+            var end=result.Fork(result.EndTick);
+            Require(opening.BoardVersion==board.BoardVersion && end.BoardVersion==board.BoardVersion &&
+                opening.BoardCode==board.Code && end.BoardCode==board.Code &&
+                opening.View(0).Layout.SameSurvey(board) && end.View(0).Layout.SameSurvey(board),
+                "Combat replay changed its survey");
             Require(!result.Staged && result.InputCount==source.InputCount &&
-                result.EndTick==source.EndTick && result.Fork(0,0).CombatRules==rules &&
-                result.Fork(result.EndTick).CombatRules==rules,"Paid replay or rule binding changed");
+                result.EndTick==source.EndTick && opening.CombatRules==rules &&
+                end.CombatRules==rules && result.GuardSpeedMmPerSecond==game.GuardSpeedMmPerSecond,
+                "Paid replay or rule binding changed");
             for(int i=0;i<source.InputCount;i++)
             {
                 var a=source.Input(i);
@@ -273,7 +280,7 @@ namespace Crossing
                 try { c.CaptureLaunch(Hull.Patrol,amount,district); throw new Exception("Nonpositive launch accepted"); }
                 catch(ArgumentOutOfRangeException) {}
             }
-            foreach(var invalid in new[]{(RidgeCombatRules)0,(RidgeCombatRules)3})
+            foreach(var invalid in new[]{(RidgeCombatRules)0,(RidgeCombatRules)4})
             {
                 try { c.Shot(Hull.Cutter,Hull.Base,1,invalid); throw new Exception("Invalid direct rule accepted"); }
                 catch(ArgumentOutOfRangeException) {}

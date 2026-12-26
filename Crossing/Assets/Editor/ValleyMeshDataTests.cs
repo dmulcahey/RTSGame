@@ -290,10 +290,9 @@ namespace Crossing.Editor
             }
             try
             {
-                var sites=new List<ValleyMesh.Apron>
-                {
-                    new(new Rect(-.7f,-1,1.1f,1.5f)),new(new Rect(1.4f,.3f,.6f,1.2f))
-                };
+                var left=new Rect(-.7f,-1,1.1f,1.5f);
+                var right=new Rect(1.4f,.3f,.6f,1.2f);
+                var sites=new List<ValleyMesh.Apron> { new(left,left),new(right,right) };
                 var original=Bake(dry);
                 var layer=Bake(strata);
                 var cutDry=Bake(dry.WithoutAprons(sites));
@@ -824,6 +823,7 @@ namespace Crossing.Editor
                             // Require every sampled joint in the authored wall,
                             // excluding the dry triangles in that same batch.
                             var rim=new HashSet<(int X,int Y)>();
+                            var raised=new HashSet<(int X,int Y)>();
                             var visual=basin.Bank.Surface.Bake("Inlet wall",true);
                             try
                             {
@@ -834,6 +834,7 @@ namespace Crossing.Editor
                                 visual.GetUVs(0,uv);
                                 var faces=new HashSet<Vector3>();
                                 var vertices=visual.vertices;
+                                var deposits=new HashSet<int>();
                                 // Only indexed faces on the exposed cut can
                                 // witness a rendered return. Exclude the shared
                                 // dry tail and decorative rocks in this batch.
@@ -841,10 +842,62 @@ namespace Crossing.Editor
                                 {
                                     var v=vertices[i];
                                     if (uv[i].x < -2 && Mathf.Abs(v.x)==channel) faces.Add(v);
-                                    if (uv[i].w==21 && uv[i].y==0 && uv[i].x>=0 &&
-                                        Mathf.Abs(v.y-RidgeCoast.BankHeight*.001f)<.0001f)
-                                        rim.Add((origin+Mathf.RoundToInt(v.x*1000),profile.MainY-Mathf.RoundToInt(v.z*1000)));
+                                    if (uv[i].w==21 && uv[i].y==0 && uv[i].x==-1 &&
+                                        v.z>(profile.MainY-sea.BaseY)*.001f &&
+                                        Mathf.Abs(v.x)>(sea.SideStart+RidgeCoast.DryLength)*.001f &&
+                                        Mathf.Abs(v.x)<(sea.SideStart+RidgeCoast.DryLength+2*RidgeCoast.DockHalf)*.001f)
+                                        deposits.Add(i);
+                                    if (uv[i].w!=21 || uv[i].y!=0 || uv[i].x<0) continue;
+                                    float rise=v.y-RidgeCoast.BankHeight*.001f;
+                                    var sample=(origin+Mathf.RoundToInt(v.x*1000),profile.MainY-Mathf.RoundToInt(v.z*1000));
+                                    if (Mathf.Abs(rise)<.0001f) rim.Add(sample);
+                                    if (rise>.001f) raised.Add(sample);
                                 }
+                                // The exposed stone is part of the actual cut.
+                                // Compare it with the indexed bearing, not a
+                                // second copy of the authored section. A flat
+                                // v14 wall is the negative control on both banks.
+                                var anchors=rim.Where(a=>Math.Abs(a.X-origin)>sea.SideStart && a.Y<sea.BaseY).ToArray();
+                                int ridges=0;
+                                foreach (var p in raised)
+                                {
+                                    const int reach=ValleyTerrain.TalusReach;
+                                    bool attached=anchors.Any(a=>((long)a.X-p.X)*(a.X-p.X)+((long)a.Y-p.Y)*(a.Y-p.Y)<=reach*reach);
+                                    Check(profile.Capes && attached && sea.Wet(p.X,p.Y),
+                                        $"{profile.Code} detached or inland cut stone at {p}");
+                                    int radius=Math.Abs(p.X-origin)-sea.SideStart;
+                                    if (radius>=RidgeCoast.DryLength && radius<=RidgeCoast.DryLength+RidgeCoast.DockHalf)
+                                        ridges|=p.X<origin ? 1 : 2;
+                                }
+                                Check(ridges==(profile.Capes ? (1<<RidgeMap.Banks)-1 : 0),
+                                    $"{profile.Code} missing exposed return, banks={ridges}, raised={raised.Count}");
+                                // On the open return, check detached deposits
+                                // against the public cut itself. Require both
+                                // exposed tops and bases below the drafted toe.
+                                int tops=0,roots=0;
+                                foreach(int i in deposits)
+                                {
+                                    var v=vertices[i];
+                                    int x=origin+Mathf.RoundToInt(v.x*1000),y=profile.MainY-Mathf.RoundToInt(v.z*1000);
+                                    bool near=false;
+                                    foreach(var cut in sea.Cuts)
+                                    {
+                                        if(cut.Region>=RidgeMap.Banks) continue;
+                                        long dx=cut.EndX-cut.X,dy=cut.EndY-cut.Y,d2=dx*dx+dy*dy;
+                                        long along=(x-cut.X)*dx+(y-cut.Y)*dy;
+                                        if(along<0 || along>d2) continue;
+                                        double cross=cut.Cross(x,y);
+                                        const int reach=ValleyTerrain.TalusReach+1; // Rounded to millimetres.
+                                        if(cross<0 && cross*cross<=d2*reach*reach) { near=true; break; }
+                                    }
+                                    Check(profile.Capes && near && sea.Wet(x,y) && v.y<RidgeCoast.BankHeight*.001f,
+                                        $"{profile.Code} high, dry or offshore stone at {v}");
+                                    int mask=x<origin ? 1 : 2;
+                                    if (v.y>ValleyFall.Water) tops|=mask;
+                                    if (v.y<ValleyFall.Water-RidgeCoast.Draft*.001f) roots|=mask;
+                                }
+                                Check(tops==ridges && roots==ridges,$"{profile.Code} cape stone tops={tops}, roots={roots}");
+                                if (profile.Capes) Debug.Log($"Cape stone {profile.Code} raised={raised.Count} banks={ridges} depositVertices={deposits.Count}");
                                 int west=0,east=0;
                                 foreach (var p in collider.sharedMesh.vertices)
                                 {
@@ -948,6 +1001,55 @@ namespace Crossing.Editor
             }
         }
 
+        // A visible stratum pierced the starboard paving about eight
+        // metres from the centre of DockCU. Stage small detached chips,
+        // including controls on either side of the rated wing and rear.
+        private static void CheckPaving(RidgeMap map,ShoreSite site,ValleyMesh.Apron cut,ValleyMesh.Apron narrow)
+        {
+            var source=new ValleyMesh();
+            var probes=new List<(Vector3 point,bool lowered)>();
+            void Chip(int x,int z,bool lower,float material=-1,float top=0)
+            {
+                const float height=RidgeCoast.BankHeight*.001f+.12f;
+                int Add(int u,int v)
+                {
+                    var p=site.At(v,u);
+                    var world=RidgeField.World(p.X,p.Y,map.Station);
+                    world.y=height;
+                    probes.Add((world,lower));
+                    return source.Add(world,Vector3.up,new Color32(91,97,99,0),
+                        new Vector4(material,top,height-ValleyFall.Water,21));
+                }
+                source.Face(Add(x,z),Add(x,z+35),Add(x+35,z));
+            }
+            var pier=site.Pier;
+            foreach(int side in new[]{-1,1})
+            {
+                Chip(side*7800,-1000,true);
+                Chip(side*(pier.DockHalf-100),-pier.DryLength/3,true);
+                Chip(side*(pier.DockHalf+100),-pier.DryLength/3,false);
+                Chip(side*7800,-pier.DryLength+100,true);
+                Chip(side*7800,-pier.DryLength-100,false);
+                Chip(side*7100,-1000,false,0);
+                Chip(side*6800,-1000,false,0,1);
+            }
+            bool Matches(ValleyMesh.Apron apron)
+            {
+                var mesh=source.WithoutAprons(new List<ValleyMesh.Apron>{apron}).Bake("Dock paving",true);
+                try
+                {
+                    var vertices=mesh.vertices;
+                    var indexed=new HashSet<Vector3>();
+                    foreach(int i in mesh.triangles) indexed.Add(vertices[i]);
+                    foreach(var (point,lowered) in probes)
+                        if (indexed.Contains(point)==lowered || indexed.Contains(point-Vector3.up*.94f)!=lowered) return false;
+                    return true;
+                }
+                finally { Object.DestroyImmediate(mesh); }
+            }
+            Check(!Matches(narrow) && Matches(cut),$"Incorrect stone under dock wings at {site.Heading}");
+        }
+
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
@@ -969,11 +1071,19 @@ namespace Crossing.Editor
                 Expect(1);
                 Check(installed.Same(cuts.Single()),"Unchanged bearing invalidated the tidal batch.");
                 Check(map.Coast!.TryDock(site.X,site.Y,out var normal),"Missing axis control.");
-                var box=normal.Bounds(-1450,ValleyTerrain.TalusReach,4050);
-                var min=RidgeField.World(box.L,box.B,map.Station);
-                var max=RidgeField.World(box.R,box.T,map.Station);
-                var old=new ValleyMesh.Apron(Rect.MinMaxRect(min.x,min.z,max.x,max.z));
+                Rect Area(int back,int width)
+                {
+                    var box=normal.Bounds(back,ValleyTerrain.TalusReach,width);
+                    var min=RidgeField.World(box.L,box.B,map.Station);
+                    var max=RidgeField.World(box.R,box.T,map.Station);
+                    return Rect.MinMaxRect(min.x,min.z,max.x,max.z);
+                }
+                var ramp=Area(-1450,4050);
+                var old=new ValleyMesh.Apron(ramp,Area(-RidgeCoast.DryLength,RidgeCoast.DockHalf));
                 Check(installed.Same(old)==(bearing==0 && !scaled),"Incorrect cardinal tidal bounds.");
+                var narrow=new ValleyMesh.Apron(ramp,ramp);
+                Check(!installed.Same(narrow),"Missing dock wing footprint in presentation cache");
+                CheckPaving(map,site,installed,narrow);
 
                 var centre=RidgeField.World(site.X,site.Y,map.Station);
                 var floor=TidalFloor(centre);

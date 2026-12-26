@@ -138,9 +138,11 @@ namespace Crossing
         }
         [Serializable] public struct Impact
         {
-            public int tick, serial, source, target, x, y, tx, ty, damage, repaired;
+            public int tick, source, target, x, y, z, tx, ty, tz, damage, repaired;
+            public long serial, launchSerial;
+            public short boreX, boreY, boreZ;
             public bool lethal;
-            public string outcome;
+            public string outcome, phase;
         }
         [Serializable] public struct Action
         {
@@ -160,7 +162,8 @@ namespace Crossing
         // A live seat has local sequence numbers but no private AI input cursor.
         [Serializable] public struct FlightFrame
         {
-            public int frame, viewer, tick, applied, revision, contacts, events, eventSerial, effectsThrough;
+            public int frame, viewer, tick, applied, revision, contacts, events;
+            public long eventSerial, effectsThrough;
             public int pendingOrders, collections;
             public long submitted, decided, march;
             public double pointerQueueMs, previewMs, decisionMs, acceptanceMs, movementMs;
@@ -187,7 +190,10 @@ namespace Crossing
         public int width, height, effects, vSync, targetFrameRate;
         public string localSettings="";
 
-        public int version = 1, tick, applied, inputs, checkpoint, viewer, revision, simulation, stock, rare, eventSerial, effectsThrough;
+        public int version = 1, tick, applied, inputs, checkpoint, viewer, revision, simulation, stock, rare;
+        public long eventSerial, effectsThrough;
+        public int boardVersion, aimRevision, guardSpeedMmPerSecond;
+        public string patrolGeometry = "";
         // "replay" indicates an exact archive input cursor, including a frozen
         // local Watch recording. "paused" describes the authority, not its viewer.
         public bool hasSeed, paused, replay;
@@ -218,7 +224,14 @@ namespace Crossing
             paused = view.Paused;
             revision = view.ConfigRevision;
             simulation = (int)view.CombatRules;
+            guardSpeedMmPerSecond=view.GuardSpeedMmPerSecond;
+            if(view.CombatRules==RidgeCombatRules.Transit)
+            {
+                aimRevision=RidgeMountGeometry.AimRevision;
+                patrolGeometry=RidgeMountGeometry.Identity;
+            }
             board = view.Layout.Code;
+            boardVersion=view.Layout.BoardVersion;
             rules = view.Config.Digest;
             settings = view.Config.Encode();
             stock = view.Stock;
@@ -248,8 +261,11 @@ namespace Crossing
                 game.Winner >= 0 || !game.BothReady) || !(game.Player(viewer) || viewer == RidgeWatch.All && game.CanWatch))
                 throw new InvalidDataException("Capture permission changed.");
             var v = cursor.Observe(viewer);
-            if (v.Map != Arena.Ridge || v.Layout.Code != board || v.ConfigRevision != revision ||
+            if (v.Map != Arena.Ridge || v.Layout.Code != board || v.Layout.BoardVersion!=boardVersion || v.ConfigRevision != revision ||
                 (int)v.CombatRules != simulation || v.CombatRules != source.CombatRules ||
+                v.GuardSpeedMmPerSecond!=guardSpeedMmPerSecond || guardSpeedMmPerSecond!=source.GuardSpeedMmPerSecond ||
+                aimRevision!=(source.CombatRules==RidgeCombatRules.Transit ? RidgeMountGeometry.AimRevision : 0) ||
+                patrolGeometry!=(source.CombatRules==RidgeCombatRules.Transit ? RidgeMountGeometry.Identity : "") ||
                 v.Config.Encode() != settings || v.Paused != paused || v.Stock != stock || v.Rare != rare ||
                 v.EventSerial != eventSerial)
                 throw new InvalidDataException("The displayed report no longer matches the recording.");
@@ -267,9 +283,10 @@ namespace Crossing
             // authorized event journal remains inspectable. Respect the
             // authority's separate retirement boundary for narrowed sight.
             events = v.Events.Where(e => e.Serial > v.EffectsThrough && e.Serial <= eventSerial).Select(e =>
-                new Impact { tick=e.Tick, serial=e.Serial, source=e.Source, target=e.Target, x=e.X, y=e.Y,
-                    tx=e.TX, ty=e.TY, damage=e.Damage, repaired=e.Repaired, lethal=e.Lethal,
-                    outcome=e.Outcome.ToString() }).ToArray();
+                new Impact { tick=e.Tick, serial=e.Serial, source=e.Source, target=e.Target, x=e.X, y=e.Y, z=e.Z,
+                    tx=e.TX, ty=e.TY, tz=e.TZ, damage=e.Damage, repaired=e.Repaired, lethal=e.Lethal,
+                    boreX=e.BoreX, boreY=e.BoreY, boreZ=e.BoreZ,
+                    outcome=e.Outcome.ToString(), phase=e.Phase.ToString(), launchSerial=e.LaunchSerial }).ToArray();
             var edits = new List<Action>();
             var recent = new Queue<Action>();
             for (int i=0; i<applied; i++)

@@ -9,7 +9,7 @@ namespace Crossing.Editor
     // Use the actual page and submitted hit rectangles. A temporary profile
     // catches unintended writes to bindings and cross-profile Custom leaks.
     // Revisit the expected reading order when the player page changes.
-    internal static class RidgeHudSettingsTests
+    public static class RidgeHudSettingsTests
     {
         private enum Cell
         {
@@ -22,11 +22,22 @@ namespace Crossing.Editor
             if(!ok) throw new InvalidOperationException("HUD settings failed at "+reason);
         }
 
-        internal static void Run()
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public static void Run()
         {
             var dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"Crossing-hud-"+Guid.NewGuid().ToString("N")));
-            try { HeaderTargets(); Ledger(); Exercise(dir.FullName); }
-            finally { dir.Delete(true); }
+            var desk=new GameObject("Solo launch controls");
+            desk.SetActive(false);
+            try
+            {
+                HeaderTargets();
+                Ledger();
+                Exercise(dir.FullName);
+                desk.AddComponent<DuelDesk>().CheckSoloPilot(dir.FullName,Check);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(desk); dir.Delete(true); }
         }
 
         // The old two-line backing intercepted a strip of otherwise playable
@@ -36,8 +47,9 @@ namespace Crossing.Editor
         {
             var ui=new FieldHud { LayoutOnly=true, Display=new RidgeHudSettings() };
             var saved=new List<FieldHud.HitKey>();
-            var slot=DuelDesk.ToolArea(DuelDesk.CommandTool.Operations);
-            var rail=new DuelDesk.HeaderControls(1600,false);
+            ui.BeginLayout(1920,1080,default);
+            var slot=DuelDesk.ToolArea(DuelDesk.CommandTool.Operations,ui);
+            var rail=new DuelDesk.HeaderControls(ui.W,false,ui.PixelScale);
             foreach(var original in new[]{slot,rail.Admin,rail.View,rail.Settings})
             {
                 ui.BeginLayout(1920,1080,default);
@@ -241,7 +253,7 @@ namespace Crossing.Editor
                 {
                     Begin(width,height);
                     var band=new Rect((ui.W-800)*.5f,ui.H-102,800,54);
-                    var help=new DuelDesk.HeaderControls(ui.W,false).Advisory;
+                    var help=new DuelDesk.HeaderControls(ui.W,false,ui.PixelScale).Advisory;
                     foreach(var (parent,tail) in new[]{(band,146),(help,86)})
                     {
                         Begin(width,height);
@@ -268,7 +280,47 @@ namespace Crossing.Editor
                 }
                 Check(reproduced,"missing invisible column control");
             }
+            // Include the real profile scale and font. The old 640px
+            // Immersive frame had only 41px between its focus rails.
+            var weather=new FieldHud { LayoutOnly=true,Display=settings };
+            weather.Begin(default);
+            void WeatherWidth()
+            {
+                weather.BeginLayout(640,480,default);
+                float scale=weather.PixelScale;
+                var tab=DuelDesk.CommandTool.Tactics;
+                var detail=weather.Actual(DuelDesk.ToolText(tab,weather).Detail);
+                var tactics=weather.Actual(DuelDesk.ToolArea(tab,weather));
+                var works=weather.Actual(DuelDesk.ToolArea(DuelDesk.CommandTool.Works,weather));
+                var ops=weather.Actual(DuelDesk.ToolArea(DuelDesk.CommandTool.Operations,weather));
+                var notice=weather.Actual(new DuelDesk.HeaderControls(weather.W,false,scale).Advisory);
+                Check(tactics.xMax==works.x && works.xMax==ops.x && ops.xMax<notice.x &&
+                    detail.x>tactics.x && detail.xMax<tactics.xMax,"weather stole a neighboring control");
+                const int priorImmersiveWidth=41;
+                bool rejectedLight=false,rejectedTime=false;
+                var rules=RidgeConfig.Standard;
+                foreach(int type in new[]{100,115,130,150})
+                for(int phase=0;phase<4;phase++)
+                foreach(int light in new[]{RidgeTactics.Light(rules,phase*rules.WeatherTicks),100})
+                foreach(int seconds in new[]{0,15})
+                {
+                    weather.TextSize=type;
+                    string sky=RidgeTactics.Sky(phase),next=RidgeTactics.Sky((phase+1)%4);
+                    string label=DuelDesk.TacticsStatus(weather,sky,light,next,seconds);
+                    float needed=weather.LabelWidth(label,DuelDesk.ToolDetailSize,false)*scale;
+                    Check(needed<=detail.width+.001f && (seconds==0 ? label==$"{sky} {light}%" :
+                        label.EndsWith($"→{next} {seconds}s",StringComparison.Ordinal)),
+                        $"Tactics {settings.Profile} {type}% '{label}' needs {needed} of {detail.width}px");
+                    if(needed-2>priorImmersiveWidth)
+                    {
+                        if(seconds==0) rejectedLight=true; else rejectedTime=true;
+                    }
+                }
+                if(settings.Profile==HudProfile.Immersive)
+                    Check(rejectedLight && rejectedTime,"missing narrow light and countdown overflow controls");
+            }
             Balanced();
+            WeatherWidth();
             SharedEdges();
             PagePixels();
             Press(Cell.Cinematic);
@@ -280,6 +332,7 @@ namespace Crossing.Editor
                 settings.MapPercent==80 && settings.Density==HudDensity.Compact && settings.AutoFade &&
                 settings.Status.Contains("session"),"session keyboard choice across repaint");
             Percent(HudSurface.Navigation,40);
+            WeatherWidth();
             // Deliberate unbound control reproduces the old 100% geometry.
             ui.Display=null;
             ui.BeginLayout(3840,2160,default);
@@ -295,6 +348,7 @@ namespace Crossing.Editor
             Check(!ui.Activate() && !ui.SameHit(previous,Point(Cell.Scale)) && settings.Pinned &&
                 settings.Density==HudDensity.Detailed && settings.ScalePercent==100 && settings.MapPercent==100,
                 "stale activation or command preset");
+            WeatherWidth();
             PagePixels();
 
             keys.Load(root);

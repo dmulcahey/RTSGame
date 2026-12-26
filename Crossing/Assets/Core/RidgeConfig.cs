@@ -105,9 +105,12 @@ namespace Crossing
             Outcome=damage==0 ? RidgeImpactOutcome.ZeroHull : RidgeImpactOutcome.Hull;
         }
 
+        internal static bool Known(RidgeCombatRules rules) =>
+            rules is RidgeCombatRules.Original or RidgeCombatRules.District or RidgeCombatRules.Transit;
+
         internal static void Validate(RidgeCombatRules rules)
         {
-            if(rules is not (RidgeCombatRules.Original or RidgeCombatRules.District))
+            if(!Known(rules))
                 throw new ArgumentOutOfRangeException(nameof(rules));
         }
 
@@ -137,7 +140,7 @@ namespace Crossing
         internal readonly Hull Attacker;
         internal readonly int Damage;
         internal readonly RidgeCombatRules Rules;
-        private readonly int special,structure;
+        internal readonly int special,structure;
 
         internal RidgeLaunchContext(Hull attacker,int damage,RidgeCombatRules rules,int special,int structure)
         {
@@ -655,6 +658,18 @@ namespace Crossing
         public int Capacity => values[Slot.Capacity];
         public int QueueLimit => values[Slot.QueueLimit];
         public int FireRatePercent => values[Slot.FireRatePercent];
+        // Read the compiled role bindings, including both sides if the shared
+        // Guard gains distinct range settings. Avoid scanning the catalogue
+        // for each ray, and bind only after the preset keys are available.
+        internal static int MaximumGuardReach => FlightBounds.Reach;
+        private static class FlightBounds
+        {
+            internal static readonly int Reach = Scale(Math.Max(
+                settings[custodians.Get(Hull.Patrol, RidgeStat.Range)].Max,
+                settings[farShore.Get(Hull.Patrol, RidgeStat.Range)].Max),
+                settings[Slot.RangePercent].Max);
+        }
+
         public int RangePercent => values[Slot.RangePercent];
         public int RepairCost => values[Slot.RepairCost];
         public int RepairAmount => values[Slot.RepairAmount];

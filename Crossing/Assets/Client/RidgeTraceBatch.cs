@@ -49,6 +49,9 @@ namespace Crossing
 
         internal struct Trace
         {
+            // The GPU sample keeps its existing low word for diagnostics.
+            // Only the full seat-local serial can authorize a CPU event match.
+            internal long Serial;
             internal RidgeTraceSample Sample;
             internal Gun Gun;
             internal int Source, Target;
@@ -85,7 +88,7 @@ namespace Crossing
             internal int Add(in BattleEvent shot, RidgeCombatRules rules, Vector3 start, Vector3 end,
                 float depth, float now, in Gun gun)
             {
-                if (shot.Source <= 0 || shot.Serial <= 0 || shot.Repaired != 0 ||
+                if (shot.Phase != RidgeEventPhase.Instant || shot.Source <= 0 || shot.Serial <= 0 || shot.Repaired != 0 ||
                     !shot.ValidPayload(rules) || (start - end).sqrMagnitude <= .001f) return -1;
                 if (Count == rows.Length) { Dropped++; return -1; }
                 int i = 0;
@@ -96,12 +99,12 @@ namespace Crossing
                 uint seed = unchecked((uint)shot.Serial * 2654435761u ^ (uint)shot.Tick);
                 rows[i] = new Trace
                 {
-                    Source = shot.Source, Target = shot.Lethal ? 0 : shot.Target,
+                    Serial = shot.Serial, Source = shot.Source, Target = shot.Lethal ? 0 : shot.Target,
                     Gun = gun, Until = now + gun.Duration,
                     Sample = new RidgeTraceSample
                     {
                         Start = start, End = end, Width = Mathf.Clamp(depth * .0057f * gun.Weight, .071f, .28f),
-                        Duration = gun.Duration, Profile = gun.Profile, Serial = shot.Serial,
+                        Duration = gun.Duration, Profile = gun.Profile, Serial = unchecked((int)shot.Serial),
                         Tick = shot.Tick, Seed = seed == 0 ? 1u : seed
                     }
                 };

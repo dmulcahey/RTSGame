@@ -232,14 +232,17 @@ namespace Crossing
         private readonly int[] freeCooling;
         private readonly bool[] reserveSurveyorSpent;
 
-        private bool ShopSight(int seat,int x,int y,bool fullDay=false)
+        private (int X,int Y,int Radius)? ShopSensor(int seat,bool fullDay)
         {
             int radius=RidgeActions.ShopVision(sides[seat],works[seat],Config,fullDay?0:Tick);
-            if(radius==0) return false;
+            if(radius==0) return null;
             var p=works[seat].Point(layout,BankOf(seat));
-            return RidgeActions.FarNear(x,y,p.X,p.Y,radius) &&
-                (ProposalTerrain(seat) ?? CurrentPassages).FireLine(p.X,p.Y,x,y);
+            return (p.X,p.Y,radius);
         }
+
+        private bool ShopSight(int seat,int x,int y,bool fullDay=false) =>
+            ShopSensor(seat,fullDay) is {} p && RidgeActions.FarNear(x,y,p.X,p.Y,p.Radius) &&
+                (ProposalTerrain(seat) ?? CurrentPassages).FireLine(p.X,p.Y,x,y);
 
         private bool Surveyed(int seat,int x,int y)
         {

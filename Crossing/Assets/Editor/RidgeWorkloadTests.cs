@@ -130,13 +130,32 @@ namespace Crossing.Editor
                 }
                 catch (FormatException) { }
                 using (var bot = desk.CreateSession(true)) Opening(bot, true);
-                using var host = desk.CreateSession(false);
-                Wait(host, () => host.Link?.Status == "Waiting for opponent");
-                using var guest = desk.CreateSession(false, host.Invite);
-                var east = Opening(guest, false);
-                var west = Opening(host, false);
-                Check(west.Seat != east.Seat, "Ridge seats coincide");
-                Check(west.Layout.Blueprint() == east.Layout.Blueprint(), "Ridge guests saw different terrain");
+                desk.CheckSoloPilot(profile, Check, launch:true);
+                using (var host = desk.CreateSession(false))
+                {
+                    Wait(host, () => host.Link?.Status == "Waiting for opponent");
+                    using var guest = desk.CreateSession(false, host.Invite);
+                    var east = Opening(guest, false);
+                    var west = Opening(host, false);
+                    Check(west.Seat != east.Seat, "Ridge seats coincide");
+                    Check(west.Layout.Blueprint() == east.Layout.Blueprint(), "Ridge guests saw different terrain");
+                    Check(west.CombatRules==RidgeCombatRules.Original && east.CombatRules==RidgeCombatRules.Original &&
+                        west.GuardSpeedMmPerSecond==0 && east.GuardSpeedMmPerSecond==0,"Solo draft reached a guest");
+                }
+                // The invitation must neither use nor consume the one-shot draft.
+                var rule=Duel.GuardProjectileSpeed;
+                using (var pilot=desk.CreateSession(true))
+                {
+                    var first=Opening(pilot,true);
+                    Check(first.CombatRules==RidgeCombatRules.Transit && first.Layout.Relief &&
+                        first.GuardSpeedMmPerSecond==rule.Initial-rule.Step,"Pilot draft lost at Solo launch");
+                }
+                using (var next=desk.CreateSession(true))
+                {
+                    var second=Opening(next,true);
+                    Check(second.CombatRules==RidgeCombatRules.Original && second.Layout.Relief &&
+                        second.GuardSpeedMmPerSecond==0,"Pilot persisted or reset the map draft");
+                }
             }
             finally
             {

@@ -11,7 +11,8 @@ namespace Crossing
     // and Tick track the last hit. AlertSerial identifies the current notice.
     internal struct RidgeIncident
     {
-        internal int Key, Serial, AlertSerial, Tick, Hits, Losses;
+        internal long Key, Serial, AlertSerial;
+        internal int Tick, Hits, Losses;
         internal long Damage;
         internal bool Acknowledged;
         internal IncidentUrgency Urgency;
@@ -44,9 +45,10 @@ namespace Crossing
         }
 
         private readonly List<Front> fronts = new();
-        private readonly Dictionary<int,int> positions = new();
+        private readonly Dictionary<long,int> positions = new();
         private readonly Dictionary<(int,int),Front> cells = new();
-        private int lastSerial, nextAlert, oldest = int.MaxValue;
+        private long lastSerial;
+        private int nextAlert, oldest = int.MaxValue;
         private ulong generation, cut = 1;
 
         private static int Cell(int point)
@@ -189,7 +191,7 @@ namespace Crossing
             fronts.Clear();
             cells.Clear();
             positions.Clear();
-            nextAlert = lastSerial = 0;
+            lastSerial = nextAlert = 0;
             oldest = int.MaxValue;
         }
 
@@ -221,7 +223,7 @@ namespace Crossing
                 return false;
             }
 
-            internal bool TryGet(int key, out RidgeIncident item)
+            internal bool TryGet(long key, out RidgeIncident item)
             {
                 if (Live && owner!.positions.TryGetValue(key, out int index))
                     return TryAt(index, out item);
@@ -243,14 +245,14 @@ namespace Crossing
                 return item.Key > 0;
             }
 
-            internal bool TryNext(int afterKey, out RidgeIncident item)
+            internal bool TryNext(long afterKey, out RidgeIncident item)
             {
                 if (Live && owner!.positions.TryGetValue(afterKey, out int index))
                     return TryAt((index + 1) % Count, out item);
                 return TryTop(out item) || TryAt(0, out item);
             }
 
-            internal bool Acknowledge(int key, int alertSerial)
+            internal bool Acknowledge(long key, long alertSerial)
             {
                 if (!Live || !owner!.positions.TryGetValue(key, out int index)) return false;
                 var front = owner.fronts[index];

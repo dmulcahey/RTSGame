@@ -52,6 +52,23 @@ namespace Crossing
         public bool CanSave => !disposed && !Saving && localLibrary && solo && Link?.Closed == false &&
             Link.Latest is { Solo: true, Seat: 0, Tick: > 0, Winner: -1 };
 
+        // Only a fresh loopback Solo game may opt in. Startup parameters
+        // never enter invitations, historical presets or restored matches.
+        internal static string TransitPrefix => Duel.GuardProjectileSpeed.Key + "=";
+
+        public static bool ValidTransit(bool solo, RidgeMap? board, int speed) =>
+            solo && board != null && board.Relief && Duel.GuardProjectileSpeed.Accepts(speed);
+
+        internal static bool ReadTransit(bool solo, RidgeMap? board, string option, out int speed)
+        {
+            speed=0;
+            string prefix=TransitPrefix;
+            return option.StartsWith(prefix,StringComparison.Ordinal) &&
+                int.TryParse(option.Substring(prefix.Length),System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture,out speed) &&
+                ValidTransit(solo,board,speed);
+        }
+
         internal static readonly string RidgeArgument = ((int)Arena.Ridge).ToString(System.Globalization.CultureInfo.InvariantCulture);
         private readonly ReportPolicy? reports;
 
@@ -65,7 +82,7 @@ namespace Crossing
 
         public DuelSession(string path, Side side, Arena map, bool solo, string address, RidgeConfig? config = null, RidgeMap? board = null,
             MatchLibrary? library = null, string? resumeId = null, int practiceTick = -1, int practiceApplied = -1,
-            ReportPolicy? reports = null)
+            ReportPolicy? reports = null, int? guardProjectileSpeed = null)
             : this(side, solo ? "127.0.0.1" : address, Guid.NewGuid().ToString("N"), reports)
         {
             if (!Allowed(this.address)) throw new ArgumentException("Choose a private IPv4 address.");
@@ -89,6 +106,12 @@ namespace Crossing
                 if(config==null || board.CoverCount!=config.CoverCount || !board.Playable())
                     throw new ArgumentException("Choose a valid board with matching cover.");
                 args.Add(board.Blueprint());
+            }
+            if (guardProjectileSpeed is int speed)
+            {
+                if (!ValidTransit(solo,board,speed))
+                    throw new ArgumentException("Guard Transit needs a fresh Solo match, a relief map and a valid launch speed.");
+                args.Add(TransitPrefix+speed.ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
             void Status(string line)
             {

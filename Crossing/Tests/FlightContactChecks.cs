@@ -115,6 +115,7 @@ namespace Crossing
 
             var compact=RidgeMap.Generate(615,true).WithFrontier(true,true).WithCoast().WithBights().WithRelief();
             ScaleBattle(rules,map:compact).CheckFlightCut();
+            global::Checks.LiveGuards();
         }
     }
 

@@ -74,7 +74,7 @@ float3 SeaBed(float2 p, float3 bed, float path, float depth, float fetch, float 
     // Under the cloudy part of the sky, only the horizontal projection
     // of the directional beam remains sharp. Return the rest to existing
     // sky irradiance. Keep direct caustics, glint and solid casters intact.
-    float cloudReturn = _RidgeClimate.x * (1 - saturate(_ValleySun.y));
+    float cloudReturn = RidgeCloudReturn();
     float skyFraction = lerp(.5*deep, 1, cloudReturn);
     float bodyLight = lerp(sun, daylight*sky, skyFraction);
     scatter *= (.24*sky+.76*bodyLight) * (.72+.46*irradiance);
@@ -84,7 +84,7 @@ float3 SeaBed(float2 p, float3 bed, float path, float depth, float fetch, float 
 
 void SeaWash(float blend, float fetch, float depth, float visibleDepth,
              float shorePath, float patches, float2 swellSlope,
-             float groups, float2 ripple, float light, inout float3 water, inout float foam)
+             float groups, float4 ripple, float light, inout float3 water, inout float foam)
 {
     // The displaced swell rises where its slope points upwind.
     // Resolve its gentle 0.1 to 0.7% grades. Soundings limit the wash but
@@ -93,18 +93,31 @@ void SeaWash(float blend, float fetch, float depth, float visibleDepth,
     float rim = 1-smoothstep(.74,3.38,min(depth,visibleDepth));
     // Use the existing broad eddies and crosswind cell seams. The
     // lengthwise river strands alone would comb a whole bar into stripes.
-    float pockets = smoothstep(.41,.58,.62*groups + .38*ripple.x);
-    float lace = saturate(.17 + .50*patches + .58*ripple.y);
+    float pockets = smoothstep(.41,.58,.62*groups + .38*ripple.z);
+    float lace = saturate(.17 + .50*patches + .58*ripple.w);
     float shore = rim * fetch * pockets;
-    float breaker = shore * front * lace;
+    // A low harbour swell lifts a bar without whitening the entire
+    // shoal. Let the filtered short crests break up its rising face.
+    float rise = smoothstep(.002,.018,dot(ripple.xy,_Estuary.zw));
+    float breaker = shore * front * lace * (.18+.82*rise);
     // The unbent eye ray meets a hull, pile or rock before the surveyed
     // bed. Catch broken flecks on that edge even on a deep, quiet berth.
     float contact = 1-smoothstep(.018,.32,shorePath);
     float obstruction = smoothstep(.018,.32,depth-shorePath);
     float fringe = contact * (.037+.14*fetch+.19*obstruction) * pockets * lace;
-    foam = lerp(foam, saturate(1.14*breaker + fringe), blend);
+    // Long swells flatten at the lip. A rising short wave can still
+    // break on the shallow toe or a nearer visible face. Limit the wash
+    // to centimetres of water and let the filtered ripples leave gaps.
+    float toe = 1-smoothstep(.06,.56,min(depth,shorePath));
+    // At a pile, hull or ledge the direct ray stops short of the
+    // sounding. Only that visible face can catch a second pulse.
+    float face = obstruction * (1-smoothstep(.06,.78,shorePath));
+    float swash = (.23+.57*fetch) * lace
+                * (toe*rise + face*(.42*rise+.36*front*pockets));
+    foam = lerp(foam, saturate(1.14*breaker + fringe + swash), blend);
     water *= 1-blend*contact*(.07+.09*patches);
-    water += float3(.067,.128,.098) * (shore*.28+breaker*.62)
+    // Subsurface bubbles follow the same breaking water.
+    water += float3(.067,.128,.098) * (.90*breaker)
            * blend * (.23+.77*light) * (1-_Still);
 }
 #endif

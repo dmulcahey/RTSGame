@@ -18,7 +18,7 @@ namespace Crossing
             private readonly Barrel? close;
             private Transform[] fins = Array.Empty<Transform>();
             private Barrel? fired;
-            private int serial;
+            private long serial;
             private float now, shotAt;
             private Vector3? lastAim;
 
@@ -193,7 +193,7 @@ namespace Crossing
                 }
             }
 
-            internal void Reset(int expired)
+            internal void Reset(long expired)
             {
                 serial = expired;
                 bearing.localRotation = rest;
@@ -215,7 +215,7 @@ namespace Crossing
                 Present(previous.now,0);
             }
 
-            internal void Present(float clock,int expired)
+            internal void Present(float clock,long expired)
             {
                 if (expired > serial || clock < now) Reset(expired);
                 now = clock;
@@ -228,7 +228,7 @@ namespace Crossing
                 if (seconds >= .88f) fired = null;
             }
 
-            internal Vector3? Fire(int sequence, Vector3 fromGround)
+            internal Vector3? Fire(long sequence, Vector3 fromGround)
             {
                 if (!site.gameObject.activeInHierarchy || sequence < serial) return null;
                 if (sequence == serial) return fired?.Socket;

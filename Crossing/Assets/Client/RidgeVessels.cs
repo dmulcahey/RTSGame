@@ -206,7 +206,8 @@ namespace Crossing
                 Root=Child(fleet.root,key+" | observed");
                 Show(Root,false);
                 float offset=kind==Hull.Dock ? .001f*RidgePier.For(worldScale,scale).Offset : 0;
-                shell=RidgeKit.Place(Root,key,Vector3.back*offset,works);
+                shell=RidgeKit.Place(Root,key,Vector3.back*offset,
+                    kind==Hull.Dock && !fs ? fleet.TerminalFinish() : works);
                 if(worldScale)
                 {
                     var size=scale.For(faction,kind);

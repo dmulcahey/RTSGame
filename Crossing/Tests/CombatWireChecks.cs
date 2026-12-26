@@ -52,6 +52,7 @@ namespace Crossing
         internal static void CombatWire()
         {
             NetworkChecks.CheckWireLabel();
+            TransitWire();
             var first=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore).View(0);
             var next=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,
                 combatRules:RidgeCombatRules.District).View(0);
@@ -96,7 +97,7 @@ namespace Crossing
             var unknown=original.WithEvents(original.Events);
             unknown.CombatRules=(RidgeCombatRules)byte.MaxValue;
             RejectRecording(()=>Write(unknown),"unknown combat rules");
-            quiet[map]|=0x20;
+            quiet[map]|=0x10;
             RejectRecording(()=>Read(quiet),"unknown report flag");
 
             var target=district.Units.First(c=>c.Seat==district.Seat && c.Kind==Hull.Base);

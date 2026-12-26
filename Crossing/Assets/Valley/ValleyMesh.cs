@@ -413,21 +413,23 @@ namespace Crossing
         // shore normal even when the dock is turned or stretched.
         internal readonly struct Apron
         {
-            internal readonly Rect Bounds, Area;
+            internal readonly Rect Bounds, Area, Paving;
             internal readonly bool Oriented;
             private readonly Vector3 lip, across, forward, normal;
             internal int FrontAxis => Oriented ? 1 : 2;
             internal readonly float Front;
 
-            internal Apron(Rect world)
+            internal Apron(Rect world,Rect paving)
             {
-                Bounds=Area=world;
+                Bounds=Paving=paving;
+                Area=world;
                 Oriented=false;
                 lip=across=forward=normal=default;
                 Front=world.yMax;
             }
 
-            internal Apron(float half,float rear,Vector3 lip,Quaternion bearing,Vector3 normal,Vector3 toe)
+            internal Apron(float half,float rear,float deckHalf,float deckRear,
+                Vector3 lip,Quaternion bearing,Vector3 normal,Vector3 toe)
             {
                 this.lip=lip;
                 this.normal=normal;
@@ -437,10 +439,12 @@ namespace Crossing
                 Front=Vector3.Dot(toe,normal);
                 // The bearing validator requires the installed axis to lead
                 // offshore. The farther corner bounds the search, not the cut.
-                float end=(Front-Vector3.Dot(lip,normal)+half*Mathf.Abs(Vector3.Dot(across,normal)))/
-                    Vector3.Dot(forward,normal);
-                Area=Rect.MinMaxRect(-half,rear,half,end);
-                float r=half+Mathf.Max(Mathf.Abs(rear),Mathf.Abs(end));
+                float distance=Front-Vector3.Dot(lip,normal);
+                float drift=Mathf.Abs(Vector3.Dot(across,normal));
+                float lead=Vector3.Dot(forward,normal);
+                Area=Rect.MinMaxRect(-half,rear,half,(distance+half*drift)/lead);
+                Paving=Rect.MinMaxRect(-deckHalf,deckRear,deckHalf,(distance+deckHalf*drift)/lead);
+                float r=deckHalf+Mathf.Max(Mathf.Abs(deckRear),Mathf.Abs(Paving.yMax));
                 Bounds=Rect.MinMaxRect(lip.x-r,lip.z-r,lip.x+r,lip.z+r);
             }
 
@@ -449,7 +453,7 @@ namespace Crossing
             internal Vector3 Local(Vector3 p) => Oriented ? new Vector3(Vector3.Dot(p-lip,across),
                 Vector3.Dot(p,normal),Vector3.Dot(p-lip,forward)) : p;
 
-            internal bool Same(in Apron other) => Area.Equals(other.Area) && Oriented==other.Oriented &&
+            internal bool Same(in Apron other) => Area.Equals(other.Area) && Paving.Equals(other.Paving) && Oriented==other.Oriented &&
                 lip.Equals(other.lip) && across.Equals(other.across) && forward.Equals(other.forward) &&
                 normal.Equals(other.normal) && Front==other.Front;
         }
@@ -508,7 +512,6 @@ namespace Crossing
             foreach(var apron in sites)
             {
                 var bounds=apron.Bounds;
-                var site=apron.Area;
                 result.Clear();
                 for(int i=0;i<m.indices.Count;i+=3)
                 {
@@ -516,6 +519,21 @@ namespace Crossing
                     Vector3 lo=Vector3.Min(m.positions[a],Vector3.Min(m.positions[b],m.positions[c]));
                     Vector3 hi=Vector3.Max(m.positions[a],Vector3.Max(m.positions[b],m.positions[c]));
                     if(hi.x<=bounds.xMin || lo.x>=bounds.xMax || hi.z<=bounds.yMin || lo.z>=bounds.yMax)
+                    {
+                        result.Add(a);result.Add(b);result.Add(c);continue;
+                    }
+                    // Only Slab's detached, fully tagged triangles yield
+                    // to the paving. Keep the original bank under both
+                    // wings, including its exposed wall and picking floor.
+                    bool Slab(int index)
+                    {
+                        var uv=m.edgeDistances[index];
+                        return uv.w==21 && uv.y==0 && uv.x==-1;
+                    }
+                    bool rock=Slab(a) && Slab(b) && Slab(c);
+                    var site=rock ? apron.Paving : apron.Area;
+                    if(!apron.Oriented && !rock &&
+                        (hi.x<=site.xMin || lo.x>=site.xMax || hi.z<=site.yMin || lo.z>=site.yMax))
                     {
                         result.Add(a);result.Add(b);result.Add(c);continue;
                     }
@@ -534,7 +552,8 @@ namespace Crossing
                     polygon.Clear();
                     polygon.Add((a,pa));polygon.Add((b,pb));polygon.Add((c,pc));
                     Trim(0,site.xMin,1,apron.Oriented);Trim(0,site.xMax,-1,apron.Oriented);
-                    Trim(2,site.yMin,1,apron.Oriented);Trim(apron.FrontAxis,apron.Front,-1,apron.Oriented);
+                    Trim(2,site.yMin,1,apron.Oriented);
+                    Trim(apron.FrontAxis,apron.Oriented ? apron.Front : site.yMax,-1,apron.Oriented);
                     // Return the hidden ground below water. Even when the
                     // dock renderer culls, this remains a closed excavation.
                     if(polygon.Count<3)continue;
@@ -548,6 +567,10 @@ namespace Crossing
                         inside.Add((m.Add(lowered,m.normals[index],m.paints[index],data),point));
                     }
                     Emit(inside);
+                    // Keep the original submerged course. Detached slabs
+                    // sit over a closed bank and need no additional wall
+                    // across the ends of the installed wing paving.
+                    if(rock)continue;
                     for(int j=0;j<polygon.Count;j++)
                     {
                         int k=(j+1)%polygon.Count;

@@ -24,7 +24,7 @@ namespace Crossing
         internal sealed class Index
         {
             private const int Shift = 2, Side = 1 << Shift, Cells = Side * Side, Stride = 1 + Cells / 4;
-            private readonly List<(RidgeSite site,long sighting,int from,int after)> known = new();
+            private readonly List<(RidgeSite site,long sighting,int from,long after)> known = new();
             private readonly List<(Vector3 position,Quaternion turn,float reach,int x0,int z0,int x1,int z1)> pads = new();
             private readonly Dictionary<(int x,int z),int> pages = new();
             private readonly List<(int bucket,int x,int z)> ordered = new();

@@ -124,7 +124,7 @@ namespace Crossing
             priorCube = RenderSettings.customReflectionTexture;
             priorMode = RenderSettings.defaultReflectionMode;
             sky = Paint("ValleySky");
-            sun = Sunlight();
+            sun = Sunlight(basin, flushDeck);
             daylight=sun.intensity;
             warmKey=sun.color;
             RenderSettings.skybox = sky;
@@ -462,30 +462,36 @@ namespace Crossing
                    !RidgeFleetView.Assembled(v,c) ||
                    !coast.TryDock(c.X,c.Y,out var site,heading:map.WorldScale ? c.Heading : null))continue;
 
-                // BluewayApron in DockCU. Clear the taper under the shoe
-                // and the 4.03 m cheeks, with the seam below the talus.
+                // BluewayApron in DockCU. Only the tapered shoe and
+                // 4.03 m cheeks replace the ground. Detached strata can
+                // also rise through the paving across the full dry pier.
                 const int rear=-1450, half=4050, front=ValleyTerrain.TalusReach;
+                var pier=site.Pier;
                 var factor=map.WorldScale ? RidgeKit.Factor(map.Scale.For(Side.Custodians,Hull.Dock)) : Vector3.one;
                 if(site.Heading%900==0 && factor.x==1 && factor.z==1)
                 {
                     // Preserve the original millimetre boundaries exactly.
-                    var box=site.Bounds(rear,front,half);
-                    var a=RidgeField.World(box.L,box.B,map.Station);
-                    var b=RidgeField.World(box.R,box.T,map.Station);
-                    cuts.Add(new ValleyMesh.Apron(Rect.MinMaxRect(a.x,a.z,b.x,b.z)));
+                    Rect Footprint(int back,int width)
+                    {
+                        var box=site.Bounds(back,front,width);
+                        var a=RidgeField.World(box.L,box.B,map.Station);
+                        var b=RidgeField.World(box.R,box.T,map.Station);
+                        return Rect.MinMaxRect(a.x,a.z,b.x,b.z);
+                    }
+                    cuts.Add(new ValleyMesh.Apron(Footprint(rear,half),Footprint(-pier.DryLength,pier.DockHalf)));
                     continue;
                 }
 
                 // Display places the shell back from the rounded fleet centre
                 // by the scaled pier offset. Apply the shell scale only once.
                 var bearing=Quaternion.Euler(0,RidgeFleetView.Heading(map,c,0),0);
-                var lip=RidgeFleetView.Centre(map,c)+bearing*(Vector3.back*(site.Pier.Offset*.001f));
+                var lip=RidgeFleetView.Centre(map,c)+bearing*(Vector3.back*(pier.Offset*.001f));
                 // Rock runout is a survey distance perpendicular to the
                 // shoreline, independent of the pier's angle and depth.
                 var toe=RidgeField.World(site.X+site.DX*front,site.Y+site.DY*front,map.Station);
                 var normal=new Vector3(site.DX,0,-site.DY);
                 cuts.Add(new ValleyMesh.Apron(half*.001f*factor.x,rear*.001f*factor.z,
-                    lip,bearing,normal,toe));
+                    pier.DockHalf*.001f,-pier.DryLength*.001f,lip,bearing,normal,toe));
             }
         }
 
@@ -1097,11 +1103,11 @@ namespace Crossing
             return child;
         }
 
-        private Light Sunlight()
+        internal static Light Sunlight(Transform basin, bool wideRiver)
         {
             Transform source = Child("Evening sun", basin);
             // A single northwestern light serves the terraces, mill and river.
-            Vector3 direction = WideRiver ? new Vector3(-.051f, .154f, .987f) : SunDirection;
+            Vector3 direction = wideRiver ? new Vector3(-.051f, .154f, .987f) : SunDirection;
             source.rotation = Quaternion.LookRotation(-direction, Vector3.up);
             var light = source.gameObject.AddComponent<Light>();
             light.type = LightType.Directional;
@@ -1111,6 +1117,9 @@ namespace Crossing
             light.shadowBias = .047f;
             light.shadowNormalBias = .19f;
             light.shadowNearPlane = .15f;
+            // URP otherwise replaces both biases with the pipeline defaults.
+            // The low Ridge sun magnifies normal offset at ground contacts.
+            if (wideRiver) light.GetUniversalAdditionalLightData().usePipelineSettings = false;
             return light;
         }
 

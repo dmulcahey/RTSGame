@@ -24,6 +24,13 @@ float RidgeClearDay()
     return saturate(RidgeClearAir()-_RidgeClimate.w);
 }
 
+// Fraction of the low beam already treated as diffuse under the
+// estuary's cloud deck. Follow the same public transition over land.
+float RidgeCloudReturn()
+{
+    return _RidgeClimate.x * (1 - saturate(_ValleySun.y));
+}
+
 float3 Dusk(float3 direction, float lod)
 {
     float3 radiance;

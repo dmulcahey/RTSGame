@@ -34,7 +34,7 @@ namespace Crossing
 
     internal sealed partial class RidgeEffects
     {
-        internal int[] StopCues() => new[] { serial, particles.Sum(p => p.particleCount),
+        internal long[] StopCues() => new long[] { serial, particles.Sum(p => p.particleCount),
             TraceCount, flashes.Count(l => l && l.enabled) };
 
         // A seek retires transient effects. An authorized damaged building
@@ -105,8 +105,9 @@ namespace Crossing
                 gpu = SystemInfo.graphicsDeviceName, quality = QualitySettings.names[QualitySettings.GetQualityLevel()],
                 plan = "", sourceSha256 = "", frameSha256 = "", pixelsSha256 = "", board = "", rules = "",
                 authority = "", packet = "", camera = "", sky = "", kind = "";
-            public int tick, applied, first, last, pov, actor, seat, x, y, heading, serial, through,
-                frame, readback, rendered, settled, focus, rate = Duel.Rate;
+            public int tick, applied, first, last, pov, actor, seat, x, y, heading;
+            public long serial, through;
+            public int frame, readback, rendered, settled, focus, rate = Duel.Rate;
             public bool audience, paused, held, paired;
             public int drawTargets, drawCallbacks;
             public int seats;
@@ -114,8 +115,9 @@ namespace Crossing
             public Vector3 eye, centre, subject;
             public Quaternion rotation, key;
             public int[] contacts = Array.Empty<int>(), owners = Array.Empty<int>(),
-                sight = Array.Empty<int>(), events = Array.Empty<int>(),
-                cue = Array.Empty<int>(), plumes = Array.Empty<int>();
+                sight = Array.Empty<int>();
+            public long[] events = Array.Empty<long>(), cue = Array.Empty<long>();
+            public int[] plumes = Array.Empty<int>();
             public float[] projection = Array.Empty<float>(), worldToCamera = Array.Empty<float>();
             public ScaleStop? fit;
             public StopPart[] parts = Array.Empty<StopPart>();

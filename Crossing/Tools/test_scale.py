@@ -150,7 +150,7 @@ class RosterStorage(unittest.TestCase):
                         'public sealed class RidgeCandidateKernel' in source):
                     continue
                 # Exactly one stamp per bit of a 64-bit membership word.
-                if kind == '(long,int,int)' and count == 'Width' and (
+                if kind == '(long,int,long)' and count == 'Width' and (
                         'const int Width=PublicationWidth;' in source and
                         'const int PublicationWidth=sizeof(ulong)*8;' in source):
                     continue
@@ -169,7 +169,7 @@ class RosterStorage(unittest.TestCase):
                     continue
                 yield match.group()
 
-        for sample in ('int[2*Width]', '(long,int,int)[Width]', '(double,double)[count]', 'Group[contacts.Length]', 'int[assigned.Count]', 'bool[graph.Length]',
+        for sample in ('int[2*Width]', '(long,int,long)[Width]', '(double,double)[count]', 'Group[contacts.Length]', 'int[assigned.Count]', 'bool[graph.Length]',
                        'int[seats]', 'int[v.SeatCount]', 'int[game.SeatCount*hulls*2]', 'int[game.SeatCount*units.Count*2]', 'GridLoad[Math.Min(units.Count,RidgeCapacity.Sites)]'):
             self.assertTrue(list(unsafe('stackalloc ' + sample)))
         self.assertEqual([],list(unsafe('stackalloc int[RidgeCapacity.Participants]')))

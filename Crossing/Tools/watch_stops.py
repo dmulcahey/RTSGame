@@ -45,6 +45,11 @@ def integers(obj, names):
     return all(type(obj.get(k)) is int and -(2**31) <= obj[k] < 2**31 for k in names)
 
 
+def event_serial(value):
+    # The signed Int64 stream starts at one. A cursor of zero precedes the first event.
+    return type(value) is int and 0 <= value < 2**63
+
+
 def resolution(values):
     # Unity accepts Int32 dimensions. The running device owns texture admission.
     require(isinstance(values, (tuple, list)) and len(values) == 2 and
@@ -518,10 +523,13 @@ def check_row(row, shot, item, plan_hash, source, size=SIZE):
             all(type(s) is int and 0 <= s < count for s in row['owners']) and
             (not row['actor'] or row['owners'][row['contacts'].index(row['actor'])] == row['seat']) and
             all(s == -1 if audience else s in (0,1,2) for s in row['sight']), f'{name} invalid contacts or sight')
-    events = row['events']
-    require(events == sorted(set(events)) and all(0 < e <= row['serial'] for e in events) and
-            len(row['cue']) == 4 and min(row['cue']) >= 0 and
-            0 <= row['through'] <= row['cue'][0] <= row['serial'], f'{name} invalid event stream or cutoff')
+    serial, through = row.get('serial'), row.get('through')
+    events, cue = row.get('events'), row.get('cue')
+    require(event_serial(serial) and event_serial(through) and
+            type(cue) is list and len(cue) == 4 and event_serial(cue[0]) and through <= cue[0] <= serial and
+            all(type(n) is int and 0 <= n < 2**31 for n in cue[1:]) and
+            type(events) is list and all(event_serial(e) and 0 < e <= serial for e in events) and
+            events == sorted(set(events)), f'{name} invalid event stream or cutoff')
     check_cut(row, shot['action'])
     if '-inspect-' not in name:
         require(row['channel'] == row['environment'] == 0, f'{name} inspection state leaked')

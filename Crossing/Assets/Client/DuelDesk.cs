@@ -104,8 +104,12 @@ namespace Crossing
         {
             var reports = localSettings.Reports;
             if (invite != null) return DuelSession.Join(side, invite, reports);
-            return new DuelSession(executable, side, Arena.Ridge, ai, addresses[address],
-                HostOptions(), BoardOptions(), library, reports:reports);
+            var rules=HostOptions();
+            var survey=BoardOptions();
+            var created=new DuelSession(executable, side, Arena.Ridge, ai, addresses[address],
+                rules, survey, library, reports:reports, guardProjectileSpeed:ai ? soloGuardSpeed : null);
+            if (ai) soloGuardSpeed=null;
+            return created;
         }
 
         private void Begin(bool ai, bool join = false)

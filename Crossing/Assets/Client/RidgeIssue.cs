@@ -722,7 +722,7 @@ namespace Crossing
                 var shot=line.Sample;
                 if (line.Until<=0 || shot.Duration<=0) continue;
                 if (wait!=null) wait.active++;
-                if (shot.Tick<=cut || shot.Tick>shown.Tick || shot.Serial<=shown.EffectsThrough)
+                if (shot.Tick<=cut || shot.Tick>shown.Tick || line.Serial<=shown.EffectsThrough)
                 { if (wait!=null) wait.stale++; continue; }
                 if (line.Source<=0 || line.Target<=0 || RidgeSelection.Find(shown,line.Source)==null ||
                     RidgeSelection.Find(shown,line.Target)==null)
@@ -732,7 +732,7 @@ namespace Crossing
                 if (!Visible(shot.Start) || !Visible(shot.End)) continue;
                 bool matched=false;
                 foreach (var hit in shown.Events)
-                    if (hit.Serial==shot.Serial && hit.Tick==shot.Tick && hit.Source==line.Source &&
+                    if (hit.Serial==line.Serial && hit.Tick==shot.Tick && hit.Source==line.Source &&
                         hit.Target==line.Target && hit.Damage>0)
                     {
                         tick=Math.Max(tick,shot.Tick);

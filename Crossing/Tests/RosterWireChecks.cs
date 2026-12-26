@@ -84,7 +84,7 @@ namespace Crossing
             using var data=new MemoryStream(bytes,true);
             using var reader=new BinaryReader(data);
             var io=new MatchStream(reader);
-            int version=Header(io,null,Scale,out _,out _);
+            int version=Header(io,null,Scale,out _,out _,out _);
             Setup(io,null,version,out var roster,out _,out _);
             if(roster.Paired) throw new InvalidOperationException("Expected an explicit roster");
             RidgeMap.Layers.CheckSurvey(io,layout.Survey);

@@ -128,14 +128,20 @@ namespace Crossing
             }
         }
 
-        private const int MarkBytes = sizeof(long) + 2 * sizeof(int);
+        // Size the scratch row from the widest wire layout. Only the final
+        // SeenAfter field narrows on the original link.
+        private const int TransitMarkBytes = sizeof(long) + sizeof(int) + sizeof(long);
+        private const int MarkPrefix = TransitMarkBytes - sizeof(long);
+        private const int MarkBytes = MarkPrefix + sizeof(int);
 
         private static void WriteMark(Span<byte> mark, DuelView view, Contact actor)
         {
             ValidateSighting(view,actor);
             BinaryPrimitives.WriteInt64LittleEndian(mark, actor.Sighting);
             BinaryPrimitives.WriteInt32LittleEndian(mark.Slice(sizeof(long)), actor.SeenFrom);
-            BinaryPrimitives.WriteInt32LittleEndian(mark.Slice(sizeof(long) + sizeof(int)), actor.SeenAfter);
+            if (view.CombatRules == RidgeCombatRules.Transit)
+                BinaryPrimitives.WriteInt64LittleEndian(mark.Slice(MarkPrefix), actor.SeenAfter);
+            else BinaryPrimitives.WriteInt32LittleEndian(mark.Slice(MarkPrefix), checked((int)actor.SeenAfter));
         }
 
         internal enum Section { Contact, Roster, Detail, Sighting }
@@ -157,16 +163,17 @@ namespace Crossing
                 case Section.Detail: DuelWire.WriteActorOperations(writer,view,actor); break;
                 case Section.Sighting:
                     if(view.Reports(actor)) break;
+                    int width=view.CombatRules==RidgeCombatRules.Transit ? TransitMarkBytes : MarkBytes;
                     if(writer.BaseStream is IBufferWriter<byte> target)
                     {
-                        WriteMark(target.GetSpan(MarkBytes),view,actor);
-                        target.Advance(MarkBytes);
+                        WriteMark(target.GetSpan(width),view,actor);
+                        target.Advance(width);
                     }
                     else
                     {
-                        Span<byte> mark=stackalloc byte[MarkBytes];
+                        Span<byte> mark=stackalloc byte[TransitMarkBytes];
                         WriteMark(mark,view,actor);
-                        writer.Write(mark);
+                        writer.Write(mark.Slice(0,width));
                     }
                     break;
                 default: throw new InvalidDataException();
@@ -189,8 +196,8 @@ namespace Crossing
             private RidgeCombatRules combatRules;
             private Audience audience;
             private ulong[]? dirty;
-            private long generation, published;
-            private int session, viewer=-1, tick, serial, pages, capacity;
+            private long generation, published, serial;
+            private int session, viewer=-1, tick, speed, pages, capacity;
             private bool scaled, solo, disposed;
             internal DuelWire.SiteLedger? Sites { get; set; }
             internal int Visited { get; private set; }
@@ -239,7 +246,7 @@ namespace Crossing
                 if(staging!=null || epoch<=0 || revision<=published || view.PublicAudience ||
                     source<0 || (source!=0 || generation!=0) && source<=generation ||
                     viewer!=-1 && (epoch!=session || viewer!=view.Seat || view.CombatRules!=combatRules ||
-                        view.Tick<tick || view.EventSerial<serial))
+                        view.GuardSpeedMmPerSecond!=speed || view.Tick<tick || view.EventSerial<serial))
                     throw new InvalidDataException("Stale or foreign report body.");
                 try
                 {
@@ -266,6 +273,7 @@ namespace Crossing
                     previous=source==0 ? null : view.Units;
                     rules=view.Config;
                     combatRules=view.CombatRules;
+                    speed=view.GuardSpeedMmPerSecond;
                     scaled=view.Layout.WorldScale;
                     solo=view.Solo;
                     return current;
@@ -404,7 +412,9 @@ namespace Crossing
 
         private static void ValidateSighting(DuelView view,Contact actor)
         {
-            if (actor.Sighting <= 0 || (uint)actor.SeenFrom > view.Tick || (uint)actor.SeenAfter > view.EventSerial)
+            if (actor.Sighting <= 0 || (uint)actor.SeenFrom > view.Tick ||
+                actor.SeenAfter < 0 || actor.SeenAfter > view.EventSerial ||
+                view.CombatRules != RidgeCombatRules.Transit && actor.SeenAfter > int.MaxValue)
                 throw new InvalidDataException("Invalid rival sighting.");
         }
 
@@ -439,7 +449,8 @@ namespace Crossing
         // never a second roster, in the writer's delivery cursor.
         internal readonly struct Audience
         {
-            private readonly int active, sight, control, retired;
+            private readonly int active, sight, control;
+            private readonly long retired;
             internal Audience(DuelView view)
             {
                 active = view.ActiveMask;
@@ -566,7 +577,7 @@ namespace Crossing
                     {
                         actor.Sighting = r.ReadInt64();
                         actor.SeenFrom = r.ReadInt32();
-                        actor.SeenAfter = r.ReadInt32();
+                        actor.SeenAfter = view.CombatRules == RidgeCombatRules.Transit ? r.ReadInt64() : r.ReadInt32();
                         ValidateSighting(view,actor);
                     }
                 outcomes = count == 0 ? Array.Empty<(long, RidgeOrderResult)>() :

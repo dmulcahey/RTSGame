@@ -487,7 +487,7 @@ internal static partial class NetworkChecks
     {
         var trigger = DuelChecks.PendingVolley(library);
         var prior = library.Read(trigger.Id).Fork(trigger.EndTick);
-        int cut = prior.View(0).EventSerial;
+        long cut = prior.View(0).EventSerial;
         using var session = new DuelSession(exe, trigger.West, Arena.Ridge, true, "127.0.0.1", library:library, resumeId:trigger.Id);
         var first = SavedReport(session, v => v.Tick > trigger.EndTick, "Pending single step");
         Require(first.Paused && first.Tick == trigger.EndTick + 1 && cut > 0 && first.Events.All(e => e.Serial > cut) &&

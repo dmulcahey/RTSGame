@@ -14,6 +14,58 @@ namespace Crossing
         internal readonly int Steps;
         private readonly int speed;
         private readonly double scaledLength;
+        internal int Speed => speed;
+
+        // The pilot has a straight, unguided path. A round leaves play at
+        // the edge of the survey or the horizontal firing envelope. Give
+        // very steep missed shots at most one diameter of that envelope
+        // in 3D travel. A steeper bore cannot acquire an unlimited tail.
+        private static long Travel(int reach) => 2L*reach;
+        internal static int LongestLife => checked((int)((Travel(RidgeConfig.MaximumGuardReach)*
+            Duel.Rate+Duel.GuardProjectileSpeed.Min-1)/Duel.GuardProjectileSpeed.Min));
+
+        internal static bool TryGuard(RidgeMap map,int x,int y,int reach,int speed,
+            in Segment bore,out RidgeFlightPath path)
+        {
+            if(!TryPlan(map,x,y,reach,speed,bore,out path)) return false;
+            var ray=path.Ray;
+            long distance=Travel(reach);
+            if(path.scaledLength<=distance*Duel.Rate) return true;
+            double part=distance*Duel.Rate/path.scaledLength;
+            // Shorten towards the muzzle on all three axes. The old aim
+            // point is no longer authoritative once the round is travelling.
+            int tx=ray.X+(int)((ray.TX-ray.X)*part);
+            int ty=ray.Y+(int)((ray.TY-ray.Y)*part);
+            int tz=ray.Z+(int)(((double)ray.TZ-ray.Z)*part);
+            var clipped=new Segment(ray.X,ray.Y,ray.Z,tx,ty,tz);
+            return FromRay(map,x,y,reach,speed,clipped,out path);
+        }
+
+        private static bool FromRay(RidgeMap map,int x,int y,int reach,int speed,
+            in Segment ray,out RidgeFlightPath path)
+        {
+            path=default;
+            if(!map.Relief || !Inside(map,x,y) || !Inside(map,ray.X,ray.Y) ||
+                !Inside(map,ray.TX,ray.TY) || reach<=0 || reach>RidgeConfig.MaximumGuardReach ||
+                !Duel.GuardProjectileSpeed.Accepts(speed)) return false;
+            long radius=(long)reach*reach,run=Travel(reach);
+            long ax=ray.X-x,ay=ray.Y-y,bx=ray.TX-x,by=ray.TY-y;
+            long dx=bx-ax,dy=by-ay,dz=(long)ray.TZ-ray.Z;
+            if(ax*ax+ay*ay>=radius || bx*bx+by*by>radius ||
+                Math.Abs(dz)>run || dx*dx+dy*dy+dz*dz>run*run ||
+                dx==0 && dy==0) return false;
+            // TryPlan rounds toward the station if the nearest integer
+            // lies outside range. Each horizontal axis can lose <1 mm.
+            // A very steep shot can instead be shortened toward the muzzle
+            // on all three axes. No other interior endpoint is a live ray.
+            bool edge=dx<=0 && ray.TX<=OriginX-map.Margin+1 ||
+                dx>=0 && ray.TX>=OriginX+map.Margin-1 ||
+                dy<=0 && ray.TY<=map.Top+1 || dy>=0 && ray.TY>=map.Bottom-1;
+            if(!edge && Math.Sqrt(bx*bx+by*by)+Math.Sqrt(2)<reach &&
+                Math.Sqrt(dx*dx+dy*dy+dz*dz)+Math.Sqrt(3)<run) return false;
+            path=new RidgeFlightPath(ray,speed);
+            return true;
+        }
 
         private RidgeFlightPath(in Segment ray,int speed)
         {
@@ -67,7 +119,7 @@ namespace Crossing
             return true;
         }
 
-        private static bool Inside(RidgeMap map,int x,int y) =>
+        internal static bool Inside(RidgeMap map,int x,int y) =>
             x>=OriginX-map.Margin && x<=OriginX+map.Margin && y>=map.Top && y<=map.Bottom;
 
         // Age one is the first travel phase AFTER the launch. Compute both

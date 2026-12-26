@@ -211,7 +211,7 @@ namespace Crossing
         {
             string current=$"{sky} {light}%";
             if(seconds<=0 || seconds>15) return current;
-            var box=ToolText(CommandTool.Tactics,hud.PixelScale).Detail;
+            var box=ToolText(CommandTool.Tactics,hud).Detail;
             float width=hud.Actual(box).width/hud.PixelScale;
             int size=Mathf.RoundToInt(ToolDetailSize*Mathf.Max(100,hud.TextSize)*.01f);
             string forecast=$"→{next} {seconds}s";

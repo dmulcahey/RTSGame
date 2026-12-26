@@ -152,7 +152,7 @@ namespace Crossing
 
         private bool Impacts(DuelView prior,DuelView view)
         {
-            int through=Math.Max(prior.EventSerial,view.EffectsThrough);
+            long through=Math.Max(prior.EventSerial,view.EffectsThrough);
             if (view.EventSerial<=through) return false;
             bool lethal=false;
             foreach (var hit in view.Events)

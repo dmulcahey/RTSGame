@@ -251,8 +251,9 @@ namespace Crossing
             var cursor=saved.Open(0,0);
             var replay=cursor.Game;
             Check(replay.Participants.Paired && !replay.Solo && replay.CanWatch && replay.West==west &&
-                replay.StartDraw==starts && replay.BoardCode==board.Code && replay.Config.Digest==game.Config.Digest &&
-                replay.CombatRules==game.CombatRules,
+                replay.StartDraw==starts && replay.BoardCode==board.Code && replay.BoardVersion==board.BoardVersion &&
+                replay.Config.Digest==game.Config.Digest &&
+                replay.CombatRules==game.CombatRules && replay.GuardSpeedMmPerSecond==game.GuardSpeedMmPerSecond,
                 "Wrong recorded Watch deployment.");
             decisions=0;
             int committed=0, planned=0;
@@ -279,8 +280,9 @@ namespace Crossing
             var full=Observe(All);
             fullHash=RidgeWatchWorkload.ObservationHash(full);
             Check(replay.Winner==Winner && replay.WatchDamage==WorkloadDamage &&
-                full.Paired && full.Layout.Code==board.Code && full.Config.Digest==game.Config.Digest &&
-                full.CombatRules==game.CombatRules &&
+                full.Paired && full.Layout.Code==board.Code && full.Layout.BoardVersion==board.BoardVersion &&
+                full.Config.Digest==game.Config.Digest &&
+                full.CombatRules==game.CombatRules && full.GuardSpeedMmPerSecond==game.GuardSpeedMmPerSecond &&
                 fullHash==RidgeWatchWorkload.ObservationHash(replay.WatchReport(All)),
                 "Live Watch Full observation differs from the verified replay.");
             return replay;
@@ -300,7 +302,7 @@ namespace Crossing
     {
         private readonly RecordedMatch source;
         private readonly Dictionary<int,(int X,int Y)> opening = new();
-        private readonly int openingSerial;
+        private readonly long openingSerial;
         // Lower seat IDs receive the remainder. Seat zero determines
         // the required per-seat capacity even for unequal populations.
         internal static int MobileAt(int active,int participants,int seat) =>
@@ -521,7 +523,8 @@ namespace Crossing
         {
             Check(full.PublicAudience && full.Tick==EndTick && full.SeatCount==SeatCount &&
                 full.Winner==Winner && full.Paired==Paired && full.Layout.Code==Board &&
-                full.Layout.BoardVersion==Survey && full.Config.Digest==Rules && full.CombatRules==source.CombatRules,
+                full.Layout.BoardVersion==Survey && full.Config.Digest==Rules && full.CombatRules==source.CombatRules &&
+                full.GuardSpeedMmPerSecond==source.GuardSpeedMmPerSecond,
                 "Expected the final Full observation for this workload.");
         }
 
@@ -544,7 +547,7 @@ namespace Crossing
             return count;
         }
 
-        public int EventDelta(DuelView full)
+        public long EventDelta(DuelView full)
         {
             RequireFull(full);
             return full.EventSerial-openingSerial;
@@ -570,12 +573,22 @@ namespace Crossing
         internal static string ObservationHash(DuelView full)
         {
             Check(full.PublicAudience,"Expected a Full Watch observation.");
-            // Preserve the Original digest byte for byte. Even a quiet
-            // District view must identify its distinct simulation contract.
+            // Preserve both prior digests. Even a quiet Transit view must
+            // identify the launch speed and mounted geometry in effect.
             RidgeImpactResult.Validate(full.CombatRules);
-            bool district=full.CombatRules==RidgeCombatRules.District;
+            bool typed=full.CombatRules!=RidgeCombatRules.Original;
+            bool transit=full.CombatRules==RidgeCombatRules.Transit;
+            Check(transit ? Duel.SupportsTransitSurvey(full.Layout) && Duel.GuardProjectileSpeed.Accepts(full.GuardSpeedMmPerSecond) :
+                full.GuardSpeedMmPerSecond==0,"Wrong Transit profile in Full observation.");
             return Digest(w=>{
-                if(district) w.Write((byte)full.CombatRules);
+                if(typed) w.Write((byte)full.CombatRules);
+                if(transit)
+                {
+                    w.Write(full.Layout.BoardVersion);
+                    w.Write(RidgeMountGeometry.AimRevision);
+                    w.Write(RidgeMountGeometry.Identity);
+                    w.Write(full.GuardSpeedMmPerSecond);
+                }
                 w.Write(full.Tick); w.Write(full.Winner); w.Write(full.ActiveMask);
                 w.Write(full.Layout.Code); w.Write(full.Config.Digest); w.Write(full.SeatCount);
                 foreach(var p in full.Participants)
@@ -594,13 +607,29 @@ namespace Crossing
                     w.Write(a.BuildTicks); w.Write(a.FieldStage); w.Write(a.QueueTicks); w.Write(a.Queued);
                     w.Write(a.WorkTicks); w.Write(a.Cargo); w.Write(a.CargoKind); w.Write(a.RepairId);
                 }
-                w.Write(full.EventSerial); w.Write(full.EffectsThrough); w.Write(full.Events.Length);
+                // Original and District hashed signed 32-bit cursors. Reject
+                // an impossible legacy value instead of truncating its high bits.
+                void Cursor(long value)
+                {
+                    if(transit) w.Write(value);
+                    else w.Write(checked((int)value));
+                }
+                Cursor(full.EventSerial); Cursor(full.EffectsThrough); w.Write(full.Events.Length);
                 foreach(var e in full.Events)
                 {
-                    w.Write(e.Serial); w.Write(e.Tick); w.Write(e.Source); w.Write(e.Target);
+                    Cursor(e.Serial); w.Write(e.Tick); w.Write(e.Source); w.Write(e.Target);
                     w.Write(e.X); w.Write(e.Y); w.Write(e.TX); w.Write(e.TY);
                     w.Write(e.Damage); w.Write(e.Repaired); w.Write(e.Lethal);
-                    if(district) w.Write((byte)e.Outcome);
+                    if(typed) w.Write((byte)e.Outcome);
+                    if(transit)
+                    {
+                        w.Write((byte)e.Phase); w.Write(e.LaunchSerial);
+                        w.Write(e.Z); w.Write(e.TZ);
+                        if(e.Phase==RidgeEventPhase.Launch)
+                        {
+                            w.Write(e.BoreX); w.Write(e.BoreY); w.Write(e.BoreZ);
+                        }
+                    }
                 }
             });
         }

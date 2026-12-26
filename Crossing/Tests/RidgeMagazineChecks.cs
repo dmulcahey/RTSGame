@@ -45,7 +45,7 @@ namespace Crossing
             var last = Actor(d,0,west);
             Require(last.Rounds == 0 && last.Health < first.Health &&
                 Actor(d,1,east).Rounds == 0, "Both final rounds must fire");
-            int serial = d.View(0).EventSerial;
+            long serial = d.View(0).EventSerial;
             Advance(d,period+1);
             Require(d.View(0).EventSerial == serial && Actor(d,0,west).Health == last.Health,
                 "An empty Heavy fired again");

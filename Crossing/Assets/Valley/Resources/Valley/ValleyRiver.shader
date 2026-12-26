@@ -605,7 +605,7 @@ Shader "Crossing/ValleyRiver"
                     if (i.channel.w < 0)
                     {
                         SeaWash(sea.x,sea.y,sea.z,shelfDepth,shorePath,patches,i.gradient,
-                                swirl.b,fine.zw,shadow*daylight,water,foam);
+                                swirl.b,fine,shadow*daylight,water,foam);
                     }
                     // Dielectric water with an integrated sky return for
                     // unresolved facets. Keep the reflected light and bank

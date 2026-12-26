@@ -127,7 +127,7 @@ namespace Crossing
             Require(source.Marks.Select(m=>(m.Tick,m.Applied)).SequenceEqual(expected),
                 "Opening or branch cut missing from control");
             var coast=ScenarioCommand.RecordRelief(bytes,script,1,2,capes:true);
-            var district=ScenarioCommand.RecordDistrict(bytes);
+            var district=ScenarioCommand.RecordCombat(bytes,RidgeCombatRules.District);
             foreach(var replay in new[]{coast,district})
             {
                 replay.Verify();

@@ -29,6 +29,19 @@ namespace Crossing
 
         internal static string Describe(RidgeConfig config, string? key, string? output)
         {
+            // Launch-only pilot settings have no Tune index in a historical preset.
+            var speed=Duel.GuardProjectileSpeed;
+            if(key==speed.Key)
+            {
+                if(output!=null) throw new ArgumentException("Inspect the Transit setting without --output.");
+                return Json(new { simulation=(int)RidgeCombatRules.Transit, survey="scaled relief",
+                    aimRevision=RidgeMountGeometry.AimRevision,
+                    patrolGeometry=RidgeMountGeometry.Identity, fields=new[]{new {
+                        key=speed.Key, group=speed.Group, label=speed.Label, value=speed.Initial,
+                        initial=speed.Initial, min=speed.Min, max=speed.Max, step=speed.Step,
+                        unit=speed.Suffix, live=speed.Live, actor=false, future=false,
+                        scope="match", applies="launch", option="--guard-projectile-speed" }} });
+            }
             int first = key == null ? 0 : RidgeConfig.IndexOf(key);
             if (first < 0) throw new ArgumentException("Unknown rule key " + key);
             var fields = Enumerable.Range(first, key == null ? RidgeConfig.Count : 1).Select(index =>

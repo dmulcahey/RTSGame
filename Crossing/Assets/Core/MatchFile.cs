@@ -63,7 +63,7 @@ namespace Crossing
             {
                 var viewer=sightings![seat]!;
                 MatchStream.Check(io.Number(seat)==seat && io.Number(SightMask(seat))==SightMask(seat) &&
-                    io.Number(viewer.Through)==shotSerial[seat],"Wrong clip perspective or event cursor.");
+                    EventCursor(io,viewer.Through)==shotSerial[seat],"Wrong clip perspective or event cursor.");
                 ulong serial=io.Bits((ulong)viewer.Serial);
                 int count=viewer.Current.Active.Length;
                 MatchStream.Check(serial<=(ulong)int.MaxValue*RidgeCapacity.Save.Contacts &&
@@ -74,10 +74,11 @@ namespace Crossing
                 {
                     int id=io.Number(row.Id);
                     ulong stamp=io.Bits((ulong)row.Serial);
-                    int since=io.Number(row.Since),after=io.Number(row.After);
+                    int since=io.Number(row.Since);
+                    long after=EventCursor(io,row.After);
                     if(!io.Reading) return;
                     MatchStream.Check(used!.Add(id) && stamp>0 && stamp<=serial && stamps!.Add(stamp) &&
-                        (uint)since<=Tick && (uint)after<=viewer.Through,"Invalid clip contact continuity.");
+                        (uint)since<=Tick && after<=viewer.Through,"Invalid clip contact continuity.");
                     if(!viewer.Current.TryGetValue(id,out var seen))
                         throw new InvalidDataException("Clip contact was not disclosed.");
                     seen.Serial=(long)stamp;
@@ -510,7 +511,7 @@ namespace Crossing
             count = io.Count(0, Math.Min(MaximumEntries - count, length / MarkBytes));
             MatchStream.Check(count > 0, "No opening checkpoint.");
             var marks = new MatchMark[count];
-            RidgeDeployment? opening = null;
+            Duel.CheckpointIdentity opening=default;
             int lastTick = 0, lastPosition = 0;
             for (int i = 0; i < marks.Length; ++i)
             {
@@ -522,7 +523,7 @@ namespace Crossing
                 var state = Block(input, Duel.StateLimit);
                 MatchStream.Check(i > 0 || state != null && applied == 0, "Incomplete opening checkpoint.");
                 if (state != null) MatchStream.Check(MatchRecording.Fingerprint(state).SequenceEqual(hash) &&
-                    Duel.InspectCheckpoint(state, scale, i == 0 ? expectedRules : null, opening, out opening, out var atMark) == stateVersion && atMark==combat,
+                    Duel.InspectCheckpoint(state,scale,i==0 ? expectedRules : null,ref opening)==stateVersion && opening.Combat==combat,
                     "Damaged or incompatible checkpoint.");
                 marks[i] = new MatchMark(tick, applied, hash, state);
                 lastTick = tick;
@@ -534,7 +535,7 @@ namespace Crossing
                 input.BaseStream.Position == input.BaseStream.Length, "Incomplete match history.");
             // Inputs precede the opening mark on disk. Validate against that
             // exact roster, including records a later checkpoint could skip.
-            int seats = opening?.Roster.Count ?? RidgeCapacity.PairedSeats;
+            int seats = opening.Deployment?.Roster.Count ?? RidgeCapacity.PairedSeats;
             for (int i = 0; i < events.Length; ++i)
             {
                 events[i].Validate(i, seats);
@@ -544,7 +545,7 @@ namespace Crossing
                     new MarchPlan(events[i].Data).Check(events.AsSpan(i));
                 }
                 if (events[i].Origin == InputOrigin.Fixture)
-                    MatchStream.Check(Duel.InspectCheckpoint(events[i].Data!, scale, null, opening, out _, out var atEdit) == stateVersion && atEdit==combat,
+                    MatchStream.Check(Duel.InspectCheckpoint(events[i].Data!,scale,null,ref opening)==stateVersion,
                         "Fixture format changed during replay.");
             }
             return new RecordedMatch(events, marks, snapshot, frequency, seed, staged, scale,knowledge);

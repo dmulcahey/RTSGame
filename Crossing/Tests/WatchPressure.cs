@@ -146,8 +146,9 @@ namespace Crossing
             // histories. Rotate the active perspective between live volleys.
             var lens = new RidgeWatch.Lens();
             int active = RidgeWatch.All;
-            int cut = lens.Read(skipped, active).EventSerial;
-            int[] seen = new int[3], repairs = new int[3], deaths = new int[3];
+            long cut = lens.Read(skipped, active).EventSerial;
+            var seen = new long[3];
+            int[] repairs = new int[3], deaths = new int[3];
             int frames = 0;
             for (; frames < minimum || (frames < maximum && seen.Min() <= BattleEvent.HistoryLimit(scaled)); frames++)
             {

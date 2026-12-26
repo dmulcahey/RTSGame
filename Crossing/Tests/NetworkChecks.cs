@@ -28,12 +28,12 @@ internal static partial class NetworkChecks
     {
         // Independent protocol assertion. A new peer requires a deliberate
         // update here and an old-peer refusal in StalledReader.
-        const uint expected = 0x31334C44u;
+        const uint expected = 0x32334C44u;
         Require(DuelWire.Version == expected, $"expected peer 0x{expected:X8}, got {WireLabel} (0x{DuelWire.Version:X8})");
         using var bytes = new MemoryStream();
         using var hello = new BinaryWriter(bytes);
         hello.Write(expected);
-        Require(WireLabel == Encoding.ASCII.GetString(bytes.ToArray()) && WireLabel != FormatWireLabel(0x30334C44u),
+        Require(WireLabel == Encoding.ASCII.GetString(bytes.ToArray()) && WireLabel != FormatWireLabel(0x31334C44u),
             $"wire label {WireLabel} disagrees with the hello or also labels a retired peer");
     }
 
@@ -94,7 +94,7 @@ internal static partial class NetworkChecks
         throw new InvalidDataException();
     }
 
-    private static void PrivateView(DuelView view)
+    internal static void PrivateView(DuelView view)
     {
         Require(view.Map == Arena.Ridge && view.Remaining.Length == view.Layout.SiteTotal,
             "expected finite Ridge deposits");
@@ -115,12 +115,40 @@ internal static partial class NetworkChecks
                 c.State == Work.Idle && c.RallyX == 0 && c.RallyY == 0 && c.WorkTicks == 0,
                 $"opponent orders or economy leaked for {c.Id}");
         }
-        int serial = 0;
-        Require(view.Events.Length <= BattleEvent.Backlog, "unbounded event list");
+        long serial = 0;
+        Require(view.Events.Length <= BattleEvent.NetworkLimit(view.CombatRules), "unbounded event list");
         foreach (var hit in view.Events)
         {
-            Require((serial == 0 ? hit.Serial > 0 : hit.Serial == serial + 1) && hit.Tick <= view.Tick &&
-                hit.Target > 0, "invalid event sequence");
+            Require((serial == 0 ? hit.Serial > 0 : hit.Serial == serial + 1) && hit.Tick <= view.Tick,
+                "invalid event sequence");
+            serial = hit.Serial;
+            // Each of the three normalized components rounds by at most half
+            // a unit. Check the received vector independently of ValidPayload.
+            long square=(long)hit.BoreX*hit.BoreX+(long)hit.BoreY*hit.BoreY+(long)hit.BoreZ*hit.BoreZ;
+            Require(hit.Phase == RidgeEventPhase.Launch ?
+                Math.Abs(Math.Sqrt(square)-short.MaxValue) <= Math.Sqrt(3)/2 : square == 0,
+                "missing, malformed or undisclosed launch bore");
+            if (hit.Phase == RidgeEventPhase.Instant)
+                Require(hit.LaunchSerial == 0 && hit.Z == 0 && hit.TZ == 0, "instant event acquired a flight");
+            else
+            {
+                bool launch = hit.Phase == RidgeEventPhase.Launch;
+                bool contact = hit.Phase == RidgeEventPhase.Impact;
+                bool point = (hit.X,hit.Y,hit.Z) == (hit.TX,hit.TY,hit.TZ);
+                Require(view.CombatRules == RidgeCombatRules.Transit && hit.Repaired == 0 &&
+                    (launch ? hit.Source > 0 && hit.LaunchSerial == serial :
+                        hit.Source == -1 && hit.LaunchSerial >= 0 && hit.LaunchSerial < serial) &&
+                    (contact ? hit.Target > 0 : hit.Target == -1) &&
+                    (point ? launch || contact || hit.Phase == RidgeEventPhase.Expire :
+                        hit.Phase == RidgeEventPhase.Segment), "unauthorized physical endpoints or link");
+                if (!contact)
+                {
+                    Require(hit.Damage == 0 && !hit.Lethal && hit.Outcome == RidgeImpactOutcome.None,
+                        "flight carried a hit");
+                    continue;
+                }
+            }
+            Require(hit.Target > 0, "missing target");
             if (hit.Repaired == 0)
                 Require((view.CombatRules==RidgeCombatRules.Original ?
                         hit.Damage>0 && hit.Outcome==RidgeImpactOutcome.None :
@@ -141,7 +169,6 @@ internal static partial class NetworkChecks
                     if (c.Id == hit.Target) Require(c.Seat == view.Seat, "foreign patient in repair event");
                 }
             }
-            serial = hit.Serial;
         }
         Require(serial == 0 || serial == view.EventSerial, "missing final event in batch");
     }
@@ -808,7 +835,7 @@ internal static partial class NetworkChecks
                 "first lethal hit lost or replaced in a simultaneous 70-guard volley");
             Advance(duel.Config.RepairTicks - 1);
             var before = duel.View(0);
-            int rivalSerial = duel.View(1).EventSerial;
+            long rivalSerial = duel.View(1).EventSerial;
             Advance(duel.Config.RepairTicks);
             RepairFrame(before, duel.View(0), duel.View(1), rivalSerial);
             Advance(62);
@@ -830,7 +857,7 @@ internal static partial class NetworkChecks
         }
         Wait(() => link.Closed, "volley stream did not close");
         var wire = link.Latest!;
-        int cursor = wire.EffectsThrough;
+        long cursor = wire.EffectsThrough;
         long copies = ReportRows<BattleEvent>.CopiedRows;
         var delivered = link.Consume() ?? throw new InvalidOperationException("terminal frame lost");
         Require(wire.IsPublished && delivered.IsPublished && delivered.Events.Closed &&
@@ -1004,7 +1031,7 @@ internal static partial class NetworkChecks
             0x30314C44u, 0x31314C44u, 0x32314C44u, 0x33314C44u, 0x34314C44u,
             0x35314C44u, 0x36314C44u, 0x37314C44u, 0x38314C44u, 0x39314C44u,
             0x30324C44u, 0x31324C44u, 0x32324C44u, 0x33324C44u, 0x34324C44u,
-            0x35324C44u, 0x36324C44u, 0x37324C44u, 0x38324C44u, 0x39324C44u, 0x30334C44u
+            0x35324C44u, 0x36324C44u, 0x37324C44u, 0x38324C44u, 0x39324C44u, 0x30334C44u, 0x31334C44u
         })
         using (var old = new TcpClient(AddressFamily.InterNetwork) { ReceiveTimeout = 2000 })
         {
@@ -1208,7 +1235,7 @@ internal static partial class NetworkChecks
         throw new InvalidOperationException(message);
     }
 
-    private static void RepairFrame(DuelView before, DuelView owner, DuelView rival, int rivalSerial)
+    private static void RepairFrame(DuelView before, DuelView owner, DuelView rival, long rivalSerial)
     {
         var mine = RoundTrip(owner);
         var theirs = RoundTrip(rival);

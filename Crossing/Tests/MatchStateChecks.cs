@@ -13,7 +13,7 @@ namespace Crossing
         {
             using var buffer = new MemoryStream(state, true);
             using var reader = new BinaryReader(buffer);
-            Header(new MatchStream(reader), null, RidgeScale.Default, out _,out _);
+            Header(new MatchStream(reader), null, RidgeScale.Default, out _,out _,out _);
             buffer.Position -= sizeof(int);
             using var writer = new BinaryWriter(buffer);
             writer.Write((int)code);

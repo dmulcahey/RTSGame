@@ -26,13 +26,15 @@ namespace Crossing
         // changing subject and arguments, independent of its caption or slot.
         internal readonly struct HudTarget
         {
-            private readonly int actor,choice,target,state,revision;
-            private readonly long sighting;
+            // Incident actions bind the first event and the current alert.
+            // Preserve both identities across a delayed click or focus change.
+            private readonly long actor,target,sighting;
+            private readonly int choice,state,revision;
             // Keep the existing recording identifier and the method behind
             // a guard when applicable, never its owner or captured callback.
             private readonly string? recording;
             private readonly System.Reflection.MethodInfo? handler;
-            internal HudTarget(int actor,int choice=0,int target=0,int state=0,int revision=0,long sighting=0,
+            internal HudTarget(long actor,int choice=0,long target=0,int state=0,int revision=0,long sighting=0,
                 string? recording=null,Action? guarded=null)
             {
                 this.actor=actor; this.choice=choice; this.target=target;
@@ -57,10 +59,14 @@ namespace Crossing
             private readonly System.Reflection.MethodInfo? method;
             private readonly HudTarget? binding;
             private readonly bool captured;
-            internal HitKey(Rect box,Rect pixels,Action? action,Directive? order=null,HudTarget? binding=null)
+            // Focus paint uses the current presentation. Text reflow alone
+            // changes neither the recipient nor the command identity.
+            internal readonly bool Stacked;
+            internal HitKey(Rect box,Rect pixels,Action? action,Directive? order=null,HudTarget? binding=null,bool stacked=false)
             {
                 Box=box;
                 Pixels=pixels;
+                Stacked=stacked;
                 Order=order;
                 method=action?.Method;
                 this.binding=binding;
@@ -148,7 +154,20 @@ namespace Crossing
         {
             int i=Focused();
             if(i<0) { Blur(); return; }
-            Rect box=hits[i].key.Box;
+            var key=hits[i].key;
+            Rect box=key.Box;
+            if(key.Stacked)
+            {
+                // A solid white edge and two white end stops bracket the
+                // text without covering the central mint or amber marker.
+                var side=Actual(CellRule(box,true));
+                var bounds=key.Pixels;
+                float width=StackRail(scale);
+                FillPixels(new Rect(bounds.x,bounds.y,width,side.y-bounds.y),White);
+                FillPixels(new Rect(bounds.x,side.yMax,width,bounds.yMax-side.yMax),White);
+                FillPixels(new Rect(bounds.xMax-width,bounds.y,width,bounds.height),White);
+                return;
+            }
             Edge(box,Ink,5);
             Edge(box,White,3);
             Fill(new Rect(box.x+4,box.center.y-5,7,10),White);
@@ -276,8 +295,8 @@ namespace Crossing
             return false;
         }
 
-        public void Block(Rect box,Action? action=null,HudTarget? binding=null) =>
-            hits.Add((new HitKey(box,Actual(box),action,binding:binding),action,null));
+        public void Block(Rect box,Action? action=null,HudTarget? binding=null,bool stacked=false) =>
+            hits.Add((new HitKey(box,Actual(box),action,binding:binding,stacked:stacked),action,null));
         internal void OrderHit(Rect box,IOrders receiver,Directive order) =>
             hits.Add((new HitKey(box,Actual(box),null,order),null,receiver));
         internal bool Over(Rect box)=>Actual(box).Contains(pointer);
@@ -405,15 +424,23 @@ namespace Crossing
             Block(area);
         }
 
+        // A stacked detail needs its descenders. Join the two metal stops
+        // at the side instead of painting an underline through the last row.
+        private const float RuleInset=1,RuleWidth=3;
+        internal static float StackRail(float scale)=>Mathf.Max(2,Mathf.Ceil((RuleInset+RuleWidth)*scale));
+        internal static Rect CellRule(Rect area,bool stacked)=>stacked
+            ? new Rect(area.x+RuleInset,area.y+7,RuleWidth,area.height-14)
+            : new Rect(area.x+5,area.yMax-RuleWidth,area.width-10,RuleWidth);
+
         public Color Cell(Rect area,Action action,bool enabled=true,bool current=false,bool warning=false,
-            HudTarget? binding=null)
+            HudTarget? binding=null,bool stacked=false)
         {
             bool over=enabled && Highlight(area);
             if(over || current) Fill(area,over ? Tint(Rgb(0x30525B),HudSurface.Focus) : Rgb(0x17515A,.58f));
             else if(!enabled) Fill(area,Rgb(0x041218,.48f));
             if(current || over || warning)
-                Fill(new Rect(area.x+5,area.yMax-3,area.width-10,3),warning ? Amber : Mint);
-            Block(area,enabled ? action : null,binding);
+                Fill(CellRule(area,stacked),warning ? Amber : Mint);
+            Block(area,enabled ? action : null,binding,stacked);
             return !enabled ? Quiet : warning ? Amber : over || current ? Mint : White;
         }
 

@@ -278,14 +278,14 @@ namespace Crossing
         // The public relief is a triangulation. On either side of an
         // edge the difference between ground and ray is linear. Endpoints
         // already clear their own ground, so only interior edges can block.
-        private bool ReliefClear(int x,int y,int tx,int ty)
+        private bool ReliefClear(int x,int y,int tx,int ty,int targetDebit=0)
         {
             int west=OriginX-LandMargin,east=OriginX+LandMargin,north=ShelfTop;
             bool outer=Math.Min(x,tx)<west || Math.Max(x,tx)>east ||
                 Math.Min(y,ty)<north || Math.Max(y,ty)>Bottom;
             if(outer && CrossesOpenWater(x,y,tx,ty)) return true;
             var grid=ReliefSurface;
-            int a=Grade(x,y)+RidgeTactics.SensorHeight,b=Grade(tx,ty)+RidgeTactics.SensorHeight;
+            int a=Grade(x,y)+RidgeTactics.SensorHeight,b=Grade(tx,ty)+RidgeTactics.SensorHeight-targetDebit;
             if(Math.Min(a,b)>grid.Maximum) return true;
             if(outer && !ClearsCoast(x,y,tx,ty,a,b)) return false;
             if(Math.Max(x,tx)<west || Math.Min(x,tx)>east ||
@@ -448,7 +448,12 @@ namespace Crossing
                 if(Hostile(seat,owner) && id==RidgeFeature.Service(BankOf(owner))) return true;
             return false;
         }
-        private void RetireEvents()=>Array.Copy(shotSerial,retiredEffects,shotSerial.Length);
+        private void RetireEvents()
+        {
+            Array.Copy(shotSerial,retiredEffects,shotSerial.Length);
+            if(flights!=null)
+                for(int i=0;i<SeatCount;i++) flights.Revoke(i);
+        }
         private void SetHull(Unit u,double dx,double dy)
         {
             double divisor=Math.Max(Math.Abs(dx),Math.Abs(dy));
@@ -617,16 +622,17 @@ namespace Crossing
             }
             return true;
         }
-        private bool ServiceSight(int seat,int x,int y,bool fullDay=false)
+        private (int X,int Y,int Radius)? ServiceSensor(int seat,bool fullDay)
         {
-            if(!Participants.Paired || !InPlay(seat)) return false;
+            if(!Participants.Paired || !InPlay(seat)) return null;
             int bank=BankOf(seat);
-            if(FeatureHealth(RidgeFeature.Service(bank))<=0) return false;
+            if(FeatureHealth(RidgeFeature.Service(bank))<=0) return null;
             var p=layout.ServicePoint(bank);
-            int reach=RidgeTactics.Ambient(Config,fullDay?0:Tick,Config.RelaySight);
-            return RidgeSpan(p.X,p.Y,x,y)<=(long)reach*reach &&
-                (ProposalTerrain(seat) ?? CurrentPassages).FireLine(p.X,p.Y,x,y);
+            return (p.X,p.Y,RidgeTactics.Ambient(Config,fullDay?0:Tick,Config.RelaySight));
         }
+        private bool ServiceSight(int seat,int x,int y,bool fullDay=false) =>
+            ServiceSensor(seat,fullDay) is {} p && RidgeSpan(p.X,p.Y,x,y)<=(long)p.Radius*p.Radius &&
+                (ProposalTerrain(seat) ?? CurrentPassages).FireLine(p.X,p.Y,x,y);
         private bool SeesFeature(int seat,int id,MapSight sight=default)
         {
             if(!InPlay(seat) || !HasFeature(id)) return false;

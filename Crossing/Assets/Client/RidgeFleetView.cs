@@ -15,6 +15,18 @@ namespace Crossing
         private const int LiveLayer = 8;
         private readonly Transform root;
         private readonly Material works, spray;
+        // Share one derivative of the native plate across all CU dock
+        // levels. The damage block stays independent, including on repair.
+        private Material? terminal;
+        private Material TerminalFinish()
+        {
+            if (terminal == null)
+            {
+                terminal = new Material(works) { name = "CU-N01 | tidal enamel" };
+                terminal.SetFloat("_TerminalFinish",1);
+            }
+            return terminal;
+        }
         private readonly List<Display> idle = new();
         private readonly Dictionary<(Side,string),Vector3> dockSockets = new();
         private Dictionary<int,Display> live = new(), next = new();
@@ -356,6 +368,7 @@ namespace Crossing
 
         public void Dispose()
         {
+            if (terminal != null) Object.Destroy(terminal);
             Object.Destroy(spray);
             Object.Destroy(root.gameObject);
         }

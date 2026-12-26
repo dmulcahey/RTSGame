@@ -92,7 +92,7 @@ namespace Crossing
         // volley even at capacity so a writer observing each step can extract
         // every new serial before replacing an unsent state snapshot.
         private readonly BattleHistory[] recentShots;
-        private readonly int[] shotSerial, retiredEffects;
+        private readonly long[] shotSerial, retiredEffects;
 
         private static long RidgeSpan(int x, int y, int tx, int ty)
         {
@@ -1413,6 +1413,7 @@ namespace Crossing
             // its selection separate so a failed detection cannot lose a hit.
             var grid=Config.Fog && index?.Sensors==true ? index : null;
             var eyes = new MapSight(grid,stackalloc uint[grid?.Words ?? 0]);
+            int flightCredits=flights is { count: >0 } ? ResolveFlights(index,eyes,ref oldestWreck) : 0;
             for (int i=0;i<count;i++)
             {
                 int slot=index==null ? i : active[i];
@@ -1423,6 +1424,17 @@ namespace Crossing
                 var target=VolleyTarget(u,slot,eyes,prepared);
                 u.FiringAt=target?.Id ?? -1;
                 if(target==null || u.Cooldown!=0) continue;
+                if(CombatRules==RidgeCombatRules.Transit && u.Kind==Hull.Patrol)
+                {
+                    if(LaunchGuard(u,target,eyes,out var launch))
+                    {
+                        SpendRound(u);
+                        u.Cooldown=u.Period;
+                        shots!.Put(i,launch);
+                    }
+                    else u.FiringAt=-1;
+                    continue;
+                }
                 SpendRound(u);
                 RidgeShotLine line;
                 int raw;
@@ -1455,6 +1467,10 @@ namespace Crossing
                 shots!.Put(i,RidgeShot(u,target,result,lethal,eyes,line));
             }
             shots?.Commit(this);
+            // All launches use the same pre-impact rank. Grant earlier
+            // rounds' credit only after this volley has frozen its shots,
+            // while every firing crew is still present for casualty review.
+            if(flightCredits!=0) CommitFlightCredits(flightCredits);
 
             // Every actor alive at the start of the volley can fire. One lethal
             // cue per victim, even when multiple shots land on that same tick.
@@ -1560,8 +1576,9 @@ namespace Crossing
             var events = recentShots[seat];
             int window = BattleEvent.SeatWindow(layout.WorldScale, Config, Participants);
             item.Serial = checked(shotSerial[seat]+1);
+            if(item.Phase==RidgeEventPhase.Launch) item.LaunchSerial=item.Serial;
             item.Tick = Tick;
-            BattleEvent.Retain(events, item, window, BattleEvent.HistoryLimit(layout.WorldScale));
+            BattleEvent.Retain(events, item, window, BattleEvent.HistoryLimit(layout.WorldScale,CombatRules));
             shotSerial[seat]=item.Serial;
             WatchRecord(seat,item);
         }
@@ -1589,7 +1606,7 @@ namespace Crossing
             {
                 Source=source.Id,Target=target.Id,X=source.MapX,Y=source.MapY,
                 TX=line.TX,TY=line.TY,Damage=result.HullDamage,Lethal=lethal,
-                Outcome=CombatRules==RidgeCombatRules.District ? result.Outcome : RidgeImpactOutcome.None
+                Outcome=CombatRules!=RidgeCombatRules.Original ? result.Outcome : RidgeImpactOutcome.None
             };
             return new Impact(fact,targets,sources,neutral ? target.MapX : line.TX,neutral ? target.MapY : line.TY);
         }

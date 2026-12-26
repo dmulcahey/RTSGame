@@ -204,6 +204,17 @@ class PositionTests(unittest.TestCase):
         self.assertIn('--case', commands[1]['args'])
         self.assertEqual(json.loads(Path(commands[2]['args'][1]).read_bytes()), report)
         self.assertEqual(p.issue_opening(dict(note, expectation='None'), None)[0], cursor)
+        # Only the event cursor is wide. Keep both signed seed boundaries.
+        for value in (0, 2**31, 2**32+1, 2**63-1):
+            for seed in (-2**31, 2**31-1):
+                _, wide = p.issue_opening(dict(note, eventSerial=value, seed=seed), steps)
+                self.assertEqual(wide['steps'][0]['expect']['view.EventSerial'], value)
+        for value in (False, True, -1, 2**63, 1.0, '1', None, [], {}):
+            with self.subTest(eventSerial=value), self.assertRaisesRegex(ValueError, 'Invalid issue cursor'):
+                p.issue_opening(dict(note, eventSerial=value), steps)
+        for seed in (-2**31-1, 2**31, True):
+            with self.subTest(seed=seed), self.assertRaisesRegex(ValueError, 'Invalid issue cursor'):
+                p.issue_opening(dict(note, seed=seed), steps)
         for delta in (dict(viewer=-1), dict(viewer=True), dict(viewer=1), dict(selected=[8]),
                       dict(inspected=9), dict(contacts=note['contacts']*2), dict(flight=[dict(viewer=1)]),
                       dict(expectation='None'), dict(inputs=7), dict(stock={'ge':0})):

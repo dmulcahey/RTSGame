@@ -7,8 +7,8 @@ using Object = UnityEngine.Object;
 
 namespace Crossing
 {
-    // Ridge attacks resolve instantly. The line is the exposure of a resolved
-    // shot. It never moves a projectile or schedules a second impact.
+    // Only an instant shot exposes a line. A travelling round can show
+    // its last reported position, never a forecast or a client-side hit.
     internal sealed partial class RidgeEffects : IDisposable
     {
         private const float Exposure = .105f;
@@ -55,6 +55,8 @@ namespace Crossing
         private readonly List<ParticleSystem> particles = new(4 + Works);
         private readonly List<ParticleSystemRenderer> heldBounds = new(4);
         private readonly ParticleSystem muzzle, impact, fracture, weld;
+        private ParticleSystem? rounds;
+        private readonly FlightMarks travel = new();
         private readonly Dictionary<int, (ParticleSystem Emitter,int Next)> smoke = new(Works);
         private readonly Stack<ParticleSystem> unused = new(Works);
         private readonly List<int> expired = new(Works);
@@ -67,6 +69,7 @@ namespace Crossing
         private const int LightCount = 4;
         private readonly Light[] flashes = new Light[LightCount];
         private readonly int[] lit = new int[LightCount];
+        private readonly (RidgeActorKey Actor, Gun Gun, float Until)[] bores = new (RidgeActorKey, Gun, float)[LightCount];
         private readonly float[] coverage = new float[LightCount];
         internal const int VoicesPerClass = 2, NearbyVoice = -2, FullVoices = -1;
         private const float VoiceSpacing = 5; // metres shared by near suppression and the listener's terrain probes
@@ -95,7 +98,7 @@ namespace Crossing
             return false;
         }
         private DuelView? previous => cursor.Previous;
-        private int serial => cursor.Serial;
+        private long serial => cursor.Serial;
         private int level;
         private bool audible, paused;
         private float elapsed;
@@ -263,7 +266,7 @@ namespace Crossing
             // seeds still carry the actual contact or site IDs.
             system.randomSeed = (uint)index + 1;
             system.Play(false);
-            if (paused) system.Pause(false);
+            if (paused || ReferenceEquals(system, rounds)) system.Pause(false);
         }
 
         // ParticleSystem handles normal play. Freeze the short exposures with
@@ -279,6 +282,7 @@ namespace Crossing
             {
                 foreach (var system in particles)
                 {
+                    if (ReferenceEquals(system, rounds)) continue; // Explicit event positions only.
                     if (!hold) system.Play(false);
                     else if (paused && step > 0) system.Simulate(step, false, false, false);
                     else system.Pause(false);
@@ -294,10 +298,11 @@ namespace Crossing
         // including work, smoke and site births, never once per fragment.
         private void HoldBursts()
         {
-            if (!paused) return;
+            if (!paused && (rounds == null || rounds.particleCount == 0 && heldBounds.Count == 0)) return;
             ReleaseBounds();
             foreach (var system in particles)
             {
+                if (!paused && !ReferenceEquals(system, rounds)) continue;
                 system.Pause(false);
                 if (system.particleCount == 0) continue;
                 // A first world-space burst can appear several hundred metres
@@ -331,10 +336,10 @@ namespace Crossing
         internal struct EventCursor
         {
             internal DuelView? Previous { get; private set; }
-            internal int Serial { get; private set; }
-            internal int Retired { get; private set; }
+            internal long Serial { get; private set; }
+            internal long Retired { get; private set; }
 
-            internal void Cut(int through)
+            internal void Cut(long through)
             {
                 Previous = null;
                 Serial = through;
@@ -346,7 +351,7 @@ namespace Crossing
             internal bool Begin(DuelView view)
             {
                 bool cut = Previous != null && (!RidgeSelection.SameSession(Previous, view) ||
-                    view.EventSerial < Previous.EventSerial);
+                    view.CombatRules != Previous.CombatRules || view.EventSerial < Previous.EventSerial);
                 if (cut) Cut(view.EventSerial);
                 if (view.EffectsThrough <= Retired) return cut;
                 Previous = null;
@@ -371,8 +376,8 @@ namespace Crossing
             internal readonly DuelView View;
             private readonly int window;
             private int next;
-            internal int Serial { get; private set; }
-            internal Receipt(DuelView view, int after, int window)
+            internal long Serial { get; private set; }
+            internal Receipt(DuelView view, long after, int window)
             {
                 View = view;
                 this.window = window;
@@ -412,7 +417,7 @@ namespace Crossing
             }
         }
 
-        internal void CutView(int through)
+        internal void CutView(long through)
         {
             Clear(through);
             // Clear removes live marks but retains the native cone sequence.
@@ -570,7 +575,7 @@ namespace Crossing
                 if (!retained) lines[i].enabled = false;
                 else if (advancing) Expose(lines[i], trace.Gun, trace.Energy);
             }
-            FadeFlashes(advancing);
+            FadeFlashes(view, now, advancing);
 
             bool refresh = level > 0 && (view != previous || changed);
             var work = refresh || view != previous ? WorkSet.Read(view, motion) : motion.Groups.Effects;
@@ -590,14 +595,18 @@ namespace Crossing
             if (refresh) Maintenance(view, work);
             if (view == previous)
             {
-                if (refresh) HoldBursts();
+                if (refresh)
+                {
+                    PresentTravel(view);
+                    HoldBursts();
+                }
                 // Frozen shots still need a new view-facing submission on a pan.
                 DrawTraces();
                 return;
             }
             // The observer can drain several ticks at once. Budget by the
             // newly received local stream, never by the global battle state.
-            int received = Math.Min(view.Events.Length, Math.Max(1, view.EventSerial - serial));
+            int received = (int)Math.Min(view.Events.Length, Math.Max(1L, view.EventSerial - serial));
             receiptLimit = Math.Max(1, BurstCapacity / Math.Max(1, received));
             // Each seat receives its own increasing serial stream. Consume even
             // stale and muted events once so a repeated history cannot replay them.
@@ -608,8 +617,15 @@ namespace Crossing
                 {
                     if (level > 0) PaidRepair(view, action);
                 }
-                else Emit(view, row, now);
+                else if (action.Phase == RidgeEventPhase.Instant) Emit(view, row, now);
+                else if (action.Phase == RidgeEventPhase.Launch) Launch(view, row, now);
+                else
+                {
+                    travel.Read(action);
+                    if (action.Phase == RidgeEventPhase.Impact) Emit(view, row, now);
+                }
             }
+            PresentTravel(view);
             lastContacts.Clear();
             HoldBursts();
             DrawTraces();
@@ -830,7 +846,7 @@ namespace Crossing
             return null;
         }
 
-        private readonly Dictionary<int,(Vector3 aim,RidgeIndustry.PickKit.LastSurface pose)> lastContacts = new();
+        private readonly Dictionary<long,(Vector3 aim,RidgeIndustry.PickKit.LastSurface pose)> lastContacts = new();
 
         // A lethal report can arrive after the receiver has gone. Sample the
         // outgoing, authorized kit before it returns to the pool. Never retain
@@ -934,10 +950,22 @@ namespace Crossing
             {
                 if ((uint)row >= (uint)view.Events.Length) return default;
                 var shot = view.Events[row];
-                if (shot.Serial <= 0 || shot.Repaired != 0 || !shot.ValidPayload(view.CombatRules)) return default;
+                if (shot.Phase is not (RidgeEventPhase.Instant or RidgeEventPhase.Impact) ||
+                    shot.Serial <= 0 || shot.Repaired != 0 || !shot.ValidPayload(view.CombatRules)) return default;
                 var victim = RidgeSelection.ImpactTarget(view, previous, shot);
                 if (victim == null && !shot.Lethal) return default;
                 return new ListenerEvent(view, shot, Shooter(view, shot), victim, -1);
+            }
+
+            internal static ListenerEvent Fire(DuelView view, int row)
+            {
+                if ((uint)row >= (uint)view.Events.Length) return default;
+                var shot = view.Events[row];
+                if (shot.Phase != RidgeEventPhase.Launch || !shot.ValidPayload(view.CombatRules) ||
+                    shot.Tick < 0 || shot.Tick > view.Tick || shot.Serial <= view.EffectsThrough ||
+                    shot.Serial > view.EventSerial || Shooter(view, shot) is not { Kind: Hull.Patrol } actor)
+                    return default;
+                return new ListenerEvent(view, shot, actor, null, -1);
             }
 
             internal static ListenerEvent Site(DuelView view, int id) =>
@@ -946,7 +974,7 @@ namespace Crossing
 
             internal bool Allows(DuelView view, bool launch = false) =>
                 ReferenceEquals(report, view) && Viewer == (view.PublicAudience ? RidgeWatch.All : view.Seat) &&
-                (!launch || Source != null);
+                (launch ? Source != null : Shot.Phase != RidgeEventPhase.Launch);
 
             internal bool ContactOnly => Shot.Outcome == RidgeImpactOutcome.ZeroHull;
             internal int Kind(bool launch) => launch ? 0 : Shot.Lethal ? 2 : 1;
@@ -966,7 +994,8 @@ namespace Crossing
         // a contact, or a report. A volley after a loss must not erase it.
         internal readonly struct OwnImpact
         {
-            internal readonly int Seat, Id, Serial, Tick, X, Y, Damage;
+            internal readonly long Serial;
+            internal readonly int Seat, Id, Tick, X, Y, Damage;
             internal readonly Hull Kind;
             internal readonly bool Lost;
 
@@ -1000,6 +1029,125 @@ namespace Crossing
             }
         }
 
+        // Z is already a survey elevation in millimetres. In particular, a
+        // muzzle is not at the firing actor's feet or the target's centre.
+        internal static Vector3 FlightPoint(DuelView view, in BattleEvent point) =>
+            RidgeField.World(point.TX, point.TY, view.Layout.Station) + Vector3.up * (point.TZ * .001f);
+
+        private static bool StillVisible(DuelView view, in RidgeActorKey key) =>
+            RidgeSelection.Find(view, key.Id) is Contact actor && key.Equals(new RidgeActorKey(view, actor));
+
+        // A launch reference belongs to a single publication stream. Consume
+        // consecutive, exactly joined samples before presenting anything.
+        // No wall clock, extrapolation or reconstructed ray owns this position.
+        internal sealed class FlightMarks
+        {
+            private struct Mark
+            {
+                internal RidgeActorKey Actor;
+                internal BattleEvent Point;
+            }
+
+            private readonly Dictionary<long, Mark> active = new();
+            private readonly List<long> retired = new();
+            internal int Count => active.Count;
+
+            internal bool Start(DuelView view, in ListenerEvent cue) =>
+                cue.Shot.Phase == RidgeEventPhase.Launch && cue.Allows(view, true) &&
+                cue.Source is Contact actor && active.TryAdd(cue.Shot.Serial,
+                    new Mark { Actor = new RidgeActorKey(view, actor), Point = cue.Shot });
+
+            // Receipt already checked the payload and event ordering. A
+            // terminal contact is presented separately, even without a link.
+            internal void Read(in BattleEvent shot)
+            {
+                long link = shot.LaunchSerial;
+                if (link <= 0 || !active.TryGetValue(link, out var mark)) return;
+                var prior = mark.Point;
+                if (shot.Phase != RidgeEventPhase.Segment || shot.Serial <= prior.Serial ||
+                    shot.Tick != prior.Tick + 1 || shot.X != prior.TX || shot.Y != prior.TY || shot.Z != prior.TZ)
+                {
+                    active.Remove(link);
+                    return;
+                }
+                mark.Point = shot;
+                active[link] = mark;
+            }
+
+            internal int Sample(DuelView view, Vector3 eye, ParticleSystem.Particle[]? output)
+            {
+                int count = 0;
+                foreach (var pair in active)
+                {
+                    var mark = pair.Value;
+                    var point = mark.Point;
+                    if (point.Tick != view.Tick || pair.Key <= view.EffectsThrough ||
+                        !StillVisible(view, mark.Actor))
+                    {
+                        retired.Add(pair.Key);
+                        continue;
+                    }
+                    if (point.Phase != RidgeEventPhase.Segment || output == null || count == output.Length) continue;
+                    var position = FlightPoint(view, point);
+                    var gun = new Gun(mark.Actor.Faction == Side.FarShore, mark.Actor.Kind);
+                    output[count++] = new ParticleSystem.Particle
+                    {
+                        position = position, velocity = Vector3.zero, startColor = gun.Tip,
+                        startSize = Apparent(Vector3.Distance(eye, position), gun.TipDiameter),
+                        startLifetime = 1f / Duel.Rate, remainingLifetime = 1f / Duel.Rate,
+                        randomSeed = (uint)mark.Actor.Id
+                    };
+                }
+                foreach (long key in retired) active.Remove(key);
+                retired.Clear();
+                return count;
+            }
+
+            internal void Clear()
+            {
+                active.Clear();
+                retired.Clear();
+            }
+        }
+
+        private void Launch(DuelView view, int row, float now)
+        {
+            var cue = ListenerEvent.Fire(view, row);
+            if (!travel.Start(view, cue)) return;
+            var actor = cue.Source!;
+            var shot = cue.Shot;
+            var gun = Gun.At(view, actor);
+            var port = FlightPoint(view, shot);
+            float age = (view.Tick - shot.Tick) / (float)Duel.Rate;
+            field.PatrolLaunch(view, actor, shot);
+            if (level > 0)
+            {
+                Pressure(actor, field.Member(actor), port, RidgeField.PatrolBore(shot), gun, gun.Weight, age);
+                if (age < gun.Duration)
+                    Flash(-1, port, gun, new RidgeActorKey(view, actor), now, age);
+            }
+            Sound(view, cue, port, launch: true);
+        }
+
+        private void PresentTravel(DuelView view)
+        {
+            if (travel.Count == 0)
+            {
+                if (rounds != null && rounds.particleCount > 0) rounds.Clear(false);
+                return;
+            }
+            int count = travel.Sample(view, field.Lens.transform.position,
+                level == 0 ? null : (cueSamples ??= new ParticleSystem.Particle[BurstCapacity]));
+            if (count == 0 && rounds == null) return;
+            if (rounds == null)
+            {
+                rounds = Emitter("Patrol rounds", 0, 1f / Duel.Rate, 0, 0, 0, 0, .034f);
+                rounds.GetComponent<ParticleSystemRenderer>().sharedMaterial = contact;
+            }
+            if (count == 0) rounds.Clear(false);
+            else rounds.SetParticles(cueSamples!, count);
+        }
+
         private void Emit(DuelView view, int row, float now)
         {
             // A packet can combine a hit with loss of sight. Consume the
@@ -1012,7 +1160,8 @@ namespace Crossing
             var victim = disclosed.Target;
             float height = victim == null ? .5f : RidgeField.Height(view, victim);
             Vector3 target = At(view,victim,shot.TX,shot.TY);
-            Vector3 hit = target + Vector3.up * height;
+            bool arrival = shot.Phase == RidgeEventPhase.Impact;
+            Vector3 hit = arrival ? FlightPoint(view, shot) : target + Vector3.up * height;
             Vector3 normal = Vector3.up;
             bool marine = victim != null && RidgeFleetView.Afloat(victim.Kind);
             bool specialist = victim != null && RidgeDesigns.Added(victim.Kind);
@@ -1067,7 +1216,7 @@ namespace Crossing
                     Sound(view, disclosed, port.Value, launch: true);
                 }
             }
-            else if (marine)
+            else if (!arrival && marine)
             {
                 // A zero-bearing centre can lie below the deck. Only use
                 // the fixed visible damage panel while the recipient still
@@ -1077,7 +1226,7 @@ namespace Crossing
                 hit = panel ?? field.FleetHitPoint(view, victim!, target, Vector3.zero);
             }
             Vector3 surface = hit;
-            if (!marine && actor == null && !shot.Lethal && victim != null &&
+            if (!arrival && !marine && actor == null && !shot.Lethal && victim != null &&
                 victim.BuildTicks == 0 && !RidgeStats.Mobile(victim.Kind))
             {
                 var scar = victim.X == shot.TX && victim.Y == shot.TY &&
@@ -1109,7 +1258,7 @@ namespace Crossing
                 }
             }
             // The fracture report stays centred on the lost land actor.
-            Sound(view, disclosed, shot.Lethal && !marine ? target + Vector3.up * height : hit);
+            Sound(view, disclosed, !arrival && shot.Lethal && !marine ? target + Vector3.up * height : hit);
         }
 
         internal static float HitResponse(bool marine, int damage, int maximum) =>
@@ -1227,8 +1376,11 @@ namespace Crossing
 
         // Let the native Valley surface, glazing and river shaders receive
         // this brief light. No shadow maps, per-receiver materials or timers.
-        private void Flash(int line, Vector3 port, in Gun gun)
+        private void Flash(int line, Vector3 port, in Gun gun, RidgeActorKey actor = default,
+            float now = 0, float age = 0)
         {
+            float power = FlashPower(gun, 1 - age / gun.Duration);
+            if (power <= 0) return;
             Vector3 p = field.Lens.WorldToViewportPoint(port);
             if (p.z <= 0 || p.x < -.1f || p.x > 1.1f || p.y < -.1f || p.y > 1.1f) return;
             // View-height fraction at birth ranks the optional light only.
@@ -1246,11 +1398,12 @@ namespace Crossing
                 lamp.cullingMask = 1 << 8;
             }
             lit[i] = line;
+            if (line < 0) bores[i] = (actor, gun, now + (gun.Duration - age));
             coverage[i] = projected;
             lamp.transform.position = port;
             lamp.range = gun.Range;
             lamp.color = gun.LightColour;
-            lamp.intensity = FlashPower(gun, 1);
+            lamp.intensity = power;
             lamp.enabled = true;
         }
 
@@ -1278,18 +1431,29 @@ namespace Crossing
             return hot * hot * gun.Weight * (gun.Bronze ? 1.28f : 1.86f);
         }
 
-        private void FadeFlashes(bool advancing)
+        private void FadeFlashes(DuelView view, float now, bool advancing)
         {
             for (int i = 0; i < flashes.Length; i++)
             {
                 var lamp = flashes[i];
                 if (lamp == null || !lamp.enabled) continue;
-                ref readonly var trace = ref shots.Live[lit[i]];
-                if (trace.Until <= 0) { lamp.enabled = false; coverage[i] = 0; continue; }
-                // Preserve the exact initial intensity across repeated
-                // holds, even when expiry minus onset lost precision.
-                if (!advancing) continue;
-                float power = FlashPower(trace.Gun, trace.Energy);
+                float power;
+                if (lit[i] < 0)
+                {
+                    // A physical launch owns a light but never a line slot.
+                    var bore = bores[i];
+                    if (!StillVisible(view, bore.Actor)) power = 0;
+                    else if (!advancing) continue;
+                    else power = FlashPower(bore.Gun, (bore.Until - now) / bore.Gun.Duration);
+                }
+                else
+                {
+                    ref readonly var trace = ref shots.Live[lit[i]];
+                    if (trace.Until <= 0) { lamp.enabled = false; coverage[i] = 0; continue; }
+                    // Preserve initial intensity across repeated holds.
+                    if (!advancing) continue;
+                    power = FlashPower(trace.Gun, trace.Energy);
+                }
                 if (power <= 0) { lamp.enabled = false; coverage[i] = 0; }
                 else if (lamp.intensity != power) lamp.intensity = power;
             }
@@ -1492,7 +1656,7 @@ namespace Crossing
             playing.Clear();
         }
 
-        private void Clear(int through = 0)
+        private void Clear(long through = 0)
         {
             cursor.Cut(through);
             Retire();
@@ -1506,6 +1670,7 @@ namespace Crossing
             if (batch == null)
                 for (int i = 0; i < shots.Allocated; i++) lines[i].enabled = false;
             shots.Clear();
+            travel.Clear();
             DrawTraces();
             ClearParticles();
             elapsed = lastTrace = 0;
@@ -1524,6 +1689,7 @@ namespace Crossing
             foreach (var flash in flashes)
                 if (flash != null) flash.enabled = false;
             Array.Clear(coverage, 0, coverage.Length);
+            Array.Clear(bores, 0, bores.Length);
             ClearWorkCues();
             ClearInfrastructureCues();
         }

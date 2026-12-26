@@ -115,8 +115,46 @@ internal static partial class NetworkChecks
         }
     }
 
+    // Use the local Solo launch contract and actual host. No invite or
+    // historical map may turn a draft speed into a live rule change.
+    private static void TransitSolo(string exe)
+    {
+        const string address="127.0.0.1";
+        var config=RidgeConfig.Standard;
+        Require(RidgeMap.TryRollBoard(68231,false,config.CoverCount,null,out var original) &&
+            !original.Relief && original.Coastal,"Original coastal launch board");
+        var chart=original.WithCapes();
+        var rule=Duel.GuardProjectileSpeed;
+        string Option(int speed) => rule.Key+"="+speed.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        Require(!DuelSession.ValidTransit(false,chart,rule.Initial) &&
+            !DuelSession.ValidTransit(true,original,rule.Initial) &&
+            !DuelSession.ValidTransit(true,null,rule.Initial) &&
+            !DuelSession.ValidTransit(true,chart,rule.Min+1) &&
+            !DuelSession.ReadTransit(true,chart,Option(rule.Max+rule.Step),out _) &&
+            !DuelSession.ReadTransit(true,chart,Option(rule.Min-rule.Step),out _) &&
+            !DuelSession.ReadTransit(true,chart,Option(rule.Min)+" ",out _) &&
+            !DuelSession.ReadTransit(true,chart,"speed=1",out _) &&
+            !DuelSession.ReadTransit(false,chart,Option(rule.Min),out _) &&
+            DuelSession.ReadTransit(true,chart,Option(rule.Max),out int hi) &&
+            hi==rule.Max,"Solo pilot boundary");
+        using var solo=new DuelSession(exe,Side.FarShore,Arena.Ridge,true,address,config,chart,
+            guardProjectileSpeed:rule.Min);
+        Wait(()=>{solo.Poll();return solo.Link?.Latest!=null;},"Solo Transit launch");
+        var lobby=solo.Link!.Latest!;
+        Require(lobby.Solo && lobby.Layout.Blueprint()==chart.Blueprint() && lobby.Layout.WorldScale &&
+            lobby.CombatRules==RidgeCombatRules.Transit && lobby.GuardSpeedMmPerSecond==rule.Min &&
+            lobby.Config.Equals(config) && lobby.ConfigRevision==0 && solo.Invite=="" &&
+            solo.Link.Send(new Directive(Maneuver.Commit,1)),"Solo pilot startup rule missing");
+        Wait(()=>{solo.Poll();return solo.Link?.Latest?.Tick>2;},"Solo Transit start");
+        var running=solo.Link.Latest!;
+        Require(running.GuardSpeedMmPerSecond==rule.Min && running.CombatRules==RidgeCombatRules.Transit &&
+            running.Config.Equals(config),"Solo pilot setting changed on commit");
+        Console.WriteLine("PASS native Solo Guard launch, relief map, saved preset boundaries and actual progress");
+    }
+
     internal static void CoastHost(string exe)
     {
+        TransitSolo(exe);
         var values=RidgeConfig.Default.ToArray();
         for(int i=0;i<values.Length;i++)
             if(RidgeConfig.Setting(i).Key is "startAlloy" or "startRare") values[i]=RidgeConfig.Setting(i).Max;
