@@ -71,10 +71,72 @@ namespace Crossing
                 return true;
             }
 
-            internal void CheckPointHeaders(int seats,long before)
+            internal void CheckPointHeaders(int seats,long before,bool requireTail=false)
             {
                 if(!PointHeaders(seats,out long expected) || PointVisitBytes-before!=expected)
                     throw new InvalidOperationException("Missing point header or redundant seat scan.");
+                CheckObserverOrder(seats,requireTail);
+            }
+
+            // Rebuild the reverse scatter independently from live actors
+            // and occupied words. Equal disclosure can hide a different
+            // witness and leave the next cut with a different hint.
+            private void CheckObserverOrder(int seats,bool requireTail)
+            {
+                static bool Matches(List<int> order,int head,ReadOnlySpan<int> links)
+                {
+                    for(int j=order.Count-1;j>=0;j--)
+                    {
+                        int i=head-1;
+                        if((uint)i>=(uint)links.Length || i!=order[j]) return false;
+                        head=links[i];
+                    }
+                    return head==0;
+                }
+                var index=owner.dependencies.Knowledge!;
+                var pass=points!;
+                var next=pass.NextObserver.Span.Slice(0,positionCount);
+                var expected=new Dictionary<(int Pair,bool Moved),List<int>>();
+                var seen=new HashSet<int>();
+                for(int cell=0;cell<width*height;cell++)
+                {
+                    if((pass.Grouped[cell>>5]&(1u<<(cell&31)))==0) continue;
+                    int p=heads[cell],occupants=0;
+                    while(p!=0)
+                    foreach(ref readonly var entry in Range(links.Span,ref p))
+                    for(int bit=0;bit<32;bit++)
+                    {
+                        if((entry.Bits&(1u<<bit))==0) continue;
+                        int i=(entry.Word<<5)+bit;
+                        var actor=owner.units[i];
+                        if(!ObserverEligible(actor) || !owner.InPlay(actor.Seat)) continue;
+                        if(!seen.Add(i) || Row(actor.MapY)*width+Column(actor.MapX)!=cell)
+                            throw new InvalidOperationException("Duplicate or displaced knowledge origin.");
+                        int pair=cell*seats+actor.Seat;
+                        if((occupants&(1<<actor.Seat))==0)
+                        {
+                            occupants|=1<<actor.Seat;
+                            expected.Add((pair,false),new List<int>());
+                            expected.Add((pair,true),new List<int>());
+                        }
+                        expected[(pair,index.Origins[i].Exposure==index.Generation)].Add(i);
+                    }
+                    if(occupants!=pass.CellOwners[cell].Occupants)
+                        throw new InvalidOperationException("Missing knowledge owner.");
+                }
+                foreach(var item in expected)
+                {
+                    var pair=pass.Groups[item.Key.Pair];
+                    int head=item.Key.Moved ? pair.Changed.Head : pair.Still.Head;
+                    if(!Matches(item.Value,head,next))
+                        throw new InvalidOperationException("Observer order differs from reverse scatter.");
+                    if(item.Value.Contains(positionCount-1) &&
+                        (Matches(item.Value,head,next.Slice(0,positionCount-1)) ||
+                         Matches(item.Value,positionCount+1,next)))
+                        throw new InvalidOperationException("Accepted a short or out-of-range observer link.");
+                }
+                if(requireTail && !seen.Contains(positionCount-1))
+                    throw new InvalidOperationException("Last observer rank was not exercised.");
             }
 
             // The previous mask drives revocation, even when the current
@@ -107,7 +169,7 @@ namespace Crossing
                 foreach(int x in new[]{toe,crest})
                 {
                     EyeGroup group=default;
-                    group.Add(x,y,range,RidgeTactics.SightGrade(map,x,y),outer);
+                    group.Prepend(group.Head,x,y,range,RidgeTactics.SightGrade(map,x,y),outer);
                     foreach(int offset in new[]{range-1,range,range+1,outer,outer+1})
                     foreach(int sign in new[]{-1,1})
                     {
@@ -130,7 +192,7 @@ namespace Crossing
                 foreach(bool reverse in new[]{false,true})
                 {
                     EyeGroup group=default;
-                    void Add(int x,int radius) => group.Add(x,row,radius,
+                    void Add(int x,int radius) => group.Prepend(group.Head,x,row,radius,
                         RidgeTactics.SightGrade(map,x,row),RidgeTactics.MaximumSight(rules,radius));
                     int lowRange=split ? range : shorter, highRange=split ? shorter : range;
                     int downhill=RidgeTactics.MaximumSight(rules,highRange);
@@ -154,9 +216,9 @@ namespace Crossing
                 foreach(bool reverse in new[]{false,true})
                 {
                     EyeGroup group=default;
-                    void Short() => group.Add(x,y,shorter,0,shorter);
+                    void Short() => group.Prepend(group.Head,x,y,shorter,0,shorter);
                     if(reverse) Short();
-                    group.Add(x+shorter,y+shorter,longer,0,longer);
+                    group.Prepend(group.Head,x+shorter,y+shorter,longer,0,longer);
                     if(!reverse) Short();
                     bool Accept(int scale)
                     {
@@ -412,18 +474,23 @@ namespace Crossing
         {
             internal readonly GridAllocator Store=new();
             internal int Origins,Journal,Contacts,Masks;
-            internal bool ShortMask,ShortRetirements;
-            internal int PositionReads;
+            internal bool ShortMask,ShortRetirements,ShortJournal;
+            internal int PositionReads,JournalReads;
 
-            private sealed class Positions<T> : IActorColumn<T> where T:unmanaged
+            private sealed class Counted<T> : IActorColumn<T> where T:unmanaged
             {
                 private readonly SightAllocator owner;
                 private readonly IActorColumn<T> column;
-                internal Positions(SightAllocator owner,IActorColumn<T> column)
+                internal Counted(SightAllocator owner,IActorColumn<T> column)
                 { this.owner=owner; this.column=column; }
                 public Span<T> Span
                 {
-                    get { System.Threading.Interlocked.Increment(ref owner.PositionReads); return column.Span; }
+                    get
+                    {
+                        if(typeof(T)==typeof(double)) System.Threading.Interlocked.Increment(ref owner.PositionReads);
+                        else System.Threading.Interlocked.Increment(ref owner.JournalReads);
+                        return column.Span;
+                    }
                 }
                 public void Dispose() => column.Dispose();
             }
@@ -440,7 +507,11 @@ namespace Crossing
             public IActorColumn<T> Allocate<T>(int length,bool bits=false) where T:unmanaged
             {
                 if(typeof(T)==typeof(EyeState)) Origins++;
-                if(typeof(T)==typeof(SightChange)) Journal++;
+                if(typeof(T)==typeof(SightChange))
+                {
+                    Journal++;
+                    if(ShortJournal) { ShortJournal=false; --length; }
+                }
                 if(typeof(T)==typeof(Disclosure)) Contacts++;
                 if(bits && typeof(T)==typeof(ulong))
                 {
@@ -449,7 +520,7 @@ namespace Crossing
                     return Store.Allocate<T>(length);
                 }
                 var column=Store.Allocate<T>(length,bits);
-                return typeof(T)==typeof(double) ? new Positions<T>(this,column) : column;
+                return typeof(T)==typeof(double) || typeof(T)==typeof(SightChange) ? new Counted<T>(this,column) : column;
             }
         }
 
@@ -658,6 +729,50 @@ namespace Crossing
             CheckKnowledgeRows();
         }
 
+        // Stage bounds on the real writer with offset storage. Capacity
+        // may exceed demand, including after a failed growth and a shrink.
+        internal void CheckJournalBounds(SightAllocator allocator)
+        {
+            static void Edge(Span<SightChange> rows,int count)
+            {
+                if(rows.Length!=count) throw new InvalidOperationException("Wrong journal bound.");
+                if(count!=0) rows[count-1]=new SightChange(count-1,default,default);
+                try { rows[count]=default; throw new Exception("Accepted a spare journal row."); }
+                catch(IndexOutOfRangeException) { }
+            }
+
+            int live=allocator.Store.Live;
+            using(var store=new EyeJournal())
+            {
+                const int block=CandidateGrid.MinRoster;
+                Edge(store.Rows(this,0),0);
+                Edge(store.Rows(this,block-1),block-1);
+                Edge(store.Rows(this,block),block);
+                int attached=allocator.Store.Live;
+                allocator.ShortJournal=true;
+                try
+                {
+                    store.Rows(this,block,1);
+                    throw new Exception("Accepted a short observer journal.");
+                }
+                catch(InvalidOperationException e) when(e.Message=="Incomplete phase column.") { }
+                if(allocator.ShortJournal || allocator.Store.Live!=attached ||
+                    store.Rows(this,block)[block-1].Rank!=block-1)
+                    throw new InvalidOperationException("Failed growth displaced the resident observer journal.");
+                Edge(store.Rows(this,block,1),block+1);
+                // Grow just beyond two blocks. The existing geometric
+                // list policy must absorb a subsequent fourth block.
+                Edge(store.Rows(this,2*block,1),2*block+1);
+                int grown=allocator.Journal;
+                Edge(store.Rows(this,4*block),4*block);
+                if(allocator.Journal!=grown)
+                    throw new InvalidOperationException("Observer journal discarded spare growth.");
+                Edge(store.Rows(this,0,1),1);
+                Edge(store.Rows(this,0),0);
+            }
+            if(allocator.Store.Live!=live) throw new InvalidOperationException("Observer journal leaked its owner.");
+        }
+
         // Stage one dirty cut after real casualty compaction with the
         // offset allocator. Reopening the physical X/Y columns for each
         // actor gives the same disclosure but violates the borrow bound.
@@ -677,7 +792,11 @@ namespace Crossing
                 actor.Heading=TravelHeading(actor);
             }
             long refreshed=KnowledgeIndexWork.Origins;
+            int journals=allocator.JournalReads;
             PrepareKnowledge();
+            int borrowed=allocator.JournalReads-journals;
+            if(borrowed!=1)
+                throw new InvalidOperationException($"Observer journal opened {borrowed} times for {mobile.Length} changes.");
             if(KnowledgeIndexWork.Origins-refreshed!=mobile.Length)
                 throw new InvalidOperationException("Displaced observer omitted after compaction.");
             foreach(var actor in mobile)
@@ -696,12 +815,14 @@ namespace Crossing
                 actor.FaceX=face;
             }
             int reads=allocator.PositionReads;
+            journals=allocator.JournalReads;
             long visits=KnowledgeWork.Visits;
             refreshed=KnowledgeIndexWork.Origins;
             PrepareKnowledge();
             int opened=allocator.PositionReads-reads;
             if(opened!=2 || KnowledgeWork.Visits-visits!=mobile.Length || KnowledgeIndexWork.Origins!=refreshed)
                 throw new InvalidOperationException($"Packed observer positions opened {opened} times for {mobile.Length} actors.");
+            if(allocator.JournalReads!=journals) throw new InvalidOperationException("Unchanged eyes opened the observer journal.");
             var retired=mobile.First(u=>u.Kind==Hull.Worker);
             LoseEyes(hot.Rank(retired.Row));
             if(ObserverEligible(retired)) throw new InvalidOperationException("Retired worker observed terrain.");
@@ -799,7 +920,7 @@ namespace Crossing
             var after=KnowledgeWork;
             var end=KnowledgeRegions;
             index.Grid.VerifyPrior=false;
-            index.Grid.CheckPointHeaders(SeatCount,read);
+            index.Grid.CheckPointHeaders(SeatCount,read,requireTail:true);
             long opened=index.Grid.PointVisitBytes-read,available=index.Grid.PointSelectedBytes-selected;
             Console.WriteLine($"Survey work {label} warm={warm} profiles={index.KeptProfiles-profiles} origins={index.Grid.KeptOrigins-retained} headerBytes={opened}/{available}");
             if(index.Grid.JoinedFootprints-joined!=active)
@@ -1554,6 +1675,7 @@ namespace Crossing
                 game.CheckKnowledgeRows();
                 Console.WriteLine($"PASS sight remap localTests={local} forcedFullTests={full}");
                 game.CheckPackedEyes(allocator);
+                game.CheckJournalBounds(allocator);
             }
             Require(allocator.Store.Live==0 && original.SequenceEqual(SeatPacket(held.View(1))),
                 "Native storage leak or deferred reader inherited a later rank.");

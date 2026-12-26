@@ -45,6 +45,71 @@ namespace Crossing
         private static string Setting(string name) =>
             Environment.GetEnvironmentVariable("CROSSING_WATCH_" + name) ?? throw new ArgumentException(name);
 
+        // Deliberate functional actions after preserving the production
+        // journal. Hold the live simulation and poll actual offline renders.
+        private IEnumerable VerifyListenerCut(WatchCombatAudio probe, int cycle, int pov, Action render)
+        {
+            var live = watch!;
+            bool mute = cycle == 1;
+            int destination = mute ? pov : (pov + 1) % live.SeatCount;
+            int tick = live.Tick, applied = live.Applied;
+            int sight = view!.SightMask, control = view.ControlMask;
+            double deadline = Time.realtimeSinceStartupAsDouble + int.Parse(Setting("TIMEOUT"));
+            // PreserveWorkload can precede the final frame's first mixer
+            // pull. Let the listener run without presenting or advancing again.
+            var gated = probe.Running(pov);
+            while (!gated.HasValue)
+            {
+                if (Time.realtimeSinceStartupAsDouble >= deadline) throw new TimeoutException("Missing live voice gate.");
+                yield return null;
+                gated = probe.Running(pov);
+            }
+            var running = gated.Value;
+            long before = probe.Pulls, samples = probe.Samples, mutedBefore = probe.MutedPulls;
+
+            void CheckView(int seat)
+            {
+                if (!ReferenceEquals(watch, live) || live.Playback || live.Tick != tick || live.Applied != applied ||
+                    watchPov != seat || view == null || view.PublicAudience || view.Tick != tick || view.Seat != seat ||
+                    !RidgeSelection.SamePerspective(view, live.PrivateReport(seat)) ||
+                    (view.SightMask != sight) != (seat != pov) || (view.ControlMask != control) != (seat != pov))
+                    throw new InvalidDataException("Listener audience, grants or live position changed unexpectedly.");
+            }
+
+            CheckView(pov);
+            long quiet;
+            try
+            {
+                if (mute) ToggleMatchSound();
+                else SwitchReport(destination);
+                CheckView(destination);
+                while (probe.Samples == samples)
+                {
+                    if (Time.realtimeSinceStartupAsDouble >= deadline) throw new TimeoutException("Missing listener render.");
+                    render();
+                    yield return null;
+                }
+                probe.Quiet(mute);
+                quiet = probe.Pulls;
+                samples = probe.Samples;
+            }
+            finally
+            {
+                if (mute && audioBus.mute) ToggleMatchSound();
+                else if (!mute) SwitchReport(pov);
+            }
+            CheckView(pov);
+            while (probe.Samples == samples)
+            {
+                if (Time.realtimeSinceStartupAsDouble >= deadline) throw new TimeoutException("Missing restored listener render.");
+                render();
+                yield return null;
+            }
+            probe.Quiet(false);
+            CheckView(pov);
+            Debug.Log(FormattableString.Invariant($"Watch listenerCut cycle={cycle} generation={running.Generation} seat={pov} destination={destination} restored={watchPov} grantsChanged={destination != pov} tick={tick} applied={applied} running={running.Slots} before={before} quiet={quiet} restoredPull={probe.Pulls} muted={probe.MutedPulls - mutedBefore}"));
+        }
+
         private static void MemoryPoint(StreamWriter stream, int cycle, string stage, int tick)
         {
             stream.WriteLine($"{cycle},{stage},{tick},{Profiler.GetTotalAllocatedMemoryLong()},{Profiler.GetTotalReservedMemoryLong()},{Profiler.GetMonoUsedSizeLong()},{GC.CollectionCount(0)}");
@@ -286,6 +351,10 @@ namespace Crossing
                 int warmup = int.Parse(Setting("WARMUP_TICKS"));
                 if (Setting("VERIFY_LIVE_ISSUES") == "1")
                     foreach (var frame in VerifyLiveIssues(folder, board, starts, speed, Render)) yield return frame;
+                var listenerProbe = GetComponent<WatchCombatAudio>();
+                bool checkCuts = listenerProbe != null && listenerProbe.CheckCuts;
+                if (checkCuts && (workload == null || cycles != 1 || pov < 0 || workload.SeatCount < RidgeCapacity.PairedSeats))
+                    throw new InvalidDataException("Listener cuts require one private staged cycle and its warmup.");
                 using var clock = GpuClock.Open(folder, ridge!);
                 var timing = new FrameTiming[1];
                 ulong frequency = FrameTimingManager.GetCpuTimerFrequency();
@@ -415,6 +484,8 @@ namespace Crossing
                             Debug.Log(FormattableString.Invariant($"Watch costs cycle={cycle} opening={workload.OpeningFingerprint} restoreAndSetup={runStart-restoreStart} live={proofStart-runStart} verifyAndSave={System.Diagnostics.Stopwatch.GetTimestamp()-proofStart}"));
                         }
                         else if (ordinary != null) PreserveOrdinary(cycle, pov, board, starts, packets!, ordinary);
+                        if (checkCuts)
+                            foreach (var frame in VerifyListenerCut(listenerProbe!, cycle, pov, Render)) yield return frame;
                         foreach (var wait in FinishWalkers(folder,cycle.ToString())) yield return wait;
                         Leave();
                         for (int idle = 0; idle < 30; idle++) { Render(); yield return null; }
@@ -427,6 +498,7 @@ namespace Crossing
                     foreach (var wait in clock.Finish(int.Parse(Setting("TIMEOUT")))) yield return wait;
                 if (!RidgeOutput.Observed) throw new InvalidOperationException("No observed Watch scene dimensions.");
                 DescribeDevice("end", texture);
+                if (checkCuts) listenerProbe!.CheckShutdown();
             }
             RenderPipelineManager.endCameraRendering -= Rendered;
             lens.targetTexture = null;

@@ -9,7 +9,7 @@ import sys
 import feature_evidence
 import watch_experiment
 import watch_graphics
-from watch_stops import canonical, read, require, sha
+from watch_stops import canonical, read, require, roster_size, sha
 from workspace import unique
 
 
@@ -45,9 +45,14 @@ HOME = {"HOME", "CFFIXED_USER_HOME", "TMPDIR", "DOTNET_CLI_HOME"}
 def preflight(environment, args):
     if CUE_TRACE in environment:
         from watch import is_measurement
-        require(environment[CUE_TRACE] == "1" and not args.replay and args.configuration == "defaults"
+        mode = environment[CUE_TRACE]
+        require(mode in ("1", "cuts") and not args.replay and args.configuration == "defaults"
                 and not is_measurement(args, environment),
                 "Combat cue tracing requires a short functional defaults workload")
+        if mode == "cuts":
+            require(args.cycles == 1 and args.record and args.expected_damage > 0 and
+                    re.fullmatch("[0-9]+", args.view) and int(args.view) < roster_size(args.seats, False),
+                    "Listener cuts require a private seat and one recorded combat cycle plus warmup")
     if args.replay and not args.timing:
         return  # Untimed replay probes are independent of the live profiles.
     if watch_graphics.UPLOAD_KEY in environment:
@@ -200,6 +205,14 @@ def combat_pool(text, audio):
     return dict(pool, retirements=rows, classWidth=width, gatePullLimit=limit)
 
 
+def site_gate_limit(audio, pulls, armour):
+    # Sites share the armour bank. Reserve the observed impact slots on
+    # each pull before counting opportunities to hear a site.
+    width = audio["pool"]["classWidth"]
+    sites = min(width, audio["sitePlays"])
+    return sites * pulls - sum(max(0, sites + count - width) for count in armour)
+
+
 def combat_pulls(text, audio):
     """Recount the private trace from each non-silent listener pull, without retaining samples."""
     prefix = "Watch combatPull "
@@ -210,10 +223,7 @@ def combat_pulls(text, audio):
     previous, generation, viewer, overlap = 0, -1, None, 0
     pool = audio["pool"]
     width = pool["classWidth"]
-    # Infrastructure uses the armour pair. Charge witnessed impacts to
-    # that same pair before allowing any site gate on each listener pull.
-    site_slots = min(width, audio["sitePlays"])
-    site_limit = site_slots * pool["gatePullLimit"]
+    armour = []
     cuts, last = {}, 0
     for row in audio["pool"]["retirements"]:
         cuts[row["generation"]] = last, row["index"], row["seat"]
@@ -249,11 +259,11 @@ def combat_pulls(text, audio):
             occupants[slot] = tick, serial
             slots.add(slot)
             impacts += kind == COMBAT_CLASSES.index("armour")
-        site_limit -= site_slots - min(site_slots, width - impacts)
+        armour.append(impacts)
         require(len(slots) <= min(audio["maxPlaying"], audio["maxMixed"]), "Excess combat gates")
         gates += len(slots)
         overlap += len(slots) > 1
-    require(pool["siteGates"] <= site_limit, "Overbooked armour gates")
+    require(pool["siteGates"] <= site_gate_limit(audio, pool["gatePullLimit"], armour), "Overbooked armour gates")
     unseen = pool["generations"] - len({key[0] for key in bindings})
     require(unseen <= audio["plays"] - audio["cues"] + audio["sitePlays"], "Retirement without a play")
     require(gates + audio["sourcePulls"] - audio["signalPulls"] <= pool["combatGates"],
@@ -267,6 +277,61 @@ def require_combat_cues(audio, expected):
     """Compare a controlled run with independent (cut, viewer, tick, serial, kind) expectations."""
     require(audio["status"] == "signal" and audio["trace"] and audio["cueKeys"]
             and {tuple(key) for key in audio["cueKeys"]} == {tuple(key) for key in expected}, "Missing or unexpected combat cue")
+
+
+def listener_cuts(text, combat, seat, reference):
+    """Only post-journal controls. An actual backend interruption still fails the ordinary audio proof."""
+    require(combat["trace"] and combat["status"] == "signal" and combat["unwitnessedPlays"] == 0,
+            "Listener controls require witnessed live combat")
+    cuts = probes(text, "Watch listenerCut ",
+                  "cycle generation seat destination restored grantsChanged tick applied running before quiet restoredPull muted")
+    pool = combat["pool"]
+    require(len(cuts) == len(pool["retirements"]) == 2 and pool["mutedPulls"] == 1, "Incomplete listener controls")
+    live, armour = {}, []
+    # combat_pulls already checked the owner, class, listener and slot on each row.
+    for pull in probes(text, "Watch combatPull ", "index peak listener cues"):
+        impacts = 0
+        for cue in pull["cues"].split("|"):
+            generation, viewer, _, _, kind, slot = map(int, cue.split(","))
+            impacts += kind == COMBAT_CLASSES.index("armour")
+            require(viewer == seat, "Unexpected cut listener")
+            live.setdefault(generation, []).append((int(pull["index"]), slot))
+        armour.append(impacts)
+    last, available, reuse = 0, 0, None
+    for cycle, (row, retired) in enumerate(zip(cuts, pool["retirements"])):
+        numbers(row, set(row) - {"running", "grantsChanged"})
+        require(row["cycle"] == cycle and row["generation"] == retired["generation"] and
+                row["seat"] == row["restored"] == retired["seat"] == seat and
+                row["destination"] == (seat if cycle else (seat + 1) % reference["seats"]) and
+                row["grantsChanged"] == str(not cycle) and row["muted"] == cycle and
+                row["tick"] == reference["endTick"] and row["applied"] == reference["applied"],
+                "Listener seat, grants, mute or endpoint changed")
+        witnesses = live.get(row["generation"], [])
+        require(witnesses and last < witnesses[0][0] <= witnesses[-1][0] <= row["before"] <
+                row["quiet"] == retired["index"] < row["restoredPull"] <= combat["pulls"],
+                "Unwitnessed listener retirement or restoration")
+        available += row["before"] - last
+        last = row["restoredPull"]
+        require(re.fullmatch(r"[0-9]+(?:,[0-9]+)*", row["running"]), "Malformed running slots")
+        running = row["running"] = list(map(int, row["running"].split(",")))
+        require(running == sorted(set(running)) and set(running) <= {slot for _, slot in witnesses},
+                "Running slot has no listener witness")
+        reuse = set(running) if reuse is None else reuse.intersection(running)
+    # Both changes and both restorations required a nonempty quiet render,
+    # disjoint from every gated combat pull in the two verified windows.
+    quiet = 2 * len(cuts)
+    require((combat["signalPulls"] + quiet) * combat["channels"] <= combat["samples"]
+            and combat["sourcePulls"] <= available and pool["combatGates"] <= available * combat["maxMixed"]
+            and pool["siteGates"] <= site_gate_limit(combat, available, armour)
+            and pool["combatGates"] + pool["siteGates"] <= combat["voices"] * available,
+            "Insufficient listener renders")
+    closed, = probes(text, "Watch listenerShutdown ", "desk reserved regular stopped simulated")
+    numbers(closed, ("desk", "reserved", "regular"))
+    require(reuse and closed["desk"] < closed["reserved"] < closed["regular"] and
+            closed["stopped"] == "True" and closed["simulated"] == "configuration-changed",
+            "Missing slot reuse, priority or listener shutdown")
+    return dict(requested="cuts", active=True, cuts=cuts, reusedSlots=sorted(reuse), shutdown=closed,
+                simulated="callback-state-only", hardwareReset="untested", speakerOutput="untested")
 
 
 def audio(text, defaults, *, trace=False):
@@ -504,6 +569,12 @@ def observe(folder, args, fields):
         require(all(key[1] == int(fields["pov"]) for key in combat["cueKeys"])
                 and all(row["seat"] == int(fields["pov"]) for row in combat.get("pool", {}).get("retirements", ())),
                 "Combat cue belongs to a different listener")
+    if extras.get(CUE_TRACE) == "cuts":
+        device["listenerControl"] = listener_cuts(text, device["combatAudio"], int(fields["pov"]),
+                                                   load(folder / "workload.json"))
+    else:
+        require(not any(line.startswith(("Watch listenerCut ", "Watch listenerShutdown ")) for line in text.splitlines()),
+                "Unexpected listener controls")
     comparison = configuration(folder, args, run, text, runtime, device, differences)
     return device, comparison, features
 

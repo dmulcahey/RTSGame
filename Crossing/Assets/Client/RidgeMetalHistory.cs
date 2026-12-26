@@ -20,10 +20,56 @@ namespace Crossing
             internal RidgeMetalHistory? Reader;
         }
         private static readonly ConditionalWeakTable<Camera,State> Lenses=new();
-        // Draw producers run before the render callback consumes Pending.
-        // Reading this serial neither arms the reset nor claims its ownership.
-        internal static ulong CutSerial(Camera lens) =>
-            Lenses.TryGetValue(lens,out var state) ? state.Cut : 0;
+
+        // A replacement target can have identical dimensions. A destroyed
+        // target can also compare equal to Unity's null (the backbuffer).
+        private readonly struct LensTarget
+        {
+            private readonly Camera lens;
+            private readonly RenderTexture? surface;
+            private readonly Vector2Int size;
+            private readonly ulong cut;
+
+            internal LensTarget(Camera camera)
+            {
+                lens=camera;
+                surface=camera.targetTexture;
+                size=new Vector2Int(camera.pixelWidth,camera.pixelHeight);
+                cut=Lenses.TryGetValue(camera,out var state) ? state.Cut : 0;
+            }
+
+            internal bool Same(in LensTarget prior) => ReferenceEquals(lens,prior.lens) &&
+                ReferenceEquals(surface,prior.surface) && size==prior.size && cut==prior.cut;
+        }
+
+        // Each primary draw stream remembers its own last submission. Both
+        // bodies and fittings run before Arm, so read the lens cut without
+        // consuming Pending or creating a temporal owner. A held tick may
+        // still have a consecutive display and a valid previous transform.
+        internal struct MotionFrames
+        {
+            private LensTarget target;
+            private Matrix4x4 projection;
+            private int display;
+            private RidgePresentationFrame sample;
+
+            internal float Seconds => sample.Seconds;
+
+            internal bool Advance(Camera camera,int current,in RidgePresentationFrame frame)
+            {
+                var next=new LensTarget(camera);
+                var matrix=camera.nonJitteredProjectionMatrix;
+                bool continuous=next.Same(target) && display>=0 && current==display+1 &&
+                    matrix.Equals(projection) && frame.Follows(sample) && frame.Seconds>=sample.Seconds &&
+                    frame.Seconds-sample.Seconds<=frame.Delta+1f/Duel.Rate &&
+                    !(camera.TryGetComponent<UniversalAdditionalCameraData>(out var data) && data.resetHistory);
+                target=next;
+                projection=matrix;
+                display=current;
+                sample=frame;
+                return continuous;
+            }
+        }
 
         internal static void Cut(Camera lens)
         {
@@ -37,8 +83,7 @@ namespace Crossing
         private readonly Camera lens;
         private readonly State state;
         private DuelView? previous;
-        private RenderTexture? surface;
-        private int width, height;
+        private LensTarget target;
         private float scale;
         private bool inFlight;
         internal int Generation { get; private set; }
@@ -77,7 +122,11 @@ namespace Crossing
             state.Pending=true;
         }
 
-        private void Forget() => previous=null;
+        private void Forget()
+        {
+            previous=null;
+            target=default;
+        }
 
         // The published reports already own immutable authorized memberships.
         // Reuse their id lookup and stop at the first lost identity.
@@ -98,15 +147,13 @@ namespace Crossing
         {
             if (state.Reader!=this || inFlight)
                 throw new InvalidOperationException("Stale or overlapping camera history.");
-            int w=lens.pixelWidth,h=lens.pixelHeight;
+            var next=new LensTarget(lens);
             bool reset=state.Pending || cut || previous==null || !RidgeSelection.SameSession(previous,report) ||
                 previous.PublicAudience!=report.PublicAudience || previous.Seat!=report.Seat ||
-                previous.Tick>report.Tick || surface!=lens.targetTexture || w!=width || h!=height ||
+                previous.Tick>report.Tick || !next.Same(target) ||
                 requestedScale!=scale || LostVisible(previous,report);
             previous=report;
-            surface=lens.targetTexture;
-            width=w;
-            height=h;
+            target=next;
             scale=requestedScale;
             Reset=reset;
             state.Pending=false;

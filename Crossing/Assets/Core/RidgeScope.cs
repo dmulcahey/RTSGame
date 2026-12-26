@@ -49,8 +49,8 @@ namespace Crossing
             }
         }
         private Quotes? quotes;
-        private int LiveReach(Unit u,SurveyCost? cost=null) =>
-            Config.Fog ? Math.Min(u.Range,FieldSight(u,cost:cost)) : u.Range;
+        private int LiveReach(Unit u,SurveyCost? cost=null,int? sight=null) =>
+            Config.Fog ? Math.Min(u.Range,sight??FieldSight(u,cost:cost)) : u.Range;
 
         private RidgeConfig? QuoteStats(int seat,Hull role)
         {

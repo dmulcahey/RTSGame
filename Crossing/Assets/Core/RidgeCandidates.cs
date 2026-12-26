@@ -1116,15 +1116,27 @@ namespace Crossing
 #endif
             }
 
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+            internal void UseNeighborhood(bool fresh,bool populated)
+            {
+                ++TrafficWork.Used;
+                if(!fresh)
+                {
+                    ++TrafficWork.Reused;
+                    if(populated) ++TrafficWork.ReusedPopulated;
+                }
+            }
+#endif
+
             // Direct marches can build on the ordered writer. Pending wider
             // lists use exact queries until the next writer-side reservation.
             // Resolve the status before borrowing the neighbor span. A zero
             // result always requests the live scan, including an escaped rank
             // without a usable frozen list. Empty is a positive proof.
-            internal ushort Neighborhood(int slot,ushort preview,in GroundRanks ground,out bool supplement)
+            internal ushort Neighborhood(int slot,ushort preview,in GroundRanks ground,out bool supplement,bool near=false)
             {
                 ref readonly var box=ref ground.Read(this,slot);
-                supplement=preview!=0 || EscapedNear(box);
+                supplement=preview!=0 || near || EscapedNear(box);
                 if(supplement)
                 {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
@@ -1166,15 +1178,7 @@ namespace Crossing
                     if(preview!=0) ++TrafficWork.EscapePrepared;
                     if(traffic!=Empty) ++TrafficWork.EscapePopulated;
                 }
-                else
-                {
-                    ++TrafficWork.Used;
-                    if(!box.Fresh)
-                    {
-                        ++TrafficWork.Reused;
-                        if(traffic!=Empty) ++TrafficWork.ReusedPopulated;
-                    }
-                }
+                else UseNeighborhood(box.Fresh,traffic!=Empty);
 #endif
                 return traffic;
             }
@@ -1421,12 +1425,12 @@ namespace Crossing
             // Later movers test the entire relative segment. Keep the old
             // cells through the pass and add the swept rectangle immediately.
             internal void Moved(Duel game,int index,Hull kind,double x,double y,double mx,double my,
-                in GroundRanks ranks)
+                in GroundRanks ranks,bool covered=false)
             {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 ++TrafficWork.Moved;
 #endif
-                if(routesSealed && ranks.Read(this,index).Contains(mx,my)) return;
+                if(covered || routesSealed && ranks.Read(this,index).Contains(mx,my)) return;
                 ReopenOrigins();
                 int r=Pad(game.Scale,kind);
                 int a=Column(Math.Min(x,mx)-r), b=Column(Math.Max(x,mx)+r);
@@ -1478,10 +1482,14 @@ namespace Crossing
             {
                 internal readonly double Reach;
                 internal readonly ushort Preview;
+                // The writer has already found an escape beside an
+                // existing empty list. Keep the live merge on this leg.
+                internal readonly bool Near;
                 internal bool Last;
                 internal (int L,int T,int R,int B)? Cells;
-                internal SweepMask(double step,ushort preview=0)
+                internal SweepMask(double step,ushort preview=0,bool near=false)
                 {
+                    Near=near;
                     Preview=preview;
                     Last=false;
                     Reach=step+1; // cover rounding on a tangent at full speed

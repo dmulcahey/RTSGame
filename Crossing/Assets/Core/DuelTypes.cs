@@ -386,41 +386,85 @@ namespace Crossing
             internal RidgeScaleSnapshot Scale;
             internal Appearance Data;
             internal bool Frozen;
-            internal Body(RidgeScaleSnapshot scale) => Scale=scale;
+            internal readonly object? Origin;
+            internal Body(RidgeScaleSnapshot scale,PoseVersion? cut=null)
+            { Scale=scale; Origin=cut?.Origin; }
         }
 
-        // One opaque identity per publication, independent of the game clock.
-        // No contact holds a publisher, page or prior observer through it.
-        internal sealed class PoseVersion { }
+        // A moving row needs one word for both its pose and writer state.
+        // Stable bodies share the origin. They never retain the issuing
+        // stream, the publisher, or any other cut.
+        private const uint Published=1u<<31,Projected=1u<<30,Borrowed=1u<<29;
+        internal sealed class PoseVersion
+        {
+            internal const uint Last=Borrowed-1;
+            internal readonly object Origin;
+            internal readonly uint Stamp;
+            private PoseVersion(object origin,uint stamp) { Origin=origin; Stamp=stamp; }
+
+            // A separate stream per publishing lineage. Even competing
+            // continuations of the same cut get distinct reservations.
+            // Zero belongs to the birth pose of a new body. On rollover
+            // only moved rows need a fresh body, even on a held tick.
+            internal sealed class Stream
+            {
+                private object origin=new object();
+                private uint last;
+#if CROSSING_CHECKS
+                internal Stream(uint issued=0)
+                {
+                    if(issued>Last) throw new ArgumentOutOfRangeException(nameof(issued));
+                    last=issued;
+                }
+#endif
+                internal PoseVersion Next()
+                {
+                    lock(this)
+                    {
+                        if(last==Last) { origin=new object(); last=0; }
+                        return new PoseVersion(origin,++last);
+                    }
+                }
+            }
+        }
 
         private struct Picture
         {
             internal Body Body;
             internal Motion Pose;
-            private PoseVersion? version;
+            internal uint State;
+            internal int Firing;
+            internal uint Stamp => State&PoseVersion.Last;
 
             internal Picture(RidgeScaleSnapshot scale,in Presentation value,Contact? prior,PoseVersion? cut)
             {
-                Pose=value.Pose;
-                if(prior!=null && prior.Scale==scale && prior.picture.Body.Data.Same(value.Shape))
+                if(prior!=null && prior.Scale==scale && prior.picture.Body.Data.Same(value.Shape) &&
+                    prior.picture.TryPose(value.Pose,cut,out var next))
                 {
-                    ref readonly var old=ref prior.picture;
-                    bool held=Pose.Same(old.Pose);
-                    // Preserve the exact presentation identity for an unchanged
-                    // pose. A move and return, even within one tick, is fresh.
-                    if(held || cut!=null && cut!=old.version)
-                    {
-                        Body=old.Body;
-                        version=held ? old.version : cut;
-                        return;
-                    }
+                    this=next;
+                    return;
                 }
-                Body=new Body(scale) { Data=value.Shape,Frozen=true };
-                version=null;
+                Pose=value.Pose;
+                Body=new Body(scale,cut) { Data=value.Shape,Frozen=true };
+                State=0;
+                Firing=0;
+            }
+
+            // Preserve the exact identity only for a held pose. A move
+            // and return on another cut has its own identity. Within the
+            // same cut a second move must instead get an independent body.
+            internal bool TryPose(in Motion pose,PoseVersion? cut,out Picture next)
+            {
+                next=this;
+                if(Pose.Same(pose)) return true;
+                if(cut==null || cut.Origin!=Body.Origin || cut.Stamp==Stamp) return false;
+                next.Pose=pose;
+                next.State=cut.Stamp;
+                return true;
             }
 
             internal bool Shares(in Picture other) =>
-                Body==other.Body && version==other.version && Pose.Same(other.Pose);
+                Body==other.Body && Stamp==other.Stamp && Pose.Same(other.Pose);
             internal bool Same(in Picture other) => Shares(other) ||
                 Pose.Same(other.Pose) && Body.Data.Same(other.Body.Data);
 
@@ -428,13 +472,23 @@ namespace Crossing
             {
                 if(!Body.Frozen) return;
                 Body=new Body(Body.Scale) { Data=Body.Data };
-                version=null;
+                State&=~PoseVersion.Last;
             }
         }
 
         // Direct edits (including packet decoding) own a writable body.
         // Joined projections share only frozen bodies, even across Fork.
-        private bool published;
+        private bool published
+        {
+            get => (picture.State&Published)!=0;
+            set => picture.State=value ? picture.State|Published : picture.State&~Published;
+        }
+        private bool projected => (picture.State&Projected)!=0;
+        private bool borrowed
+        {
+            get => (picture.State&Borrowed)!=0;
+            set => picture.State=value ? picture.State|Borrowed : picture.State&~Borrowed;
+        }
         private void RequireWriter()
         {
             if(published) throw new InvalidOperationException("A published contact is read-only.");
@@ -454,7 +508,7 @@ namespace Crossing
         }
 
         private static readonly Body Blank=new Body(RidgeScale.Default) { Frozen=true };
-        private Picture picture=new Picture { Body=Blank };
+        private Picture picture;
         private ref Appearance Write
         {
             get
@@ -482,7 +536,13 @@ namespace Crossing
         // path. Reuse the sealed shape and update its public columns only.
         internal Contact WithPose(in Motion pose,int heading,int health,int maximum,int firing,PoseVersion cut)
         {
-            var shape=picture.Body.Data;
+            // Ordinary motion needs neither an appearance copy nor a
+            // comparison of attachment, scale and construction fields.
+            ref readonly var basis=ref picture.Body.Data;
+            if(basis.Heading==heading && basis.Health==health && basis.Maximum==maximum &&
+                published && facts!=null && picture.TryPose(pose,cut,out var next))
+                return Present(next,firing);
+            var shape=basis;
             shape.Heading=heading;
             shape.Health=health;
             shape.Maximum=maximum;
@@ -496,12 +556,15 @@ namespace Crossing
         {
             if(!published || facts==null || current.Shape.Id!=Id || current.Shape.Seat!=Seat || current.Shape.Kind!=Kind)
                 throw new InvalidOperationException("Invalid owner presentation basis.");
-            var update=new Picture(Scale,current,this,cut);
-            if(update.Shares(picture) && firing==FiringAt) return this;
-            return new Contact(update)
-            {
-                published=true, projected=this.projected, payload=this.payload, storedFiringAt=firing
-            };
+            return Present(new Picture(Scale,current,this,cut),firing);
+        }
+
+        private Contact Present(in Picture update,int firing)
+        {
+            // TryPose already compared every motion coordinate. A change
+            // has a new stamp or a new body, including a same-cut reversal.
+            if(update.Body==picture.Body && update.Stamp==picture.Stamp && firing==FiringAt) return this;
+            return new Contact(update,firing,Published|(picture.State&Projected)) { payload=this.payload };
         }
 
         internal bool SharesPresentation(Contact other) => picture.Shares(other.picture);
@@ -619,7 +682,6 @@ namespace Crossing
         }
 
         private Payload? payload;
-        private bool borrowed;
         private Assignment? assignment => payload as Assignment;
         private Assignment EditAssignment()
         {
@@ -682,8 +744,7 @@ namespace Crossing
 #endif
         public int TargetX { get => assignment?.X ?? (projected ? X : 0); set => EditAssignment().X=value; }
         public int TargetY { get => assignment?.Y ?? (projected ? Y : 0); set => EditAssignment().Y=value; }
-        private int storedFiringAt;
-        public int FiringAt { get => storedFiringAt; set { RequireWriter(); storedFiringAt=value; } }
+        public int FiringAt { get => picture.Firing; set { RequireWriter(); picture.Firing=value; } }
         // These identify a continuous observation in one viewing session.
         // Owners and a local all-seats observer keep identity across ticks.
         public long Sighting
@@ -720,13 +781,19 @@ namespace Crossing
                 picture.Body.Scale=value;
             }
         }
-        public Contact() { }
+        public Contact() => picture.Body=Blank;
         public Contact(RidgeScaleSnapshot scale)
         {
             if(scale==null) throw new ArgumentNullException(nameof(scale));
-            if(scale!=Blank.Scale) picture.Body=new Body(scale);
+            picture.Body=scale==Blank.Scale ? Blank : new Body(scale);
         }
-        private Contact(in Picture shared) => picture=shared;
+        private Contact(in Picture shared,int firing,uint flags=Projected)
+        {
+            // Never inherit another viewer's writer flags or target.
+            picture=shared;
+            picture.State=shared.Stamp|flags;
+            picture.Firing=firing;
+        }
         public int Pad
         {
             get => site?.Pad ?? -1;
@@ -1063,12 +1130,10 @@ namespace Crossing
             Bay==other.Bay && Fabricated==other.Fabricated && SameDetail(Detail,other.Detail) &&
             FiringAt==other.FiringAt;
 
-        private bool projected;
         private Contact Expose(in Exposure value,Contact? prior=null,long serial=0,int since=0,int after=0)
         {
-            var row=new Contact(picture)
+            var row=new Contact(picture,FiringAt)
             {
-                projected=true, storedFiringAt=FiringAt,
                 payload=Annotation.Capture(value,prior?.annotation,serial:serial,since:since,after:after)
             };
             if(value.TargetX!=X || value.TargetY!=Y)
@@ -1089,9 +1154,8 @@ namespace Crossing
             if(reuse && prior!.FiringAt==firing && prior.HasOwnerFacts==owner &&
                 (owner || prior.Pad==pad && SameDetail(prior.Detail,posture)))
                 return prior;
-            return new Contact(update)
+            return new Contact(update,firing)
             {
-                projected=true,FiringAt=firing,
                 // ForOwner installs the exact private value. A public row
                 // may reuse only a previously observed posture.
                 payload=owner ? null : Annotation.Capture(new Exposure { Detail=posture, Pad=pad },
@@ -1141,7 +1205,7 @@ namespace Crossing
                 prior.Matches(value) && Equal(orders,prior.storedOrders) && Equal(jobs,prior.storedJobs)) return prior;
             // Only this writer's new observation may be completed in place.
             var row=projected && !published && facts==null ? this :
-                new Contact(picture) { projected=true,storedFiringAt=FiringAt };
+                new Contact(picture,FiringAt);
             var mark=Annotation.Capture(value,prior?.annotation,jobs);
             if(same && prior!.published && prior.Id==Id && prior.Seat==Seat && prior.Kind==Kind &&
                 prior.assignment is Assignment held && held.X==value.TargetX && held.Y==value.TargetY &&
@@ -1585,6 +1649,138 @@ namespace Crossing
             internal int RentedPages => pages?.Reused??0;
             internal readonly long CopiedBytes;
 
+            private static Contact Commit(Contact source,Contact? previous)
+            {
+                // A reused external ID cannot inherit another attachment's
+                // row even when both have the same bytes and seat.
+                var current=source.Seal(previous!=null && source.SharesPresentation(previous) ? previous : null);
+                current.Close();
+                return current;
+            }
+
+            private WatchTally FinishSelection(WatchTally tally,int seat,ContactRows? prior,bool sameIds,ContactIndex? prepared)
+            {
+                // Replacements were applied in viewer rank while sealing.
+                // Only a removed suffix has no corresponding selected row.
+                if(prior?.pages!=null)
+                    for(int i=Count;i<prior.Count;i++) tally.Update(seat,prior.At(i),i,-1,seat==0);
+                tally.Resolve(this,seat);
+                index=sameIds && Count!=0 ? prior!.Lookup(prepared) : prepared;
+                GC.KeepAlive(prior);
+                return tally;
+            }
+
+            // Null is a projected selection. Empty means all Full rows
+            // match their source. Only exceptions need a word per page.
+            // An exception can outlive a same-page edit to a different row.
+            private readonly ulong[]? adjusted;
+            internal readonly int CarriedRows;
+#if CROSSING_CHECKS
+            internal readonly int BorrowedPages;
+#endif
+            internal ContactRows(ContactRows? prior,ReportPages<Contact> source,int count,
+                bool sameMembership,ulong[]? masks,int updates) : base(count)
+            {
+                Count=count;
+                basis=prior?.token;
+                bool sparse=updates!=count;
+                if(source.Length!=(count+Width-1)/Width || sameMembership && prior?.Count!=count ||
+                    sparse && (!sameMembership || prior?.adjusted==null || (uint)updates>(uint)count ||
+                        updates!=0 && masks?.Length!=source.Length))
+                    throw new InvalidOperationException("Invalid Full selection basis.");
+                if(sparse && updates==0)
+                {
+                    pages=prior!.pages;
+                    adjusted=prior.adjusted;
+                    changes=System.Array.Empty<ulong>();
+                    counts=prior.counts;
+                    index=prior.Lookup();
+                    return;
+                }
+
+                // Resolve target IDs against complete membership. Only the
+                // ID index can survive this temporary directory reference.
+                pages=source;
+                var authorized=sameMembership ? prior! : this;
+                var output=new ReportPages<Contact>(source.Length,source);
+                var held=sparse ? prior!.adjusted! : System.Array.Empty<ulong>();
+                adjusted=held;
+                changes=new ulong[source.Length];
+                bool sameIds=prior!=null && prior.Count==count;
+                var tally=prior?.counts ?? default;
+                int visits=0;
+                for(int page=0;page<source.Length;page++)
+                {
+                    int start=page*Width,size=Math.Min(Width,count-start);
+                    var raw=source[page];
+                    ulong extent=ulong.MaxValue>>(Width-size);
+                    ulong dirty=sparse ? masks![page] : extent;
+                    if(raw.Length!=size || (dirty&~extent)!=0)
+                        throw new InvalidOperationException("Invalid Full selection page.");
+                    ulong priorMask=held.Length==0 ? 0 : held[page];
+                    if(dirty==0 && priorMask!=0)
+                    {
+                        output.Share(page,prior!.pages!);
+                        continue;
+                    }
+                    ulong overrides=priorMask&~dirty;
+                    var patch=new ReportPages<Contact>.Patch(output,source,page,size);
+                    var before=prior?.pages!=null && page<prior.pages.Length ? prior.pages[page] : null;
+                    for(ulong pending=dirty|overrides;pending!=0;)
+                    {
+                        int k=Duel.WorldGeneration.Take(ref pending);
+                        ulong bit=1UL<<k;
+                        var previous=before!=null && k<before.Length ? before[k] : null;
+                        Contact current;
+                        if((dirty&bit)==0)
+                        {
+                            current=previous!;
+                            CarriedRows++;
+                        }
+                        else
+                        {
+                            visits++;
+                            var row=raw[k];
+                            if(NeedsRedaction(row,authorized,out bool firing,out bool attack,out bool repair))
+                            {
+                                row=row.Fork();
+                                RedactContact(row,firing,attack,repair);
+                            }
+                            current=Commit(row,previous);
+                            if(current!=previous)
+                            {
+                                changes[page]|=bit;
+                                changed++;
+                                tally.Replace(0,previous,current,start+k,true);
+                                if(previous==null || previous.Id!=current.Id)
+                                {
+                                    if(sparse) throw new InvalidOperationException("Sparse membership changed.");
+                                    sameIds=false;
+                                }
+                            }
+                        }
+                        if(current==raw[k]) continue;
+                        patch.Put(k,current);
+                        overrides|=bit;
+                    }
+                    if(overrides!=priorMask)
+                    {
+                        if(adjusted==held)
+                            adjusted=held.Length==0 ? new ulong[source.Length] : (ulong[])held.Clone();
+                        adjusted[page]=overrides;
+                    }
+                    CopiedBytes+=(long)patch.Finish()*IntPtr.Size;
+                    if(patch.Rebuilt) RebuiltPages++;
+#if CROSSING_CHECKS
+                    else BorrowedPages++;
+#endif
+                }
+                if(visits!=updates) throw new InvalidOperationException("Inconsistent Full selection mask.");
+                pages=output;
+                counts=FinishSelection(tally,0,prior,sameIds,index);
+                GC.KeepAlive(source);
+            }
+
             // A sparse input is sorted by authorized position. Its producer
             // has proved identical membership and ID order for both cuts.
             internal ContactRows(ContactRows? prior,ContactRows selected,int count,int seat,
@@ -1630,11 +1826,7 @@ namespace Crossing
                         int k=i-start;
                         var previous=oldPage!=null && k<oldPage.Length ? oldPage[k] : null;
                         var source=selected.At(n);
-                        // Publication bodies are scoped to a single actor
-                        // attachment. Reused external IDs cannot inherit a
-                        // row, even with identical bytes and seat.
-                        var current=source.Seal(previous!=null && source.SharesPresentation(previous) ? previous : null);
-                        current.Close();
+                        var current=Commit(source,previous);
                         if(ReferenceEquals(previous,current))
                         {
                             if(!patch.SameSize) patch.Put(k,current);
@@ -1654,18 +1846,9 @@ namespace Crossing
                     if(patch.Rebuilt) RebuiltPages++;
                 }
                 if(positions!=null && cursor!=updates) throw new InvalidOperationException("Change outside selection.");
-                // Replacements were applied in viewer rank while sealing.
-                // Only a removed suffix has no corresponding selected row.
-                if(prior?.pages!=null)
-                    for(int i=count;i<prior.Count;i++) tally.Update(seat,prior.At(i),i,-1,seat==0);
-                tally.Resolve(this,seat);
-                counts=tally;
-                // Dense redaction may have indexed the writer's pooled
-                // selection. Keep only the integer mapping, never that array.
-                // Sparse writers contain updates, not a complete membership.
+                // Only dense writers may have prepared a complete ID index.
                 var prepared=positions==null ? Volatile.Read(ref selected.index) : null;
-                index=sameIds && count!=0 ? prior!.Lookup(prepared) : prepared;
-                GC.KeepAlive(prior);
+                counts=FinishSelection(tally,seat,prior,sameIds,prepared);
             }
 
             internal WatchTally Counts(int seat,bool second)
@@ -1874,15 +2057,22 @@ namespace Crossing
             return rows[index];
         }
 
+        private static bool NeedsRedaction(Contact c,ContactRows authorized,out bool firing,out bool attack,out bool repair)
+        {
+            bool Missing(int id) => id>=0 && authorized.Position(id)<0;
+            firing=Missing(c.FiringAt);
+            attack=Missing(c.AttackId);
+            repair=Missing(c.RepairId);
+            return firing || attack || repair;
+        }
+
         internal void RedactTargets(bool shared=false,ContactRows? membership=null)
         {
             var authorized=membership??contacts;
-            bool Missing(int id) => id>=0 && authorized.Position(id)<0;
             for(int i=0;i<contacts.Count;i++)
             {
                 var c=contacts.At(i);
-                bool firing=Missing(c.FiringAt), attack=Missing(c.AttackId), repair=Missing(c.RepairId);
-                if(!firing && !attack && !repair) continue;
+                if(!NeedsRedaction(c,authorized,out bool firing,out bool attack,out bool repair)) continue;
                 c=EditContact(i,shared);
                 RedactContact(c,firing,attack,repair);
             }

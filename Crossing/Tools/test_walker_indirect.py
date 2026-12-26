@@ -10,10 +10,11 @@ SOURCES = {'binding': ASSETS / 'Client/RidgeMetalPose.cs', 'pose': WALKERS / 'Wa
            'compute': ASSETS / 'Resources/RidgeWalkerVisibility.compute',
            'dispatch': ASSETS / 'Client/RidgeWalkerCompute.cs', 'draws': ASSETS / 'Client/RidgeMetalWalkers.cs',
            'company': ASSETS / 'Client/RidgeCompany.cs', 'field': ASSETS / 'Client/RidgeField.cs',
+           'history': ASSETS / 'Client/RidgeMetalHistory.cs', 'trays': ASSETS / 'Client/RidgeCollectors.cs',
            'surface': WALKERS / 'WalkerSurface.hlsl', 'shader': WALKERS / 'CrossingWalker.shader'}
 
 
-def check(binding, pose, surface, shader, compute, dispatch, draws, company, field):
+def check(binding, pose, surface, shader, compute, dispatch, draws, company, field, history, trays):
     def compact(source):
         return re.sub(r'\s+', '', re.sub(r'//[^\n]*|/\*.*?\*/', '', source, flags=re.S))
 
@@ -108,7 +109,18 @@ def check(binding, pose, surface, shader, compute, dispatch, draws, company, fie
                 'WalkerWorld(input.positionOS)')
         if vertex != 'WalkerMotion':
             require(entry, 'WalkerNormal(input.normalOS)')
-    require(company, 'PreviousTime = continuous ? time : 0; time = seconds;')
+    # Both draw streams run before the render-time reset. Catch a detached
+    # clock or omitted lens gate cheaply here. RidgeCompanyTests and
+    # RidgeMetalWalkersTests inspect the actual bound CPU and Metal poses.
+    require(history, 'state.Cut=checked(state.Cut+1)', 'cut=Lenses.TryGetValue(camera,out var state) ? state.Cut : 0',
+            'ReferenceEquals(lens,prior.lens) && ReferenceEquals(surface,prior.surface) && size==prior.size && cut==prior.cut',
+            'continuous=next.Same(target) &&', 'frame.Follows(sample)', '&& data.resetHistory)',
+            'Seconds => sample.Seconds', 'sample=frame;')
+    require(company, 'RidgeMetalHistory.MotionFrames frames',
+            'float time=frames.Seconds; continuous=frames.Advance(camera,displayFrame,sample);',
+            'PreviousTime = continuous ? time : 0;', 'Gait=new Vector4(walker.Stride,weight,walker.Loss,frames.Seconds)')
+    require(trays, 'RidgeMetalHistory.MotionFrames history', 'return history.Advance(lens,current,frame);',
+            'continuous=vectors && Advance(lens,frame);')
     require(binding, 'PreviousTime=Shader.PropertyToID("_RidgeWalkerPreviousTime")',
             'block.SetFloat(PreviousTime,previousTime)')
     require(passes['MotionVectors'], 'float4 gait=row.PreviousGait;', 'output.previousCS=output.currentCS;',
@@ -141,6 +153,12 @@ class WalkerIndirect(unittest.TestCase):
                 ('binding', 'valid ? previousDeck : default', 'previousDeck'),
                 ('shader', 'gait.w = _RidgeWalkerPreviousTime;', 'gait.w = _FieldTime;'),
                 ('draws', 'count,company.main.PreviousTime', 'count,0'),
+                ('company', 'frames.Advance(camera,displayFrame,sample)', 'true'),
+                ('company', 'continuous ? time : 0', 'frames.Seconds'),
+                ('trays', 'history.Advance(lens,current,frame)', 'true'),
+                ('history', 'ReferenceEquals(surface,prior.surface)', 'true'),
+                ('history', 'cut==prior.cut', 'true'),
+                ('history', '&& data.resetHistory', '&& false'),
                 ('binding', 'valid ? previousSupport : default', 'default'),
                 ('company', 'old.Swing,old.Support', 'old.Swing,default'),
                 ('company', 'item.reflection?.Near(local,item.deployed) == true', 'false'),

@@ -1806,7 +1806,7 @@ namespace Crossing
                     }
                     b.Y=y-2*gap;
                     grid.Moved(this,1,b,origins[1].X,origins[1].Y);
-                    var preview=grid.AcceptProof(0,proof);
+                    var preview=grid.AcceptProof(0,proof).Preview;
                     var mask=new CandidateGrid.SweepMask(step,preview);
                     if(!grid.Unpublished(0) || TravelNeighborhoods.Escaped!=1 || TravelNeighborhoods.Rejected!=1 ||
                         ConflictRows(a,stride.X,stride.Y,true,origins,grid,ref mask,0)!=b ||

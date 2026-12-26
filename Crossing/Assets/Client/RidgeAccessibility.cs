@@ -49,6 +49,8 @@ namespace Crossing
             paintedRevision==view.ConfigRevision && (painted!=Sheet.Command ||
             paintedProject==view.Research && paintedSite==view.ResearchSite));
 
+        private void ToggleMatchSound() => audioBus.mute = !audioBus.mute;
+
         // This runs after network polling. Modal input cannot stall replication,
         // submit a draft, change Watch perspective or issue a second action.
         private bool KeyboardInput()
@@ -105,7 +107,7 @@ namespace Crossing
                 return true;
             }
             if(keys.Down(RidgeKey.Window)) { toggle(); return true; }
-            if(keys.Down(RidgeKey.Sound)) { audioBus.mute=!audioBus.mute; return true; }
+            if(keys.Down(RidgeKey.Sound)) { ToggleMatchSound(); return true; }
             if((keys.Context&RidgeFocus.Field)==0) { keyboardAim=false; return false; }
             if(RidgeBindings.Modifier || dragging) return false;
             if(keys.Down(RidgeKey.Aim) || keyboardAim && keys.Down(RidgeKey.Cancel))

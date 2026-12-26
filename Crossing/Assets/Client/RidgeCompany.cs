@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Rendering;
-using UnityEngine.Rendering.Universal;
 using Object = UnityEngine.Object;
 
 namespace Crossing
@@ -283,7 +282,7 @@ namespace Crossing
             decks.Clear();
             Close = Medium = Far = Culled = MirrorOnly = ShadowOnly = 0;
             rows.Begin();
-            main.Begin(lens, true, sample.Seconds, sample.Delta);
+            main.Begin(lens, true);
             reflecting = mirror.enabled;
             if (reflecting) river.Begin(mirror);
             else river.Clear();
@@ -305,7 +304,7 @@ namespace Crossing
             {
                 ref var row=ref rows.Current[i];
                 projection.Retain(i,row);
-                held[i].Prior=main.Continuous ? row.Motion : -1;
+                held[i].Prior=row.Motion;
                 row.Direct=row.Mirror=row.Motion=-1;
             }
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
@@ -359,7 +358,7 @@ namespace Crossing
             // send the elapsed value retain a square tread.
             flight.w = fit.Tread;
             var current = new Walker { Heading=heading, Scale=fit.Body, Deck = deck, Plane = plane, Flight = flight, Pose = pose,
-                Serial = id - 1, Prior = main.Continuous ? last.Motion : -1, Interpolation = interpolation,
+                Serial = id - 1, Prior = last.Motion, Interpolation = interpolation,
                 Stride = distance / fit.Stride, Motion = weight, Loss = loss };
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             audit?.Add(index,rows.KeptSlot,slot,current);
@@ -640,7 +639,6 @@ namespace Crossing
             private readonly Continuity rows;
             private readonly int[] next = new int[Capacity];
             private MotionHistory? history;
-            internal bool Continuous { get; private set; }
 
             internal View(RidgeCompany company)
             {
@@ -723,14 +721,13 @@ namespace Crossing
                 history = null;
             }
 
-            internal void Begin(Camera camera, bool primary = false, float seconds = 0, float poseDelta = 0)
+            internal void Begin(Camera camera, bool primary = false)
             {
                 ResetGroups();
-                Continuous = lens == camera;
                 // The motion pass is opt-in. Reflected cells have an independent
                 // camera and never contribute motion to the main temporal image.
                 if (primary && (camera.depthTextureMode & DepthTextureMode.MotionVectors) != 0)
-                    (history ??= new MotionHistory()).Begin(camera, seconds, poseDelta, company.DisplayFrame);
+                    (history ??= new MotionHistory()).Begin(camera, company.frame, company.DisplayFrame);
                 else history = null;
                 lens = camera;
                 mirror = !primary;
@@ -1031,33 +1028,23 @@ namespace Crossing
                 }
 
                 private Frame[] before = new Frame[Capacity], now = new Frame[Capacity];
-                private Matrix4x4 projection;
-                private Vector2Int size;
-                private int frame = -1;
-                private float time;
+                private RidgeMetalHistory.MotionFrames frames;
                 internal float PreviousTime { get; private set; }
                 private bool continuous;
 
-                internal void Begin(Camera camera, float seconds, float poseDelta, int displayFrame)
+                internal void Begin(Camera camera, in RidgePresentationFrame sample, int displayFrame)
                 {
-                    var pixels = new Vector2Int(camera.pixelWidth,camera.pixelHeight);
-                    var matrix = camera.nonJitteredProjectionMatrix;
-                    bool cut = camera.TryGetComponent<UniversalAdditionalCameraData>(out var data) && data.resetHistory;
-                    continuous = !cut && frame >= 0 && frame + 1 == displayFrame && size == pixels &&
-                        projection == matrix && seconds >= time && seconds - time <= poseDelta + 1f / Duel.Rate;
+                    float time = frames.Seconds;
+                    continuous = frames.Advance(camera,displayFrame,sample);
                     (before,now) = (now,before);
-                    frame = displayFrame;
                     // All primary records share one previous clock, including CPU ramp and fallback draws.
                     PreviousTime = continuous ? time : 0;
-                    time = seconds;
-                    projection = matrix;
-                    size = pixels;
                 }
 
                 internal Frame Record(int index,in Walker walker,Mesh hull,float weight,Vector4 pads,bool shared)
                 {
                     now[index] = new Frame {
-                        Hull = hull, Pose = walker.Pose, Gait = new Vector4(walker.Stride,weight,walker.Loss,time),
+                        Hull = hull, Pose = walker.Pose, Gait = new Vector4(walker.Stride,weight,walker.Loss,frames.Seconds),
                         Deck = shared ? walker.Deck : default, Plant = walker.Plane, Swing = walker.Flight, Support = pads
                     };
                     bool valid = continuous && walker.Prior >= 0 && before[walker.Prior].Hull == hull;

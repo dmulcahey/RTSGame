@@ -1181,7 +1181,6 @@ namespace Crossing
                 bool severed = view.Layout.OpenMask == 0;
                 bool raid = plan.Raid();
                 bool Exposed(int x,int y,int buffer=0)=>plan.UnderFire(x,y,buffer);
-                bool ReadyWorks(Contact c) => c.BuildTicks == 0 && RidgeStanding.Producer(c.Kind);
                 void Prioritise(int category)
                 {
                     if (view.GridPriority != category) apply(seat, new Directive(Maneuver.Grid, 0, category));
@@ -1389,8 +1388,8 @@ namespace Crossing
                 var baseWorks = plan.Base;
                 var depot = plan.Depot;
                 int yard = free ? -1 : RidgeLayout.Yard(homeBank), mine = free ? -1 : RidgeLayout.Mine(homeBank);
-                bool Occupied(int pad) => ours.Any(c => c.Pad == pad && !RidgeStats.Mobile(c.Kind));
-                bool Operational(int pad) => ours.Any(c => c.Pad == pad && c.Kind == Hull.Depot && c.BuildTicks == 0);
+                bool Occupied(int pad) => plan.Facilities.Any(c => c.Pad == pad && !RidgeStats.Mobile(c.Kind));
+                bool Operational(int pad) => plan.Facilities.Any(c => c.Pad == pad && c.Kind == Hull.Depot && c.BuildTicks == 0);
                 var unfinished = plan.Unfinished;
                 // A seam seen empty stays empty when vision lapses. An unseen
                 // enemy deposit is never a reason to send a harvest convoy.
@@ -1597,7 +1596,7 @@ namespace Crossing
                 var engineer = Array.Find(workers, c => c.State == Work.Repair);
                 if (engineer == null && workers.Length >= 3 && plan.Alloy >= view.Config.RepairCost)
                 {
-                    var structure = ours.Where(c => !RidgeStats.Mobile(c.Kind) && c.BuildTicks == 0 &&
+                    var structure = plan.Facilities.Where(c => !RidgeStats.Mobile(c.Kind) && c.BuildTicks == 0 &&
                         c.Maximum - c.Health >= Math.Min(view.Config.RepairAmount, c.Maximum / 4))
                         .OrderBy(c => c.Kind == Hull.Tower).ThenBy(c => (double)c.Health / c.Maximum)
                         .FirstOrDefault();
@@ -1720,7 +1719,7 @@ namespace Crossing
                             if (distance > Squared(RidgeAdvance.Sight(view,worker.Kind)) ||
                                 !view.Layout.Clear(worker.X, worker.Y, wreck.X, wreck.Y) ||
                                 Exposed(wreck.X, wreck.Y, Math.Max(RepairStand, (int)Math.Ceiling(Math.Sqrt(distance)))) ||
-                                !ours.Any(c => ReadyWorks(c) && !Exposed(c.X, c.Y) &&
+                                !plan.Producers.Any(c => c.BuildTicks == 0 && !Exposed(c.X, c.Y) &&
                                     Distance(c, wreck.X, wreck.Y) <= Squared(RidgeAdvance.Sight(view,c.Kind)) &&
                                     view.Layout.FireLine(c.X, c.Y, wreck.X, wreck.Y))) continue;
                             if (!apply(seat, new Directive(Maneuver.Recover, worker.Id, wreck.Id))) continue;
@@ -1766,7 +1765,7 @@ namespace Crossing
 
                 // A threatened settlement favors a local defense doctrine.
                 // At peace invest in faster freight (FS) or reserve training (CU).
-                bool pressure = raid || ours.Any(c => !RidgeStats.Mobile(c.Kind) &&
+                bool pressure = raid || plan.Facilities.Any(c => !RidgeStats.Mobile(c.Kind) &&
                     c.BuildTicks == 0 && c.Health * 2 < c.Maximum);
                 int doctrine = view.Own == Side.FarShore ? (pressure ? 2 : 1) : (pressure ? 1 : 2);
                 int project = view.Doctrine==0 ? doctrine : !view.Siege ? 3 :
@@ -1781,7 +1780,7 @@ namespace Crossing
                 {
                     // Leave the safest mill free for study. Earmark only
                     // resources we can replace. Never buy and study there together.
-                    var lab = ours.Where(c => c.Kind == Hull.Depot && c.BuildTicks == 0 && !OverrunAt(c.X,c.Y))
+                    var lab = plan.Facilities.Where(c => c.Kind == Hull.Depot && c.BuildTicks == 0 && !OverrunAt(c.X,c.Y))
                         .OrderBy(c => c.Queued != 0).ThenBy(c => free ? c != logistics!.Rear : c.Pad != yard).FirstOrDefault();
                     if (lab != null && (!raid || army.Length >= 3))
                     {
@@ -1809,7 +1808,7 @@ namespace Crossing
                 }
                 // Train at the front when possible, keeping home output
                 // available under a raid. Heavies need a covering screen.
-                foreach (var works in ours.OrderBy(c => logistics?.Priority(c) ??
+                foreach (var works in plan.Facilities.OrderBy(c => logistics?.Priority(c) ??
                     (c.Pad == reserve && holdFront ? 0 : c.Pad == yard && holdYard ? 1 : c.Kind == Hull.Base ? 2 : 3)))
                 {
                     if (works.Kind==Hull.Dock || works.Id==specialistSite) continue;

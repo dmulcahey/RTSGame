@@ -512,6 +512,9 @@ namespace Crossing
             private double left,right,top,bottom,west,east,north,south;
             private int count=-1;
 
+            // One lower bound per ordered turn in this lane, reserved on
+            // the writer. It never enters the retained goal cache.
+            internal Duel.RouteColumn<double>? Landmark;
             internal bool Integrated;
             internal void Reset() => count=-1;
             internal ReadOnlySpan<ushort> Select(Duel? game,CornerRows graph,RidgeMap map,Duel.RouteColumn<ushort> field,
@@ -692,7 +695,7 @@ namespace Crossing
                 new (double,double,(int,int)[]?,int)[Recent] :
                 Array.Empty<(double,double,(int,int)[]?,int)>();
             internal int Scans;
-            internal bool Guided,HasSuffixes;
+            internal bool Guided,HasSuffixes,Learned;
 
             internal bool Matches(int x,int y,ReadOnlySpan<(int,int,int,int)> parked) =>
                 x==tx && y==ty && parked.SequenceEqual(traffic);
@@ -700,7 +703,7 @@ namespace Crossing
             internal void Reset(int x,int y,ReadOnlySpan<(int,int,int,int)> parked)
             {
                 tx=x; ty=y; next=Scans=0;
-                Guided=HasSuffixes=false;
+                Guided=HasSuffixes=Learned=false;
                 if(traffic.Length!=parked.Length) traffic=parked.ToArray();
                 else parked.CopyTo(traffic);
                 for(int i=0;i<starts.Length;i++) starts[i].Count=0;
@@ -748,6 +751,50 @@ namespace Crossing
             }
         }
 
+        // At dispatch use the current average. After a successful
+        // search, predict the next member using that same rule before
+        // paying for a landmark the full field would immediately replace.
+        private static bool Due(SharedDestination goal,int turns,Duel.RouteBatch.Lane? lane,bool next=false)
+        {
+            int rows=turns*turns;
+            if(goal.Scans>=rows) return true;
+            if(lane==null) return false;
+            int done=next ? 1 : 0;
+            int samples=lane.Samples+done;
+            return samples>0 && lane.ForecastRows*(lane.Remaining-done)/samples>=rows;
+        }
+
+        // Adaptive A* (Koenig and Likhachev). A completed search makes
+        // its start a directed landmark. For settled u, d(s,t)-d(s,u)
+        // bounds d(u,t) from below. The difference uses the same forward
+        // lengths and is discounted like the geometric bound on lookup.
+        //
+        // For an edge u->v between settled turns, g(v)<=g(u)+c(u,v).
+        // An unsettled v must have g(u)+c(u,v)+h(v)>=g(t), or the edge
+        // would have improved it before the goal. This also covers omitted
+        // turns: the corridor and compaction exclude only lower bounds at
+        // least as high as the completed cost. Thus extending the previous
+        // bound on settled turns preserves consistency. The discount covers
+        // roundoff on each positive integer-coordinate leg. Equal-coordinate
+        // turns share the same arrival and priority.
+        private static bool Learn(ReadOnlySpan<Corner> nodes,Span<double> lower,bool learned)
+        {
+            for(int i=1;i<nodes.Length;i++)
+            {
+                ref readonly var node=ref nodes[i];
+                if(node.Settled==0) continue;
+                double bound=nodes[0].Cost-node.Cost;
+                if(bound*Discount<=node.Remaining) continue;
+                if(!learned)
+                {
+                    lower.Clear();
+                    learned=true;
+                }
+                lower[node.TurnIndex]=bound;
+            }
+            return learned;
+        }
+
         // The goal, the selected turn and all settled predecessors survive.
         // Keep insertion order for both queue and equal-cost predecessor ties.
         // Only a later cut needs a map from old indices to surviving ranks.
@@ -793,6 +840,7 @@ namespace Crossing
         {
             internal double Cost, Remaining;
             internal int Via, Row, X, Y;
+            internal ushort TurnIndex;
             internal byte Settled;
         }
 
@@ -1063,8 +1111,6 @@ namespace Crossing
                 // With a known same-goal group, even the next requests at
                 // the observed average cost can pay for all N squared rows.
                 // A miss on the estimate only changes work, never eligibility.
-                long projected=batch==null || batch.Samples==0 ? 0 :
-                    batch.ForecastRows*batch.Remaining/batch.Samples;
                 if(batch!=null && batch.Shared!=null && prepared!=0 && batch.Shared==cache.Network)
                     region=batch.Shared.Read(batch.Owner,batch.Terminal,tx,ty,points);
                 if(!region.Distance.IsEmpty)
@@ -1073,13 +1119,12 @@ namespace Crossing
                     successors=region.Next;
                     batch!.Sampled();
                 }
-                else if(shared.Guided || shared.Scans>=points.Length*points.Length ||
-                    projected>=points.Length*points.Length)
+                else if(shared.Guided || Due(shared,points.Length,batch))
                 {
                     bool build=!shared.Guided;
                     // Reserving scratch may discard managed suffix prices
                     // before the next column or the tile mask can bind.
-                    if(build) shared.HasSuffixes=false;
+                    if(build) shared.HasSuffixes=shared.Learned=false;
                     int keep=build ? 0 : points.Length;
                     var cost=frozen!=null ? batch!.Distance.Span.Slice(0,points.Length) :
                         cache.Distance.Reserve(game,points.Length,keep);
@@ -1200,6 +1245,12 @@ namespace Crossing
             if(collect && shared!.HasSuffixes)
                 prices=frozen!=null ? batch!.Distance.Span.Slice(0,points.Length) :
                     cache!.Distance.Reserve(game,points.Length,points.Length);
+            // Only the current frozen single-goal batch has immutable
+            // turn ranks and a lane of its own. Exact reverse fields already
+            // subsume these bounds. Never learn from a failed corridor.
+            var lower=collect && frozen!=null && guide.IsEmpty
+                ? batch!.Field.Landmark!.Span.Slice(0,points.Length) : default;
+            bool learned=!lower.IsEmpty && shared!.Learned;
             bool retry=false;
             while(true)
             {
@@ -1223,13 +1274,15 @@ namespace Crossing
                         if(price>guide[i] && price*Discount>remaining) batch!.Tightened();
                         remaining=Math.Max(remaining,price*Discount);
                     }
+                    if(learned) remaining=Math.Max(remaining,lower[i]*Discount);
                     if (remaining>=bound) continue;
                     if (limited && i>0)
                     {
                         if (remaining+Length(point.X-startX,point.Y-startY)*Discount>=bound) continue;
                     }
                     nodes[count++]=new Corner { Cost=double.PositiveInfinity, Via=-1,
-                        Row=point.Row,X=point.X,Y=point.Y,Remaining=remaining };
+                        Row=point.Row,X=point.X,Y=point.Y,Remaining=remaining,
+                        TurnIndex=lower.IsEmpty ? (ushort)0 : (ushort)i };
                 }
                 RoutePass(limited,count);
                 if(!limited && count>SmallGraph && Enclosed(nodes.Slice(0,count),startX,startY)) break;
@@ -1328,6 +1381,8 @@ namespace Crossing
                             shared!.HasSuffixes=true;
                         }
                         SaveSuffixes(nodes.Slice(0,count),prices);
+                        if(!lower.IsEmpty && !Due(shared!,points.Length,batch,next:true))
+                            shared!.Learned=Learn(nodes.Slice(0,count),lower,learned);
                     }
                     for(int i=nodes[0].Via;i>=0;i=nodes[i].Via) route.Push((nodes[i].X,nodes[i].Y));
                     if(frozen==null) shared?.Remember(startX,startY,route);

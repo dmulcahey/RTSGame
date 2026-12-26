@@ -165,6 +165,8 @@ namespace Crossing.Editor
             var holds=new Queue<Action<bool>>();
             var args=new Args[1];
             var expected=main;
+            var probe=new RidgeMetalPose[1];
+            bool? expectMotion=null;
             bool pin=false,checkBuffers=false;
             GraphicsBuffer? priorPoses=null,priorVisible=null,priorArgs=null;
             company.InspectMetal=(draw,mesh,poses,visible,commands,bin,count)=>
@@ -177,6 +179,14 @@ namespace Crossing.Editor
                 commands.GetData(args,0,bin,1);
                 if (draw.shadowCastingMode==ShadowCastingMode.ShadowsOnly || args[0].instanceCount==0) return;
                 Check(draw.camera==expected && args[0].instanceCount==1,"An old lens consumed the held worker.");
+                if (expectMotion.HasValue)
+                {
+                    poses.GetData(probe,0,0,1);
+                    Check(expectMotion.Value
+                        ? probe[0].PreviousGait.w==0 && probe[0].PreviousZ.w==1
+                        : probe[0].PreviousGait.w==-1 && probe[0].PreviousZ.Equals(Vector4.zero),
+                        "A held worker lost its prior pose or borrowed one across a cut.");
+                }
                 gpu++;
             };
             ulong sequence=0;
@@ -214,9 +224,17 @@ namespace Crossing.Editor
                 mirror.transform.position=right;
                 expected=main;
                 main.depthTextureMode=DepthTextureMode.MotionVectors;
+                expectMotion=false;
                 Present();
+                RidgeMetalHistory.Cut(mirror);
+                expectMotion=true;
                 Present();
+                RidgeMetalHistory.Cut(main);
+                expectMotion=false;
                 Present();
+                expectMotion=true;
+                Present();
+                expectMotion=null;
                 main.depthTextureMode=DepthTextureMode.None;
                 Present();
                 Check(company.Metal.RetainedInputFrames==1,"A motion transition retained old history.");

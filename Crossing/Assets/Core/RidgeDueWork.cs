@@ -14,11 +14,11 @@ namespace Crossing
 
         private sealed class DueWork
         {
-            private const int WorkGroup=0, StandingGroup=1, BoardingGroup=2, FarGroups=3;
+            private const int WorkGroup=0, StandingGroup=1, BoardingGroup=2, SurvivorGroup=3, FarGroups=4;
             private readonly PhaseColumn<uint> bits=new(ColumnUse.Due,bits:true);
             private int words, tick, count;
             private ulong version,scheduled;
-            private bool committed;
+            private bool committed,settling;
             private Duel? input;
             private readonly Action<int> prepare;
             private readonly Action discard;
@@ -29,8 +29,9 @@ namespace Crossing
                 discard=Discard;
             }
 #if CROSSING_CHECKS
-            internal bool Scan;
-            internal int Rebuilds,StrengthBuilds;
+            internal bool Scan,FailIntactTail;
+            internal bool LastWorkWordEmpty => bits.Span[(WorkGroup+1)*words-1]==0;
+            internal int Rebuilds,StrengthBuilds,IntactPasses;
 #endif
 
             internal void Begin(Duel game)
@@ -58,7 +59,7 @@ namespace Crossing
 
             private ulong Classify(Duel game,Unit u,int row,Span<uint> output)
             {
-                // Work, Standing, Boarding, then Far and harvest groups per
+                // Work, Standing, Boarding, survivors, then Far and harvest groups per
                 // seat. The summary is only an empty-group shortcut. A bit
                 // alias could only add a scan of a separate, empty mask.
                 ulong ready=0;
@@ -134,6 +135,25 @@ namespace Crossing
                 committed=true;
             }
 
+            // A dense health pass reads the complete live prefix, independent
+            // of roster order and slot reuse. With no deaths there are no
+            // callbacks or releases. The writer can prepare the exact same
+            // due rows and seat mask together, then skip RetireDead entirely.
+            internal bool TryPrepareIntact(Duel game,out int survivors)
+            {
+                survivors=0;
+#if CROSSING_CHECKS
+                if(Scan) return false;
+#endif
+                foreach(int health in game.units.Hot.Health)
+                    if(health<=0) return false;
+                survivors=Prepare(game,true);
+#if CROSSING_CHECKS
+                IntactPasses++;
+#endif
+                return true;
+            }
+
             // Each job owns a complete word in every selection, including
             // the final short word. A new assignment cannot race a sibling.
             private void PrepareWord(int word)
@@ -142,8 +162,27 @@ namespace Crossing
                 var output=bits.Span;
                 int end=Math.Min((word+1)<<5,count);
                 ulong ready=0;
-                for(int i=word<<5;i<end;i++) ready|=Classify(game,game.units[i],i,output);
+                uint survivors=0;
+                for(int i=word<<5;i<end;i++)
+                {
+                    var u=game.units[i];
+                    ready|=Classify(game,u,i,output);
+                    if(settling && RidgeDesigns.Qualifies(u.Kind) && u.BuildTicks==0)
+                        survivors|=1u<<u.Seat;
+                }
+                // The survival group has one seat mask per roster word.
+                if(settling) output[SurvivorGroup*words+word]=survivors;
                 groups[word]=ready;
+#if CROSSING_CHECKS
+                // The tail is written by just one worker. Verify the joined
+                // discard before retry, including a stray due producer.
+                if(settling && word==words-1 && FailIntactTail)
+                {
+                    FailIntactTail=false;
+                    output[WorkGroup*words+word]=uint.MaxValue;
+                    throw new InvalidOperationException("Interrupted survivor preparation");
+                }
+#endif
             }
 
             private void Discard()
@@ -152,26 +191,35 @@ namespace Crossing
                 groups.Span.Clear();
             }
 
-            private void Rebuild(Duel game)
+            private int Prepare(Duel game,bool settle)
             {
-                Begin(game);
                 var roster=game.units.MembershipVersion;
+                var vitals=game.units.Hot.VitalVersion;
+                Begin(game);
                 count=game.units.Count;
                 var ready=groups.Reserve(game,words);
                 input=game;
+                settling=settle;
                 try
                 {
                     if(words>1 && !game.CandidateKernel.Serial) RidgePreparation.Run(words,prepare,discard);
                     else for(int word=0;word<words;word++) PrepareWord(word);
                 }
-                finally { input=null; }
-                if(tick!=game.Tick || roster!=game.units.MembershipVersion)
+                finally { input=null; settling=false; }
+                if(tick!=game.Tick || roster!=game.units.MembershipVersion || settle && vitals!=game.units.Hot.VitalVersion)
                     throw new InvalidOperationException("Roster changed during due work.");
-                for(int i=0;i<words;i++) scheduled|=ready[i];
+                uint survivors=0;
+                var output=bits.Span;
+                for(int i=0;i<words;i++)
+                {
+                    scheduled|=ready[i];
+                    if(settle) survivors|=output[SurvivorGroup*words+i];
+                }
                 Seal(game);
 #if CROSSING_CHECKS
-                Rebuilds++;
+                if(!settle) Rebuilds++;
 #endif
+                return unchecked((int)survivors);
             }
 
             internal Rows Select(Duel game,RidgePhase phase,int seat=0,bool harvest=false)
@@ -180,7 +228,7 @@ namespace Crossing
                 // mutation between that pass and the first actual consumer
                 // invalidates it, even if a replacement left count unchanged.
                 if(!committed || tick!=game.Tick || count!=game.units.Count ||
-                    version!=game.units.MembershipVersion || game.Phase!=phase) Rebuild(game);
+                    version!=game.units.MembershipVersion || game.Phase!=phase) Prepare(game,false);
                 int group=phase switch
                 {
                     RidgePhase.Shelter => BoardingGroup,

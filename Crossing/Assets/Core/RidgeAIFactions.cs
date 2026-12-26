@@ -267,7 +267,7 @@ namespace Crossing
                     {
                         if (Staffed(kind) || rare<view.Config.RareCost(kind) ||
                             RidgeDesigns.Need(view,kind).Length!=0) continue;
-                        foreach (var c in ours.Where(c=>c.Id!=lab && c.BuildTicks==0 && c.Queued==0 &&
+                        foreach (var c in plan.Facilities.Where(c=>c.Id!=lab && c.BuildTicks==0 && c.Queued==0 &&
                             !c.Detail.Offline && RidgeDesigns.CanProduce(c.Kind,kind))
                             .OrderBy(c=>c.Kind==Hull.Workshop ? -1 : Priority(c)).ThenBy(c=>c.Id))
                         {

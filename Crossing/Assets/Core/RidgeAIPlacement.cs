@@ -286,7 +286,13 @@ namespace Crossing
                 private long pickupTests;
                 private InfluenceField? pickupField;
                 private readonly List<int> seams = new List<int>();
-                private readonly double[] haul;
+                // A fallback estimates rank only. It cannot make an obstructed
+                // return qualify as a direct haul for rare ore or construction.
+                private struct Delivery
+                {
+                    internal double Direct, Estimate;
+                }
+                private readonly Delivery[] haul;
                 private readonly int local;
                 private readonly bool noReceiver;
                 private readonly Func<int,int,bool> overrun;
@@ -351,7 +357,7 @@ namespace Crossing
                     var team=ours;
                     overrun = overrunAt;
                     noReceiver=plan.Works==0;
-                    safe = Array.FindAll(ours, c => RidgeStanding.Producer(c.Kind) && c.BuildTicks == 0 &&
+                    safe = Array.FindAll(plan.Producers, c => c.BuildTicks == 0 &&
                         !overrun(c.X,c.Y));
                     var depots = safe.Where(c => c.Kind == Hull.Depot)
                         .OrderBy(c => FrontDistance(c)).ThenBy(c => c.Id).ToArray();
@@ -362,7 +368,7 @@ namespace Crossing
                     if (reserve != null) Forward = (reserve.X,reserve.Y);
 
                     local = Math.Max(2*Clearance,view.Config.Speed(Hull.Worker,view.Own)*LocalHaulSeconds);
-                    haul = new double[view.Layout.SiteTotal];
+                    haul = new Delivery[view.Layout.SiteTotal];
                     int work = 0;
                     for (int id=0; id<view.Layout.SiteTotal; ++id)
                     {
@@ -375,7 +381,7 @@ namespace Crossing
                         double distance=double.PositiveInfinity;
                         foreach (var receiver in safe)
                             distance=Math.Min(distance,DeliveryLeg(id,ReportedSite(view,receiver)));
-                        haul[id]=distance;
+                        haul[id]=new Delivery { Direct=distance, Estimate=distance };
                         if (distance<=local && !IsRare(node.Type)) work++;
                     }
                     // One short shift per served alloy vein. The conventional
@@ -471,12 +477,13 @@ namespace Crossing
                     {
                         var n=view.Layout.Site(id);
                         double walk=Math.Sqrt(Distance(worker,n.X,n.Y));
-                        double leg=haul[id];
+                        double leg=haul[id].Estimate;
                         if (double.IsInfinity(leg))
                         {
                             long nearest=long.MaxValue;
                             foreach(var c in safe) nearest=Math.Min(nearest,Distance(c,n.X,n.Y));
                             leg=safe.Length==0 ? local : local + Math.Sqrt(nearest);
+                            haul[id].Estimate=leg;
                         }
                         return walk+2*leg;
                     }
@@ -486,7 +493,7 @@ namespace Crossing
                         if (assigned[id]>=SlotCount) return false;
                         if (n.Seat!=view.BankOf(view.Seat) && LocalAlloy && Distance(worker,n.X,n.Y)>Squared(local)) return false;
                         if (worker.Cargo>0) return IsRare(n.Type)==(worker.CargoKind!=0);
-                        return !IsRare(n.Type) || seekRare && haul[id]<=local;
+                        return !IsRare(n.Type) || seekRare && haul[id].Direct<=local;
                     }
                     int used=0;
                     foreach(int id in seams)
@@ -557,7 +564,7 @@ namespace Crossing
                 {
                     focus=default;
                     if (workers.Length==0 || ours.Any(c=>c.Placement && c.PlannedKind!=Hull.Dock)) return null;
-                    foreach (var u in ours)
+                    foreach (var u in plan.Facilities)
                     {
                         if (RidgeStats.Mobile(u.Kind) || u.BuildTicks<=0 || overrun(u.X,u.Y) ||
                             ours.Any(c=>c.FoundationId==u.Id)) continue;
@@ -565,7 +572,7 @@ namespace Crossing
                         return u.Kind;
                     }
                     bool CanAdd(Hull kind)=>RidgeSiting.Count(view,kind)<view.Config.BuildingLimit(kind);
-                    if (!ours.Any(c=>c.Kind==Hull.Base) && CanAdd(Hull.Base))
+                    if (plan.Base==null && CanAdd(Hull.Base))
                     {
                         var crew=workers.OrderBy(c=>!Eligible(c)).ThenBy(c=>c.Id).First();
                         int id=seams.Where(i=>!IsRare(view.Layout.Site(i).Type))
@@ -584,9 +591,9 @@ namespace Crossing
                         int reach=view.Config.Reach(Hull.Tower);
                         bool Guarded(Contact c)
                         {
-                            if(!view.Layout.WorldScale) return ours.Any(t=>t.Kind==Hull.Tower && Distance(t,c.X,c.Y)<=Squared(reach));
+                            if(!view.Layout.WorldScale) return plan.Facilities.Any(t=>t.Kind==Hull.Tower && Distance(t,c.X,c.Y)<=Squared(reach));
                             var defence=new RidgeDefence(view,c);
-                            return !defence.Exposed || ours.Any(t=>t.Kind==Hull.Tower && defence.Coverage(t)>0);
+                            return !defence.Exposed || plan.Facilities.Any(t=>t.Kind==Hull.Tower && defence.Coverage(t)>0);
                         }
                         var defend=safe.Where(c=>!Guarded(c))
                             .OrderBy(c=>c!=threatened).ThenBy(Priority).ThenBy(c=>c.Id).FirstOrDefault();
@@ -608,9 +615,9 @@ namespace Crossing
                     // The first working mill enables research. Later sites must
                     // remove a long haul or provide a missing research resource.
                     if (!CanAdd(Hull.Depot) || workers.Length<4 && LocalAlloy &&
-                        seams.Any(id=>haul[id]<=local && !IsRare(view.Layout.Site(id).Type))) return null;
-                    int served=seams.Count(id=>haul[id]<=local && !IsRare(view.Layout.Site(id).Type));
-                    bool needsRare=!seams.Any(id=>haul[id]<=local && IsRare(view.Layout.Site(id).Type));
+                        seams.Any(id=>haul[id].Direct<=local && !IsRare(view.Layout.Site(id).Type))) return null;
+                    int served=seams.Count(id=>haul[id].Direct<=local && !IsRare(view.Layout.Site(id).Type));
+                    bool needsRare=!seams.Any(id=>haul[id].Direct<=local && IsRare(view.Layout.Site(id).Type));
                     if (Mills>0 && served>0 && workers.Length<SlotCount+Mills+2 && !needsRare) return null;
                     int target=-1;
                     double best=double.PositiveInfinity;
@@ -618,7 +625,7 @@ namespace Crossing
                     {
                         var p=view.Layout.Site(id);
                         bool rare=IsRare(p.Type);
-                        if (haul[id]<=local && (Mills>0 || !rare) || rare && !needsRare) continue;
+                        if (haul[id].Direct<=local && (Mills>0 || !rare) || rare && !needsRare) continue;
                         double walk=Math.Sqrt(workers.Min(c=>Distance(c,p.X,p.Y)));
                         if (p.Seat!=view.BankOf(view.Seat) && LocalAlloy && walk>local) continue;
                         // A crew already at an exposed resource has a reason to

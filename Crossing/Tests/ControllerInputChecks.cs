@@ -515,6 +515,10 @@ namespace Crossing
                         !reference.Army.SequenceEqual(plan.Army) || !reference.Scouts.SequenceEqual(plan.Scouts) ||
                         !reference.Producers.SequenceEqual(plan.Producers))
                         throw new Exception("A reused planning role changed actor order");
+                    var sites=input.Rules.Units.Where(c=>c.Seat==input.Rules.Seat &&
+                        (!RidgeStats.Mobile(c.Kind) || RidgeEconomy.Trainer(c.Kind)));
+                    if(!sites.SequenceEqual(plan.Facilities))
+                        throw new Exception("The prepared facility list changed the authorized report order");
                     return scratch.Roles.Snapshot;
                 }
                 finally { scratch.End(); }

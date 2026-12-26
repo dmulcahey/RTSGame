@@ -1,10 +1,14 @@
-// Only a descriptor returned by this open may be used with these functions.
+// Only a descriptor returned by this open may be used for the file operations.
 // No window, input monitor, Cocoa run loop or Unity handle is involved.
+#define __STDC_WANT_LIB_EXT1__ 1
+#include <CommonCrypto/CommonDigest.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -38,4 +42,31 @@ int CrossingPrivateClose(int fd, int64_t expected) {
 
 int CrossingPrivatePublish(const char *pending, const char *path) {
     return renamex_np(pending, path, RENAME_EXCL);
+}
+
+// A digest is private to one synchronous match operation. Only the SDK
+// defines the context layout. No page or result pointer survives a call.
+void CrossingDigestClose(CC_SHA256_CTX *context) {
+    if (!context) return;
+    memset_s(context, sizeof *context, 0, sizeof *context);
+    free(context);
+}
+
+CC_SHA256_CTX *CrossingDigestCreate(void) {
+    CC_SHA256_CTX *context = calloc(1, sizeof *context);
+    if (context && CC_SHA256_Init(context) != 1) {
+        CrossingDigestClose(context);
+        return NULL;
+    }
+    return context;
+}
+
+int CrossingDigestUpdate(CC_SHA256_CTX *context, const uint8_t *data, int length, int offset, int count) {
+    if (!context || offset < 0 || offset > length || count < 0 || count > length - offset) return 0;
+    if (!count) return 1;
+    return data && CC_SHA256_Update(context, data + offset, (CC_LONG)count) == 1;
+}
+
+int CrossingDigestFinal(CC_SHA256_CTX *context, uint8_t *digest, int length) {
+    return context && digest && length == CC_SHA256_DIGEST_LENGTH && CC_SHA256_Final(digest, context) == 1;
 }

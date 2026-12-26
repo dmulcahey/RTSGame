@@ -520,6 +520,7 @@ namespace Crossing
                 controls = desk.GetComponent<AudioSource>();
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
                 watchAudio = desk.GetComponentInParent<WatchCombatAudio>();
+                watchAudio?.BindSlots(voices);
 #endif
             }
             bool sound = controls != null && !controls.mute && voices.Length != 0 &&

@@ -505,12 +505,16 @@ namespace Crossing
 #endif
             private struct EyeGroup
             {
-                internal int Left,Top,Right,Bottom,Limit,Start,End;
+                internal int Left,Top,Right,Bottom,Limit,Head;
                 private int peak,longest;
 
-                internal void Add(int x,int y,int radius,int grade,int limit)
+                // One-based links leave zero for an empty group. A knowledge
+                // origin has one centre cell and belongs to one owner and
+                // exposure class. Prepending preserves reverse scatter order.
+                internal int Prepend(int rank,int x,int y,int radius,int grade,int limit)
                 {
-                    if(End==0)
+                    int prior=Head;
+                    if(prior==0)
                     {
                         Left=Right=x; Top=Bottom=y; Limit=limit;
                         peak=grade; longest=radius;
@@ -532,20 +536,13 @@ namespace Crossing
                         Limit=Math.Max(Limit,limit);
                         peak=Math.Max(peak,grade); longest=Math.Max(longest,radius);
                     }
-                    End++;
-                }
-
-                // Prefix bounds for one touched cell. Reverse scatter keeps
-                // the original most-recent-first witness preference.
-                internal void Allocate(ref int used)
-                {
-                    used=checked(used+End);
-                    Start=End=used;
+                    Head=rank+1;
+                    return prior;
                 }
 
                 internal bool CoversCell(int cx,int cy,int x,int y,int pitch,int width,int height)
                 {
-                    if(Start==End) return false;
+                    if(Head==0) return false;
                     long dx=Math.Max(cx==0 ? 0L : (long)x-Right,
                         cx+1==width ? 0L : Left-(x+pitch-1L));
                     long dy=Math.Max(cy==0 ? 0L : (long)y-Bottom,
@@ -612,10 +609,9 @@ namespace Crossing
                 internal readonly PhaseColumn<uint> Updates=new(ColumnUse.Knowledge,bits:true);
                 internal readonly PhaseColumn<CellAudience> CellOwners=new(ColumnUse.Knowledge);
                 internal readonly PhaseColumn<CellEyes> Groups=new(ColumnUse.Knowledge);
-                internal readonly PhaseColumn<int> Slots=new(ColumnUse.Knowledge);
+                internal readonly PhaseColumn<int> NextObserver=new(ColumnUse.Knowledge);
                 internal readonly PhaseColumn<int> Grants=new(ColumnUse.Knowledge);
                 internal readonly PhaseColumn<uint> Points=new(ColumnUse.Knowledge,bits:true);
-                internal int Used;
                 internal Action<int>? Resolve;
                 internal Action? Reset;
                 internal readonly PhaseColumn<PointWork> Work=new(ColumnUse.Knowledge);
@@ -640,7 +636,7 @@ namespace Crossing
                 internal readonly Span<SightTiles> Tiles;
                 internal readonly ReadOnlySpan<RidgeCandidateKernel.SightWindow> Windows;
                 internal readonly Span<CellEyes> Groups;
-                internal readonly Span<int> Slots,Witnesses;
+                internal readonly Span<int> NextObserver,Witnesses;
                 internal readonly Span<CellAudience> Owners;
                 internal readonly ReadOnlySpan<int> X,Y,SensorKeys;
                 internal readonly ReadOnlySpan<OriginTraits> Traits;
@@ -654,7 +650,7 @@ namespace Crossing
                     Tiles=pass.Tiles.Span;
                     Windows=pass.Windows.Span;
                     Groups=pass.Groups.Span;
-                    Slots=pass.Slots.Span;
+                    NextObserver=pass.NextObserver.Span.Slice(0,grid.positionCount);
                     Owners=pass.CellOwners.Span;
                     Witnesses=pass.Witnesses.Span;
                     X=grid.X; Y=grid.Y; SensorKeys=grid.sensorKeys.Span;
@@ -682,8 +678,7 @@ namespace Crossing
                 var changesBySeat=pass.Updates.Reserve(game,checked(Words*seats));
                 pass.CellOwners.Reserve(game,cells);
                 pass.Groups.Reserve(game,checked(cells*seats));
-                pass.Slots.Reserve(game,count);
-                pass.Used=0;
+                pass.NextObserver.Reserve(game,count);
                 var eligible=pass.Points.Reserve(game,CandidateWords(count));
                 pass.Valid.Reserve(game,eligible.Length);
                 pass.Detected.Reserve(game,count);
@@ -1037,14 +1032,16 @@ namespace Crossing
                 while(cursor<ranks.Length) survey.Observer(rules,seat,inputs[ranks[cursor++]]);
             }
 
-            private int GroupEyes(Duel game,int cell,Span<CellEyes> bins,Span<int> slots,
-                ReadOnlySpan<EyeState> inputs,ulong generation)
+            private int GroupEyes(Duel game,int cell,in PointCut cut,ReadOnlySpan<EyeState> inputs,ulong generation)
             {
                 int owners=0,link=heads[cell];
+                if(link==0) return 0;
                 var entries=links.Span;
-                var traits=originTraits.Span;
-                var keys=sensorKeys.Span;
-                var xs=X; var ys=Y;
+                var bins=cut.Groups;
+                var next=cut.NextObserver;
+                var traits=cut.Traits;
+                var keys=cut.SensorKeys;
+                var xs=cut.X; var ys=cut.Y;
                 while(link!=0)
                 foreach(ref readonly var entry in Range(entries,ref link))
                 {
@@ -1059,31 +1056,7 @@ namespace Crossing
                         ref var group=ref (inputs[slot].Exposure==generation ? ref pair.Changed : ref pair.Still);
                         var sensor=game.Config.SensorAt(keys[slot]);
                         int grade=RidgeTactics.SightGrade(game.layout,xs[slot],ys[slot]);
-                        group.Add(xs[slot],ys[slot],sensor.Radius,grade,sensor.Range.Limit);
-                    }
-                }
-                if(owners==0) return 0;
-                int first=cell*game.SeatCount;
-                uint sources=(uint)owners;
-                ref int used=ref points!.Used;
-                while(sources!=0)
-                {
-                    ref var pair=ref bins[first+RidgeBits.TakeBit(ref sources)];
-                    pair.Changed.Allocate(ref used);
-                    pair.Still.Allocate(ref used);
-                }
-                link=heads[cell];
-                while(link!=0)
-                foreach(ref readonly var entry in Range(entries,ref link))
-                {
-                    uint bits=entry.Bits;
-                    while(bits!=0)
-                    {
-                        int i=(entry.Word<<5)+RidgeBits.TakeBit(ref bits);
-                        if(keys[i]<0) continue;
-                        ref var pair=ref bins[first+traits[i].Seat];
-                        ref var group=ref (inputs[i].Exposure==generation ? ref pair.Changed : ref pair.Still);
-                        slots[--group.Start]=i;
+                        next[slot]=group.Prepend(slot,xs[slot],ys[slot],sensor.Radius,grade,sensor.Range.Limit);
                     }
                 }
                 return owners;
@@ -1224,7 +1197,7 @@ namespace Crossing
                 uint bit=1u<<(cell&31);
                 if((word&bit)==0)
                 {
-                    cut.Owners[cell].Occupants=GroupEyes(game,cell,cut.Groups,cut.Slots,inputs,generation);
+                    cut.Owners[cell].Occupants=GroupEyes(game,cell,cut,inputs,generation);
                     word|=bit;
                 }
                 return (uint)cut.Owners[cell].Occupants;
@@ -1283,7 +1256,7 @@ namespace Crossing
                 int first=window.First,last=window.Last,a=window.A,b=window.B;
                 int cx=window.C,cy=window.R;
                 var bins=cut.Groups;
-                var slots=cut.Slots;
+                var next=cut.NextObserver;
                 var witnessesForTarget=cut.Witnesses.Slice(index*game.SeatCount,game.SeatCount);
                 var masks=cut.Owners;
                 var xs=cut.X; var ys=cut.Y;
@@ -1370,12 +1343,12 @@ namespace Crossing
                         for(int passIndex=0;passIndex<passes && (viewers[seat]&remaining)!=0;passIndex++)
                         {
                             ref readonly var group=ref (passIndex==0 ? ref pair.Changed : ref pair.Still);
-                            if(group.Start==group.End) continue;
+                            if(group.Head==0) continue;
                             long bound=group.ReachSquared(game,x,y,ref grade);
                             if(bound<0) continue;
-                            for(int row=group.Start;row<group.End;row++)
+                            for(int link=group.Head;link!=0;link=next[link-1])
                             {
-                                int i=slots[row];
+                                int i=link-1;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                                 work.Candidates++;
                                 work.Queries.Candidates++;
@@ -1443,7 +1416,25 @@ namespace Crossing
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
             internal long KeptOrigins;
 #endif
-            internal bool ChangeEye(Duel game,int index,Unit u,in EyeState before,in EyeState eye)
+            // Only cell links can grow during dirty repair. Borrow the two
+            // live centre columns once, after the first actual change.
+            internal readonly ref struct EyePositions
+            {
+                private readonly Span<int> x,y;
+                internal EyePositions(CandidateGrid grid)
+                {
+                    x=grid.sensorX.Span.Slice(0,grid.positionCount);
+                    y=grid.sensorY.Span.Slice(0,grid.positionCount);
+                }
+
+                internal void Move(int index,in EyeState before,in EyeState eye)
+                {
+                    if(before.X!=eye.X) x[index]=eye.X;
+                    if(before.Y!=eye.Y) y[index]=eye.Y;
+                }
+            }
+
+            internal bool ChangeEye(Duel game,int index,Unit u,in EyeState before,in EyeState eye,in EyePositions positions)
             {
                 // Both the grid and the ordered eye hold the last committed
                 // centre. An unchanged axis keeps its previous cell.
@@ -1481,8 +1472,7 @@ namespace Crossing
                 // the previous range. Neither identity nor owner can change.
                 if(eye.SensorKey>=0 && before.SensorKey==eye.SensorKey)
                 {
-                    if(before.X!=eye.X) sensorX[index]=eye.X;
-                    if(before.Y!=eye.Y) sensorY[index]=eye.Y;
+                    positions.Move(index,before,eye);
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     KeptOrigins++;
 #endif
@@ -1609,6 +1599,32 @@ namespace Crossing
             }
         }
 
+        // One writer, at most one change per surviving or new rank plus
+        // one departure per retired rank. Match list growth, but publish
+        // only the written portion of a single bounded span.
+        private sealed class EyeJournal : IDisposable
+        {
+            private readonly PhaseColumn<SightChange> store=new(ColumnUse.Knowledge);
+            private int reserved;
+
+            internal Span<SightChange> Rows(Duel game,int count,int removed=0)
+            {
+                int bound=checked(count+removed);
+                int capacity=reserved;
+                if(bound>capacity)
+                {
+                    const int block=CandidateGrid.MinRoster;
+                    int request=checked((bound+block-1)/block*block);
+                    capacity=PhaseList<SightChange>.Reservation(request,reserved);
+                }
+                var rows=store.Reserve(game,capacity);
+                reserved=capacity;
+                return rows.Slice(0,bound);
+            }
+
+            public void Dispose() => store.Dispose();
+        }
+
         private sealed class KnowledgeIndex
         {
             internal readonly WorldGeneration.Workspace Publication=new();
@@ -1619,7 +1635,7 @@ namespace Crossing
             private Duel? input;
             private readonly PhaseColumn<EyeState> origins=new(ColumnUse.Knowledge);
             internal ReadOnlySpan<EyeState> Origins => origins.Span;
-            private readonly PhaseList<SightChange> journal=new(ColumnUse.Knowledge);
+            private readonly EyeJournal journal=new();
             private readonly PhaseList<int> retired=new(ColumnUse.Knowledge);
             private readonly Sightings?[] owners;
             private bool enrolled;
@@ -1672,7 +1688,7 @@ namespace Crossing
             {
                 if(enrolled || game.units.Hot.Allocator==null) return;
                 origins.Reserve(game,held,held);
-                journal.Begin(game,held);
+                journal.Rows(game,held);
                 Grid.Enroll(game);
                 Grid.DropPointHints();
                 foreach(var owner in owners) owner?.Enroll(game);
@@ -1798,17 +1814,17 @@ namespace Crossing
             // a rotated site), keep its owner's whole grant on the exact
             // path. Removed ranks retire before the surviving cut is read.
             internal int StampedOwners;
-            private void Record(int rank,in EyeState before,in EyeState after)
+            private SightChange Record(int rank,in EyeState before,in EyeState after)
             {
                 if(after.Exposure!=Generation) StampedOwners&=~(1<<after.Seat);
-                journal.Add(new SightChange(rank,before,after));
+                return new SightChange(rank,before,after);
             }
 
             // ActorColumns appends increasing lifetimes, and compaction
             // keeps survivors in order even when physical rows move. Merge
             // the two ordered prefixes in place, always reading ahead of
             // the destination. The one rebuilt grid supplies live optics.
-            private void Remap(Duel game,int count)
+            private ReadOnlySpan<SightChange> Remap(Duel game,int count)
             {
                 ulong last=held==0 ? 0 : origins[held-1].Life;
                 int kept=count;
@@ -1816,10 +1832,8 @@ namespace Crossing
                 if(kept>held) throw new InvalidOperationException("Invalid surviving observer prefix.");
                 int removed=held-kept;
                 retired.Begin(game,removed);
-                // In the worst local cut each survivor moved, each old
-                // departure lost a footprint and every new row arrived.
-                const int block=CandidateGrid.MinRoster;
-                journal.Begin(game,checked((count+removed+block-1)/block*block));
+                var changes=journal.Rows(game,count,removed);
+                int written=0;
                 int capacity=origins.Length;
                 var rows=origins.Reserve(game,count>capacity ? Math.Max(count,checked(capacity*2)) : capacity,held);
                 var x=Grid.X;
@@ -1836,7 +1850,7 @@ namespace Crossing
                         var gone=rows[old];
                         if(gone.Life==0) throw new InvalidOperationException("Empty observer in live prefix.");
                         retired.Add(old++);
-                        journal.Add(new SightChange(-1,gone,default));
+                        changes[written++]=new SightChange(-1,gone,default);
                         foreach(var viewer in game.sightings!) viewer!.Retire(gone.Id);
                     }
                     if(actor==null) break;
@@ -1846,7 +1860,7 @@ namespace Crossing
                         throw new InvalidOperationException("Observer attachment order changed.");
                     previous=actor.Generation;
                     var after=new EyeState(actor,x[i],y[i],keys[i],Generation,before);
-                    if(before.Changed(after)) Record(i,before,after);
+                    if(before.Changed(after)) changes[written++]=Record(i,before,after);
                     rows[i]=after;
                     rim=Math.Max(rim,RidgeBody.Bound(actor.Kind,game.Scale));
                 }
@@ -1854,6 +1868,7 @@ namespace Crossing
                 foreach(var viewer in game.sightings!) viewer!.Remap(game,held,retired.Rows);
                 Work.Visits+=count+removed+(count-kept)+(kept==0 ? 0 : 1);
                 held=count;
+                return changes.Slice(0,written);
             }
 
             // Full has compared light, observation rules, active seats, study
@@ -1872,10 +1887,13 @@ namespace Crossing
                 return game.InPlay(actor.Seat) ? game.FieldSensor(actor).Key : -1;
             }
 
-            private void RefreshDirty(Duel game,ActorColumns hot,Span<EyeState> inputs)
+            private ReadOnlySpan<SightChange> RefreshDirty(Duel game,ActorColumns hot,Span<EyeState> inputs)
             {
                 var words=hot.KnowledgeWords;
-                if(!words.MoveNext()) return;
+                if(!words.MoveNext()) return default;
+                Span<SightChange> changes=default;
+                CandidateGrid.EyePositions positions=default;
+                int written=0;
                 // These columns and dirty bits use physical rows. Borrow them
                 // for this synchronous pass only. One rank lookup locates the
                 // ordered eye, change journal and observer grid after a swap.
@@ -1906,12 +1924,18 @@ namespace Crossing
                             heading[row],faceX[row],faceY[row],hp,deployed);
                         Work.Visits++;
                         if(!before.Changed(after)) continue;
-                        Record(i,before,after);
-                        if(Grid.ChangeEye(game,i,actor,before,after)) BucketInsertions++;
+                        if(written==0)
+                        {
+                            changes=journal.Rows(game,count);
+                            positions=new CandidateGrid.EyePositions(Grid);
+                        }
+                        changes[written++]=Record(i,before,after);
+                        if(Grid.ChangeEye(game,i,actor,before,after,positions)) BucketInsertions++;
                         before=after;
                         OriginRefreshes++;
                     }
                 } while(words.MoveNext());
+                return changes.Slice(0,written);
             }
 
             internal void Refresh(Duel game)
@@ -1928,7 +1952,7 @@ namespace Crossing
                 StampedOwners=game.ActiveMask;
                 var hot=game.units.Hot;
                 int count=game.units.Count;
-                if(full || !roster) journal.Begin(game,count);
+                ReadOnlySpan<SightChange> active=default;
                 // A wall can invalidate an otherwise stationary witness.
                 if(roster || Blockers.Any) Grid.ResetKnowledgeHints();
                 if(full || roster)
@@ -1944,10 +1968,10 @@ namespace Crossing
                         BuildEyes(game,count);
                         Work.Visits+=count;
                     }
-                    else Remap(game,count);
+                    else active=Remap(game,count);
                 }
                 var inputs=origins.Span;
-                if(!full && !roster) RefreshDirty(game,hot,inputs);
+                if(!full && !roster) active=RefreshDirty(game,hot,inputs);
                 if(Blockers.Any)
                 {
                     // A changed line ends within one observer range of the
@@ -1967,7 +1991,6 @@ namespace Crossing
                 }
                 var sensors=game.Config.Fog && game.layout.WorldScale && Grid.Sensors ? Grid : null;
                 var eyes=new MapSight(sensors,stackalloc uint[sensors?.Words??0]);
-                var active=journal.Rows;
                 // A sparse edit keeps the existing per-seat witness path.
                 // Paired relays and shops are not roster observers.
                 SharedPoints=!full && !opening && !Blockers.Any && sensors!=null && !game.Participants.Paired &&

@@ -1007,6 +1007,80 @@ class WorkloadTests(unittest.TestCase):
         del args.timing
         watch_defaults.preflight(env, args)
 
+    def test_listener_controls_require_one_private_functional_combat_cycle(self):
+        env = {watch_defaults.CUE_TRACE: "cuts"}
+        args = watch.parse_case([*self.command, "--configuration", "defaults", "--view", "0"])
+        watch_defaults.preflight(env, args)
+        for key, value in (("view", "all"), ("view", str(args.seats)), ("cycles", 2), ("seats", 1),
+                           ("expected_damage", 0), ("record", False), ("configuration", "fixed"), ("timing", True)):
+            with self.subTest(key=key), patch.object(args, key, value), self.assertRaises(ValueError):
+                watch_defaults.preflight(env, args)
+        for settings in (env | {"CROSSING_GPU_TAGS": "1"}, {watch_defaults.CUE_TRACE: "reset"}):
+            with self.assertRaises(ValueError):
+                watch_defaults.preflight(settings, args)
+
+    def test_private_listener_switch_mute_and_real_slot_reuse(self):
+        # Fabricated live endpoint. Watch owns the receipt checks while
+        # the post-journal actions use real sources and private grants.
+        args = self.stage("0", "--configuration", "defaults")
+        invocation = self.folder / "invocation.json"
+        record = watch_defaults.load(invocation)
+        record["environment"][watch_defaults.CUE_TRACE] = "cuts"
+        invocation.write_text(json.dumps(record))
+        path = self.folder / "unity.log"
+        packet = f'tick={self.ref["endTick"]} applied={self.ref["applied"]}'
+        rows = (
+            "Watch combatPull index=4 peak=0.11 listener=True cues=0,0,2,1,0,1|0,0,2,1,1,3\n"
+            "Watch combatRetired generation=0 seat=0 index=5\n"
+            f"Watch listenerCut cycle=0 generation=0 seat=0 destination=1 restored=0 grantsChanged=True {packet} "
+            "running=1,3 before=4 quiet=5 restoredPull=6 muted=0\n"
+            "Watch combatPull index=20 peak=0.11 listener=True cues=7,0,2,1,0,1|7,0,2,1,1,3\n"
+            "Watch combatRetired generation=7 seat=0 index=21\n"
+            f"Watch listenerCut cycle=1 generation=7 seat=0 destination=0 restored=0 grantsChanged=False {packet} "
+            "running=1 before=20 quiet=21 restoredPull=22 muted=1\n"
+            "Watch combatPool generations=2 combatGates=4 siteGates=0 retiredGates=0 unboundGates=0 "
+            "mutedGates=0 mutedPulls=1 violations=0\n"
+            "Watch combatAudio requested=offline started=True status=signal reason=none rate=48000 channels=2 "
+            "pulls=25 samples=8192 peak=0.11 voices=6 plays=4 nearby=0 full=0 maxPlaying=2 maxMixed=2 signalPulls=2 "
+            "overlapPulls=2 cues=4 sitePlays=0 trace=True isolated=True sourcePulls=2 listenerPulls=2\n"
+            "Watch listenerShutdown desk=128 reserved=140 regular=180 stopped=True simulated=configuration-changed\n")
+        text = path.read_text()
+        def result(probes):
+            path.write_text(text.replace(SIGNAL, probes))
+            return watch.live_result(self.folder, args, "player")["device"]["listenerControl"]
+        receipt = result(rows)
+        self.assertEqual(receipt["reusedSlots"], [1])
+        self.assertEqual(receipt["hardwareReset"], "untested")
+        self.assertTrue(result(rows.replace("samples=8192", "samples=12"))["active"])
+        for samples in (8, 10):
+            with self.assertRaisesRegex(ValueError, "Insufficient listener renders"):
+                result(rows.replace("samples=8192", f"samples={samples}"))
+        # Only 1..4 and 7..20 can have active sources. Zero-sample
+        # polls while waiting for quiet do not extend these windows.
+        full = rows.replace("sourcePulls=2 ", "sourcePulls=18 ").replace("combatGates=4 ", "combatGates=36 ")
+        self.assertTrue(result(full)["active"])
+        for bad in (full.replace("sourcePulls=18 ", "sourcePulls=19 "),
+                    full.replace("combatGates=36 ", "combatGates=37 ")):
+            with self.assertRaisesRegex(ValueError, "Insufficient listener renders"):
+                result(bad)
+        # Both control windows have an occupied impact slot on one pull.
+        sites = rows.replace("sitePlays=0 ", "sitePlays=4 ").replace("siteGates=0 ", "siteGates=34 ")
+        self.assertTrue(result(sites)["active"])
+        with self.assertRaisesRegex(ValueError, "Insufficient listener renders"):
+            result(sites.replace("siteGates=34 ", "siteGates=35 "))
+        for old, new in (("grantsChanged=True", "grantsChanged=False"), ("destination=1", "destination=0"),
+                         ("restored=0", "restored=1"), ("muted=1", "muted=0"), ("mutedPulls=1", "mutedPulls=0"),
+                         ("running=1,3", "running=3"), ("running=1 before", "running=2 before"),
+                         ("before=4", "before=3"), ("quiet=21", "quiet=22"), ("restoredPull=6", "restoredPull=20"),
+                         ("reserved=140", "reserved=180"), ("stopped=True", "stopped=False"),
+                         ("simulated=configuration-changed", "simulated=hardware-reset"), (packet, "tick=0 applied=0")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                result(rows.replace(old, new))
+        record["environment"][watch_defaults.CUE_TRACE] = "1"
+        invocation.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "Unexpected listener controls"):
+            result(rows)
+
     def test_cue_trace_respects_gpu_measurements_and_the_timing_boundary(self):
         # A trace changes the work being measured. Recheck saved invocations
         # under opposite host settings so shell variables cannot hide it.

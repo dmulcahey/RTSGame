@@ -25,6 +25,7 @@ namespace Crossing
             WorkVisits=StandingVisits=FarVisits=0;
             TerrainVisits=SpanVisits=BoardingVisits=0;
             dueWork.Scan=scan;
+            dueWork.IntactPasses=0;
         }
 
         // Deliberate transition controls. Use sparse and dense selections,
@@ -92,7 +93,84 @@ namespace Crossing
             if(!Matches(true) || !Matches(false)) throw new InvalidOperationException("Casualty kept a field order");
         }
 
+        internal int IntactPasses => dueWork.IntactPasses;
         internal int StrengthBuilds => dueWork.StrengthBuilds;
+
+        // Isolated invalid and boundary controls. Move the only qualifying
+        // building on a bank to the final packed and ordered slot. Changing
+        // only health or completion must invalidate an earlier answer.
+        internal void CheckIntactRoster(bool full)
+        {
+            int n=units.Count;
+            var home=units.First(u=>u.Seat==0 && u.Kind==Hull.Base);
+            units.Remove(home);
+            units.Add(home);
+            if(home.Row!=n-1 || units[n-1]!=home || units.Hot.Health.Length!=n)
+                throw new InvalidOperationException("Missing final casualty slot");
+            try { _=units.Hot.Health[n]; throw new Exception("Spare health visible"); }
+            catch(IndexOutOfRangeException) { }
+            void Check(bool intact)
+            {
+                int prior=IntactPasses;
+                var live=units.Where(u=>u.Health>0).ToArray();
+                int mask=live.Where(u=>u.BuildTicks==0 && RidgeDesigns.Qualifies(u.Kind))
+                    .Aggregate(0,(bits,u)=>bits|1<<u.Seat);
+                int survivors=SettleCasualties();
+                if(survivors!=mask || !units.SequenceEqual(live) || IntactPasses-prior!=(intact ? 1 : 0))
+                    throw new InvalidOperationException("Lost survivor, changed roster order or skipped a death");
+            }
+            if(!full)
+            {
+                if(n%(sizeof(uint)*8)==0 || units.Count(u=>u.Seat==0 && RidgeDesigns.Qualifies(u.Kind))!=1)
+                    throw new InvalidOperationException("Expected final partial page with deciding base");
+                home.BuildTicks=1;
+                Check(true);
+                home.BuildTicks=0;
+                if(!CandidateKernel.Serial) dueWork.FailIntactTail=true;
+                Check(true);
+                if(!CandidateKernel.Serial && (dueWork.FailIntactTail || !RidgePreparation.Last.Retried ||
+                    !dueWork.LastWorkWordEmpty))
+                    throw new InvalidOperationException("Interrupted due pass was not retried");
+            }
+            else if(n!=RidgeCapacity.Contacts) throw new InvalidOperationException("Short casualty field");
+            Check(true);
+            var first=units.First(u=>u.Kind==Hull.Worker);
+            var old=home.Key;
+            home.Health=0;
+            if(dueWork.TryPrepareIntact(this,out _)) throw new InvalidOperationException("Skipped dead tail");
+            first.Health=-1;
+            Check(false);
+            if(units.Hot.Resolve(old)!=null || units.Count!=n-2) throw new InvalidOperationException("Stale retired row");
+            Check(true);
+        }
+
+        // A ticket can cause a later loss synchronously. The second paid
+        // producer must be observed in rank order before either row retires.
+        internal void CheckLinkedDeaths()
+        {
+            var homes=units.Where(u=>u.Kind==Hull.Base).ToArray();
+            if(homes.Length!=2 || homes.Any(u=>u.Training.Count!=1))
+                throw new InvalidOperationException("Missing paid producers");
+            var before=IntactPasses;
+            int destroyed=0;
+            void Enter(RidgePhase phase)
+            {
+                if(phase==RidgePhase.Casualties) homes[0].Health=0;
+            }
+            void Lost(RidgeOrderResult result)
+            {
+                if(result.Stage!=RidgeOrderStage.Destroyed) return;
+                if(destroyed>=homes.Length || result.Unit!=homes[destroyed].Id || result.Ticket<=0)
+                    throw new InvalidOperationException("Destruction order changed");
+                if(++destroyed==1) homes[1].Health=-1;
+            }
+            PhaseChanged+=Enter;
+            OrderChanged+=Lost;
+            try { Step(); }
+            finally { OrderChanged-=Lost; PhaseChanged-=Enter; }
+            if(destroyed!=2 || IntactPasses!=before || homes.Any(u=>Find(u.Id)!=null))
+                throw new InvalidOperationException("Lost a synchronous producer death");
+        }
 
         internal void CheckTickGraph()
         {
@@ -377,13 +455,15 @@ namespace Crossing
                 branch.CountDueWork(scan);
                 branch.Step();
                 int expected=scan ? game.ActorMembership.Field : 1;
-                Require(branch.SpanVisits==expected && branch.BoardingVisits==expected &&
+                Require(branch.IntactPasses==(scan ? 0 : 1) &&
+                    branch.SpanVisits==expected && branch.BoardingVisits==expected &&
                     Actor(branch,0,builder).State==Work.Engineer && branch.IsWalkingToPost(passenger),
                     "An assigned approach missed its first check");
                 Order(branch,0,Maneuver.Stop,builder);
                 Order(branch,1,Maneuver.Stop,passenger);
                 branch.Step();
-                Require(branch.View(0).Stock==stock && !branch.IsWalkingToPost(passenger) &&
+                Require(branch.IntactPasses==(scan ? 0 : 2) &&
+                    branch.View(0).Stock==stock && !branch.IsWalkingToPost(passenger) &&
                     branch.SpanVisits==(scan ? 2*expected : 1) && branch.BoardingVisits==branch.SpanVisits,
                     "Cancellation retained a pending order or bridge payment");
                 CapacityReplay(journal,branch);
@@ -496,6 +576,19 @@ namespace Crossing
                 CapacityStart(field);
                 field.StageActiveRoster();
                 using(var reverse=RidgePreparation.Control(2,reverse:true)) field.CheckFieldSelection();
+                var cut=CapacityGame(CapacityRules(("capacity",Duel.IndexedRoster)),solo:false);
+                CapacityStart(cut);
+                cut.StageActiveRoster();
+                using(var reverse=RidgePreparation.Control(2,reverse:true)) cut.CheckIntactRoster(false);
+                var full=FullStorageGame(CapacityRules(("fog",0)));
+                CapacityStart(full);
+                full.FillStorage();
+                full.CheckIntactRoster(true);
+                var paid=CapacityGame(solo:false);
+                CapacityStart(paid);
+                for(int seat=0;seat<paid.SeatCount;seat++)
+                    Order(paid,seat,Maneuver.Train,Own(paid,seat,Hull.Base).Id,(int)Hull.Worker);
+                paid.CheckLinkedDeaths();
                 foreach(bool stale in new[]{true,false})
                 {
                     var game=CapacityGame(solo:false);

@@ -3,7 +3,6 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
-using UnityEngine.Rendering.Universal;
 
 namespace Crossing
 {
@@ -191,13 +190,7 @@ namespace Crossing
             private readonly Kit cu,fs;
             private readonly Plane[] planes=new Plane[6];
             private Sample prior=new(),next=new();
-            private Camera? camera;
-            private RenderTexture? target;
-            private ulong cut;
-            private Matrix4x4 projection;
-            private Vector2Int dimensions;
-            private int display=-1;
-            private RidgePresentationFrame sample;
+            private RidgeMetalHistory.MotionFrames history;
 
             internal Collectors(RidgeRoles roles)
             {
@@ -239,10 +232,7 @@ namespace Crossing
                 next.Clear();
                 cu.Clear();
                 fs.Clear();
-                camera=null;
-                target=null;
-                sample=default;
-                display=-1;
+                history=default;
             }
 
             internal void Draw(bool retained,Camera? lens,Camera? mirror,bool active,in RidgePresentationFrame frame)
@@ -250,15 +240,12 @@ namespace Crossing
                 var rows=retained ? prior : next;
                 if (!active || rows.Count==0 || lens==null)
                 {
-                    camera=null;
-                    target=null;
-                    sample=default;
-                    display=-1;
+                    history=default;
                 }
                 else
                 {
                     if (Includes(lens)) Present(rows,lens,false,frame);
-                    else camera=null;
+                    else history=default;
                     if (mirror!=null && mirror.enabled && Includes(mirror)) Present(rows,mirror,true,frame);
                 }
                 if (retained) return;
@@ -274,30 +261,14 @@ namespace Crossing
 #if UNITY_EDITOR
                 current=roles.CollectorDisplayFrame ?? current;
 #endif
-                var size=new Vector2Int(lens.pixelWidth,lens.pixelHeight);
-                var matrix=lens.nonJitteredProjectionMatrix;
-                var surface=lens.targetTexture;
-                ulong serial=RidgeMetalHistory.CutSerial(lens);
-                bool continuous=camera==lens && ReferenceEquals(surface,target) && serial==cut &&
-                    display>=0 && current==display+1 && size==dimensions &&
-                    matrix.Equals(projection) && frame.Follows(sample) && frame.Seconds>=sample.Seconds &&
-                    frame.Seconds-sample.Seconds<=frame.Delta+1f/Duel.Rate &&
-                    !(lens.TryGetComponent<UniversalAdditionalCameraData>(out var data) && data.resetHistory);
-                camera=lens;
-                target=surface;
-                cut=serial;
-                projection=matrix;
-                dimensions=size;
-                display=current;
-                sample=frame;
-                return continuous;
+                return history.Advance(lens,current,frame);
             }
 
             private void Present(Sample rows,Camera lens,bool mirror,in RidgePresentationFrame frame)
             {
                 bool vectors=!mirror && (lens.depthTextureMode & DepthTextureMode.MotionVectors)!=0;
                 bool continuous=vectors && Advance(lens,frame);
-                if (!mirror && !vectors) camera=null;
+                if (!mirror && !vectors) history=default;
                 var view=new RidgeProjection(lens,mirror);
                 int floor=QualitySettings.maximumLODLevel;
                 GeometryUtility.CalculateFrustumPlanes(lens,planes);

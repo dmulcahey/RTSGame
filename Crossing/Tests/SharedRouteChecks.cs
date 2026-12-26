@@ -629,6 +629,15 @@ namespace Crossing
                 Require(!Match(game,in view,0),"Changed speed reused a step");
                 actor.Speed=speed;
                 Require(Match(game,in view,0),"Restored step not available");
+                var map=game.physicalSpans;
+                try
+                {
+                    game.physicalSpans=game.CurrentPassages.WithSites(new[]{
+                        new RidgeSite(true,actor.Id,1,Hull.Tower,actor.MapX,actor.MapY,scale:game.Scale)});
+                    Require(!Match(game,in view,0),"Changed passage reused a step");
+                }
+                finally { game.physicalSpans=map; }
+                Require(Match(game,in view,0),"Restored passage lost a step");
                 Release();
                 Require(!Match(game,in view,0),"Retired march exposed a step");
                 Console.WriteLine($"Joined travel legs={n} acquired={Reads()-opened} short=4");
@@ -637,7 +646,7 @@ namespace Crossing
 
         private sealed partial class CandidateGrid
         {
-            internal long RankReads,RankContacts;
+            internal long RankReads,RankContacts,ForwardSweeps,CoveredEnds,ClearSteps;
 
             // Direct fixtures have no accepted step. Read the live centre.
             internal void Moved(Duel game,int index,Unit u,double x,double y) =>
@@ -725,10 +734,81 @@ namespace Crossing
             }
         }
 
+        partial void CountClearStep(CandidateGrid grid) => ++grid.ClearSteps;
+
+        partial void CountForward(CandidateGrid grid,bool endpoint)
+        {
+            if(endpoint) ++grid.CoveredEnds;
+            else ++grid.ForwardSweeps;
+        }
+
         partial void CountTravelRank(CandidateGrid grid,bool contact)
         {
             if(contact) ++grid.RankContacts;
             else ++grid.RankReads;
+        }
+
+        // Staged ground control. The first worker crosses the second only
+        // during the last callback. Neither of its endpoints overlaps.
+        // Repeat the exact one-millimetre routes to exercise warm empties.
+        private void CheckForwardSweeps(int x,int y,int gap)
+        {
+            units.Clear(); quarters.Clear();
+            var grid=candidates=new CandidateGrid();
+            while(units.Count<CandidateGrid.MinRoster)
+            {
+                var worker=RidgeAdd(0,Hull.Worker,(x+4*gap,y));
+                worker.SetPath(new());
+            }
+            var first=units[Tick%units.Count];
+            var next=units[(Tick+1)%units.Count];
+            foreach(var mode in new[]{"cold","warm","observe","cross","freshCross"})
+            {
+                bool crossing=mode=="cross" || mode=="freshCross";
+                if(mode=="freshCross") grid=candidates=new CandidateGrid();
+                first.X=next.X=x;
+                first.Y=y+2*gap;
+                next.Y=y;
+                foreach(var actor in units)
+                {
+                    actor.SetPath(new());
+                    int step=actor==first || actor==next ? 1 : 0;
+                    actor.Path!.Push((actor.MapX+step,actor.MapY));
+                    actor.State=Work.Move;
+                }
+                var prior=units.Select(v=>(v.X,v.Y)).ToArray();
+                long starts=grid.ForwardSweeps,ends=grid.CoveredEnds,clears=grid.ClearSteps;
+                static void Observe(int id,RidgeRouteSignal signal) { }
+                if(mode=="observe") RouteObserved+=Observe;
+                if(crossing) interleaved=actor=>{ if(actor==first) actor.Y=y-2*gap; };
+                EnterPhase(RidgePhase.Travel);
+                try { RidgeTravel(); }
+                finally
+                {
+                    RouteObserved-=Observe;
+                    interleaved=null;
+                    EnterPhase(RidgePhase.Idle);
+                }
+                var w=grid.TrafficWork;
+                var expected=ConflictRows(next,x+1,y,true,prior,null);
+                if(crossing)
+                {
+                    Require(expected==first && next.X==x && next.Y==y && w.Escaped==1 && w.Blocked==1 &&
+                        w.EscapeFiltered>0 && w.Rejected==(mode=="freshCross" ? 1 : 0) &&
+                        grid.ForwardSweeps-starts==2 && grid.CoveredEnds==ends && grid.ClearSteps-clears==1,
+                        "Covered step ignored an earlier crossing in "+mode);
+                }
+                else
+                {
+                    int covered=mode=="observe" ? 0 : 2;
+                    Require(w.Moved==2,"Forward movement lost a committed endpoint");
+                    Require(expected==null && first.X==x+1 && next.X==x+1 &&
+                        grid.ForwardSweeps-starts==covered && grid.CoveredEnds-ends==covered &&
+                        w.Used==2 && w.Reused==(mode=="cold" ? 0 : 2) && grid.ClearSteps-clears==covered,
+                        "Missing covered forward step in "+mode);
+                }
+            }
+            Console.WriteLine("Empty steps cold=2 warm=2 observer=0 earlier crossings=2");
         }
 
         // Staged interleaving at the real publication boundary. Only a
@@ -741,11 +821,12 @@ namespace Crossing
             (int X,int Y) Lane()
             {
                 for(int x=RidgeLayout.OriginX-layout.Margin+gap;x<RidgeLayout.OriginX-RidgeLayout.Bank;x+=gap)
-                for(int y=layout.Top+gap;y<layout.Bottom-gap;y+=gap)
-                    if(CurrentPassages.OpenTravel(kind,x-1,y-1,x+3,y+1)) return (x,y);
+                for(int y=layout.Top+3*gap;y<layout.Bottom-3*gap;y+=gap)
+                    if(CurrentPassages.OpenTravel(kind,x-1,y-2*gap-1,x+3,y+2*gap+1)) return (x,y);
                 throw new InvalidOperationException("No clear callback lane");
             }
             var (x,y)=Lane();
+            CheckForwardSweeps(x,y,gap);
             foreach(var mode in new[]{"pose","member","throw"})
             {
                 units.Clear(); quarters.Clear();
@@ -1061,6 +1142,13 @@ namespace Crossing
                         w.SharedSeeds>before.SharedSeeds && w.SharedEdges>before.SharedEdges &&
                         w.Invalidated>before.Invalidated),
                     "Watch portals repeated static preparation or skipped repair");
+                // On this cut the replacement settles only the invalidated
+                // region. Its incoming ranges and the survivors' ranges
+                // are disjoint. Each invalidated predecessor costs at most
+                // one extra dependency visit.
+                if(!cold && !reuse)
+                    Require(w.SharedEdges-before.SharedEdges<=w.PortalArcs+w.Invalidated-before.Invalidated,
+                        "Watch repair rescanned dependencies or both sides of the boundary");
                 foreach(var u in group) Require(Apply(seat,new Directive(Maneuver.Stop,u.Id)),"Watch reset");
             }
             Check("cold",orders,cold:true);
@@ -1430,6 +1518,8 @@ namespace Crossing
             internal ReadOnlySpan<uint> SelectionWords=>selection.Span;
         }
 
+        internal const double RouteDiscount=Discount;
+
         // Independent byte budget for the last complete 16-row group.
         // Use the runtime layout, including padding, on each test target.
         internal static int IncomingRoom(int count)
@@ -1609,7 +1699,8 @@ internal static class SharedRouteChecks
                 Require(path!=null && path.Count>1 && path.Peek()==(X-28,-28),"Frozen fork lost its exact turns");
                 lane.Remaining--;
                 lane.Samples++;
-                if(!eligible) Require(!lane.Goal.HasSuffixes && Battlefield.ProofRows==0 && Battlefield.CutRows==0,
+                if(!eligible) Require(!lane.Goal.HasSuffixes && !lane.Goal.Learned && lane.Field.Landmark==null &&
+                    Battlefield.ProofRows==0 && Battlefield.CutRows==0,
                     "Small graph paid for an unused proof");
             }
             return lane.Work.Scans>0 && lane.Field.Integrated==eligible &&
@@ -2154,6 +2245,8 @@ internal static class SharedRouteChecks
         double Cost(Battlefield.Turn a,Battlefield.Turn b)=>price[a.Row,b.Row];
         var expected=new double[size,size];
         int compared=0,tightened=0,changed=0;
+        Battlefield.PortalGraph.Work last=default;
+        int firstExit=0,tailExit=0;
         void Build()
         {
             graph.Reset();
@@ -2173,6 +2266,7 @@ internal static class SharedRouteChecks
             var work=new Battlefield.PortalGraph.Work();
             graph.Prepare(game,owner,tiles,requested,Cost,ref work);
             changed+=work.Invalidated;
+            last=work;
             double result=0;
             for(int g=0;g<requested.Length;g++)
             {
@@ -2215,6 +2309,8 @@ internal static class SharedRouteChecks
                     }
                 }
                 result=sample.Distance[1];
+                firstExit=sample.Next[1];
+                tailExit=sample.Next[n-1];
                 compared++;
             }
             graph.Close();
@@ -2234,6 +2330,53 @@ internal static class SharedRouteChecks
         Build();
         Require(Compare(0,0,1)==3 && Compare(0,0,2)==6 && changed>=5 &&
             Compare(0,0,1)==3 && tightened>0,"Removed or cheaper endpoint did not propagate upstream");
+        // One retained terminal prices turns 7 and 8. The other
+        // terminal wins six vertices until retired. Put 8 in an earlier
+        // tile than 7 so a numeric destination sweep breaks the tie at 1.
+        var original=price;
+        price=new double[size,size];
+        for(int i=0;i<size;i++)
+        for(int j=0;j<size;j++) price[i,j]=double.PositiveInfinity;
+        var oldTiles=tiles;
+        var permuted=points.ToArray();
+        permuted[8]=new Battlefield.Turn(x,y+8,8);
+        tiles=StageDirectory(board,permuted);
+        Require(tiles.Ids.IndexOf((ushort)8)<tiles.Ids.IndexOf((ushort)7),"Missing reversed tile tie");
+        for(int i=1;i<=6;i++)
+        {
+            for(int j=1;j<=6;j++) if(i!=j) price[i,j]=j==1 ? 1 : 30;
+            price[i,7]=2;
+            price[i,8]=i==1 ? 21 : 5;
+        }
+        price[7,n]=20; price[8,n]=1; price[1,n+1]=0;
+        Build();
+        Require(Compare(0,0,1)==0 && Compare(0,0,2)==22 && firstExit==8,
+            "A priced border lost the first equal-cost exit in tile order");
+        Require(last.Invalidated==6 && last.Dependencies==5 && last.Boundary==2*last.Invalidated,
+            "Repair did not follow the chosen forest and surviving incoming ranges");
+        Require(Compare(0,0,1)==0,"Reopened terminal did not reach the border");
+        // A pricing interruption after invalidation must leave no lease
+        // and must force a clean restart on the next matching request.
+        var interrupted=new Battlefield.PortalGraph.Work();
+        try
+        {
+            graph.Prepare(game,0,tiles,new[]{goals[0],goals[2]},
+                (_,_)=>throw new InvalidOperationException("Staged interrupted exit"),ref interrupted);
+            throw new Exception("No price requested for the replacement");
+        }
+        catch(InvalidOperationException e) when(e.Message=="Staged interrupted exit") { }
+        Require(interrupted.Invalidated==6 && graph.Read(0,0,goals[0].X,goals[0].Y,tiles.Points).Distance.IsEmpty &&
+            Compare(0,0,1)==0 && last.Repairs==0 && last.Reused==0,"Reused an interrupted repair");
+        // An earlier newly cheaper survivor can tie an old survivor at
+        // a later invalid turn. Preserve the original seed pass order.
+        price[9,1]=1; price[9,7]=1; price[9,8]=21;
+        price[8,n+2]=0;
+        Build();
+        Compare(0,0,1);
+        Compare(0,0,2);
+        Require(tailExit==8,"Lost an ordered boundary tie after a direct improvement");
+        price=original;
+        tiles=oldTiles;
         // A terminal can be reached cheaply and still have a cheap
         // outbound edge in the physical map. It cannot be an interior
         // turn. Using 12 - 0 as a lower bound for this cost-5 leg is wrong.
@@ -2303,7 +2446,7 @@ internal static class SharedRouteChecks
             full=default;
             graph.Prepare(game,0,maximum,terminals.AsSpan(1,2),Boundary,ref full);
             var removed=graph.Read(0,0,terminals[1].X,y,maximum.Points);
-            Require(full.Invalidated==3 && double.IsPositiveInfinity(removed.Distance[1]) &&
+            Require(full.Invalidated==3 && full.Boundary==0 && double.IsPositiveInfinity(removed.Distance[1]) &&
                 removed.Next[1]==Battlefield.NoExit,"Last incoming dependency survived closing the terminal");
             graph.Close();
             graph.Reset();
@@ -2398,6 +2541,50 @@ internal static class SharedRouteChecks
         const int small=Battlefield.SmallGraph;
         Require(Battlefield.ShareSuffix(small,1,2) && !Battlefield.ShareSuffix(small,0,2) &&
             !Battlefield.ShareSuffix(small,1,1),"Late cut discarded a shareable route suffix");
+        // Check every legal directed edge without the search, sector
+        // directory or cache. Consistency and h(goal)=0 imply a lower
+        // bound on every path. Include equal-coordinate turns.
+        void CheckBounds(Battlefield.CornerRows graph,RidgeMap.ClearanceLayer layer,int goal)
+        {
+            int n=graph.Prepared;
+            var turns=graph.Corners.Span.Slice(0,n).ToArray();
+            turns[0]=new Battlefield.Turn(goal,y,-1);
+            var data=lane.Field.Landmark!.Span;
+            var h=new double[n];
+            double Leg(int i,int j)
+            {
+                double dx=(double)turns[i].X-turns[j].X,dy=(double)turns[i].Y-turns[j].Y;
+                return Math.Sqrt(dx*dx+dy*dy);
+            }
+            int stronger=0,reachable=0;
+            for(int i=0;i<n;i++)
+            {
+                Require(data[i]>=0 && !double.IsInfinity(data[i]),"Uninitialized landmark");
+                if(data[i]>Leg(i,0)) stronger++;
+                h[i]=Math.Max(Leg(i,0),data[i])*Battlefield.RouteDiscount;
+            }
+            for(int i=n;i<data.Length;i++)
+                Require(double.IsNaN(data[i]),"Landmark escaped the current graph");
+            bool Consistent()
+            {
+                if(h[0]!=0) return false;
+                for(int i=1;i<n;i++)
+                for(int j=0;j<n;j++)
+                {
+                    if(i==j) continue;
+                    var a=turns[i]; var b=turns[j];
+                    if(!Battlefield.Clear(layer.Boxes,a.X,a.Y,b.X,b.Y,survey:board,
+                        halfX:layer.HalfX,halfY:layer.HalfY,index:layer.Index)) continue;
+                    if(j==0) reachable=i;
+                    if(h[i]>Leg(i,j)+h[j]) return false;
+                }
+                return true;
+            }
+            Require(stronger>0 && Consistent() && reachable!=0,"Invalid directed landmark");
+            // Deliberate overestimate on a known final edge.
+            h[reachable]=Leg(reachable,0)+1;
+            Require(!Consistent(),"Accepted an overestimated final approach");
+        }
         void Group(RidgeMap.ClearanceLayer layer,int goal,bool sealedGoal=false)
         {
             Path? Search(int offset,Duel.RouteBatch.Lane? batch)=>Battlefield.Route(start,y+offset,goal,y,null,board,
@@ -2418,11 +2605,14 @@ internal static class SharedRouteChecks
             lane.Field.Reset();
             lane.Remaining=2;
             lane.ForecastRows=lane.Samples=0;
-            Require(!lane.Goal.HasSuffixes && !lane.Goal.Guided,"Stale forward certificate on a new group");
+            Require(!lane.Goal.HasSuffixes && !lane.Goal.Guided && !lane.Goal.Learned,
+                "Stale forward certificate on a new group");
+            lane.Field.Landmark!.Span.Fill(double.NaN);
             var a=Search(0,lane);
             if(sealedGoal)
             {
-                Require(first==null && a==null && !lane.Goal.HasSuffixes,"Sealed goal retained a suffix");
+                Require(first==null && a==null && !lane.Goal.HasSuffixes && !lane.Goal.Learned,
+                    "Sealed goal retained a forward certificate");
                 return;
             }
             Require(first is {Count:>1} && a!=null && first.SequenceEqual(a) && lane.Goal.HasSuffixes &&
@@ -2434,6 +2624,8 @@ internal static class SharedRouteChecks
             bool behind=layer==worker && goal==target;
             if(behind)
             {
+                Require(lane.Goal.Learned,"No repeated-search landmark on the fixed goal");
+                CheckBounds(graph,layer,goal);
                 Require(a!.Count>2,"Missing two-bend control");
                 var last=a.Reverse().Skip(1).First();
                 var prices=lane.Distance.Span.Slice(0,graph.Prepared);
@@ -2444,6 +2636,21 @@ internal static class SharedRouteChecks
             var b=Search(1,lane);
             if(behind)
             {
+                // The final forward chain must actually use its ordered
+                // turn bounds after compaction, including the hidden bend.
+                int tightened=0;
+                var chain=lane.Search.Span;
+                for(int i=chain[0].Via;i>=0;i=chain[i].Via)
+                {
+                    var node=chain[i];
+                    double dx=(double)goal-node.X,dy=(double)y-node.Y;
+                    double line=Math.Sqrt(dx*dx+dy*dy);
+                    double price=lane.Field.Landmark!.Span[node.TurnIndex];
+                    Require(node.Remaining==Math.Max(line,price)*Battlefield.RouteDiscount,
+                        "Missed a directed landmark on the forward chain");
+                    if(price>line) tightened++;
+                }
+                Require(tightened>0,"No stronger landmark on the repeated forward chain");
                 long measured=lane.Work.Scans-prior;
                 Console.WriteLine($"Later suffix changed {Battlefield.RemappedTurns} predecessor ranks, "+
                     $"removed {Battlefield.RemovedRows} rows, visited {measured}, projected {lane.ForecastRows}/{cold}");

@@ -337,15 +337,72 @@ namespace Crossing
             if (Error != null) throw new InvalidDataException(Error);
         }
 
+#if UNITY_STANDALONE_OSX && ENABLE_IL2CPP && !UNITY_EDITOR
+        // CommandPost loads CrossingWindow on the main thread before scenes.
+        // The owner of each mark or verification holds exactly one digest.
+        private static SHA256 CreateDigest() => new MacDigest();
+
+        private sealed class MacDigest : SHA256
+        {
+            [System.Runtime.InteropServices.DllImport("CrossingWindow")]
+            internal static extern IntPtr CrossingDigestCreate();
+            [System.Runtime.InteropServices.DllImport("CrossingWindow")]
+            internal static extern int CrossingDigestUpdate(IntPtr context,byte[] data,int length,int offset,int count);
+            [System.Runtime.InteropServices.DllImport("CrossingWindow")]
+            internal static extern int CrossingDigestFinal(IntPtr context,[System.Runtime.InteropServices.Out] byte[] digest,int length);
+            [System.Runtime.InteropServices.DllImport("CrossingWindow")]
+            internal static extern void CrossingDigestClose(IntPtr context);
+
+            private IntPtr context;
+            private IntPtr Active()
+            {
+                // ComputeHash can reset after finalization. Allocate lazily
+                // so resetting or disposing never starts a second digest.
+                if(context==IntPtr.Zero) context=CrossingDigestCreate();
+                if(context==IntPtr.Zero) throw new InvalidOperationException("Cannot start the match digest.");
+                return context;
+            }
+
+            protected override void HashCore(byte[] array,int offset,int count)
+            {
+                if(CrossingDigestUpdate(Active(),array,array.Length,offset,count)!=1)
+                    throw new InvalidOperationException("Cannot append to the match digest.");
+            }
+
+            protected override byte[] HashFinal()
+            {
+                var digest=new byte[HashSize/8];
+                if(CrossingDigestFinal(Active(),digest,digest.Length)!=1)
+                    throw new InvalidOperationException("Cannot complete the match digest.");
+                return digest;
+            }
+
+            public override void Initialize()
+            {
+                if(context==IntPtr.Zero) return;
+                CrossingDigestClose(context);
+                context=IntPtr.Zero;
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                Initialize();
+                base.Dispose(disposing);
+            }
+        }
+#else
+        private static SHA256 CreateDigest() => SHA256.Create();
+#endif
+
         internal static byte[] Fingerprint(byte[] state)
         {
-            using var hash = SHA256.Create();
+            using var hash = CreateDigest();
             return hash.ComputeHash(state);
         }
 
         internal static byte[] Fingerprint(Duel game)
         {
-            using var hash = SHA256.Create();
+            using var hash = CreateDigest();
             // WriteState drains its final partial page before returning.
             using (var stream = new StateDigest(hash)) game.WriteState(stream);
             hash.TransformFinalBlock(Array.Empty<byte>(), 0, 0);

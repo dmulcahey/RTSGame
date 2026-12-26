@@ -410,6 +410,24 @@ namespace Crossing
             return visible;
         }
 
+        // A clear point-to-point shot inside LiveReach is also inside
+        // the shooter's ordinary sight radius. Check the observer and
+        // hostility now. Never extend this proof to a surface, a scout
+        // that could hide, or an observer using proposed terrain.
+        private bool PointFocus(Unit gun,Unit target)
+        {
+            if(!Config.Fog || Tick==0 || candidates?.Sensors==false ||
+                target.Kind==Hull.Scout || !RidgeBody.IsPoint(target.Kind) ||
+                target.Health<=0 || !Hostile(gun.Seat,target.Seat) ||
+                !ObserverEligible(gun) || !CanSeeThrough(gun.Seat,gun.Seat)) return false;
+#if CROSSING_SPATIAL_SHADOW
+            using var comparison=SightReference.Begin();
+            if(!RidgeVisible(gun.Seat,target))
+                throw new InvalidOperationException($"Missing point sight for {target.Id} in {Phase}.");
+#endif
+            return true;
+        }
+
         // A line across fixed terrain is independent of observer rights,
         // booking order and movement. Reuse only matching oriented endpoints.
         // The authorizing sight check always runs at the ordered decision.
@@ -437,10 +455,14 @@ namespace Crossing
                 origins=new OriginLayout(game);
                 var hot=roster.Hot;
                 rays.Begin(game,roster.Count);
+                // No roster edits during this gather. Borrow the packed
+                // order map and attack column once, including an empty pass.
+                var rows=hot.RosterRows(out int prefix);
+                var attacks=hot.AttackId;
                 int local=0;
                 for(int i=0;i<roster.Count;i++)
                 {
-                    int row=hot.RosterRow(i),id=hot.AttackId[row];
+                    int row=i<prefix ? i : rows[i],id=attacks[row];
                     if(id<=0) continue;
                     var gun=hot.At(row);
                     // Rank belongs to the order, even if this pair needs a
@@ -562,22 +584,28 @@ namespace Crossing
         private void Pursue(Unit u,Unit? target,int slot,int order,RidgeShotLine? projected,
             ref CandidateGrid? focus,ref CandidateGrid? bookings)
         {
-            if (target == null || !FocusVisible(u.Seat,target,ref focus))
+            // Only a current pair of points brings a projected line.
+            // An obstructed or distant gun may still have a friendly eye.
+            int reach=projected.HasValue ? LiveReach(u) : 0;
+            bool within=projected is RidgeShotLine ray && reach>0 && ray.Square<=SquaredReach(reach) &&
+                (focusLines?.Known(order,slot,Tick,CurrentPassages,ray) ??
+                    CurrentPassages.FireLine(ray.X,ray.Y,ray.TX,ray.TY));
+            if (target==null || !(within && PointFocus(u,target)) && !FocusVisible(u.Seat,target,ref focus))
             {
                 RidgeEndAttack(u);
                 return;
             }
-            int reach = LiveReach(u);
-            bool within;
-            if(layout.WorldScale)
+            if(!projected.HasValue)
             {
-                var line=projected ?? (RidgeBody.IsPoint(u.Kind) && RidgeBody.IsPoint(target.Kind) ?
-                    new RidgeShotLine(u.MapX,u.MapY,target.MapX,target.MapY) : FiringLine(u,target));
-                within=reach>0 && line.Square<=SquaredReach(reach) &&
-                    (focusLines?.Known(order,slot,Tick,CurrentPassages,line) ??
-                        CurrentPassages.FireLine(line.X,line.Y,line.TX,line.TY));
+                reach=LiveReach(u);
+                if(layout.WorldScale)
+                {
+                    var line=RidgeBody.IsPoint(u.Kind) && RidgeBody.IsPoint(target.Kind) ?
+                        new RidgeShotLine(u.MapX,u.MapY,target.MapX,target.MapY) : FiringLine(u,target);
+                    within=line.Within(CurrentPassages,reach);
+                }
+                else within=InFireRange(u,target);
             }
-            else within=InFireRange(u,target);
             if (within)
             {
                 if (u.Path?.Count > 0) RidgeStop(u);
@@ -701,8 +729,8 @@ namespace Crossing
 
         // The roster, health and weapon profile stay fixed until damage lands.
         [Flags] private enum AimClass : byte { Dead=0, Live=1, Armed=2, Point=4, PreparedGun=8 }
-        private static AimClass ClassifyAim(Unit unit) => unit.Health<=0 ? AimClass.Dead :
-            AimClass.Live | (unit.Damage>0 && unit.BuildTicks==0 ? AimClass.Armed : 0) |
+        private static AimClass ClassifyAim(Unit unit,bool ready=false) => !ready && unit.Health<=0 ? AimClass.Dead :
+            AimClass.Live | (unit.Damage>0 && (ready || unit.BuildTicks==0) ? AimClass.Armed : 0) |
             (RidgeBody.IsPoint(unit.Kind) ? AimClass.Point : 0);
 
         private bool ShotPermitted(Unit u,Unit other,RidgeShotLine shot,MapSight eyes,bool potential=false)
@@ -893,7 +921,10 @@ namespace Crossing
 
             private AimClass FiringClass(Duel game,Unit actor,int slot)
             {
-                var type=ClassifyAim(actor);
+                // IndexOrigin just read this slot. An eligible observer
+                // is alive and complete. Other rows still distinguish
+                // unfinished targets from casualties.
+                var type=ClassifyAim(actor,originTraits[slot].Eligible);
                 // Held, empty and cooling guns still advance their timers.
                 // A retired weapon may also have a firing cue to clear.
                 if((type&AimClass.Armed)!=0 || actor.FiringAt!=-1) volley.Add(slot);
@@ -904,6 +935,14 @@ namespace Crossing
                 return (type&weapon)==weapon && (actor.AttackId>0 || actor.Fire!=FirePolicy.Hold) &&
                     game.InPlay(actor.Seat) && HasRound(actor) ? type|AimClass.PreparedGun : type;
             }
+
+            // Lend only the current, all-seat sensor keys to the firing
+            // gather. SharedOrigins checks the roster, positions, health,
+            // clock, optics and terrain. No observer rights travel with them.
+            internal ReadOnlySpan<int> FiringSensors(Duel game) =>
+                Sensors && game.Config.Fog && game.candidates==this && Ready(game,RidgePhase.Combat) &&
+                sensorRevision==game.Revision && SharedOrigins(game) ?
+                    sensorKeys.Span.Slice(0,positionCount) : default;
 
             // Prior damage and new hits share one bit per victim. The
             // ordered writer drains each marked rank once after the volley.
@@ -1090,6 +1129,7 @@ namespace Crossing
                         GatheredPose();
                     }
                 }
+                var sensors=index.FiringSensors(game);
                 int at=0;
                 foreach(int i in index.Volley)
                 {
@@ -1098,7 +1138,11 @@ namespace Crossing
                     bool alternate=actor.AttackId>0 && !index.TracksExpiry && !game.FocusRequired(actor);
                     pose[i]=new Pose(actor,alternate);
                     GatheredPose();
-                    int reach=game.LiveReach(actor);
+                    // Every prepared point gun is an active observer. Use
+                    // its own ordinary radius, never elevated or allied sight.
+                    int? sight=sensors.IsEmpty ? null : config.BoundSensor(sensors[i])?.Radius;
+                    int reach=game.LiveReach(actor,sight:sight);
+                    GatheredSight(i,sight);
                     int focus=-1,order=-1;
                     if(actor.AttackId>0)
                     {
@@ -1136,6 +1180,7 @@ namespace Crossing
             }
 
             partial void GatheredPose();
+            partial void GatheredSight(int slot,int? sight);
             partial void BeginningPick(int index);
 
             private void Discard()
@@ -1366,7 +1411,11 @@ namespace Crossing
                 }
             }
 
-            RidgeReviewFire(false,prepared==null ? focusLines : prepared.Directed,index?.ReviewOrigins(this,refresh));
+            // Only an unchanged post-travel cut can lend a weapon's
+            // range and clear line. Live casualties still need rejection.
+            var review=index?.ReviewOrigins(this,refresh);
+            RidgeReviewFire(false,prepared==null ? focusLines : prepared.Directed,review,
+                refresh || review==null ? null : prepared);
         }
 
         private bool ApplyVolleyDamage(Unit u)
@@ -1385,7 +1434,8 @@ namespace Crossing
         // Clear focus after a death or lost scout. A paused tune can also
         // change sight or range before the next simulation step. Do not
         // advance movement, shoot, or restart the current cooldown here.
-        private void RidgeReviewFire(bool tuning = true,FocusLines? directed=null,CandidateGrid? focus=null)
+        private void RidgeReviewFire(bool tuning = true,FocusLines? directed=null,CandidateGrid? focus=null,
+            Engagements? volley=null)
         {
             // Re-read every live order and decide disclosure again after
             // movement, damage and loss of observers.
@@ -1404,7 +1454,11 @@ namespace Crossing
                     else if(!InFireRange(u,aimed)) u.FiringAt=-1;
                 }
                 if (u.AttackId <= 0) continue;
-                var target=FocusTarget(u.AttackId,lines==null ? -1 : orders[i].Target,out _);
+                var target=FocusTarget(u.AttackId,lines==null ? -1 : orders[i].Target,out bool reused);
+                if(volley!=null && lines!=null && reused && target!=null &&
+                    volley.Selection(orders[i].Slot,out var pick) && pick.InRangeAndClear && !pick.Alternate &&
+                    pick.Target==orders[i].Target && volley.SameOrder(orders[i].Slot,u) &&
+                    PointFocus(u,target)) continue;
                 if (target == null || !FocusVisible(u.Seat,target,ref focus,review:true))
                     RidgeEndAttack(u);
                 else if (tuning)

@@ -21,7 +21,7 @@ namespace Crossing
             int count=units.Count;
             var hot=units.Hot;
             var inputs=new PresentationInputs(hot);
-            var cut=new Contact.PoseVersion();
+            var cut=new Contact.PoseVersion.Stream().Next();
             if(inputs.Row(count-1)!=units[count-1].Row)
                 throw new InvalidOperationException("Last roster rank missed its packed row");
             int index=hot.Rank(count-1);
@@ -46,6 +46,20 @@ namespace Crossing
             using var edit=new Scenario.Edit(this);
             foreach(var actor in units)
                 if(actor.Id!=quiet) actor.Heading=actor.Heading==0 ? 1 : 0;
+        }
+
+        // Independent of the published page directories. Use the live
+        // roster and direct authorized reports before replacement or loss.
+        internal ulong[] ExpectedAttachments(params DuelView[] reports)
+        {
+            var keys=new ulong[units.Count];
+            for(int p=0;p<keys.Length;p++)
+            {
+                var actor=units[p];
+                if(reports.Length==0 || reports.Any(view=>view.ReportedContact(actor.Id)!=null))
+                    keys[p]=actor.Generation;
+            }
+            return keys;
         }
 
         internal void CheckPublicationRanges()
@@ -415,6 +429,7 @@ namespace Crossing
             OrderedPageWrites();
             PublicationLeases();
             RecordedPoseChanges();
+            FullPageReaders();
             RecordedOwnerDetails();
             RecordedInspections();
             RetiredOwnerDetails();
@@ -459,6 +474,7 @@ namespace Crossing
                         "An inactive perspective used the current authority"));
                 Require(first.Materialized==seats && next.Materialized==1 &&
                     expectedFull==RidgeWatchWorkload.ObservationHash(first.View(RidgeWatch.All)) &&
+                    first.View(RidgeWatch.All).Selection.BorrowedPages>0 &&
                     first.Materialized==seats+1 && next.Materialized==1 &&
                     first.Workload.Deferred==seats && first.Workload.SwitchTests>0 &&
                     first.Workload.SwitchRows>0 && next.Workload.Deferred==0 &&
@@ -501,6 +517,105 @@ namespace Crossing
             Console.WriteLine("PASS frozen worlds, one requested report, concurrent delayed lenses, transfer, authorized demand");
         }
 
+        // Deliberately stage two pages and a dangling shot. Restoring the
+        // raw first block after a neighbouring edit would disclose this ID.
+        // A desk retires its own directory while old reports remain usable.
+        private static void FullPageReaders()
+        {
+            var game=MatchFixtures.Create(RidgeCapacity.PairedSeats);
+            Scenario.Audience(game);
+            CommitRoster(game);
+            int front=game.StageObservedTransfer(1);
+            int tail=game.StageShiftedRows(1,front);
+            var publish=game.LivePublisher();
+            DuelView Read(Duel.WorldGeneration world)
+            {
+                var expected=game.WatchReport(RidgeWatch.All);
+                var actual=world.View(RidgeWatch.All);
+                SameFullRows(actual,expected);
+                Require(actual==world.View(RidgeWatch.All) && actual.WatchCounts==expected.WatchCounts &&
+                    actual.Tick==expected.Tick && actual.Events.SequenceEqual(expected.Events) &&
+                    RidgeWatchWorkload.ObservationHash(actual)==RidgeWatchWorkload.ObservationHash(expected),
+                    "Full page delivery differed from the direct view");
+                return actual;
+            }
+            var cold=publish(RidgeWatch.All);
+            var first=Read(cold);
+            CheckFullMasks(first);
+            string digest=RidgeWatchWorkload.ObservationHash(first);
+            int shooter=first.Contacts[0].Id;
+            var neighbour=first.Contacts[1];
+            Require(first.Selection.BorrowedPages==cold.Workload.ActorPages &&
+                first.Selection.BorrowedPages>1 && first.Selection.CopiedBytes==0 && cold.Workload.ScratchBytes==0,
+                "Cold Full delivery copied a sealed block");
+            bool rejected=false;
+            try { neighbour.Heading++; }
+            catch(InvalidOperationException) { rejected=true; }
+            Require(rejected,"A Full reader could write to a world block");
+
+            game.StageFiringTarget(shooter,int.MaxValue);
+            var stale=publish(RidgeWatch.All);
+            var filtered=Read(stale);
+            cold.RetireDesk();
+            var hidden=filtered.Contacts[0];
+            long bytes=(long)Duel.PublicationWidth*IntPtr.Size;
+            Require(hidden.FiringAt==-1 && filtered.Selection.CopiedBytes==bytes &&
+                filtered.Selection.RebuiltPages==1 && stale.Workload.ScratchBytes==0,
+                "A dangling shot escaped or copied unrelated blocks");
+            var quiet=publish(RidgeWatch.All);
+            var steady=Read(quiet);
+            stale.RetireDesk();
+            Require(steady.Contacts[0]==hidden && steady.Selection.ChangesFrom(filtered.Selection).Affected==0 &&
+                steady.Selection.CopiedBytes==0,"An unchanged Full cut lost its redaction");
+            void Turn(Contact c) => game.StageProjection(c.Id,true,c.Heading==0 ? 1 : 0);
+            Turn(steady.ReportedContact(tail)!);
+            var distant=publish(RidgeWatch.All);
+            var outside=Read(distant);
+            quiet.RetireDesk();
+            Require(outside.Contacts[0]==hidden && outside.Selection.CopiedBytes==0 &&
+                outside.Selection.ChangesFrom(steady.Selection).Affected==1,"An unrelated block lost a prior overlay");
+            Turn(neighbour);
+            var local=publish(RidgeWatch.All);
+            var inside=Read(local);
+            distant.RetireDesk();
+            Require(inside.Contacts[0]==hidden && inside.Contacts[1].Heading!=neighbour.Heading &&
+                inside.Selection.CopiedBytes==bytes && inside.Selection.CarriedRows==1 &&
+                inside.Selection.ChangesFrom(outside.Selection).Affected==1 &&
+                !inside.Selection.ChangedSince(outside.Selection,0),"Raw target returned beside a changed row");
+            game.StageFiringTarget(shooter,neighbour.Id);
+            var restored=publish(RidgeWatch.All);
+            var latest=Read(restored);
+            local.RetireDesk();
+            Require(latest.Contacts[0].FiringAt==neighbour.Id && latest.Selection.CopiedBytes==0 &&
+                latest.Selection.ChangesFrom(inside.Selection).Affected==1 && hidden.FiringAt==-1 &&
+                RidgeWatchWorkload.ObservationHash(first)==digest &&
+                SeatPacket(restored.View(1)).SequenceEqual(SeatPacket(game.WatchReport(1))),
+                "Full target recovery changed a retired reader or a private report");
+            Console.WriteLine($"Full blocks={first.Selection.BorrowedPages} overlayBytes={bytes} retained={digest}");
+        }
+
+        // Deliberately invalid Full masks exercise the publication boundary,
+        // including the first rank outside a partial final block.
+        private static void CheckFullMasks(DuelView first)
+        {
+            const int count=2;
+            var source=new ReportPages<Contact>(1,null);
+            var rows=source.Write(0,count);
+            for(int i=0;i<count;i++) rows[i]=first.Contacts[i];
+            var basis=new DuelView.ContactRows(null,source,count,false,null,count);
+            foreach(var bad in new[]{Array.Empty<ulong>(),new[]{1UL<<count},new[]{0UL}})
+            {
+                bool denied=false;
+                try { _=new DuelView.ContactRows(basis,source,count,true,bad,1); }
+                catch(InvalidOperationException) { denied=true; }
+                Require(denied,"An invalid Full mask reached publication");
+            }
+            var valid=new DuelView.ContactRows(basis,source,count,true,new[]{1UL<<(count-1)},1);
+            source.Retire();
+            Require(valid.ChangesFrom(basis).Affected==0 && valid[0]==basis[0] && valid[1]==basis[1],
+                "Valid tail mask or retained basis changed after rejection");
+        }
+
         // Drive ordinary march commands through the Watch publication path.
         // Every seat still receives its own byte-exact report when opened late.
         // Compare the owner's retained values separately from physical movement.
@@ -525,20 +640,36 @@ namespace Crossing
             var start=publish(RidgeWatch.All);
             var first=start.View(RidgeWatch.All);
             long reads=0,reused=0,normalized=0,pageBytes=0,selected=0,sources=0;
-            long words=0,columns=0;
+            long words=0,columns=0,reusedBodies=0;
             game.CheckPublicationColumns(first);
+            var openingKeys=game.ExpectedAttachments();
+            Require(start.Workload.AttachmentWrites==openingKeys.Length && SameAttachments(start,openingKeys),
+                "Cold publication omitted an attachment");
+            long contactWrites=0,borrowed=0,selectionBytes=0,scratchBytes=0;
             var held=new (Duel.WorldGeneration World,byte[] Packet)[seats];
             for(int seat=0;seat<seats;seat++)
             {
                 game.Step();
                 var world=publish(RidgeWatch.All);
                 var current=world.View(RidgeWatch.All);
-                SameFullRows(current,game.WatchReport(RidgeWatch.All));
+                var expected=game.WatchReport(RidgeWatch.All);
+                SameFullRows(current,expected);
+                Require(current.Tick==game.Tick && expected.Events.SequenceEqual(current.Events) &&
+                    RidgeWatchWorkload.ObservationHash(expected)==RidgeWatchWorkload.ObservationHash(current),
+                    "Full delivery changed tick, ordered events or observation");
+                borrowed+=current.Selection.BorrowedPages;
+                selectionBytes+=current.Selection.CopiedBytes;
+                scratchBytes+=world.Workload.ScratchBytes;
                 held[seat]=(world,SeatPacket(game.WatchReport(seat)));
                 var work=world.Workload;
                 Require(work.Lenses==1 && work.Reports==1 && work.Deferred==0,"unused private lens opened");
                 reads+=work.OwnerRows; reused+=work.OwnerReuses; normalized+=work.Normalizations;
                 words+=work.WordRows; columns+=work.ColumnRows;
+                contactWrites+=work.ActorWrites;
+                reusedBodies+=work.ReusedBodies;
+                Require(world.SharesAttachments(start) && work.AttachmentWrites==0 &&
+                    work.AttachmentPages==0 && SameAttachments(world,openingKeys),
+                    "Ordinary movement rewrote a stable attachment page");
                 pageBytes+=work.PageBytes; selected+=work.SelectionVisits; sources+=work.Sources;
             }
             var last=held[^1].World.View(RidgeWatch.All);
@@ -562,6 +693,13 @@ namespace Crossing
             Require(first.Units.Any(old=>last.ReportedContact(old.Id) is Contact row &&
                 (row.X!=old.X || row.Y!=old.Y) && row.SharesBody(old) && !row.SharesPresentation(old)),
                 "A recorded move rebuilt all stable public bodies or used an obsolete pose");
+            Console.WriteLine($"attachment movement writes={contactWrites} shared={seats}");
+            Console.WriteLine($"Full delivery visits={selected} borrowed={borrowed} copied={selectionBytes} scratch={scratchBytes}");
+            Console.WriteLine($"moving bodies={reusedBodies} sources={sources}");
+            Require(reusedBodies>0 && reusedBodies<=sources,"No stable body reached a moving owner");
+            Require(borrowed>0 && selectionBytes==0 && scratchBytes==0,
+                "Recorded movement staged or copied the complete Full selection");
+            Require(contactWrites>=sources && contactWrites>0,"Missing changed actor pages");
             Require(words>0 && columns>0 && columns<=reused,
                 "An ordinary movement read every live actor or mapped every dirty bit");
             Require(moved>0 && reused>=moved && reads+reused==normalized,
@@ -786,7 +924,24 @@ namespace Crossing
             replay.Seek(game.Tick,at);
             var earlier=replay.Observe(owner);
             var fork=history.Fork(game.Tick,at);
+            // At the same recorded cursor, change only the branch's grid.
+            // Its preview needs a writable projection until power returns.
+            var stream=fork.LivePublisher();
+            var normal=stream(RidgeWatch.All).View(RidgeWatch.All);
+            var replayed=replay.Observe(RidgeWatch.All);
+            Order(fork,owner,Maneuver.Grid,baseId,RidgeGrid.Suspended);
+            var suspended=stream(RidgeWatch.All).View(RidgeWatch.All);
+            SameFullRows(suspended,fork.WatchReport(RidgeWatch.All));
+            Order(fork,owner,Maneuver.Grid,baseId,RidgeGrid.Normal);
+            var active=stream(RidgeWatch.All).View(RidgeWatch.All);
+            SameFullRows(active,fork.WatchReport(RidgeWatch.All));
             Order(fork,owner,Maneuver.CancelJob,baseId,paid.Ticket);
+            Require(normal.Selection.BorrowedPages>0 && normal.ReportedContact(baseId)!.GridHeld==0 &&
+                suspended.Selection.BorrowedPages==0 && suspended.ReportedContact(baseId)!.GridHeld!=0 &&
+                active.Selection.BorrowedPages>0 && active.ReportedContact(baseId)!.GridHeld==0 &&
+                active.ReportedContact(baseId)!.Jobs.Single().Id==paid.Ticket &&
+                RidgeWatchWorkload.ObservationHash(replayed)==RidgeWatchWorkload.ObservationHash(normal),
+                "A grid preview crossed the branch, held report or recorded cursor");
             replay.Seek(game.Tick,record.InputCount);
             Require(!history.Staged && fork.View(owner).ReportedContact(baseId)!.Queued==0 &&
                 played.SequenceEqual(SeatPacket(earlier)) && played.SequenceEqual(SeatPacket(slow)) &&
@@ -875,6 +1030,13 @@ namespace Crossing
             });
         }
 
+        private static bool SameAttachments(Duel.WorldGeneration world,ulong[] expected)
+        {
+            for(int i=0;i<expected.Length;i++)
+                if(world.AttachmentAt(i)!=expected[i]) return false;
+            return true;
+        }
+
         private static void NetworkCuts(int seats)
         {
             var game=MatchFixtures.Create(seats,teamSize:seats/2,sight:true);
@@ -910,6 +1072,9 @@ namespace Crossing
                 cold.Workload.GridSites==game.OwnerSites(1),
                 "Single-seat transport prepared a spectator or another owner");
             var own=Check(cold,1);
+            var admitted=game.ExpectedAttachments(game.View(1));
+            Require(SameAttachments(cold,admitted) && cold.Workload.AttachmentWrites==own.Units.Length,
+                "A new connection pinned an unauthorized attachment");
             var held=SeatPacket(own);
             Require(cold.Workload.OwnerRows==own.Units.Count(c=>c.Seat==1) &&
                 cold.Workload.Normalizations==own.Units.Length,"Unrequested owner data was normalized");
@@ -931,13 +1096,25 @@ namespace Crossing
                 local.Selection.ChangesFrom(repeat.Selection).Affected==1 &&
                 local.ReportedContact(id)!.Orders.Single().Heading==1,
                 "Failed demand consumed a change or displaced the delivery basis");
+            Require(quiet.SharesAttachments(cold) && retry.SharesAttachments(cold) &&
+                retry.Workload.AttachmentWrites==0,"A private order rebuilt the roster");
             var onlyFirst=capture(first);
             Invalid(()=>onlyFirst.View(1));
             var foreign=Check(onlyFirst,0);
+            var switched=game.ExpectedAttachments(game.View(0));
+            int dropped=admitted.Where((key,i)=>key!=0 && switched[i]==0).Count();
+            Require(SameAttachments(onlyFirst,switched) && SameAttachments(cold,admitted) &&
+                (dropped==0 || !onlyFirst.SharesAttachments(cold) && onlyFirst.Workload.AttachmentWrites>0),
+                "A lost grant retained a hidden attachment or erased a held one");
             Require(foreign.ReportedContact(id)?.HasOwnerFacts!=true,"Private owner data crossed lenses");
             game.StageProjection(id,false,0);
             var both=capture(first|second);
             var latest=Check(both,1);
+            Require(SameAttachments(both,game.ExpectedAttachments(game.View(0),game.View(1))) &&
+                SameAttachments(onlyFirst,switched) && SameAttachments(cold,admitted),
+                "Rejoining changed an earlier attachment or missed a new grant");
+            Console.WriteLine($"attachment grants seats={seats} lost={dropped} "+
+                $"switched={onlyFirst.Workload.AttachmentWrites} joined={both.Workload.AttachmentWrites}");
             Require(both.Workload.Lenses==2 && both.Workload.Ledgers==2 &&
                 latest.Selection.ChangesFrom(local.Selection).Dense &&
                 latest.ReportedContact(id)!.Orders.Single().Heading==0 &&
@@ -1015,6 +1192,7 @@ namespace Crossing
             var prior=full.ReportedContact(tail)!;
             var stranger=exposed.ReportedContact(tail)!;
             var bytes=SeatPacket(game.WatchReport(owner));
+            var originalKeys=game.ExpectedAttachments();
             Require(before.Workload.Sources==full.Units.Length &&
                 before.Workload.ForeignRows==exposed.WatchCounts.Seen &&
                 !stranger.HasOwnerFacts && stranger.Orders.Length==0 && stranger.Detail.Charge==0 &&
@@ -1026,6 +1204,11 @@ namespace Crossing
             var filtered=after.View(observer);
             var whole=after.View(RidgeWatch.All);
             var work=after.Workload;
+            var shiftedKeys=game.ExpectedAttachments();
+            Require(!SameAttachments(after,originalKeys) && SameAttachments(after,shiftedKeys) &&
+                !after.SharesAttachments(before) && work.AttachmentWrites>0 &&
+                work.AttachmentWrites<=work.ActorWrites,
+                "A recycled ID kept an old attachment or rewrote untouched pages");
             Require(work.WorldDense && work.Rematched==Duel.PublicationWidth &&
                 work.RankProbes==Duel.PublicationWidth+1 && work.Sources==1 && work.ForeignRows==1 &&
                 whole.ReportedContact(tail)==prior && filtered.ReportedContact(tail)==stranger &&
@@ -1057,6 +1240,9 @@ namespace Crossing
             var dense=read(observer);
             var packed=dense.View(RidgeWatch.All);
             var delayed=SeatPacket(game.WatchReport(owner));
+            Require(dense.SharesAttachments(after) && queued.SharesAttachments(after) &&
+                queued.Workload.KnownRows==1 && dense.Workload.AttachmentWrites==0,
+                "A displaced private edit remapped a known row or replaced stable identities");
             Require(dense.Workload.InvertedRows>1 && dense.Workload.MappedRows==1 &&
                 dense.Workload.ColumnRows>0 && packed.ReportedContact(tail)==revised &&
                 packed.ReportedContact(peer.Id)!.Detail.Charge==peer.Detail.Charge+1 &&
@@ -1066,6 +1252,7 @@ namespace Crossing
             game.StageObservedTransfer(observer,tail);
             var changed=read(observer);
             var incoming=changed.View(observer).ReportedContact(tail)!;
+            var transferredKeys=game.ExpectedAttachments();
             var outgoing=changed.View(owner).ReportedContact(tail)!;
             Require(incoming.HasOwnerFacts && incoming.Orders.Length==0 &&
                 !incoming.SharesPresentation(prior) && !outgoing.HasOwnerFacts && outgoing.Orders.Length==0 &&
@@ -1076,6 +1263,9 @@ namespace Crossing
             // First demand after both a grant transfer and retirement of
             // the exact offset allocator backing the publication writer.
             lease.Dispose();
+            Require(SameAttachments(before,originalKeys) && SameAttachments(dense,shiftedKeys) &&
+                SameAttachments(changed,transferredKeys) && !SameAttachments(changed,shiftedKeys),
+                "Retirement or a later transfer changed the retained attachment directory");
             Require(storage.Issued>0 && storage.Live==0 && SeatPacket(dense.View(owner)).SequenceEqual(delayed) &&
                 dense.View(owner).ReportedContact(tail)!.Orders.Single().Heading==0,
                 "Delayed publication kept a live column or followed a replacement");
@@ -1365,9 +1555,10 @@ namespace Crossing
                 Shape=new Contact.Appearance { Id=1,Seat=0,Kind=Hull.Worker,Health=5,Maximum=8 },
                 Pose=new Contact.Motion { X=6,Y=7,FaceX=9,FaceY=10 }
             };
-            Contact Owner(Contact.Presentation data,Contact? basis=null)
+            var poses=new Contact.PoseVersion.Stream();
+            Contact Owner(Contact.Presentation data,Contact? basis=null,Contact.PoseVersion? stamp=null)
             {
-                var row=Contact.Observe(RidgeScale.Default,data,-1,-1,default,basis,true,new Contact.PoseVersion());
+                var row=Contact.Observe(RidgeScale.Default,data,-1,-1,default,basis,true,stamp??poses.Next());
                 row=row.ForOwner(default,Contact.OwnerValues.Empty,null,default,default,basis,null);
                 row.Close();
                 return row;
@@ -1379,16 +1570,26 @@ namespace Crossing
             witness.Close();
             void Probe(Contact.Presentation next)
             {
-                var held=initial.WithPresentation(next,-1,new Contact.PoseVersion());
+                var held=initial.WithPresentation(next,-1,poses.Next());
                 var another=Owner(next,initial);
-                var restored=held.WithPresentation(start,-1,new Contact.PoseVersion());
+                var cut=poses.Next();
+                Contact Update(Contact from,Contact.Presentation data) =>
+                    from.WithPose(data.Pose,data.Shape.Heading,data.Shape.Health,data.Shape.Maximum,-1,cut);
+                var direct=Update(initial,next);
+                var reversed=Update(direct,start);
+                Require(direct.SharesBody(initial) && !direct.SharesPresentation(initial) &&
+                    Update(direct,next)==direct && !reversed.SharesBody(initial) &&
+                    !reversed.SharesPresentation(initial),"A same-cut reversal reused a stale pose");
+                SameFullRow(direct,held);
+                SameFullRow(reversed,initial);
+                var restored=held.WithPresentation(start,-1,poses.Next());
                 var foreign=held.Foreign(held.Visible,witness,1,2,3);
                 foreign.Close();
                 Require(held.SharesAssignment(initial) && another.SharesAssignment(initial) &&
                     held.SharesBody(initial) && another.SharesBody(held) &&
                     !held.SharesPresentation(initial) && !another.SharesPresentation(held) &&
                     !restored.SharesPresentation(initial) && restored.SharesBody(initial) &&
-                    held.WithPresentation(next,-1,new Contact.PoseVersion())==held &&
+                    held.WithPresentation(next,-1,poses.Next())==held &&
                     foreign!=witness && foreign.SharesPresentation(held) && !foreign.HasOwnerFacts &&
                     foreign.X==next.Pose.X && foreign.Y==next.Pose.Y &&
                     foreign.FaceX==next.Pose.FaceX && foreign.FaceY==next.Pose.FaceY,
@@ -1402,6 +1603,16 @@ namespace Crossing
             value=start; value.Pose.FaceY++; Probe(value);
             value=start; value.Shape.Health--;
             var wounded=Owner(value,initial);
+            var changed=initial.WithPose(value.Pose,value.Shape.Heading,value.Shape.Health,
+                value.Shape.Maximum,-1,poses.Next());
+            SameFullRow(wounded,changed);
+            try
+            {
+                witness.WithPose(start.Pose,start.Shape.Heading,start.Shape.Health,start.Shape.Maximum,
+                    -1,poses.Next());
+                throw new Exception("A foreign row became an owner pose");
+            }
+            catch(InvalidOperationException e) when(e.Message=="Invalid owner presentation basis.") { }
             Require(!initial.SharesBody(wounded) && wounded.Health==4 && initial.Health==5 &&
                 !initial.SharesBody(Owner(start)),"A changed or reattached row kept its predecessor's body");
             var edit=initial.Fork();
@@ -1419,6 +1630,60 @@ namespace Crossing
             RequireReadOnly(()=>initial.Scale=resized);
             RequireReadOnly(()=>initial.X++);
             RequireReadOnly(()=>witness.FaceY++);
+
+            // Two independent cuts of a common body may end at identical
+            // coordinates. An exhausted issuer must never recycle the old
+            // identity, including after an unchanged cut on the new origin.
+            var rolling=new Contact.PoseVersion.Stream(Contact.PoseVersion.Last-2);
+            var born=Owner(start,stamp:rolling.Next());
+            var moved=start;
+            moved.Pose.X++;
+            var edge=born.WithPresentation(moved,-1,rolling.Next());
+            var wrapped=rolling.Next();
+            var quiet=edge.WithPresentation(moved,-1,wrapped);
+            var resumed=quiet.WithPresentation(start,-1,wrapped);
+            Require(edge.SharesBody(born) && edge==quiet && !resumed.SharesBody(edge) &&
+                !resumed.SharesPresentation(born) && resumed.SharesAssignment(born) &&
+                resumed.WithPresentation(moved,-1,rolling.Next()).SharesBody(resumed),
+                "A wrapped pose reused a stale body or lost its assignment");
+            SameFullRow(resumed,born);
+            var alternatives=new Contact[Duel.PublicationWidth];
+            Parallel.For(0,alternatives.Length,i=>
+                alternatives[i]=initial.WithPresentation(moved,i,poses.Next()));
+            for(int i=0;i<alternatives.Length;i++)
+            {
+                Require(alternatives[i].SharesBody(initial) && alternatives[i].FiringAt==i,
+                    "A competing pose reused a different shot");
+                for(int j=0;j<i;j++) Require(!alternatives[i].SharesPresentation(alternatives[j]),
+                    "Independent publications reused a pose identity");
+            }
+            bool denied=false;
+            try { _=new Contact.PoseVersion.Stream(Contact.PoseVersion.Last+1); }
+            catch(ArgumentOutOfRangeException) { denied=true; }
+            Require(denied,"A pose ordinal overlapped a writer flag");
+
+            // Count bytes, never elapsed time. Reuse the cut and prewarm
+            // the allocator so only the newly published values contribute.
+            static long Bytes(Func<Contact> create)
+            {
+                var rows=new Contact[Duel.PublicationWidth];
+                GC.KeepAlive(create());
+                using var meter=RidgePreparation.Allocations.Begin();
+                for(int i=0;i<rows.Length;i++) rows[i]=create();
+                var sample=meter.Split();
+                GC.KeepAlive(rows);
+                Require(sample.Producer>0 && sample.Nested==0 && sample.Producer%rows.Length==0,
+                    "Missing or inconsistent managed contact allocation sample");
+                return sample.Producer/rows.Length;
+            }
+            var emission=poses.Next();
+            long shell=Bytes(()=>new Contact());
+            long both=Bytes(()=>new Contact { X=1 });
+            long owner=Bytes(()=>new Contact { AttackId=1 });
+            long moving=Bytes(()=>initial.WithPose(moved.Pose,moved.Shape.Heading,moved.Shape.Health,
+                moved.Shape.Maximum,-1,emission));
+            Require(moving==shell && both>shell && owner>shell,"Movement rebuilt a body or owner payload");
+            Console.WriteLine($"pose memory shell={shell} both={both} owner={owner} moving={moving} competing={alternatives.Length}");
         }
 
         // Staged value controls for the optional contact fields. These marks
@@ -1609,9 +1874,10 @@ namespace Crossing
             var mark=new Contact.Exposure { Pad=-1,TargetX=12,TargetY=13,PlannedHeading=9 };
             var order=new Contact.InspectionRows<Directive>(
                 new Directive(Maneuver.March,1,7,8,3,OrderFlags.Append));
+            var poses=new Contact.PoseVersion.Stream();
             Contact Capture(in Contact.Exposure input,Contact? prior=null)
             {
-                var actor=Contact.Observe(RidgeScale.Default,shape,-1,-1,default,prior,true,new Contact.PoseVersion());
+                var actor=Contact.Observe(RidgeScale.Default,shape,-1,-1,default,prior,true,poses.Next());
                 return actor.ForOwner(input,values,null,order,default,prior,null);
             }
             var held=Capture(mark);

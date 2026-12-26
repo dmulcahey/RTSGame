@@ -680,38 +680,74 @@ namespace Crossing
                 }
             }
 
-            // Remove only predecessors whose chosen successor depended on
-            // a retired sink. Other labels still have a legal witness. Seed
-            // invalidated vertices from all surviving boundary edges before
-            // propagating newly cheaper routes through incoming ranges.
-            private void Invalidate(Span<PendingTurn> slots,ReadOnlySpan<Sink> goals,
+            // Only the writer touches this scratch, before the frontier
+            // borrows it. Reverse the chosen successor forest, not every
+            // directed link. Strict improvement from settled turns keeps
+            // chains acyclic even on zero-cost ties. Turn zero is reserved.
+            private bool Invalidate(Span<PendingTurn> slots,ReadOnlySpan<Sink> goals,
                 Span<double> field,Span<ushort> next,ref Work work)
             {
                 int count=0;
+                bool surviving=false;
                 for(int i=1;i<n;i++)
                 {
                     int step=next[i];
-                    if(step<CornerRows.Limit || step==NoExit) continue;
+                    if(step==NoExit) continue;
+                    if(step<CornerRows.Limit)
+                    {
+                        // SourceWord is the head of this turn's predecessor
+                        // list until invalidation finishes.
+                        slots[i].Sibling=slots[step].SourceWord;
+                        slots[step].SourceWord=i;
+                        continue;
+                    }
                     int target=step-CornerRows.Limit;
-                    if(target<goals.Length && goals[target].Retained) continue;
-                    slots[count++].Heap=i;
+                    if(target<goals.Length && goals[target].Retained) surviving=true;
+                    else slots[count++].Heap=i;
                 }
-                var links=arcs.Span;
                 var nodes=vertices.Span;
+                int outgoing=0,incoming=edges;
                 for(int k=0;k<count;k++)
                 {
                     int i=slots[k].Heap;
                     next[i]=NoExit;
                     field[i]=double.PositiveInfinity;
                     slots[i].Tile=1;
-                    work.Dependencies+=nodes[i+1].In-nodes[i].In;
-                    for(int p=nodes[i].In;p<nodes[i+1].In;p++)
+                    outgoing+=nodes[i+1].Out-nodes[i].Out;
+                    incoming-=nodes[i+1].In-nodes[i].In;
+                    for(int j=slots[i].SourceWord;j!=0;j=slots[j].Sibling)
                     {
-                        int j=links[p].From;
-                        if(next[j]==i) slots[count++].Heap=j;
+                        work.Dependencies++;
+                        slots[count++].Heap=j;
                     }
                 }
                 work.Invalidated=count;
+                // The boundary contains only edges from invalid turns to
+                // finite survivors. If no chosen terminal survived there
+                // are none. All new direct exits are priced in Prepare.
+                if(!surviving || outgoing==0 || incoming==0) return false;
+                // Return true to pull from invalid turns in the seed loop
+                // when the opposite sweep (including its directory) costs
+                // at least as many probes. Both visit every boundary edge.
+                var ids=tiles!.Ids;
+                if(outgoing<=incoming+ids.Length) return true;
+                var links=arcs.Span;
+                var weights=prices.Span;
+                // Compile emitted each outgoing range in this same tile
+                // order. Preserve its first minimum and the forward price.
+                foreach(int j in ids)
+                {
+                    if(slots[j].Tile!=0 || next[j]==NoExit) continue;
+                    for(int p=nodes[j].In;p<nodes[j+1].In;p++)
+                    {
+                        int i=links[p].From;
+                        work.Boundary++;
+                        if(slots[i].Tile==0) continue;
+                        double cost=weights[nodes[i].Out+links[p].Offset]+field[j];
+                        if(cost<field[i]) { field[i]=cost; next[i]=(ushort)j; }
+                    }
+                }
+                return false;
             }
 
             internal void Prepare(Duel game,int owner,TurnTiles directory,ReadOnlySpan<Turn> requested,
@@ -725,17 +761,14 @@ namespace Crossing
                 int previous=owner==seat ? targets : 0;
                 targets=0;
                 var goals=sinks.Reserve(game,Math.Max(previous,requested.Length),previous).Slice(0,requested.Length);
-                bool same=previous==requested.Length;
+                int kept=0;
                 for(int g=0;g<goals.Length;g++)
                 {
                     var point=requested[g];
                     bool retained=g<previous && goals[g].Goal.X==point.X && goals[g].Goal.Y==point.Y &&
                         goals[g].Goal.Row==point.Row;
-                    if(!retained)
-                    {
-                        goals[g]=new Sink { Goal=point, FromAnchor=double.PositiveInfinity };
-                        same=false;
-                    }
+                    if(retained) kept++;
+                    else goals[g]=new Sink { Goal=point, FromAnchor=double.PositiveInfinity };
                     goals[g].Retained=retained;
                 }
                 // Preserve the entire initialized prefix on native handoff.
@@ -745,12 +778,13 @@ namespace Crossing
                 var fields=distances.Reserve(game,3*n,3*n);
                 var next=directions.Reserve(game,n,previous==0 ? 0 : n);
                 work.Goals=goals.Length;
-                if(same) work.Reused=1;
+                if(kept==previous && kept==goals.Length) work.Reused=1;
                 else
                 {
                     var field=fields.Slice(0,n);
                     var slots=Scratch(game);
                     slots.Clear();
+                    bool pullBoundary=false;
                     if(previous==0)
                     {
                         field.Fill(double.PositiveInfinity);
@@ -761,7 +795,7 @@ namespace Crossing
                     else
                     {
                         work.Repairs++;
-                        Invalidate(slots,goals,field,next,ref work);
+                        if(kept<previous) pullBoundary=Invalidate(slots,goals,field,next,ref work);
                     }
                     var nodes=vertices.Span;
                     var links=arcs.Span;
@@ -771,8 +805,12 @@ namespace Crossing
                     for(int i=1;i<n;i++)
                     {
                         bool invalid=slots[i].Tile!=0;
-                        if(invalid)
+                        if(invalid && pullBoundary)
                         {
+                            // A cheaper earlier survivor may have replaced
+                            // a preseeded minimum, including on an exact tie.
+                            field[i]=double.PositiveInfinity;
+                            next[i]=NoExit;
                             for(int p=nodes[i].Out;p<nodes[i+1].Out;p++)
                             {
                                 int j=links[p].To;
@@ -810,6 +848,11 @@ namespace Crossing
                         }
                         if((invalid || field[i]<prior) && !double.IsPositiveInfinity(field[i]))
                         {
+                            // The ordered seed loop sees new direct prices
+                            // at smaller IDs before later invalid turns. If
+                            // one improved, resume the original pull for the
+                            // rest of this pass to preserve its first minimum.
+                            if(!invalid && kept<previous) pullBoundary=true;
                             queue.Decrease(i);
                             work.Relaxed++;
                         }
@@ -876,6 +919,7 @@ namespace Crossing
                 // A sibling can publish after this lane starts. Reserve
                 // the selection mask before either lane borrows columns.
                 if(tiled) selection.Reserve(game,words);
+                if(words*32>SmallGraph) (Landmark??=new()).Reserve(game,words*32);
                 Integrated=false;
             }
 

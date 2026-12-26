@@ -110,7 +110,8 @@ class Catalogue(unittest.TestCase):
     def test_native_writer_required_before_package(self):
         root = self.project
         for item in ("Tools/pointer.sh", "Tools/player_native.py", "Native/PrivateMatch.c", "Native/ServerProcess.c",
-                     "Assets/Core/MatchLibrary.cs", "Assets/Client/WindowPointer.cs", "Assets/Link/ServerProcess.cs"):
+                     "Assets/Core/MatchLibrary.cs", "Assets/Core/MatchRecording.cs", "Assets/Client/CommandPost.cs",
+                     "Assets/Client/WindowPointer.cs", "Assets/Link/ServerProcess.cs"):
             (root/item).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(preflight.PROJECT/item, root/item)
         (root/player_native.RECEIPT).parent.mkdir(parents=True)
@@ -122,12 +123,11 @@ class Catalogue(unittest.TestCase):
         symbols = "\n".join("_"+name for src in (root/"Assets").rglob("*.cs")
                             for name in re.findall(r"extern \w+ (Crossing\w+)\(", src.read_text()))
         with patch.object(player_native.subprocess, "check_output", return_value=symbols) as exports:
-            exports.return_value = symbols.replace("_CrossingPrivateOpen", "")
-            with self.assertRaisesRegex(ValueError, "CrossingPrivateOpen"):
-                player_native.check(root, record=True)
-            exports.return_value = symbols.replace("_CrossingServerSpawn", "")
-            with self.assertRaisesRegex(ValueError, "CrossingServerSpawn"):
-                player_native.check(root, record=True)
+            for name in ('CrossingPrivateOpen', 'CrossingServerSpawn', 'CrossingOnMainThread',
+                         'CrossingDigestCreate', 'CrossingDigestUpdate', 'CrossingDigestFinal', 'CrossingDigestClose'):
+                exports.return_value = symbols.replace('_'+name, '')
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                    player_native.check(root, record=True)
             exports.return_value = symbols
             player_native.check(root, record=True)
             player_native.check(root)
@@ -138,10 +138,7 @@ class Catalogue(unittest.TestCase):
                     player_native.check(root)
                 item.write_bytes(saved)
 
-    def test_mac_preflight_rejects_unimplemented_player_calls(self):
-        for target in ('client', 'diagnostic-client'):
-            self.assertIn('ENABLE_IL2CPP', preflight.DEFINES[target])
-        self.assertNotIn('ENABLE_IL2CPP', preflight.DEFINES['editor'])
+    def managed_compiler(self):
         # Use the project SDK and private fixtures. No Editor installation or package import.
         tools = preflight.toolchain.resolve('scenario')
         paths = {k: Path(v) for k,v in tools['paths'].items()}
@@ -149,6 +146,154 @@ class Catalogue(unittest.TestCase):
         env = dict(os.environ, DOTNET_PROCESSOR_COUNT='1', DOTNET_CLI_HOME=str(self.project))
         compiler = [paths['dotnet'], paths['csc'], '-nologo', '-noconfig', '-nostdlib+',
                     *('-r:'+str(p) for p in runtime.glob('*.dll'))]
+        return paths, env, compiler
+
+    @staticmethod
+    def digest_trial(project):
+        # Only the shared validator can admit a trial. Never infer the profile
+        # from a compiler failure, the roster size or a hand-edited guard.
+        bounds = projections.check(project, cache=False)[0]['limits']
+        if bounds['headless']:
+            raise ValueError('A headless trial cannot exercise the Mac player digest')
+        return 'integratedTrial' in bounds
+
+    def test_mac_recording_digest_profile(self):
+        import scale
+        path = self.project/'Rules/RidgeScale.json'
+        doc = scale.decode(path.read_bytes())
+        cap = doc['capacity']
+        self.assertEqual(self.digest_trial(self.project), 'integratedTrial' in cap)
+        if cap.pop('integratedTrial', None) is None:
+            cap['integratedTrial'] = scale.TRIAL_TOTALS[0]
+        path.write_bytes(scale.encode(doc))
+        with self.assertRaisesRegex(ValueError, 'stale projection'):
+            self.digest_trial(self.project)
+        cap['integratedTrial'] = 0
+        path.write_bytes(scale.encode(doc))
+        with self.assertRaisesRegex(ValueError, 'Expected an integrated active total'):
+            self.digest_trial(self.project)
+
+    def test_mac_recording_digest(self):
+        # Compile each admitted Core binding against one file-only bundle.
+        # Keep IL2CPP and packaged replay as separate gates.
+        trial = self.digest_trial(preflight.PROJECT)
+        tools = preflight.toolchain.resolve('native')['paths']
+        bundle = self.project/'CrossingWindow.bundle'
+        preflight.run([tools['clang'], '-isysroot', tools['macos_sdk'], '-arch', 'arm64',
+                       '-Wall', '-Wextra', '-Werror', '-bundle', preflight.PROJECT/'Native/PrivateMatch.c',
+                       '-o', bundle], self.project, self.project/'native.log', os.environ.copy())
+        self.check_recording_digest(bundle, trial)
+
+    def check_recording_digest(self, bundle, trial):
+        paths, env, compiler = self.managed_compiler()
+        source = self.project/'Digest.cs'
+        source.write_text("""
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+namespace Crossing
+{
+    public sealed partial class MatchRecording
+    {
+        static void Check(bool ok,string reason) { if(!ok) throw new Exception(reason); }
+        public static void Main(string[] args)
+        {
+            var library=NativeLibrary.Load(args[0]);
+            NativeLibrary.SetDllImportResolver(typeof(MatchRecording).Assembly,
+                (name,assembly,path)=>name=="CrossingWindow" ? library : IntPtr.Zero);
+            const int page=RecordedMatch.ArchiveBuffer.PageSize;
+            var bytes=new byte[2*page+11];
+            for(int i=0;i<bytes.Length;i++) bytes[i]=(byte)(i*17);
+            using var hash=CreateDigest();
+            Check(hash is MacDigest,"Inactive player digest");
+#if CROSSING_DIAGNOSTICS
+            Check(args[1]=="diagnostic-client","Wrong diagnostic target");
+#else
+            Check(args[1]=="client","Wrong release target");
+#endif
+            foreach(int count in new[]{0,1,page-1,page,page+1,bytes.Length})
+            {
+                var expected=SHA256.HashData(bytes.AsSpan(0,count));
+                Check(Fingerprint(bytes[..count]).AsSpan().SequenceEqual(expected),"One-shot digest");
+                using var stream=new StateDigest(hash);
+                for(int pos=0;pos<count;pos+=page) stream.Write(bytes,pos,Math.Min(page,count-pos));
+                hash.TransformFinalBlock(Array.Empty<byte>(),0,0);
+                Check(hash.Hash.AsSpan().SequenceEqual(expected),"Streaming digest");
+            }
+            using(var interrupted=CreateDigest())
+            using(var stream=new StateDigest(interrupted))
+            {
+                stream.Write(bytes,1,page);
+                try { stream.Write(bytes,0,Duel.StateLimit); throw new Exception("Oversized state accepted"); }
+                catch(InvalidDataException) { Check(stream.Length==page,"Failed write committed"); }
+            }
+            var context=MacDigest.CrossingDigestCreate();
+            try
+            {
+                var result=new byte[hash.HashSize/8];
+                Check(context!=IntPtr.Zero &&
+                    MacDigest.CrossingDigestUpdate(context,bytes,page,1,page)==0 &&
+                    MacDigest.CrossingDigestUpdate(context,bytes,bytes.Length,1,page)==1 &&
+                    MacDigest.CrossingDigestFinal(context,result,result.Length-1)==0 &&
+                    MacDigest.CrossingDigestFinal(context,result,result.Length)==1 &&
+                    result.AsSpan().SequenceEqual(SHA256.HashData(bytes.AsSpan(1,page))),"Native bounds or offset");
+            }
+            finally { MacDigest.CrossingDigestClose(context); }
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+            using var journal=game.Record(2,1,watch:true);
+            var ready=new Directive(Maneuver.Commit,1);
+            Check(game.Apply(0,ready) && game.Apply(1,ready),"Opening refused");
+            game.Step();
+            var first=SHA256.HashData(game.SaveState());
+            game.Step();
+            var archive=journal.Capture().Encode();
+            var match=RecordedMatch.Read(archive);
+            match.Verify();
+            Check(match.Marks.Length==3 && match.Marks[1].State==null &&
+                match.Marks[1].Hash.AsSpan().SequenceEqual(first) &&
+                match.Marks[2].Hash.AsSpan().SequenceEqual(SHA256.HashData(game.SaveState())),"Journal mismatch");
+            Console.WriteLine(Convert.ToHexString(SHA256.HashData(archive)));
+        }
+    }
+}
+""")
+        import scale
+        archives = {}
+        for target in ('client', 'diagnostic-client'):
+            with self.subTest(target=target):
+                flags = '-define:'+','.join(preflight.BASE + preflight.DEFINES[target])
+                probe = self.project/(target+'.dll')
+                log = self.project/(target+'-compile.log')
+                if trial and target == 'client':
+                    # Prove the release guard in isolation. No other failing
+                    # compile may count as the expected profile rejection.
+                    with self.assertRaisesRegex(ValueError, r"RidgeCapacityData\.cs\(\d+,\d+\): error CS1029: #error: "
+                                                            r"'Integrated scale trials require a diagnostic player\.'"):
+                        preflight.run([*compiler, '-target:library', '-out:'+str(probe), flags,
+                                       preflight.PROJECT.parent/scale.STORAGE], self.project, log, env)
+                    print('Mac recording client refused integrated trial (CS1029)')
+                    continue
+                product = {'Core': sorted((preflight.PROJECT/'Assets/Core').glob('*.cs')), 'Client': []}
+                if target == 'diagnostic-client':
+                    preflight.include_watch(preflight.PROJECT, product)
+                preflight.run([*compiler, '-target:exe', '-out:'+str(probe), flags, *product['Core'], source],
+                              self.project, log, env)
+                output = self.project/(target+'.log')
+                preflight.run([paths['dotnet'], 'exec', '--runtimeconfig', paths['csc'].with_suffix('.runtimeconfig.json'),
+                               probe, bundle, target], self.project, output, env)
+                digest = output.read_text().strip()
+                self.assertRegex(digest, r'^[0-9A-F]{64}$')
+                archives[target] = digest
+                print(f'Mac recording {target} verified {digest}')
+        self.assertEqual(set(archives), {'diagnostic-client'} if trial else {'client', 'diagnostic-client'})
+        self.assertEqual(len(set(archives.values())), 1, 'Player bindings produced different recordings')
+
+    def test_mac_preflight_rejects_unimplemented_player_calls(self):
+        for target in ('client', 'diagnostic-client'):
+            self.assertIn('ENABLE_IL2CPP', preflight.DEFINES[target])
+        self.assertNotIn('ENABLE_IL2CPP', preflight.DEFINES['editor'])
+        paths, env, compiler = self.managed_compiler()
         checker = self.project/'PlayerCalls.exe'
         player = self.project/'Crossing.Link.dll'
         source = self.project/'Fixture.cs'
@@ -499,6 +644,27 @@ class ServerProcess {{
                     path.write_text(text)
         projections.check(self.project)
 
+    def test_due_work_last_word(self):
+        # An omitted casualty or a missing group can silently award victory
+        # to the wrong seat. Reject each disconnected consumer independently.
+        path = self.project / "Assets/Core/RidgeDueWork.cs"
+        source = path.read_text()
+        for original, mutation in (
+                ("FarGroups+2*game.SeatCount", "FarGroups-1+2*game.SeatCount"),
+                ("bits.Reserve(game,length)", "bits.Reserve(game,length-1)"),
+                ("game.units.Hot.Health)", "game.units.Hot.Health.Slice(0,game.units.Count-1))"),
+                ("SurvivorGroup*words+word", "SurvivorGroup*words+word-1"),
+                ("SurvivorGroup*words+i", "SurvivorGroup*words+i-1")):
+            with self.subTest(mutation=mutation):
+                self.assertEqual(source.count(original), 1)
+                try:
+                    path.write_text(source.replace(original, mutation))
+                    with self.assertRaisesRegex(ValueError, "RidgeDueWork"):
+                        projections.check(self.project)
+                finally:
+                    path.write_text(source)
+        projections.check(self.project)
+
     def test_short_publication_column(self):
         # Pose capture must include the last active row even when no one
         # consults the mutable actor. Keep the allocation itself intact.
@@ -535,6 +701,14 @@ class ServerProcess {{
                 ("Core/RidgeRoster.cs", "2*words+word"),
                 ("Core/RidgeAuthority.cs", "int count=hot.Count;"),
                 ("Core/RidgeAuthority.cs", "var actor=hot.At(row);"),
+                ("Core/RidgeAuthority.cs", "int bound=checked(count+removed);"),
+                ("Core/RidgeAuthority.cs", "return rows.Slice(0,bound);"),
+                ("Core/RidgeAuthority.cs", "journal.Rows(game,count,removed)"),
+                ("Core/RidgeAuthority.cs", "grid.sensorX.Span.Slice(0,grid.positionCount)"),
+                ("Core/RidgeAuthority.cs", "grid.sensorY.Span.Slice(0,grid.positionCount)"),
+                ("Core/RidgeAuthority.cs", "pass.NextObserver.Reserve(game,count)"),
+                ("Core/RidgeAuthority.cs", "pass.NextObserver.Span.Slice(0,grid.positionCount)"),
+                ("Core/RidgeAuthority.cs", "link=next[link-1]"),
                 ("Core/RidgeActorColumns.cs", "OwnerWrites=Create<uint>(old?.OwnerWrites ?? default,CandidateWords(size)"),
                 ("Core/RidgeActorColumns.cs", "Escort=Create<uint>(old?.Escort ?? default,CandidateWords(size)"),
                 ("Core/RidgeActorColumns.cs", "data.Escort.Span.Slice(0,CandidateWords(count))"),
@@ -559,6 +733,12 @@ class ServerProcess {{
                 ("Link/ReportChanges.cs", "RidgeCapacity.Participants"),
                 ("Core/MatchPlan.cs", "RidgeCapacity.Command.Orders"),
                 ("Core/RidgeConfig.cs", "profile.Mobile"),
+                ("Core/RidgeCombat.cs", "rows=hot.RosterRows"),
+                ("Core/RidgeCombat.cs", "attacks=hot.AttackId"),
+                ("Core/RidgeCombat.cs", "i : rows[i]"),
+                ("Core/RidgeCombat.cs", "sensorKeys.Span.Slice(0,positionCount)"),
+                ("Core/RidgeCombat.cs", "sensors=index.FiringSensors(game)"),
+                ("Core/RidgeCombat.cs", "config.BoundSensor(sensors[i])"),
                 ("Core/RidgeCombat.cs", "BattleEvent.SeatWindow"),
                 ("Core/DuelTypes.cs", "roster.Count * (mobile + RidgeCapacity.Sites)"),
                 ("Core/RidgeWatch.cs", "BattleEvent.ObserverWindow"),
@@ -640,6 +820,19 @@ class ServerProcess {{
                 with self.assertRaisesRegex(ValueError, "Capacity contract"):
                     projections.check(self.project)
                 path.write_bytes(data)
+        # FiringClass must use this actor's eligibility. Both mistakes
+        # below compile, including a valid index into the wrong row.
+        path = base / "Core/RidgeCombat.cs"
+        data, stamp = path.read_bytes(), path.stat().st_mtime_ns
+        symbol = b"originTraits[slot].Eligible"
+        self.assertEqual(data.count(symbol), 1)
+        for wrong in (b"true", b"originTraits[0].Eligible"):
+            with self.subTest(eligibility=wrong):
+                path.write_bytes(data.replace(symbol, wrong))
+                os.utime(path, ns=(stamp, stamp))
+                with self.assertRaisesRegex(ValueError, "RidgeCombat.*must bind.*ClassifyAim"):
+                    projections.check(self.project)
+        path.write_bytes(data)
         path = base / "Link/DuelTransport.cs"
         data = path.read_text()
         for name in ("Default.Version", "Mobile", "Sites", "Wire.Orders"):

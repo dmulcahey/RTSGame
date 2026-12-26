@@ -378,6 +378,19 @@ namespace Crossing.Editor
 
             Check(false);
             Check(true);
+            // Draw submission precedes URP arming resetHistory. Neither a
+            // reflection cut nor a previous primary cut may cancel a later
+            // continuous draw. No temporal upscaler is required.
+            RidgeMetalHistory.Cut(batch.Mirror);
+            Check(true);
+            RidgeMetalHistory.Cut(batch.Direct);
+            Check(false);
+            Check(true);
+            var target=batch.Direct.targetTexture;
+            batch.Direct.targetTexture=new RenderTexture(target.descriptor);
+            Object.DestroyImmediate(target);
+            Check(false);
+            Check(true);
             Check(false,seat:1);
             Check(true,seat:1);
             Check(false,seat:1,sighting:2);

@@ -141,6 +141,47 @@ namespace Crossing
             Verify();
         }
 
+        // Deliberate invalid queue head. Keep the refusal write a no-op to
+        // count only changes to the owner and its intent membership. Exercise
+        // the last slot with and without a retained tail or an active policy.
+        internal void CheckIntentHandoff()
+        {
+            var hot=units.Hot;
+            int rank=units.Count-1;
+            var actor=units[rank];
+            int foreign=units[rank-1].Id;
+            foreach(bool scan in new[]{true,false})
+            foreach(bool preserve in new[]{true,false})
+            foreach(bool keep in new[]{true,false})
+            {
+                CountDueWork(scan);
+                actor.Standby=Standby.NoWork;
+                actor.FieldMode=preserve ? FieldOp.Transfer : FieldOp.None;
+                actor.Flags=Direct;
+                var queue=actor.Orders=new Unit.PendingOrders(actor);
+                queue.Enqueue(new Directive(Maneuver.March,foreign,actor.MapX,actor.MapY,flags:Append));
+                var next=new Directive(Maneuver.March,actor.Id,actor.MapX,actor.MapY,flags:Direct|Append);
+                if(keep) queue.Enqueue(next);
+                var token=queue.Mark();
+                ulong before=hot.ReportVersion;
+                AdvanceIntents();
+                ulong writes=hot.ReportVersion-before;
+                if(actor.Orders!=null || actor.Standby!=Standby.NoWork || actor.State!=Work.Idle ||
+                    actor.Flags!=(preserve ? Direct : OrderFlags.None) ||
+                    hot.NextIntent(rank)!=(preserve ? rank : units.Count) ||
+                    (keep ? queue.Count!=1 || !queue.Peek().Equals(next) || queue.Version!=token :
+                        queue.Count!=0 || queue.Version!=null))
+                    throw new InvalidOperationException("Invalid queue head leaked a leg, policy or stale rank");
+                // The reference dirties on dequeue, detach and any flag
+                // change. A merged handoff must still publish exactly once.
+                if(writes!=(scan ? preserve ? 2UL : 3UL : 1UL))
+                    throw new InvalidOperationException($"Queue handoff published {writes} times");
+                queue.Clear();
+                if(hot.ReportVersion-before!=writes)
+                    throw new InvalidOperationException("Detached queue still writes its owner");
+            }
+        }
+
         // Deliberate invalid controls. A command can call observers inside
         // routing, so neither its ID nor a retained object proves membership.
         internal void CheckOrderActor(int travel)
@@ -158,6 +199,7 @@ namespace Crossing
             // Force ID resolution through the ordered roster to count the
             // work removed, separately from the existing active-rank pass.
             UseActorScan();
+            ulong directWrites=0;
             foreach(bool scan in new[]{true,false})
             {
                 CountDueWork(scan);
@@ -173,7 +215,19 @@ namespace Crossing
                 pending.Enqueue(next);
                 var version=pending.Mark();
                 using var reads=new OrderReads(this);
-                AdvanceIntents();
+                ulong start=units.Hot.ReportVersion,atRoute=0;
+                void ObserveLeg(int id,RidgeRouteSignal signal)
+                {
+                    if(id!=tail.Id) return;
+                    Check(tail.Orders==null && tail.Flags==(Direct|Exact) && pending.Version==version &&
+                        pending.Count==1 && pending.Peek().Equals(next),"route observed a partial handoff");
+                    atRoute=units.Hot.ReportVersion-start;
+                }
+                RouteObserved+=ObserveLeg;
+                try { AdvanceIntents(); }
+                finally { RouteObserved-=ObserveLeg; }
+                if(scan) directWrites=atRoute;
+                Check(atRoute>0 && (scan || directWrites==atRoute+2),"extra or missing writes before routing");
                 Check(tail.State==Work.Move && tail.TargetX==march.X && tail.Flags==(Direct|Exact) &&
                     tail.Orders==pending && pending.Count==1 && pending.Peek().Equals(next) &&
                     pending.Version==version,"lost or reordered the next leg");
@@ -248,7 +302,9 @@ namespace Crossing
                 game.CheckIntentRanks();
                 var commands=CapacityGame(CapacityRules(("capacity",Duel.IndexedRoster)),solo:false);
                 CapacityStart(commands);
-                commands.CheckOrderActor(commands.StageActiveRoster());
+                int travel=commands.StageActiveRoster();
+                commands.CheckIntentHandoff();
+                commands.CheckOrderActor(travel);
             });
             QueuedIntent();
             MovementIntent();

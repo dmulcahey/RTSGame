@@ -139,6 +139,21 @@ namespace Crossing
             return cursor.MoveNextIntent();
         }
 
+        private sealed partial class Unit
+        {
+            // A finished leg owns a nonempty queue until this handoff.
+            // Detaching it always publishes the actor and updates its rank.
+            // Include the finished policy in that write. Removing the head
+            // privately still advances the queue token before any callback.
+            internal Directive DetachIntentLeg()
+            {
+                var pending=report.Orders!;
+                if(report.Detail.Mode==FieldOp.None) report.Flags=OrderFlags.None;
+                Orders=null;
+                return pending.Dequeue();
+            }
+        }
+
         private void AdvanceIntents()
         {
             var cursor=units.GetEnumerator();
@@ -159,12 +174,26 @@ namespace Crossing
                     continue;
                 }
                 if (pending == null && u.Flags == OrderFlags.None || !RidgeStats.Mobile(u.Kind) || !FinishedIntent(u)) continue;
-                if (u.Detail.Mode == FieldOp.None) u.Flags = OrderFlags.None;
-                if (pending == null || pending.Count == 0) continue;
-                var d = pending.Dequeue();
+                if (pending == null || pending.Count == 0)
+                {
+                    if (u.Detail.Mode == FieldOp.None) u.Flags = OrderFlags.None;
+                    continue;
+                }
+                Directive d;
+#if CROSSING_CHECKS
+                // Retain the original observable state at command entry as
+                // the direct reference for queue and publication checks.
+                if(dueWork.Scan)
+                {
+                    if (u.Detail.Mode == FieldOp.None) u.Flags = OrderFlags.None;
+                    d=pending.Dequeue();
+                    u.Orders=null;
+                }
+                else
+#endif
+                    d=u.DetachIntentLeg();
                 // Never submit a second recorded input, reinterpret an ID as a
                 // location, or run a second leg in the same simulation tick.
-                u.Orders = null;
                 if (!DirectiveCodec.Queued(d, u.Id))
                 {
                     u.Standby = Standby.NoWork;

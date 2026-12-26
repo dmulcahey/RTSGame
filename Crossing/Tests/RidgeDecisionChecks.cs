@@ -391,6 +391,25 @@ namespace Crossing
                     return last;
                 }
 
+                // A blocked return can contribute an estimate to many workers,
+                // never a direct route. Compare the report-local estimate with
+                // a fresh centre-distance search, including the no-receiver case.
+                internal void CheckEstimate(Contact worker,int node,Contact? receiver)
+                {
+                    if(!seams.Contains(node) || safe.Length!=(receiver==null ? 0 : 1) ||
+                        safe.FirstOrDefault()!=receiver || !double.IsPositiveInfinity(haul[node].Direct))
+                        throw new Exception("Missing obstructed delivery control");
+                    var target=view.Layout.Site(node);
+                    double expected=receiver==null ? local : local+Math.Sqrt(Distance(receiver,target.X,target.Y));
+                    var assigned=Enumerable.Repeat(RidgeLayout.SlotCount,view.Layout.SiteTotal).ToArray();
+                    assigned[node]=0;
+                    var offers=new SupplyRank[1];
+                    for(int pass=0;pass<2;pass++)
+                        if(Rank(worker,assigned,0,assigned.Sum(),offers)!=1 || offers[0].Id!=node ||
+                            haul[node].Estimate!=expected || !double.IsPositiveInfinity(haul[node].Direct))
+                            throw new Exception("An estimated return changed direct reachability or reused stale receivers");
+                }
+
                 // No receivers and only local alloy are open here. Reuse
                 // one ranking across accepted, full and reopened sites.
                 internal void CheckRanks(Contact worker)
@@ -433,6 +452,31 @@ namespace Crossing
                 var open=Enumerable.Range(0,slots).Select(i=>map.PickupAt(node,i))
                     .Where(p=>!map.Blocked(p.X,p.Y)).ToArray();
                 if(open.Length==0) throw new Exception("No open pickup control");
+
+                // Deliberately stage an obstructed receiving face over the pickup,
+                // change completion at the same tick and keep foreign sites visible.
+                // Check non-worker trainers and non-training structures in report order.
+                var obstructed=map.PickupAt(node,slots/2);
+                int staged=0;
+                Contact Row(Hull kind) => new Contact(map.Scale) {
+                    Id=++staged,Kind=kind,Seat=view.Seat,X=obstructed.X,Y=obstructed.Y,WorldScale=map.WorldScale,Health=1,Maximum=1 };
+                var home=Row(Hull.Base);
+                var dock=Row(Hull.Dock);
+                var rival=Row(Hull.Depot);
+                rival.Seat=1-view.Seat;
+                var tower=Row(Hull.Tower);
+                var courier=Row(Hull.Worker);
+                view.Units=new[]{dock,rival,courier,home,tower};
+                var memory=new RidgeOpponent();
+                foreach(int remaining in new[]{0,1,0})
+                {
+                    home.BuildTicks=remaining;
+                    using var plan=new Decision(view,(_,_)=>false);
+                    if(!plan.Facilities.SequenceEqual(new[]{dock,home,tower}) || !plan.Producers.SequenceEqual(new[]{home}))
+                        throw new Exception("Facility roles mixed ownership, repair sites or training eligibility");
+                    var supply=new SupplyMap(plan,memory.exhausted,(_,_)=>false,memory.reconsider,null,new PlanWriter(game));
+                    supply.CheckEstimate(courier,node,remaining==0 ? home : null);
+                }
                 var far=map.ServicePoint((1-view.Seat));
                 foreach(int count in new[]{CandidateGrid.MinRoster-1,CandidateGrid.MinRoster})
                 {

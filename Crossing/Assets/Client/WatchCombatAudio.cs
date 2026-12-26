@@ -176,6 +176,12 @@ namespace Crossing
         private WatchAudioGate listenerGate = null!;
         private AudioSource desk = null!;
         private bool recording, finished;
+        internal bool CheckCuts { get; private set; }
+        private int[]? poolIndices;
+        private (int Desk, int Reserved, int Regular) priorities;
+        internal long Samples => recording ? stats.Samples : throw new InvalidOperationException("Listener capture stopped.");
+        internal long Pulls => stats.Pulls;
+        internal long MutedPulls => stats.Owners.MutedPulls;
 
         internal static void Begin(GameObject desk, bool ordinaryDefaults)
         {
@@ -229,7 +235,9 @@ namespace Crossing
                 stats.Log("disabled", "disabled", "fixed-control");
                 return;
             }
-            stats.Trace = Environment.GetEnvironmentVariable("CROSSING_COMBAT_CUES") == "1";
+            string? trace = Environment.GetEnvironmentVariable("CROSSING_COMBAT_CUES");
+            CheckCuts = trace == "cuts";
+            stats.Trace = CheckCuts || trace == "1";
             if (!(stats.Isolated = BindGates()))
             {
                 stats.Failure = "invalid-gate-layout";
@@ -243,6 +251,65 @@ namespace Crossing
                 recording = stats.Started = AudioRenderer.Start();
             if (!recording) { Finish(); return; }
             AudioSettings.OnAudioConfigurationChanged += Changed;
+        }
+
+        // The functional cut probe maps physical slots once. Hierarchy
+        // enumeration order is not slot identity. Keep no new source handles.
+        internal void BindSlots(AudioSource[] slots)
+        {
+            if (!CheckCuts) return;
+            if (!recording || slots.Length != stats.Voices || slots.Length != 3 * RidgeEffects.VoicesPerClass)
+                throw new InvalidOperationException("Incomplete listener pool.");
+            poolIndices = new int[slots.Length];
+            for (int i = 0; i < slots.Length; ++i)
+            {
+                int index = Array.IndexOf(sources, slots[i]);
+                if (index < 0 || slots[i] == desk || Array.IndexOf(poolIndices, index, 0, i) >= 0)
+                    throw new InvalidOperationException("Ambiguous listener slot.");
+                poolIndices[i] = index;
+            }
+            priorities = (desk.priority, slots[2 * RidgeEffects.VoicesPerClass].priority, slots[0].priority);
+        }
+
+        // The switch and mute probes begin at the saved live endpoint, never
+        // inside the measured frame loop. Require a still-running gated owner.
+        internal (int Generation, string Slots)? Running(int seat)
+        {
+            var active = new System.Collections.Generic.List<int>();
+            CheckPool(false, seat, active);
+            if (active.Count != 0 && stats.Cues == stats.Plays)
+                return (stats.Owners.Generation, string.Join(",", active));
+            if (!Array.Exists(voices, v => v.Owner == Binding.Combat && !v.Counted))
+                throw new InvalidOperationException("No running gated voice at the listener cut.");
+            return null;
+        }
+
+        internal void Quiet(bool muted) => CheckPool(muted, -1, null);
+
+        private void CheckPool(bool muted, int seat, System.Collections.Generic.List<int>? active)
+        {
+            if (!recording || !stats.Trace || poolIndices == null || desk.mute != muted ||
+                stats.Owners.Invalid || desk.priority != priorities.Desk ||
+                !(priorities.Desk < priorities.Reserved && priorities.Reserved < priorities.Regular))
+                throw new InvalidOperationException("Inactive or misconfigured listener probe.");
+            for (int slot = 0; slot < poolIndices.Length; slot++)
+            {
+                int index = poolIndices[slot];
+                var source = sources[index];
+                ref readonly var voice = ref voices[index];
+                int priority = slot / RidgeEffects.VoicesPerClass == 2 ? priorities.Reserved : priorities.Regular;
+                if (source == null || !source.isActiveAndEnabled || source.priority != priority)
+                    throw new InvalidOperationException("Voice binding or priority changed.");
+                if (active == null)
+                {
+                    if (source.isPlaying || voice.Gated || voice.Owner is Binding.Combat or Binding.Site)
+                        throw new InvalidOperationException("Stale source at a held listener cut.");
+                }
+                else if (voice.Owner == Binding.Combat && voice.Counted && source.isPlaying &&
+                         !source.isVirtual && !source.mute && voice.Slot == slot && voice.Seat == seat &&
+                         voice.Generation == stats.Owners.Generation)
+                    active.Add(slot);
+            }
         }
 
         internal void Retire()
@@ -271,18 +338,44 @@ namespace Crossing
                 stats.Failure = "unbound-source";
                 return;
             }
+            if (CheckCuts && (poolIndices == null || poolIndices[slot] != index))
+                throw new InvalidOperationException("Combat slot changed its physical source.");
             if (shot.HasValue) stats.Plays++;
             else stats.SitePlays++;
             if (stats.Trace) stats.Owners.Bind(ref voices[index], seat, slot, kind, shot);
             else voices[index] = new Voice { Serial = shot?.Serial ?? 0 };
         }
 
-        private void Changed(bool deviceChanged)
+        private static void Interrupted(ref bool running, ref Evidence observation)
         {
             // A reset interrupts the recording. Never switch to speaker playback.
-            recording = false;
-            stats.Failure = "configuration-changed";
+            running = false;
+            observation.Failure = "configuration-changed";
+        }
+
+        private void Changed(bool deviceChanged)
+        {
+            Interrupted(ref recording, ref stats);
             Finish();
+        }
+
+        internal void CheckShutdown()
+        {
+            // A synthetic notification must never reset the device or replace
+            // the real observation. Exercise only the callback's state change
+            // on a copy. Separately verify the real offline renderer shutdown.
+            Quiet(false);
+            var copy = stats;
+            bool active = recording;
+            Interrupted(ref active, ref copy);
+            var result = copy.Result();
+            if (active || result != ("failed", "configuration-changed") || !recording)
+                throw new InvalidOperationException("Missing interruption rejection.");
+            Finish();
+            if (!finished || recording || !AudioListener.pause || stats.Result().Status != "signal" ||
+                Array.Exists(sources, source => source == null || source.isPlaying))
+                throw new InvalidOperationException("Incomplete offline listener shutdown.");
+            Debug.Log(FormattableString.Invariant($"Watch listenerShutdown desk={priorities.Desk} reserved={priorities.Reserved} regular={priorities.Regular} stopped=True simulated={result.Reason}"));
         }
 
         private void LateUpdate()

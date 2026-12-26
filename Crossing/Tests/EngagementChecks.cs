@@ -26,6 +26,12 @@ namespace Crossing
             // Leave it in every unowned slot to catch both stale consumption
             // and a return to clearing the whole roster on each pass.
             private static Pick Poison => new(int.MaxValue,default,true,-1);
+            internal int TrackedGun=-1;
+            internal int? SampledSight;
+            partial void GatheredSight(int slot,int? sight)
+            {
+                if(slot==TrackedGun) SampledSight=sight;
+            }
             internal int Gathered=-1;
             partial void GatheredPose() { if(Gathered>=0) ++Gathered; }
             internal void PoisonPicks()
@@ -1056,6 +1062,220 @@ namespace Crossing
             finally { EnterPhase(RidgePhase.Idle); }
         }
 
+        // Stage a single order beyond close detection but inside the
+        // gun's own ordinary sight. Stop a moving scout on the wooded lip
+        // either before pursuit or before the post-travel volley. Keep the
+        // ray clear in all cases. The full observer scan is the oracle.
+        internal void CheckPointFocus(bool scout,bool hideEarly)
+        {
+            using var edit=new Scenario.Edit(this);
+            StageSensorReserve();
+            int edge=Config.EdgeDepth,gap=(Config.CloseDetect+Config.Reach(Hull.Patrol))/2;
+            var target=Find(AtScreen(0,1,scout ? Hull.Scout : Hull.Patrol,edge,0))!;
+            var gun=Find(AtScreen(0,0,Hull.Patrol,edge+gap,0))!;
+            if(scout) target.State=Work.Move;
+            if(!Config.Fog || gap<=Config.CloseDetect || !RidgeVisible(gun.Seat,target) ||
+                !FiringLine(gun,target).Within(CurrentPassages,LiveReach(gun)) ||
+                !Apply(gun.Seat,new Directive(Maneuver.Attack,gun.Id,target.Id)))
+                throw new Exception("Missing visible point order on clear ground.");
+            var grid=candidates??=new CandidateGrid();
+            var key=(gun.Seat,target.Id);
+            if(hideEarly) target.State=Work.Idle;
+            try
+            {
+                EnterPhase(RidgePhase.Pursuit);
+                bool visible=RidgeVisible(gun.Seat,target);
+                RidgePursuit();
+                if(visible==hideEarly || gun.AttackId!=(visible ? target.Id : -1))
+                    throw new Exception("A clear pursuit ray overrode concealment.");
+                if(!scout && (grid.Focus.ContainsKey(key) || focusOrigins?.Focus.ContainsKey(key)==true))
+                    throw new Exception("Repeated point disclosure in pursuit.");
+                if(hideEarly) return;
+
+                EnterPhase(RidgePhase.Travel);
+                RidgeTravel();
+                if(scout) target.State=Work.Idle;
+                EnterPhase(RidgePhase.Combat);
+                visible=RidgeVisible(gun.Seat,target);
+                PrepareCandidates(Phase);
+                var batch=PrepareEngagements();
+                if(visible==scout || batch==null || batch.Directed==null ||
+                    !batch.Selection(units.Hot.Rank(gun.Row),out var pick) || !pick.InRangeAndClear ||
+                    pick.Target!=units.Hot.Rank(target.Row))
+                    throw new Exception("Missing clear, directed point pick.");
+                grid.Focus[key]=!visible;
+                ResolveVolley(batch);
+                if(gun.AttackId!=(visible ? target.Id : -1) || gun.FiringAt!=(visible ? target.Id : -1))
+                    throw new Exception("A clear volley ray overrode concealment.");
+                if(!scout && (grid.Focus.ContainsKey(key) || focusOrigins?.Focus.ContainsKey(key)==true))
+                    throw new Exception("Repeated point disclosure in review.");
+            }
+            finally
+            {
+                impacts?.Release(); engagements?.Release(); focusLines?.Release();
+                EnterPhase(RidgePhase.Idle);
+            }
+        }
+
+        // Tune sight below weapon range. Stage the sole allied eye in
+        // the next slot with its own clear pick on the same target. That
+        // pick cannot authorize the heavy after the target moves out of sight.
+        internal void CheckPointCap(bool early,bool lethal)
+        {
+            using var edit=new Scenario.Edit(this);
+            StageSensorReserve();
+            var gun=RidgeAdd(0,Hull.Heavy,(RidgeLayout.OriginX,layout.MainY));
+            int cap=FieldSight(gun);
+            var eye=Find(StageRosterGun(1,cap/2))!;
+            var target=Find(StageRosterGun(2,early ? cap+1 : cap))!;
+            var grid=candidates??=new CandidateGrid();
+            int slot=units.Hot.Rank(gun.Row),ally=units.Hot.Rank(eye.Row),rank=units.Hot.Rank(target.Row);
+            bool Attack(Unit u) => Apply(u.Seat,new Directive(Maneuver.Attack,u.Id,target.Id,flags:OrderFlags.Direct));
+            if(!Config.Fog || cap>=gun.Range || ally!=slot+1 || !CanSeeThrough(gun.Seat,eye.Seat) ||
+                !FiringLine(gun,target).Within(CurrentPassages,gun.Range) ||
+                GroundSight(gun,target.MapX,target.MapY)==early || !GroundSight(eye,target.MapX,target.MapY) ||
+                !RidgeVisible(gun.Seat,target) || !Attack(gun))
+                throw new Exception("Missing allied point order at the sight boundary.");
+            if(early) eye.Health=0;
+            else
+            {
+                if(!Attack(eye) || !Apply(target.Seat,new Directive(Maneuver.March,target.Id,
+                    gun.MapX+gun.Range,gun.MapY,flags:OrderFlags.Direct)))
+                    throw new Exception("Missing allied shot or departure order.");
+                if(lethal) eye.Pending=eye.Health;
+            }
+            try
+            {
+                EnterPhase(RidgePhase.Pursuit);
+                if(RidgeVisible(gun.Seat,target)==early) throw new Exception("Wrong pre-travel witness.");
+                RidgePursuit();
+                var old=focusLines!.Orders.ToArray().Single(o=>o.Slot==slot);
+                if(old.Target!=rank || old.Shot is not RidgeShotLine ray || ray.TX!=target.MapX ||
+                    gun.AttackId!=(early ? -1 : target.Id))
+                    throw new Exception("Pursuit used weapon range beyond the sole observer.");
+                if(early) return;
+
+                EnterPhase(RidgePhase.Travel);
+                RidgeTravel();
+                if(target.MapX<=ray.TX || !FiringLine(gun,target).Within(CurrentPassages,gun.Range) ||
+                    GroundSight(gun,target.MapX,target.MapY) || !GroundSight(eye,target.MapX,target.MapY) ||
+                    !RidgeVisible(gun.Seat,target))
+                    throw new Exception("Target did not march beyond personal sight into allied sight.");
+                EnterPhase(RidgePhase.Combat);
+                PrepareCandidates(Phase);
+                var batch=PrepareEngagements();
+                if(batch==null || batch.Directed==null || !batch.Selection(slot,out var pick) ||
+                    pick.InRangeAndClear || pick.Alternate || pick.Target!=rank || pick.Shot.TX!=target.MapX ||
+                    !batch.Selection(ally,out var other) || !other.InRangeAndClear || other.Target!=rank)
+                    throw new Exception("Post-travel picks lost their own sight limits.");
+                var key=(gun.Seat,target.Id);
+                grid.VolleyOrigins(this);
+                grid.Focus[key]=lethal;
+                ResolveVolley(batch);
+                if((eye.Health<=0)!=lethal || target.Health<=0 || gun.FiringAt!=-1 ||
+                    RidgeVisible(gun.Seat,target)==lethal || gun.AttackId!=(lethal ? -1 : target.Id) ||
+                    !grid.Focus.TryGetValue(key,out bool seen) || seen==lethal)
+                    throw new Exception($"Review borrowed stale or allied point sight after travel, lethal={lethal}.");
+                Console.WriteLine($"PASS staged point sight cap={cap} moved={target.MapX-gun.MapX} " +
+                    $"weapon={gun.Range} allyLost={lethal} visible={seen}");
+            }
+            finally
+            {
+                impacts?.Release(); engagements?.Release(); focusLines?.Release();
+                EnterPhase(RidgePhase.Idle);
+            }
+        }
+
+        // Put the last shooter into a packed hole while its target keeps
+        // its roster rank. Stage a casualty and an unfinished tower to keep
+        // both kinds of ineligible observer in the target classification.
+        internal void CheckFiringSensors()
+        {
+            using var edit=new Scenario.Edit(this);
+            StageSensorReserve();
+            int x=RidgeLayout.OriginX,y=layout.MainY,cap=Config.Sight(Hull.Heavy);
+            var scout=RidgeAdd(1,Hull.Scout,(x+cap/2,y));
+            var tower=RidgeAdd(0,Hull.Tower,(x-2*cap,y));
+            tower.BuildTicks=1;
+            var dead=units.First(u=>u.Kind==Hull.Patrol);
+            var target=Find(StageRosterGun(2,cap))!;
+            var gun=RidgeAdd(0,Hull.Heavy,(x,y));
+            if(!units.Remove(dead)) throw new Exception("Missing packed hole.");
+            dead=units.First(u=>u.Kind==Hull.Patrol);
+            dead.Health=0;
+            int slot=units.Hot.Rank(gun.Row);
+            if(slot==gun.Row || cap>=gun.Range || cap!=FieldSight(gun) ||
+                !Apply(0,new Directive(Maneuver.Attack,gun.Id,target.Id,flags:OrderFlags.Direct)))
+                throw new Exception("Missing remapped gun at its personal sight boundary.");
+            var grid=candidates??=new CandidateGrid();
+            var plan=engagements??=new Engagements();
+            plan.TrackedGun=slot;
+            void Refresh(bool sensors,bool clear)
+            {
+                grid.Sensors=sensors;
+                PrepareCandidates(Phase);
+                var keys=grid.FiringSensors(this);
+                if(keys.Length!=(sensors ? units.Count : 0) ||
+                    grid.Classification(units.Hot.Rank(dead.Row))!=AimClass.Dead ||
+                    grid.Classification(units.Hot.Rank(tower.Row))!=AimClass.Live)
+                    throw new Exception("Combat confused dead, unfinished and eligible sensor rows.");
+                for(int i=0;i<keys.Length;i++)
+                {
+                    var u=units[i];
+                    int key=u.Health>0 && u.BuildTicks==0 && InPlay(u.Seat) ? FieldSensor(u).Key : -1;
+                    if(keys[i]!=key) throw new Exception($"Stale combat optic at rank {i}.");
+                }
+                plan.SampledSight=-1;
+                if(!plan.Prepare(this,grid,true) || plan.SampledSight!=(sensors ? FieldSight(gun) : (int?)null))
+                    throw new Exception("Firing did not consume the certified radius or its exact fallback.");
+                if(!plan.Selection(slot,out var pick) || pick.Target!=units.Hot.Rank(target.Row) ||
+                    pick.InRangeAndClear!=clear || (AimRows(gun,false,null)==target)!=clear)
+                    throw new Exception("Day, night or fallback changed the directed shot.");
+            }
+            void Expired(string change)
+            {
+                if(!grid.FiringSensors(this).IsEmpty || plan.Current(this))
+                    throw new Exception("Firing retained stale sensors after "+change);
+            }
+            try
+            {
+                EnterPhase(RidgePhase.Pursuit);
+                RidgePursuit();
+                if(focusLines!.Orders.Length!=1 || focusLines.Orders[0].Slot!=slot)
+                    throw new Exception("Packed storage displaced a directed order.");
+                EnterPhase(RidgePhase.Travel);
+                RidgeTravel();
+                EnterPhase(RidgePhase.Combat);
+                Refresh(true,true);
+                gun.X++;
+                Expired("movement");
+                gun.X--;
+                Expired("reversal");
+                Refresh(true,true);
+                Tick=2*Config.WeatherTicks;
+                Expired("nightfall");
+                if(FieldSight(gun)>=cap) throw new Exception("Night did not shorten sight.");
+                Refresh(true,false);
+                var before=FieldSensor(scout);
+                EnterPhase(RidgePhase.Work);
+                EnterPhase(RidgePhase.Research);
+                CompleteStudy(scout.Seat,RidgeAdvance.Optics);
+                EnterPhase(RidgePhase.FinalObservation);
+                EnterPhase(RidgePhase.Combat);
+                Expired("optics");
+                if(before==FieldSensor(scout)) throw new Exception("Missing upgraded sensor.");
+                Refresh(true,false);
+                Refresh(false,false);
+                Console.WriteLine($"PASS combat sensor reuse day={cap} night={FieldSight(gun)} " +
+                    $"upgraded={FieldSight(scout)} and unindexed fallback");
+            }
+            finally
+            {
+                grid.Sensors=true; plan.TrackedGun=-1; plan.Release(); focusLines?.Release();
+                EnterPhase(RidgePhase.Idle);
+            }
+        }
+
         internal void CheckScoutFocus()
         {
             using var edit=new Scenario.Edit(this);
@@ -1602,6 +1822,21 @@ namespace Crossing
                 return game;
             }
 
+            const int seats=4;
+            int field=GridField("sightPercent");
+            Require(MatchFixtures.Rules(seats).TrySet(field,RidgeConfig.WorldSetting(field).Min,out var tuned),
+                "Rejected point sight preset");
+            var profiles=new Duel(new RidgeDeployment(
+                new RidgeRoster(MatchFixtures.People(seats,teamSize:2,sight:true)),RidgeMap.Reference,tuned));
+            CommitRoster(profiles);
+            profiles.CheckFiringSensors();
+            foreach(var (early,lethal) in new[]{(true,true),(false,true),(false,false)})
+            {
+                var roster=new RidgeRoster(MatchFixtures.People(seats,teamSize:2,sight:true));
+                var point=new Duel(new RidgeDeployment(roster,RidgeMap.Reference,tuned));
+                CommitRoster(point);
+                point.CheckPointCap(early,lethal);
+            }
             OrderBatches();
             SparseCombat();
             PendingVolley(true);
@@ -1654,6 +1889,14 @@ namespace Crossing
             CapacityStart(edge);
             edge.StageScaleDuel();
             edge.CheckScoutFocus();
+            foreach(var (scout,early) in new[]{(false,false),(true,true),(true,false)})
+            {
+                var point=CapacityGame(CapacityRules(("fog",1)),solo:false);
+                CapacityStart(point);
+                point.StageScaleDuel();
+                point.CheckPointFocus(scout,early);
+            }
+            Console.WriteLine("PASS point disclosure on clear rays, concealed before pursuit and after travel");
 
             var game=Start();
             var baseline=Start();

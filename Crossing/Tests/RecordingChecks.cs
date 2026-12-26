@@ -320,7 +320,8 @@ namespace Crossing
             long middle = GC.GetAllocatedBytesForCurrentThread();
             var actual = MatchRecording.Fingerprint(game);
             long buffered = middle - start, streamed = GC.GetAllocatedBytesForCurrentThread() - middle;
-            Require(expected.SequenceEqual(actual) && match.Marks[^1].State == null &&
+            Require(SHA256.HashData(state).SequenceEqual(expected) &&
+                expected.SequenceEqual(actual) && match.Marks[^1].State == null &&
                 match.Marks[^1].Hash.SequenceEqual(expected), "Capture changed the canonical checkpoint fingerprint");
             Require(buffered - streamed >= state.Length, "Fingerprint still allocates a checkpoint");
 
