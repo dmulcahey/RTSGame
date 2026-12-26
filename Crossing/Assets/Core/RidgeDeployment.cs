@@ -17,7 +17,7 @@ namespace Crossing
 
     // A simultaneous deployment is a host-only input. Survey all bodies
     // before constructing a Duel or exposing even one participant's orders.
-    public sealed class RidgeDeployment
+    public sealed partial class RidgeDeployment
     {
         public RidgeRoster Roster { get; }
         public RidgeMap Map { get; }
@@ -36,6 +36,8 @@ namespace Crossing
         internal static RidgeDeployment Restore(RidgeRoster roster,RidgeMap map,RidgeConfig config,RidgeStart[] starts) =>
             new RidgeDeployment(roster,map,config,starts ?? throw new ArgumentNullException(nameof(starts)));
 
+        static partial void DeferOverlap(ref bool early);
+
         private RidgeDeployment(RidgeRoster roster,RidgeMap map,RidgeConfig config,RidgeStart[]? recorded)
         {
             Roster=roster ?? throw new ArgumentNullException(nameof(roster));
@@ -49,21 +51,32 @@ namespace Crossing
                 throw new ArgumentException("Combined rosters exceed the installed match profile.");
             starts=new RidgeStart[roster.Count];
             homes=new RidgeHomestead[roster.Count];
+            // Only host suggestions can skip crew setup for an occupied HQ.
+            // Restore must validate the recorded crew before testing conflicts.
+            bool early=recorded==null;
+            DeferOverlap(ref early);
             int[] used=new int[RidgeMap.Banks];
             for(int i=0;i<homes.Length;i++)
             {
                 int bank=roster[i].Bank;
+                bool Occupied(RidgeSite site)
+                {
+                    for(int j=0;j<i;j++)
+                        if(site.Overlaps(homes[j].Site)) return true;
+                    return false;
+                }
                 bool Available(RidgeHomestead candidate)
                 {
                     for(int j=0;j<i;j++)
-                        if(Conflict(candidate,roster[i].Faction,homes[j],roster[j].Faction,config)) return false;
+                        if((!early && candidate.Site.Overlaps(homes[j].Site)) ||
+                           CrewConflict(candidate,roster[i].Faction,homes[j],roster[j].Faction,config)) return false;
                     return true;
                 }
 
                 if(recorded==null)
                 {
                     int basin=used[bank]++%Map.Slots(bank);
-                    var home=RidgeHomestead.Suggest(Map,i,Candidate(bank,basin),config,Available);
+                    var home=RidgeHomestead.Suggest(Map,i,Candidate(bank,basin),config,Available,early ? Occupied : null);
                     homes[i]=home;
                     starts[i]=new RidgeStart(bank,basin,home.Site.X,home.Site.Y,home.Site.Heading);
                 }
@@ -83,9 +96,8 @@ namespace Crossing
             }
         }
 
-        private static bool Conflict(RidgeHomestead a,Side sa,RidgeHomestead b,Side sb,RidgeConfig rules)
+        private static bool CrewConflict(RidgeHomestead a,Side sa,RidgeHomestead b,Side sb,RidgeConfig rules)
         {
-            if(a.Site.Overlaps(b.Site)) return true;
             for(int i=0;i<a.Crew.Length;i++)
             {
                 if(!RidgeHomestead.Included(rules,i)) continue;

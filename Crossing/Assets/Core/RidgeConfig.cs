@@ -762,12 +762,16 @@ namespace Crossing
         // Sector, current cover, cargo and veteran damage remain live.
         private readonly struct FieldTerms
         {
+            // A shared token also certifies every live disclosure rule,
+            // including those outside the precomputed weather phases.
+            internal readonly object ObservationIdentity;
             internal readonly int Gather,Alloy,Rare;
             private readonly (int Front,int Side,int Rear) exposed,covered;
             private readonly byte rain,night,dawn;
 
             internal FieldTerms(RidgeConfig rules)
             {
+                ObservationIdentity=new object();
                 Gather=Scale(rules[Slot.GatherTicks],rules.GatherPercent);
                 Alloy=Scale(rules[Slot.AlloyLoad],rules.YieldPercent);
                 Rare=Scale(rules[Slot.RareLoad],rules.YieldPercent);
@@ -808,10 +812,12 @@ namespace Crossing
         public int Hash { get; }
         public string Digest => Hash.ToString("X8", CultureInfo.InvariantCulture);
 
-        private RidgeConfig(int[] snapshot,RidgeConfig? source=null,Hull? changed=null)
+        internal object ObservationIdentity => fieldTerms.ObservationIdentity;
+
+        private RidgeConfig(int[] snapshot,RidgeConfig? source=null,Hull? changed=null,bool movementOnly=false)
         {
             values = snapshot;
-            fieldTerms=new FieldTerms(this);
+            fieldTerms=movementOnly && source!=null ? source.fieldTerms : new FieldTerms(this);
             // A single setting edit or a future quote changes at most one
             // role when the shared multipliers are unchanged. Never link
             // snapshots into a chain or mutate a previous profile.
@@ -886,7 +892,12 @@ namespace Crossing
             if (value == values[index]) return true;
             var copy = ToArray();
             copy[index] = value;
-            result = new RidgeConfig(copy,this,catalogue[index].Role);
+            // Speed affects later motion. The current cut observes positions,
+            // headings and scanner state independently. Rebuild for all other
+            // edits, including new rules until their dependencies are known.
+            var field=catalogue[index];
+            bool movement=field.Stat==RidgeStat.Speed || index==Slot.SpeedPercent;
+            result = new RidgeConfig(copy,this,field.Role,movement);
             return true;
         }
 

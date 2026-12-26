@@ -205,6 +205,7 @@ namespace Crossing
             var missed=Check(false);
             Adjust(game,field,limit.Max);
             var exposed=Check(true);
+            PausedMovementScopes(game,record,gun,house,field,limit.Min);
             int revision=game.ConfigRevision;
             var state=MatchRecording.Fingerprint(game);
             Require(!game.Apply(0,new Directive(Maneuver.Tune,field,limit.Min,revision-1)) &&
@@ -235,6 +236,76 @@ namespace Crossing
                     $"Paused sight diverged at input {cut.Applied}");
             }
             Console.WriteLine("PASS paused scout sight, direct scan, private host cuts, focus, rejection and rewind");
+        }
+
+        // The staged sight boundary above leaves a real enemy in view. At
+        // this paused tick a paid quote or march edit must neither retire
+        // that sighting nor re-index the army. Keep an independent full
+        // scan for each accepted edit, including a reset to the base value.
+        private static void PausedMovementScopes(Duel game,MatchRecording record,int gun,int house,int vision,int minimum)
+        {
+            var oracle=record.Capture().Fork(game.Tick,record.InputCount);
+            var sight=game.KnownSighting(0,house);
+            var start=game.View(0);
+            int speed=GridField("Patrol.speedMm"),factor=GridField("speedPercent");
+            int Different(int key)
+            {
+                var field=RidgeConfig.WorldSetting(key).AtScale(game.Scale.Profile);
+                return start.Config[key]==field.Min ? field.Max : field.Min;
+            }
+            static bool SameEyes(DuelView a,DuelView b) => a.Exploration!.SameCoverage(b.Exploration) &&
+                a.Units.Count()==b.Units.Count() && a.Units.Zip(b.Units,(x,y)=>x.SameSighting(y)).All(s=>s);
+            long visits=0,forced=0;
+            DuelView Edit(Maneuver action,int field,int value)
+            {
+                int revision=game.ConfigRevision;
+                var order=action==Maneuver.TuneActor
+                    ? new Directive(action,gun,RidgeScope.Pack(field,value),revision)
+                    : new Directive(action,field,value,revision);
+                var before=game.KnowledgeWork;
+                var origins=game.KnowledgeIndexWork;
+                Scenario.Order(game,0,order);
+                var after=game.KnowledgeWork;
+                Scenario.Order(oracle,0,order);
+                var baseline=oracle.KnowledgeWork;
+                oracle.CheckUnpublished(scan:true);
+                var full=oracle.KnowledgeWork;
+                visits+=after.Visits-before.Visits;
+                forced+=full.Visits-baseline.Visits;
+                Require(full.Full-baseline.Full==game.SeatCount && full.Tests>baseline.Tests &&
+                    before.Full==after.Full && before.Tests==after.Tests && origins==game.KnowledgeIndexWork &&
+                    after.Visits-before.Visits<game.ActorMembership.Field,
+                    $"Paused {action} field {field} rebuilt knowledge {before} -> {after}, direct {baseline} -> {full}");
+                game.CheckKnowledgeRows();
+                Require(game.ConfigRevision==revision+1 && game.KnownSighting(0,house)==sight &&
+                    game.SaveState().SequenceEqual(oracle.SaveState()),"Movement edit changed sight or authority");
+                // Solo transport serves the human seat only. Compare both
+                // local perspectives, including each uninterrupted sighting.
+                var owner=game.View(0);
+                Require(SeatPacket(owner).SequenceEqual(SeatPacket(oracle.View(0))) &&
+                    SameEyes(owner,oracle.View(0)) && SameEyes(game.View(1),oracle.View(1)),
+                    $"Paused {action} changed disclosure vs full scan");
+                return owner;
+            }
+            int Speed(DuelView view) => view.ReportedContact(gun)!.Speed;
+            int prior=Speed(start),different=Different(speed);
+            var future=Edit(Maneuver.TuneFuture,speed,different);
+            var personal=Edit(Maneuver.TuneActor,speed,different);
+            var reset=Edit(Maneuver.Tune,speed,start.Config[speed]);
+            var role=Edit(Maneuver.Tune,speed,different);
+            var restored=Edit(Maneuver.Tune,speed,start.Config[speed]);
+            var scaled=Edit(Maneuver.Tune,factor,Different(factor));
+            var end=Edit(Maneuver.Tune,factor,start.Config[factor]);
+            Require(Speed(start)==prior && Speed(future)==prior && future.FutureStats[speed]==different &&
+                Speed(personal)!=prior && personal.Config.Equals(start.Config) &&
+                Speed(reset)==prior && reset.FutureStats[speed]==start.Config[speed] &&
+                Speed(role)==Speed(personal) && Speed(restored)==prior && Speed(scaled)!=prior &&
+                Speed(end)==prior && end.Config.Equals(start.Config),"Paused movement scope or held report changed");
+            // Deliberately compare a stale positive after a real sight loss.
+            Adjust(oracle,vision,minimum);
+            Require(!oracle.KnowsActor(0,house) && end.ReportedContact(house)!=null &&
+                !SameEyes(end,oracle.View(0)),"Stale scout sight survived a live reduction");
+            Console.WriteLine($"PASS paused movement knowledge visits={visits} forced full={forced}");
         }
 
         // A repeated order used to rescan every setting and duplicate the

@@ -79,7 +79,7 @@ namespace Crossing
         // The normal opening lines up pickup and unload faces with room for
         // two traffic lanes. It is a recommendation, never a snap target.
         internal static RidgeHomestead Suggest(RidgeMap map,int seat,int basin,RidgeConfig config,
-            Func<RidgeHomestead,bool>? available=null,Duel? game=null)
+            Func<RidgeHomestead,bool>? available=null,Func<RidgeSite,bool>? occupied=null,Duel? game=null)
         {
             int bank=Owner(basin), id=InitialHQ(seat,available==null);
             var pickup=map.PickupAt(HomeNode(basin),SlotCount/2);
@@ -92,8 +92,10 @@ namespace Crossing
             RidgeHomestead? Try(int px,int py)
             {
                 if(available!=null && RidgeBridgePermit.BankOf(px)!=bank) return null;
-                var candidate=SurveyAt(map,seat,basin,config,px,py,0,id,bank,game,ref land);
-                return candidate.Allowed && (available==null || available(candidate)) ? candidate : null;
+                var candidate=SurveyAt(map,seat,basin,config,px,py,0,id,bank,game,ref land,occupied);
+                bool accepted=candidate.Allowed && (available==null || available(candidate));
+                TrialProbe(seat,px,py,accepted);
+                return accepted ? candidate : null;
             }
             var plan=Try(x,y);
             if(plan!=null) return plan;
@@ -131,6 +133,9 @@ namespace Crossing
         static partial void GroundProbe(RidgeMap source,RidgeMap ground);
         static partial void MusterProbe(Hull role,ref int flank,ref int berth);
         static partial void CrewProbe();
+        static partial void TrialProbe(int seat,int x,int y,bool accepted);
+        static partial void OverlapProbe();
+        static partial void FieldProbe(RidgeMap land,RidgeMap field);
 
         private static RidgeMap EmptyGround(RidgeMap map)
         {
@@ -140,7 +145,7 @@ namespace Crossing
         }
 
         private static RidgeHomestead SurveyAt(RidgeMap map,int seat,int basin,RidgeConfig config,int x,int y,
-            int heading,int? hq,int? bank,Duel? game,ref RidgeMap? land)
+            int heading,int? hq,int? bank,Duel? game,ref RidgeMap? land,Func<RidgeSite,bool>? occupied=null)
         {
             if(!DirectiveCodec.Bearing(heading) || !map.WorldScale && heading!=0 || !map.Contains(x,y))
                 return new RidgeHomestead(default,"Choose a position and facing on the map.");
@@ -157,7 +162,13 @@ namespace Crossing
             land??=EmptyGround(map);
             if(!land.Fits(site))
                 return new RidgeHomestead(site,"The HQ needs open ground with a supported grade.");
+            if(occupied!=null)
+            {
+                OverlapProbe();
+                if(occupied(site)) return new RidgeHomestead(site,"The starting footprints overlap.");
+            }
             var field=land.WithSites(new[]{site},map.WorldScale ? land.Supports : null);
+            FieldProbe(land,field);
             if(map.WorldScale) return Deploy(field,site,node,config);
             if(!Service(game,field,site,node,out var pickup,out var receiver,out var exit))
                 return new RidgeHomestead(site,"Leave a route from the alloy to the HQ and an open exit.");

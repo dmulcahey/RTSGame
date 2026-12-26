@@ -4,13 +4,26 @@ using System.Linq;
 
 namespace Crossing
 {
+    public sealed partial class RidgeDeployment
+    {
+        static partial void DeferOverlap(ref bool early)
+        {
+            if(RidgeHomestead.LateOverlap) early=false;
+        }
+    }
+
     public sealed partial class RidgeHomestead
     {
         [ThreadStatic] private static SearchSample? sample;
 
+        internal static bool LateOverlap => sample is { Late:true };
+
         internal sealed class SearchSample : IDisposable
         {
-            internal bool Direct;
+            internal bool Direct,Late;
+            internal int Fields,OverlapTrials;
+            internal readonly System.Collections.Generic.List<(int Seat,int X,int Y,bool Accepted)> Trials=new();
+            internal (int Grounds,int Fields,int Points) Work => (Grounds,Fields,Points);
             internal Hull Previous;
             internal int Grounds,Points;
             internal SearchSample() => sample=this;
@@ -35,6 +48,19 @@ namespace Crossing
             if(cost.Previous!=role && (flank!=0 || berth!=0))
                 throw new Exception("Deployment inherited berths from a different clearance");
             cost.Previous=role;
+        }
+
+        static partial void TrialProbe(int seat,int x,int y,bool accepted) =>
+            sample?.Trials.Add((seat,x,y,accepted));
+
+        static partial void OverlapProbe()
+        {
+            if(sample!=null) sample.OverlapTrials++;
+        }
+
+        static partial void FieldProbe(RidgeMap land,RidgeMap field)
+        {
+            if(sample!=null && !ReferenceEquals(land,field)) sample.Fields++;
         }
 
         static partial void CrewProbe()
@@ -82,33 +108,55 @@ namespace Crossing
             var alone=RidgeHomestead.Survey(prefix.Map,last,pad,rules,prior.X,prior.Y,prior.Heading,
                 RidgeHomestead.InitialHQ(last,false),bank);
             Require(alone.Allowed && alone.Site.Overlaps(prior),"Expected viable but occupied final basin");
-            bool exhausted=false;
-            try { _=new RidgeDeployment(roster,reduced,rules); }
-            catch(InvalidOperationException e) when(e.Message.Contains($"participant {last} in basin {pad}"))
+            // Compare the full proposal order, including rejections. Revisit
+            // this control if the opening crew or assignment order changes.
+            RidgeDeployment? Search(RidgeMap map,bool direct,bool late,out RidgeHomestead.SearchSample trace)
             {
-                exhausted=true;
+                using var sample=new RidgeHomestead.SearchSample { Direct=direct,Late=late };
+                trace=sample;
+                try { return new RidgeDeployment(roster,map,rules); }
+                catch(InvalidOperationException e) when(map==reduced &&
+                    e.Message.Contains($"participant {last} in basin {pad}")) { return null; }
             }
-            Require(exhausted,"Admitted a roster without a free final start");
+            bool Ordered(RidgeHomestead.SearchSample trace,int admittedSeats)
+            {
+                int next=0;
+                foreach(var trial in trace.Trials)
+                {
+                    if(trial.Seat!=next) return false;
+                    if(trial.Accepted) next++;
+                }
+                return next==admittedSeats && trace.Trials.Count>next && trace.Trials.Count>=trace.Grounds &&
+                    (next==count || trace.Trials[^1].Seat==next);
+            }
+            var exhausted=Search(reduced,false,true,out var slow);
+            var retried=Search(reduced,false,false,out var fast);
+            Require(exhausted==null && retried==null,"Admitted a roster without a free final start");
+            Require(Ordered(slow,last) && Ordered(fast,last),"Missing or unordered exhausted-basin proposals");
+            Require(slow.Trials.SequenceEqual(fast.Trials) && fast.Fields<slow.Fields && fast.Points<slow.Points,
+                "Changed exhausted-basin search order or repeated crew work");
 
-            // A repeated basin forces several HQ trials. Compare exact order
-            // and work with a fresh survey and berth scan for every trial.
-            // Revisit if the opening crew or the assignment order changes.
-            RidgeDeployment Search(bool direct,out (int Grounds,int Points) work)
-            {
-                using var sample=new RidgeHomestead.SearchSample { Direct=direct };
-                var result=new RidgeDeployment(roster,full,rules);
-                work=(sample.Grounds,sample.Points);
-                return result;
-            }
-            var reference=Search(true,out var original);
-            var admitted=Search(false,out var cold);
-            var repeated=Search(false,out var warm);
-            Require(cold==warm && cold.Grounds==count && cold.Grounds<original.Grounds &&
-                cold.Points>0 && cold.Points<original.Points,$"Deployment work {original} -> {cold} -> {warm}");
+            // Reset the ground and berth scans separately from deferring HQ
+            // overlap, so a saving in one cannot hide a loss in the other.
+            var reference=Search(full,true,true,out var original)!;
+            var deferred=Search(full,false,true,out var priorWork)!;
+            var admitted=Search(full,false,false,out var cold)!;
+            var repeated=Search(full,false,false,out var warm)!;
+            Require(Ordered(original,count) && Ordered(priorWork,count) && Ordered(cold,count) && Ordered(warm,count),
+                "Missing or unordered deployment proposals");
+            Require(original.Trials.SequenceEqual(priorWork.Trials) && priorWork.Trials.SequenceEqual(cold.Trials) &&
+                cold.Trials.SequenceEqual(warm.Trials),"Deployment proposal or rejection order changed");
+            Require(cold.OverlapTrials==priorWork.Fields && warm.OverlapTrials==priorWork.Fields,
+                $"Checked prior HQs for {cold.OverlapTrials} and {warm.OverlapTrials} proposals on {priorWork.Fields} viable lots");
+            Require(cold.Work==warm.Work && cold.Grounds==count && cold.Grounds==priorWork.Grounds &&
+                priorWork.Grounds<original.Grounds && priorWork.Fields==original.Fields &&
+                cold.Fields>=count && cold.Fields<priorWork.Fields && cold.Points>0 &&
+                cold.Points<priorWork.Points && priorWork.Points<original.Points,
+                $"Deployment work {original.Work} -> {priorWork.Work} -> {cold.Work} -> {warm.Work}");
             for(int i=0;i<count;i++)
             {
                 var expected=reference.Home(i);
-                foreach(var trial in new[]{admitted,repeated})
+                foreach(var trial in new[]{deferred,admitted,repeated})
                 {
                     var home=trial.Home(i);
                     Require(trial[i].Equals(reference[i]) && home.Pickup==expected.Pickup &&
@@ -116,7 +164,7 @@ namespace Crossing
                         $"Deployment order changed for {i}");
                 }
             }
-            Console.WriteLine($"Deployment ground builds and crew probes {original} -> {cold} -> {warm}");
+            Console.WriteLine($"Deployment ground builds, fields and crew probes {original.Work} -> {priorWork.Work} -> {cold.Work} -> {warm.Work}");
             var starts=Enumerable.Range(0,count).Select(i=>admitted[i]).ToArray();
             var site=starts[last];
             // Both invalid centres are in bounds. The first body crosses

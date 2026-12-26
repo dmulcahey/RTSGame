@@ -1231,7 +1231,8 @@ namespace Crossing
             private readonly (int Fit,bool Network,int Shop,int X,int Y)[] grants;
             private RidgeMap? ground;
             private ulong membership,features;
-            private int active,light,rules,rim;
+            private int active,light,rim;
+            private object? observationRules;
             private bool opening;
 
             internal KnowledgeIndex(int seats)
@@ -1295,13 +1296,16 @@ namespace Crossing
             {
                 int now=RidgeTactics.Light(game.Config,game.Tick);
                 bool proposal=game.layout.FreePlacement && !game.BothReady;
+                // SensorStamp still admits every revision. Only changes to
+                // live shared optics force all eyes to refresh here. Future
+                // quotes leave Config alone and actor changes use dirty rows.
                 bool changed=ground!=game.CurrentPassages ||
-                    active!=game.ActiveMask || light!=now || rules!=game.ConfigRevision || opening!=proposal;
+                    active!=game.ActiveMask || light!=now || observationRules!=game.Config.ObservationIdentity || opening!=proposal;
                 ground=game.CurrentPassages;
                 membership=game.units.MembershipVersion;
                 active=game.ActiveMask;
                 light=now;
-                rules=game.ConfigRevision;
+                observationRules=game.Config.ObservationIdentity;
                 opening=proposal;
                 ulong alive=0;
                 for(int i=0;i<RidgeFeature.Limit;i++)
