@@ -160,7 +160,7 @@ namespace Crossing
         {
             // Static survey only. Compare every closed tile directly with the
             // original geometry, including the partial last row and column.
-            int pitch=1<<RidgeCoast.ShoreShift;
+            int pitch=1<<RidgeTileRanges.Shift;
             bool Valid(ReadOnlySpan<(int L,int T,int R,int B)> boxes,ReadOnlySpan<int> offsets,ReadOnlySpan<int> ids)
             {
                 int cell=0,next=0;
@@ -178,7 +178,7 @@ namespace Crossing
                 }
                 return offsets.Length==cell+1 && offsets[cell]==next && next==ids.Length;
             }
-            void Check(RidgeCoast.ShoreIndex index,ReadOnlySpan<(int L,int T,int R,int B)> boxes)
+            void Check(RidgeTileRanges index,ReadOnlySpan<(int L,int T,int R,int B)> boxes)
             {
                 Require(Valid(boxes,index.Offsets,index.Ids),"Wrong shore ranges or source order");
                 Require(!index.Contains(sea.Left-1,sea.Top) && !index.Contains(sea.Right+1,sea.Bottom) &&
@@ -195,7 +195,7 @@ namespace Crossing
                 Require(!Valid(boxes,index.Offsets.Slice(0,bad.Length-1),index.Ids),"Accepted a missing terminal");
                 var seen=new bool[boxes.Length];
                 int visits=0;
-                foreach(int id in new RidgeCoast.ShoreIndex.Candidates(index,sea.Left,sea.Top,sea.Right,sea.Bottom))
+                foreach(int id in new RidgeTileRanges.Candidates(index,sea.Left,sea.Top,sea.Right,sea.Bottom))
                 {
                     Require(!seen[id],"Repeated a multi-cell shore feature");
                     seen[id]=true;
@@ -205,7 +205,7 @@ namespace Crossing
                 visits=0;
                 for(int y=sea.Top;y<=sea.Bottom;y+=pitch)
                 for(int x=sea.Left;x<=sea.Right;x+=pitch)
-                    foreach(int id in new RidgeCoast.ShoreIndex.Candidates(index,x,y,x,y))
+                    foreach(int id in new RidgeTileRanges.Candidates(index,x,y,x,y))
                         Require(index.Ids[visits++]==id,"Wrong shore tile candidates");
                 Require(visits==index.Ids.Length && visits<(index.Offsets.Length-1)*boxes.Length,
                     "Shore queries did not limit candidate work");

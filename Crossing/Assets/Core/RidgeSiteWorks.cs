@@ -201,8 +201,8 @@ namespace Crossing
                 direct.Push((target.X,target.Y));
                 return direct;
             }
-            var terrain=map.Terrain();
-            var lots=map.Footprints(0);
+            var terrain=map.TerrainRows;
+            var lots=map.LotRows;
             var walls=new (int L,int T,int R,int B)[terrain.Length+lots.Length+other.Length+5];
             int n=0;
             void Add(int l,int t,int r,int b)=>

@@ -15,6 +15,7 @@ namespace Crossing
     {
         internal static void RuleSitingChecks()
         {
+            PlacementRangeChecks();
             static bool Submit(Duel game,Directive order)
             {
                 int before=game.ReportConstructions;

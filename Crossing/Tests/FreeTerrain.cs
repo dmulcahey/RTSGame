@@ -108,10 +108,16 @@ namespace Crossing
             Require(budget>0 && v.Features[id].Health==0 && v.Layout.Clear(g.X,a,g.X,b) &&
                 !v.Layout.Blocked(g.X,g.Y) && !ShelterPacket(d,1-seat).Layout.Cleared(id) &&
                 SeatPacket(d.View(1-seat)).SequenceEqual(SeatPacket(control.View(1-seat))),"grove sight or permission");
+            var probe=new RidgeSite(-1,seat,Hull.Depot,g.X,g.Y,1,1);
+            var unseen=ShelterPacket(d,1-seat).Layout;
+            Require(!own.Layout.SiteObstaclesClear(probe) && v.Layout.SiteObstaclesClear(probe) &&
+                !unseen.SiteObstaclesClear(probe),"Placement disclosed the clearing to a held or unobserved seat");
             March(d,seat,fighter,(g.X,b));
             Require(d.OrderedNorth(fighter).Length==1,"new ground still detours");
             int door=d.SpanFixture(1-seat,Hull.Scout,0,g.X+1700-OriginX,b-board.MainY);
-            Require(ShelterPacket(d,1-seat).Layout.Cleared(id),"grove not scouted");
+            var scouted=ShelterPacket(d,1-seat).Layout;
+            Require(scouted.Cleared(id) && scouted.SiteObstaclesClear(probe) &&
+                !unseen.SiteObstaclesClear(probe),"Scouting failed to refresh the observing seat alone");
             d.StageReach(door,(OriginX+(seat==0?17000:-17000),board.MainY));
             Require(ShelterPacket(d,1-seat).Layout.Cleared(id),"forgot lawful clearing");
             for(int tick=0;tick<700 && !At(Actor(d,seat,fighter),(g.X,b));tick++)d.Step();

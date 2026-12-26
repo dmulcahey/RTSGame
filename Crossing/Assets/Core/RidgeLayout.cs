@@ -132,6 +132,8 @@ namespace Crossing
         private readonly int[] plan;
         private readonly (int L,int T,int R,int B)[] terrain, footprints, walls;
         private readonly Battlefield.WallIndex? terrainIndex, footprintIndex, movementIndex;
+        internal ReadOnlySpan<(int L,int T,int R,int B)> TerrainRows=>terrain;
+        internal ReadOnlySpan<(int L,int T,int R,int B)> LotRows=>footprints;
         public int this[int i] => plan[i];
         private int D(int seat, int i) => plan[2 + 30 * seat + i];
         // Geographic stations are wire millimetres. Unity anchors the local
@@ -205,7 +207,7 @@ namespace Crossing
         private int? sourceSeed;
         internal int? SourceSeed => Survey.sourceSeed;
         private RidgeMap Revised(int[] values, bool? worldScale = null, RidgeScaleSnapshot? scale = null) =>
-            new RidgeMap(values,worldScale??WorldScale,scale??Scale) {
+            new RidgeMap(values,worldScale??WorldScale,scale??Scale,scale==null ? null : Survey) {
                 sourceSeed = SourceSeed, restoreCoast = Survey.restoreCoast };
 
         // A caller may reuse its original survey across fixtures. Start with
@@ -338,7 +340,7 @@ namespace Crossing
         }
 
         public RidgeMap(int[] parameters, bool worldScale = false) : this(parameters, worldScale, RidgeScale.Default) { }
-        private RidgeMap(int[] parameters, bool worldScale, RidgeScaleSnapshot scale)
+        private RidgeMap(int[] parameters, bool worldScale, RidgeScaleSnapshot scale,RidgeMap? prior=null)
         {
             Scale = scale;
             WorldScale = worldScale;
@@ -359,11 +361,12 @@ namespace Crossing
                 var p=woodland[id];
                 return (p.X-p.Width,p.Y-p.Depth,p.X+p.Width,p.Y+p.Depth);
             }));
-            terrain = Terrain();
+            ground=prior!=null && SameSurvey(prior) ? prior.ground : new SurveyGround(this);
+            terrain=ground.Boxes;
             footprints = Footprints(0);
             OpenMask = OriginalPassages;
             walls = MovementWalls();
-            terrainIndex=Battlefield.WallIndex.Build(terrain);
+            terrainIndex=ground.Index;
             footprintIndex=Battlefield.WallIndex.Build(footprints);
             movementIndex=Battlefield.WallIndex.Build(walls);
         }
@@ -390,12 +393,16 @@ namespace Crossing
                     ? survey.lanes : TravelLanes();
             Structures=structures??survey.Structures;
             Supports=supports??survey.Supports;
-            terrain=FreePlacement==survey.FreePlacement && survey.ClearedMask==cleared
-                ? survey.terrain : Terrain();
+            // A free bank removes static necks as well as changing the
+            // occupiable lots. Publish its complete public shape once.
+            ground=FreeBanks==survey.FreeBanks ? survey.ground : survey.ground.Free(this);
+            terrain=ground==survey.ground && survey.ClearedMask==cleared
+                ? survey.terrain : ground.Resolve(cleared);
             footprints=FreePlacement==survey.FreePlacement && Structures.SameStorage(survey.Structures)
                 ? survey.footprints : Footprints(0);
             walls=MovementWalls();
-            terrainIndex=ReferenceEquals(terrain,survey.terrain) ? survey.terrainIndex : Battlefield.WallIndex.Build(terrain);
+            terrainIndex=ReferenceEquals(terrain,survey.terrain) ? survey.terrainIndex :
+                cleared==0 ? ground.Index : Battlefield.WallIndex.Build(terrain);
             footprintIndex=ReferenceEquals(footprints,survey.footprints) ? survey.footprintIndex : Battlefield.WallIndex.Build(footprints);
             movementIndex=Battlefield.WallIndex.Build(walls);
         }
@@ -644,9 +651,57 @@ namespace Crossing
             return At(seat, x, SouthY-site.Y-15000 + index % 13 * 2500);
         }
 
+        // Stable tile IDs refer to the complete public survey. Long rays
+        // and navigation use their original compacted order. Removing a
+        // grove never renumbers the tiles or publishes a seat's clearing.
+        private readonly SurveyGround ground;
+        internal RidgeTileRanges TerrainTiles=>ground.Tiles;
+
+        private sealed class SurveyGround
+        {
+            internal readonly (int L,int T,int R,int B)[] Boxes;
+            internal readonly Battlefield.WallIndex? Index;
+            internal readonly RidgeTileRanges Tiles;
+            private readonly ulong[] removedBy;
+            // The slot, including its cold state, belongs to this physical
+            // survey. A presentation edit can precede either bank's first use.
+            private SurveyGround? free;
+            internal SurveyGround Free(RidgeMap map)=>System.Threading.Volatile.Read(ref free) ??
+                PublishGeometry(ref free,new SurveyGround(map));
+
+            internal SurveyGround(RidgeMap map)
+            {
+                Boxes=map.Terrain(includeCleared:true);
+                Index=Battlefield.WallIndex.Build(Boxes);
+                Tiles=new RidgeTileRanges(OriginX-map.Margin,map.Top,OriginX+map.Margin,map.Bottom,Boxes);
+                removedBy=map.Wilds ? new ulong[Boxes.Length] : Array.Empty<ulong>();
+                if(!map.Wilds) return;
+                int row=Boxes.Length-Banks*map.GroveCount;
+                for(int seat=0;seat<Banks;seat++)
+                for(int i=0;i<map.GroveCount;i++)
+                    removedBy[row++]=1UL<<RidgeFeature.Grove(seat,i);
+            }
+
+            internal bool Present(int row,ulong cleared)=>cleared==0 || (removedBy[row]&cleared)==0;
+
+            internal (int L,int T,int R,int B)[] Resolve(ulong cleared)
+            {
+                if(cleared==0) return Boxes;
+                // WithWorks validates one live grove per bit. Keep the
+                // original sequence for every compact row and corner ID.
+                int count=Boxes.Length;
+                for(ulong bits=cleared;bits!=0;bits&=bits-1) count--;
+                var result=new (int,int,int,int)[count];
+                int next=0;
+                for(int i=0;i<Boxes.Length;i++)
+                    if(Present(i,cleared)) result[next++]=Boxes[i];
+                return result;
+            }
+        }
+
         // Preserve Quays' closed rectangles, including the operations room,
         // Drift and Old scar. The 1 mm insets leave both lane edges legal.
-        internal (int L, int T, int R, int B)[] Terrain()
+        internal (int L, int T, int R, int B)[] Terrain(bool includeCleared=false)
         {
             const int left = OriginX - Bank + 1, right = OriginX + Bank - 1;
             (int,int,int,int) Cut(int seat,int index)
@@ -675,7 +730,7 @@ namespace Crossing
             if(Extended) AddNorthernLimits(obstacles);
             for(int seat=0;seat<Banks;seat++) for(int i=0;i<GroveCount;i++)
             {
-                if(Wilds && Cleared(RidgeFeature.Grove(seat,i)))continue;
+                if(!includeCleared && Wilds && Cleared(RidgeFeature.Grove(seat,i))) continue;
                 var g=Grove(seat,i);
                 obstacles.Add((g.X-g.Width,g.Y-g.Depth,g.X+g.Width,g.Y+g.Depth));
             }

@@ -52,7 +52,7 @@ namespace Crossing
             if (owner == typeof(RidgeMap)) return field is "sourceSeed" or "restoreCoast" or "coast" or "bridgeRuns" or
                 "woodland" or "woodIndex" or "woodOrder" or "<GroveCount>k__BackingField" or
                 "shores" or "convoyWalls" or "valleyCuts" or "terrain" or "footprints" or "walls" or
-                "terrainIndex" or "footprintIndex" or "movementIndex" or "lanes";
+                "ground" or "terrainIndex" or "footprintIndex" or "movementIndex" or "lanes";
             // The controller clears and repopulates this list from the seat
             // report before it reads it, including after a cold restore.
             return owner.DeclaringType == typeof(Duel) && owner.Name == "RidgeOpponent" && field == "waitingCarriers";

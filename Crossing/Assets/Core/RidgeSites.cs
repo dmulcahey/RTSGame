@@ -533,6 +533,9 @@ namespace Crossing
             return candidate.Foundation(this).Supported;
         }
 
+        partial void PlacementRanges(ref RidgeTileRanges? tiles,ref Battlefield.WallIndex? lots);
+        partial void PlacementProbe(bool terrainRow,bool indexed);
+
         // Dry lots and shoreline slips share the same observed or physical
         // obstacles. Their bearing surfaces have different requirements.
         internal bool SiteObstaclesClear(RidgeSite candidate)
@@ -542,14 +545,37 @@ namespace Crossing
             bool Touches((int L,int T,int R,int B) box) =>
                 WorldScale ? candidate.OverlapsBox(box.L,box.T,box.R,box.B) :
                     l<=box.R && r>=box.L && t<=box.B && b>=box.T;
-            foreach (var box in terrain) if (Touches(box)) return false;
-            // The public survey retains its historical pad boxes only for
-            // certification. Empty pad locations carry no siting restrictions.
-            if (WorldScale)
-                foreach (var site in Structures)
-                    if (candidate.Overlaps(site)) return false;
-            for (int i=FreePlacement ? WorldScale ? Structures.Length : 0 : PadCount;i<footprints.Length;i++)
-                if (Touches(footprints[i])) return false;
+            RidgeTileRanges? tiles=TerrainTiles;
+            var lots=footprintIndex;
+            PlacementRanges(ref tiles,ref lots);
+            if(tiles!=null && tiles.Covers(l,t,r,b))
+            {
+                var boxes=tiles.Boxes;
+                foreach(int i in new RidgeTileRanges.Candidates(tiles,l,t,r,b))
+                {
+                    if(!ground.Present(i,ClearedMask)) continue;
+                    PlacementProbe(true,true);
+                    if(Touches(boxes[i])) return false;
+                }
+            }
+            else
+                foreach(var box in terrain)
+                {
+                    PlacementProbe(true,false);
+                    if(Touches(box)) return false;
+                }
+
+            // Structures are the prefix of a free survey's footprint rows.
+            // On a historical survey this prefix is unused certification pads.
+            int first=FreePlacement ? 0 : PadCount;
+            var rows=lots==null ? default : new Battlefield.WallIndex.Rows(lots,l,t,r,b);
+            for(int i=lots==null ? first : rows.Next();i<footprints.Length;i=lots==null ? i+1 : rows.Next())
+            {
+                if(i<first) continue;
+                PlacementProbe(false,lots!=null);
+                if(WorldScale && i<Structures.Length ? candidate.Overlaps(Structures[i]) : Touches(footprints[i]))
+                    return false;
+            }
             foreach (var site in Supports)
             {
                 // A moving workshop replaces its own prior bounds. Other
