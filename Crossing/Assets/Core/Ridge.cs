@@ -249,6 +249,7 @@ namespace Crossing
                     Closed.Reserve(game,words);
                     Distance.Reserve(game,n);
                     Portals.Reserve(game,n);
+                    Field.Integrated=false;
                     Graph=graph;
                 }
 
@@ -393,7 +394,11 @@ namespace Crossing
 #endif
                     }
                     used=cursor;
-                    for(int i=0;i<width;i++) Collect(lanes[i]);
+                    for(int i=0;i<width;i++)
+                    {
+                        graph.SectorSeen|=lanes[i].Field.Integrated;
+                        Collect(lanes[i]);
+                    }
                     foreach(int head in blocks.Slice(0,n)) requests[head].Preparation=Plan.Joined;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     Work.Scheduled+=n;

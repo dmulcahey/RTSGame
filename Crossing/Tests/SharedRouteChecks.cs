@@ -830,6 +830,21 @@ namespace Crossing
         [ThreadStatic] internal static int RouteCopies,RouteBuilds,RouteUses;
         [ThreadStatic] internal static int SectorBuilds,SectorUses,PortalCount;
         static partial void PortalVisits(int visits) => PortalCount+=visits;
+        [ThreadStatic] internal static int TileBuilds,TileQueries,RejectedTiles,VisitedTurns,TotalTurns;
+        [ThreadStatic] internal static int TileWork;
+        static partial void TileBuild(int points,int occupied)
+        {
+            TileBuilds++;
+            TileWork+=2*points+occupied;
+        }
+        static partial void TileScan(int occupied,int accepted,int visited,int total)
+        {
+            TileQueries++;
+            TileWork+=occupied+visited;
+            RejectedTiles+=occupied-accepted;
+            VisitedTurns+=visited;
+            TotalTurns+=total;
+        }
         [ThreadStatic] internal static int CompiledPortals,DirectPortals;
         static partial void BridgeCandidates(bool compiled)
         {
@@ -853,6 +868,7 @@ namespace Crossing
             RouteCopies=RouteBuilds=RouteUses=0;
             SectorBuilds=SectorUses=PortalCount=0;
             CompiledPortals=DirectPortals=0;
+            TileWork=TileBuilds=TileQueries=RejectedTiles=VisitedTurns=TotalTurns=0;
         }
     }
 }
@@ -870,6 +886,7 @@ internal static class SharedRouteChecks
         {
             Batches(map);
             Sectors(map);
+            Scenario.Isolated(TileCorridors);
             Invalidation(map);
             Passages();
             DuelChecks.BridgeMarch();
@@ -968,6 +985,40 @@ internal static class SharedRouteChecks
         Require(Battlefield.SectorBuilds==1 && Battlefield.SectorUses>1 && Battlefield.RouteCopies==0 &&
             Battlefield.PortalCount<cold,"Distinct formation slots failed to save portal visits");
 
+        // A distinct second sector earns an index for this same worker
+        // graph. Reverse the endpoints and retain every original turn.
+        var forward=orders.ToArray();
+        Path Back(int i)=>Duel.FieldRoute(49000+i*.25,7000-i,26000+i,7000+i,map)
+            ?? throw new Exception("Missing return crossing");
+        for(int i=0;i<count;i++)
+        {
+            Battlefield.ColdRoutes();
+            orders[i]=Back(i);
+        }
+        Battlefield.ColdRoutes();
+        for(int i=0;i<count;i++) Move(i);
+        Require(Battlefield.TileBuilds==0,"An isolated sector built an unused index");
+        for(int i=0;i<count;i++)
+            Require(Back(i).SequenceEqual(orders[i]),$"Tiled sector changed return route {i}");
+        Require(Battlefield.TileBuilds==1 && Battlefield.TileQueries==1 &&
+            Battlefield.RejectedTiles>0 && Battlefield.VisitedTurns<Battlefield.TotalTurns,
+            $"Return crossing missed the tiled search: {Battlefield.TileBuilds} builds, "+
+            $"{Battlefield.TileQueries} queries, {Battlefield.VisitedTurns}/{Battlefield.TotalTurns} turns");
+
+        // Alternate disjoint sectors on the same verified graph. Include
+        // both scatter passes and tile bounds in the count, not just the
+        // points that survived the broad phase.
+        for(int i=0;i+1<count;i+=2)
+        {
+            Require(Move(i).SequenceEqual(forward[i]) && Move(i+1).SequenceEqual(forward[i+1]) &&
+                Back(i).SequenceEqual(orders[i]) && Back(i+1).SequenceEqual(orders[i+1]),
+                $"Repeated sector changed an ordered path at {i}");
+        }
+        Console.WriteLine($"Crossing {Battlefield.TileBuilds} build, {Battlefield.TileQueries} sectors, "+
+            $"{Battlefield.TileWork}/{Battlefield.TotalTurns} turn and tile visits");
+        Require(Battlefield.TileBuilds==1 && Battlefield.TileQueries>1 &&
+            Battlefield.TileWork<Battlefield.TotalTurns,"Repeated sectors did not cover tile construction");
+
         // Both turns lie outside even the sector-wide ellipse. A local
         // failure must retry the entire graph, in forward order.
         var wall=(X-8,-40000,X+8,35000);
@@ -985,6 +1036,124 @@ internal static class SharedRouteChecks
         Array.Fill(boxes,(X-8,-20,X+8,20));
         Require(Go(10,map)?.Peek().Y==-28 && Battlefield.SectorUses==uses,
             "Revised terrain reused a sector with no local turn");
+    }
+
+    // Exercise the last bounded row, duplicates, negative millimetres and
+    // clipped edge cells with a staged graph. Compare the actual selected
+    // IDs against the original per-point inequality, including their order.
+    private static void TileCorridors()
+    {
+        var board=RidgeMap.Generate(68231).WithFrontier(true,true).WithWilds().WithCoast().WithFlanks().AtScale();
+        int l=OriginX-board.Margin,t=board.Top,r=OriginX+board.Margin,b=board.Bottom;
+        int step=1<<RidgeTileRanges.Shift;
+        int columns=(r-l)/step+1,rows=(b-t)/step+1;
+        var random=new Random(68231);
+        const int limit=Battlefield.CornerRows.Limit;
+        var turns=new Battlefield.Turn[limit+1];
+        turns[0]=new Battlefield.Turn(int.MinValue,int.MaxValue,-1);
+        for(int i=1;i<turns.Length;i++)
+        {
+            int x=Math.Max(l,l+random.Next(columns)*step-(i&1));
+            int y=Math.Max(t,t+random.Next(rows)*step-((i>>1)&1));
+            turns[i]=new Battlefield.Turn(x,y,i);
+        }
+        turns[1]=new Battlefield.Turn(l,t,0);
+        turns[limit-1]=turns[2]=new Battlefield.Turn(r,b,1);
+        var selected=new Duel.RouteColumn<ushort>();
+        Battlefield.ColdRoutes();
+        var boxes=Array.Empty<Box>();
+        Battlefield.CornerRows.Get(null,board,boxes,0,0);
+        var graph=Battlefield.CornerRows.Get(null,board,boxes,0,0)!;
+        graph.PrepareTiles(null,board,turns.AsSpan(0,limit),parallel:true);
+        Require(!graph.SectorSeen && graph.Tiles==null,"An unused parallel graph built a directory");
+        graph.PrepareTiles(null,board,turns.AsSpan(0,limit),parallel:false);
+        graph.PrepareTiles(null,board,turns,parallel:true);
+        var tiles=graph.Tiles!;
+        Require(tiles.Ranges.IsEmpty && tiles.Ids.IsEmpty,"A graph over the limit truncated its turns");
+        turns[limit-1]=new Battlefield.Turn(l-1,t,0);
+        graph.PrepareTiles(null,board,turns.AsSpan(0,limit),parallel:true);
+        Require(tiles.Ranges.IsEmpty && tiles.Ids.IsEmpty,"Out-of-map corner aliased a valid tile");
+        turns[limit-1]=turns[2];
+        graph.PrepareTiles(null,board,turns.AsSpan(0,limit),parallel:true);
+        var ranges=tiles.Ranges;
+        var ids=tiles.Ids;
+        Require(ranges.Length>1 && ranges[0].First==0 && ranges[^1].First==limit-1 &&
+            ids.Length==limit-1 && ids.ToArray().OrderBy(i=>i).Select(i=>(int)i).SequenceEqual(Enumerable.Range(1,limit-1)),
+            "A terminal offset, duplicate turn or last graph position was lost");
+        for(int i=0;i<ranges.Length-1;i++)
+        {
+            var range=ranges[i];
+            int end=ranges[i+1].First;
+            Require(end>range.First && (range.L-l)/step==(range.R-l)/step &&
+                (range.T-t)/step==(range.B-t)/step,"Tile straddled the survey raster");
+            for(int j=range.First;j<end;j++)
+            {
+                var p=turns[ids[j]];
+                Require(p.X>=range.L && p.X<=range.R && p.Y>=range.T && p.Y<=range.B &&
+                    (j==range.First || ids[j-1]<ids[j]),"Tile extent or stable scatter changed");
+            }
+        }
+        double radius=Math.Ceiling(Math.Sqrt(RidgeFormation.RegionalMinimum))*RidgeFormation.DefaultPitch/2;
+        void Compare(double x,double y,int tx,int ty)
+        {
+            var field=new Battlefield.SectorField();
+            selected.Reserve(null,limit);
+            var points=turns.AsSpan(0,limit);
+            Require(field.Select(null,graph,board,selected,x,y,tx,ty,points,true).IsEmpty,
+                "One visit precomputed a corridor");
+            var actual=field.Select(null,graph,board,selected,x,y,tx,ty,points,true);
+            static double Norm(double a,double b)=>Math.Sqrt(a*a+b*b);
+            double ceiling=Norm(Math.Abs(x-tx)+2*radius,Math.Abs(y-ty)+2*radius)*1.5+1;
+            double Cost(double dx,double dy)=>Norm(Math.Max(0,Math.Abs(dx)-radius),
+                Math.Max(0,Math.Abs(dy)-radius))*(255.0/256);
+            int k=0;
+            for(int i=0;i<limit;i++)
+            {
+                var p=turns[i];
+                if(i!=0 && Cost(p.X-x,p.Y-y)+Cost(p.X-tx,p.Y-ty)>=ceiling) continue;
+                Require(k<actual.Length && actual[k++]==i,$"Tile filter omitted or reordered turn {i}");
+            }
+            Require(actual.Length==k,"Tile filter added an out-of-sector turn");
+        }
+        Compare(l,t,r,b);
+        Compare(r,b,r,b);
+        for(int i=0;i<rows;i++)
+        {
+            int y=t+i*step;
+            int x=l+(i%columns)*step;
+            Compare(x+.25,y-.5,Math.Min(r,x+step),y);
+        }
+        Require(Battlefield.TileBuilds==1 && Battlefield.TileQueries==rows+2 &&
+            Battlefield.VisitedTurns<Battlefield.TotalTurns && Battlefield.RejectedTiles>0,
+            "The staged order test bypassed the tile product");
+        Console.WriteLine($"Tiled corridors {Battlefield.TileQueries} queries, "+
+            $"{Battlefield.VisitedTurns}/{Battlefield.TotalTurns} turn tests");
+        // A live match can populate columns before its actor allocator
+        // arrives. Preserve the entire prefix on that first native bind.
+        var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+        var live=new Battlefield.TurnTiles();
+        var allocator=new Duel.GridAllocator();
+        live.Bind(game,board,turns.AsSpan(0,limit));
+        using(game.OwnActorColumns(allocator))
+        {
+            int issued=allocator.Issued;
+            live.Bind(game,board,turns.AsSpan(0,limit));
+            live.Bind(game,board,turns.AsSpan(0,limit));
+            Require(allocator.Issued==issued+2 && live.Ranges.ToArray().SequenceEqual(ranges.ToArray()) &&
+                live.Ids.SequenceEqual(ids),"Native bind rebuilt, grew or lost the initialized prefix");
+        }
+        Require(allocator.Live==0,"Tile columns survived the match lease");
+        try
+        {
+            _=live.Ranges.Length;
+            throw new Exception("Retired tile directory remained readable");
+        }
+        catch(ObjectDisposedException) { }
+        // Eviction must retire both the directory and its backing row view.
+        for(int i=0;i<Battlefield.CornerRows.Tables;i++)
+            Battlefield.CornerRows.Get(null,board,boxes,i+1,i+1);
+        Require(tiles.Ranges.IsEmpty && tiles.Ids.IsEmpty,"Reassigned clearance retained stale turn tiles");
+        Battlefield.ColdRoutes();
     }
 
     private static void MarchGroups()
@@ -1111,6 +1280,8 @@ internal static class SharedRouteChecks
                 batch.ShortArena=true;
                 try { Compare(2); }
                 finally { batch.ShortArena=false; }
+                Require(game.Navigation.Tables.Any(t=>t is {SectorSeen:true} && t.Tiles==null),
+                    "Parallel first use built too early or failed to return demand at the join");
             }
             // Hold the first completed group until its peer also completes.
             // A contended global budget can still admit just one lane.
@@ -1125,6 +1296,8 @@ internal static class SharedRouteChecks
                 try { Compare(2); }
                 finally { batch.OnGroup=null; }
             }
+            if(eligible) Require(game.Navigation.Tables.Any(t=>t?.Tiles is { } tiles && !tiles.Ranges.IsEmpty),
+                "Repeated marches missed the shared tile directory");
             Compare(1);
             Compare(2,true);
             if(eligible)

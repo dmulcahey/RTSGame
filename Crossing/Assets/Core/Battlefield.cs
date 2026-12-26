@@ -308,6 +308,18 @@ namespace Crossing
             internal readonly Duel.RouteColumn<ushort> Portals=new();
             internal double Extent;
             internal SectorField? Field;
+            internal TurnTiles? Tiles;
+            internal bool SectorSeen;
+
+            // A single sector costs one linear pass. Arm only on a real
+            // integration. Parallel lanes return demand at the join, so a
+            // direct march never triggers an unused build on its own.
+            internal void PrepareTiles(Duel? game,RidgeMap map,ReadOnlySpan<Turn> points,bool parallel)
+            {
+                if(points.Length<=SmallGraph) return;
+                if(SectorSeen) (Tiles??=new TurnTiles()).Bind(game,map,points);
+                if(!parallel) SectorSeen=true;
+            }
             // Two bits encode unknown, clear and blocked directed edges.
             private const int RowWords=Limit/16;
             private readonly Duel.RouteColumn<uint> cells=new(bits:true);
@@ -344,6 +356,8 @@ namespace Crossing
                     table.halfX=hx; table.halfY=hy;
                     table.walls=null;
                     table.Prepared=0;
+                    table.SectorSeen=false;
+                    table.Tiles?.Clear();
                     table.Field=null;
                     table.Destination=null;
                     return null;
@@ -431,7 +445,7 @@ namespace Crossing
         // has a different formation slot. Link two local sectors through
         // their possible turning points. The graph's owner fixes the survey,
         // permissions and body dimensions. Never mix in parked tangents.
-        internal sealed class SectorField
+        internal sealed partial class SectorField
         {
             // A sector spans a square regional group at ordinary pitch.
             // Its size affects work only. Keep one pair and at most one
@@ -441,8 +455,9 @@ namespace Crossing
             private double left,right,top,bottom,west,east,north,south;
             private int count=-1;
 
+            internal bool Integrated;
             internal void Reset() => count=-1;
-            internal ReadOnlySpan<ushort> Select(Duel? game,Duel.RouteColumn<ushort> field,
+            internal ReadOnlySpan<ushort> Select(Duel? game,CornerRows graph,RidgeMap map,Duel.RouteColumn<ushort> field,
                 double x,double y,int tx,int ty,ReadOnlySpan<Turn> points,bool reserved=false)
             {
                 if(count>=0 && x>=left && x<=right && y>=top && y<=bottom &&
@@ -456,15 +471,9 @@ namespace Crossing
                         // Each nearest point bounds one leg from below, using
                         // the same monotone operations as the exact ellipse.
                         double limit=LocalLimit(Math.Max(right-west,east-left),Math.Max(bottom-north,south-top));
-                        PortalVisits(points.Length);
-                        portals[count++]=0;
-                        for(int i=1;i<points.Length;i++)
-                        {
-                            double px=points[i].X,py=points[i].Y;
-                            double toGoal=Length(px-Math.Clamp(px,west,east),py-Math.Clamp(py,north,south));
-                            double fromStart=Length(px-Math.Clamp(px,left,right),py-Math.Clamp(py,top,bottom));
-                            if(toGoal*Discount+fromStart*Discount<limit) portals[count++]=(ushort)i;
-                        }
+                        if(reserved) Integrated=true;
+                        else graph.PrepareTiles(game,map,points,parallel:false);
+                        count=Integrate(graph.Tiles,points,portals,limit);
                     }
                     SectorWork(build);
                     return portals.Slice(0,count);
@@ -597,7 +606,8 @@ namespace Crossing
                 Route(tx,ty,tx,ty,null,map,layer.Boxes,halfX:wall,halfY:wall,index:layer.Index,
                     game:game,batch:scratch,prime:table,land:layer);
             if(table.Prepared==0) return null;
-            table.Corners.Reserve(game,table.Prepared,table.Prepared);
+            var points=table.Corners.Reserve(game,table.Prepared,table.Prepared);
+            table.PrepareTiles(game,map,points,parallel:true);
             return table;
         }
 
@@ -859,8 +869,8 @@ namespace Crossing
             double bound=estimate && points.Length>SmallGraph ? LocalLimit(x-tx,y-ty) : double.PositiveInfinity;
             ReadOnlySpan<ushort> corridor=default;
             if(shared!=null && prepared!=0)
-                corridor=frozen!=null ? batch!.Field.Select(null,batch.Portals,x,y,tx,ty,points,reserved:true) :
-                    (cache!.Field??=new SectorField()).Select(game,cache.Portals,x,y,tx,ty,points);
+                corridor=frozen!=null ? batch!.Field.Select(null,frozen,oriented!,batch.Portals,x,y,tx,ty,points,reserved:true) :
+                    (cache!.Field??=new SectorField()).Select(game,cache,oriented!,cache.Portals,x,y,tx,ty,points);
             // On an unrestricted retry, a destination may be sealed off by
             // parked traffic even though the start reaches most of the map.
             // Trace incoming edges in their forward direction. Only an
