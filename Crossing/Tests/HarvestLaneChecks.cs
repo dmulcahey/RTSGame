@@ -5,6 +5,33 @@ using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
+    public sealed partial class RidgeMap
+    {
+        // Exercise the original survey calculations independently of the
+        // published rows. No live state or alternate gameplay implementation.
+        internal bool DirectResources()
+        {
+            for(int id=0;id<PadCount;id++)
+                if(Pad(id)!=SurveyPad(id)) return false;
+            for(int id=0;id<SiteTotal;id++)
+            {
+                var p=SurveySite(id);
+                if(Site(id)!=p) return false;
+                if(WetNode(id))
+                {
+                    var water=Coast!.Shoals[id-DrySites];
+                    if(PickupAt(id,-1)!=water || PickupAt(id,SlotCount)!=water) return false;
+                }
+                else for(int slot=0;slot<SlotCount;slot++)
+                    if(PickupAt(id,slot)!=SurveyPickup(p,slot)) return false;
+            }
+            return true;
+        }
+        internal bool SharesResources(RidgeMap other) =>
+            ReferenceEquals(pads,other.pads) && ReferenceEquals(resources,other.resources);
+        internal object? PickupRows=>resources.Pickups;
+    }
+
     public sealed partial class Duel
     {
         [ThreadStatic] private static int pickupHits,pickupSearches;
@@ -246,8 +273,69 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        // RidgeMap owns these short geometry checks. Keep them next to the
+        // recorded occupancy controls while resource rows may outlive a match.
+        private static void ResourceGeometry()
+        {
+            static void Reject(Action read,string parameter)
+            {
+                try { read(); }
+                catch(ArgumentOutOfRangeException e) when(e.ParamName==parameter) { return; }
+                throw new InvalidOperationException("Resource boundary accepted for "+parameter);
+            }
+            var shelf=RidgeMap.Generate(47);
+            var frontier=shelf.WithFrontier(true,true);
+            var wild=frontier.WithWilds();
+            var coast=wild.WithCoast();
+            var flanks=coast.WithFlanks();
+            var full=flanks.WithBights().AtScale();
+            Require(full.SiteTotal==MaxSites && full.DrySites+RidgeCoast.ShoalCount==MaxSites,
+                "Missing full resource boundary");
+            Reject(()=>full.Site(-1),"id");
+            Reject(()=>full.PickupAt(full.SiteTotal,0),"id");
+            Reject(()=>full.Pad(PadCount),"id");
+            Reject(()=>full.PickupAt(0,-1),"slot");
+            Reject(()=>full.PickupAt(full.DrySites-1,SlotCount),"slot");
+            Require(full.PickupAt(full.SiteTotal-1,SlotCount)==full.Coast!.Shoals[^1] &&
+                full.PickupRows==null,"Shoal or invalid read activated dry pickups");
+
+            var cosmetic=full.WithScale(full.Scale.WithFits(
+                new RidgeScaleFit("CU-Base/gun","Elevation","Muzzle",RidgeFitPolicy.Battery,null,null,null)));
+            var deployed=cosmetic.ForDeployment(true).WithPassages(0);
+            Require(full.SharesResources(cosmetic) && full.SharesResources(deployed) &&
+                full.PickupRows==null,"Cold public geometry changed on presentation or deployment");
+            var edge=deployed.PickupAt(0,SlotCount-1);
+            var warm=full.PickupRows;
+            Require(warm!=null && ReferenceEquals(warm,deployed.PickupRows) &&
+                full.PickupAt(0,SlotCount-1)==edge,"Cold deployment lost the shared pickup rows");
+
+            var tray=full.Scale.DryOre(full.Site(0).Type);
+            var resized=full.WithScale(full.Scale.With(new RidgeScaleEdit(tray.Key,
+                width:tray.SourceWidth+tray.SourceWidth/2,depth:tray.Depth+tray.Depth/2)));
+            var legacy=resized.AtScale(false);
+            var smaller=full.WithFrontier(false,false);
+            Require(!resized.SharesResources(full) && resized.PickupRows==null &&
+                !legacy.SharesResources(resized) && !smaller.SharesResources(full),
+                "Changed physical survey kept stale resource geometry");
+            var changed=resized.PickupAt(0,SlotCount-1);
+            Require(changed.X!=edge.X && changed.Y!=edge.Y &&
+                legacy.PickupAt(0,SlotCount-1)!=changed && smaller.SiteTotal<full.SiteTotal,
+                "Scale or district edit did not exercise a changed pickup");
+            Reject(()=>smaller.Site(smaller.SiteTotal),"id");
+            foreach(var map in new[]{RidgeMap.Reference,shelf,frontier,wild,coast,flanks,full,
+                cosmetic,deployed,resized,legacy,smaller})
+            {
+                Require(map.DirectResources(),"Direct and published resource geometry differ");
+                var rows=map.PickupRows;
+                Require(rows!=null && map.DirectResources() && ReferenceEquals(rows,map.PickupRows),
+                    "Warm resource read changed or rebuilt pickup geometry");
+            }
+            Require(ReferenceEquals(full.PickupRows,warm),"A changed survey replaced the original rows");
+        }
+
         internal static void HarvestLaneChecks()
         {
+            ResourceGeometry();
             Scenario.Isolated(()=>new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,
                 freePlacement:false,worldScale:false).CheckPickupChanges());
             Scenario.Isolated(()=>new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,

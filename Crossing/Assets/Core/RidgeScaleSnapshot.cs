@@ -85,7 +85,7 @@ namespace Crossing
         // Conservative centre-query bound. Sites use their sweep and
         // mobile units use either clearance or the convoy turning radius.
         internal int MaximumBodyExtent { get; } = RidgeLayout.Clearance;
-        private readonly int[] turning = new int[(int)Hull.Mover+1];
+        private readonly Lazy<Clearance[]> clearance;
         public IReadOnlyList<RidgeSize> All { get; }
         public IReadOnlyList<RidgeScaleFit> Fits { get; }
         public RidgeCapacityProfile Profile { get; }
@@ -98,6 +98,7 @@ namespace Crossing
             Profile = profile ?? throw new ArgumentNullException(nameof(profile));
             All = Array.AsReadOnly((RidgeSize[])designs.Clone());
             Fits = Array.AsReadOnly((RidgeScaleFit[])fits.Clone());
+            var turning = new int[sweeps.Length];
             int radius=0, beam=0, length=0;
             foreach (var size in All)
             {
@@ -127,8 +128,16 @@ namespace Crossing
             }
             Marine = new RidgeMarine(radius,beam,length);
             // The installed design catalogue reads the default scale while
-            // initializing. Resolve the small symmetric table only after a
-            // caller first requests clearance, and keep it with this scale.
+            // initializing. Bind roles only on first use, without forcing
+            // the pair table for a single hull. Only the factory retains the
+            // raw turns, including those needed for the conservative bound.
+            clearance = new Lazy<Clearance[]>(() =>
+            {
+                var terms = new Clearance[sweeps.Length];
+                for (int i=0; i<terms.Length; ++i)
+                    terms[i] = new Clearance((Hull)i,turning[i],sweeps[i]);
+                return terms;
+            });
             gaps = new Lazy<int[][]>(BuildGaps);
             for (int k=0; k<sweeps.Length; ++k)
             {
@@ -268,32 +277,49 @@ namespace Crossing
             return size.Width > 0 ? size : roles[1,(int)kind];
         }
 
+        private readonly struct Clearance
+        {
+            internal readonly int Radius, Wall, Service;
+            internal readonly bool Large;
+
+            internal Clearance(Hull kind,int turning,int sweep)
+            {
+                Large = RidgeConvoy.Large(kind);
+                Radius = Large ? turning : RidgeLayout.Clearance;
+                Wall = Large || kind == Hull.Lead ? Radius : Math.Max(RidgeLayout.Clearance,sweep+100);
+                Service = Wall + (RidgeSite.Access - RidgeLayout.Clearance);
+            }
+        }
+
         public int Sweep(Hull kind) => sweeps[(int)kind];
-        public int Radius(Hull kind) => RidgeConvoy.Large(kind) ? turning[(int)kind] : RidgeLayout.Clearance;
-        public int Wall(Hull kind) => RidgeConvoy.Large(kind) ? Radius(kind) :
-            kind == Hull.Lead ? RidgeLayout.Clearance : Math.Max(RidgeLayout.Clearance,Sweep(kind)+100);
-        public int Service(Hull kind) => Wall(kind) + (RidgeSite.Access - RidgeLayout.Clearance);
+        // Only Radius accepts unknown hulls as ordinary bodies.
+        public int Radius(Hull kind) => kind <= RidgeDesigns.Last ? clearance.Value[(int)kind].Radius : RidgeLayout.Clearance;
+        public int Wall(Hull kind) => clearance.Value[(int)kind].Wall;
+        public int Service(Hull kind) => clearance.Value[(int)kind].Service;
         public int Gap(Hull a,Hull b) => gaps.Value[(int)a][(int)b];
 
         private int[][] BuildGaps()
         {
-            var table=new int[sweeps.Length][];
+            var terms=clearance.Value;
+            var table=new int[terms.Length][];
             for(int i=0;i<table.Length;i++)
             {
                 table[i]=new int[table.Length];
                 for(int j=0;j<=i;j++)
-                    table[i][j]=table[j][i]=ResolveGap((Hull)i,(Hull)j);
+                    table[i][j]=table[j][i]=ResolveGap((Hull)i,(Hull)j,terms);
             }
             return table;
         }
 
-        private int ResolveGap(Hull a,Hull b)
+        private int ResolveGap(Hull a,Hull b,Clearance[] terms)
         {
             if (RidgeStats.Marine(a) && RidgeStats.Marine(b)) return Marine.Separation;
-            bool large = RidgeConvoy.Large(a) || RidgeConvoy.Large(b);
-            int minimum = large ? Radius(a)+Radius(b) : Duel.Gap(a,b,this);
+            var left = terms[(int)a];
+            var right = terms[(int)b];
+            bool large = left.Large || right.Large;
+            int minimum = large ? left.Radius+right.Radius : Duel.Gap(a,b,this);
             if (RidgeStats.Marine(a) || RidgeStats.Marine(b)) return minimum;
-            if (large) return Math.Max(minimum,Wall(a)+Wall(b));
+            if (large) return Math.Max(minimum,left.Wall+right.Wall);
             if (a == Hull.Lead && b == Hull.Lead) return minimum;
             return Math.Max(minimum,Sweep(a)+Sweep(b)+100);
         }

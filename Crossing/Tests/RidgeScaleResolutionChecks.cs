@@ -49,6 +49,7 @@ namespace Crossing
                 Require(back.PhysicalRevision == basis.PhysicalRevision && back.All.SequenceEqual(basis.All) &&
                     basis.Get(d.Key).Equals(d), "Reset did not restore source " + d.Key);
             }
+            ScaleClearance(basis);
             ScaleBoundary(basis);
             ScaleInputs(basis);
             ScaleAdmission(basis);
@@ -56,6 +57,95 @@ namespace Crossing
             Scenario.Isolated(BoundedSeatReports);
             FormationDestinations();
             Console.WriteLine($"PASS {basis.All.Count} scale keys, all faction roles, paired pads, Heavy bounds and isolated admission");
+        }
+
+        // SCALE owns this in-memory oracle for stale per-snapshot terms.
+        // Revisit the equations when clearance policy or hull roles change.
+        private static void ScaleClearance(RidgeScaleSnapshot basis)
+        {
+            foreach (bool catalogueFirst in new[]{false,true})
+                WithColdRules("cold clearance",assembly=>
+                {
+                    var probe=assembly.GetType(typeof(DuelChecks).FullName!,true)!
+                        .GetMethod(nameof(ColdClearance),System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!
+                        .CreateDelegate<Action<bool>>();
+                    probe(catalogueFirst);
+                });
+
+            var edits=new[]{new RidgeScaleEdit("FS-Mover",1,1),new RidgeScaleEdit("CU-Heavy",width:4000),
+                new RidgeScaleEdit("CU-Lead",depth:5000),new RidgeScaleEdit("FS-Ferry",depth:30000)};
+            var edited=basis.With(edits);
+            var reset=edited.With(edits.Select(e=>basis.Get(e.Key)).Select(d=>new RidgeScaleEdit(d.Key,d.Width,d.Depth)).ToArray());
+            CheckClearance(basis);
+            CheckClearance(edited);
+            CheckClearance(reset);
+            CheckClearance(basis);
+            // Deliberately read a warm parent in place of the edited convoy.
+            Require(!MatchesClearance(basis,Hull.Mover,DirectClearance(edited,Hull.Mover)),
+                "Clearance oracle accepted a stale mover");
+
+            static void Reject(Func<int> read)
+            {
+                try { _=read(); }
+                catch (IndexOutOfRangeException) { return; }
+                throw new InvalidOperationException("Unknown hull received installed clearance");
+            }
+            foreach (var bad in new[]{(Hull)(RidgeDesigns.Last+1),(Hull)byte.MaxValue})
+            {
+                Require(edited.Radius(bad)==RidgeLayout.Clearance,"Unknown radius changed");
+                Reject(()=>edited.Wall(bad));
+                Reject(()=>edited.Service(bad));
+                Reject(()=>edited.Gap(bad,Hull.Mover));
+                Reject(()=>edited.Gap(Hull.Mover,bad));
+            }
+        }
+
+        private static void ColdClearance(bool catalogueFirst)
+        {
+            if (catalogueFirst) _=RidgeDesigns.Get(Hull.Mover);
+            _=RidgeScale.Service(Hull.Mover);
+            CheckClearance(RidgeScale.Default);
+        }
+
+        private static (bool Large,int Sweep,int Radius,int Wall) DirectClearance(RidgeScaleSnapshot scale,Hull kind)
+        {
+            var designs=scale.All.Where(d=>d.Kind==kind && d.Faction.HasValue);
+            int sweep=designs.Max(d=>RidgeScale.Sweep(d));
+            bool large=RidgeDesigns.Added(kind) && RidgeStats.Speed(kind)>0;
+            var body=designs.First();
+            int radius=large ? RidgeConvoy.TurningRadius(body.Width,body.Depth) : RidgeLayout.Clearance;
+            int wall=large ? radius : kind==Hull.Lead ? RidgeLayout.Clearance : Math.Max(RidgeLayout.Clearance,sweep+100);
+            return (large,sweep,radius,wall);
+        }
+
+        private static bool MatchesClearance(RidgeScaleSnapshot scale,Hull kind,(bool Large,int Sweep,int Radius,int Wall) expected) =>
+            scale.Radius(kind)==expected.Radius && scale.Wall(kind)==expected.Wall &&
+            scale.Service(kind)==expected.Wall+RidgeSite.Access-RidgeLayout.Clearance;
+
+        private static void CheckClearance(RidgeScaleSnapshot scale)
+        {
+            var kinds=Enum.GetValues<Hull>();
+            var direct=kinds.ToDictionary(k=>k,k=>DirectClearance(scale,k));
+            foreach (var a in kinds)
+            {
+                var left=direct[a];
+                Require(MatchesClearance(scale,a,left),$"Wrong radius, wall or service for {a}");
+                foreach (var b in kinds)
+                {
+                    var right=direct[b];
+                    bool large=left.Large || right.Large;
+                    int gap=large ? left.Radius+right.Radius : Duel.Gap(a,b);
+                    if (RidgeStats.Marine(a) && RidgeStats.Marine(b)) gap=scale.Marine.Separation;
+                    else if (!RidgeStats.Marine(a) && !RidgeStats.Marine(b) && (a!=Hull.Lead || b!=Hull.Lead))
+                        gap=Math.Max(gap,large ? left.Wall+right.Wall : left.Sweep+right.Sweep+100);
+                    Require(scale.Gap(a,b)==gap,$"Wrong clearance for {a}/{b}");
+                }
+            }
+            long before=GC.GetAllocatedBytesForCurrentThread();
+            foreach (var kind in kinds)
+                if (!MatchesClearance(scale,kind,direct[kind]) || scale.Gap(kind,kind)<=0)
+                    throw new InvalidOperationException("Warm clearance changed");
+            Require(GC.GetAllocatedBytesForCurrentThread()==before,"Warm clearance allocated");
         }
 
         private static void ScaleBoundary(RidgeScaleSnapshot basis)

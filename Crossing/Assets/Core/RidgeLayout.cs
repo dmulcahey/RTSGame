@@ -207,11 +207,11 @@ namespace Crossing
         private int? sourceSeed;
         internal int? SourceSeed => Survey.sourceSeed;
         private RidgeMap Revised(int[] values, bool? worldScale = null, RidgeScaleSnapshot? scale = null) =>
-            new RidgeMap(values,worldScale??WorldScale,scale??Scale,scale==null ? null : Survey) {
+            new RidgeMap(values,worldScale??WorldScale,scale??Scale,Survey,shareGround:scale!=null) {
                 sourceSeed = SourceSeed, restoreCoast = Survey.restoreCoast };
 
         // A caller may reuse its original survey across fixtures. Start with
-        // separate terrain caches even when the design revision is unchanged.
+        // separate terrain caches but retain unchanged public resource rows.
         internal RidgeMap ForDeployment(bool worldScale) =>
             Revised(plan,worldScale || WorldScale).WithSites(Array.Empty<RidgeSite>());
 
@@ -340,7 +340,8 @@ namespace Crossing
         }
 
         public RidgeMap(int[] parameters, bool worldScale = false) : this(parameters, worldScale, RidgeScale.Default) { }
-        private RidgeMap(int[] parameters, bool worldScale, RidgeScaleSnapshot scale,RidgeMap? prior=null)
+        private RidgeMap(int[] parameters, bool worldScale, RidgeScaleSnapshot scale,
+            RidgeMap? prior=null,bool shareGround=false)
         {
             Scale = scale;
             WorldScale = worldScale;
@@ -353,6 +354,16 @@ namespace Crossing
                 throw new ArgumentException(nameof(parameters));
             plan = (int[])parameters.Clone();
             Fingerprint=GeometryHash();
+            if(!SameSurvey(prior)) prior=null;
+            // Coast contours read the candidate pads. Woods reserve the
+            // resulting seams. Both precede the first footprint assembly.
+            if(prior!=null) pads=prior.pads;
+            else
+            {
+                pads=new (int,int)[PadCount];
+                for(int i=0;i<pads.Length;i++) pads[i]=SurveyPad(i);
+            }
+            resources=prior?.resources ?? new SurveyResources(this);
             woodland=new (int,int,int,int)[RidgeFeature.Limit];
             GroveCount=SurveyWoods();
             woodOrder=WoodOrder();
@@ -361,7 +372,7 @@ namespace Crossing
                 var p=woodland[id];
                 return (p.X-p.Width,p.Y-p.Depth,p.X+p.Width,p.Y+p.Depth);
             }));
-            ground=prior!=null && SameSurvey(prior) ? prior.ground : new SurveyGround(this);
+            ground=shareGround && prior!=null ? prior.ground : new SurveyGround(this);
             terrain=ground.Boxes;
             footprints = Footprints(0);
             OpenMask = OriginalPassages;
@@ -377,6 +388,8 @@ namespace Crossing
             Scale=survey.Scale;
             WorldScale=survey.WorldScale;
             plan=survey.plan;
+            pads=survey.pads;
+            resources=survey.resources;
             woodland=survey.woodland;
             GroveCount=survey.GroveCount;
             woodOrder=survey.woodOrder;
@@ -491,9 +504,14 @@ namespace Crossing
         private int OreOffset(int seat) => ((D(seat,11) & 1) == 0 ? 4000 : -4000);
         public (int X,int Y) Reserve(int seat) => Facing(seat, Forward(seat)+OreOffset(seat),31000 + D(seat,7)*350);
         public (int X,int Y) Rare(int seat) => Facing(seat, Forward(seat)-OreOffset(seat),31000 + D(seat,7)*350);
+        private readonly (int X,int Y)[] pads;
         public (int X,int Y) Pad(int id)
         {
-            if ((uint)id >= PadCount) throw new ArgumentOutOfRangeException(nameof(id));
+            if ((uint)id >= pads.Length) throw new ArgumentOutOfRangeException(nameof(id));
+            return pads[id];
+        }
+        private (int X,int Y) SurveyPad(int id)
+        {
             int seat = Owner(id);
             if (id >= 12 || id == Yard(seat) + 2)
             {
@@ -524,9 +542,29 @@ namespace Crossing
             var receiver=Pad(ore.Type<=2 ? ore.Seat*3+1 : Yard(ore.Seat));
             return Math.Abs(ore.X-OriginX)>Math.Abs(receiver.X-OriginX);
         }
+        // Only public millimetre geometry belongs here. Stocks, visibility,
+        // active sources and lane claims are evaluated by the current match.
+        private readonly SurveyResources resources;
+        private sealed class SurveyResources
+        {
+            internal readonly (int Seat,int Type,int X,int Y)[] Sites;
+            internal readonly int Dry;
+            internal (int X,int Y)[]? Pickups;
+
+            internal SurveyResources(RidgeMap map)
+            {
+                Dry=map.DrySites;
+                Sites=new (int,int,int,int)[map.SiteTotal];
+                for(int i=0;i<Sites.Length;i++) Sites[i]=map.SurveySite(i);
+            }
+        }
         public (int Seat,int Type,int X,int Y) Site(int id)
         {
-            if ((uint)id>=SiteTotal) throw new ArgumentOutOfRangeException(nameof(id));
+            if ((uint)id>=resources.Sites.Length) throw new ArgumentOutOfRangeException(nameof(id));
+            return resources.Sites[id];
+        }
+        private (int Seat,int Type,int X,int Y) SurveySite(int id)
+        {
             if(id>=SiteCount) return NorthernSite(id);
             var p = SitePoint(id);
             return (id<6 ? id/3 : id<10 ? (id-6)/2 : id%2, id<6 ? id%3 : id<10 ? 3+id%2 : 0,p.X,p.Y);
@@ -549,7 +587,22 @@ namespace Crossing
         public (int X,int Y) PickupAt(int node, int slot)
         {
             var p=Site(node);
-            if(WetNode(node)) return (p.X,p.Y);
+            // Shoals have a single point and ignore the requested slot.
+            if(node>=resources.Dry) return (p.X,p.Y);
+            if((uint)slot>=SlotCount) throw new ArgumentOutOfRangeException(nameof(slot));
+            var rows=System.Threading.Volatile.Read(ref resources.Pickups) ?? BuildPickups();
+            return rows[node*SlotCount+slot];
+        }
+        private (int X,int Y)[] BuildPickups()
+        {
+            var rows=new (int,int)[resources.Dry*SlotCount];
+            for(int node=0;node<resources.Dry;node++)
+                for(int slot=0;slot<SlotCount;slot++)
+                    rows[node*SlotCount+slot]=SurveyPickup(resources.Sites[node],slot);
+            return PublishGeometry(ref resources.Pickups,rows);
+        }
+        private (int X,int Y) SurveyPickup((int Seat,int Type,int X,int Y) p,int slot)
+        {
             int seat=p.Seat,type=p.Type;
             int lateral=Lane(seat,slot,type!=0);
             int depth=NodeHalfZ+RidgeSite.Access;
