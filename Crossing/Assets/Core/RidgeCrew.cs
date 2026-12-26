@@ -14,6 +14,11 @@ namespace Crossing
 
         public static int Complement(Hull kind) => kind == Hull.Lead ? 1 : RidgeStats.Mobile(kind) ? Size : 0;
 
+        internal static CrewInfo Initial(int lineage,int size,int rank) => new CrewInfo
+        {
+            Lineage=lineage, Members=size, Originals=size, Rank=rank, Honours=rank
+        };
+
         public string Name(Side side) => Lineage == 0 ? "" :
             (side == Side.Custodians ? "CU-" : "FS-") + Lineage.ToString("D3", CultureInfo.InvariantCulture);
     }
@@ -55,11 +60,7 @@ namespace Crossing
         {
             int size = CrewInfo.Complement(u.Kind);
             if (size == 0) return default;
-            return u.Crew?.Info ?? new CrewInfo
-            {
-                Lineage = u.Id, Members = size, Originals = size,
-                Rank = u.Veteran, Honours = u.Veteran
-            };
+            return u.Crew?.Info ?? CrewInfo.Initial(u.Id,size,u.Veteran);
         }
 
         private static CrewRecord Roster(Unit u) =>

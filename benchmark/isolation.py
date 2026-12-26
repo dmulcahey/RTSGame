@@ -421,7 +421,10 @@ def _finish(state, job, elapsed, result, scenario=None):
         if batch[1] >= 4:
             rate = 60 * batch[1] / max(.001, now - batch[0])
             commands.sort()
-            comparable = len(commands) == batch[1] and commands == history.get('baseline_commands')
+            # Anonymous completions count toward throughput. An empty name
+            # cannot establish equal work, even in two otherwise equal mixes.
+            comparable = (len(commands) == batch[1] and all(commands)
+                          and commands == history.get('baseline_commands'))
             if comparable and rate < .75 * history.get('baseline', rate):
                 history['reduction'] = min(4, history.get('reduction', 0) + 1)
             elif history.get('reduction'):
@@ -633,10 +636,24 @@ def producers(workload):
             receipt['result'] = outcome.get('result', 0)
 
 
-def _workspace(project, job, receipt):
+def _workspace(project, job, receipt, pending=None):
     if job.get('trial'):
         return nullcontext()
-    return _lifecycle().consumer(Path(project or ROOT), job['resource'], receipt)
+    consumer = pending.retry if pending else _lifecycle().consumer
+    return consumer(Path(project or ROOT), job['resource'], receipt)
+
+
+def _same_project(project, job):
+    if 'project' in job and _project(project) != job['project']:
+        raise SystemExit('Isolation project replaced while queued')
+
+
+def _remaining(receipt, started, wait):
+    now = time.monotonic()
+    left = started + wait - now
+    if left <= 0:
+        raise SystemExit(f'{receipt["resource"]} wait expired after {now - started:.3f}s ({receipt["reason"]}).')
+    return left
 
 
 @contextmanager
@@ -648,15 +665,48 @@ def _slot(resource, wait, project, trial=None, experiment=None):
     receipt = dict(resource=resource, result=1, limit=job['limit'], workers=job['workers'],
                    queue_s=0, run_s=0, started_s=None, ended_s=None, per_min=None, pressure=None, reason='waiting')
     saved = {key: os.getenv(key) for key in ('MERIDIAN_OWNER', 'MERIDIAN_TICKET', 'MERIDIAN_JOB_WORKERS')}
-    begin = pin = None
+    started = begin = pin = None
     enrolled = False
     # Attach before queueing. Release after the child group, gate and descriptor,
     # outside both the queue and execution clocks.
-    with _workspace(project, job, receipt), _open() as lease:
-        started = time.monotonic()
+    with ExitStack() as stack:
         try:
+            # No queue row, scheduler lock or reader pin while waiting on
+            # another reservation. Back off between full registry scans.
+            pending = None
+            disk_wait = 0
+            delay = .2
+            while True:
+                try:
+                    stack.enter_context(_workspace(project, job, receipt, pending))
+                    break
+                except _lifecycle().ReservationOverlap as overlap:
+                    blocked = time.monotonic()
+                    if not wait or resource not in INITIAL:
+                        raise
+                    needs_wait = overlap.wait_needed()
+                    if pending is None:
+                        pending = overlap.with_traceback(None)
+                        started = blocked
+                        receipt['reason'] = str(overlap)
+                if needs_wait:
+                    _same_project(project, job)
+                    time.sleep(min(delay, _remaining(receipt, started, wait)))
+                    delay = min(delay * 2, 4)
+                _same_project(project, job)
+                disk_wait = wait - _remaining(receipt, started, wait)
+            if pending:
+                _same_project(project, job)
+            lease = stack.enter_context(_open())
+            # Successful attachment and descriptor setup remain outside both
+            # clocks. Only the time blocked by storage consumes queue time.
+            started = time.monotonic() - disk_wait
+            contended = pending is not None
             while True:
                 with _registry() as state:
+                    # A wakeup or registry lock can consume the entire remainder.
+                    if contended:
+                        _remaining(receipt, started, wait)
                     if pin is None:
                         pin = tempfile.NamedTemporaryFile(dir=_directory(), prefix='lease-', delete=False)
                         fcntl.flock(pin, fcntl.LOCK_EX)
@@ -672,12 +722,13 @@ def _slot(resource, wait, project, trial=None, experiment=None):
                 if not reason:
                     break
                 receipt['reason'] = reason
-                left = started + wait - time.monotonic()
-                if left <= 0:
-                    raise SystemExit(f'{resource} wait expired after {receipt["queue_s"]:.3f}s ({reason}).')
-                time.sleep(min(.20, left))
-            if 'project' in job and _project(project) != job['project']:
-                raise SystemExit('Isolation project replaced while queued')
+                contended = resource in INITIAL and not trial
+                time.sleep(min(.20, _remaining(receipt, started, wait)))
+            _same_project(project, job)
+            # A successful sensor pass can itself be late. Unwind the lease
+            # before publishing credentials or starting the command clock.
+            if contended:
+                _remaining(receipt, started, wait)
             begin = time.monotonic()
             receipt.update(reason='admitted', result=0, started_s=begin)
             os.environ.update(MERIDIAN_OWNER=str(job['pid']), MERIDIAN_TICKET=job['ticket'])
@@ -701,7 +752,7 @@ def _slot(resource, wait, project, trial=None, experiment=None):
                         os.environ.pop(key, None)
                     else:
                         os.environ[key] = value
-            else:
+            elif started is not None:
                 receipt['queue_s'] = round(time.monotonic() - started, 4)
             if pin is not None:
                 try:
@@ -718,7 +769,8 @@ def _slot(resource, wait, project, trial=None, experiment=None):
                         Path(pin.name).unlink(missing_ok=True)
                 finally:
                     pin.close()
-            print('MERIDIAN_JOB ' + json.dumps(receipt, separators=(',', ':')), file=sys.stderr)
+            if started is not None:
+                print('MERIDIAN_JOB ' + json.dumps(receipt, separators=(',', ':')), file=sys.stderr)
 
 
 @contextmanager
@@ -790,8 +842,12 @@ def _terminate(group, process=None):
         process.wait()
 
 
-def _watch(group):
+def _watch(process):
     """An EOF guard holds the pinned files if SIGKILL bypasses Python cleanup."""
+    # Popen exposes only the parent's ends of pipes it created. An inherited
+    # stdin writer would keep a helper waiting for EOF after communicate().
+    pipes = tuple(stream.fileno() for stream in (process.stdin, process.stdout, process.stderr)
+                  if stream is not None)
     reader, writer = os.pipe()
     try:
         child = os.fork()
@@ -802,11 +858,13 @@ def _watch(group):
     if not child:
         try:
             os.close(writer)
+            for fd in pipes:
+                os.close(fd)
             os.setsid()
             for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
                 signal.signal(sig, signal.SIG_IGN)
             if not os.read(reader, 1):
-                _terminate(group)
+                _terminate(process.pid)
         finally:
             os._exit(0)
     os.close(reader)
@@ -825,7 +883,7 @@ def process(argv, **options):
     child = subprocess.Popen(argv, start_new_session=True, **options)
     guard = None
     try:
-        guard = _watch(child.pid)
+        guard = _watch(child)
         if threading.current_thread() is threading.main_thread():
             for sig in (signal.SIGTERM, signal.SIGHUP):
                 previous[sig] = signal.signal(sig, interrupted)

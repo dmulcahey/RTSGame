@@ -32,6 +32,12 @@ namespace Crossing
         internal object? PickupRows=>resources.Pickups;
     }
 
+    internal readonly partial struct RidgeHarvestFacts
+    {
+        [ThreadStatic] internal static int StandVisits;
+        partial void StandVisited() => StandVisits++;
+    }
+
     public sealed partial class Duel
     {
         [ThreadStatic] private static int pickupHits,pickupSearches;
@@ -39,6 +45,124 @@ namespace Crossing
         {
             if(reused) pickupHits++;
             else pickupSearches++;
+        }
+
+        [ThreadStatic] private static int standRows,sourceRows;
+        partial void CountSupplyRows(int stands,int sources)
+        {
+            standRows+=stands;
+            sourceRows+=sources;
+        }
+
+        internal void BeginSupplyChecks(bool scan)
+        {
+            UseCandidateScans(scan,false);
+            standRows=sourceRows=0;
+        }
+
+        internal (int Receivers,int Stands) SupplyWork => (sourceRows,standRows);
+
+        // The focused large roster is staged. Exercise the live quotation,
+        // including a carrier lookup. No contact from another owner may leak.
+        internal void CheckSupplyVolume()
+        {
+            units.Clear();
+            var p=layout.PickupAt(HomeNode(homePads[0]),0);
+            var home=RidgeAdd(0,Hull.Base,p);
+            var carrier=RidgeAdd(0,Hull.Thimble,p);
+            var rival=RidgeAdd(1,Hull.Thimble,p);
+            while(units.Count<CandidateGrid.MinRoster) RidgeAdd(0,Hull.Worker,p);
+            var team=units.ForSeat(0);
+            int rows=team.Actors.Count;
+            foreach(bool scan in new[]{true,false})
+            {
+                BeginSupplyChecks(scan);
+                var facts=HarvestFacts(0,carrier:carrier.Id);
+                if(facts.Count!=1 || !facts.Receiver(0,out var receiver) || receiver.Id!=home.Id ||
+                    facts.Carrier(carrier.Id)?.Id!=carrier.Id || HarvestFacts(0,carrier:rival.Id).Carrier(rival.Id)!=null)
+                    throw new InvalidOperationException("Supplier ownership or seat order changed");
+                Console.WriteLine($"SUPPLY scan={scan} actors={rows} standRows={standRows}");
+                if(standRows!=2*(scan ? rows : 1))
+                    throw new InvalidOperationException("A sparse delivery quote visited unrelated actors");
+            }
+
+            // A hidden target reserves the reported position. A deliberately
+            // lost member must produce a different answer on the same tick.
+            var actors=team.Actors.Where(u=>u.Kind==Hull.Worker).ToArray();
+            var worker=actors[0];
+            var mover=HarvestContact(carrier);
+            int gap=Gap(worker,carrier);
+            worker.X=worker.MapX+4*gap;
+            worker.TargetX=worker.MapX+4*gap;
+            bool Reported() => HarvestFacts(0).Taken(mover,null,worker.MapX,worker.MapY);
+            bool Actual() => HarvestFacts(0).Taken(mover,null,worker.TargetX,worker.TargetY);
+            if(Reported() || !Actual()) throw new InvalidOperationException("Wrong initial stand");
+            worker.RepairId=int.MaxValue;
+            if(!Reported() || Actual()) throw new InvalidOperationException("Unreported repair endpoint");
+            team.Sensitive.Clear();
+            if(Reported()) throw new InvalidOperationException("Missing-claim control went undetected");
+            team.Sensitive.Add(worker);
+            worker.State=Work.Salvage;
+            worker.RepairId=-1;
+            if(!Reported() || Actual()) throw new InvalidOperationException("Salvage claim lost on repair release");
+            worker.State=Work.Idle;
+            if(Reported() || !Actual()) throw new InvalidOperationException("Salvage cancellation kept a hidden claim");
+
+            // Dense claim motion and bulk release. Repeated ordinary target
+            // changes must not enumerate the team or resurrect a released row.
+            foreach(var u in actors) u.State=Work.Salvage;
+            BeginSupplyChecks(false);
+            if(HarvestFacts(0).Count!=actors.Length+1 || standRows!=actors.Length+1)
+                throw new InvalidOperationException("Dense claim list skipped a row");
+            for(int i=0;i<actors.Length-1;i++) actors[i].State=Work.Idle;
+            int changes=team.DestinationRefreshes;
+            foreach(var u in actors)
+            {
+                u.X++;
+                u.TargetY++;
+                if(u!=actors[^1]) u.State=Work.Move;
+            }
+            if(team.DestinationRefreshes!=changes)
+                throw new InvalidOperationException("Ordinary movement invalidated unrelated claims");
+            BeginSupplyChecks(false);
+            if(HarvestFacts(0).Count!=2 || standRows!=2 || team.Sensitive.Single()!=actors[^1])
+                throw new InvalidOperationException("Bulk cancellation left a stale or sparse claim list");
+            var last=actors[^1];
+            var held=HarvestFacts(0,carrier:carrier.Id);
+            home.BuildTicks=1;
+            if(HarvestFacts(0).Count!=1) throw new InvalidOperationException("Foundation accepted a load");
+            home.BuildTicks=0;
+            if(HarvestFacts(0).Count!=2) throw new InvalidOperationException("Newly commissioned receiver missed");
+            int slot=last.Key.Slot;
+            last.Health=0;
+            if(units.RetireDead()!=1 || RidgeAdd(1,Hull.Worker,p).Key.Slot!=slot ||
+                HarvestFacts(0).Count!=1 || HarvestFacts(1).Count!=0)
+                throw new InvalidOperationException("Replacement inherited a hidden destination");
+            if(!units.Remove(home) || !units.Remove(carrier) ||
+                HarvestFacts(0,carrier:carrier.Id).Carrier(carrier.Id)!=null || HarvestFacts(0).Count!=0 ||
+                held.Carrier(carrier.Id)?.Id!=carrier.Id || !held.Receiver(0,out var previous) || previous.Id!=home.Id)
+                throw new InvalidOperationException("Detached actor crossed a quote boundary");
+            units.Add(home);
+            units.Add(carrier);
+            if(!HarvestFacts(0).Receiver(0,out var current) || current.Id!=home.Id)
+                throw new InvalidOperationException("Reattached receiver was lost");
+
+            // Staged dense yard. One probe per available face exposes any
+            // quadratic return to testing stationary sites for mobile claims.
+            for(int i=1;i<RidgeSite.Faces;i++) RidgeAdd(0,Hull.Depot,p);
+            foreach(bool scan in new[]{true,false})
+            {
+                BeginSupplyChecks(scan);
+                var facts=HarvestFacts(0);
+                RidgeHarvestFacts.StandVisits=0;
+                for(int i=0;i<facts.Count;i++)
+                    if(facts.Taken(mover,null,p.X+2*gap,p.Y))
+                        throw new InvalidOperationException("Stationary producer reserved an empty stand");
+                int visits=RidgeHarvestFacts.StandVisits;
+                if(facts.Count!=RidgeSite.Faces || visits!=(scan ? facts.Count*facts.Count : 0))
+                    throw new InvalidOperationException("Repeated stationary-stand scan");
+                Console.WriteLine($"SUPPLY dense scan={scan} producers={facts.Count} visits={visits}");
+            }
         }
 
         internal void CheckPickupChanges()
@@ -336,9 +460,83 @@ namespace Crossing
             Require(ReferenceEquals(full.PickupRows,warm),"A changed survey replaced the original rows");
         }
 
+        // The two-seat opening is production play. Reuse the ready cut,
+        // compare the old site scan to the new selection, and check actual
+        // payment against the amount removed from the home deposit.
+        private static void RecordedSupply()
+        {
+            var game=IndustrialStart(1,Side.FarShore);
+            using var setup=Scenario.Record(game,seed:IndustrialSeed);
+            IndustrialReady(game,0,false);
+            for(int seat=0;seat<game.SeatCount;seat++)
+                Order(game,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+            Order(game,1,Maneuver.Train,Own(game,1,Hull.Base).Id,(int)Hull.Thimble);
+            Until(game,game.Config.Duration(Hull.Thimble)+Duel.Rate,
+                ()=>game.View(1).Units.Any(c=>c.Seat==1 && c.Kind==Hull.Thimble),"Missing trained Thimble");
+            int rig=Own(game,1,Hull.Thimble).Id;
+            var ready=setup.Capture();
+            ready.Verify();
+            byte[] Delivery(bool scan,out (int Receivers,int Stands) visited)
+            {
+                var branch=ready.Fork(game.Tick,ready.InputCount);
+                using var recording=Scenario.Record(branch,Duel.Rate,1);
+                var initial=branch.View(0);
+                int worker=RidgeHomestead.OpeningId(0,1),node=HomeNode(initial.HomePad);
+                branch.BeginSupplyChecks(scan);
+                Order(branch,0,Maneuver.Gather,worker,node);
+                Until(branch,20*Duel.Rate,()=>branch.View(0).Delivered>initial.Delivered,"Missing home delivery");
+                var final=branch.View(0);
+                int paid=final.Delivered-initial.Delivered;
+                int mined=initial.Remaining[node]-final.Remaining[node];
+                int released=initial.HomeWorks.Rack-final.HomeWorks.Rack;
+                Require(mined==branch.Config.Load(false) && paid==mined+released &&
+                    final.Stock-initial.Stock==paid && Actor(branch,0,worker).Cargo==0,
+                    "The recorded home delivery changed stock, cargo or extraction");
+                Order(branch,0,Maneuver.Stop,worker);
+                var east=branch.View(1);
+                int seam=HomeNode(east.HomePad);
+                Order(branch,1,Maneuver.Gather,rig,seam);
+                Until(branch,60*Duel.Rate,()=>branch.View(1).Delivered>east.Delivered,"Missing industrial delivery");
+                var delivered=branch.View(1);
+                int received=delivered.Delivered-east.Delivered;
+                Require(received>0 && delivered.Stock-east.Stock==received &&
+                    east.Remaining[seam]-delivered.Remaining[seam]==received && Actor(branch,1,rig).Cargo==0,
+                    "The Thimble credited an incorrect delivery");
+                visited=branch.SupplyWork;
+                CapacityReplay(recording,branch);
+                return recording.Capture().Encode();
+            }
+            var control=Delivery(true,out var full);
+            var indexed=Delivery(false,out var scoped);
+            Console.WriteLine($"SUPPLY receivers/stands scan={full} indexed={scoped}");
+            Require(control.SequenceEqual(indexed) && scoped.Receivers>0 && scoped.Receivers<full.Receivers &&
+                scoped.Stands>0 && scoped.Stands<full.Stands,
+                "The producer selection changed recorded orders or retained the all-seat scan");
+        }
+
+        // Staged competition at a single yard covers manual and automatic
+        // orders, cancellation, paid stores and same-poll reassignment.
+        private static void SupplyCompetition()
+        {
+            var opening=Match();
+            var checkpoint=opening.SaveState();
+            byte[] Dispatch(bool scan)
+            {
+                var match=Duel.RestoreState(checkpoint,opening.Scale);
+                match.BeginSupplyChecks(scan);
+                match.ServiceCompetition(0,true);
+                Require(match.SupplyWork.Receivers>0,"No ammunition source was checked");
+                return match.SaveState();
+            }
+            Require(Dispatch(true).SequenceEqual(Dispatch(false)),"Changed ammunition dispatch after cancellation");
+        }
+
         internal static void HarvestLaneChecks()
         {
             ResourceGeometry();
+            Scenario.Isolated(SupplyCompetition);
+            RecordedSupply();
+            Scenario.Isolated(()=>CapacityGame(solo:false).CheckSupplyVolume());
             Scenario.Isolated(()=>new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,
                 freePlacement:false,worldScale:false).CheckPickupChanges());
             Scenario.Isolated(()=>new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,

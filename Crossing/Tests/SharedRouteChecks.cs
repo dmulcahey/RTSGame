@@ -830,6 +830,14 @@ namespace Crossing
             internal ReadOnlySpan<uint> SelectionWords=>selection.Span;
         }
 
+        [ThreadStatic] internal static long FlowVisits,FlowBounds,FlowSettled,FlowRelaxed;
+        static partial void FlowBuilt(FlowWork work)
+        {
+            FlowVisits+=work.Visits;
+            FlowBounds+=work.Bounds;
+            FlowSettled+=work.Settled;
+            FlowRelaxed+=work.Relaxed;
+        }
         [ThreadStatic] internal static long ForwardRows;
         static partial void ForwardScans(int scans)=>ForwardRows+=scans;
         [ThreadStatic] internal static int RouteCopies,RouteBuilds,RouteUses;
@@ -889,6 +897,9 @@ internal static class SharedRouteChecks
         var map=RidgeMap.Reference.AtScale().WithSites(Array.Empty<RidgeSite>());
         try
         {
+            Scenario.Isolated(()=>GuideEligibility(map));
+            Scenario.Isolated(()=>ForeignDirectory(map));
+            Scenario.Isolated(PricedExits);
             Batches(map);
             Sectors(map);
             Scenario.Isolated(TileCorridors);
@@ -930,6 +941,96 @@ internal static class SharedRouteChecks
             actual?.Clear();
         }
         return (cut-start,Battlefield.ForwardRows-cut);
+    }
+
+    // A frozen group already has a matching goal before eligibility is
+    // known. A small graph or extreme start must not arm an unused field,
+    // charge it with unrelated work, or remember the ineligible path.
+    private static void GuideEligibility(RidgeMap map)
+    {
+        var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+        var box=(X-20,-20,X+20,20);
+        const int tx=X+100,ty=0;
+        // Deliberately repeat the same obstacle to cross the graph gate
+        // without changing the exact route. One box yields four turns.
+        int boxes=Battlefield.SmallGraph/4;
+        bool Lane(int repeats,bool eligible)
+        {
+            var walls=Enumerable.Repeat(box,repeats).ToArray();
+            var layer=new RidgeMap.ClearanceLayer(map,-1,0,0,walls);
+            using var held=new Battlefield.RouteStorage.Lease(game.Navigation);
+            var lane=new Duel.RouteBatch.Lane();
+            var graph=Battlefield.MarchGraph(game,map,layer,tx,ty,lane)!;
+            Require((graph.Prepared>Battlefield.SmallGraph)==eligible,"Missing graph threshold control");
+            lane.Bind(game,graph);
+            lane.BeginGroup();
+            lane.Goal.Reset(tx,ty,default);
+            lane.Field.Reset();
+            Battlefield.ColdRoutes();
+            for(int i=0;i<2;i++)
+            {
+                var path=Battlefield.Route(X-100-i,0,tx,ty,null,map,walls,halfX:0,halfY:0,
+                    index:layer.Index,batch:lane,land:layer);
+                Require(path!=null && path.Count>1 && path.Peek()==(X-28,-28),"Frozen fork lost its exact turns");
+            }
+            return lane.Forward>0 && lane.Field.Integrated==eligible &&
+                Battlefield.SectorBuilds==(eligible ? 1 : 0) && (lane.Goal.Scans>0)==eligible;
+        }
+        bool small=Lane(boxes-1,false),large=Lane(boxes,true);
+
+        var repeated=Enumerable.Repeat(box,boxes).ToArray();
+        Path? Travel(double x)=>Battlefield.Route(x,0,tx,ty,null,map,repeated,halfX:0,halfY:0);
+        Battlefield.ColdRoutes();
+        for(int i=0;i<64;i++) Travel(X-100-i);
+        Require(Battlefield.RouteBuilds==1 && Battlefield.RouteUses>1,"Missing warm eligible fork");
+        int uses=Battlefield.RouteUses,copies=Battlefield.RouteCopies;
+        double extreme=-(double)(1L<<55);
+        long before=Battlefield.ForwardRows;
+        var first=Travel(extreme);
+        long middle=Battlefield.ForwardRows;
+        var second=Travel(extreme);
+        bool exact=first!=null && second!=null && first.SequenceEqual(second) && middle>before &&
+            Battlefield.ForwardRows-middle==middle-before && Battlefield.RouteUses==uses &&
+            Battlefield.RouteCopies==copies;
+        Require(small && large && exact,
+            $"Shared eligibility guard failed: small={small}, large={large}, extreme={exact}, hits={Battlefield.RouteCopies-copies}");
+    }
+
+    private static Battlefield.TurnTiles StageDirectory(RidgeMap board,Battlefield.Turn[] turns)
+    {
+        var storage=new Duel.RouteColumn<Battlefield.Turn>();
+        turns.AsSpan().CopyTo(storage.Reserve(null,turns.Length));
+        var directory=new Battlefield.TurnTiles(storage);
+        directory.Bind(null,board,turns.Length);
+        return directory;
+    }
+
+    // Deliberately stale same-size directory. The wrong bounds hide A's
+    // cheaper exit through C and leave its previous 1+sqrt(37) via B.
+    private static void ForeignDirectory(RidgeMap board)
+    {
+        int x=OriginX-board.Margin,y=board.Top;
+        var goal=new Battlefield.Turn(x,y,0);
+        var valid=new[] {goal,new Battlefield.Turn(x,y+1,1),new Battlefield.Turn(x+5,y,2),
+            new Battlefield.Turn(x+6,y,3)};
+        var stale=valid.ToArray();
+        stale[3]=new Battlefield.Turn(x+(2<<RidgeTileRanges.Shift),y,3);
+        var scratch=new Battlefield.Corner[valid.Length];
+        var distance=new double[valid.Length];
+        var next=new ushort[valid.Length];
+        static bool Exit(int a,int b,double ax,double ay,int bx,int by)=>
+            (a==1 || a==2) && b==0 || a==3 && (b==1 || b==2);
+        var current=StageDirectory(board,valid);
+        var wrong=StageDirectory(board,stale);
+        Require(current.Ready && wrong.Ranges.Length>current.Ranges.Length,"Missing cross-tile exit witness");
+        Battlefield.IntegrateTurns(current.Points,goal,current,scratch,distance,next,Exit);
+        Require(distance[3]==6 && next[3]==2,"Expected the charged exit through C");
+        try
+        {
+            Battlefield.IntegrateTurns(current.Points,goal,wrong,scratch,distance,next,Exit);
+            throw new Exception($"Foreign turn directory returned {distance[3]} instead of rejecting the stale exit");
+        }
+        catch(ArgumentException e) when(e.ParamName=="tiles") { }
     }
 
     private static void Batches(RidgeMap map)
@@ -1069,17 +1170,21 @@ internal static class SharedRouteChecks
         var boxes=Array.Empty<Box>();
         Battlefield.CornerRows.Get(null,board,boxes,0,0);
         var graph=Battlefield.CornerRows.Get(null,board,boxes,0,0)!;
-        graph.PrepareTiles(null,board,turns.AsSpan(0,limit),parallel:true);
+        graph.Prepared=limit;
+        turns.AsSpan(0,limit).CopyTo(graph.Corners.Reserve(null,limit));
+        graph.PrepareTiles(null,board,parallel:true);
         Require(!graph.SectorSeen && graph.Tiles==null,"An unused parallel graph built a directory");
-        graph.PrepareTiles(null,board,turns.AsSpan(0,limit),parallel:false);
-        graph.PrepareTiles(null,board,turns,parallel:true);
+        graph.PrepareTiles(null,board,parallel:false);
+        graph.Prepared=limit+1;
+        graph.PrepareTiles(null,board,parallel:true);
+        graph.Prepared=limit;
         var tiles=graph.Tiles!;
         Require(tiles.Ranges.IsEmpty && tiles.Ids.IsEmpty,"A graph over the limit truncated its turns");
-        turns[limit-1]=new Battlefield.Turn(l-1,t,0);
-        graph.PrepareTiles(null,board,turns.AsSpan(0,limit),parallel:true);
+        graph.Corners.Span[limit-1]=new Battlefield.Turn(l-1,t,0);
+        graph.PrepareTiles(null,board,parallel:true);
         Require(tiles.Ranges.IsEmpty && tiles.Ids.IsEmpty,"Out-of-map corner aliased a valid tile");
-        turns[limit-1]=turns[2];
-        graph.PrepareTiles(null,board,turns.AsSpan(0,limit),parallel:true);
+        graph.Corners.Span[limit-1]=turns[2];
+        graph.PrepareTiles(null,board,parallel:true);
         var ranges=tiles.Ranges;
         var ids=tiles.Ids;
         Require(ranges.Length>1 && ranges[0].First==0 && ranges[^1].First==limit-1 &&
@@ -1105,7 +1210,7 @@ internal static class SharedRouteChecks
         int Compare(double x,double y,int tx,int ty)
         {
             field.Reset();
-            var points=turns.AsSpan(0,limit);
+            var points=tiles.Points;
             Require(field.Select(null,graph,board,selected,x,y,tx,ty,points,true).IsEmpty,
                 "One visit precomputed a corridor");
             var actual=field.Select(null,graph,board,selected,x,y,tx,ty,points,true);
@@ -1146,8 +1251,9 @@ internal static class SharedRouteChecks
         Battlefield.CornerRows.Get(game,board,boxes,0,0);
         var row=Battlefield.CornerRows.Get(game,board,boxes,0,0)!;
         row.Prepared=limit;
-        row.PrepareTiles(game,board,turns.AsSpan(0,limit),parallel:false);
-        row.PrepareTiles(game,board,turns.AsSpan(0,limit),parallel:true);
+        turns.AsSpan(0,limit).CopyTo(row.Corners.Reserve(game,limit));
+        row.PrepareTiles(game,board,parallel:false);
+        row.PrepareTiles(game,board,parallel:true);
         var live=row.Tiles!;
         var lane=new Duel.RouteBatch.Lane();
         var serial=row.Field=new Battlefield.SectorField();
@@ -1156,7 +1262,7 @@ internal static class SharedRouteChecks
             var owner=reserved ? null : game;
             var source=reserved ? lane.Field : serial;
             var output=reserved ? lane.Portals : row.Portals;
-            var points=turns.AsSpan(0,limit);
+            var points=row.Corners.Span.Slice(0,row.Prepared);
             Require(source.Select(owner,row,board,output,l,t,r,b,points,reserved).IsEmpty,
                 "Reassigned field retained its corridor");
             Require(source.Select(owner,row,board,output,l,t,r,b,points,reserved).SequenceEqual(expected),
@@ -1165,9 +1271,10 @@ internal static class SharedRouteChecks
         using(game.OwnActorColumns(allocator))
         using(new Battlefield.RouteStorage.Lease(game.Navigation))
         {
+            row.Corners.Reserve(game,limit,limit);
             int issued=allocator.Issued;
-            live.Bind(game,board,turns.AsSpan(0,limit));
-            live.Bind(game,board,turns.AsSpan(0,limit));
+            live.Bind(game,board,limit);
+            live.Bind(game,board,limit);
             Require(allocator.Issued==issued+2 && live.Ranges.ToArray().SequenceEqual(ranges.ToArray()) &&
                 live.Ids.SequenceEqual(ids),"Native bind rebuilt, grew or lost the initialized prefix");
 
@@ -1178,7 +1285,7 @@ internal static class SharedRouteChecks
             Require(lane.Field.SelectionWords.IsEmpty,"An untiled lane reserved a selection mask");
             issued=allocator.Issued;
             int masks=allocator.Masks;
-            live.Bind(game,board,turns.AsSpan(0,limit));
+            live.Bind(game,board,limit);
             Require(allocator.Issued==issued+2 && allocator.Masks==masks+1,
                 "Tile writer missed its reusable bins or occupancy mask");
             int active=allocator.Live;
@@ -1194,6 +1301,14 @@ internal static class SharedRouteChecks
             issued=allocator.Issued;
             masks=allocator.Masks;
             CheckSelection(true);
+            // The integration scratch aliases the next forward search only
+            // until it returns. The last turn must retain a goal code on
+            // a reserved lane without growing the writer's columns.
+            var result=Battlefield.IntegrateTurns(live.Points,new Battlefield.Turn(r,b,-1),
+                live,lane.Search.Span,lane.Distance.Span,lane.Successors.Span,(_,to,_,_,_,_)=>to==-1);
+            Require(result.Settled==limit && lane.Successors.Span[limit-1]==0 &&
+                lane.Distance.Span[limit-1]==0 && lane.Successors.Span[0]==Battlefield.AtGoal,
+                "Last equal-point successor or dynamic goal lost in the full lane");
             Require(allocator.Issued==issued && lane.Field.Integrated &&
                 (lane.Field.SelectionWords[0]&2u)!=0,"Reserved selection grew or bypassed its field");
             CheckSelection(false);
@@ -1204,12 +1319,12 @@ internal static class SharedRouteChecks
             issued=allocator.Issued;
             for(int i=1;i<=Battlefield.CornerRows.Tables;i++)
                 Battlefield.CornerRows.Get(game,board,boxes,i,i);
-            Require(game.Navigation.Tables[0]==row && row.Field==serial && !live.Ready && !row.SectorSeen,
+            Require(game.Navigation.Tables[0]==row && row.Field==serial && !live.Ready && live.Points.IsEmpty && !row.SectorSeen,
                 "Eviction dropped field storage or retained a stale directory");
             game.Navigation.TileScratch.Bins.Span.Fill(ushort.MaxValue);
             game.Navigation.TileScratch.Mask.Span.Fill(uint.MaxValue);
             row.Prepared=limit;
-            row.PrepareTiles(game,board,turns.AsSpan(0,limit),parallel:false);
+            row.PrepareTiles(game,board,parallel:false);
             CheckSelection(false);
             lane.Bind(game,row);
             lane.Field.Reset();
@@ -1230,11 +1345,125 @@ internal static class SharedRouteChecks
             throw new Exception("Retired tile directory remained readable");
         }
         catch(ObjectDisposedException) { }
+        try
+        {
+            _=lane.Successors.Span.Length;
+            throw new Exception("Retired flow directions remained readable");
+        }
+        catch(ObjectDisposedException) { }
         // Eviction must retire both the directory and its backing row view.
         for(int i=0;i<Battlefield.CornerRows.Tables;i++)
             Battlefield.CornerRows.Get(null,board,boxes,i+1,i+1);
         Require(tiles.Ranges.IsEmpty && tiles.Ids.IsEmpty,"Reassigned clearance retained stale turn tiles");
         Battlefield.ColdRoutes();
+    }
+
+    // Deliberate directed graph control. Every edge has the same forward
+    // metric as production. Floyd-Warshall is independent of reverse search,
+    // tile membership, heap order and successor selection.
+    private static void PricedExits()
+    {
+        var board=RidgeMap.Reference.AtScale().WithSites(Array.Empty<RidgeSite>());
+        int x=OriginX-board.Margin+(1<<RidgeTileRanges.Shift)-3;
+        int y=board.Top+(1<<RidgeTileRanges.Shift)-4;
+        (int X,int Y)[] sites={ (6,0),(0,0),(2,0),(5,0),(2,8),(6,8),(2,8),(2,8),(0,1),(-1,0) };
+        int count=sites.Length;
+        var turns=sites.Select((p,i)=>new Battlefield.Turn(x+p.X,y+p.Y,i)).ToArray();
+        var goal=turns[0];
+        // The real destination is supplied separately. Never trust slot zero.
+        turns[0]=new Battlefield.Turn(int.MaxValue,int.MinValue,-1);
+        var tiles=StageDirectory(board,turns);
+        Require(tiles.Ranges.Length>=4,"Priced exit control needs at least three tiles");
+        var legal=new bool[count,count];
+        legal[1,2]=legal[1,3]=legal[2,4]=legal[4,5]=legal[5,0]=legal[3,0]=true;
+        legal[2,6]=legal[6,5]=legal[6,7]=legal[7,6]=true; // tied fork and zero-cost cycle
+        legal[0,8]=true; // entering the goal from 8 is forbidden
+        legal[9,1]=true;
+        var distance=new double[count];
+        var next=new ushort[count];
+        var scratch=new Battlefield.Corner[count];
+        int checks=0;
+        void Verify(bool tiled)
+        {
+            var costs=new double[count,count];
+            for(int a=0;a<count;a++)
+            for(int b=0;b<count;b++)
+            {
+                int dx=sites[a].X-sites[b].X,dy=sites[a].Y-sites[b].Y;
+                costs[a,b]=a==b ? 0 : legal[a,b] ? Math.Sqrt(dx*dx+dy*dy) : double.PositiveInfinity;
+            }
+            for(int k=0;k<count;k++)
+            for(int a=0;a<count;a++)
+            for(int b=0;b<count;b++)
+                costs[a,b]=Math.Min(costs[a,b],costs[a,k]+costs[k,b]);
+            var work=Battlefield.IntegrateTurns(tiles.Points,goal,tiled ? tiles : null,scratch,distance,next,
+                (a,b,_,_,_,_)=>legal[a,b]);
+            Require((work.Bounds>0)==tiled && work.Settled==Enumerable.Range(0,count).Count(i=>double.IsFinite(costs[i,0])) &&
+                next[0]==Battlefield.AtGoal && work.Visits<=count*(count-1),"Incomplete flow work or goal code");
+            for(int i=0;i<count;i++)
+            {
+                Require(Math.Abs(distance[i]-costs[i,0])<1e-10 ||
+                    double.IsPositiveInfinity(distance[i]) && double.IsPositiveInfinity(costs[i,0]),
+                    $"Directed price {checks}/{i} was {distance[i]}, expected {costs[i,0]}");
+                if(double.IsPositiveInfinity(costs[i,0]))
+                {
+                    Require(next[i]==Battlefield.NoExit,"Unreachable turn retained a successor");
+                    continue;
+                }
+                int steps=0;
+                for(int a=i;a!=0;a=next[a])
+                {
+                    int b=next[a];
+                    Require(++steps<count && b<count && legal[a,b] && distance[a]==
+                        distance[b]+Math.Sqrt(Math.Pow(sites[a].X-sites[b].X,2)+Math.Pow(sites[a].Y-sites[b].Y,2)),
+                        $"Invalid priced successor {a}->{b} in graph {checks}");
+                }
+            }
+            checks++;
+        }
+        Verify(true);
+        Require(distance[1]==6 && next[1]==3 && next[2]==4 && next[8]==Battlefield.NoExit,
+            "Lost priced exits, equal-rank fork or asymmetric obstruction");
+        legal[3,0]=false;
+        Verify(true);
+        Require(distance[1]==22 && next[1]==2,"Closed exit retained its downstream value");
+        legal[3,0]=true;
+        Verify(true);
+        Require(distance[1]==6 && next[1]==3,"Reopening failed to restore the cheaper exit");
+        var random=new Random(68231);
+        for(int test=0;test<64;test++)
+        {
+            for(int a=0;a<count;a++)
+            for(int b=0;b<count;b++) legal[a,b]=random.Next(4)==0;
+            Verify(true);
+            var tiled=next.ToArray();
+            Verify(false);
+            Require(tiled.SequenceEqual(next),"Tile order replaced an equal-cost successor");
+        }
+        // Neither an undersized consumer nor a stale directory may
+        // silently turn missing data into an unreachable destination.
+        static bool Clear(int a,int b,double ax,double ay,int bx,int by)=>true;
+        try
+        {
+            Battlefield.IntegrateTurns(tiles.Points,goal,tiles,scratch,distance,next.AsSpan(0,count-1),Clear);
+            throw new Exception("Lost the final direction in an undersized flow field");
+        }
+        catch(ArgumentException e) when(e.Message=="Incomplete turn field.") { }
+        try
+        {
+            Battlefield.IntegrateTurns(tiles.Points.Slice(0,count-1),goal,tiles,scratch,distance,next,Clear);
+            throw new Exception("A stale tile directory authorized a smaller graph");
+        }
+        catch(ArgumentException e) when(e.ParamName=="tiles") { }
+        try
+        {
+            int invalid=Battlefield.CornerRows.Limit+1;
+            Battlefield.IntegrateTurns(new Battlefield.Turn[invalid],goal,null,new Battlefield.Corner[invalid],
+                new double[invalid],new ushort[invalid],Clear);
+            throw new Exception("An oversize graph entered shared integration");
+        }
+        catch(ArgumentOutOfRangeException e) when(e.ParamName=="turns") { }
+        Console.WriteLine($"Directed fields {checks} independent comparisons, open/closed/reopened costs 6/22/6");
     }
 
     private static void MarchGroups()
@@ -1279,7 +1508,8 @@ internal static class SharedRouteChecks
             Require((expected[i]!=null)==(i<moving),"Map edge failed to distinguish a blocked march");
         }
         nodes=game.MarchGraphSize(1,target,y);
-        (long Guides,long Guided,long Rows,long Scans,long Turns,long NoPath)? reference=null;
+        (long Guides,long Guided,long Scans,long Turns,long NoPath)? reference=null;
+        long? tiledRows=null;
         var lease=new Duel.GridAllocator();
         using(game.OwnActorColumns(lease))
         {
@@ -1307,6 +1537,8 @@ internal static class SharedRouteChecks
                 if(before.Used>0)
                     foreach(var order in orders.AsSpan(0,moving))
                         Require(game.Apply(1,new Directive(Maneuver.Stop,order.Unit)),"Reset interleaved goal");
+                long visits=Battlefield.FlowVisits,bounds=Battlefield.FlowBounds;
+                long settled=Battlefield.FlowSettled,relaxed=Battlefield.FlowRelaxed;
                 game.BeginPreparedMarch(1,orders);
                 try
                 {
@@ -1326,9 +1558,11 @@ internal static class SharedRouteChecks
                         $"Expected one clearance per group and shared approaches, got {goals}+{hits} goals and {edges}+{reused} edges");
                     if(workers==1)
                         Console.WriteLine($"Serial clearance tests/hits goals={goals}/{hits} approaches={edges}/{reused}");
-                    long least=Battlefield.SmallGraph+1;
+                    // On the first parallel cut only the writer can build
+                    // the directory, after its lanes return real demand.
+                    long dense=delta.Guides*nodes*(nodes-1);
                     Require(delta.Guides==2 && delta.Guided>=delta.Guides &&
-                        delta.Rows>=delta.Guides*least*least && delta.Rows==delta.Guides*nodes*nodes &&
+                        delta.Rows>=delta.Guides*(nodes-1) && delta.Rows<=dense &&
                         delta.Scans>0 && delta.Turns==expected.Sum(path=>path?.Count??0) &&
                         delta.NoPath==blocked && work.Overflows==before.Overflows,
                         $"Incomplete march accounting {delta} on {nodes} nodes");
@@ -1339,8 +1573,28 @@ internal static class SharedRouteChecks
                         "Live ranges overlapped, grew unnecessarily or copied a repeated start");
                     if(scheduled && batch.ShortArena)
                         Require(batch.ArenaSize==delta.Turns-aliased,"Overflow missed the exact reservation");
-                    reference??=delta;
-                    Require(reference.Value==delta,$"Joined march work {delta} differs from {reference}");
+                    var same=(delta.Guides,delta.Guided,delta.Scans,delta.Turns,delta.NoPath);
+                    reference??=same;
+                    Require(reference.Value==same,$"Joined march work {same} differs from {reference}");
+                    if(!scheduled || !batch.ShortArena)
+                    {
+                        tiledRows??=delta.Rows;
+                        Require(delta.Rows==tiledRows && delta.Rows<dense,
+                            $"Shared marches used {delta.Rows}/{dense} candidate visits, expected {tiledRows} tiled");
+                        if(workers==1)
+                        {
+                            visits=Battlefield.FlowVisits-visits;
+                            bounds=Battlefield.FlowBounds-bounds;
+                            settled=Battlefield.FlowSettled-settled;
+                            relaxed=Battlefield.FlowRelaxed-relaxed;
+                            long full=settled*(nodes-1);
+                            Require(bounds>0 && visits==delta.Rows && visits+bounds<full && relaxed>0,
+                                $"Tile work {bounds}+{visits} did not beat {full} dense candidate visits");
+                            Console.WriteLine($"Priced exits {visits}+{bounds}/{full} turn and tile visits, "+
+                                $"{delta.Guides} builds, {delta.Guided} uses, {delta.Scans} forward scans, "+
+                                $"{settled} settled, {relaxed} relaxations");
+                        }
+                    }
                     if(scheduled && !retry)
                     {
                         var joined=RidgePreparation.Last;
@@ -1465,6 +1719,13 @@ internal static class SharedRouteChecks
         }
         Compare(0);
         Compare(1);
+        // Build a complete field in the managed opening. Force migration
+        // of the live prefixes, including directions, at the first bind.
+        for(int i=64;i<128 && game.Navigation.Tables[0].Destination?.Guided!=true;i++) Compare(i);
+        var opening=game.Navigation.Tables[0];
+        Require(opening.Destination?.Guided==true,"Managed opening never armed its reverse field");
+        var costs=opening.Distance.Span.Slice(0,opening.Prepared).ToArray();
+        var successors=opening.Successors.Span.Slice(0,opening.Prepared).ToArray();
         var allocator=new Duel.GridAllocator();
         using(game.OwnActorColumns(allocator))
         {
@@ -1486,12 +1747,20 @@ internal static class SharedRouteChecks
             }
             for(int i=2;i<64;i++) Compare(i);
             Require(Battlefield.RouteUses>0 && Battlefield.SectorUses>0 &&
-                !game.Navigation.Closed.Span.IsEmpty,"Missing owned reverse or sector field");
+                opening.Distance.Span.Slice(0,costs.Length).SequenceEqual(costs) &&
+                opening.Successors.Span.Slice(0,successors.Length).SequenceEqual(successors),
+                "Handoff lost owned reverse prices, directions or sector reuse");
             int issued=allocator.Issued;
             Compare(64);
             Require(allocator.Issued==issued,"Unchanged graph reallocated search columns");
         }
         Require(allocator.Live==0,"Route storage survived the actor lease");
+        try
+        {
+            _=opening.Successors.Span.Length;
+            throw new Exception("A retired match retained readable flow directions");
+        }
+        catch(ObjectDisposedException) { }
         try
         {
             _=game.Navigation.Search.Span.Length;

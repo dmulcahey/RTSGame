@@ -144,6 +144,8 @@ Clear ambient `IL2CPP_ADDITIONAL_ARGS` before launching Unity. The project sets 
 
 Reuse the same output root for the same copy. The default is `Builds/Preflight`. Inspect `Release/<target>/result.json` there, or choose `--profile Debug` and inspect the corresponding profile. The compiler checks relevant inputs and outputs and rebuilds affected targets. Preserve the first compiler error and logs on failure. Fix the source or mismatched references before queuing a build. A compile receipt covers the specified configuration. Follow it with focused behavior checks and any required Editor, player and independent verification.
 
+The production `client` preflight checks emitted identifiers against the packaging list, including generic parameters. Resolve an exact, case-sensitive conflict in the source before starting IL2CPP. The diagnostic client can use the reserved identifiers. Both targets check unsupported API calls. A cached preflight still requires matching inputs and outputs. Keep the signed package checks.
+
 ## Editor workflow
 
 For Editor work, start with a [verified disposable project](#use-a-disposable-workspace) for each independent import. Run `"$copy/Crossing/Tools/editor.sh" pipeline check` from the original Git root with the [pinned pipeline tools](#resolve-one-operation). Let the [launchers schedule each phase](../Scheduling.md).

@@ -805,10 +805,15 @@ def short_workload(args):
     return bool(args.workload) and args.ticks < MIN_TIMING_TICKS
 
 
+def is_measurement(args, environment):
+    # Use the invocation's GPU controls for both admission and retained evidence.
+    # Retained live cases omit the launch-only timing flag.
+    return getattr(args, "timing", False) or not args.replay and (
+        not short_workload(args) or environment.get("CROSSING_GPU_TAGS") == "1")
+
+
 def resource_for(args):
-    # Admission and analysis must use the same duration boundary. An explicit
-    # timing request or collection of GPU clocks still requires a quiet host.
-    if args.timing or not args.replay and (not short_workload(args) or os.getenv("CROSSING_GPU_TAGS") == "1"):
+    if is_measurement(args, os.environ):
         return "measure"
     return "gpu" if args.gpu else "player"
 
@@ -821,7 +826,7 @@ def paired_draws(starts):
     return count
 
 
-def prepare_case(args, folder, recording, player_hash):
+def prepare_case(args, folder, recording, player_hash, issue_endings=None):
     if not (args.replay or args.workload or args.dry_run):
         args.paired_draws = paired_draws(args.starts)
     folder.mkdir(mode=0o700, parents=True)
@@ -834,11 +839,14 @@ def prepare_case(args, folder, recording, player_hash):
     if args.sequence:
         try:
             size = args.width, args.height
+            settings = {}
             if manifest := os.getenv("CROSSING_EXPERIMENT"):
-                watch_experiment.launch_settings(stops.read(Path(manifest)), resource_for(args), size)
+                settings = watch_experiment.launch_settings(stops.read(Path(manifest)), resource_for(args), size)
             require(size == stops.SIZE or watch_experiment.ENV["arm"] not in os.environ,
                     "Use the reference resolution for MetalFX trials")
             plan = stops.bind(folder, Path(args.sequence), recording, PLAYER, ROOT, player_hash)
+            if "issue" in settings:
+                watch_experiment.preflight_issue(folder, args.replay, recording, issue_endings)
             if args.compare:
                 stops.compatible(Path(args.compare), folder)
             config = dict(config, sequence=str(folder / "sequence.json"))
@@ -1089,7 +1097,7 @@ class Sequence:
         return plan
 
 
-def prepare_sequence(row, opts, stamp, player):
+def prepare_sequence(row, opts, stamp, player, issue_endings):
     key, out = row["key"], opts.output / row["key"]
     replay = (opts.batch.parent / row["replay"]).resolve(strict=True)
     request = (opts.batch.parent / row["sequence"]).resolve(strict=True)
@@ -1115,7 +1123,7 @@ def prepare_sequence(row, opts, stamp, player):
             stops.compatible(Path(args.compare), folder)
     else:
         folder = out
-        config, _ = prepare_case(args, folder, source, player)
+        config, _ = prepare_case(args, folder, source, player, issue_endings)
     inputs = dict(source=source, request=stops.sha(raw), identity=digest(folder / "identity.json"),
                   resource=resource_for(args), labels=spec["expected"])
     job = Sequence(key, out, folder, args, inputs, config, stamp)
@@ -1214,7 +1222,8 @@ def _batch(opts):
     if parent:
         require(player == parent["player"], "Changed diagnostic player. Rerun the full batch")
     opts.output.mkdir(mode=0o700, parents=True)
-    jobs = [prepare_sequence(row, opts, stamp, player) for row in data["cases"]]
+    issue_endings = {}
+    jobs = [prepare_sequence(row, opts, stamp, player, issue_endings) for row in data["cases"]]
     if parent:
         failed = [r for r in parent["results"] if r["status"]]
         require(all(all(r[k] == v for k, v in job.inputs.items()) for job, r in zip(jobs, failed)),

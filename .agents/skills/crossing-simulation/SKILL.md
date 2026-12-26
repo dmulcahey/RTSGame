@@ -9,6 +9,8 @@ Start with the failing bundle or original recording and receipt. Preserve the ex
 
 Default to private recorded gameplay. When no history exists, use the [offscreen game and Admin recipes](../../../Crossing/Tests/SCENARIOS.md#declare-the-behavior-you-want-to-test). Keep one verified legal setup and reuse its checkpoint and applied count. Assert the intended outcome independently. Label focused staging and invalid controls.
 
+For a local continuation, use [a recording checkpoint](../../../Crossing/Tests/SCENARIOS.md#run-a-first-case) to keep the seed and staging label. Fork a verified history when the test needs earlier inputs. Never infer legal play from raw state bytes.
+
 ## Choose the smallest check
 
 Run from `Crossing` in a [sealed copy](../../../Crossing/Tools/dependencies/README.md#use-a-disposable-workspace) with project Python and .NET 11. Choose fresh absolute paths outside the copy for `out` and `new`. Batch and dispatcher output directories must be absent.

@@ -841,7 +841,11 @@ namespace Crossing
                 if (port.HasValue && (hit - port.Value).sqrMagnitude > .001f)
                 {
                     Discharge(view, actor, origin, port.Value, hit, now, shot);
-                    Sound(0, port.Value);
+                    Sound(0, port.Value
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                        , view.PublicAudience ? RidgeWatch.All : view.Seat, shot
+#endif
+                    );
                 }
             }
             else if (marine)
@@ -874,7 +878,11 @@ namespace Crossing
                 }
             }
             // The fracture report stays centred on the lost land actor.
-            Sound(shot.Lethal ? 2 : 1, shot.Lethal && !marine ? target + Vector3.up * height : hit);
+            Sound(shot.Lethal ? 2 : 1, shot.Lethal && !marine ? target + Vector3.up * height : hit
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                , view.PublicAudience ? RidgeWatch.All : view.Seat, shot
+#endif
+            );
         }
 
         private void Burst(ParticleSystem system, Vector3 point, Vector3 direction, in Response response)
@@ -1049,14 +1057,18 @@ namespace Crossing
             return first.HasValue ? FullVoices : start;
         }
 
-        private void Sound(int kind, Vector3 point)
+        private void Sound(int kind, Vector3 point
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            , int seat, BattleEvent? shot
+#endif
+        )
         {
             if (!audible) return;
             static Vector3? Playing(AudioSource source) => source.isPlaying ? source.transform.position : null;
             int start = kind * VoicesPerClass;
             int slot = VoiceSlot(kind, point, Playing(voices[start]), Playing(voices[start + 1]));
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-            watchAudio?.Decision(slot);
+            watchAudio?.Decision(slot, slot < 0 ? null : voices[slot], seat, shot, kind);
 #endif
             if (slot < 0) return;
             var free = voices[slot];
@@ -1072,6 +1084,9 @@ namespace Crossing
 
         private void Silence()
         {
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            watchAudio?.Retire();
+#endif
             foreach (var voice in voices) voice.Stop();
         }
 

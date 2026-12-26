@@ -44,6 +44,16 @@ namespace Crossing
         internal int PublicationSites => units.Sites.Count;
         internal int OwnerSites(int seat) => units.Sites.Count(actor=>actor.Seat==seat);
 
+        // Staged history transition. Use the real crew roster and service
+        // thresholds, then mutate the same record without replacing its owner.
+        internal void StagePublishedService(int id)
+        {
+            using var edit=new Scenario.Edit(this);
+            var actor=Find(id)!;
+            int credits=CrewThreshold(actor.Kind);
+            for(int i=0;i<credits;i++) CrewCredit(actor);
+        }
+
         internal void StageLink(int lab,bool complete)
         {
             using var edit=new Scenario.Edit(this);
@@ -236,6 +246,8 @@ namespace Crossing
         internal static void WorldPublication()
         {
             PublicationLeases();
+            RecordedOwnerDetails();
+            RetiredOwnerDetails();
             foreach(int seats in new[]{RidgeCapacity.PairedSeats,RidgeCapacity.Participants})
             {
                 var game=MatchFixtures.Create(seats,teamSize:seats/2,sight:true);
@@ -313,6 +325,113 @@ namespace Crossing
                 SeatPacket(expired).SequenceEqual(SeatPacket(shelter.View(0))),
                 "An unpublished tick lost the evacuation deadline or changed the held alarm");
             Console.WriteLine("PASS frozen worlds, one requested report, concurrent delayed lenses, transfer, authorized demand");
+        }
+
+        // Follow a real order through a held, unopened world and a seek
+        // across two command cursors at the same tick. The direct path has
+        // no publication predecessor or private template.
+        private static void RecordedOwnerDetails()
+        {
+            const int owner=1,observer=0;
+            var game=MatchFixtures.Create(RidgeCapacity.Participants,teamSize:2,sight:true);
+            using var record=Scenario.Record(game,watch:true);
+            CommitRoster(game);
+            var direct=game.WatchReport(owner);
+            var workers=direct.Units.Where(c=>c.Seat==owner && c.Kind==Hull.Worker).ToArray();
+            int first=workers[0].Id,second=workers[1].Id;
+            var before=SeatPacket(direct);
+            int tick=game.Tick, start=record.InputCount;
+            var publish=game.LivePublisher();
+            int reads=Contact.InitialCrewReads;
+            var cold=publish(observer);
+            var warm=publish(observer);
+            Order(game,owner,Maneuver.Duty,first,(int)Duty.Alloy);
+            int end=record.InputCount;
+            var after=SeatPacket(game.WatchReport(owner));
+            var changed=publish(owner);
+            var current=changed.View(owner);
+            var held=warm.View(owner);
+            var old=held.ReportedContact(first)!;
+            var peer=held.ReportedContact(second)!;
+            var work=cold.Workload;
+            Require(Contact.InitialCrewReads==reads && work.DeferredCrews>0 && work.SharedOwners>0 &&
+                work.OwnerRows==work.OwnerAllocations+work.SharedOwners && warm.Workload.OwnerAllocations==0 &&
+                old.SharesPrivate(peer) && !old.SharesPrivate(warm.View(observer).Units.First(c=>
+                    c.Seat==observer && c.Kind==Hull.Worker)),
+                "Eager crew inspection, missing private sharing or invalid template scope");
+            Require(!current.ReportedContact(first)!.SharesPrivate(peer),
+                "A private order retained the previous crew template");
+            Require(old.Crew.Lineage==first && peer.Crew.Lineage==second && Contact.InitialCrewReads==reads+2 &&
+                old.Duty!=Duty.Alloy && current.ReportedContact(first)!.Duty==Duty.Alloy &&
+                !before.SequenceEqual(after) && before.SequenceEqual(SeatPacket(cold.View(owner))) &&
+                before.SequenceEqual(SeatPacket(held)) && after.SequenceEqual(SeatPacket(current)),
+                "Owner identity or order crossed a held publication");
+            var fork=old.Fork();
+            fork.Id=second;
+            fork.Veteran=CrewInfo.TopRank;
+            Require(fork.Crew.Equals(old.Crew) && peer.Crew.Lineage==second,
+                "A detached edit recomputed a frozen crew or modified a peer");
+            RequireReadOnly(()=>old.Crew=default);
+            Console.WriteLine($"owner rows={work.OwnerRows} allocated={work.OwnerAllocations} shared={work.SharedOwners} deferred={work.DeferredCrews}");
+            var raw=record.Capture().Encode();
+            var history=RecordedMatch.Decode(raw,game.Scale,game.Config);
+            history.Verify();
+            Require(!history.Staged && history.FinalFingerprint==ScenarioFiles.Hash(game.SaveState()),
+                "Recorded owner order did not replay");
+            var watch=new RidgeWatch(history);
+            foreach(int cursor in new[]{end,start,end})
+            {
+                watch.Seek(tick,cursor);
+                var expected=cursor==start ? before : after;
+                Require(expected.SequenceEqual(SeatPacket(watch.Observe(owner))) &&
+                    expected.SequenceEqual(SeatPacket(watch.Observe(owner))) &&
+                    watch.Observe(observer).ReportedContact(first) is {HasOwnerFacts:false,Crew:{Lineage:0}},
+                    "Restored owner details were stale or visible to another seat");
+            }
+            Console.WriteLine($"owner recording={ScenarioFiles.Hash(raw)} before={ScenarioFiles.Hash(before)} after={ScenarioFiles.Hash(after)}");
+        }
+
+        // Focused staging forces a retirement with a reused external ID.
+        // Only the old cut grants the original owner the veteran history.
+        private static void RetiredOwnerDetails()
+        {
+            const int owner=1,observer=0;
+            var game=MatchFixtures.Create(RidgeCapacity.Participants,teamSize:2,sight:true);
+            CommitRoster(game);
+            int id=game.StageObservedTransfer(owner);
+            var publish=game.NetworkPublisher();
+            byte[] Direct() => SeatPacket(game.View(owner).WithEvents(Array.Empty<BattleEvent>()));
+            var first=publish(1<<owner);
+            var opening=Direct();
+            game.StagePublishedService(id);
+            var veteran=publish(1<<owner);
+            var service=Direct();
+            game.StagePublishedService(id);
+            var promoted=publish(1<<owner);
+            var earned=Direct();
+            var revoked=publish(1<<observer);
+            bool denied=false;
+            try { revoked.View(owner); }
+            catch(InvalidOperationException) { denied=true; }
+            game.StageObservedTransfer(observer,id);
+            var replaced=publish((1<<observer)|(1<<owner));
+            var current=replaced.View(observer).ReportedContact(id)!;
+            Require(denied && first.Materialized==0 && veteran.Materialized==0 && promoted.Materialized==0 &&
+                revoked.View(observer).ReportedContact(id) is {HasOwnerFacts:false,Crew:{Lineage:0}} &&
+                replaced.View(owner).ReportedContact(id) is {HasOwnerFacts:false,Crew:{Lineage:0}} &&
+                current.Crew.Lineage==id && current.Crew.Credits==0 && current.Crew.Rank==0,
+                "A revoked or replaced owner retained private service");
+            var held=new[]{(World:first,Packet:opening,Rank:0),(World:veteran,Packet:service,Rank:1),
+                (World:promoted,Packet:earned,Rank:CrewInfo.TopRank)};
+            Parallel.ForEach(held,entry=>
+            {
+                var view=entry.World.View(owner);
+                var row=view.ReportedContact(id)!;
+                var crew=row.Crew;
+                Require(crew.Lineage==id && crew.Rank==entry.Rank && crew.Honours==entry.Rank &&
+                    !row.SharesPresentation(current) && entry.Packet.SequenceEqual(SeatPacket(view)),
+                    "A delayed reader resolved crew from a later record or replacement");
+            });
         }
 
         private static void NetworkCuts(int seats)

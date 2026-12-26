@@ -67,6 +67,10 @@ In a replay case that needs only a perspective, omit the optional `actors` field
 
 For private multiplayer checks, start with the [active roster instructions](../Tools/Scale.md#use-a-private-active-roster). A staged recording includes all perspectives and stays outside player libraries. Compare the roster and every authorized projection after restore. A Full observation and a private seat on the same team have different access. Use the recorded result and participant directory to interpret the winner. Seat 2 can win.
 
+To continue locally from a live test match, call `game.CaptureCheckpoint()` and restore with `checkpoint.Restore()`. This carries the scale, seed and staging label with the state. Start a new recording on the restored match. Raw state bytes alone cannot establish the origin and cannot be recorded. To keep earlier inputs or request an exact tick and applied count, fork a verified recording.
+
+Scope deliberate changes with `Scenario.Edit`. Finish the edit before publishing or capturing the attached recorder. A clock jump seals the previous stream at the pre-edit position and starts a staged stream at the new tick. Keep both histories for diagnosis.
+
 When a test replaces an actor with the same ID, record the edit through the scenario fixture boundary. A new attachment ends the old sighting even if the serialized actor fields match. Preserve earlier fixture histories with their original executable. Regenerate recordings containing fixture edits for the new reader. Ordinary command recordings and saves keep their existing formats.
 
 ## Inspect rules and device settings

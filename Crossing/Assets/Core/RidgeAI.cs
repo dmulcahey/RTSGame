@@ -612,10 +612,197 @@ namespace Crossing
                 internal Directive Order => new Directive(Maneuver.Attack,Unit,Foe);
             }
 
+            // A producer, survey or construction site is overrun on a tie.
+            // Count only the current report's armed enemies and the remaining
+            // army. Boarding and field service can shrink that army mid-plan.
+            private static int PressureRange(DuelView view,Contact c,bool enemy) => enemy
+                ? view.Config.Reach(c.Kind)+view.Config.Speed(c.Kind,view.FactionOf(c.Seat))*ChaseSeconds
+                : RidgeAdvance.Sight(view,c.Kind);
+
+            private static bool Covers(Contact c,bool enemy,int x,int y,long square) =>
+                (enemy ? RidgeTargeting.PointLine(c,x,y).Square : Distance(c,x,y))<=square;
+
+            // One query stream per role per decision. A short scan must not
+            // build a field. Charge only rows actually tested before a result.
+            private struct PressureQuery
+            {
+                private readonly PressureField? field;
+                private readonly bool enemy;
+                private Contact[]? indexed;
+                private long tested;
+#if CROSSING_CHECKS
+                internal long Scanned => tested;
+#endif
+
+                internal PressureQuery(bool enemy,PressureField? field)
+                {
+#if CROSSING_CHECKS
+                    if(field?.ForceScan==true) field=null;
+#endif
+                    this.enemy=enemy; this.field=field; indexed=null; tested=0;
+                }
+
+                internal int Count(DuelView view,Contact[] rows,int x,int y,int limit=int.MaxValue)
+                {
+                    // Preparing a layer visits every row for ranges and tiles.
+                    if(field!=null && rows.Length>=CandidateGrid.MinRoster && tested>=2L*rows.Length)
+                    {
+                        if(indexed!=rows)
+                        {
+                            field.Refresh(view,rows,enemy);
+                            indexed=rows;
+                        }
+                        return field.Count(rows,enemy,x,y,limit);
+                    }
+                    int total=0;
+                    foreach(var c in rows)
+                    {
+                        tested++;
+                        if(Covers(c,enemy,x,y,Squared(PressureRange(view,c,enemy))) && ++total>limit) break;
+                    }
+                    return total;
+                }
+            }
+
+            // Keep only numeric rank memberships between cuts. A replacement
+            // at the same rank may reuse the same conservative tiles, never
+            // the old contact, range, orientation or sighting. Discarded plans
+            // and cold restores need no serialized field state.
+            internal sealed class PressureField
+            {
+                private struct Stamp
+                {
+                    internal long RangeSquared,Radius;
+                    internal (int Left,int Top,int Right,int Bottom) Tiles;
+                }
+
+                private readonly PhaseColumn<Stamp> stamps=new(ColumnUse.Planning);
+                private readonly Dictionary<(int X,int Y),Dictionary<int,uint>> tiles=new();
+                private int seat=-1,count,shift;
+#if CROSSING_CHECKS
+                internal bool ForceScan;
+                internal int Rebuilds,Added,Removed,Refined;
+#endif
+                internal void Reserve(Duel owner,int possible)
+                {
+                    if(possible>=CandidateGrid.MinRoster)
+                        stamps.Reserve(owner,Math.Max(count,possible),count);
+                }
+
+                private static int Tile(long point,int shift) => (int)(point>>shift);
+
+                private static (int,int,int,int) Bounds(Contact c,long radius,int shift) =>
+                    (Tile(c.X-radius,shift),Tile(c.Y-radius,shift),Tile(c.X+radius,shift),Tile(c.Y+radius,shift));
+
+                private void Paint(int rank,in Stamp stamp,bool add)
+                {
+#if CROSSING_CHECKS
+                    if(add) Added++; else Removed++;
+#endif
+                    int word=rank>>5;
+                    uint bit=1u<<(rank&31);
+                    var box=stamp.Tiles;
+                    for(int by=box.Top;by<=box.Bottom;by++)
+                    for(int bx=box.Left;bx<=box.Right;bx++)
+                    {
+                        var key=(bx,by);
+                        if(add)
+                        {
+                            if(!tiles.TryGetValue(key,out var bucket)) tiles.Add(key,bucket=new());
+                            bucket.TryGetValue(word,out uint bits);
+                            bucket[word]=bits|bit;
+                        }
+                        else
+                        {
+                            var bucket=tiles[key];
+                            uint bits=bucket[word]&~bit;
+                            if(bits!=0) bucket[word]=bits;
+                            else if(bucket.Remove(word) && bucket.Count==0) tiles.Remove(key);
+                        }
+                    }
+                }
+
+                internal void Refresh(DuelView view,Contact[] rows,bool enemy)
+                {
+                    var data=stamps.Span;
+                    long largest=0;
+                    for(int i=0;i<rows.Length;i++)
+                    {
+                        var c=rows[i];
+                        int range=PressureRange(view,c,enemy);
+                        data[i].RangeSquared=Squared(range);
+                        long radius=Math.Abs((long)range);
+                        if(enemy && c.WorldScale) radius+=RidgeBody.Bound(c.Kind,c.Scale);
+                        data[i].Radius=radius;
+                        largest=Math.Max(largest,radius);
+                    }
+                    // Power-of-two pitch bounds each stamp to four tiles,
+                    // including negative coordinates and wide rotated sites.
+                    int nextShift=0;
+                    while((1L<<nextShift)<2*largest) nextShift++;
+                    int common=Math.Min(count,rows.Length);
+                    bool rebuild=seat!=view.Seat || nextShift!=shift;
+                    if(!rebuild)
+                    {
+                        // A replacement costs one erase and one insertion.
+                        int edits=Math.Abs(count-rows.Length);
+                        for(int i=0;i<common && edits<rows.Length;i++)
+                            if(data[i].Tiles!=Bounds(rows[i],data[i].Radius,shift)) edits+=2;
+                        rebuild=edits>=rows.Length;
+                    }
+                    if(rebuild)
+                    {
+#if CROSSING_CHECKS
+                        Rebuilds++;
+#endif
+                        tiles.Clear();
+                        common=0;
+                    }
+                    else for(int i=rows.Length;i<count;i++) Paint(i,data[i],false);
+                    shift=nextShift;
+                    for(int i=0;i<rows.Length;i++)
+                    {
+                        var box=Bounds(rows[i],data[i].Radius,shift);
+                        if(i<common)
+                        {
+                            if(data[i].Tiles==box) continue;
+                            Paint(i,data[i],false);
+                        }
+                        data[i].Tiles=box;
+                        Paint(i,data[i],true);
+                    }
+                    seat=view.Seat;
+                    count=rows.Length;
+                }
+
+                internal int Count(Contact[] rows,bool enemy,int x,int y,int limit)
+                {
+                    if(!tiles.TryGetValue((Tile(x,shift),Tile(y,shift)),out var bucket)) return 0;
+                    var data=stamps.Span;
+                    int total=0;
+                    // Only cardinality matters. Stop once guards outnumber
+                    // attackers. No candidate order escapes into target ties.
+                    foreach(var pair in bucket)
+                    {
+                        uint bits=pair.Value;
+                        while(bits!=0)
+                        {
+                            int i=(pair.Key<<5)+RidgeBits.TakeBit(ref bits);
+#if CROSSING_CHECKS
+                            Refined++;
+#endif
+                            if(Covers(rows[i],enemy,x,y,data[i].RangeSquared) && ++total>limit) return total;
+                        }
+                    }
+                    return total;
+                }
+            }
+
             // Every simultaneous preparation has a distinct lease.
             internal sealed class Columns
             {
                 internal readonly RoleArena Roles=new();
+                internal readonly PressureField Threat=new(),Support=new();
                 internal readonly PhaseColumn<SupplyRank> Supply=new(ColumnUse.Planning);
                 internal readonly PhaseColumn<Pick> Picks=new(ColumnUse.Planning);
                 internal readonly PhaseColumn<byte> Tags=new(ColumnUse.Planning);
@@ -631,6 +818,11 @@ namespace Crossing
                     if(!input.Patrol)
                     {
                         Tags.Reserve(owner,input.Rules.Contacts.Length);
+                        if(input.Foreign>0)
+                        {
+                            Threat.Reserve(owner,input.Foreign);
+                            Support.Reserve(owner,input.Rules.Contacts.Length-input.Foreign);
+                        }
                         if(input.Rules.Layout.FreePlacement)
                         {
                             Supply.Reserve(owner,input.Rules.Layout.SiteTotal);
@@ -808,18 +1000,12 @@ namespace Crossing
                 }
                 if (raid && plan.ShelterWorker(DoorsSafe,apply) is Contact sheltered)
                     workers=Array.FindAll(workers,c=>c!=sheltered);
-                bool OverrunAt(int x, int y)
+                var threat=new PressureQuery(true,scratch?.Threat);
+                var support=new PressureQuery(false,scratch?.Support);
+                bool OverrunAt(int x,int y)
                 {
-                    int attackers=0;
-                    foreach(var c in plan.Guns)
-                        if(RidgeTargeting.PointLine(c,x,y).Square<=
-                            Squared(view.Config.Reach(c.Kind)+view.Config.Speed(c.Kind,view.FactionOf(c.Seat))*ChaseSeconds))
-                            ++attackers;
-                    if(attackers==0) return false;
-                    foreach(var c in army)
-                        if(Distance(c,x,y)<=Squared(RidgeAdvance.Sight(view,c.Kind)) && --attackers<0)
-                            return false;
-                    return true;
+                    int attackers=threat.Count(view,plan.Guns,x,y);
+                    return attackers!=0 && support.Count(view,army,x,y,attackers)<=attackers;
                 }
                 bool Overrun(int pad)
                 {

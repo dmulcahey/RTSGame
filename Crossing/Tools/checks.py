@@ -1,5 +1,6 @@
 """Plan and dispatch Crossing checks. Suite names and policies come from Checks.dll."""
 import argparse
+from collections import deque
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 import importlib
@@ -27,6 +28,15 @@ ROOTS = ("Tools", "Diagnostics", "Tests")
 PROJECT_TESTS = {"Tools/test_scale.py"}
 # The preflight test runs Roslyn, but writes only in its own fixture.
 MANAGED_TESTS = PROJECT_TESTS | {"Tools/test_compile.py"}
+# Only promote selected checks. Keep the actual guards with their owners,
+# including the whole scale module that scans stack allocations in production.
+ADMISSION = MANAGED_TESTS | {
+    "catalogue", "Tools/test_active_scale.py", "Tools/test_multiplayer.py",
+    "Tools/test_workspace_lifecycle.py", "Tools/test_isolation_lifecycle.py",
+    "ROSTER_SCHEMA", "SCRATCH", "ACTOR_COLUMNS", "ROSTER_LIFETIME",
+    "EVENT_BATCH", "PUBLICATION", "WORLD_PUBLICATION", "WATCH_READBACK",
+    "ACTIVE_SCALE", "SCENARIO_LIMITS", "diagnostic-build",
+}
 
 
 def unit_checks(paths):
@@ -264,7 +274,34 @@ def independent(plan):
             raise ValueError(f"Unknown provider {kind} for {name}")
 
 
-def deferred(opts, out, checks, results):
+def diagnostic_worker(out, expected=None):
+    """Bind the apphost and its whole runtime to this preflight's managed stamp."""
+    from compile import fingerprints
+
+    root = out / "preflight/Release/diagnostics"
+    binaries = root / "artifacts/bin"
+    workers = list(binaries.glob("*/*/Diagnostics"))
+    if len(workers) != 1:
+        raise ValueError("No unique diagnostic worker after preflight")
+    worker = workers[0]
+    stamp = root / "managed.json"
+    proof = scenario.projections.digest(stamp)
+    report = runner.read(root / "result.json")
+    if (report.get("result") != "pass" or report.get("target") != "diagnostics"
+            or report.get("profile") != "Release" or report.get("evidence") != proof
+            or expected is not None and proof != expected):
+        raise ValueError("Changed diagnostic preflight evidence")
+    build = runner.read(stamp)
+    files = {p for p in binaries.rglob("*") if p.is_file() or p.is_symlink()}
+    required = {worker.with_suffix(ext) for ext in ("", ".dll", ".runtimeconfig.json", ".deps.json")}
+    if (worker.resolve() != worker or not required <= files
+            or build["source"]["profile"]["TargetPath"] != str(worker.with_suffix(".dll"))
+            or build["outputs"] != fingerprints(files) or scenario.projections.digest(stamp) != proof):
+        raise ValueError("Changed diagnostic worker or runtime dependencies")
+    return worker, proof
+
+
+def deferred(opts, out, checks, results, proof=None):
     """The examples reuse the build. Measurements and fixtures retain their ordering."""
     if "scenario-examples" in checks:
         parts = re.findall(r"^```sh\n(.*?)^```$", DOC.read_text(), re.M | re.S)
@@ -277,19 +314,7 @@ def deferred(opts, out, checks, results):
             command[:0] = ["env", f"CROSSING_MAX_JOBS={submissions.limit(opts.jobs)}"]
         yield "scenario-examples", command, None
     if "scorecard" in checks:
-        worker = opts.worker
-        if worker is None:
-            if not (TOOLS / "compile.py").is_file():
-                raise ValueError("Supply --worker or install the diagnostic preflight provider")
-            build = out / "preflight"
-            yield "diagnostic-build", [TOOLS / "check.sh", "preflight", "--target", "diagnostics", "--output", build,
-                                       "--wait", str(opts.wait)], None
-            if results["diagnostic-build"]["status"]:
-                raise ValueError("Diagnostic preflight failed. Scorecard and dependent comparison were not run.")
-            workers = list(build.glob("Release/diagnostics/artifacts/bin/*/*/Diagnostics"))
-            if len(workers) != 1:
-                raise ValueError("No unique diagnostic worker after preflight")
-            worker = workers[0]
+        worker = opts.worker or diagnostic_worker(out, proof)[0]
         yield "scorecard", [BENCH, "--scorecard", "--worker", worker.resolve(strict=True), "--out", out / "scorecard"], "measure"
     if "compare" in checks:
         if not opts.pair and results["scorecard"]["status"]:
@@ -308,6 +333,7 @@ class Check:
     project: Path
     timeout: float
     wait: float
+    diagnostic_proof: str | None = None
 
     @property
     def writes_project(self):
@@ -333,14 +359,19 @@ class Suites:
     build: str
 
 
+def suite_results(folder, rows):
+    return [(r["key"], r["status"], folder / r["key"] / "output.log",
+             r.get("timing", {}), r.get("error")) for r in rows]
+
+
 def build_id(build):
     return scenario.fingerprint([build["source"], build["outputs"]])
 
 
-def execute(check):
+def execute(check, *, schedule=None):
     """Workers own their command environment. Only the parent publishes results."""
     if isinstance(check, Suites):
-        code = scenario.batch(check.argv)
+        code = scenario.batch(check.argv, schedule=schedule)
         receipt = runner.read(check.folder / "receipt.json")
         rows = receipt["results"]
         frozen = check.folder / "build.json"
@@ -353,8 +384,7 @@ def execute(check):
                 or receipt["failures"] != sum(bool(r["status"]) for r in rows)
                 or bool(code) != bool(receipt["failures"])):
             raise ValueError("Incomplete or inconsistent suite receipt")
-        return [(r["key"], r["status"], check.folder / r["key"] / "output.log",
-                 r.get("timing", {}), r.get("error")) for r in rows]
+        return suite_results(check.folder, rows)
     work = check.log.with_suffix("")
     work.mkdir(mode=0o700)
     with check.log.open("xb") as stream, ExitStack() as stack:
@@ -365,6 +395,11 @@ def execute(check):
         receipt = None
         try:
             with admission(check, work) as receipt:
+                if check.diagnostic_proof is not None:
+                    # A measurement can queue for minutes after the first recheck.
+                    diagnostic_worker(check.log.parent, check.diagnostic_proof)
+                if receipt and check.resource != "measure":
+                    receipt["scenario"] = scenario.fingerprint(["check", check.name])
                 if check.resource == "blender":
                     argv = background.scheduled(argv)
                 env = dict(os.environ, TMPDIR=str(work), TMP=str(work), TEMP=str(work))
@@ -469,11 +504,62 @@ def dispatch(opts, plan):
     return summarize(out, plan, order, results, started)
 
 
+def submit_job(item):
+    return execute(item) if isinstance(item, Check) else scenario.submit(item)
+
+
+def mixed(requested, providers, cases, limit):
+    """Share a submission budget while retaining the batch's native limit."""
+    if not providers and not cases:
+        return
+    resources = {job.resource or "managed" for job in providers}
+    if cases:
+        resources.add("native")
+    width = submissions.width(requested, *resources)
+    # The scale resolver reserves the whole project. The preflight compiler
+    # takes a descendant lease. Avoid queuing them against each other.
+    shared = any(job.writes_project for job in providers) and any(job.name == "diagnostic-build" for job in providers)
+    if not cases and not shared:
+        for index, rows in submissions.completed(execute, providers, min(len(providers), width)):
+            if type(index) is not int or not 0 <= index < len(providers):
+                raise ValueError("Unexpected provider index")
+            yield providers[index], rows
+        return
+    pending, ready = deque(cases), deque(providers)
+    submitted = []
+    active = 0
+    writing = False
+
+    def pull():
+        nonlocal active, writing
+        # Reserve a lane for independent work when both groups have jobs.
+        if pending and active < min(limit, max(1, width - bool(ready))):
+            index, item = pending.popleft()
+            submitted.append(index)
+            active += 1
+            return item
+        if ready and not (writing and ready[0].name == "diagnostic-build"):
+            job = ready.popleft()
+            if job.writes_project:
+                writing = True
+            submitted.append(job)
+            return job
+
+    for position, result in submissions.completed(submit_job, pull, width):
+        if type(position) is not int or not 0 <= position < len(submitted):
+            raise ValueError("Unexpected submission index")
+        key = submitted[position]
+        if isinstance(key, int):
+            active -= 1
+        elif key.writes_project:
+            writing = False
+        yield key, result
+
+
 def execute_plan(opts, plan, out, order, keys, results):
     selected = plan["selected"]
 
-    def record(job, rows):
-        expected = job.keys if isinstance(job, Suites) else [job.name]
+    def record(expected, rows):
         if [row[0] for row in rows] != expected:
             raise ValueError(f"Missing or substituted results for {expected}")
         for key, code, evidence, timing, error in rows:
@@ -489,38 +575,77 @@ def execute_plan(opts, plan, out, order, keys, results):
             print("PASS" if code == 0 else "FAIL", key, evidence, flush=True)
         atomic(out / "results.json", {k: results[k] for k in order if k in results})
 
+    diagnostic_proof = None
+
     def task(index, spec):
         name, argv, resource = spec
         wait = opts.measure_wait if resource == "measure" else opts.wait
-        return Check(name, argv, resource, out / f"check-{index:03d}.log", PROJECT, opts.timeout, wait)
+        return Check(name, argv, resource, out / f"check-{index:03d}.log", PROJECT, opts.timeout, wait,
+                     diagnostic_proof if name == "scorecard" else None)
 
     providers = [task(i, spec) for i, spec in enumerate(independent(plan), 1)]
-    # Avoid racing the batch's build verification for the project lease.
-    ready = [job for job in providers if not job.writes_project]
-    resources = {job.resource for job in ready}
+    deferred_index = len(providers) + 1
+    prepare_worker = "scorecard" in selected and opts.worker is None
+    if prepare_worker:
+        if not (TOOLS / "compile.py").is_file():
+            raise ValueError("Supply --worker or install the diagnostic preflight provider")
+        # Keep evidence paths stable even though the compiler now runs early.
+        build_index = deferred_index + int("scenario-examples" in selected)
+        providers.append(task(build_index, ("diagnostic-build",
+            [TOOLS / "check.sh", "preflight", "--target", "diagnostics", "--output", out / "preflight",
+             "--wait", str(opts.wait)], None)))
+    folder = out / "suites"
+    observed = {}
+
+    def schedule(items, limit):
+        nonlocal diagnostic_proof
+        # The batch has verified and frozen its runtime before any project
+        # writer starts. Return original submission positions to its verifier.
+        cases = list(enumerate(items))
+        for early in (True, False):
+            jobs = [job for job in providers if (job.name in ADMISSION) == early]
+            group = [(i, item) for i, (key, item) in cases if (key in ADMISSION) == early]
+            for index, row in mixed(opts.jobs, jobs, group, limit):
+                if isinstance(index, Check):
+                    record([index.name], row)
+                else:
+                    yield index, row
+                    observed[row["key"]] = row
+            if early:
+                # The batch validates each yielded row before we resume here.
+                # Keep partial evidence but never seal an incomplete workload.
+                checked = results | observed
+                missing = [k for k in order if k in ADMISSION and k not in checked]
+                failures = [k for k in order if k in checked and checked[k]["status"]]
+                if missing or (failures and set(order) - checked.keys()):
+                    raise ValueError(f"Admission failed: {', '.join(missing + failures)}. Remaining checks were not run.")
+                if prepare_worker:
+                    _, diagnostic_proof = diagnostic_worker(out)
+
     if keys:
-        resources.add("native")
-    width = submissions.width(opts.jobs, *resources)
-    if keys:
-        # Count the cases inside the batch against the same submission limit.
-        # Keep one lane for independent providers when the budget permits it.
-        cases = min(len(keys), submissions.width(opts.jobs, "native"), max(1, width - 1) if ready else width)
-        folder = out / "suites"
+        width = submissions.width(opts.jobs, "native")
         argv = ["--no-build", "--out", str(folder), "--allow-native", str(opts.allow_native),
-                "--timeout", str(opts.timeout), "--wait", str(opts.wait), "--jobs", str(cases), *keys]
-        ready.insert(0, Suites(keys, folder, argv, plan["assembly"], plan["build"]))
-        width -= cases - 1
-    if ready:
-        for index, rows in submissions.completed(execute, ready, min(len(ready), width)):
-            if type(index) is not int or not 0 <= index < len(ready):
-                raise ValueError("Unexpected provider index")
-            record(ready[index], rows)
-    for job in providers:
-        if job.writes_project:
-            record(job, execute(job))
-    for i, spec in enumerate(deferred(opts, out, selected, results), len(providers) + 1):
-        job = task(i, spec)
-        record(job, execute(job))
+                "--timeout", str(opts.timeout), "--wait", str(opts.wait), "--jobs", str(width), *keys]
+        batch = Suites(keys, folder, argv, plan["assembly"], plan["build"])
+        try:
+            rows = execute(batch, schedule=schedule)
+        except BaseException as error:
+            # Only rows accepted by scenario.execute reached observed. Account
+            # for both phases without sealing or making this attempt reusable.
+            if observed:
+                completed = [k for k in keys if k in observed]
+                try:
+                    record(completed, suite_results(folder, [observed[k] for k in completed]))
+                except Exception as publication:
+                    error.add_note(f"Could not publish partial suite results: {publication}")
+            raise
+        record(keys, rows)
+    else:
+        for _ in schedule([], 0):
+            raise ValueError("Unexpected suite result")
+    for i, spec in enumerate(deferred(opts, out, selected, results, diagnostic_proof), deferred_index):
+        job = task(i + int(prepare_worker and spec[0] != "scenario-examples"), spec)
+        record([job.name], execute(job))
     if set(results) != set(order):
         raise ValueError("Mandatory checks were not dispatched")
 

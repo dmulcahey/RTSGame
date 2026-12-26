@@ -403,7 +403,7 @@ namespace Crossing
             internal int Maintain, EscortId, Speed, Reach, Damage, Period, BoardingId;
             internal int WreckId, Scrap, Rounds, AmmoPack, ResupplyId, JammerId;
             internal bool Placement, HasRally, RouteHeld, Capturing, Concealed, Jamming, HoldPost;
-            internal bool BlockedExit, Evacuating;
+            internal bool BlockedExit, Evacuating, InitialCrew;
             internal Hull PlannedKind, Next, Product;
             internal Work State;
             internal Duty Duty;
@@ -432,7 +432,8 @@ namespace Crossing
                 RouteHeld==other.RouteHeld && Capturing==other.Capturing && Concealed==other.Concealed &&
                 Jamming==other.Jamming && HoldPost==other.HoldPost && BlockedExit==other.BlockedExit &&
                 Evacuating==other.Evacuating && PlannedKind==other.PlannedKind && Next==other.Next &&
-                Product==other.Product && State==other.State && Duty==other.Duty && Crew.Lineage==other.Crew.Lineage &&
+                Product==other.Product && State==other.State && Duty==other.Duty &&
+                InitialCrew==other.InitialCrew && Crew.Lineage==other.Crew.Lineage &&
                 Crew.Members==other.Crew.Members && Crew.Originals==other.Crew.Originals &&
                 Crew.Replacements==other.Crew.Replacements && Crew.Credits==other.Crew.Credits &&
                 Crew.Honours==other.Crew.Honours && Crew.Rank==other.Crew.Rank && Lab.Id==other.Lab.Id &&
@@ -457,12 +458,15 @@ namespace Crossing
             get { RequireWriter(); return facts ??= new OwnerFacts(); }
         }
         internal bool HasOwnerFacts => facts!=null;
+        internal bool UsesInitialCrew => facts?.Values.InitialCrew==true;
         internal Contact Fork()
         {
             if(!body.Frozen) body.Frozen=true;
             var copy=(Contact)MemberwiseClone();
             copy.published=false;
             copy.facts=facts?.Fork();
+            // Detach the snapshot before an editor can change ID, hull or rank.
+            if(UsesInitialCrew) copy.Crew=Crew;
             return copy;
         }
 
@@ -585,14 +589,20 @@ namespace Crossing
         }
         internal bool SharesPrivate(Contact other) => ReferenceEquals(facts,other.facts);
         internal Contact ForOwner(in Exposure value,in OwnerValues input,RidgeConfig? stats,
-            ReportRows<Directive> orders,ReportRows<Job> jobs,Contact? prior)
+            ReportRows<Directive> orders,ReportRows<Job> jobs,Contact? prior,Contact? template)
         {
             var previous=prior?.facts;
             bool same=previous!=null && previous.Same(input,stats,orders);
             if(same && SharesPresentation(prior!) && prior!.FiringAt==FiringAt &&
                 prior.Matches(value) && Equal(jobs,prior.Jobs)) return prior;
             var row=Expose(value,transfer:true);
-            row.facts=same ? previous : new OwnerFacts { Values=input, ActorStats=stats, Orders=orders };
+            // A template can supply only identical sealed private values.
+            // A new attachment always owns its own body, exposure and row.
+            var shared=same ? previous : null;
+            if(shared==null && input.InitialCrew && orders.Length==0 && template!=null && template.published &&
+                template.Seat==Seat && template.Kind==Kind && template.facts?.Same(input,stats,orders)==true)
+                shared=template.facts;
+            row.facts=shared ?? new OwnerFacts { Values=input, ActorStats=stats, Orders=orders };
             row.Jobs=jobs;
             return row;
         }
@@ -661,7 +671,29 @@ namespace Crossing
         public Hull Product { get => facts?.Values.Product ?? default; set => Owner.Values.Product=value; }
         public Work State { get => facts?.Values.State ?? default; set => Owner.Values.State=value; }
         public Duty Duty { get => facts?.Values.Duty ?? default; set => Owner.Values.Duty=value; }
-        public CrewInfo Crew { get => facts?.Values.Crew ?? default; set => Owner.Values.Crew=value; }
+#if CROSSING_CHECKS
+        [ThreadStatic] internal static int InitialCrewReads;
+#endif
+        public CrewInfo Crew
+        {
+            get
+            {
+                if(facts==null) return default;
+                if(!facts.Values.InitialCrew) return facts.Values.Crew;
+                // No live crew record exists at this cut. Derive the private
+                // summary by value only on inspection or wire serialization.
+#if CROSSING_CHECKS
+                InitialCrewReads++;
+#endif
+                return CrewInfo.Initial(Id,CrewInfo.Complement(Kind),facts.Values.Veteran);
+            }
+            set
+            {
+                var owner=Owner;
+                owner.Values.InitialCrew=false;
+                owner.Values.Crew=value;
+            }
+        }
         public RidgeStudy Lab { get => facts?.Values.Lab ?? default; set => Owner.Values.Lab=value; }
         public FirePolicy Fire { get => facts?.Values.Fire ?? default; set => Owner.Values.Fire=value; }
         public Standby Standby { get => facts?.Values.Standby ?? default; set => Owner.Values.Standby=value; }

@@ -444,13 +444,20 @@ def submission_order(rows, names, width, prior=None):
     return sorted(order, key=live, reverse=True)
 
 
-def execute(items, rows, status, receipt, prior, start, order=None):
+def execute(items, rows, status, receipt, prior, start, order=None, *, schedule=None):
     """Persist completed cases in planned order even on an interrupted run."""
     if order is None:
         order = list(range(len(rows)))
     results = {}
     prefix = 0
-    for position, result in submissions.completed(submit, items, status["jobs"]):
+    # The check dispatcher can schedule this same frozen batch in phases
+    # alongside other providers. Only this loop accepts and publishes cases.
+    if schedule:
+        ordered = zip((rows[i]["key"] for i in order), items, strict=True)
+        completed = schedule(ordered, status["jobs"])
+    else:
+        completed = submissions.completed(submit, items, status["jobs"])
+    for position, result in completed:
         if type(position) is not int or not 0 <= position < len(order):
             raise ValueError("Unexpected submission position")
         i = order[position]
@@ -473,11 +480,6 @@ def execute(items, rows, status, receipt, prior, start, order=None):
                 status.update(firstFailure=row["key"], firstFailureSeconds=time.monotonic()-start)
                 log = receipt.parent / row["key"] / "output.log"
                 print(f"First failure {row['key']}: {row['error']}\n{log}", file=sys.stderr)
-                print(f"Tools/scenario.sh batch --retry {shlex.quote(str(receipt))} --first --out NEW_FOLDER",
-                      file=sys.stderr)
-                if row["native"]:
-                    print("This retry needs --allow-native 1. Review the local host and bundle before granting trust.",
-                          file=sys.stderr)
             prefix += 1
         atomic(receipt, status)
         print(result["key"], result["status"], result["pass_lines"], flush=True)
@@ -486,7 +488,7 @@ def execute(items, rows, status, receipt, prior, start, order=None):
     return status["results"]
 
 
-def batch(argv):
+def batch(argv, *, schedule=None):
     parser = argparse.ArgumentParser(prog="Tools/scenario.sh batch", description=__doc__)
     parser.add_argument("--out", required=True, type=Path, help="New private results directory")
     parser.add_argument("--plan", type=Path, help="JSON array of {key, args} scenario commands")
@@ -503,11 +505,11 @@ def batch(argv):
     if not 0 < opts.timeout <= 86400 or opts.first and not opts.retry:
         parser.error("Invalid timeout or --first without --retry")
     with isolation.output_producer("scenario-batch", opts.out) as owner:
-        owner["result"] = _batch(opts)
+        owner["result"] = _batch(opts, schedule=schedule)
         return owner["result"]
 
 
-def _batch(opts):
+def _batch(opts, *, schedule=None):
     isolation.require_counter_access("native")
     start = time.monotonic()
     out = opts.out.resolve()
@@ -520,10 +522,10 @@ def _batch(opts):
         for name, expected in build["outputs"].items():
             file = PROJECT / name
             freeze(file, runtime / file.relative_to(dll.parent), expected)
-        return run_batch(opts, start, out, dll, build, runtime / dll.name)
+        return run_batch(opts, start, out, dll, build, runtime / dll.name, schedule=schedule)
 
 
-def run_batch(opts, start, out, dll, build, frozen):
+def run_batch(opts, start, out, dll, build, frozen, *, schedule=None):
     names, _ = discovery.suites(frozen)
     target = str(dll.relative_to(PROJECT))
     source = opts.retry or opts.compare
@@ -554,7 +556,7 @@ def run_batch(opts, start, out, dll, build, frozen):
     order = submission_order(rows, names, status["jobs"], comparison)
     items = ((frozen, rows[i], out, opts, names, {p: pinned[p] for p in required[rows[i]["key"]]}, commands[i])
              for i in order)
-    results = execute(items, rows, status, receipt, comparison, start, order)
+    results = execute(items, rows, status, receipt, comparison, start, order, schedule=schedule)
     if HOST in runtime:
         managed.require_host(PROJECT)
     if (inputs() != build["source"] or siblings(dll) != build["outputs"] or harness() != build["harness"]
@@ -575,6 +577,14 @@ def run_batch(opts, start, out, dll, build, frozen):
                   failures=sum(bool(r["status"]) for r in results))
     atomic(receipt, status)
     (out / "receipt.sha256").write_text(digest(receipt) + "\n")
+    # An admission failure can leave deliberate partial evidence. Offer a
+    # retry command only for a complete, sealed batch.
+    if "firstFailure" in status:
+        print(f"Tools/scenario.sh batch --retry {shlex.quote(str(receipt))} --first --out NEW_FOLDER",
+              file=sys.stderr)
+        if next(row for row in results if row["key"] == status["firstFailure"])["native"]:
+            print("This retry needs --allow-native 1. Review the local host and bundle before granting trust.",
+                  file=sys.stderr)
     print(f"{len(results)} cases, {status['failures']} failed, {build['builds']} builds. {receipt}")
     return int(status["failures"] != 0)
 

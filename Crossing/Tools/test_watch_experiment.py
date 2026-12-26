@@ -1,5 +1,6 @@
 """A comparison must prove which branches ran, even when the player fell back cleanly."""
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -40,6 +41,69 @@ class ExperimentTests(unittest.TestCase):
             self.env.update(CROSSING_EXPERIMENT=str(self.input), CROSSING_FULL_WEAR="1")
             self.prepare(wear="region")
         self.assertEqual(self.cmd, [])
+
+    # Watch owns this fast admission check. MatchLibrary still validates the
+    # decoded archive in the player. Revisit with changes to Describe or the
+    # scenario replay receipt. An in-tick stop cannot prove the final outcome.
+    def test_issue_admission_uses_archive_end_before_reserving_a_player(self):
+        import watch
+        import positions
+        replay = self.directory/"game.rcm"
+        replay.write_bytes(b"synthetic same-tick concession")
+        source = watch.digest(replay)
+        self.input.write_text(json.dumps(dict(version=1, issue="verify")))
+        signature = "a"*64
+
+        def receipt(applied, winner, solo=False):
+            return dict(Tick=7, Applied=applied, fingerprint=signature if applied == 2 else "b"*64,
+                        cursor=dict(tick=7, first=1, last=2, applied=applied, inputs=applied-1,
+                                    sourceSha256=source, pov=0, actors={}),
+                        original=dict(EndTick=7, InputCount=2, FinalFingerprint=signature,
+                                      Staged=False, arena="Ridge", Solo=solo),
+                        observations=dict(Tick=7, Winner=winner))
+
+        def bind(folder, request, digest, *_):
+            plan = watch.stops.prepare(json.loads(request.read_bytes()), digest)
+            (folder/"request.json").write_bytes(request.read_bytes())
+            (folder/"sequence.json").write_bytes(experiment.canonical(plan))
+            return plan
+
+        def attempt(key, cursor, known=None, *, dry=True):
+            folder = self.directory/key
+            plan = self.directory/(key+".json")
+            plan.write_text(json.dumps(dict(version=1, expected=["here"], shots=[
+                dict(name="here", action="seek", cursor=cursor, camera="home")])))
+            args = watch.parse_case(["--output", str(folder), "--sequence", str(plan),
+                                     "--replay", str(replay)] + (["--dry-run"] if dry else []))
+            with patch.dict(os.environ, CROSSING_EXPERIMENT=str(self.input)), patch.object(watch.stops, "bind", bind):
+                watch.prepare_case(args, folder, source, None, known)
+
+        with patch.object(positions, "run_batch") as inspect, patch.object(positions, "output") as output:
+            for dry in (True, False):
+                with self.assertRaisesRegex(ValueError, "finished multiplayer"):
+                    attempt("unfinished"+str(dry), receipt(2, -1), dry=dry)
+            attempt("solo", receipt(2, -1, solo=True))
+            finished, before = receipt(2, 0), receipt(1, -1)
+            known = {}
+            attempt("finished", finished, known)
+            attempt("same-archive", before, known)
+            with self.assertRaisesRegex(ValueError, "conflicting"):
+                attempt("contradiction", receipt(2, 1), known)
+            with self.assertRaisesRegex(ValueError, "Inconsistent"):
+                attempt("wrong-fingerprint", dict(finished, fingerprint="c"*64))
+            inspect.assert_not_called()
+            output.return_value = finished
+            known = {}
+            attempt("partial", before, known)
+            attempt("raw", before["cursor"], known)
+            inspect.assert_called_once_with([], self.directory/"partial"/"issue-source",
+                                            [dict(key="end", args=["replay", str(replay)])])
+            output.return_value = receipt(2, -1)
+            with self.assertRaisesRegex(ValueError, "finished multiplayer"):
+                attempt("partial-unfinished", before)
+            output.return_value = before
+            with self.assertRaisesRegex(ValueError, "Missing or conflicting"):
+                attempt("still-partial", before)
 
     def test_issue_panel_binds_both_private_exports_to_the_last_seat(self):
         folder = self.directory

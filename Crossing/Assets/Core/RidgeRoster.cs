@@ -75,7 +75,33 @@ namespace Crossing
             internal sealed class Team
             {
                 internal readonly List<Unit> Actors=new(), Sites=new(), Depots=new(), Clinics=new(), Wards=new(),
-                    Parasols=new(), Thimbles=new(), Industrial=new(), Landmarks=new(), Civic=new();
+                    Parasols=new(), Thimbles=new(), Industrial=new(), Landmarks=new(), Civic=new(), Producers=new();
+
+                // Only a repair or salvage order may hide its destination.
+                // Keep the exceptional members compact, even just after mass
+                // cancellation. Their order is immaterial to a blocked stand.
+                internal readonly List<Unit> Sensitive=new();
+                private readonly Dictionary<int,int> sensitiveSlots=new();
+                internal void RefreshDestination(Unit u)
+                {
+#if CROSSING_CHECKS
+                    DestinationRefreshes++;
+#endif
+                    if(SensitiveDestination(u) && RidgeHarvestFacts.Stand.Reserves(u.Kind))
+                    {
+                        if(sensitiveSlots.TryAdd(u.Id,Sensitive.Count)) Sensitive.Add(u);
+                    }
+                    else if(sensitiveSlots.Remove(u.Id,out int slot))
+                    {
+                        int last=Sensitive.Count-1;
+                        if(slot!=last)
+                        {
+                            Sensitive[slot]=Sensitive[last];
+                            sensitiveSlots[Sensitive[slot].Id]=slot;
+                        }
+                        Sensitive.RemoveAt(last);
+                    }
+                }
 
                 // Valid only for the owning StandingStep after its first
                 // producer. Never used for a later pass or a manual order.
@@ -89,7 +115,7 @@ namespace Crossing
                 // Range, life and precise disclosure are checked on use.
                 internal void Moved() => placed=false;
 #if CROSSING_CHECKS
-                internal int SignalBuilds;
+                internal int SignalBuilds,DestinationRefreshes;
 #endif
 
                 // A single invalidation covers an entire batch of starts or stops.
@@ -129,6 +155,8 @@ namespace Crossing
                 {
                     Actors.Add(u);
                     if(!RidgeStats.Mobile(u.Kind)) Sites.Add(u);
+                    if(RidgeStanding.Producer(u.Kind)) Producers.Add(u);
+                    if(SensitiveDestination(u)) RefreshDestination(u);
                     if(u.Emitting) { emitters.Add(u); placed=false; }
                     switch(u.Kind)
                     {
@@ -146,6 +174,7 @@ namespace Crossing
                 internal void Clear()
                 {
                     emitters.Clear(); changed=placed=false;
+                    Producers.Clear(); Sensitive.Clear(); sensitiveSlots.Clear();
                     Actors.Clear(); Sites.Clear(); Depots.Clear(); Clinics.Clear(); Wards.Clear();
                     Parasols.Clear(); Thimbles.Clear(); Industrial.Clear(); Landmarks.Clear(); Civic.Clear();
                 }
@@ -190,6 +219,11 @@ namespace Crossing
                 if(cost==null) EnsureGroups();
                 else PrepareGroups(ref cost.Queries);
                 return teams[seat];
+            }
+
+            internal void DestinationChanged(Unit actor)
+            {
+                if(grouped) teams[actor.Seat].RefreshDestination(actor);
             }
 
             internal void SignalMoved(Unit actor)

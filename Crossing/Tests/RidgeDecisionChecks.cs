@@ -22,6 +22,48 @@ namespace Crossing
             finally { controllerScratch.Single.End(); }
         }
 
+        internal void CheckPressure(DuelView view,Contact[] guns,Contact[] army) =>
+            RidgeOpponent.CheckPressure(this,view,guns,army);
+        internal void ForcePressureScan() =>
+            controllerScratch.Single.Threat.ForceScan=controllerScratch.Single.Support.ForceScan=true;
+        internal int PressureBuilds => controllerScratch.Single.Threat.Rebuilds;
+
+        internal bool PressureStand(int actor,int x,int y) => RidgeOpen(Find(actor)!,x,y);
+
+        internal void StageEmptyMagazine(int gun)
+        {
+            using var edit=new Scenario.Edit(this);
+            Find(gun)!.Rounds=0;
+        }
+
+        // Inspect the actual numeric stamps retired by the single-seat
+        // planner. Use the frozen pre-order report to reconstruct the army
+        // independently and require the paid service gun to be absent.
+        internal (int Guns,int Guards,int Nearby) CheckServicePressure(DuelView report,int serviced)
+        {
+            var scratch=controllerScratch.Single;
+            var guards=report.Units.Where(c=>c.Seat==report.Seat && c.BoardingId==0 && c.State!=Work.Board &&
+                RidgeStats.Mobile(c.Kind) && !RidgeStats.Marine(c.Kind) && report.Config.Damage(c.Kind)>0).ToArray();
+            var gun=guards.Single(c=>c.Id==serviced);
+            var available=guards.Where(c=>c.Id!=serviced).ToArray();
+            int hostile=report.Units.Count(c=>report.Hostile(c.Seat) && c.BuildTicks==0 && report.Config.Damage(c.Kind)>0);
+            if(hostile<CandidateGrid.MinRoster || available.Length<CandidateGrid.MinRoster ||
+                scratch.Threat.Rebuilds==0 || scratch.Threat.Added!=hostile ||
+                scratch.Support.Rebuilds==0 || scratch.Support.Added!=available.Length || scratch.Support.Refined==0)
+                throw new Exception($"Missing service pressure activation: guns={hostile}/{scratch.Threat.Added}, " +
+                    $"guards={available.Length}/{scratch.Support.Added}, exact={scratch.Support.Refined}");
+            bool Near(Contact c)
+            {
+                long dx=(long)c.X-gun.X,dy=(long)c.Y-gun.Y,r=RidgeAdvance.Sight(report,c.Kind);
+                return dx*dx+dy*dy<=r*r;
+            }
+            int expected=available.Count(Near);
+            int actual=scratch.Support.Count(available,false,gun.X,gun.Y,int.MaxValue);
+            if(actual!=expected || guards.Count(Near)!=expected+1)
+                throw new Exception("Retained a defender already assigned to resupply");
+            return (hostile,available.Length,actual);
+        }
+
         internal static void CheckFireWork(DuelView v,Contact p,Contact close,int middle) =>
             RidgeOpponent.CheckFireWork(v,p,close,middle);
 
@@ -144,6 +186,100 @@ namespace Crossing
             static partial void AlertSurface() => alertSurfaces++;
             [ThreadStatic] private static int pickupSurveys;
             static partial void SurveyPickup() => pickupSurveys++;
+
+            // Staged pressure envelopes isolate the broad phase. The oracle
+            // recomputes every contribution from the report and its effective
+            // rules. Keep this when changing firing surfaces or group filters.
+            internal static void CheckPressure(Duel game,DuelView view,Contact[] guns,Contact[] army)
+            {
+                var attack=new PressureField();
+                var support=new PressureField();
+                int n=CandidateGrid.MinRoster;
+                attack.Reserve(game,guns.Length);
+                support.Reserve(game,army.Length);
+                int x=RidgeLayout.OriginX,y=view.Layout.MainY;
+                int Range(Contact gun) => view.Config.Reach(gun.Kind)+
+                    view.Config.Speed(gun.Kind,view.FactionOf(gun.Seat))*ChaseSeconds;
+                int Attack(int px,int py) => guns.Count(c=>RidgeTargeting.PointLine(c,px,py).Square<=Squared(Range(c)));
+                long fieldRows=0,orderedRows=0;
+                void Check(bool sparse=false)
+                {
+                    var threats=new PressureQuery(true,attack);
+                    var guards=new PressureQuery(false,support);
+                    int checkedBefore=attack.Refined;
+                    var available=army;
+                    void Point(int px,int py)
+                    {
+                        orderedRows+=guns.Length;
+                        int expected=Attack(px,py);
+                        int near=available.Count(c=>Distance(c,px,py)<=Squared(RidgeAdvance.Sight(view,c.Kind)));
+                        if(threats.Count(view,guns,px,py)!=expected || guards.Count(view,available,px,py)!=near ||
+                            guards.Count(view,available,px,py,expected)!=Math.Min(near,expected+1))
+                            throw new Exception($"Stale pressure at {px},{py}, expected {expected} attackers, {near} defenders");
+                    }
+                    Point(x,y);
+                    if(sparse) { fieldRows+=threats.Scanned; return; }
+                    Point(x,y);
+                    Point(x,y);
+                    foreach(var c in guns)
+                    {
+                        Point(c.X,c.Y);
+                        Point(c.X+Range(c),c.Y);
+                        Point(c.X-Range(c)-1,c.Y);
+                    }
+                    // A service order takes a defender out of the current
+                    // group while subsequent construction still uses this cut.
+                    available=army.Skip(1).ToArray();
+                    Point(x,y);
+                    Point(army[0].X,army[0].Y);
+                    fieldRows+=threats.Scanned+attack.Refined-checkedBefore;
+                    if(guns.Length>=n && attack.Refined==checkedBefore)
+                        throw new Exception("Missing exact refinement of the indexed threat field");
+                }
+                Check(sparse:true);
+                if(attack.Added!=0 || support.Added!=0) throw new Exception("Indexed a single pressure query");
+                Check();
+                int writes=attack.Added;
+                if(writes!=guns.Length || attack.Rebuilds!=1 || fieldRows>=orderedRows ||
+                    support.Refined==0 || support.Rebuilds<2)
+                    throw new Exception("Threat field skipped its build or failed to prune distant contacts");
+                Check();
+                if(attack.Added!=writes || attack.Removed!=0) throw new Exception("Repainted a warm threat field");
+                var moving=guns[0];
+                int prior=Attack(moving.X,moving.Y);
+                int oldX=moving.X,oldY=moving.Y;
+                moving.X=oldX<0 ? view.Layout.Margin : -view.Layout.Margin;
+                if(Attack(oldX,oldY)==prior || attack.Count(guns,true,moving.X,moving.Y,int.MaxValue)==Attack(moving.X,moving.Y))
+                    throw new Exception("Omitted pressure refresh escaped the stale membership control");
+                Check();
+                if(attack.Removed!=1 || attack.Added!=writes+1 || attack.Rebuilds!=1)
+                    throw new Exception("A single changed gun rebuilt the whole pressure field");
+                var original=view.Config;
+                int range=RidgeConfig.IndexOf("Patrol.rangeMm");
+                var rule=RidgeConfig.WorldSetting(range);
+                if(!original.TrySet(range,original[range]==rule.Max ? rule.Min : rule.Max,out var changed))
+                    throw new Exception("Missing live range control");
+                view.Config=changed;
+                Check();
+                view.Config=original;
+                Check();
+                int builds=attack.Rebuilds;
+                foreach(var gun in guns) gun.X=gun.X<0 ? view.Layout.Margin : -view.Layout.Margin;
+                Check();
+                if(attack.Rebuilds!=builds+1) throw new Exception("Mass motion did not select a full field rebuild");
+                var all=guns;
+                guns=all.Take(n).ToArray();
+                Check();
+                guns=all.Take(n-1).ToArray();
+                int visits=attack.Refined;
+                Check();
+                if(attack.Refined!=visits) throw new Exception("A sparse report read an expired tile");
+                guns=all.Reverse().ToArray();
+                Check();
+                if(fieldRows>=orderedRows) throw new Exception("Pressure field did not lower exact threat tests");
+                Console.WriteLine($"Pressure seat={view.Seat}, builds={attack.Rebuilds}, adds={attack.Added}, " +
+                    $"removals={attack.Removed}, exact tests={orderedRows}->{fieldRows}, stale mutation rejected");
+            }
 
             private sealed partial class SupplyMap
             {
@@ -442,6 +578,12 @@ namespace Crossing
             Duel.CheckAlertReport(view);
             battle.VerifyFireSearch(view,actors);
 
+            var guns=Enumerable.Range(0,n+1).Select(_=>Place(Hull.Patrol,rival)).ToArray();
+            var guards=Enumerable.Range(0,n+1).Select(_=>Place(Hull.Patrol,seat)).ToArray();
+            guns[^1]=Place(Hull.Tower,rival);
+            (guards[0].X,guards[0].Y)=(RidgeLayout.OriginX,board.MainY);
+            battle.CheckPressure(battle.View(seat),guns,guards);
+
             var producer=Place(Hull.Base,seat);
             producer.X=RidgeLayout.OriginX;
             producer.Y=board.MainY;
@@ -519,8 +661,133 @@ namespace Crossing
             Console.WriteLine($"PASS {game.SeatCount} seats, ordered shelter retries, door checks and same-tick reservations");
         }
 
+        // Deliberate dense staging after legal deployment. Replay cannot
+        // test planning, so force fresh decisions on both restored branches.
+        private static void PressureOrders()
+        {
+            int capacity=4*Duel.IndexedRoster;
+            var cfg=CapacityRules(("capacity",capacity),("sightPercent",RidgeConfig.WorldSetting(GridField("sightPercent")).Max));
+            var game=CapacityGame(cfg,solo:false);
+            CapacityStart(game);
+            game.StageWatchRoster(game.SeatCount*capacity,true);
+            using var setup=Scenario.Record(game);
+            var source=setup.Capture();
+            source.Verify();
+            var indexed=source.Fork(game.Tick);
+            var direct=source.Fork(game.Tick);
+            direct.ForcePressureScan();
+            using var actual=Scenario.Record(indexed);
+            using var expected=Scenario.Record(direct);
+            foreach(var branch in new[]{indexed,direct})
+            {
+                branch.ThinkSelectedControllers(new[]{0});
+                branch.Step();
+            }
+            var a=actual.Capture();
+            var b=expected.Capture();
+            a.Verify();
+            b.Verify();
+            int attempts=a.Inputs.Count(i=>i.Origin==InputOrigin.Controller);
+            Require(attempts>0 && indexed.PressureBuilds>0 && direct.PressureBuilds==0 &&
+                a.Encode().SequenceEqual(b.Encode()) && indexed.SaveState().SequenceEqual(direct.SaveState()),
+                $"Pressure paths diverged or missing activation, builds={indexed.PressureBuilds}/{direct.PressureBuilds}, inputs={a.InputCount}");
+            Console.WriteLine($"PASS staged fresh pressure actors={game.SeatCount*capacity}, attempts={attempts}, " +
+                $"inputs={a.InputCount}, indexed threat builds={indexed.PressureBuilds}, direct archive identical");
+        }
+
+        // Stage a concealed patrol and occupied deposits around the same
+        // dense deployment. Only the acting seat may be compared across
+        // different hidden worlds. A disclosed patrol is the negative control.
+        private static void PressurePrivacy()
+        {
+            const int seat=0,other=1;
+            int roster=4*Duel.IndexedRoster;
+            int Max(string key) => RidgeConfig.WorldSetting(GridField(key)).Max;
+            // Contest every landing lane so defenders cannot win each
+            // query on its first two rows, leaving support on direct scans.
+            int attackers=RidgeLayout.SlotCount;
+            var cfg=CapacityRules(("capacity",roster+RidgeLayout.MaxSites*attackers+1),
+                ("sightPercent",Max("sightPercent")),("rangePercent",Max("rangePercent")));
+            var game=CapacityGame(cfg,solo:false);
+            CapacityStart(game);
+            game.StageWatchRoster(game.SeatCount*roster,true);
+            var view=game.View(seat);
+            var map=view.Layout;
+            var home=Own(game,seat,Hull.Base);
+            var away=Own(game,other,Hull.Base);
+            // Use the same placement clearance as the landmark fixtures.
+            // Sample by hull gap within one pressure radius of each site.
+            (int X,int Y)[] Open(int x,int y,Hull kind=Hull.Patrol,Func<int,int,bool>? legal=null,int count=2)
+            {
+                int gap=game.Scale.Gap(kind,kind),steps=cfg.Reach(Hull.Patrol)/gap;
+                var offsets=Enumerable.Range(-steps,2*steps+1);
+                return offsets.SelectMany(dx=>offsets.Select(dy=>(X:x+dx*gap,Y:y+dy*gap,Cost:dx*dx+dy*dy)))
+                    .Where(p=>p.Cost<=steps*steps).OrderBy(p=>p.Cost)
+                    .Where(p=>game.OpenProjectStand(kind,p.X,p.Y) && (legal==null || legal(p.X,p.Y)))
+                    .Take(count).Select(p=>(p.X,p.Y)).ToArray();
+            }
+            var battery=Open(home.X,home.Y,Hull.Heavy).First();
+            int empty=game.StageLandmarkActor(seat,Hull.Heavy,battery.X,battery.Y);
+            game.StageEmptyMagazine(empty);
+            int contested=0;
+            for(int id=0;id<map.SiteTotal;id++)
+            {
+                if(map.WetNode(id) || map.Site(id).Seat!=view.BankOf(seat) || view.Remaining[id]<=0) continue;
+                var points=Open(map.Site(id).X,map.Site(id).Y,count:attackers+1);
+                if(points.Length<2) continue;
+                game.StageLandmarkActor(seat,Hull.Patrol,points[0].X,points[0].Y);
+                foreach(var p in points.Skip(1)) game.StageLandmarkActor(other,Hull.Patrol,p.X,p.Y);
+                contested++;
+            }
+            var remote=Open(away.X,away.Y);
+            Require(contested>0 && remote.Length>=2,"Missing legal dense pressure sites or concealed destinations");
+            int hidden=game.StageLandmarkActor(other,Hull.Patrol,remote[0].X,remote[0].Y);
+            using var setup=Scenario.Record(game);
+            var source=setup.Capture();
+            source.Verify();
+            var first=source.Fork(game.Tick);
+            var moved=source.Fork(game.Tick);
+            var disclosed=source.Fork(game.Tick);
+            moved.StageReach(hidden,remote[^1]);
+            disclosed.StageReach(hidden,Open(home.X,home.Y,legal:(x,y)=>disclosed.PressureStand(hidden,x,y)).First());
+            var old=Actor(first,other,hidden);
+            var now=Actor(moved,other,hidden);
+            Require(cfg.Fog && (old.X,old.Y)!=(now.X,now.Y) &&
+                first.View(seat).ReportedContact(hidden)==null && moved.View(seat).ReportedContact(hidden)==null &&
+                disclosed.View(seat).ReportedContact(hidden)!=null,"Invalid pressure visibility differential");
+
+            (byte[] Before,byte[] After,MatchInput[] Inputs,byte[] Memory,int Guns,int Guards,int Nearby) Decide(Duel branch)
+            {
+                var before=branch.View(seat);
+                byte[] report=SeatPacket(before);
+                using var recording=Scenario.Record(branch);
+                branch.ThinkSelectedControllers(new[]{seat});
+                var match=recording.Capture();
+                match.Verify();
+                var inputs=match.Inputs.Where(i=>i.Seat==seat).ToArray();
+                Require(inputs.Any(i=>i.Origin==InputOrigin.Controller && i.Accepted &&
+                    i.Order.Action==Maneuver.Resupply && i.Order.X==empty),"Missing accepted pressure service order");
+                var counts=branch.CheckServicePressure(before,empty);
+                return (report,SeatPacket(branch.View(seat)),inputs,branch.OpponentBytes(seat),
+                    counts.Guns,counts.Guards,counts.Nearby);
+            }
+            var a=Decide(first);
+            var b=Decide(moved);
+            var red=Decide(disclosed);
+            Require(a.Before.SequenceEqual(b.Before) && a.After.SequenceEqual(b.After) && a.Memory.SequenceEqual(b.Memory) &&
+                a.Inputs.Length==b.Inputs.Length && a.Inputs.Zip(b.Inputs,(left,right)=>SameReceipt(left,right)).All(same=>same) &&
+                (a.Guns,a.Guards,a.Nearby)==(b.Guns,b.Guards,b.Nearby),
+                "A hidden patrol changed indexed pressure, the acting report, commands, acceptance or memory");
+            Require(!a.Before.SequenceEqual(red.Before) && red.Guns==a.Guns+1,
+                "A newly visible patrol escaped the report or indexed threat control");
+            Console.WriteLine($"PASS indexed pressure privacy guns={a.Guns}->{red.Guns}, guards={a.Guards+1}->{a.Guards}, " +
+                $"support at service={a.Nearby+1}->{a.Nearby}, concealed orders and memory identical");
+        }
+
         internal static void RidgeDecisionChecks()
         {
+            PressurePrivacy();
+            PressureOrders();
             var cfg=CapacityRules(("startAlloy",1200),("fog",1),("thinkTicks",30),("reactionTicks",15));
             var d=CapacityGame(cfg,solo:false);
             using var tape=Scenario.Record(d,30,15,seed:68231);

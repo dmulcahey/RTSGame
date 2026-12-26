@@ -67,21 +67,51 @@ namespace Crossing.Editor
             Check(stats.Result() == ("unavailable", "renderer-declined"), "Missing renderer.");
             stats.Started = true;
             stats.Voices = RidgeEffects.VoicesPerClass;
-            stats.Observe(Array.Empty<float>(), 0, 0);
+            Check(WatchCombatAudio.SingleEndpoint(1, 0, 0) && WatchCombatAudio.SingleEndpoint(0, 1, 0) &&
+                !WatchCombatAudio.SingleEndpoint(1, 1, 0) && !WatchCombatAudio.SingleEndpoint(2, 0, 0) &&
+                !WatchCombatAudio.SingleEndpoint(0, 1, 1) && !WatchCombatAudio.SingleEndpoint(0, 0, 0),
+                "Watch accepted an ambiguous filter binding.");
+            Check(stats.Result() == ("failed", "invalid-gate-layout"), "Unbound listener credited.");
+            stats.Isolated = true;
+            // Watch owns this pure control. Independent maxima, unrelated site
+            // sounds and a missing listener must never substantiate combat.
+            // Revisit if the source gate or offline render boundary changes.
+            var slots = new WatchCombatAudio.Voice[RidgeEffects.VoicesPerClass];
+            var signal = new[] { -.3f, .15f };
+            stats.Observe(Array.Empty<float>(), slots, true);
             Check(stats.Result() == ("failed", "no-samples"), "Empty mixer credited.");
-            stats.Observe(new[] { .1f, -.2f }, 0, 0);
-            Check(stats.Result() == ("untested", "no-combat"), "Unrelated sound credited.");
+            slots[0].Playing = slots[0].Gated = true;
+            stats.SitePlays++;
+            stats.Observe(signal, slots, true);
+            Check(stats.Result() == ("untested", "no-combat") && stats.SignalPulls == 0, "Site sound credited.");
             stats.Plays = 2;
-            stats.Observe(new float[2], 2, 2);
-            Check(stats.Result() == ("failed", "silent-combat"), "Silent combat credited.");
-            stats.Observe(new[] { -.3f, .15f }, 2, 2);
-            Check(stats.Result() == ("signal", "none") && stats.SignalPulls == 1 && stats.MaxMixed == 2 &&
-                  stats.MaxPlaying == 2 && stats.Peak == .3f && stats.Samples == 6 && stats.Pulls == 4,
-                  "Mixed combat missing.");
+            slots[0].Serial = 1;
+            slots[1].Serial = 2;
+            slots[1].Playing = slots[1].Gated = true;
+            stats.Observe(new float[2], slots, true);
+            var missing = stats;
+            missing.ListenerPulls = 0;
+            missing.Observe(signal, slots, false);
+            Check(missing.SourcePulls > 0 && missing.SignalPulls == 0 &&
+                missing.Result() == ("failed", "missing-listener-signal"), "Desk source substituted for listener.");
+            stats.Observe(signal, slots, false);
+            slots[0].Gated = slots[1].Playing = false;
+            stats.Observe(signal, slots, true);
+            Check(stats.Result() == ("failed", "silent-combat") && stats.Cues == 0,
+                "Silent, disjoint or missing listener activity credited.");
+            slots[0].Gated = true;
+            stats.Observe(signal, slots, true);
+            Check(stats.Result() == ("signal", "none") && stats.MaxPlaying == 2 && stats.MaxMixed == 2 &&
+                stats.OverlapPulls == 0 && stats.SignalPulls == 1 && stats.Cues == 1, "Independent peaks credited.");
+            slots[1].Playing = true;
+            stats.Observe(signal, slots, true);
+            Check(stats.SourcePulls == 4 && stats.ListenerPulls == 4 &&
+                stats.OverlapPulls == 1 && stats.SignalPulls == 2 && stats.Cues == 2 &&
+                stats.Peak == .3f && stats.Samples == 12 && stats.Pulls == 7, "Correlated gates missing.");
             foreach (var bad in new[] { 1f, -1f, float.NaN, float.PositiveInfinity })
             {
                 var invalid = stats;
-                invalid.Observe(new[] { bad, .1f }, 1, 1);
+                invalid.Observe(new[] { bad, .1f }, slots, true);
                 Check(invalid.Result().Status == "failed", "Clipped or invalid mixer output credited.");
             }
         }

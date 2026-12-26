@@ -196,7 +196,7 @@ namespace Crossing
                 internal readonly Battlefield.SharedDestination Goal=new(retain:false);
                 internal readonly Battlefield.SectorField Field=new();
                 internal readonly RouteColumn<Battlefield.Corner> Search=new();
-                internal readonly RouteColumn<uint> Closed=new(bits:true);
+                internal readonly RouteColumn<ushort> Successors=new();
                 internal readonly RouteColumn<double> Distance=new();
                 internal readonly RouteColumn<ushort> Portals=new();
 
@@ -246,7 +246,7 @@ namespace Crossing
                     int words=(graph.Prepared+31)>>5,n=words*32;
                     ReserveApproaches(game);
                     Search.Reserve(game,n);
-                    Closed.Reserve(game,words);
+                    Successors.Reserve(game,n);
                     Distance.Reserve(game,n);
                     Portals.Reserve(game,n);
                     Field.Bind(game,graph,words);
@@ -281,11 +281,13 @@ namespace Crossing
 #endif
                 }
 
-                internal void Guided(bool built,int nodes)
+                // Count actual candidate turns visited by integration.
+                // Bounds checks and unexpanded turns are not reverse rows.
+                internal void Guided(bool built,int visits)
                 {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     Work.Guided++;
-                    if(built) { Work.Guides++; Work.ReverseRows+=(long)nodes*nodes; }
+                    if(built) { Work.Guides++; Work.ReverseRows+=visits; }
 #endif
                 }
 

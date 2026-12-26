@@ -1001,7 +1001,8 @@ namespace Crossing
             return queue.ToArray();
         }
 
-        private Contact OwnerRow(Unit u,Contact common,Contact? previous,bool planning=false,SurveyCost? cost=null)
+        private Contact OwnerRow(Unit u,Contact common,Contact? previous,bool planning=false,SurveyCost? cost=null,
+            bool deferCrew=false,Contact? template=null)
         {
             var c=Contact.OwnerValues.Empty;
             ReportRows<Directive> orders=Array.Empty<Directive>();
@@ -1052,11 +1053,15 @@ namespace Crossing
             c.Cargo = u.Cargo;
             c.CargoKind = u.CargoKind;
             var jobs=TrainingView(u,ref c,previous?.Jobs);
-            if(RidgeStats.Mobile(u.Kind)) c.Crew=CrewStatus(u);
+            if(RidgeStats.Mobile(u.Kind))
+            {
+                if(deferCrew && u.Crew==null) c.InitialCrew=true;
+                else c.Crew=CrewStatus(u);
+            }
             c.RallyX = u.RallyX;
             c.RallyY = u.RallyY;
             c.WorkTicks = u.WorkTicks;
-            return common.ForOwner(detail,c,planning ? null : u.Stats,orders,jobs,previous);
+            return common.ForOwner(detail,c,planning ? null : u.Stats,orders,jobs,previous,template);
         }
 
         private Contact ViewAssembly(Unit actor,int seat,Contact common,MapSight sight=default)
@@ -1275,10 +1280,11 @@ namespace Crossing
         // One frozen source per requested actor within either a planning
         // cut or a publication. Only the owner may receive its private row.
         private Contact ProjectSource(Unit actor,Contact? old,bool owner,bool planning,
-            SurveyCost? cost,ref long created)
+            SurveyCost? cost,ref long created,Contact? template=null)
         {
             var common=CommonRow(actor,old,cost,owner);
-            var row=owner ? OwnerRow(actor,common,old?.HasOwnerFacts==true ? old : null,planning,cost) : common;
+            var row=owner ? OwnerRow(actor,common,old?.HasOwnerFacts==true ? old : null,
+                planning,cost,deferCrew:!planning,template:template) : common;
             // Include intermediate templates, before grid and target edits.
             if(common!=old) created++;
             if(row!=common && row!=old) created++;
@@ -1297,11 +1303,23 @@ namespace Crossing
             {
                 internal readonly ulong Attachment;
                 internal readonly Contact Source;
-                internal Actor(Duel game,Unit actor,in Actor prior,bool owner,SurveyCost? cost,ref long created)
+                internal Actor(Duel game,Unit actor,in Actor prior,bool owner,SurveyCost? cost,
+                    ref Contact?[]? templates,ref PublicationWork work)
                 {
                     Attachment=actor.Generation;
                     var old=Attachment==prior.Attachment ? prior.Source : null;
-                    Source=game.ProjectSource(actor,old,owner,false,cost,ref created);
+                    var template=owner ? templates?[actor.Seat] : null;
+                    Source=game.ProjectSource(actor,old,owner,false,cost,ref work.Sources,template);
+                    if(!owner) return;
+                    work.OwnerRows++;
+                    if(Source.UsesInitialCrew) work.DeferredCrews++;
+                    // Pose-only changes reuse the previous payload directly
+                    // and need no table, even on a dense movement tick.
+                    if(old!=null && Source.SharesPrivate(old)) return;
+                    if(template!=null && Source.SharesPrivate(template)) work.SharedOwners++;
+                    else work.OwnerAllocations++;
+                    if(Source.UsesInitialCrew && Source.Orders.Length==0)
+                        (templates??=new Contact?[game.SeatCount])[actor.Seat]=Source;
                 }
             }
 
@@ -1332,6 +1350,7 @@ namespace Crossing
                 internal QueryWork Refresh,Projection;
                 internal long WorldVisits,KnowledgeVisits,DisclosureVisits,SelectionVisits,VisibilityTests,AssemblyChecks;
                 internal long Normalizations,OwnerRows,AggregateVisits,ReviewPages;
+                internal long DeferredCrews,SharedOwners,OwnerAllocations;
                 // Actual source replacements and newly stamped foreign
                 // contacts. Grid/target edits are separate from these counts.
                 internal long Sources,ForeignRows,RankProbes,Rematched,PriorLookups;
@@ -2101,6 +2120,9 @@ namespace Crossing
                 var priorReview=patch ? previous!.review : null;
                 review=priorReview??new Review[pages.Length];
                 List<Unit>? builders=null;
+                // At most one sealed candidate per seat, local to this write.
+                // Neither the world nor its workspace retains the table.
+                Contact?[]? templates=null;
                 int survivorCursor=0;
                 bool remap=previous!=null && previous.membership!=membership;
                 for(int p=0;p<pages.Length;p++)
@@ -2189,10 +2211,9 @@ namespace Crossing
                             if(prior.Attachment!=0) work.Rematched++;
                         }
                         work.Normalizations++;
-                        if(owner) work.OwnerRows++;
                         var queries=unit.Kind is Hull.Depot or Hull.Scout
                             ? (costs[unit.Seat+1]??=new SurveyCost()) : null;
-                        var actor=new Actor(game,unit,prior,owner,queries,ref work.Sources);
+                        var actor=new Actor(game,unit,prior,owner,queries,ref templates,ref work);
                         if(sameSize && actor.Source==occupant.Source) continue;
                         // Deltas are positional. A shifted survivor still
                         // invalidates its destination, even on exact reuse.

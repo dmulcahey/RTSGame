@@ -29,7 +29,7 @@ namespace Crossing
             // Only search the graph for producers which can beat the best
             // route so far, including the full span of their receiving lanes.
             var receivers=new List<(Unit Site,double Bound)>();
-            foreach(var site in units.Sites)
+            foreach(var site in SupplySites(worker.Seat))
             {
                 if(site.Seat!=worker.Seat || site.Health<=0 || site.BuildTicks!=0 ||
                     !RidgeStanding.Producer(site.Kind)) continue;

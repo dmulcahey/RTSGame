@@ -7,7 +7,7 @@ from pathlib import Path
 
 from workspace import unique
 from watch_stops import (SIZE, canonical, check_experiment_size, integers, participant_limits, read,
-                         readback_evidence, require, roster_size, sha)
+                         readback_evidence, require, roster_size, sha, valid_hash)
 
 # Provide only the factors under test. No arbitrary launch switches or paths.
 VALUES = {
@@ -158,6 +158,48 @@ def issue_stop(folder):
             and type(shots[-1]["pov"]) is int and 0 <= shots[-1]["pov"] < count,
             "Issue verification requires a played seat replay without rematches")
     return shots[-1]
+
+
+def preflight_issue(folder, replay, source, known):
+    # MatchLibrary.Describe saves the archive at EndTick *after* all inputs.
+    # A camera stop before a same-tick concession has no winner yet.
+    issue_stop(folder)
+
+    def ending(receipt):
+        original = receipt.get("original", {})
+        if "cursor" not in receipt or not integers(original, ("EndTick", "InputCount")):
+            return None
+        cursor = receipt["cursor"]
+        tick, count = original["EndTick"], original["InputCount"]
+        if (cursor["tick"], cursor["applied"]) != (tick, count):
+            return None
+        seen = receipt.get("observations", {})
+        require(cursor["sourceSha256"] == source and cursor["last"] == count
+                and original.get("Staged") is False and original.get("arena") == "Ridge"
+                and type(original.get("Solo")) is bool and integers(seen, ("Tick", "Winner"))
+                and seen["Tick"] == tick and seen["Winner"] >= -1
+                and valid_hash(receipt.get("fingerprint")) and valid_hash(original.get("FinalFingerprint"))
+                and receipt["fingerprint"].lower() == original["FinalFingerprint"].lower(),
+                "Inconsistent issue replay ending")
+        return original["Solo"], seen["Winner"], tick, count, receipt["fingerprint"].lower()
+
+    request = json.loads(read(folder/"request.json"), object_pairs_hook=unique)
+    endings = {end for shot in request["shots"] if (end := ending(shot["cursor"])) is not None}
+    if known is not None and source in known:
+        endings.add(known[source])
+    if not endings:
+        # A raw cursor or earlier stop cannot answer this. Use the ordinary
+        # scheduled replay before reserving a player, retaining its receipt.
+        import positions
+        out = folder/"issue-source"
+        positions.run_batch([], out, [dict(key="end", args=["replay", replay])])
+        endings.add(ending(positions.output(out, "end")))
+    require(len(endings) == 1 and None not in endings, "Missing or conflicting issue replay ending")
+    end = endings.pop()
+    solo, winner, *_ = end
+    require(solo or winner >= 0, "Issue verification needs a solo or finished multiplayer recording")
+    if known is not None:
+        known[source] = end
 
 
 def issue_reader():

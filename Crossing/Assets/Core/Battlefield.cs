@@ -212,7 +212,6 @@ namespace Crossing
             internal readonly Duel.RouteBatch Marches=new();
             internal readonly CornerRows[] Tables=new CornerRows[CornerRows.Tables];
             internal readonly Duel.RouteColumn<Corner> Search=new();
-            internal readonly Duel.RouteColumn<uint> Closed=new(bits:true);
             internal readonly Duel.RouteColumn<Turn> Turns=new();
             internal readonly TurnTiles.Scratch TileScratch=new();
             private int inUse;
@@ -306,19 +305,22 @@ namespace Crossing
             internal readonly Duel.RouteColumn<Turn> Corners=new();
             internal int Prepared;
             internal readonly Duel.RouteColumn<double> Distance=new();
+            // Two bytes per turn, at most 2 KiB per graph or lane. The
+            // owning destination invalidates both columns together.
+            internal readonly Duel.RouteColumn<ushort> Successors=new();
             internal readonly Duel.RouteColumn<ushort> Portals=new();
             internal double Extent;
             internal SectorField? Field;
-            internal TurnTiles? Tiles;
+            internal TurnTiles? Tiles { get; private set; }
             internal bool SectorSeen;
 
             // A single sector costs one linear pass. Arm only on a real
             // integration. Parallel lanes return demand at the join, so a
             // direct march never triggers an unused build on its own.
-            internal void PrepareTiles(Duel? game,RidgeMap map,ReadOnlySpan<Turn> points,bool parallel)
+            internal void PrepareTiles(Duel? game,RidgeMap map,bool parallel)
             {
-                if(points.Length<=SmallGraph) return;
-                if(SectorSeen) (Tiles??=new TurnTiles()).Bind(game,map,points);
+                if(Prepared<=SmallGraph) return;
+                if(SectorSeen) (Tiles??=new TurnTiles(Corners)).Bind(game,map,Prepared);
                 if(!parallel) SectorSeen=true;
             }
             // Two bits encode unknown, clear and blocked directed edges.
@@ -474,7 +476,7 @@ namespace Crossing
                         // the same monotone operations as the exact ellipse.
                         double limit=LocalLimit(Math.Max(right-west,east-left),Math.Max(bottom-north,south-top));
                         if(reserved) Integrated=true;
-                        else graph.PrepareTiles(game,map,points,parallel:false);
+                        else graph.PrepareTiles(game,map,parallel:false);
                         count=Integrate(game,graph.Tiles,points,portals,limit,reserved);
                     }
                     SectorWork(build);
@@ -608,8 +610,8 @@ namespace Crossing
                 Route(tx,ty,tx,ty,null,map,layer.Boxes,halfX:wall,halfY:wall,index:layer.Index,
                     game:game,batch:scratch,prime:table,land:layer);
             if(table.Prepared==0) return null;
-            var points=table.Corners.Reserve(game,table.Prepared,table.Prepared);
-            table.PrepareTiles(game,map,points,parallel:true);
+            table.Corners.Reserve(game,table.Prepared,table.Prepared);
+            table.PrepareTiles(game,map,parallel:true);
             return table;
         }
 
@@ -788,6 +790,9 @@ namespace Crossing
                     points.Slice(1).CopyTo(target.Slice(1));
                     cache.Extent=extent;
                     cache.Prepared=points.Length;
+                    // A serial group can earn integration on this first
+                    // cached query. Borrow the same storage as the directory.
+                    points=target;
                 }
             }
             if(prime!=null) return null;
@@ -802,11 +807,11 @@ namespace Crossing
             // first. A goal settled below the ceiling cannot be improved or
             // tied outside it. Preserve insertion order and retry the whole
             // graph on a miss. The tuning here changes work only.
-            // A reverse pass scans at most N rows of N candidates. Wait
-            // until forward queries for this exact destination have already
-            // scanned that much. Short local searches, changing reports and
-            // isolated goals keep the ordinary forward estimate. The cache's
-            // existing row limit bounds both scratch space and retained data.
+            // Admit integration against its conservative dense ceiling.
+            // One-off journeys and short local routes keep the straight-line
+            // estimate. The same graph limit bounds heap, tile and flow data.
+            ReadOnlySpan<double> guide=default;
+            ReadOnlySpan<ushort> successors=default;
             if(cache!=null && estimate && points.Length>SmallGraph &&
                 points.Length<=CornerRows.Limit && walls.Length<=CornerRows.Limit)
             {
@@ -823,50 +828,44 @@ namespace Crossing
                 if(shared.Guided || shared.Scans>=points.Length*points.Length ||
                     projected>=points.Length*points.Length)
                 {
-                    RouteGuided(!shared.Guided);
-                    batch?.Guided(!shared.Guided,points.Length);
-                    if(!shared.Guided)
+                    bool build=!shared.Guided;
+                    int keep=build ? 0 : points.Length;
+                    var cost=frozen!=null ? batch!.Distance.Span.Slice(0,points.Length) :
+                        cache.Distance.Reserve(game,points.Length,keep);
+                    var next=frozen!=null ? batch!.Successors.Span.Slice(0,points.Length) :
+                        cache.Successors.Reserve(game,points.Length,keep);
+                    int visits=0;
+                    if(build)
                     {
-                        Distances(points,frozen!=null ? batch!.Distance.Span.Slice(0,points.Length) :
-                            cache.Distance.Reserve(game,points.Length));
+                        // A traffic suffix can replace static tangents. It
+                        // earns its own distances but never the static tiles.
+                        TurnTiles? tiles=null;
+                        if(walls.Length==fixedWalls && cache.Prepared==points.Length)
+                        {
+                            if(frozen==null)
+                            {
+                                cache.SectorSeen=true;
+                                cache.PrepareTiles(game,oriented!,parallel:false);
+                            }
+                            else batch!.Field.Integrated=true; // request at writer join
+                            tiles=cache.Tiles;
+                        }
+                        var work=IntegrateTurns(points,new Turn(tx,ty,-1),tiles,nodes,cost,next,Edge);
+                        visits=work.Visits;
                         shared.Guided=true;
                     }
+                    RouteGuided(build);
+                    batch?.Guided(build,visits);
+                    guide=cost;
+                    successors=next;
                 }
             }
+            // A frozen group already has a matching goal. Do not arm a
+            // discarded corridor, charge scans or remember an ineligible
+            // start just because a previous member qualified.
             else shared=null;
-            ReadOnlySpan<double> guide=shared?.Guided!=true ? default :
-                frozen!=null ? batch!.Distance.Span.Slice(0,points.Length) : cache!.Distance.Reserve(game,points.Length,points.Length);
-            // Relax incoming edges in the original direction. Distances
-            // only tighten the discounted lower bound. Reversing a successor
-            // chain would change equal-cost paths and even their first step.
-            void Distances(ReadOnlySpan<Turn> graph,Span<double> distance)
-            {
-                distance.Fill(double.PositiveInfinity);
-                distance[0]=0;
-                int words=(graph.Length+31)>>5;
-                using var closedCorners=frozen!=null ? new SearchRows<uint>(batch!.Closed.Span.Slice(0,words)) :
-                    new SearchRows<uint>(game,game?.Navigation.Closed,words);
-                var closed=closedCorners.Items;
-                closed.Clear();
-                for(int j=0;j>=0;)
-                {
-                    closed[j>>5]|=1u<<(j&31);
-                    var goal=j==0 ? new Turn(tx,ty,-1) : graph[j];
-                    int next=-1;
-                    double best=double.PositiveInfinity;
-                    for(int i=1;i<graph.Length;i++)
-                    {
-                        if((closed[i>>5]&(1u<<(i&31)))!=0) continue;
-                        ref readonly var origin=ref graph[i];
-                        double dx=(double)origin.X-goal.X,dy=(double)origin.Y-goal.Y;
-                        double cost=distance[j]+Math.Sqrt(dx*dx+dy*dy);
-                        if(cost<distance[i] && Edge(origin.Row,goal.Row,origin.X,origin.Y,goal.X,goal.Y))
-                            distance[i]=cost;
-                        if(distance[i]<best) { next=i; best=distance[i]; }
-                    }
-                    j=next;
-                }
-            }
+            // Only exact reachability and discounted costs guide A*. A
+            // reverse successor need not be the canonical forward turn.
             double startX=x,startY=y;
             double bound=estimate && points.Length>SmallGraph ? LocalLimit(x-tx,y-ty) : double.PositiveInfinity;
             ReadOnlySpan<ushort> corridor=default;
@@ -911,9 +910,11 @@ namespace Crossing
                     int i=selection.IsEmpty ? n : selection[n];
                     var point=i==0 ? new Turn(tx,ty,-1) : points[i];
                     double remaining=estimate ? Length((double)point.X-tx,(double)point.Y-ty)*Discount : 0;
-                    // Infinity excludes a corner only when the complete
-                    // directed graph has no route from it to this goal.
-                    if(!guide.IsEmpty) remaining=Math.Max(remaining,guide[i]*Discount);
+                    if(!guide.IsEmpty)
+                    {
+                        if(successors[i]==NoExit) continue;
+                        remaining=Math.Max(remaining,guide[i]*Discount);
+                    }
                     if (remaining>=bound) continue;
                     if (limited && i>0)
                     {

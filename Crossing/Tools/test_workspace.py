@@ -1009,10 +1009,10 @@ class Isolation(unittest.TestCase):
         with mock.patch.object(isolation.time, 'monotonic',
                                side_effect=[1,2,3,4, 8,12,16,20, 21,22,23,24]):
             for _ in range(8):
-                isolation._finish(state, task, 1, 0)
+                isolation._finish(state, task, 1, 0, 'same')
             self.assertEqual(state['rates']['native']['reduction'], 1)
             for _ in range(4):
-                isolation._finish(state, task, 1, 0)
+                isolation._finish(state, task, 1, 0, 'same')
             self.assertEqual(state['rates']['native']['reduction'], 0)
 
     def test_compare_only_like_scenario_completions(self):
@@ -1046,6 +1046,25 @@ class Isolation(unittest.TestCase):
         self.assertEqual(complete('c', 8), 0)
         self.assertEqual(complete('cccc', 16), 0)
         self.assertEqual(complete('cccc', 32), 1)
+
+    def test_unknown_checks_cannot_establish_comparable_batches(self):
+        # Different light providers can take milliseconds or many seconds.
+        # Exercise the real admission limit without a live queue or timings.
+        # Revisit with changes to completion windows, identity or host limits.
+        for identity, expected in ((None, 4), ('', 4), ('same', 2)):
+            with self.subTest(identity=identity), tempfile.TemporaryFile() as lease:
+                task = isolation._request('light', self.project('running'), None, None)
+                peer = isolation._request('light', self.project('next'), None, None)
+                task['active'] = True
+                state = {'jobs': [task, peer]}
+                with mock.patch.object(isolation.time, 'monotonic', side_effect=[1,2,3,4, 8,12,16,20]):
+                    for name in ('a', 'b', identity, identity):
+                        isolation._finish(state, task, 1, 0, name)
+                    for name in (identity, identity, 'b', 'a'):
+                        isolation._finish(state, task, 4, 0, name)
+                receipt = {}
+                self.assertIsNone(isolation._admit(state, peer, lease, receipt))
+                self.assertEqual(receipt['limit'], expected)
 
     def test_live_pressure_blocks_and_degraded_scope(self):
         for key, bad in [('cpu_busy_pct', 98), ('memory_free_pct', 8), ('disk_busy_pct', 98),

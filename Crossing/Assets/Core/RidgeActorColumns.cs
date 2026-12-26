@@ -802,7 +802,11 @@ namespace Crossing
                 if(Write(actor,data.Slot.Span,value)) owner.Reservations?.Changed(this,actor);
             }
             internal ReadOnlySpan<int> Receiver => data.Receiver.Span.Slice(0,count);
-            internal void ClaimChanged(Unit actor) => owner.Services?.Changed(this,actor);
+            internal void ClaimChanged(Unit actor)
+            {
+                owner.Services?.Changed(this,actor);
+                owner.DestinationChanged(actor);
+            }
             internal void SetReceiver(Unit actor,int value)
             {
                 if(!Write(actor,data.Receiver.Span,value)) return;
@@ -845,7 +849,9 @@ namespace Crossing
                 ref var current=ref data.State.Span[row];
                 if(current==value) return;
                 if(current==Work.Build || value==Work.Build) MarkBuilding(row,value);
+                bool salvage=current==Work.Salvage || value==Work.Salvage;
                 current=value;
+                if(salvage) owner.DestinationChanged(actor);
                 DirtyKnowledge(row);
                 DirtyReport(row);
             }

@@ -239,21 +239,70 @@ def _quiescent(dest, owners=()):
                 fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
-def _budget(root, dest, estimate):
+class ReservationOverlap(ValueError):
+    """Only a held, single-tree request blocked solely by competing consumers."""
+    reason = 'Storage pressure: defer overlapping disk reservations'
+
+    def __init__(self, root, item, claims):
+        super().__init__(self.reason)
+        self.path = item['path']
+        self.identity = (root, item['owner'], item['seal'])
+        self.claims = [(_record(root, r['path']), r['id'], key, c['process']) for r, key, c in claims]
+
+    def __reduce__(self):
+        # Only the requesting worker may retry. Its parent receives the
+        # refusal and submission traceback without workspace or claim state.
+        return ValueError, self.args, {'__notes__': getattr(self, '__notes__', [])}
+
+    def wait_needed(self):
+        # Process inspection can block. Run it outside the metadata gate and
+        # only for callers prepared to wait. Never wait on our own producer.
+        uncertain = [(path, identity, key) for path, identity, key, p in self.claims
+                     if p['pid'] == os.getpid() or not p['start'] or not p['boot'] or _process(p['pid']) != p]
+        if not uncertain:
+            return True
+        # A peer may have released and exited since the budget snapshot.
+        # Only removal of that exact claim in the same workspace permits
+        # another admission attempt. The next budget check sees new claims.
+        with _gate(self.identity[0]):
+            for path, identity, key in uncertain:
+                current = _load(path)
+                if current['id'] != identity or key in current['consumers']:
+                    raise self
+        return False
+
+    @contextmanager
+    def retry(self, project, workload, receipt):
+        dest, separate = _locations(project)
+        require(not separate and str(dest) == self.path, 'Changed workspace ownership')
+        with _using(_attach(dest, workload, 0, single=True, pending=self), receipt) as outcome:
+            yield outcome
+
+
+def _budget(root, dest, estimate, *, requester=None):
     require(type(estimate) is int and estimate >= 0, 'Invalid disk reservation')
     limits = policy(root)
     records, damaged = _records(root)
     active = [r for r in records if r['status'] != 'retired']
-    promised = sum(r['reserve'] + sum(c['bytes'] for c in r['consumers'].values())
-                   for r in active if r['device'] == dest.parent.stat().st_dev)
-    scratch = sum(r['allocated'] for r in active) + promised
+    device = dest.parent.stat().st_dev
+    local = [r for r in active if r['device'] == device]
+    promised = sum(r['reserve'] + sum(c['bytes'] for c in r['consumers'].values()) for r in local)
+    allocated = sum(r['allocated'] for r in active)
+    scratch = allocated + promised
     free = shutil.disk_usage(dest.parent).free
     if estimate:
         require(free - promised - estimate >= limits['critical_free_bytes'],
                 'Critical free-space reserve: delay disk-intensive work')
-        require(not promised or (free - promised - estimate >= limits['minimum_free_bytes']
-                and scratch + estimate <= limits['intervention_bytes']),
-                'Storage pressure: defer overlapping disk reservations')
+        def fits(other):
+            return (free - other - estimate >= limits['minimum_free_bytes']
+                    and allocated + other + estimate <= limits['intervention_bytes'])
+        if promised and not fits(promised):
+            if requester and not damaged and fits(0):
+                claims = [(r, key, c) for r in local if r['status'] == 'active'
+                          for key, c in r['consumers'].items() if c['bytes']]
+                if sum(c['bytes'] for _, _, c in claims) == promised:
+                    raise ReservationOverlap(root, requester, claims)
+            raise ValueError(ReservationOverlap.reason)
     return dict(free_bytes=free, scratch_bytes=scratch, reserved_bytes=promised,
                 warm_bytes=sum(r['allocated'] for r in active if r['retention'] == 'warm'),
                 logs_bytes=sum(r.get('logs', 0) for r in active),
@@ -330,19 +379,24 @@ class Token:
     source: object = None
 
 
-def attach(project, workload, estimate_bytes=0):
-    """Register queued and running consumers. Unmanaged projects never create a registry."""
+def _locations(project):
     project = Path(project or ws.ROOT).resolve(strict=True)
     dest = next((p for p in (project, *project.parents) if os.path.lexists(p/ws.SEAL)), None)
+    return dest, dest != ws.ROOT and os.path.lexists(ws.ROOT/ws.SEAL)
+
+
+def attach(project, workload, estimate_bytes=0):
+    """Register queued and running consumers. Unmanaged projects never create a registry."""
+    dest, separate = _locations(project)
     # Watch/scenario batches may reserve a private output directory while
     # executing a player or compiler in a different sealed tree.
     source = None
-    if dest != ws.ROOT and os.path.lexists(ws.ROOT/ws.SEAL):
+    if separate:
         source = _attach(ws.ROOT, workload, None if dest else estimate_bytes)
     if dest is None:
         return source
     try:
-        token = _attach(dest, workload, estimate_bytes)
+        token = _attach(dest, workload, estimate_bytes, single=not separate)
         if token is None:
             return source
         token.source = source
@@ -352,9 +406,10 @@ def attach(project, workload, estimate_bytes=0):
         raise
 
 
-def _attach(dest, workload, estimate_bytes):
+def _attach(dest, workload, estimate_bytes, *, single=False, pending=None):
     seal = json.loads(ws.input_path(dest, ws.SEAL).read_bytes(), object_pairs_hook=unique)
     if 'lifecycle' not in seal:  # Legacy copies need an explicit reviewed retirement.
+        require(pending is None, 'Changed workspace ownership')
         return None
     root = home()
     require(seal['lifecycle']['home'] == str(root), 'Wrong workspace lifecycle store')
@@ -367,7 +422,13 @@ def _attach(dest, workload, estimate_bytes):
         require(item['status'] in ('ready', 'active', 'completed', 'protected')
                 and item['id'] == seal['lifecycle']['id'], 'Workspace retirement in progress')
         _bind(dest, item)
-        _budget(root, dest, estimate)
+        # _bind verifies the seal digest, which also binds its lifecycle ID.
+        # A retry must still name the original held copy under this same gate.
+        held = single and estimate_bytes == 0 and item['retention'] == 'held' and item['owner'] == seal['owner']
+        if pending:
+            require(held and pending.identity == (root, item['owner'], item['seal']),
+                    'Changed workspace ownership')
+        _budget(root, dest, estimate, requester=item if held else None)
         pin = _lock(root/(item['id']+'.pin'), fcntl.LOCK_SH | fcntl.LOCK_NB)
         try:
             item['consumers'][key] = consumer
@@ -392,8 +453,13 @@ def release(token, result):
 @contextmanager
 def consumer(project, workload, receipt=None):
     """Span setup, multiple scheduled operations and the last dependent read."""
+    with _using(attach(project, workload), receipt) as outcome:
+        yield outcome
+
+
+@contextmanager
+def _using(token, receipt):
     outcome = {'result': 0} if receipt is None else receipt
-    token = attach(project, workload)
     try:
         yield outcome
     except BaseException as exc:

@@ -48,7 +48,7 @@ namespace Crossing
         // Keep the cheap, stable filters here and test live eligibility below.
         private sealed class ServiceJobs
         {
-            internal readonly List<Unit> Damaged = new(), Guns = new(), Producers = new();
+            internal readonly List<Unit> Damaged = new(), Guns = new();
             internal readonly HashSet<int> Repairs = new(), Deliveries = new(), Pickups = new();
             private readonly Dictionary<int, bool> danger = new();
             private ServiceSearch damage,ammunition;
@@ -67,7 +67,6 @@ namespace Crossing
                     if (u.Health <= 0) continue;
                     if (u.BuildTicks == 0 && u.Health < u.Maximum) Damaged.Add(u);
                     if (u.Kind == Hull.Heavy && u.Rounds * 2 <= game.Config.Magazine) Guns.Add(u);
-                    if (RidgeStanding.Producer(u.Kind)) Producers.Add(u);
                 }
             }
 
@@ -248,7 +247,7 @@ namespace Crossing
                     (automatic ? keepAlloy[worker.Seat] : 0);
                 var missing = Standby.NoReceiver;
                 List<(Unit Site, int Fee, double Distance)>? choices = null;
-                IReadOnlyList<Unit> sites = jobs != null ? jobs.Producers : units.ForSeat(worker.Seat).Sites;
+                var sites=SupplySites(worker.Seat);
                 for (int i = 0; i < sites.Count; i++)
                 {
                     var site = sites[i];

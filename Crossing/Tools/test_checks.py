@@ -11,6 +11,21 @@ from unittest.mock import patch
 import checks
 
 
+def diagnostic_fixture(out, payload=b"assembly"):
+    root = out.resolve() / "preflight/Release/diagnostics"
+    worker = root / "artifacts/bin/Diagnostics/release/Diagnostics"
+    worker.parent.mkdir(exist_ok=True, parents=True)
+    paths = [worker.with_suffix(ext) for ext in ("", ".dll", ".runtimeconfig.json", ".deps.json")]
+    for path in paths:
+        path.write_bytes(payload if path.suffix == ".dll" else b"runtime")
+    stamp = root / "managed.json"
+    checks.atomic(stamp, dict(source=dict(profile=dict(TargetPath=str(worker.with_suffix(".dll")))),
+                              outputs={str(path): checks.scenario.digest(path) for path in paths}))
+    checks.atomic(root / "result.json", dict(result="pass", target="diagnostics", profile="Release",
+                                             evidence=checks.scenario.digest(stamp)))
+    return worker
+
+
 class Dispatch(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -228,9 +243,7 @@ class Cases(unittest.TestCase):
                             slot.assert_not_called()
                     if job.name == "diagnostic-build":
                         self.assertEqual(float(job.argv[job.argv.index("--wait") + 1]), normal)
-                        worker = job.log.parent / "preflight/Release/diagnostics/artifacts/bin/a/b/Diagnostics"
-                        worker.parent.mkdir(parents=True)
-                        worker.touch()
+                        diagnostic_fixture(job.log.parent)
                     job.log.touch()
                     return [(job.name, 0, job.log, {}, None)]
                 opts.out = self.root / str(normal)
@@ -282,42 +295,242 @@ while not (Path(root) / other).is_file():
             checks.admission(check, path)
             slot.assert_called_once_with("managed", 30, project=path)
 
-    def test_nested_suite_budget_and_reverse_completion(self):
-        plan = dict(selected=["Tools/test_scale.py", "Tools/test_fixture.py", "A", "B", "skill-shell"],
-                    assembly="fixture", build="inputs", inventory={**self.items, "Tools/test_scale.py": dict(provider="python"),
-                                                   "skill-shell": dict(provider="control")})
-        def reverse(execute, jobs, width):
-            batch = jobs[0]
-            self.assertEqual([j.name for j in jobs[1:]], ["Tools/test_fixture.py", "skill-shell"])
-            cases = int(batch.argv[batch.argv.index("--jobs") + 1])
-            self.assertEqual(float(batch.argv[batch.argv.index("--wait") + 1]), wait)
-            self.assertEqual(float(batch.argv[batch.argv.index("--timeout") + 1]), 13)
-            self.assertEqual((width, cases), (min(2, limit), min(2, limit)))
-            self.assertLessEqual(cases + width - 1, limit)
-            for index in reversed(range(len(jobs))):
-                job = jobs[index]
-                if index == 0:
-                    self.assertEqual(job.keys, ["A", "B"])
-                    yield index, [(key, 0, Path(__file__), {}, None) for key in job.keys]
+    def test_functional_identity_ignores_private_paths_but_distinguishes_providers(self):
+        # Queue comparisons need the workload, never the per-run output path.
+        def run(index, name, resource):
+            log = self.root / f"case-{index}.log"
+            job = checks.Check(name, [sys.executable, "-B", "-c", "pass"], resource, log, self.root, 10, 0)
+            receipt = {"resource": resource}
+            with patch.object(checks, "admission", return_value=nullcontext(receipt)):
+                self.assertEqual(checks.execute(job)[0][1], 0)
+            return receipt.get("scenario")
+        expected = checks.scenario.fingerprint(["check", "first"])
+        self.assertEqual(run(1, "first", "light"), expected)
+        self.assertEqual(run(2, "first", "light"), expected)
+        self.assertNotEqual(run(3, "second", "managed"), expected)
+        self.assertIsNone(run(4, "scorecard", "measure"))
+
+    def test_shared_budget_and_reverse_completion(self):
+        # Keep the native ceiling as well as the combined submission limit,
+        # including serial reproduction and a provider tail after the batch.
+        providers = [checks.Check(name, [], "light", self.root, self.root, 60, 0)
+                     for name in ("first", "second", "last")]
+        cases = list(enumerate("ABCD"))
+        for limit in (1, 2, 3, 5):
+            peaks = []
+            def reverse(fn, pull, width):
+                self.assertEqual(width, limit)
+                self.assertIs(fn, checks.submit_job)
+                count = 0
+                running = []
+                while True:
+                    while len(running) < width and (job := pull()) is not None:
+                        running.append((count, job))
+                        count += 1
+                    if not running:
+                        return
+                    native = sum(isinstance(job, str) for _, job in running)
+                    self.assertLessEqual(native, 2)
+                    peaks.append((native, len(running)-native))
+                    yield running.pop()
+            with self.subTest(limit=limit), patch.object(checks.submissions, "width", return_value=limit), \
+                    patch.object(checks.submissions, "completed", reverse):
+                results = list(checks.mixed(limit, providers, cases, 2))
+                self.assertCountEqual(results, cases + [(job, job) for job in providers])
+                self.assertEqual(peaks[0], (min(2, max(1, limit-1)), limit-min(2, max(1, limit-1))))
+
+    def test_preflight_does_not_queue_behind_its_own_project_writer(self):
+        # The compiler has its own managed lease beneath the source project.
+        jobs = [checks.Check(name, [], resource, self.root, self.root, 60, 0) for name, resource in
+                (("Tools/test_scale.py", "managed"), ("catalogue", "light"), ("diagnostic-build", None))]
+        def overlap(fn, pull, width):
+            self.assertEqual(width, 3)
+            self.assertIs(pull(), jobs[0])
+            self.assertIs(pull(), jobs[1])
+            self.assertIsNone(pull())
+            yield 1, "catalogue done"
+            self.assertIsNone(pull())
+            yield 0, "scale done"
+            self.assertIs(pull(), jobs[2])
+            yield 2, "build done"
+        with patch.object(checks.submissions, "width", return_value=3), \
+                patch.object(checks.submissions, "completed", overlap):
+            self.assertEqual([job for job, _ in checks.mixed(3, jobs, [], 0)], [jobs[1], jobs[0], jobs[2]])
+
+    def test_missing_guard_result_blocks_admission(self):
+        out = self.root / "missing"
+        plan = dict(selected=["a.sh", "catalogue"],
+                    inventory={"a.sh": dict(provider="shell"), "catalogue": dict(provider="control")})
+        with patch.object(checks.submissions, "completed", return_value=[]) as run, \
+                self.assertRaisesRegex(ValueError, "Admission failed: catalogue"):
+            checks.dispatch(checks.options(["integration", "--out", str(out)]), plan)
+        run.assert_called_once()
+        self.assertEqual(checks.runner.read(out / "summary.json")["missing"], plan["selected"])
+
+    def test_guard_failure_withholds_regressions_and_success_preserves_order(self):
+        # Full regression used to finish before even scanning stackalloc.
+        # Keep the launcher coupled to the existing owners, not copies of
+        # the rules. A fixture costs one local batch and no actual SDK or host.
+        scale = "Tools/test_scale.py"
+        guards = ["ROSTER_SCHEMA", "SCRATCH", "ACTOR_COLUMNS", "ROSTER_LIFETIME", "WATCH_READBACK",
+                  "ACTIVE_SCALE", "SCENARIO_LIMITS"]
+        suites = ["SCENARIOS", *guards, "B"]
+        selected = ["SCENARIOS", "Tools/test_fixture.py", *guards, scale, "catalogue", "B"]
+        build = dict(source={"fixture": "input"}, outputs={"Checks.dll": "dll"})
+        inventory = {**self.items, **{k: dict(provider="managed") for k in ["SCENARIOS", *guards]},
+                     scale: dict(provider="python"), "catalogue": dict(provider="control")}
+        plan = dict(selected=selected, assembly="fixture", build=checks.build_id(build), inventory=inventory)
+        real_execute = checks.execute
+        for bad in (*guards, scale, "catalogue", None):
+            out = self.root / str(bad)
+            folder = out / "suites"
+            attempted = []
+            opts = checks.options(["integration", "--jobs", "1", "--allow-native", "1", "--out", str(out),
+                                   "--wait", "2700", "--timeout", "13"])
+            def batch(argv, *, schedule):
+                self.assertIn("--no-build", argv)
+                for option, value in (("--wait", 2700), ("--timeout", 13), ("--jobs", 1)):
+                    self.assertEqual(float(argv[argv.index(option) + 1]), value)
+                self.assertEqual(argv[-len(suites):], suites)
+                folder.mkdir()
+                checks.atomic(folder / "build.json", build)
+                rows = [dict(key=k, args=["suite", k], inputs={}) for k in suites]
+                status = dict(jobs=1, results=[], complete=False, assembly="fixture", builds=0,
+                              workload=checks.scenario.workload(rows), build=checks.scenario.digest(folder / "build.json"))
+                receipt = folder / "receipt.json"
+                checks.scenario.execute(list(reversed(suites)), rows, status, receipt, None, checks.time.monotonic(),
+                                        list(reversed(range(len(rows)))), schedule=schedule)
+                checks.atomic(receipt, dict(status, complete=True, failures=0))
+                return 0
+            def submit(key):
+                attempted.append(key)
+                (folder / key).mkdir()
+                (folder / key / "output.log").write_text("fixture")
+                return dict(key=key, args=["suite", key], inputs={}, status=int(key == bad), pass_lines=1, native=False,
+                            timing=dict(queue_s=1, run_s=2), error="deliberate fault" if key == bad else None)
+            def provider(job, **options):
+                if isinstance(job, checks.Suites):
+                    return real_execute(job, **options)
+                if job.name == scale:
+                    with patch.object(checks.isolation, "slot") as slot:
+                        checks.admission(job, job.log.parent)
+                        slot.assert_called_once_with("managed", 2700, project=checks.PROJECT.parent)
+                attempted.append(job.name)
+                job.log.touch()
+                return [(job.name, int(job.name == bad), job.log, dict(queue_s=1, run_s=2), None)]
+            with self.subTest(bad=bad), patch.object(checks, "execute", provider), patch("builtins.print"), \
+                    patch.object(checks.scenario, "batch", side_effect=batch) as launched, \
+                    patch.object(checks.scenario, "submit", submit):
+                if bad:
+                    with self.assertRaisesRegex(ValueError, "Admission failed"):
+                        checks.dispatch(opts, plan)
                 else:
-                    job.log.touch()
-                    yield index, [(job.name, 0, job.log, {}, None)]
-        def writer(job):
-            self.assertTrue(job.writes_project)
-            self.assertIn("A", checks.runner.read(job.log.parent / "results.json"))
-            with patch.object(checks.isolation, "slot") as slot:
-                checks.admission(job, job.log.parent)
-                slot.assert_called_once_with("managed", wait, project=checks.PROJECT.parent)
-            job.log.touch()
-            return [(job.name, 0, job.log, {}, None)]
-        for limit, wait in ((1, 0), (3, 2700)):
-            out = self.root / str(limit)
-            opts = checks.options(["integration", "--jobs", str(limit), "--allow-native", "1", "--out", str(out),
-                                   "--wait", str(wait), "--timeout", "13"])
-            with patch.object(checks.submissions, "width", return_value=limit), \
-                    patch.object(checks.submissions, "completed", reverse), patch.object(checks, "execute", writer):
-                self.assertEqual(checks.dispatch(opts, plan), 0)
-            self.assertEqual(list(checks.runner.read(out / "results.json")), plan["selected"])
+                    self.assertEqual(checks.dispatch(opts, plan), 0)
+                launched.assert_called_once()
+                result = checks.runner.read(out / "results.json")
+                summary = checks.runner.read(out / "summary.json")
+                receipt = checks.runner.read(folder / "receipt.json")
+                phase = {*guards, scale, "catalogue"}
+                self.assertCountEqual(attempted[:len(phase)], phase)
+                self.assertCountEqual(attempted, phase if bad else selected)
+                self.assertEqual(list(result), [k for k in selected if k in attempted])
+                self.assertEqual(summary["missing"], [k for k in selected if k not in attempted])
+                self.assertEqual(summary["complete"], bad is None)
+                self.assertEqual(receipt["complete"], bad is None)
+                self.assertEqual(summary["firstFailure"], bad)
+                self.assertEqual(summary["requested"], len(selected))
+                self.assertEqual((summary["queue_s"], summary["run_s"]), (len(attempted), 2*len(attempted)))
+
+    def test_partial_batch_accounts_for_accepted_cases_on_provider_and_setup_errors(self):
+        # The scenario iterator persists each accepted row before pulling again.
+        # Preserve the same rows in dispatch accounting without a reuse seal.
+        for missing_worker in (False, True):
+            out = self.root / str(missing_worker)
+            folder = out / "suites"
+            suites = ["LAYOUT", "ROSTER_SCHEMA"]
+            provider = "scorecard" if missing_worker else "late.sh"
+            plan = dict(selected=[*suites, provider], assembly="fixture", build="source",
+                        profile="targeted", workspace="verified", dependencies={"guard": {}},
+                        inventory={**{k: dict(provider="managed") for k in suites},
+                                   provider: dict(provider="diagnostic" if missing_worker else "shell")})
+            opts = checks.options(["targeted", "--jobs", "1", "--out", str(out)])
+            def batch(argv, *, schedule):
+                folder.mkdir()
+                rows = [dict(key=k, args=["suite", k], inputs={}) for k in suites]
+                state = dict(jobs=1, results=[], complete=False, workload=checks.scenario.workload(rows))
+                checks.scenario.execute(suites, rows, state, folder / "receipt.json", None,
+                                        checks.time.monotonic(), schedule=schedule)
+                self.fail("A partial batch cannot finish")
+            def submit(key):
+                (folder / key).mkdir()
+                (folder / key / "output.log").write_text("PASS fixture")
+                return dict(key=key, args=["suite", key], inputs={}, status=0, pass_lines=1,
+                            timing=dict(queue_s=3, run_s=2))
+            def command(*args, **kwargs):
+                if missing_worker:
+                    return subprocess.CompletedProcess([], 0)
+                raise InterruptedError("interrupted fixture")
+            error, reason = ((ValueError, "No unique diagnostic worker") if missing_worker else
+                             (InterruptedError, "interrupted fixture"))
+            with self.subTest(worker=missing_worker), patch.object(checks.scenario, "batch", batch), \
+                    patch.object(checks.scenario, "submit", submit), patch("builtins.print"), \
+                    patch.object(checks, "admission", return_value=nullcontext()), \
+                    patch.object(checks.runner, "command", side_effect=command), self.assertRaisesRegex(error, reason):
+                checks.dispatch(opts, plan)
+            summary = checks.runner.read(out / "summary.json")
+            expected = ["ROSTER_SCHEMA", "diagnostic-build"] if missing_worker else suites
+            self.assertEqual(list(checks.runner.read(out / "results.json")), expected)
+            self.assertEqual(summary["missing"], [k for k in plan["selected"] if k not in expected])
+            self.assertEqual(summary["executed"], len(expected))
+            self.assertEqual((summary["queue_s"], summary["run_s"]), (3, 2) if missing_worker else (6, 4))
+            self.assertIn(reason, summary["blocker"])
+            self.assertFalse(summary["complete"])
+            self.assertFalse(checks.runner.read(folder / "receipt.json")["complete"])
+            self.assertFalse((folder / "receipt.sha256").exists())
+            with self.assertRaisesRegex(ValueError, "Incomplete"):
+                checks.affected.prior_run(out)
+
+    def test_diagnostic_preflight_pins_all_runtime_outputs_through_measurement_admission(self):
+        # Use private receipts, no compiler or measurement. A replacement can
+        # leave the apphost unchanged or even regenerate the whole stamp.
+        for fault in ("dll", "runtime", "restamped", "queued", "valid", "supplied"):
+            out = (self.root / fault).resolve()
+            worker = out / "preflight/Release/diagnostics/artifacts/bin/Diagnostics/release/Diagnostics"
+            supplied = self.root / "supplied-worker"
+            supplied.touch()
+            args = ["--worker", str(supplied)] if fault == "supplied" else []
+            opts = checks.options(["targeted", "--jobs", "1", "--out", str(out), *args])
+            plan = dict(selected=["late.sh", "scorecard"],
+                        inventory={"late.sh": dict(provider="shell"), "scorecard": dict(provider="diagnostic")})
+            attempts = []
+            def admission(job, _):
+                if job.name == "scorecard" and fault == "queued":
+                    worker.with_suffix(".deps.json").write_bytes(b"changed while queued")
+                return nullcontext()
+            def command(argv, **kwargs):
+                if "preflight" in argv:
+                    attempts.append("build")
+                    diagnostic_fixture(out)
+                elif argv[0] == checks.BENCH:
+                    attempts.append("measure")
+                    self.assertEqual(argv[argv.index("--worker")+1], supplied.resolve() if args else worker)
+                else:
+                    attempts.append("late")
+                    if fault in ("dll", "runtime"):
+                        ext = ".dll" if fault == "dll" else ".runtimeconfig.json"
+                        worker.with_suffix(ext).write_bytes(b"changed")
+                    if fault == "restamped":
+                        diagnostic_fixture(out, b"changed")
+                return subprocess.CompletedProcess(argv, 0)
+            with self.subTest(fault=fault), patch.object(checks, "admission", admission), \
+                    patch.object(checks.runner, "command", side_effect=command), patch("builtins.print"):
+                if fault in ("valid", "supplied"):
+                    self.assertEqual(checks.dispatch(opts, plan), 0)
+                    self.assertEqual(attempts, ([] if args else ["build"]) + ["late", "measure"])
+                else:
+                    with self.assertRaisesRegex(ValueError, "Changed diagnostic"):
+                        checks.dispatch(opts, plan)
+                    self.assertEqual(attempts, ["build", "late"])
 
     def test_exact_suite_receipt(self):
         frozen = self.root / "build.json"
@@ -353,9 +566,7 @@ while not (Path(root) / other).is_file():
             def fixture(job):
                 job.log.touch()
                 if job.name == "diagnostic-build":
-                    worker = out / "preflight/Release/diagnostics/artifacts/bin/a/b/Diagnostics"
-                    worker.parent.mkdir(parents=True)
-                    worker.touch()
+                    diagnostic_fixture(out)
                 return [(job.name, int(job.name == failed), job.log, {}, None)]
             opts = checks.options(["integration", "--out", str(out)])
             with patch.object(checks, "execute", side_effect=fixture), self.assertRaisesRegex(ValueError, "failed"):

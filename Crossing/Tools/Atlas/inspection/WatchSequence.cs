@@ -389,22 +389,32 @@ namespace Crossing
                         throw new InvalidDataException("Issue export changed playback.");
                     Paint();
                 }
-                // Lose the library entry after painting. Neither cached hit
-                // may open a draft, even before the next disabled layout.
+                // Invalidate the source after painting. Both cached callbacks
+                // must recheck the entry before opening a draft.
                 playingEntry = null;
                 Open(false);
                 Open(true);
+                if (IssueAvailable || issueDraft != null)
+                    throw new InvalidDataException("Issue check accepted a stale replay hit.");
+                // DrawTimeline requires a library entry. A speed slider drag
+                // leaves the timeline visible with both issue buttons disabled.
+                playingEntry = entry;
+                sliding = true;
                 Paint();
                 Open(false);
                 Open(true);
                 if (IssueAvailable || issueDraft != null || ids[0] == ids[1])
                     throw new InvalidDataException("Issue check accepted an unavailable or duplicate export.");
+                sliding = false;
+                if (!IssueAvailable || player.StopFingerprint() != fingerprint)
+                    throw new InvalidDataException("Issue check did not recover the original replay.");
                 Debug.Log($"Issue panel verified tick={player.Tick} applied={player.Applied} viewer={watchPov} "+
                           $"capture={ids[0]} test={ids[1]} refused=unavailable");
             }
             finally
             {
                 playingEntry = entry;
+                sliding = false;
                 keys.Context = context;
                 ui.LayoutOnly = false;
             }

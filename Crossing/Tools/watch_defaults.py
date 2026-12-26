@@ -32,7 +32,9 @@ def command(player, args, log):
 
 # Only copy known simulation/graphics controls into private receipts. Never
 # serialize arbitrary shell variables, credentials or a user's actual home.
+CUE_TRACE = "CROSSING_COMBAT_CUES"
 EXTRA = {
+    CUE_TRACE,
     watch_graphics.UPLOAD_KEY,
     "CROSSING_OCCLUSION_PROBE", "CROSSING_GPU_TAGS", "CROSSING_GPU_CONTROL", "CROSSING_STEP_PRESSURE",
     "CROSSING_PROJECTION_CHECK", "CROSSING_RESIDENT_PROBE", "CROSSING_CANDIDATE_SERIAL",
@@ -41,6 +43,11 @@ HOME = {"HOME", "CFFIXED_USER_HOME", "TMPDIR", "DOTNET_CLI_HOME"}
 
 
 def preflight(environment, args):
+    if CUE_TRACE in environment:
+        from watch import is_measurement
+        require(environment[CUE_TRACE] == "1" and not args.replay and args.configuration == "defaults"
+                and not is_measurement(args, environment),
+                "Combat cue tracing requires a short functional defaults workload")
     if args.replay and not args.timing:
         return  # Untimed replay probes are independent of the live profiles.
     if watch_graphics.UPLOAD_KEY in environment:
@@ -153,9 +160,63 @@ def profile(text, defaults):
     return selected, differences, row
 
 
-def audio(text, defaults):
-    counts = "voices plays nearby full maxPlaying maxMixed signalPulls"
-    row, = probes(text, "Watch combatAudio ", "requested started status reason rate channels pulls samples peak " + counts)
+def combat_pulls(text, audio):
+    """Recount the private trace from each non-silent listener pull, without retaining samples."""
+    prefix = "Watch combatPull "
+    if not audio["trace"] or not audio["signalPulls"]:
+        require(not any(line.startswith(prefix) for line in text.splitlines()), "Unexpected combat pull")
+        return []
+    bindings, occupants = {}, {}
+    previous, generation, viewer, overlap = 0, -1, None, 0
+    kinds = ("discharge", "armour", "fracture")
+    width, spare = divmod(audio["voices"], len(kinds))
+    require(width and not spare, "Invalid combat pool layout")
+    rows = probes(text, prefix, "index peak listener cues")
+    for pull in rows:
+        numbers(pull, ("index",))
+        peak = float(pull["peak"])
+        require(previous < pull["index"] <= audio["pulls"] and pull["listener"] == "True"
+                and 0 < peak < 1 and peak <= audio["peak"], "Invalid combat listener witness")
+        previous = pull["index"]
+        slots = set()
+        for cue in pull["cues"].split("|"):
+            require(re.fullmatch(r"[0-9]+,-?[0-9]+,[0-9]+,[1-9][0-9]*,[0-9]+,[0-9]+", cue),
+                    "Malformed combat cue")
+            cut, seat, tick, serial, kind, slot = map(int, cue.split(","))
+            key = (cut, seat, tick, serial, kind)
+            if cut > generation and not slots:
+                generation, viewer = cut, seat
+                occupants.clear()
+            require(cut == generation and seat == viewer and seat >= -1 and slot < audio["voices"]
+                    and slot not in slots and kind == slot // width and bindings.setdefault(key, slot) == slot,
+                    "Repeated, retired or mismatched combat slot or viewer")
+            # A missing gate is not a release. Only a new cut or a later
+            # event in this slot can supersede the current source binding.
+            if slot in occupants:
+                prior_tick, prior_serial = occupants[slot]
+                require((tick, serial) == (prior_tick, prior_serial)
+                        or tick >= prior_tick and serial > prior_serial, "Displaced combat cue returned")
+            occupants[slot] = tick, serial
+            slots.add(slot)
+        require(len(slots) <= min(audio["maxPlaying"], audio["maxMixed"]), "Excess combat gates")
+        overlap += len(slots) > 1
+    require(len(rows) == audio["signalPulls"] and overlap == audio["overlapPulls"]
+            and len(bindings) == audio["cues"], "Missing or inconsistent combat cues")
+    return [list(key) for key in sorted(bindings)]
+
+
+def require_combat_cues(audio, expected):
+    """Compare a controlled run with independent (cut, viewer, tick, serial, kind) expectations."""
+    require(audio["status"] == "signal" and audio["trace"] and audio["cueKeys"]
+            and {tuple(key) for key in audio["cueKeys"]} == {tuple(key) for key in expected}, "Missing or unexpected combat cue")
+
+
+def audio(text, defaults, *, trace=False):
+    counts = "voices plays nearby full maxPlaying maxMixed signalPulls overlapPulls cues sitePlays"
+    row, = probes(text, "Watch combatAudio ",
+                  "requested started status reason rate channels pulls samples peak " + counts +
+                  " trace isolated sourcePulls listenerPulls")
+    counts += " sourcePulls listenerPulls"
     numbers(row, ("rate", "channels"), signed=True)
     numbers(row, ("pulls samples " + counts).split())
     peak = row["peak"] = float(row["peak"])
@@ -163,9 +224,27 @@ def audio(text, defaults):
     require(isfinite(peak) and peak >= 0 and row["started"] in ("True", "False")
             and row["requested"] == ("offline" if defaults else "disabled")
             and defaults == (status != "disabled"), "Mismatched Watch audio request")
+    require(row["trace"] == str(trace) and (defaults or not trace), "Mismatched combat trace request")
+    row["trace"] = trace
     started = row["started"] = row["started"] == "True"
     valid_format = min(row["rate"], row["channels"]) > 0
-    if status in ("disabled", "unavailable"):
+    require(row["cues"] <= row["plays"], "More witnessed cues than combat plays")
+    layout_failure = status == "failed" and reason == "invalid-gate-layout"
+    require(row["isolated"] == str(defaults and not layout_failure)
+            and "OnAudioFilterRead callback of script WatchAudioGate was first attached" not in text,
+            "Conflicting source and listener gates")
+    row["isolated"] = row["isolated"] == "True"
+    require(row["signalPulls"] <= min(row["sourcePulls"], row["listenerPulls"])
+            and max(row["sourcePulls"], row["listenerPulls"]) <= row["pulls"],
+            "Missing same-pull source or listener gate")
+    # Evidence.Observe counts the intersection once per pull. The union
+    # of source and listener pulls cannot exceed the total rendered.
+    require(row["sourcePulls"] + row["listenerPulls"] - row["signalPulls"] <= row["pulls"],
+            "Source and listener gates require more same-pull signals")
+    if layout_failure:
+        require(not started and not any(row[key] for key in ("rate channels pulls samples peak " + counts).split()),
+                "Mixer started despite a conflicting gate")
+    elif status in ("disabled", "unavailable"):
         quiet = ("pulls samples peak " + counts).split()
         if status == "disabled":
             require(reason == "fixed-control" and row["rate"] == row["channels"] == 0, "Invalid fixed audio")
@@ -175,22 +254,38 @@ def audio(text, defaults):
                     "Missing offline renderer cause")
         require(not started and not any(row[key] for key in quiet), "Audio activity without an offline renderer")
     elif status == "failed":
-        require(reason not in ("none", "fixed-control"), "Missing audio failure cause")
+        require(started and valid_format and reason in {
+            "invalid-sample", "clipping", "no-voices", "no-samples", "silent-combat", "unbound-source",
+            "configuration-changed", "render-failed", "stop-failed", "missing-listener-gate",
+            "missing-source-gate", "missing-listener-signal"}, "Missing audio failure cause")
+        if reason == "missing-listener-signal":
+            require(row["sourcePulls"] > 0 and peak > 0 and not row["listenerPulls"],
+                    "Inconsistent missing listener signal")
     else:
+        slots = min(row["maxPlaying"], row["maxMixed"])
+        single = row["signalPulls"] - row["overlapPulls"]
         require(started and valid_format and min(row["pulls"], row["samples"], row["voices"]) > 0
-                and row["samples"] % row["channels"] == 0 and row["signalPulls"] <= row["pulls"]
-                and max(row["maxPlaying"], row["maxMixed"]) <= min(row["voices"], row["plays"]),
+                and row["samples"] % row["channels"] == 0
+                and row["overlapPulls"] <= row["signalPulls"] and row["listenerPulls"] <= row["samples"] // row["channels"]
+                and (not row["sourcePulls"] or slots > 0) and (not row["listenerPulls"] or peak > 0)
+                and max(row["maxPlaying"], row["maxMixed"]) <= min(row["voices"], row["plays"])
+                and row["cues"] <= single + row["overlapPulls"] * slots
+                and (not row["overlapPulls"] or min(slots, row["cues"]) >= 2),
                 "Invalid offline audio counters")
         require(status == "signal" and reason == "none" and 0 < peak < 1
-                and min(row["maxPlaying"], row["maxMixed"], row["signalPulls"]) > 0 or
+                and min(row["signalPulls"], row["cues"], slots) > 0 or
                 status == "untested" and reason == "no-combat" and row["plays"] == row["signalPulls"] == 0 and peak < 1,
                 "Unsubstantiated combat signal")
-    row["overlap"] = status == "signal" and min(row["maxMixed"], row["maxPlaying"]) >= 2
+    row["cueKeys"] = combat_pulls(text, row)
+    row["unwitnessedPlays"] = row["plays"] - row["cues"]
+    row["overlap"] = status == "signal" and row["overlapPulls"] > 0
+    row["overlapScope"] = "concurrent gated combat sources during a non-silent listener pull"
+    row["individualMixContribution"] = "untested"
     row["evidence"] = feature_evidence.record(dict(
-        target="offline-combat-mix", capability="unknown", requested=row["requested"],
+        target="offline-gated-combat-pull", capability="unknown", requested=row["requested"],
         environment="available" if started else "unavailable" if status == "unavailable" else "unknown",
         active="signal" if status == "signal" else "unknown", reason=reason),
-        witness=("offline-interleaved-samples", "signal") if status == "signal" else None)
+        witness=("concurrent-source-and-listener-gates", "signal") if status == "signal" else None)
     return row
 
 
@@ -327,7 +422,12 @@ def observe(folder, args, fields):
     features = runtime["features"]
     require(features["hdrPresentation"]["requested"] == policy["hdr"], "HDR request changed")
     device = dict(start=start, end=end, scenes=scenes, camera=camera, workload=samples,
-                  requestedWorkers=workers, combatAudio=audio(text, defaults), backend=run["backend"], overrides=extras)
+                  requestedWorkers=workers, combatAudio=audio(text, defaults, trace=CUE_TRACE in extras),
+                  backend=run["backend"], overrides=extras)
+    if CUE_TRACE in extras:
+        # live_result has already matched the player's POV against the request.
+        require(all(key[1] == int(fields["pov"]) for key in device["combatAudio"]["cueKeys"]),
+                "Combat cue belongs to a different listener")
     comparison = configuration(folder, args, run, text, runtime, device, differences)
     return device, comparison, features
 
@@ -739,7 +839,8 @@ def compare(fixed, defaults):
                     reducedGenerations=[s["generation"] for s in device["scenes"] if s["outcome"] == "reduced"],
                     retainedNative=[s["generation"] for s in device["scenes"] if s["outcome"] == "retained-native"],
                     offlineCombat=device["combatAudio"]["status"], overlap=device["combatAudio"]["overlap"],
-                    physicalInput="untested", timing="functional-only" if b.get("functional") else "offscreen")
+                    overlapScope=device["combatAudio"]["overlapScope"], physicalInput="untested",
+                    timing="functional-only" if b.get("functional") else "offscreen")
     return dict(scope="offscreen", presentation="untested", speakerOutput="untested", inputs=common(left),
                 defaultsCoverage=coverage, configurationComparison=comparison,
                 playerSha256=a["playerSha256"], matchedPackets=len(a["seats"]),

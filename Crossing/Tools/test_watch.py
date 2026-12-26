@@ -24,10 +24,12 @@ def native_startup():
 
 QUIET = ("Watch combatAudio requested=disabled started=False status=disabled reason=fixed-control "
          "rate=0 channels=0 pulls=0 samples=0 peak=0 voices=0 plays=0 nearby=0 full=0 "
-         "maxPlaying=0 maxMixed=0 signalPulls=0\n")
+         "maxPlaying=0 maxMixed=0 signalPulls=0 overlapPulls=0 cues=0 sitePlays=0 trace=False "
+         "isolated=False sourcePulls=0 listenerPulls=0\n")
 SIGNAL = ("Watch combatAudio requested=offline started=True status=signal reason=none "
           "rate=48000 channels=2 pulls=124 samples=182272 peak=0.13 voices=6 plays=9 nearby=2 full=1 "
-          "maxPlaying=5 maxMixed=5 signalPulls=25\n")
+          "maxPlaying=5 maxMixed=5 signalPulls=25 overlapPulls=2 cues=7 sitePlays=1 trace=False "
+          "isolated=True sourcePulls=27 listenerPulls=26\n")
 PATHS = ("Ridge visibility shared RG16\nRidge trace mesh True\nRidge ground wear region copies\n"
          "Ridge plant path brg\nRidge plant submissions indexed=1 direct=0 probes=1\n"
          "Plant BRG groups=1 released=1 uploadBytes=864 rows=9 contexts=2 cameras=2 "
@@ -267,27 +269,143 @@ class ReplayTests(unittest.TestCase):
         observed = watch_defaults.audio(SIGNAL, True)
         self.assertEqual(observed["evidence"]["result"], "verified")
         self.assertTrue(observed["overlap"])
+        self.assertEqual(observed["individualMixContribution"], "untested")
+        self.assertEqual(observed["unwitnessedPlays"], 2)
+        self.assertEqual(observed["evidence"]["capability"], "unknown")
+        independent = SIGNAL.replace("overlapPulls=2", "overlapPulls=0")
+        self.assertFalse(watch_defaults.audio(independent, True)["overlap"])
         for field in ("maxMixed", "maxPlaying"):
-            self.assertFalse(watch_defaults.audio(SIGNAL.replace(field + "=5", field + "=1"), True)["overlap"])
+            self.assertFalse(watch_defaults.audio(independent.replace(field + "=5", field + "=1"), True)["overlap"])
+            with self.assertRaises(ValueError):
+                watch_defaults.audio(SIGNAL.replace(field + "=5", field + "=1"), True)
         for before, after in (("peak=0.13", "peak=nan"), ("peak=0.13", "peak=1"), ("maxMixed=5", "maxMixed=7"),
                               ("signalPulls=25", "signalPulls=125"), ("samples=182272", "samples=1"),
-                              ("started=True", "started=False"), ("plays=9", "plays=0")):
+                              ("started=True", "started=False"), ("plays=9", "plays=0"),
+                              ("overlapPulls=2", "overlapPulls=26"), ("cues=7", "cues=10"),
+                              ("maxPlaying=5", "maxPlaying=0"), ("maxMixed=5", "maxMixed=0"),
+                              ("cues=7", "cues=0"), ("reason=none", "reason=unsupported"),
+                              ("trace=False", "trace=True"), (" overlapPulls=2", "")):
             with self.subTest(before=before), self.assertRaises(ValueError):
                 watch_defaults.audio(SIGNAL.replace(before, after), True)
         for bad in ("", QUIET, SIGNAL + SIGNAL):
             with self.assertRaises(ValueError):
                 watch_defaults.audio(bad, True)
         unavailable = QUIET.replace("requested=disabled", "requested=offline").replace(
-            "status=disabled reason=fixed-control", "status=unavailable reason=no-output-format")
+            "status=disabled reason=fixed-control", "status=unavailable reason=no-output-format").replace(
+            "isolated=False", "isolated=True")
         untested = ("Watch combatAudio requested=offline started=True status=untested reason=no-combat "
                     "rate=48000 channels=2 pulls=1 samples=1024 peak=0 voices=4 plays=0 nearby=0 full=0 "
-                    "maxPlaying=0 maxMixed=0 signalPulls=0\n")
+                    "maxPlaying=0 maxMixed=0 signalPulls=0 overlapPulls=0 cues=0 sitePlays=0 trace=False "
+                    "isolated=True sourcePulls=0 listenerPulls=0\n")
         failed = untested.replace("untested reason=no-combat", "failed reason=render-failed")
         for row in (unavailable, untested, failed):
             audio = watch_defaults.audio(row, True)
             self.assertEqual(audio["evidence"]["result"], "untested")
             self.assertFalse(audio["overlap"])
-        self.assertEqual(watch_defaults.audio(untested.replace("peak=0 ", "peak=0.2 "), True)["status"], "untested")
+            self.assertEqual(audio["evidence"]["capability"], "unknown")
+        site = untested.replace("peak=0 ", "peak=0.2 ").replace("sitePlays=0", "sitePlays=1")
+        self.assertEqual(watch_defaults.audio(site, True)["status"], "untested")
+        for bad in (site.replace("untested reason=no-combat", "signal reason=none"),
+                    failed.replace("render-failed", "unsupported"),
+                    unavailable.replace("no-output-format", "unsupported")):
+            with self.assertRaises(ValueError):
+                watch_defaults.audio(bad, True)
+
+    def test_listener_must_be_isolated_and_concurrent_with_the_sources(self):
+        # A real offscreen run had four active combat gates and a nonzero
+        # peak, yet Unity bound the desk filter to its AudioSource. Keep this
+        # cheap rejection until Unity supplies endpoint IDs on filter reads.
+        invalid = QUIET.replace("requested=disabled", "requested=offline").replace(
+            "disabled reason=fixed-control", "failed reason=invalid-gate-layout")
+        rejected = watch_defaults.audio(invalid, True)
+        self.assertFalse(rejected["isolated"] or rejected["overlap"])
+        self.assertEqual(rejected["evidence"]["result"], "untested")
+        missing = SIGNAL.replace("signal reason=none", "failed reason=missing-listener-signal").replace(
+            "signalPulls=25 overlapPulls=2 cues=7", "signalPulls=0 overlapPulls=0 cues=0").replace(
+            "listenerPulls=26", "listenerPulls=0")
+        self.assertEqual(watch_defaults.audio(missing, True)["status"], "failed")
+        self.assertFalse(watch_defaults.audio(missing, True)["overlap"])
+        self.assertTrue(watch_defaults.audio(SIGNAL, True)["isolated"])
+        warning = "OnAudioFilterRead callback of script WatchAudioGate was first attached to an AudioSource"
+        for bad in (warning + "\n" + SIGNAL, SIGNAL.replace("isolated=True", "isolated=False"),
+                    SIGNAL.replace("sourcePulls=27", "sourcePulls=24"),
+                    SIGNAL.replace("listenerPulls=26", "listenerPulls=0"),
+                    SIGNAL.replace("listenerPulls=26", "listenerPulls=125"),
+                    invalid.replace("started=False", "started=True"),
+                    missing.replace("listenerPulls=0", "listenerPulls=2")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                watch_defaults.audio(bad, True)
+
+    def test_combat_gate_intersection_covers_every_required_pull(self):
+        # 25 common pulls, two source-only and one listener-only fill all 28.
+        # Revisit this parser check if Evidence.Observe changes the gate predicates.
+        full = SIGNAL.replace("pulls=124", "pulls=28")
+        self.assertEqual(watch_defaults.audio(full, True)["signalPulls"], 25)
+        for bad in (full.replace("sourcePulls=27", "sourcePulls=28"),
+                    full.replace("listenerPulls=26", "listenerPulls=27"),
+                    full.replace("sourcePulls=27 listenerPulls=26", "sourcePulls=28 listenerPulls=28")):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "more same-pull signals"):
+                watch_defaults.audio(bad, True)
+
+    def test_combat_slot_cannot_return_to_a_displaced_cue(self):
+        # Watch verifies the same source lifetime as Decision. A silent pull
+        # is inconclusive. Only reassignment or a viewer cut retires ownership.
+        first, next_shot, impact = "3,0,12,7,0,1", "3,0,13,8,0,1", "3,0,13,8,1,3"
+        row = SIGNAL.replace("trace=False", "trace=True").replace("signalPulls=25", "signalPulls=3").replace(
+            "overlapPulls=2", "overlapPulls=1").replace("cues=7", "cues=3")
+        def observed(a, b, c, last=3):
+            pulls = "".join(f"Watch combatPull index={index} peak=0.12 listener=True cues={keys}\n"
+                            for index, keys in zip((1, 2, last), (a, b, c)))
+            return watch_defaults.audio(pulls + row, True, trace=True)
+        expected = [(3, 0, 12, 7, 0), (3, 0, 13, 8, 0), (3, 0, 13, 8, 1)]
+        # Same three authorized keys and counters. Only the final slot owner changes.
+        valid = observed(first, next_shot, next_shot + "|" + impact)
+        watch_defaults.require_combat_cues(valid, expected)
+        self.assertTrue(valid["overlap"])
+        with self.assertRaisesRegex(ValueError, "Displaced combat cue"):
+            watch_defaults.require_combat_cues(observed(first, next_shot, first + "|" + impact), expected)
+        # No fresh signal in slot 1 on the second pull. Its owner may return.
+        other = "3,0,13,8,0,0"
+        watch_defaults.require_combat_cues(observed(first, other, first + "|" + impact, last=5), expected)
+        with self.assertRaisesRegex(ValueError, "Displaced combat cue"):
+            observed(first, next_shot, first + "|" + impact, last=5)
+        # Simultaneous impacts can have different serials at the same tick.
+        same_tick = next_shot.replace(",13,", ",12,")
+        watch_defaults.require_combat_cues(observed(first, same_tick, same_tick + "|" + impact.replace(",13,", ",12,")),
+                                           [expected[0], (3, 0, 12, 8, 0), (3, 0, 12, 8, 1)])
+        # A later cut can legitimately reuse the old serial and physical slot.
+        reset = observed(first, first, "4,0,12,7,0,1|4,0,12,7,1,3")
+        watch_defaults.require_combat_cues(reset, [expected[0], (4, 0, 12, 7, 0), (4, 0, 12, 7, 1)])
+
+    def test_gated_pull_matches_authorized_cues_even_when_another_sound_survives(self):
+        # Watch owns this cheap log control. Remove one expected launch while an
+        # impact remains. Revisit when the seat stream or voice classes change.
+        launch, hit = (3, 0, 12, 7, 0), (3, 0, 12, 7, 1)
+        trace = ("Watch combatPull index=4 peak=0.12 listener=True cues=3,0,12,7,0,1|3,0,12,7,1,3\n"
+                 "Watch combatPull index=7 peak=0.11 listener=True cues=3,0,12,7,1,3\n")
+        row = SIGNAL.replace("trace=False", "trace=True").replace("signalPulls=25", "signalPulls=2").replace(
+            "overlapPulls=2", "overlapPulls=1").replace("cues=7", "cues=2")
+        valid = watch_defaults.audio(trace + row, True, trace=True)
+        watch_defaults.require_combat_cues(valid, [launch, hit])
+        self.assertTrue(valid["overlap"])
+        # Even a self-consistent aggregate cannot replace an independent expected event.
+        omit = (trace + row).replace("3,0,12,7,0,1|", "").replace("overlapPulls=1", "overlapPulls=0").replace(
+            "cues=2 ", "cues=1 ")
+        control = watch_defaults.audio(omit, True, trace=True)
+        watch_defaults.require_combat_cues(control, [hit])
+        self.assertFalse(control["overlap"])
+        with self.assertRaisesRegex(ValueError, "Missing or unexpected combat cue"):
+            watch_defaults.require_combat_cues(control, [launch, hit])
+        for bad in ("", trace.replace("listener=True", "listener=False"), trace.replace("peak=0.12", "peak=0"),
+                    trace.replace("0.11 listener=True cues=3,0", "0.11 listener=True cues=3,1"),
+                    trace.replace("index=7", "index=4"), trace.replace("3,0,12,7,0,1|", ""),
+                    trace.replace("3,0,12,7,0,1", "3,0,12,7,1,3"),
+                    trace.replace("3,0,12,7,0,1", "3,1,12,7,0,1"),
+                    trace.replace("3,0,12,7,1,3", "2,0,12,7,1,3")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                watch_defaults.audio(bad + row, True, trace=True)
+        with self.assertRaises(ValueError):
+            watch_defaults.audio(trace + SIGNAL, True)
 
     def test_batches_are_only_for_bound_functional_sequences(self):
         args = ["--batch", "set.json", "--output", "new"]
@@ -650,6 +768,59 @@ class WorkloadTests(unittest.TestCase):
                       ["--verify-live-issues"], ["--stop", "held", "1"], ["--ticks", "3"], ["--warmup-ticks", "1"]):
             with self.subTest(flags=flags):
                 self.reject(*flags)
+
+    def test_combat_cue_trace_is_private_diagnostic_only(self):
+        env = {watch_defaults.CUE_TRACE: "1"}
+        args = watch.parse_case([*self.command, "--configuration", "defaults"])
+        watch_defaults.preflight(env, args)
+        self.assertTrue(watch_defaults.diagnostic_run(args, "IL2CPP", env))
+        for field, invalid in (("timing", True), ("configuration", "fixed"), ("ticks", watch.MIN_TIMING_TICKS),
+                               ("replay", str(self.source)), ("workload", None)):
+            with patch.object(args, field, invalid), self.assertRaises(ValueError):
+                watch_defaults.preflight(env, args)
+        # Launch-only timing flags are absent from private retained cases.
+        del args.timing
+        watch_defaults.preflight(env, args)
+
+    def test_cue_trace_respects_gpu_measurements_and_the_timing_boundary(self):
+        # A trace changes the work being measured. Recheck saved invocations
+        # under opposite host settings so shell variables cannot hide it.
+        tags = {"CROSSING_GPU_TAGS": "1"}
+        trace = {watch_defaults.CUE_TRACE: "1"}
+        for ticks in (watch.MIN_TIMING_TICKS - 1, watch.MIN_TIMING_TICKS):
+            with self.subTest(ticks=ticks):
+                self.reference(self.paired, ticks)
+                args = watch.parse_case([*self.command, "--configuration", "defaults"])
+                with patch.dict(os.environ, tags):
+                    self.assertEqual(watch.resource_for(args), "measure")
+                    watch_defaults.preflight(tags, args)
+                    if ticks < watch.MIN_TIMING_TICKS:
+                        watch_defaults.preflight(trace, args)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "short functional"):
+                            watch_defaults.preflight(trace, args)
+                del args.timing
+                with patch.dict(os.environ, CROSSING_GPU_TAGS="0"), self.assertRaisesRegex(ValueError, "short functional"):
+                    watch_defaults.preflight(tags | trace, args)
+
+    def test_private_combat_trace_requires_the_bound_player_viewer(self):
+        args = self.stage("0", "--configuration", "defaults")
+        invocation = self.folder / "invocation.json"
+        record = watch_defaults.load(invocation)
+        record["environment"][watch_defaults.CUE_TRACE] = "1"
+        invocation.write_text(json.dumps(record))
+        path = self.folder / "unity.log"
+        witness = "Watch combatPull index=4 peak=0.12 listener=True cues=0,0,2,1,0,1|0,0,2,1,1,3\n"
+        summary = SIGNAL.replace("trace=False", "trace=True").replace("signalPulls=25", "signalPulls=1").replace(
+            "overlapPulls=2", "overlapPulls=1").replace("cues=7", "cues=2")
+        log = path.read_text().replace(SIGNAL, witness + summary)
+        path.write_text(log)
+        result = watch.live_result(self.folder, args, "player")
+        self.assertTrue(result["configurationComparison"]["diagnostic"])
+        watch_defaults.require_combat_cues(result["device"]["combatAudio"], [(0, 0, 2, 1, 0), (0, 0, 2, 1, 1)])
+        path.write_text(log.replace("0,0,2,1,", "0,1,2,1,"))
+        with self.assertRaisesRegex(ValueError, "different listener"):
+            watch.live_result(self.folder, args, "player")
 
     def test_short_controls_share_only_below_the_live_measurement_boundary(self):
         # Keep noise out of actual measurements. A functional archive must

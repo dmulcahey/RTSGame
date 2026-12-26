@@ -70,7 +70,12 @@ namespace Crossing
 
         private void StartSound()
         {
-            gameObject.AddComponent<AudioListener>();
+            // Unity assigns a custom audio filter to only one endpoint per
+            // object. Keep the listener at the desk pose, separate from the
+            // command source, for the entire lifetime of either desk.
+            var listener = new GameObject("Match listener");
+            listener.transform.SetParent(transform, false);
+            listener.AddComponent<AudioListener>();
             audioBus = gameObject.AddComponent<AudioSource>();
             orderSound = FieldSounds.Signal("Command", .15f, .05f, .04f, 430, 645);
             try

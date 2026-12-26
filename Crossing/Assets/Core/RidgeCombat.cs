@@ -631,12 +631,18 @@ namespace Crossing
                 prepared.SameOrder(index,u))
             {
                 target=pick.Target<0 ? null : units[pick.Target];
-                if(target!=null && (!pick.Clear || !ShotDisclosed(u,target,pick.Shot,eyes)))
-                    target=AimRows(u,false,grid,u.AttackId>0 ? index : -1,eyes);
+                if(target!=null && (!pick.InRangeAndClear || !ShotDisclosed(u,target,pick.Shot,eyes)))
+                    target=FocusRequired(u) ? null : AimRows(u,false,grid,u.AttackId>0 ? index : -1,eyes,
+                        rejected:pick.Target);
             }
-            else if(grid!=null && !potential && u.AttackId>0 && Find(u.AttackId) is Unit focus &&
-                focus.Health>0 && Hostile(u.Seat,focus.Seat) && ClearFocus(u,focus,eyes))
-                target=focus;
+            else if(grid!=null && !potential && u.AttackId>0)
+            {
+                var focus=Find(u.AttackId);
+                if(focus!=null && focus.Health>0 && Hostile(u.Seat,focus.Seat) && ClearFocus(u,focus,eyes))
+                    target=focus;
+                else target=FocusRequired(u) ? null : AimRows(u,false,grid,index,eyes,
+                    rejected:focus==null ? -1 : units.Hot.Rank(focus.Row));
+            }
             else
             {
                 target=AimRows(u,potential,grid,index,eyes,rank);
@@ -693,7 +699,13 @@ namespace Crossing
         private static bool Outranks(bool armed,long distance,int id,bool danger,long nearest,int winner) =>
             armed!=danger ? armed : distance<nearest || distance==nearest && id<winner;
 
-        private Unit? AimRows(Unit u,bool potential,CandidateGrid? grid,int slot=-1,MapSight eyes=default,bool rank=false)
+        // A rejected focus ends a direct, stationary or held order's search.
+        // Decide on the writer, after the live order and disclosure checks.
+        private bool FocusRequired(Unit u) => u.AttackId>0 && (u.Fire==FirePolicy.Hold ||
+            layout.WorldScale && (u.Speed==0 || (u.Flags&OrderFlags.Direct)!=0));
+
+        private Unit? AimRows(Unit u,bool potential,CandidateGrid? grid,int slot=-1,MapSight eyes=default,
+            bool rank=false,int rejected=-1)
         {
             Unit? best = null;
             long nearest = long.MaxValue;
@@ -704,8 +716,7 @@ namespace Crossing
             if (grid!=null && grid.Deferred(slot,search)) return null;
             var gun=layout.WorldScale ? CombatBody(u) : default;
             bool pivot=grid!=null && RidgeBody.IsPoint(u.Kind);
-            bool strict=layout.WorldScale && !potential && u.AttackId>0 &&
-                (u.Speed==0 || (u.Flags&OrderFlags.Direct)!=0);
+            bool strict=!potential && FocusRequired(u);
             Span<uint> rows=grid==null ? default : grid.Selection();
             grid?.Targets(rows,x,y,search);
             var scan = new CandidateRows(rows,units.Count,grid==null ? default : grid.ExcludeNonHostile(u.Seat));
@@ -713,7 +724,7 @@ namespace Crossing
             if (first<0) grid?.EmptyAim(slot,x,y,search);
             for (int index=first; index>=0; index=scan.Next())
             {
-                if (grid==null && !Hostile(u.Seat,units[index].Seat)) continue;
+                if (index==rejected || grid==null && !Hostile(u.Seat,units[index].Seat)) continue;
                 AimClass type = grid==null ? ClassifyAim(units[index]) : grid.Classification(index);
                 if (type==AimClass.Dead) continue;
                 bool focus = u.AttackId>0 && units[index].Id==u.AttackId;
@@ -839,15 +850,15 @@ namespace Crossing
             {
                 internal readonly int Target;
                 internal readonly RidgeShotLine Shot;
-                internal readonly bool Prepared,Empty,Clear;
+                internal readonly bool Prepared,Empty,InRangeAndClear;
                 internal readonly int Raw;
                 internal Pick(int target,bool empty=false)
                 {
-                    Target=target; Shot=default; Prepared=true; Empty=empty; Clear=false; Raw=0;
+                    Target=target; Shot=default; Prepared=true; Empty=empty; InRangeAndClear=false; Raw=0;
                 }
-                internal Pick(int target,RidgeShotLine shot,bool clear,int raw)
+                internal Pick(int target,RidgeShotLine shot,bool inRangeAndClear,int raw)
                 {
-                    Target=target; Shot=shot; Prepared=true; Empty=false; Clear=clear; Raw=raw;
+                    Target=target; Shot=shot; Prepared=true; Empty=false; InRangeAndClear=inRangeAndClear; Raw=raw;
                 }
             }
 
@@ -1006,10 +1017,10 @@ namespace Crossing
                     {
                         int target=job.Focus;
                         var line=Line(bodies,pose[target],x,y,xs[target],ys[target]);
-                        // A blocked or out-of-range focus falls back to
-                        // the writer's exact strict/ordinary order logic.
+                        // Keep a rejected rank, distinct from an empty arc.
+                        // Only the writer can decide whether to retarget.
                         results[job.Slot]=line.Square<=SquaredReach(job.Reach) ?
-                            Contribution(job,pose,target,line) : default;
+                            Contribution(job,pose,target,line) : new Pick(target,line,false,0);
                         continue;
                     }
                     grid.Targets(rows,x,y,job.Search);

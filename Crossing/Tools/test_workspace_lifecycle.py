@@ -277,6 +277,60 @@ class Ownership(unittest.TestCase):
         with self.assertRaises(ValueError):
             life.budget(self.directory)
 
+    def test_only_transient_single_held_contention_is_distinguished(self):
+        # At the scratch boundary a pending reservation can clear the
+        # pressure. A one-byte residual excess still requires intervention.
+        self.create('held')
+        neighbor = self.directory/'neighbor'
+        self.create('held', path=neighbor)
+        peer = life.attach(neighbor, 'editor')
+        self.addCleanup(life.release, peer, 0)
+        total = self.state()['allocated'] + self.state(neighbor)['allocated'] + life.DEFAULTS['editor_bytes']
+        def denied(path, retryable):
+            with self.assertRaisesRegex(ValueError, 'overlapping') as caught:
+                life.attach(path, 'editor')
+            self.assertEqual(isinstance(caught.exception, life.ReservationOverlap), retryable)
+            return caught.exception
+        self.set_policy(minimum_free_bytes=0, critical_free_bytes=0, soft_bytes=0, intervention_bytes=total)
+        refusal = denied(self.dest, True)
+        with self.assertRaises(life.ReservationOverlap):  # Same process cannot wait for itself.
+            refusal.wait_needed()
+        self.set_policy(minimum_free_bytes=0, critical_free_bytes=0, soft_bytes=0, intervention_bytes=total-1)
+        denied(self.dest, False)
+        self.set_policy(minimum_free_bytes=0, critical_free_bytes=0, soft_bytes=0, intervention_bytes=total)
+        with mock.patch.object(ws, 'ROOT', neighbor):
+            denied(self.dest, False)  # Separate source pin.
+            denied(self.directory, False)  # External, unsealed project.
+        original = self.state()
+        for retention in ('warm', 'disposable'):
+            life._save(self.root, dict(original, retention=retention))
+            denied(self.dest, False)
+        life._save(self.root, original)
+        self.assertEqual(self.state()['workloads'], 0)
+        self.assertEqual(list(self.state(neighbor)['consumers']), [peer.key])
+
+    def test_pending_attach_never_accepts_another_owner_or_missing_seal(self):
+        self.create('held')
+        token = life.attach(self.dest, 'editor')
+        self.addCleanup(life.release, token, 0)
+        self.set_policy(minimum_free_bytes=0, critical_free_bytes=0, soft_bytes=0,
+                        intervention_bytes=self.state()['allocated'] + life.DEFAULTS['editor_bytes'])
+        with self.assertRaises(life.ReservationOverlap) as caught:
+            life.attach(self.dest, 'editor')
+        self.set_policy(minimum_free_bytes=0, critical_free_bytes=0)
+        item = self.state()
+        life._save(self.root, dict(item, owner='2'*32))
+        with self.assertRaisesRegex(ValueError, 'ownership'), caught.exception.retry(self.dest, 'editor', {}):
+            self.fail('accepted changed owner')
+        life._save(self.root, item)
+        seal = self.dest/ws.SEAL
+        contents = seal.read_bytes()
+        seal.unlink()
+        with self.assertRaisesRegex(ValueError, 'ownership'), caught.exception.retry(self.dest, 'editor', {}):
+            self.fail('retried as unmanaged')
+        seal.write_bytes(contents)
+        self.assertEqual(list(self.state()['consumers']), [token.key])
+
     def test_stale_lock_needs_process_and_open_file_proof(self):
         self.create('held')
         marker = self.dest/'Crossing/Temp/UnityLockfile'

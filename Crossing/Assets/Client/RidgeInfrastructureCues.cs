@@ -299,7 +299,11 @@ namespace Crossing
                     high = Vector3.Lerp(point, centre, .61f) + Vector3.up * 2.47f;
                 }
             }
-            Sound(1, low);
+            Sound(1, low
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                , view.Seat, null
+#endif
+            );
             if (level == 0) return;
             var profile = relay ? (lethal ? RelayFailure : ShortCircuit) : (lethal ? Branches : Splinters);
             var system = relay ? impact : fracture;

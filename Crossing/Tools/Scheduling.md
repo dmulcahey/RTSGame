@@ -36,7 +36,7 @@ Leave Epic Games Launcher open for functional checks. The scheduler accepts the 
 
 The scheduler samples CPU activity, free memory, compression, swap growth, disk activity and GPU load on demand. A busy host or a sustained decline in completed work reduces new admissions while active jobs finish. It restores capacity after recovery. Missing GPU telemetry limits sharing. Missing essential counters or process inspection can prevent a launch. Use a process with permission to see the job tree. Keep the Editor licence and offline package cache available.
 
-The scheduler compares scenario completion rates only when each command and its arguments occur the same number of times, regardless of completion order. A long match following short replay queries can change the rate on a healthy Mac. The scheduler stores a digest per command. Use the sealed batch receipt to check input bytes and results. Pressure limits and exclusive measurements apply to every mix.
+The scheduler compares scenario completion rates only when each command and its arguments occur the same number of times, regardless of completion order. A long match following short replay queries can change the rate on a healthy Mac. The scheduler stores a digest per command. Functional checks identify their provider independently of submission order. Anonymous completions contribute to throughput but cannot establish comparable work for a slowdown decision. Use the sealed batch receipt to check input bytes and results. Pressure limits and exclusive measurements apply to every mix.
 
 Within a functional class the first eligible project has priority. A preflight blocked by its own queued or active Editor leaves workers available to independent projects. Its budget stays reserved and its original place takes effect as soon as the project is available. Keep a single project’s import, preflight and tests in dependency order. Prefer the existing launchers, which stage those operations automatically.
 
@@ -53,6 +53,10 @@ Crossing/Tools/python.sh benchmark/isolation.py --resource light --project "$PWD
   "$PWD/Crossing/Tools/python.sh" "$PWD/Crossing/Tools/scale.py" check --json
 benchmark/run-comparison.sh --calibrate --help
 ```
+
+When another reservation temporarily prevents the workspace from growing, eligible functional jobs wait without holding the scheduler lock. The blocked interval counts toward the same queue deadline. A zero wait reports the conflict immediately. A storage shortfall that would persist after the other reservation ends still requires intervention.
+
+The [dispatcher](checks.py) runs the applicable checks from `ADMISSION` within the selected inventory first. These cover compilation, schema, capacity, scratch storage and ownership. Both phases share the frozen Checks build. The default scorecard worker is verified again before measurement. Inspect `summary.json` and the failing job log before retrying. A partial batch may include a receipt without a completion seal.
 
 Each outer reservation prints one `MERIDIAN_JOB` JSON record on stderr. Keep it with the run log. `queue_s` is admission time, `run_s` is execution time, and `per_min` counts that workload's recent successful completions. The record also identifies the limit, thread budget, pressure observation and result. A queue expiry reports the last blocking reason. The process-group timeout starts after admission. Retry a failed stage in its own fresh output directory. A cancelled or dead owner releases capacity. Never delete a live lock or another job's files.
 

@@ -8,7 +8,7 @@ namespace Crossing
     // A simulation quote borrows current destination claims until it returns.
     // Snapshot receivers and sensitive repair/salvage positions on the same
     // cut. Hidden targets must reserve the reported point, not the true one.
-    internal readonly struct RidgeHarvestFacts
+    internal readonly partial struct RidgeHarvestFacts
     {
         internal readonly struct Stand
         {
@@ -29,7 +29,7 @@ namespace Crossing
         private readonly DuelView.ContactList contacts;
         private readonly Duel? live;
         private readonly List<Stand>? stands;
-        private readonly int count, hostiles;
+        private readonly int count, hostiles, firstClaim;
         private readonly Contact? carrier;
 
         internal RidgeHarvestFacts(DuelView report,int node=-1)
@@ -39,16 +39,17 @@ namespace Crossing
             Observed=report.Observed(node);
             Amount=(uint)node<report.Remaining.Length ? report.Remaining[node] : -1;
             hostiles=report.HostileMask;
-            contacts=report.Units; count=contacts.Length; stands=null; carrier=null; live=null;
+            contacts=report.Units; count=contacts.Length; firstClaim=0; stands=null; carrier=null; live=null;
             Warnings=0;
             for(int i=0;i<report.Passages.Length;i++)
                 if(report.Passages[i].Warning>0) Warnings|=1<<i;
         }
 
         internal RidgeHarvestFacts(int seat,int bank,int hostileMask,Side own,RidgeMap layout,RidgeConfig config,int pad,
-            bool closed,int warnings,bool observed,int amount,List<Stand>? positions,Duel game,Contact? target)
+            bool closed,int warnings,bool observed,int amount,List<Stand>? positions,int firstClaim,Duel game,Contact? target)
         {
             hostiles=hostileMask;
+            this.firstClaim=firstClaim;
             Seat=seat; Bank=bank; Own=own; Layout=layout; Config=config; HomePad=pad; Closed=closed;
             Warnings=warnings; Observed=observed; Amount=amount;
             stands=positions; count=positions?.Count ?? 0; live=game; carrier=target; contacts=default;
@@ -105,11 +106,14 @@ namespace Crossing
             return dx*dx+dy*dy<gap*gap;
         }
 
+        partial void StandVisited();
+
         internal bool Taken(Contact mover,Contact? source,int x,int y)
         {
             if(live!=null && live.DeliveryReserved(Seat,mover,source,x,y)) return true;
-            for(int i=0;i<count;i++)
+            for(int i=firstClaim;i<count;i++)
             {
+                StandVisited();
                 Stand s;
                 if(stands!=null) s=stands[i];
                 else
@@ -173,6 +177,17 @@ namespace Crossing
             return answer;
         }
 
+        partial void CountSupplyRows(int stands,int sources);
+
+        // Only seat, producer kind and roster order are stable. Read completion,
+        // power, stock, payment, reservations and paths at the original caller.
+        private List<Unit> SupplySites(int seat)
+        {
+            var sites=candidates?.Blockers==false ? units.Sites : units.ForSeat(seat).Producers;
+            CountSupplyRows(0,sites.Count);
+            return sites;
+        }
+
         internal RidgeHarvestFacts HarvestFacts(int seat,int node=-1,int carrier=0)
         {
             bool opening=layout.FreePlacement && !BothReady;
@@ -181,10 +196,11 @@ namespace Crossing
             var roads=ReportedPassages(seat,false,null,null,out int warnings);
             List<RidgeHarvestFacts.Stand>? stands=null;
             Contact? target=null;
-            foreach(var u in units.ForSeat(seat).Actors)
+            var team=units.ForSeat(seat);
+            int firstClaim=0;
+            void Consider(Unit u)
             {
-                if(u.Health<=0) continue;
-                if(u.Id==carrier && u.Kind==Hull.Thimble) target=HarvestContact(u);
+                if(u.Health<=0) return;
                 if(RidgeHarvestFacts.Stand.Receiver(u.Kind,u.BuildTicks,u.Health))
                     (stands??=new()).Add(new RidgeHarvestFacts.Stand(u.Id,u.Kind,u.MapX,u.MapY,u.Heading));
                 else if(SensitiveDestination(u) && RidgeHarvestFacts.Stand.Reserves(u.Kind))
@@ -193,9 +209,30 @@ namespace Crossing
                     (stands??=new()).Add(new RidgeHarvestFacts.Stand(u.Id,u.Kind,claim.X,claim.Y));
                 }
             }
+            if(candidates?.Blockers==false)
+            {
+                CountSupplyRows(team.Actors.Count,0);
+                foreach(var u in team.Actors)
+                {
+                    if(u.Id==carrier && u.Kind==Hull.Thimble && u.Health>0) target=HarvestContact(u);
+                    Consider(u);
+                }
+            }
+            else
+            {
+                CountSupplyRows(team.Producers.Count+team.Sensitive.Count,0);
+                if(carrier>0 && Find(carrier) is Unit u && u.Seat==seat && u.Health>0 && u.Kind==Hull.Thimble)
+                    target=HarvestContact(u);
+                foreach(var site in team.Producers) Consider(site);
+                // Skip the stationary prefix once per quote. Otherwise every
+                // face of every producer would recheck every other building.
+                while(stands!=null && firstClaim<stands.Count && !RidgeHarvestFacts.Stand.Reserves(stands[firstClaim].Kind))
+                    firstClaim++;
+                foreach(var actor in team.Sensitive) Consider(actor);
+            }
             return new RidgeHarvestFacts(seat,BankOf(seat),HostileMask(seat),sides[seat],roads,Config,homePads[seat],
                 RidgeActions.KilnClosed(works[seat]),warnings,observed,amount,
-                stands,this,target);
+                stands,firstClaim,this,target);
         }
     }
 }

@@ -4,11 +4,14 @@ Run before workspace retirement tests. These checks cost one short Python child
 and exercise actual queue/lock semantics. Revisit when scheduler admission,
 guard inheritance or workspace attachment ownership changes.
 """
-from contextlib import ExitStack, redirect_stderr
+from contextlib import ExitStack, nullcontext, redirect_stderr
 import fcntl
 import io
+import json
 import os
 from pathlib import Path
+import pickle
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -17,9 +20,22 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'benchmark'))
 import isolation
+import submissions
 import test_workspace
 import workspace
 import workspace_lifecycle as lifecycle
+
+
+def blocked_provider(request):
+    """Use the real spawned check path with private locks and a simulated disk."""
+    import checks
+    dest, lock, disk = request
+    check = checks.Check('Tools/test_scale.py', [], 'managed', dest/'worker.log', dest/'Crossing', 10, 0)
+    with patch.object(isolation, 'LOCK', lock), patch.object(workspace, 'ROOT', dest), \
+            patch.object(lifecycle.shutil, 'disk_usage', return_value=disk), \
+            patch.object(isolation.time, 'sleep', side_effect=AssertionError('retried zero wait')), \
+            patch.object(checks.runner, 'command', side_effect=AssertionError('started a refused provider')):
+        checks.execute(check)
 
 
 class SchedulerLifecycle(unittest.TestCase):
@@ -69,6 +85,21 @@ class SchedulerLifecycle(unittest.TestCase):
         self.hooks.attach.assert_called_once_with(self.project, 'managed')
         self.hooks.release.assert_called_once_with(self.token, 7)
         self.assertEqual(self.log.getvalue().count('MERIDIAN_JOB '), 1)
+
+    def test_guard_does_not_keep_the_helpers_stdin_open(self):
+        # Like --verify-history, the helper reads through EOF before replying.
+        # Exercise all three owned pipes and retain the lease through cleanup.
+        code = ('import sys; data=sys.stdin.buffer.read(); sys.stdout.buffer.write(data); '
+                'sys.stderr.write(str(len(data)))')
+        data = b'\x00history\n' * 8192
+        with isolation.slot('managed', project=self.project):
+            with isolation.process([sys.executable, '-IB', '-c', code], stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                out, err = child.communicate(data, timeout=3)
+                self.assertEqual((child.returncode, out, err), (0, data, str(len(data)).encode()))
+            self.hooks.release.assert_not_called()
+        self.hooks.release.assert_called_once_with(self.token, 0)
+        self.outside()
 
     def test_failed_cancelled_and_unmanaged(self):
         for error, status in ((ValueError(), 1), (KeyboardInterrupt(), 130), (SystemExit(143), 143)):
@@ -223,6 +254,245 @@ class SchedulerLifecycle(unittest.TestCase):
             self.fail('admitted a replacement directory')
         self.hooks.release.assert_called_once_with(self.token, 1)
         self.outside()
+
+    def contention(self):
+        # Two real private records. Simulate the other launcher's process and
+        # disk readings only. Its reservation alone takes us below minimum.
+        peer, _, _ = self.held_workspace('peer')
+        dest, _, state = self.held_workspace()
+        owner = dict(pid=os.getpid()+1, start='peer', boot='same')
+        with patch.object(lifecycle, '_process', return_value=owner):
+            token = lifecycle.attach(peer, 'editor')
+        self.addCleanup(token.pin.close)
+        self.enterContext(patch.object(lifecycle, '_process', side_effect=lambda pid=None:
+                                      owner if pid else dict(owner, pid=os.getpid())))
+        limits = lifecycle.policy(lifecycle.home())
+        disk = SimpleNamespace(free=limits['minimum_free_bytes'] + limits['editor_bytes'])
+        self.enterContext(patch.object(lifecycle.shutil, 'disk_usage', return_value=disk))
+        self.now = 100.
+        self.enterContext(patch.object(isolation.time, 'monotonic', side_effect=lambda: self.now))
+        return dest, state, token, disk
+
+    def report(self):
+        line, = (s for s in self.log.getvalue().splitlines() if s.startswith('MERIDIAN_JOB '))
+        return json.loads(line.removeprefix('MERIDIAN_JOB '))
+
+    def test_disk_wait_is_unpinned_and_charged_once_before_queue(self):
+        dest, state, peer, disk = self.contention()
+        def available(delay):
+            self.outside()
+            self.assertEqual(state()['consumers'], {})
+            with lifecycle._lock(peer.root/(state()['id']+'.pin'), fcntl.LOCK_EX | fcntl.LOCK_NB):
+                pass
+            with isolation.maintenance(dest):
+                pass
+            self.now += delay
+            disk.free += lifecycle.DEFAULTS['editor_bytes']
+        budget = lifecycle._budget
+        def slow_setup(*args, **kwargs):
+            self.now += 60
+            return budget(*args, **kwargs)
+        with patch.object(lifecycle, '_budget', side_effect=slow_setup), \
+                patch.object(isolation.time, 'sleep', side_effect=available) as sleep, \
+                isolation.slot('editor', wait=10, project=dest/'Crossing') as job:
+            self.assertEqual(len(state()['consumers']), 1)
+            self.assertEqual(job['queue_s'], sleep.call_args.args[0])
+            self.now += 5
+        sleep.assert_called_once()
+        self.assertEqual((self.report()['run_s'], state()['workloads'], state()['failures']), (5, 1, 0))
+        self.assertIn(peer.key, lifecycle._load(lifecycle._record(peer.root, peer.dest))['consumers'])
+
+    def test_worker_returns_terminal_disk_refusal_without_retry_state(self):
+        dest, state, peer, disk = self.contention()
+        with self.assertRaises(lifecycle.ReservationOverlap) as caught:
+            lifecycle.attach(dest, 'managed')
+        with self.subTest('pickle'):
+            refusal = pickle.loads(pickle.dumps(caught.exception))
+            self.assertIs(type(refusal), ValueError)
+            self.assertEqual(str(refusal), str(caught.exception))
+            self.assertFalse(hasattr(refusal, 'claims'))
+        # A return over the worker pipe also carries the traceback note.
+        with self.assertRaises(ValueError) as sent:
+            list(submissions.completed(blocked_provider, [(dest, isolation.LOCK, disk)], 2))
+        self.assertIs(type(sent.exception), ValueError)
+        self.assertEqual(str(sent.exception), str(caught.exception))
+        self.assertIn('blocked_provider', sent.exception.__notes__[0])
+        self.assertEqual((state()['consumers'], state()['workloads']), ({}, 0))
+        self.assertIn(peer.key, lifecycle._load(lifecycle._record(peer.root, peer.dest))['consumers'])
+        self.outside()
+
+    def test_disk_wait_and_scheduler_share_one_expiry(self):
+        dest, state, _, disk = self.contention()
+        def advance(delay):
+            self.now += delay
+            disk.free += lifecycle.DEFAULTS['editor_bytes']
+        with patch.object(isolation, '_admit', return_value='busy') as admit, \
+                patch.object(isolation.time, 'sleep', side_effect=advance), \
+                self.assertRaisesRegex(SystemExit, 'wait expired.*busy'), \
+                isolation.slot('editor', wait=2, project=dest):
+            self.fail('busy')
+        admit.assert_called()
+        self.assertEqual((self.report()['queue_s'], self.report()['run_s'], state()['consumers']), (2, 0, {}))
+        self.outside()
+
+    def test_busy_then_available_must_still_fit_combined_deadline(self):
+        dest, state, _, disk = self.contention()
+        initial = disk.free
+        admit = isolation._admit
+        # First 0.2 s releases disk pressure. The first scheduler attempt is
+        # busy. The next attempt would acquire a real lease, even if late.
+        for name, wait, oversleep, sensor, calls, allowed in (
+                ('late wake', .3, .01, 0, 1, False),
+                ('exact deadline', .3, 0, 0, 1, False),
+                ('slow admission', .5, 0, .101, 2, False),
+                ('in time', .5, 0, .099, 2, True)):
+            with self.subTest(name=name):
+                self.log.seek(0)
+                self.log.truncate()
+                self.now = 100.
+                disk.free = initial
+                def advance(delay):
+                    self.now += delay
+                    if disk.free == initial:
+                        disk.free += lifecycle.DEFAULTS['editor_bytes']
+                    else:
+                        self.now += oversleep
+                def available(*args):
+                    if attempt.call_count == 1:
+                        return 'busy'
+                    self.now += sensor
+                    return admit(*args)
+                expiry = nullcontext() if allowed else self.assertRaisesRegex(SystemExit, 'wait expired.*busy')
+                with patch.object(isolation.time, 'sleep', side_effect=advance), \
+                        patch.object(isolation, '_admit', side_effect=available) as attempt, \
+                        patch.object(isolation, 'run', return_value=0) as command, expiry:
+                    isolation.main(['--resource', 'editor', '--project', str(dest), '--wait', str(wait), 'fixture'])
+                self.assertEqual((attempt.call_count, command.call_count), (calls, int(allowed)))
+                report = self.report()
+                self.assertEqual(report['result'], int(not allowed))
+                self.assertEqual(report['started_s'] is not None, allowed)
+                self.assertEqual(report['queue_s'] < wait, allowed)
+                self.assertEqual((state()['consumers'], report['run_s']), ({}, 0))
+                self.outside()
+
+    def test_disk_peer_exits_between_snapshot_and_probe(self):
+        dest, state, peer, _ = self.contention()
+        def exited(pid=None):
+            if pid is None:
+                return dict(pid=os.getpid(), start='current', boot='same')
+            # The real release must be able to enter the gate at this point.
+            with patch.object(lifecycle.os, 'getpid', return_value=pid), patch.object(workspace, 'ROOT', peer.dest):
+                lifecycle.release(peer, 0)
+            return dict(pid=pid, start=None, boot='same')
+        with patch.object(lifecycle, '_process', side_effect=exited), \
+                patch.object(isolation.time, 'sleep', side_effect=AssertionError('peer already released')), \
+                patch.object(lifecycle, '_budget', wraps=lifecycle._budget) as budget, \
+                isolation.slot('editor', wait=10, project=dest):
+            self.assertEqual(budget.call_count, 2)
+            self.assertEqual(len(state()['consumers']), 1)
+        self.assertEqual((self.report()['result'], state()['workloads']), (0, 1))
+        self.outside()
+
+    def test_disk_unverified_peer_needs_proof_of_exact_release(self):
+        dest, state, peer, _ = self.contention()
+        record = lifecycle._record(peer.root, peer.dest)
+        original = lifecycle._load(record)
+        for replaced in (False, True):
+            def lost(pid=None):
+                if pid and replaced:
+                    lifecycle._save(peer.root, dict(original, id='1'*32, consumers={}))
+                return dict(pid=pid or os.getpid(), start=None, boot=None)
+            with patch.object(lifecycle, '_process', side_effect=lost), \
+                    patch.object(isolation.time, 'sleep', side_effect=AssertionError('stale reservation')), \
+                    patch.object(lifecycle, '_budget', wraps=lifecycle._budget) as budget, \
+                    self.assertRaises(lifecycle.ReservationOverlap), isolation.slot('editor', wait=10, project=dest):
+                self.fail('replaced record or stale claim authorized retry')
+            budget.assert_called_once()
+            self.assertEqual(state()['consumers'], {})
+        self.assertFalse(self.log.getvalue())
+
+    def test_disk_expiry_and_cancellation_never_enter_scheduler(self):
+        dest, state, _, _ = self.contention()
+        for cancel in (False, True):
+            self.log.seek(0)
+            self.log.truncate()
+            started = self.now
+            def advance(delay):
+                self.now += delay
+                if cancel:
+                    raise KeyboardInterrupt
+            with patch.object(isolation.time, 'sleep', side_effect=advance), \
+                    patch.object(isolation, '_admit', side_effect=AssertionError('enrolled')), \
+                    self.assertRaises(KeyboardInterrupt if cancel else SystemExit), \
+                    isolation.slot('editor', wait=3, project=dest):
+                self.fail('entered')
+            job = self.report()
+            self.assertIn('overlapping', job['reason'])
+            self.assertEqual(job['result'], 130 if cancel else 1)
+            self.assertAlmostEqual(job['queue_s'], self.now - started)
+            if not cancel:
+                self.assertEqual(job['queue_s'], 3)
+            self.assertEqual((job['run_s'], state()['workloads']), (0, 0))
+            self.outside()
+
+    def test_disk_retry_rejects_replacement_before_and_during_last_attach(self):
+        dest, state, _, disk = self.contention()
+        initial = disk.free
+        project = dest/'Crossing'
+        saved = self.root/'saved'
+        budget = lifecycle._budget
+        for during in (False, True):
+            disk.free = initial
+            def replace():
+                project.rename(saved)
+                project.mkdir()
+            def release(delay):
+                self.now += delay
+                disk.free += lifecycle.DEFAULTS['editor_bytes']
+                if not during:
+                    replace()
+            def race(*args, **kwargs):
+                result = budget(*args, **kwargs)
+                if during:
+                    replace()
+                return result
+            with patch.object(isolation.time, 'sleep', side_effect=release) as sleep, \
+                    patch.object(lifecycle, '_budget', side_effect=race), \
+                    patch.object(isolation, '_admit', side_effect=AssertionError('enrolled replacement')), \
+                    self.assertRaisesRegex(SystemExit, 'replaced'), \
+                    isolation.slot('editor', wait=10, project=project):
+                self.fail('replacement ran')
+            sleep.assert_called_once()
+            self.assertEqual(state()['consumers'], {})
+            project.rmdir()
+            saved.rename(project)
+
+    def test_disk_wait_excludes_nontransient_and_untrusted_requests(self):
+        dest, _, _, disk = self.contention()
+        limits = lifecycle.DEFAULTS
+        with patch.object(isolation.time, 'sleep', side_effect=AssertionError('unexpected retry')):
+            with self.assertRaises(lifecycle.ReservationOverlap) as refusal:
+                lifecycle.attach(dest, 'editor')
+            for window in (isolation.slot('measure', wait=10), isolation.workload(wait=10)):
+                with patch.object(lifecycle, 'attach', side_effect=refusal.exception), \
+                        self.assertRaises(lifecycle.ReservationOverlap), window:
+                    self.fail('timing or calibration waited for disk')
+            with patch.object(lifecycle, '_process', return_value=dict(pid=os.getpid()+1, start=None, boot=None)), \
+                    self.assertRaises(lifecycle.ReservationOverlap), isolation.slot('editor', wait=10, project=dest):
+                self.fail('waited for unverified owner')
+            for wait, free, error in ((0, disk.free, 'overlapping'),
+                                      (10, disk.free - 1, 'overlapping'),
+                                      (10, limits['critical_free_bytes'], 'Critical')):
+                disk.free = free
+                with self.assertRaisesRegex(ValueError, error), isolation.slot('editor', wait=wait, project=dest):
+                    self.fail('unexpected admission')
+            with patch.dict(os.environ, MERIDIAN_OWNER='unknown'), self.assertRaisesRegex(SystemExit, 'Invalid inherited'), \
+                    isolation.slot('editor', wait=10, project=dest):
+                self.fail('unexpected owner')
+            with patch.object(lifecycle, 'attach', side_effect=ValueError('defer overlapping')), \
+                    self.assertRaisesRegex(ValueError, 'overlapping'), isolation.slot('editor', wait=10, project=dest):
+                self.fail('matched text instead of error type')
+        self.assertFalse(self.log.getvalue())
 
     def test_cancellation_during_admission_releases_the_pin(self):
         with isolation.maintenance(self.project), patch.object(isolation.time, 'sleep', side_effect=SystemExit(143)):

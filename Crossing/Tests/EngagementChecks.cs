@@ -458,6 +458,57 @@ namespace Crossing
             }
         }
 
+        // Stage a rejected focus with a legal rival. The scalar scan and
+        // explicit winner guard policy. The combat grid's existing work
+        // counter catches reopening an arc that cannot supply a legal shot.
+        private void CheckFocusFallback(Unit gun,Unit focus,Unit rival,string reason)
+        {
+            int slot=units.Hot.Rank(gun.Row);
+            var original=(gun.AttackId,gun.Speed,gun.Flags,gun.Fire);
+            var batch=new Engagements();
+            gun.AttackId=focus.Id;
+            try
+            {
+                foreach(var (flags,policy,speed,allow) in new[]{
+                    (OrderFlags.None,FirePolicy.Free,original.Speed,true),
+                    (OrderFlags.Direct,FirePolicy.Free,original.Speed,false),
+                    (OrderFlags.None,FirePolicy.Hold,original.Speed,false),
+                    (OrderFlags.None,FirePolicy.Free,0,false)})
+                {
+                    gun.Flags=flags; gun.Fire=policy; gun.Speed=speed;
+                    PrepareCandidates(Phase);
+                    var index=candidates!;
+                    if(!batch.Prepare(this,index,true)) throw new Exception("Missing focused weapon.");
+                    var expected=allow ? rival : null;
+                    if(AimRows(gun,false,null)!=expected)
+                        throw new Exception($"Invalid {reason} focus control for {flags}/{policy}/{speed}.");
+                    foreach(var prepared in new Engagements?[]{batch,null})
+                    {
+                        var work=MeasureAims(false);
+                        var picked=RidgeAim(gun,index:slot,prepared:prepared);
+                        index.AimStats=null;
+                        if(picked!=expected || (work.Searches>0)!=allow)
+                            throw new Exception($"Incorrect {reason} fallback {flags}/{policy}/{speed}, " +
+                                $"prepared={prepared!=null} cells={work.Cells} links={work.Links}.");
+                        if(prepared!=null && (allow || flags==OrderFlags.Direct))
+                            Console.WriteLine($"Staged {reason} {flags} fallback cells={work.Cells} links={work.Links}");
+                    }
+                    // Deliberately replace just the order under a stale
+                    // rejected pick. Direct fire must see the live focus.
+                    if(flags!=OrderFlags.Direct) continue;
+                    gun.AttackId=rival.Id;
+                    if(RidgeAim(gun,index:slot,prepared:batch)!=rival)
+                        throw new Exception("A stale rejected focus suppressed a replacement shot.");
+                    gun.AttackId=focus.Id;
+                }
+            }
+            finally
+            {
+                batch.Release();
+                (gun.AttackId,gun.Speed,gun.Flags,gun.Fire)=original;
+            }
+        }
+
         internal void CheckPickReuse()
         {
             using var edit=new Scenario.Edit(this);
@@ -497,8 +548,10 @@ namespace Crossing
                 units.Add(far);
                 batch.PoisonPicks();
                 Prepare();
-                if(batch.Selection(slot,out _)) throw new Exception("A distant focus exposed a stale pick.");
+                if(!batch.Selection(slot,out var miss) || miss.InRangeAndClear || miss.Empty || miss.Raw!=0 ||
+                    units[miss.Target]!=far) throw new Exception("A distant focus lost its rejected rank.");
 
+                CheckFocusFallback(gun,far,near,"distant");
                 gun.AttackId=near.Id;
                 gun.Cooldown=2;
                 batch.PoisonPicks();
@@ -685,6 +738,7 @@ namespace Crossing
                         pick.Target<0 || units[pick.Target]!=old || AimRows(gun,false,null)!=other ||
                         RidgeAim(gun,index:slot,prepared:batch)!=other)
                         throw new InvalidOperationException("Blocked prior winner hid a legal shot");
+                    CheckFocusFallback(gun,old,other,"blocked");
                     return;
                 }
                 finally { batch.Release(); EnterPhase(RidgePhase.Idle); }
