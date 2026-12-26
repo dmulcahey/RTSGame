@@ -574,6 +574,8 @@ namespace Crossing.Editor
             var apron=new Material(leaves);
             var stoneGrid=new Vector4(1,2,3,4);
             var apronGrid=new Vector4(2,3,4,5);
+            var wearGrid=new Vector4(-12,13,.75f,16);
+            leaves.SetVector("_WearGrid",wearGrid);
             leaves.SetVector("_FootingGrid",stoneGrid);
             apron.SetVector("_FootingGrid",apronGrid);
             var direct=new RidgePlanting.Submissions(leaves,leaves,false);
@@ -629,16 +631,33 @@ namespace Crossing.Editor
                 Shader.SetGlobalFloat(clock,late);
                 var climate=new Vector4(0,.75f,1,0);
                 Shader.SetGlobalVector(RidgeWeather.Climate,climate);
+                var inspection=new GameObject("Reported bridge light");
+                inspection.transform.SetParent(owner.transform,false);
+                var outgoing=probe.gameObject.AddComponent<Light>();
+                outgoing.type=LightType.Spot;
+                var observers=new RidgeField.ObserverLights();
+                observers.Add(outgoing);
+                observers.Add(sun); // Already disabled, must remain disabled.
+                observers.Add(null);
+                var strips=new List<Transform>{inspection.transform};
+                var publicMap=report.Layout.Survey;
+                var reported=publicMap.WithPassages(publicMap.OpenMask^1);
+                inspection.SetActive(reported.Open(0));
                 ValleyScene.ProbeTerrain Terrain() =>
-                    new(filter,original,leaves,apron,lights,lens.transform.position,sun,publicLight,warmKey);
+                    new(filter,original,leaves,apron,lights,lens.transform.position,sun,publicLight,warmKey,
+                        strips,reported);
                 void CheckSurveyLight() =>
-                    Check(sun.color.Equals(warmKey) && sun.intensity==publicLight && Shader.GetGlobalFloat(clock)==0 &&
-                        Shader.GetGlobalVector(RidgeWeather.Climate).Equals(Vector4.zero),
-                        "Retained survey inherited the first observer's weather, sun or landscape clock.");
+                    Check(leaves.GetVector("_WearGrid")==Vector4.zero && !outgoing.enabled &&
+                        !sun.enabled && lamp.enabled && sun.color.Equals(warmKey) && sun.intensity==publicLight && Shader.GetGlobalFloat(clock)==0 &&
+                        Shader.GetGlobalVector(RidgeWeather.Climate).Equals(Vector4.zero) &&
+                        inspection.activeSelf==publicMap.Open(0),
+                        "Retained survey inherited the first observer's lighting, bridge, weather or landscape clock.");
                 void CheckViewerLight() =>
-                    Check(sun.color.Equals(cool) && sun.intensity==liveLight && Shader.GetGlobalFloat(clock)==late &&
-                        Shader.GetGlobalVector(RidgeWeather.Climate).Equals(climate),
-                        "Returning observer lost the live weather, sun or landscape clock.");
+                    Check(leaves.GetVector("_WearGrid").Equals(wearGrid) && outgoing.enabled &&
+                        !sun.enabled && lamp.enabled && sun.color.Equals(cool) && sun.intensity==liveLight && Shader.GetGlobalFloat(clock)==late &&
+                        Shader.GetGlobalVector(RidgeWeather.Climate).Equals(climate) &&
+                        inspection.activeSelf==reported.Open(0),
+                        "Returning observer lost the live lighting, bridge, weather or landscape clock.");
                 bool reserved=false;
                 try { _=new RidgePlanting(leaves,RidgePlanting.SurveyLayer); }
                 catch(ArgumentOutOfRangeException) { reserved=true; }
@@ -661,7 +680,7 @@ namespace Crossing.Editor
                     try { direct.SubmitSurvey(lens.cullingMask,origins); }
                     catch(InvalidOperationException e) when(e.Message.StartsWith("Missing public probe")) { denied=true; }
                     Check(denied,"Capture accepted a gameplay mask.");
-                    RidgeField.CaptureSurvey(Terrain(),direct,probe,origins,(camera,count)=>
+                    RidgeField.CaptureSurvey(Terrain(),direct,probe,origins,observers,(camera,count)=>
                         Check(rows==0 && (camera.cullingMask&(1<<layer))==0,"A filtered owner was submitted."));
                     Check(rows==1,"Filtered stand lost on viewer restoration.");
                 }
@@ -733,7 +752,7 @@ namespace Crossing.Editor
                     bool failed=false;
                     try
                     {
-                        RidgeField.CaptureSurvey(Terrain(),plants,probe,origins,(camera,count)=>
+                        RidgeField.CaptureSurvey(Terrain(),plants,probe,origins,observers,(camera,count)=>
                         {
                             CheckSurveyLight();
                             Check(camera==probe && count==origins.Length && filter.sharedMesh==original &&
@@ -775,6 +794,8 @@ namespace Crossing.Editor
                         lens.fieldOfView=110;
                     }
                     ValleyScene.SetShopShadows(lights,lens.transform.position);
+                    reported=distant ? publicMap.WithPassages(publicMap.OpenMask^1) : publicMap;
+                    inspection.SetActive(reported.Open(0));
                     var previous=(lamp.shadows,lamp.shadowStrength);
                     Check((previous.shadows==LightShadows.None)==distant,"Lamp controls did not differ.");
                     var rows=new List<(Mesh,Matrix4x4)>();
@@ -788,7 +809,7 @@ namespace Crossing.Editor
                     var failure=new InvalidOperationException("Distant observer");
                     try
                     {
-                        RidgeField.CaptureSurvey(Terrain(),direct,probe,origins,(camera,count)=>
+                        RidgeField.CaptureSurvey(Terrain(),direct,probe,origins,observers,(camera,count)=>
                         {
                             CheckSurveyLight();
                             Check(rows.Count==3 && (!distant || rows.SequenceEqual(reference)),
@@ -817,8 +838,8 @@ namespace Crossing.Editor
             }
         }
 
-        // A failed workyard batch must not survive a lobby visit. Use
-        // real probe targets without requiring a drawable in the Editor.
+        // All local volumes depend on the public map. Hold the previous
+        // survey across failure, reuse it on return, then force eviction.
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
@@ -830,9 +851,22 @@ namespace Crossing.Editor
             const int start=RidgeField.FirstWorkyard;
             var probes=new ReflectionProbe[start+3];
             var sky=new Cubemap(16,TextureFormat.RGBA32,false);
-            var radiance=new RenderTexture?[probes.Length];
-            var history=new RidgeField.ProbeHistory();
-            static RenderTexture Cube() => new RenderTexture(16,16,0) { dimension=TextureDimension.Cube };
+            var history=new RidgeField.SurveyReflections();
+            static RenderTexture Cube()
+            {
+                var cube=new RenderTexture(16,16,0) { dimension=TextureDimension.Cube };
+                Check(cube.Create(),"Probe control needs live native storage.");
+                return cube;
+            }
+            bool Needs(RidgeMap map,bool menu,int n) =>
+                history.Select(map,menu,n)==RidgeField.SurveyReflections.Work.Acquire;
+            void Present(RidgeMap map,bool menu,ReflectionProbe[] slots,Texture? fallback,
+                Action<int,RenderTexture?[]>? capture)
+            {
+                var work=history.Select(map,menu,slots.Length);
+                Check((work==RidgeField.SurveyReflections.Work.Acquire)==(capture!=null),"Wrong probe operation.");
+                history.Present(work,map,menu,slots,fallback,capture);
+            }
             try
             {
                 for(int i=0;i<probes.Length;i++)
@@ -843,70 +877,111 @@ namespace Crossing.Editor
                     probes[i].mode=ReflectionProbeMode.Custom;
                     probes[i].customBakedTexture=null;
                 }
-                history.Capture(RidgeMap.Reference,probes,radiance,null,count=>
+                Present(RidgeMap.Reference,true,probes,null,(count,targets)=>
                 {
                     Check(count==start,"The lobby requested workyard probes.");
-                    radiance[0]=Cube();
+                    targets[0]=Cube();
                 });
-                var lobby=radiance[0];
-                Check(lobby!=null && probes[0].customBakedTexture==lobby && history.Acquired==1 &&
-                    history.Outcome(1,radiance)==RidgeField.ProbeOutcome.Unavailable &&
-                    history.Outcome(start,radiance)==RidgeField.ProbeOutcome.Unattempted,"Missing lobby control.");
-                // First fail at the second workyard. Then simulate a failure
-                // while restoring the viewer after all faces were rendered.
-                foreach(int completed in new[]{1,probes.Length-start})
+                var lobby=probes[0].customBakedTexture;
+                Check(lobby!=null && history.Acquired==1 &&
+                    history.Outcome(1)==RidgeField.ProbeOutcome.Unavailable &&
+                    history.Outcome(start)==RidgeField.ProbeOutcome.Unattempted,"Missing lobby control.");
+                Check(Needs(RidgeMap.Reference,false,probes.Length),"A match reused the menu.");
+                foreach(int completed in new[]{1,start+1,probes.Length})
                 {
                     bool failed=false;
                     RenderTexture? partial=null;
                     try
                     {
-                        history.Capture(first,probes,radiance,sky,count=>
+                        Present(first,false,probes,sky,(count,targets)=>
                         {
-                            Check(count==probes.Length,"Missing workyard control.");
-                            for(int i=start;i<start+completed;i++) radiance[i]=Cube();
-                            partial=radiance[start];
+                            Check(count==probes.Length && probes[0].customBakedTexture==sky,
+                                "A public capture sampled the lobby.");
+                            for(int i=0;i<completed;i++) targets[i]=Cube();
+                            partial=targets[completed-1];
                             Check(probes[start].customBakedTexture==null,"Published a partial capture.");
                             throw new InvalidOperationException("Workyard capture control");
                         });
                     }
                     catch(InvalidOperationException e) when(e.Message=="Workyard capture control") { failed=true; }
-                    Check(failed && partial==null && history.Attempted==start && radiance[0]==lobby &&
-                        !history.Select(RidgeMap.Reference,probes,radiance),"Failed batch changed its owner or lobby.");
+                    Check(failed && partial==null && history.Attempted==start && probes[0].customBakedTexture==lobby &&
+                        !Needs(RidgeMap.Reference,true,probes.Length) && Needs(first,false,probes.Length),
+                        "Failed batch changed its owner or lobby.");
                     for(int i=start;i<probes.Length;i++)
-                        Check(radiance[i]==null && probes[i].customBakedTexture==null,"A workyard escaped rollback.");
+                        Check(probes[i].customBakedTexture==null,"A workyard escaped rollback.");
                 }
-                history.Capture(second,probes,radiance,sky,count=>
+                Present(second,false,probes,sky,(count,targets)=>
                 {
-                    Check(history.Attempted==start && count==probes.Length,"Retry skipped a workyard.");
+                    Check(count==probes.Length && targets.All(t=>t==null),"Retry retained stale faces.");
+                    targets[0]=Cube();
                     var rejected=Cube();
                     try
                     {
-                        Check(RidgeField.ProbeHistory.Stage(radiance,start,true,Cube()) &&
-                            !RidgeField.ProbeHistory.Stage(radiance,start+1,false,rejected) &&
-                            !RidgeField.ProbeHistory.Stage(radiance,start+2,true,null),
+                        Check(RidgeField.SurveyReflections.Stage(targets,start,true,Cube()) &&
+                            !RidgeField.SurveyReflections.Stage(targets,start+1,false,rejected) &&
+                            !RidgeField.SurveyReflections.Stage(targets,start+2,true,null),
                             "A failed or missing cube was counted as acquired.");
                     }
                     finally { Object.DestroyImmediate(rejected); }
                 });
-                Check(history.Attempted==probes.Length && history.Acquired==2 &&
-                    history.Outcome(start,radiance)==RidgeField.ProbeOutcome.Acquired &&
-                    history.Outcome(start+1,radiance)==RidgeField.ProbeOutcome.SkyFallback &&
-                    history.Outcome(start+2,radiance)==RidgeField.ProbeOutcome.SkyFallback &&
+                var bridge=probes[0].customBakedTexture;
+                var yard=probes[start].customBakedTexture;
+                Check(history.Attempted==probes.Length && history.Acquired==2 && bridge!=lobby && bridge!=sky &&
+                    history.Outcome(start)==RidgeField.ProbeOutcome.Acquired &&
+                    history.Outcome(start+1)==RidgeField.ProbeOutcome.SkyFallback &&
+                    history.Outcome(start+2)==RidgeField.ProbeOutcome.SkyFallback &&
                     probes[start+1].customBakedTexture==sky && probes[start+2].customBakedTexture==sky,
                     "Acquisition and fallback were conflated.");
-                Check(history.Select(first,probes,radiance) && probes[start].customBakedTexture==null &&
-                    probes[start+1].customBakedTexture==null,"Different survey inherited the retry.");
-                Check(history.Select(second,probes,radiance) && radiance[start]!=null &&
-                    probes[start].customBakedTexture==radiance[start] && radiance[0]==lobby &&
-                    probes[start+1].customBakedTexture==sky && probes[start+2].customBakedTexture==sky,
-                    "The retry did not restore its own workyards.");
-                history.Capture(second,probes,radiance,sky,_=>throw new InvalidOperationException("Redundant probe capture."));
-                Debug.Log("Tidal workyard capture passed rollback=2 differentSurvey=True lobbyPreserved=True fallback=2 acquired=2");
+                var open=second.WithPassages(second.OpenMask^1);
+                var free=second.WithSites(Array.Empty<RidgeSite>());
+                Check(!Needs(open,false,probes.Length) && Needs(free,false,probes.Length) &&
+                    Needs(first,false,probes.Length),"A mutable observation changed the public key.");
+                Present(open,false,probes,sky,null);
+                Present(RidgeMap.Reference,true,probes,null,null);
+                Check(probes[0].customBakedTexture==lobby && probes[start].customBakedTexture==null &&
+                    probes[start+1].customBakedTexture==null,"Lobby inherited a match.");
+                Present(second,false,probes,sky,null);
+                Check(probes[0].customBakedTexture==bridge && probes[start].customBakedTexture==yard &&
+                    probes[start+1].customBakedTexture==sky,"Return lost the active targets or fallback.");
+                ((RenderTexture)yard!).Release();
+                Check(Needs(second,false,probes.Length),"Held a cube without native storage.");
+                var failedRepair=new InvalidOperationException("Lost target");
+                try
+                {
+                    Present(second,false,probes,sky,(count,targets)=>
+                    {
+                        targets[0]=Cube();
+                        throw failedRepair;
+                    });
+                }
+                catch(InvalidOperationException ex) when(ReferenceEquals(ex,failedRepair)) { }
+                Check(bridge==null && yard==null && history.Acquired==0 && history.Attempted==0 &&
+                    probes[0].customBakedTexture==sky && probes[start].customBakedTexture==null &&
+                    !Needs(RidgeMap.Reference,true,probes.Length) && Needs(second,false,probes.Length),
+                    "Failed repair rebound a lost cube or evicted the lobby.");
+                Present(second,false,probes,sky,(count,targets)=>targets[0]=Cube());
+                Check(bridge==null && yard==null && !Needs(RidgeMap.Reference,true,probes.Length),
+                    "Repair retained a broken cube or evicted the lobby.");
+                bridge=probes[0].customBakedTexture;
+                Present(RidgeMap.Reference,true,probes,null,null);
+                ((RenderTexture)bridge!).Release();
+                Check(Needs(second,false,probes.Length),"Reactivated a cube without native storage.");
+                Present(second,false,probes,sky,(count,targets)=>{ targets[0]=Cube(); targets[start]=Cube(); });
+                Check(bridge==null,"Lost target retained across failed residency.");
+                bridge=probes[0].customBakedTexture;
+                yard=probes[start].customBakedTexture;
+                Present(first,false,probes,sky,(count,targets)=>targets[0]=Cube());
+                Check(lobby==null && bridge!=null && yard!=null && probes[0].customBakedTexture!=bridge &&
+                    Needs(RidgeMap.Reference,true,probes.Length),"Retained a third survey or evicted the wrong one.");
+                history.Clear(probes);
+                Check(bridge==null && yard==null && sky!=null && history.Attempted==0 &&
+                    probes.All(p=>p.customBakedTexture==null),"Owned cube escaped retirement or released a borrowed sky.");
+                Debug.Log("Tidal public probes passed rollback=3 fullReplacement=True return=True eviction=True fallback=True loss=held+rollback+return");
             }
             finally
             {
+                history.Clear(probes);
                 foreach(var probe in probes) if(probe!=null) Object.DestroyImmediate(probe.gameObject);
-                foreach(var texture in radiance) if(texture!=null) Object.DestroyImmediate(texture);
                 Object.DestroyImmediate(sky);
             }
         }

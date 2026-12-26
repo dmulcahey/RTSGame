@@ -7,6 +7,11 @@ namespace Crossing
 {
     internal sealed partial class RidgeFleetView
     {
+        internal void CollectLights(RidgeField.ObserverLights lights)
+        {
+            foreach(var vessel in live.Values) lights.Add(vessel.lamp);
+        }
+
         private static string Kit(Hull kind,bool fs) => kind switch
         {
             Hull.Dock => fs ? "DockFS" : "DockCU",
@@ -173,7 +178,7 @@ namespace Crossing
             private readonly Transform shell;
             private readonly RidgeCondition condition;
             private readonly Transform? commissioning;
-            private readonly Light? lamp;
+            internal readonly Light? lamp;
             private readonly Vector3 loadFoot;
             private readonly Transform? hinge, cargo, wetLoad, mouth, discharge, bearing, gun, left, right;
             private readonly Transform[] seats=Array.Empty<Transform>();

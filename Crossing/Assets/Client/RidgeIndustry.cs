@@ -352,6 +352,11 @@ namespace Crossing
             buildings.Clear();
         }
 
+        internal void CollectLights(RidgeField.ObserverLights lights)
+        {
+            foreach(var site in buildings.Values) lights.Add(site.loadingLight);
+        }
+
         internal void Present(DuelView? view,RidgeMotion.ReportGroups groups)
         {
             cuts.Present(view);
@@ -441,7 +446,7 @@ namespace Crossing
             private readonly Transform? head, muzzle;
             private readonly Transform? fieldRack, payOut, receiver, cases, lid;
             private readonly Transform? sampleTray, alloySample, rareSample;
-            private readonly Light? loadingLight;
+            internal readonly Light? loadingLight;
             private readonly Quaternion rest;
             internal Contact? Observed { get; private set; }
             private int x, y, heading, buildTime, lastShot;

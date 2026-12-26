@@ -81,12 +81,13 @@ class Catalogue(unittest.TestCase):
         source = self.project/'Fixture.cs'
         preflight.run([*compiler, '-target:exe', '-out:'+str(checker), preflight.PROJECT/'Tools/PlayerCalls.cs'],
                       self.project, self.project/'checker.log', env)
-        def check(body, module='CrossingWindow'):
+        def check(body, module='CrossingWindow', members=''):
             source.write_text(f"""
 using P = System.Diagnostics.Process;
 class Process {{ public static void Start() {{ }} }}
 class ServerProcess {{
     [System.Runtime.InteropServices.DllImport("{module}")] static extern int CrossingServerSpawn();
+    {members}
     public static void OtherStart() {{
 #if UNITY_EDITOR
         P.Start("editor");
@@ -99,8 +100,23 @@ class ServerProcess {{
 """)
             preflight.run([*compiler, '-target:library', '-out:'+str(player), source],
                           self.project, self.project/'fixture.log', env)
-            preflight.check_player_calls(paths, checker, [player], env)
-        check('P.GetCurrentProcess();')
+            preflight.check_player_calls(paths, checker, [player], env, 'client')
+        # Release owns the reserved names. Reuse this Roslyn fixture to catch
+        # production collisions before IL2CPP, including on warm input.
+        nearby = """
+    struct SurveyReflections {}
+    struct OldProbeHistory {}
+    struct Holder<OldRidgeReview> {}
+    static void Visit<WatchDigestT>() {}
+    const string Label = "ProbeHistory";
+#if UNITY_EDITOR || CROSSING_DIAGNOSTICS
+    struct WatchProof {}
+#endif
+"""
+        check('P.GetCurrentProcess();', members=nearby)
+        with patch.object(preflight.release, 'PRIVATE', ['SurveyReflections']), \
+             self.assertRaisesRegex(ValueError, 'reserved diagnostic identifier SurveyReflections'):
+            preflight.check_player_calls(paths, checker, [player], env, 'client')
         for body, expected in (('P.Start("x");', 'Process.Start'), ('P.Start("x", "y");', 'Process.Start'),
                                ('new P().Start();', 'Process.Start'),
                                ('new System.Diagnostics.ProcessStartInfo();', 'ProcessStartInfo'),
@@ -111,8 +127,20 @@ class ServerProcess {{
                 # Roslyn shares string-heap suffixes with ServerProcess and OtherStart.
                 self.assertNotIn(b'\0Process\0', player.read_bytes())
                 self.assertNotIn(b'\0Start\0', player.read_bytes())
+                with self.assertRaisesRegex(ValueError, expected):
+                    preflight.check_player_calls(paths, checker, [player], env, 'diagnostic-client')
         with self.assertRaisesRegex(ValueError, 'missing native'):
             check('', module='WrongPlugin')
+        for name, member in (
+                ('ProbeHistory', 'struct ProbeHistory {}'),
+                ('WatchProof', 'static int WatchProof => 1;'),
+                ('RidgeReview', 'struct Container<RidgeReview> {}'),
+                ('WatchDigest', 'static void Inspect<WatchDigest>() {}'),
+                ('CrossingGpuEvent', '[System.Runtime.InteropServices.DllImport("CrossingWindow", '
+                                     'EntryPoint="CrossingGpuEvent")] static extern int Event();')):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'reserved diagnostic identifier '+name):
+                check('', members=nearby+member)
+            preflight.check_player_calls(paths, checker, [player], env, 'diagnostic-client')
 
     def test_deprecated_unity_build_condition_fails_before_import(self):
         path = self.project/'Example.cs'
@@ -237,6 +265,9 @@ class ServerProcess {{
                 ("Core/Ridge.cs", "membership.Reserve(game,checked(3*words))"),
                 ("Core/RidgeRoster.cs", "2*words+word"),
                 ("Core/RidgeCandidates.cs", "opticsProfiles.Reserve(game,count)"),
+                ("Core/RidgeCandidates.cs", "CandidateWords(capacity)"),
+                ("Core/RidgeCandidates.cs", "checked((allocatedPages+requestedPages)*PageRanks)"),
+                ("Core/RidgeCandidates.cs", "checked(slots*NeighborSlots)"),
                 ("Core/RidgeCapacity.cs", "Participants * Sites"),
                 ("Link/ReportChanges.cs", "RidgeCapacity.Participants"),
                 ("Core/MatchPlan.cs", "RidgeCapacity.Command.Orders"),

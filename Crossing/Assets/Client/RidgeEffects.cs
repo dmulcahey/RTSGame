@@ -962,6 +962,11 @@ namespace Crossing
             else if (keep < count) pool.SetParticles(cueSamples, keep);
         }
 
+        internal void CollectLights(RidgeField.ObserverLights lights)
+        {
+            foreach(var flash in flashes) lights.Add(flash);
+        }
+
         // Let the native Valley surface, glazing and river shaders receive
         // this brief light. No shadow maps, per-receiver materials or timers.
         private void Flash(int line, Vector3 port, in Gun gun)

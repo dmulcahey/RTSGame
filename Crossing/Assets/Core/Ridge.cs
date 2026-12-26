@@ -802,16 +802,23 @@ namespace Crossing
             ReadOnlySpan<(double X,double Y)> before,CandidateGrid? grid,int marchIndex=-1)
         {
             bool sea=RidgeStats.Marine(u.Kind);
-            // A route proof covers field traffic only. Recheck any active
-            // ramps even when the roster and all its bounds are unchanged.
-            if(grid==null) marchIndex=-1;
+            // Reuse only complete ground lists. The ordinary grid also
+            // handles live ferry ramps, unbounded steps and dense overflow.
             int passengers=grid?.Passengers ?? 0;
-            if(passengers==0 && marchIndex>=0 && grid!.Alone(marchIndex)) return null;
-            Span<uint> rows=grid==null ? default : grid.Selection();
-            bool proving=marchIndex>=0 && grid!.CheckRoute(rows,marchIndex);
-            if(!proving) grid?.Obstructions(rows,this,u,x,y,sweep);
-            var scan = new CandidateRows(rows,units.Count+passengers,grid==null ? default : grid.OtherMedium(sea));
-            for (int i=scan.Next();i>=0;i=scan.Next())
+            int first=-1;
+            ReadOnlySpan<int> ranks=default;
+            bool eligible=marchIndex>=0 && passengers==0 && grid!=null && grid.OnRoute(marchIndex,u,x,y);
+            bool buffered=eligible && grid!.Neighborhood(marchIndex,out first,out ranks);
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+            if(!eligible && grid!=null) ++grid.TrafficWork.DirectQueries;
+#endif
+            if(buffered && first<0) return null;
+            Span<uint> rows=grid==null || buffered ? default : grid.Selection();
+            if(!buffered) grid?.Obstructions(rows,this,u,x,y,sweep);
+            var scan=new CandidateRows(rows,units.Count+passengers,grid==null ? default : grid.OtherMedium(sea));
+            int p=0;
+            for(int i=buffered ? first : scan.Next();i>=0;i=buffered ?
+                (p<ranks.Length ? ranks[p++] : -1) : scan.Next())
             {
                 if(i>=units.Count)
                 {
@@ -820,11 +827,9 @@ namespace Crossing
                     continue;
                 }
                 var v=units[i];
-                if(proving && i!=marchIndex)
-                {
-                    if(grid!.Separated(marchIndex,i,Gap(u,v)+1)) continue;
-                    proving=false;
-                }
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                if(grid!=null) ++grid.TrafficWork.Visits;
+#endif
                 if (v == u || v.Health <= 0 || v.Speed <= 0 || sea!=RidgeStats.Marine(v.Kind)) continue;
                 if(sea)
                 {
@@ -841,6 +846,9 @@ namespace Crossing
                     double ax=u.X-from.X,ay=u.Y-from.Y,bx=x-v.X,by=y-v.Y;
                     if (ax>r+1 && bx>r+1 || ax< -r-1 && bx< -r-1 ||
                         ay>r+1 && by>r+1 || ay< -r-1 && by< -r-1) continue;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    if(grid!=null) ++grid.TrafficWork.Sweeps;
+#endif
                     if ((RidgeFleet.Obstructs(0,0,ax,ay,bx,by,r) ||
                         RidgeFleet.Obstructs(0,0,u.MapX-Round(from.X),u.MapY-Round(from.Y),
                             Round(x)-v.MapX,Round(y)-v.MapY,r)) &&
@@ -855,7 +863,6 @@ namespace Crossing
                 if(Math.Abs(v.X - x) > r || Math.Abs(v.Y - y) > r) continue;
                 if (Distance2(v, x, y) < (long)r * r) return v;
             }
-            if(proving) grid!.ProveEmpty(marchIndex);
             return grid==null && layout.WorldScale && !sea ? RampObstruction(u,x,y,sweep) : null;
         }
 
@@ -1008,10 +1015,8 @@ namespace Crossing
         // corner graph. A square obstacle cannot enclose either graph endpoint.
         private bool ParkedAhead(Unit u,double x,double y,CandidateGrid? march,int index)
         {
-            // The preview can extend beyond the current motion box. Only
-            // borrow a live, complete separation proof inside that box.
-            int slot=march!=null && march.Alone(index) && march.OnRoute(index,u,x,y) ? index : -1;
-            var v=Conflict(u,x,y,marchIndex:slot);
+            // An out-of-box preview takes the ordinary grid query.
+            var v=Conflict(u,x,y,marchIndex:march==null ? -1 : index);
             if (v == null || !Waiting(v) || (v.Seat != u.Seat && !RidgeVisible(u.Seat, v))) return false;
             int edge = Gap(u, v) + 3;
             if (Math.Max(Math.Abs(u.X - v.X), Math.Abs(u.Y - v.Y)) <= edge ||
@@ -1089,14 +1094,16 @@ namespace Crossing
 
         private sealed partial class CandidateGrid
         {
-            // Workers may reject a clearance shortcut but cannot grant
-            // passage through another mover. Only unchanging rectangle
-            // separation applies across a whole ordered travel pass.
+            // Preparation writes only unowned neighbor slices. The live
+            // ordered reader still decides clearance against each blocker.
             internal readonly struct MarchProof
             {
-                internal readonly bool Clear,Ground,CheckedTraffic,Alone;
-                internal MarchProof(bool clear,bool ground,bool traffic,bool alone)
-                { Clear=clear; Ground=ground; CheckedTraffic=traffic; Alone=alone; }
+                internal readonly bool Clear,Ground;
+                internal readonly ushort Traffic;
+                internal readonly int Visited;
+                internal bool OverBudget => Traffic==Overflow;
+                internal MarchProof(bool clear,bool ground,ushort traffic,int visited)
+                { Clear=clear; Ground=ground; Traffic=traffic; Visited=visited; }
             }
 
             internal MarchProof Propose(Span<uint> rows,int slot,Hull kind,int heading,
@@ -1108,32 +1115,28 @@ namespace Crossing
                 bool ground=onRoute && (box.Terrain==Clearance.Clear || box.Terrain==Clearance.Unknown &&
                     map.OpenTravel(kind,box.L,box.T,box.R,box.B));
                 bool clear=ground || RidgeConvoy.Clear(map,kind,from.X,from.Y,step.X,step.Y,heading);
-                bool traffic=clear && onRoute && CheckRoute(rows,slot);
-                bool alone=traffic;
-                if(traffic)
-                {
-                    var scan=new CandidateRows(rows,marchCount+Passengers,OtherMedium(false));
-                    for(int i=scan.Next();i>=0 && i<marchCount;i=scan.Next())
-                    {
-                        if(i==slot) continue;
-                        ref readonly var other=ref routes[i];
-                        int gap=map.Scale.Gap(kind,other.Kind)+1;
-                        if(SeparateBoxes(box,other,gap)) continue;
-                        alone=false;
-                        break;
-                    }
-                }
-                return new MarchProof(clear,ground,traffic,alone);
+                bool traffic=clear && onRoute && Passengers==0 && box.Traffic==0 && !box.Deferred;
+                int visited=0;
+                ushort result=traffic ? GatherNeighbors(rows,slot,out visited) : (ushort)0;
+                return new MarchProof(clear,ground,result,visited);
             }
+
+            // A hold depends on earlier movements. Never predict that
+            // decision in preparation. Defer the next gather to first use
+            // while the same envelope survives. A release still performs
+            // the exact ordered test and can publish a fresh list.
+            internal void Held(int slot) => routes[slot].Deferred=true;
 
             internal void AcceptProof(int slot,in MarchProof proof)
             {
                 ref var box=ref routes[slot];
+                box.Deferred=false;
                 box.Terrain=proof.Ground ? Clearance.Clear : Clearance.Check;
-                // Leaving any box invalidates every pending traffic proof.
-                // Ramp passengers always take the ordered live check.
-                if(trafficReady && proof.CheckedTraffic)
-                    box.Traffic=proof.Alone ? Clearance.Clear : Clearance.Check;
+                if(proof.Traffic==0) return;
+                if(!EscapedNear(box)) PublishNeighbors(slot,proof.Traffic);
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                else ++TrafficWork.Rejected;
+#endif
             }
         }
 
@@ -1157,10 +1160,14 @@ namespace Crossing
             // media have different membership (idle actors still block).
             private readonly PhaseColumn<uint> membership=new(ColumnUse.Movement,bits:true);
             private int words,handlers;
+            private bool joined;
             private ulong members,writes;
             private long revision;
             private readonly PhaseColumn<(Stride Step,CandidateGrid.MarchProof Proof)> steps=new(ColumnUse.Movement);
             private readonly PhaseColumn<uint> scratch=new(ColumnUse.Movement,bits:true);
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+            private readonly PhaseColumn<(int Built,int Overflow,long Visited)> gathers=new(ColumnUse.Movement);
+#endif
             private PhaseColumn<(double X,double Y)> origins=null!;
             private CandidateGrid? grid;
             private RidgeMap? map;
@@ -1222,6 +1229,7 @@ namespace Crossing
 
             internal void Prepare(Duel game)
             {
+                joined=false;
                 if(legs.Count<CandidateGrid.MinRoster || game.candidates?.Ready(game,RidgePhase.Travel)!=true) return;
                 int blocks=(legs.Count+CandidateGrid.MinRoster-1)/CandidateGrid.MinRoster;
                 int lanes=game.CandidateKernel.Serial ? 1 : RidgePreparation.Lanes(blocks);
@@ -1229,7 +1237,28 @@ namespace Crossing
                 map=game.CurrentPassages;
                 steps.Reserve(game,legs.Count);
                 scratch.Reserve(game,checked(lanes*grid.Words));
-                RidgePreparation.RunBlocks(blocks,lanes,evaluate,discard);
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                var totals=gathers.Reserve(game,lanes);
+                totals.Clear();
+                try
+                {
+#endif
+                    RidgePreparation.RunBlocks(blocks,lanes,evaluate,discard);
+                    joined=true;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                }
+                finally
+                {
+                    // RunBlocks joins even on failure. Include completed
+                    // work from a discarded attempt and any serial retry.
+                    foreach(var lane in totals)
+                    {
+                        grid.TrafficWork.Prepared+=lane.Built;
+                        grid.TrafficWork.Overflow+=lane.Overflow;
+                        grid.TrafficWork.Gathered+=lane.Visited;
+                    }
+                }
+#endif
             }
 
             partial void PreparedBlock(int block);
@@ -1243,15 +1272,36 @@ namespace Crossing
                 var results=steps.Span;
                 int first=block*CandidateGrid.MinRoster;
                 int end=Math.Min(jobs.Length,first+CandidateGrid.MinRoster);
-                for(int i=first;i<end;i++)
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                var work=gathers[lane];
+                try
                 {
-                    ref readonly var job=ref jobs[i];
-                    var p=from[job.Slot];
-                    var step=new Stride(p.X,p.Y,job.Goal,job.Speed);
-                    results[i]=(step,step.Distance<.001 ? default :
-                        index.Propose(rows,job.Slot,job.Kind,job.Heading,p,step));
+#endif
+                    for(int i=first;i<end;i++)
+                    {
+                        ref readonly var job=ref jobs[i];
+                        var p=from[job.Slot];
+                        var step=new Stride(p.X,p.Y,job.Goal,job.Speed);
+                        var proof=step.Distance<.001 ? default :
+                            index.Propose(rows,job.Slot,job.Kind,job.Heading,p,step);
+                        results[i]=(step,proof);
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                        if(proof.Traffic==0) continue;
+                        ++work.Built;
+                        if(proof.OverBudget) ++work.Overflow;
+                        work.Visited+=proof.Visited;
+#endif
+                    }
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 }
+                finally { gathers[lane]=work; }
+#endif
                 PreparedBlock(block);
+            }
+
+            internal void Held(int slot)
+            {
+                if(joined && offsets[slot]>0) grid!.Held(slot);
             }
 
             // A late redirect still has to match the full prepared leg.
@@ -1259,7 +1309,7 @@ namespace Crossing
                 out Stride step,out CandidateGrid.MarchProof proof)
             {
                 step=default; proof=default;
-                if(grid==null || grid!=game.candidates || map!=game.CurrentPassages ||
+                if(!joined || grid==null || grid!=game.candidates || map!=game.CurrentPassages ||
                     !grid.Ready(game,RidgePhase.Travel)) return false;
                 int i=offsets[slot]-1;
                 var jobs=legs.Rows;
@@ -1275,6 +1325,7 @@ namespace Crossing
             private void Discard() => steps.Span.Slice(0,legs.Count).Clear();
             internal void Release()
             {
+                joined=false;
                 grid=null; map=null; origins=null!;
                 handlers=-1;
                 legs.Clear();
@@ -1375,6 +1426,9 @@ namespace Crossing
 
         private void RidgeTravel()
         {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+            if(candidates!=null) candidates.TrafficWork=default;
+#endif
             searches = 2;
             // This scratch span exists only during movement. Boarding,
             // deployment and casualty removal occur outside the loop.
@@ -1453,6 +1507,7 @@ namespace Crossing
                 bool stationaryScout=u.Kind==Hull.Scout && Stationary(u);
                 if(worker && layout.Frontier) ReviewNorth(u);
                 if(!FerryCrossing(u) && !IntentHold(u) && !(worker && EscortRegroup(u))) RidgeMove(u,before,index,plans);
+                else plans?.Held(index);
                 bool sea=RidgeStats.Marine(u.Kind);
                 double mx=u.X,my=u.Y;
                 bool moved=mx!=x || my!=y;

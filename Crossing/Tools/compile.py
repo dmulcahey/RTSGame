@@ -20,8 +20,9 @@ import projections
 import toolchain
 
 PROJECT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT.parent / "benchmark"))
+sys.path[:0] = [str(PROJECT.parent / ".agents/skills/crossing-release/scripts"), str(PROJECT.parent / "benchmark")]
 import isolation
+import release
 import submissions
 MANAGED = {'checks':'Tests/Checks.csproj', 'diagnostics':'Diagnostics/Diagnostics.csproj',
            'server':'Server/CrossingServer.csproj'}
@@ -76,10 +77,11 @@ def check_variants(sources):
                 raise ValueError(f'{path}:{line} UAC0009: obsolete DEVELOPMENT_BUILD condition')
 
 
-def check_player_calls(paths, checker, players, env):
+def check_player_calls(paths, checker, players, env, target):
     # Run on cache hits too. The checker reads metadata without loading the player.
     runtime = paths['csc'].with_suffix('.runtimeconfig.json')
-    run([paths['dotnet'], 'exec', '--runtimeconfig', runtime, checker, *players],
+    reserved = [*release.PRIVATE, *release.GPU_PROBES] if target == 'client' else []
+    run([paths['dotnet'], 'exec', '--runtimeconfig', runtime, checker, *reserved, '--', *players],
         checker.parent, checker.with_suffix('.log'), env)
 
 
@@ -168,6 +170,8 @@ def unity(project, target, output, extra, references, defines, env, profile):
         inputs = shared + (package_inputs if engine else []) + sources + refs
         if name == 'PlantCommands':
             inputs.append(plants)
+        if name == 'PlayerCalls' and target == 'client':
+            inputs.append(Path(release.__file__).resolve())
         def state():
             return {**fingerprints(inputs), 'defines':list(flags), 'profile':profile,
                     'versions':tools['versions'], 'sourceOrder':[str(p) for p in sources]}
@@ -215,7 +219,7 @@ def unity(project, target, output, extra, references, defines, env, profile):
         product['PlayerCalls'] = [Path(__file__).with_name('PlayerCalls.cs')]
         checker = build('PlayerCalls', 'PlayerCalls', [extensions/'System.Reflection.Metadata.dll',
                                                         extensions/'System.Collections.Immutable.dll'])
-        check_player_calls(paths, checker, [core,link,commands,app], env)
+        check_player_calls(paths, checker, [core,link,commands,app], env, target)
     return dict(versions=tools['versions'], assemblies=info)
 
 

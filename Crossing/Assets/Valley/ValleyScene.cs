@@ -381,20 +381,27 @@ namespace Crossing
             private readonly MeshFilter? filter;
             private readonly Mesh? original,visible;
             private readonly Material stone,apron;
-            private readonly Vector4 stoneGrid,apronGrid;
+            private readonly Vector4 stoneGrid,apronGrid,wearGrid;
             private readonly List<(Light lamp,Vector3 centre)> lights;
             private readonly Vector3 viewer;
             private readonly Light sun;
             private readonly float daylight,viewerLight,seconds;
             private readonly Color warmKey,viewerColor;
+            private readonly List<(Transform lamp,bool active)> inspection;
+            private readonly bool publicSpan;
 
             internal ProbeTerrain(MeshFilter? filter,Mesh? original,Material stone,Material apron,
                                   List<(Light lamp,Vector3 centre)> lights,Vector3 viewer,
-                                  Light sun,float daylight,Color warmKey)
+                                  Light sun,float daylight,Color warmKey,
+                                  List<Transform> strips,RidgeMap layout)
             {
                 this.sun=sun;
                 this.daylight=daylight;
                 this.warmKey=warmKey;
+                // Both spotlights follow the viewer's reported bridge.
+                // Freeze the original survey during all six faces.
+                inspection=strips.ConvertAll(t=>(t,t.gameObject.activeSelf));
+                publicSpan=layout.Survey.Open(0);
                 viewerLight=sun.intensity;
                 viewerColor=sun.color;
                 seconds=Shader.GetGlobalFloat(Clock);
@@ -406,6 +413,7 @@ namespace Crossing
                 this.stone=stone;
                 this.apron=apron;
                 stoneGrid=stone.GetVector("_FootingGrid");
+                wearGrid=stone.GetVector("_WearGrid");
                 apronGrid=apron.GetVector("_FootingGrid");
             }
 
@@ -417,7 +425,11 @@ namespace Crossing
                 sun.intensity=show ? daylight : viewerLight;
                 sun.color=show ? warmKey : viewerColor;
                 Shader.SetGlobalFloat(Clock,show ? 0 : seconds);
+                foreach(var (lamp,active) in inspection) Active(lamp,show ? publicSpan : active);
                 if(filter!=null && visible!=original) filter.sharedMesh=show ? original : visible;
+                // Reacquiring lost graphics resources can happen on a
+                // held report. Hide the history without discarding it.
+                if(wearGrid.z>0) stone.SetVector("_WearGrid",show ? Vector4.zero : wearGrid);
                 if(stoneGrid.w>0) stone.SetVector("_FootingGrid",show ? Vector4.zero : stoneGrid);
                 if(apronGrid.w>0) apron.SetVector("_FootingGrid",show ? Vector4.zero : apronGrid);
                 SetShopShadows(lights,show ? null : viewer);
@@ -425,7 +437,8 @@ namespace Crossing
         }
 
         internal ProbeTerrain ProbeGround(Vector3 viewer) => new(dockBank?.filter,dockBank?.original,
-            fieldStone,fieldApron,shopLights,basin.InverseTransformPoint(viewer),sun,daylight,warmKey);
+            fieldStone,fieldApron,shopLights,basin.InverseTransformPoint(viewer),sun,daylight,warmKey,
+            inspection,chart ?? RidgeMap.Reference);
 
         internal static void ObserveAprons(DuelView? v,List<ValleyMesh.Apron> cuts)
         {

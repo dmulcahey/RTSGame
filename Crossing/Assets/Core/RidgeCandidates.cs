@@ -27,8 +27,27 @@ namespace Crossing
             return roots+groups;
         }
 
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+        // Per travel pass. Charge every completed gather, including work
+        // discarded on retry or superseded by an ordered hold or redirect.
+        // Publication and exact refinement are independent observations.
+        public struct NeighborhoodWork
+        {
+            public int Prepared,Ordered,Published,Rejected,Invalidated,Used,Reused,ReusedPopulated;
+            public int Changed,Escaped,Moved,Overflow,DirectQueries,OverflowQueries,PendingQueries,EscapeQueries;
+            public long Gathered,Visits,Sweeps;
+            public int Built => Prepared+Ordered;
+            public int Unused => Built-Published-Rejected;
+            public int Fallback => OverflowQueries+PendingQueries+EscapeQueries;
+        }
+        public NeighborhoodWork TravelNeighborhoods => candidates?.TrafficWork ?? default;
+#endif
+
         private sealed partial class CandidateGrid
         {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+            internal NeighborhoodWork TrafficWork;
+#endif
             private RidgeCandidateKernel kernel=RidgeCandidateKernel.Platform;
             private readonly PhaseColumn<uint> pointTargets=new(ColumnUse.Spatial,bits:true);
             private int positionCount;
@@ -158,6 +177,10 @@ namespace Crossing
                 Keep(targets,Math.Min(targets.Length,positionCount));
                 Keep(pointTargets,Math.Min(pointTargets.Length,CandidateWords(positionCount)));
                 Keep(routes,marchCount);
+                Keep(pages,CandidateWords(marchCount));
+                Keep(neighbors,checked(allocatedPages*PageRanks*NeighborSlots));
+                Keep(edits,editWords);
+                Keep(dirtyWords,touchedCount);
                 Keep(windows,Math.Min(windows.Length,roster));
                 PrepareSelection(game);
                 native=true;
@@ -719,33 +742,49 @@ namespace Crossing
                 return excluded.Span.Slice(group*(Words-summary),Words-summary);
             }
 
-            // During a march a short rectangle ahead of each actor can
-            // stay empty across several ticks. It grants no movement. Every
-            // step must still lie inside its rectangle, and an overlap
-            // always falls back to the ordinary ordered relative sweep.
+            // Each route encloses both endpoints of a usable sweep. Pad
+            // includes the turning radius and independently rounded centres.
+            // Any displacement within the rectangle, including a redirect,
+            // is safe. A departure requires a fresh ordered grid query.
             private enum Clearance : byte { Unknown, Check, Clear }
             private struct TravelBox
             {
                 internal readonly int L,T;
-                // Store bounded extents in millimetres. World coordinates
-                // and the actual movement calculation keep full precision.
                 private readonly ushort width,height;
                 internal int R => L+width;
                 internal int B => T+height;
                 internal readonly Hull Kind;
-                private readonly byte mobile;
-                internal bool Mobile => mobile!=0;
-                internal Clearance Terrain, Traffic;
+                // The roster version binds the immutable seat and identity.
+                // Keep mobility, terrain and reuse in the existing flag byte.
+                private const byte Moving=1,TerrainBits=3<<1,NewList=1<<3,Wait=1<<4;
+                private byte flags;
+                internal bool Mobile => (flags&Moving)!=0;
+                internal Clearance Terrain
+                {
+                    get => (Clearance)((flags&TerrainBits)>>1);
+                    set => flags=(byte)((flags&~TerrainBits)|((int)value<<1));
+                }
+                internal bool Fresh
+                {
+                    get => (flags&NewList)!=0;
+                    set => flags=(byte)(value ? flags|NewList : flags&~NewList);
+                }
+                internal bool Deferred
+                {
+                    get => (flags&Wait)!=0;
+                    set => flags=(byte)(value ? flags|Wait : flags&~Wait);
+                }
+                internal ushort Traffic;
 
                 internal TravelBox(Unit u,int distance,bool moves,double sx,double sy)
                 {
                     int x=Round(sx),y=Round(sy);
                     Kind=u.Kind;
-                    mobile=(byte)(moves ? 1 : 0);
-                    Terrain=Traffic=Clearance.Unknown;
+                    flags=moves ? Moving : (byte)0;
+                    Traffic=0;
                     // Enclose the continuous origin and integer endpoint.
                     // Limit growth on both axes, including on long diagonals.
-                    var (tx,ty)=mobile!=0 && u.Path?.Count>0 ? u.Path.Peek() : (x,y);
+                    var (tx,ty)=moves && u.Path?.Count>0 ? u.Path.Peek() : (x,y);
                     L=Math.Max(x-distance,Math.Min(x,tx)-1);
                     width=checked((ushort)(Math.Min(x+distance,Math.Max(x,tx)+1)-L));
                     T=Math.Max(y-distance,Math.Min(y,ty)-1);
@@ -754,35 +793,58 @@ namespace Crossing
 
                 internal bool Contains(double x,double y) => x>=L && x<=R && y>=T && y<=B;
                 internal bool Covers(Hull kind,bool moves,double x,double y) =>
-                    Kind==kind && Mobile==moves && (!Mobile || Contains(x,y));
+                    Kind==kind && Mobile==moves && (!moves || Contains(x,y));
             }
 
             private readonly PhaseColumn<TravelBox> routes=new(ColumnUse.Movement);
+            // A singleton stays inside the existing 16-byte box. A rank
+            // too high to encode follows the same path as a longer list.
+            // Wider neighborhoods get at most 32 bytes per rank, allocated
+            // by occupied roster word after observed demand. Never truncate
+            // contacts. Revisit this storage budget with overflow counters.
+            private const int NeighborSlots=32/sizeof(int), PageRanks=8*sizeof(uint);
+            private const ushort Empty=1,Overflow=2,Pending=3,ListStart=4,Single=ListStart+NeighborSlots;
+            private readonly PhaseColumn<int> pages=new(ColumnUse.Movement),neighbors=new(ColumnUse.Movement);
+            private int allocatedPages,requestedPages;
+            private readonly PhaseColumn<uint> edits=new(ColumnUse.Movement,bits:true);
+            private readonly PhaseColumn<int> dirtyWords=new(ColumnUse.Movement);
+            private int editWords,touchedCount;
+            private bool allChanged,routesSealed;
             private RidgeMap? routeMap;
-            private int marchCount;
-            private bool trafficReady;
+            private int marchCount,routePitch;
+            private ulong routeRoster;
 
-            // Indexed by current roster position. Only physical separation
-            // survives reuse, so a replacement with identical bounds, hull
-            // and mobility is interchangeable. A map change also invalidates
-            // previous wall and bridge clearances.
             private bool PrepareMarch(Duel game,int moving)
             {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                TrafficWork=default;
+#endif
                 int n=game.units.Count;
-                trafficReady=false;
-                // Reuse the grid crossover for actual movers. The roster
-                // alone can be large even when the field is standing still.
+                bool same=routesSealed && marchCount==n && routeRoster==game.units.MembershipVersion &&
+                    routeMap==game.CurrentPassages && routeMap!.Scale==game.Scale && routePitch==Pitch;
+                // A failed gather must leave no partially rebuilt index.
+                routesSealed=false;
                 if(moving<MinRoster)
                 {
-                    marchCount=0;
+                    marchCount=editWords=touchedCount=allocatedPages=requestedPages=0;
                     routeMap=null;
                     return false;
                 }
-                bool same=marchCount==n && routeMap==game.CurrentPassages;
                 ReserveRoutes(game,n,same);
+                int words=CandidateWords(checked(width*height));
+                var changed=edits.Reserve(game,words,same ? words : 0);
+                dirtyWords.Reserve(game,words,same ? touchedCount : 0);
+                if(!same)
+                {
+                    changed.Clear();
+                    touchedCount=0;
+                    allChanged=false;
+                }
+                editWords=words;
                 routeMap=game.CurrentPassages;
+                routeRoster=game.units.MembershipVersion;
                 marchCount=n;
-                trafficReady=true;
+                routePitch=Pitch;
                 return same;
             }
 
@@ -792,10 +854,117 @@ namespace Crossing
                 // as reinforcements arrive, without copying obsolete rows.
                 int capacity=routes.Length<n ? Math.Max(n,Math.Min(RidgeCapacity.Contacts,routes.Length*2)) : n;
                 routes.Reserve(game,capacity,same ? n : 0);
+                int words=CandidateWords(n);
+                var offsets=pages.Reserve(game,CandidateWords(capacity),same ? words : 0).Slice(0,words);
+                if(!same)
+                {
+                    offsets.Clear();
+                    allocatedPages=requestedPages=0;
+                }
+                if(requestedPages==0) return;
+                int demand=checked((allocatedPages+requestedPages)*PageRanks);
+                int retained=neighbors.Length/NeighborSlots;
+                int slots=demand>retained ? Math.Max(demand,Math.Min(checked(words*PageRanks),checked(retained*2))) : demand;
+                neighbors.Reserve(game,checked(slots*NeighborSlots),checked(allocatedPages*PageRanks*NeighborSlots));
+                foreach(ref int page in offsets)
+                    if(page<0) page=++allocatedPages;
+                requestedPages=0;
+            }
+
+            private Span<int> NeighborRow(int slot)
+            {
+                int page=pages[slot>>5];
+                if(page<=0) return default;
+                int offset=checked(((page-1)*PageRanks+(slot&31))*NeighborSlots);
+                return neighbors.Span.Slice(offset,NeighborSlots);
+            }
+
+            // Old and new padded extents invalidate both departed neighbors
+            // and newcomers absent from the previous lists.
+            private void MarkChangedRoute(in TravelBox box)
+            {
+                if(!box.Mobile || RidgeStats.Marine(box.Kind)) return;
+                int r=Pad(routeMap!.Scale,box.Kind);
+                Touch(Column(box.L-r),Row(box.T-r),Column(box.R+r),Row(box.B+r));
+            }
+
+            // Limit cell visits even on map-wide moves. Use the coarse
+            // tier's maximum fine-cell coverage for the dense fallback.
+            private const int MaxDirtyCells=MaxCells<<(2*TierShift);
+            private void Touch(int a,int first,int b,int last)
+            {
+                if(allChanged) return;
+                if((long)(b-a+1)*(last-first+1)>MaxDirtyCells) { allChanged=true; return; }
+                var changed=edits.Span;
+                for(int y=first;y<=last;y++)
+                for(int x=a;x<=b;x++)
+                {
+                    int cell=y*width+x,word=cell>>5;
+                    if(changed[word]==0) dirtyWords[touchedCount++]=word;
+                    changed[word]|=1u<<(cell&31);
+                }
+            }
+
+            // After sealing, invalidate ranks in touched cells once. Reuse
+            // the grid's deduplication and include coarse or wide blockers.
+            private void InvalidateNeighbors()
+            {
+                if(touchedCount==0 && !allChanged) return;
+                var cells=edits.Span;
+                var dirty=dirtyWords.Span.Slice(0,touchedCount);
+                var rows=Selection();
+                rows.Slice(0,roots==0 ? summary : roots).Clear();
+                foreach(int word in dirty)
+                {
+                    uint bits=cells[word];
+                    cells[word]=0;
+                    if(allChanged) continue;
+                    while(bits!=0)
+                    {
+                        int cell=(word<<5)+RidgeBits.TakeBit(ref bits);
+                        int y=cell/width,x=cell-y*width;
+                        ReadCells(rows,heads,width,x,y,x,y);
+                        if(hasCoarse)
+                            ReadCells(rows,coarse,coarseWidth,x>>TierShift,y>>TierShift,x>>TierShift,y>>TierShift);
+                    }
+                }
+                foreach(var large in wide.Span.Slice(0,wideCount))
+                    Include(rows,large.Index>>5,1u<<(large.Index&31));
+                var scan=new CandidateRows(allChanged ? default : rows,marchCount+Passengers);
+                for(int i=scan.Next();i>=0 && i<marchCount;i=scan.Next())
+                {
+                    ref var box=ref routes[i];
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    if(box.Traffic!=0) ++TrafficWork.Invalidated;
+#endif
+                    box.Traffic=0;
+                }
+                touchedCount=0;
+                allChanged=false;
+            }
+
+            // During ordered travel, even a same-cell escape invalidates
+            // overlapping pending and active proofs before the next read.
+            private bool EscapedNear(in TravelBox box)
+            {
+                if(allChanged) return true;
+                if(touchedCount==0) return false;
+                int r=Pad(routeMap!.Scale,box.Kind);
+                int a=Column(box.L-r),b=Column(box.R+r),first=Row(box.T-r),last=Row(box.B+r);
+                if((long)(b-a+1)*(last-first+1)>MaxDirtyCells) return true;
+                var cells=edits.Span;
+                for(int y=first;y<=last;y++)
+                for(int x=a;x<=b;x++)
+                {
+                    int cell=y*width+x;
+                    if((cells[cell>>5]&(1u<<(cell&31)))!=0) return true;
+                }
+                return false;
             }
 
             internal bool OnRoute(int index,Unit u,double x,double y) =>
-                marchCount>0 && !RidgeStats.Marine(u.Kind) && routes[index].Contains(x,y);
+                routesSealed && !RidgeStats.Marine(u.Kind) && routes[index].Covers(u.Kind,true,u.X,u.Y) &&
+                routes[index].Contains(x,y);
 
             internal bool OpenGround(int index)
             {
@@ -805,33 +974,116 @@ namespace Crossing
                 return box.Terrain==Clearance.Clear;
             }
 
-            internal bool Alone(int index) => trafficReady && routes[index].Traffic==Clearance.Clear;
-
-            // On first use, search the whole route instead of just the
-            // next segment. One near neighbour keeps ordinary swept tests
-            // active. Never assume a live blocker or a dead one persists.
-            internal bool CheckRoute(Span<uint> rows,int index)
-            {
-                ref var box=ref routes[index];
-                if(!trafficReady || box.Traffic!=Clearance.Unknown) return false;
-                int r=Pad(routeMap!.Scale,box.Kind);
-                Query(rows,box.L-r,box.T-r,box.R+r,box.B+r);
-                return true;
-            }
-
             private static bool SeparateBoxes(in TravelBox box,in TravelBox other,int gap) =>
                 box.L>other.R+gap || box.R+gap<other.L || box.T>other.B+gap || box.B+gap<other.T;
 
-            internal bool Separated(int index,int i,int gap)
+            private static ushort Singleton(int rank) => (uint)rank<=ushort.MaxValue-Single ?
+                (ushort)(Single+rank) : Pending;
+
+            // Workers own disjoint, already invalid slots. A failed join,
+            // cancelled step or changed route cannot publish a partial list.
+            private ushort GatherNeighbors(Span<uint> rows,int slot,out int visited)
             {
-                ref var box=ref routes[index];
-                ref var other=ref routes[i];
-                if(SeparateBoxes(box,other,gap)) return true;
-                box.Traffic=Clearance.Check;
-                return false;
+                ref readonly var box=ref routes[slot];
+                var scale=routeMap!.Scale;
+                int r=Pad(scale,box.Kind);
+                Query(rows,box.L-r,box.T-r,box.R+r,box.B+r);
+                var scan=new CandidateRows(rows,marchCount+Passengers,OtherMedium(false));
+                var ranks=NeighborRow(slot);
+                int count=0,first=-1;
+                visited=0;
+                for(int i=scan.Next();i>=0 && i<marchCount;i=scan.Next())
+                {
+                    if(i==slot) continue;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    ++visited;
+#endif
+                    ref readonly var other=ref routes[i];
+                    if(SeparateBoxes(box,other,scale.Gap(box.Kind,other.Kind)+1)) continue;
+                    if(count==NeighborSlots) return Overflow;
+                    if(count==0) first=i;
+                    else if(!ranks.IsEmpty) ranks[count]=i;
+                    ++count;
+                }
+                if(count==0) return Empty;
+                if(count==1)
+                {
+                    ushort single=Singleton(first);
+                    if(single!=Pending) return single;
+                }
+                if(ranks.IsEmpty) return Pending;
+                ranks[0]=first;
+                return (ushort)(ListStart+count-1);
             }
 
-            internal void ProveEmpty(int index) => routes[index].Traffic=Clearance.Clear;
+            private void PublishNeighbors(int slot,ushort traffic)
+            {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                ++TrafficWork.Published;
+#endif
+                if(traffic==Pending && pages[slot>>5]==0)
+                {
+                    pages[slot>>5]=-1;
+                    ++requestedPages;
+                }
+                ref var box=ref routes[slot];
+                box.Traffic=traffic;
+                box.Deferred=false;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                box.Fresh=true;
+#endif
+            }
+
+            // Direct marches can build on the ordered writer. Pending wider
+            // lists use exact queries until the next writer-side reservation.
+            internal bool Neighborhood(int slot,out int first,out ReadOnlySpan<int> remaining)
+            {
+                first=-1;
+                remaining=default;
+                ref var box=ref routes[slot];
+                if(EscapedNear(box))
+                {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    ++TrafficWork.EscapeQueries;
+#endif
+                    return false;
+                }
+                if(box.Traffic==0)
+                {
+                    ushort result=GatherNeighbors(Selection(),slot,out int visited);
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    ++TrafficWork.Ordered;
+                    TrafficWork.Gathered+=visited;
+                    if(result==Overflow) ++TrafficWork.Overflow;
+#endif
+                    PublishNeighbors(slot,result);
+                }
+                ushort traffic=box.Traffic;
+                if(traffic==Overflow || traffic==Pending)
+                {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    if(traffic==Overflow) ++TrafficWork.OverflowQueries;
+                    else ++TrafficWork.PendingQueries;
+#endif
+                    return false;
+                }
+                if(traffic>=Single) first=traffic-Single;
+                else if(traffic!=Empty)
+                {
+                    var ranks=NeighborRow(slot);
+                    first=ranks[0];
+                    remaining=ranks.Slice(1,traffic-ListStart);
+                }
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                ++TrafficWork.Used;
+                if(!box.Fresh)
+                {
+                    ++TrafficWork.Reused;
+                    if(first>=0) ++TrafficWork.ReusedPopulated;
+                }
+#endif
+                return true;
+            }
 
             partial void CountBuild(RidgePhase phase);
 
@@ -923,8 +1175,22 @@ namespace Crossing
                         ref var box=ref boxes[i];
                         if(!reuse || !box.Covers(unit.Kind,mobile,sx,sy))
                         {
+                            if(reuse) MarkChangedRoute(box);
                             box=new TravelBox(unit,horizon,mobile,sx,sy);
-                            if(reuse) trafficReady=false;
+                            if(reuse)
+                            {
+                                MarkChangedRoute(box);
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                                ++TrafficWork.Changed;
+#endif
+                            }
+                        }
+                        else
+                        {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                            box.Fresh=false;
+#endif
+                            if(box.Traffic==Pending) box.Traffic=0;
                         }
                     }
                     if(!mobile) continue;
@@ -937,11 +1203,6 @@ namespace Crossing
                     }
                     else Mark(i,Column(sx-r),Row(sy-r),Column(sx+r),Row(sy+r));
                 }
-                // A single escaped box invalidates every old traffic
-                // certificate, including those earlier in roster order.
-                // Keep their terrain checks. Resume traffic on a stable pass.
-                if(reuse && !trafficReady)
-                    foreach(ref var box in boxes) box.Traffic=Clearance.Unknown;
                 // Ramp walkers are considered after every field actor in
                 // shelter order. They can only block ground movement.
                 for(int j=0;j<passengers.Count;j++)
@@ -954,6 +1215,11 @@ namespace Crossing
                 }
                 if(!travel) FinishOwnerMasks(game);
                 SealRanges();
+                if(travel && marchCount!=0)
+                {
+                    InvalidateNeighbors();
+                    routesSealed=true;
+                }
                 if (observe) step=(fastest+Rate-1)/Rate+1;
                 pass = phase;
                 revision = game.Revision;
@@ -970,19 +1236,19 @@ namespace Crossing
             internal ReadOnlySpan<uint> OtherMedium(bool sea) =>
                 excluded.Span.Slice(sea ? Words-summary : 0,Words-summary);
 
+            private const int MaxCells=16;
             private void Mark(int index,int a,int first,int b,int last)
             {
                 // A tier covers the whole padded rectangle, including at
                 // coarse boundaries. Only exceptional long sweeps spill.
-                const int maxCells=16;
                 var cells=heads;
                 int stride=width;
-                if ((b-a+1)*(last-first+1)>maxCells)
+                if ((b-a+1)*(last-first+1)>MaxCells)
                 {
                     int ca=a>>TierShift,cf=first>>TierShift,cb=b>>TierShift,cl=last>>TierShift;
                     // A map-spanning sweep has no locality along that axis.
                     // Keep the exact rows instead of widening a narrow strip.
-                    if((cb-ca+1)*(cl-cf+1)>maxCells || b-a==width-1 || last-first==height-1)
+                    if((cb-ca+1)*(cl-cf+1)>MaxCells || b-a==width-1 || last-first==height-1)
                     {
                         if(wideCount==wide.Length) wide.Reserve(owner,Math.Max(1,wideCount*2),wideCount);
                         wide[wideCount++]=(index,a,first,b,last);
@@ -1013,7 +1279,7 @@ namespace Crossing
                         // Occupied words can just outgrow a power of two.
                         // Keep geometric growth without doubling the retained pool.
                         if (used==entries.Length)
-                            entries=links.Reserve(owner,Math.Max(maxCells,used+used/2),used);
+                            entries=links.Reserve(owner,Math.Max(MaxCells,used+used/2),used);
                         entries[used]=new Link { Next=head,Word=word,Bits=bit };
                         cells[cell]=++used;
                     }
@@ -1024,16 +1290,22 @@ namespace Crossing
             // cells through the pass and add the swept rectangle immediately.
             internal void Moved(Duel game,int index,Unit u,double x,double y)
             {
-                if(marchCount!=0)
-                {
-                    if(routes[index].Contains(u.X,u.Y)) return;
-                    // This mover left its rectangle. Keep the actual sweep
-                    // visible immediately, and suspend traffic reuse this pass.
-                    trafficReady=false;
-                }
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                ++TrafficWork.Moved;
+#endif
+                if(routesSealed && routes[index].Contains(u.X,u.Y)) return;
                 int r=Pad(game.Scale,u.Kind);
                 int a=Column(Math.Min(x,u.X)-r), b=Column(Math.Max(x,u.X)+r);
                 int first=Row(Math.Min(y,u.Y)-r), last=Row(Math.Max(y,u.Y)+r);
+                if(routesSealed && !RidgeStats.Marine(u.Kind))
+                {
+                    // Invalidate even when the entire sweep fits in one
+                    // existing cell. Padded boxes may have been disjoint.
+                    Touch(a,first,b,last);
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    ++TrafficWork.Escaped;
+#endif
+                }
                 if (a==Column(x-r) && b==Column(x+r) && first==Row(y-r) && last==Row(y+r)) return;
                 Mark(index,a,first,b,last);
             }

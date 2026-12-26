@@ -45,6 +45,13 @@ namespace Crossing
 
         private sealed partial class CandidateGrid
         {
+            internal static int RowBudget => NeighborSlots;
+            internal int Slots => neighbors.Length;
+            internal int RouteBytes => System.Runtime.CompilerServices.Unsafe.SizeOf<TravelBox>();
+            internal long BufferedBytes => (long)(neighbors.Length+pages.Length+dirtyWords.Length)*sizeof(int)+
+                (long)edits.Length*sizeof(uint);
+            internal bool Unpublished(int index) => routes[index].Traffic==0;
+            internal bool Alone(int index) => routesSealed && routes[index].Traffic==Empty && !EscapedNear(routes[index]);
             internal bool Proven(int index) => marchCount!=0 && routes[index].Terrain==Clearance.Clear && Alone(index);
             internal void CheckMarchGrowth(Duel game)
             {
@@ -54,13 +61,36 @@ namespace Crossing
                     int prior=routes.Length;
                     ReserveRoutes(game,n,false);
                     if(routes.Length!=prior) allocated+=routes.Length;
-                    if(routes.Length<n || routes.Length>Limit.Contacts)
+                    if(routes.Length<n || routes.Length>Limit.Contacts || pages.Length!=CandidateWords(routes.Length))
                         throw new InvalidOperationException("Route storage escaped roster bounds");
                 }
                 // Doubling through the final capped growth uses fewer
                 // than three complete rosters, including the retained one.
                 if(allocated>=3L*Limit.Contacts)
                     throw new InvalidOperationException("Route growth copied the roster too often");
+                int last=ushort.MaxValue-Single;
+                if(Singleton(last)!=ushort.MaxValue || Singleton(last+1)!=Pending || Singleton(-1)!=Pending)
+                    throw new InvalidOperationException("A high roster rank wrapped into an inline neighborhood");
+                // Replacing a roster must not double retained storage on
+                // every repeated request for the same single page.
+                for(int pass=0;pass<2;pass++)
+                {
+                    ReserveRoutes(game,Limit.Contacts,false);
+                    pages[0]=-1;
+                    requestedPages=1;
+                    ReserveRoutes(game,Limit.Contacts,true);
+                    if(neighbors.Length!=PageRanks*NeighborSlots)
+                        throw new InvalidOperationException("An unchanged spill demand grew after roster replacement");
+                }
+                ReserveRoutes(game,Limit.Contacts,false);
+                pages.Span.Fill(-1);
+                requestedPages=pages.Length;
+                ReserveRoutes(game,Limit.Contacts,true);
+                int tail=Limit.Contacts-1;
+                NeighborRow(tail)[NeighborSlots-1]=tail;
+                if(neighbors.Length!=CandidateWords(Limit.Contacts)*PageRanks*NeighborSlots ||
+                    neighbors[Limit.Contacts*NeighborSlots-1]!=tail)
+                    throw new InvalidOperationException("Last active neighborhood did not fit the paged column");
             }
 
             internal int Grades, TravelBuilds;
@@ -269,7 +299,8 @@ namespace Crossing
                 if(Focus.EnsureCapacity(0)!=0) throw new InvalidOperationException("Uncounted focus storage");
                 static long HeadBytes(CellHeads cells) =>
                     (long)(cells.Short?.Length ?? 0)*sizeof(ushort)+(long)cells.Full.Length*sizeof(int);
-                long retained=HeadBytes(heads)+HeadBytes(coarse)+
+                long buffered=BufferedBytes;
+                long retained=buffered+HeadBytes(heads)+HeadBytes(coarse)+
                     (sensorX.Length+sensorY.Length+sensorKeys.Length+originIds.Length+opticsProfiles.Length)*sizeof(int)+
                     hints.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<SightLine>()+
                     originTraits.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<OriginTraits>()+
@@ -282,13 +313,19 @@ namespace Crossing
                 long prior=2L*((width*Pitch+defaultPitch-1)/defaultPitch)*
                     ((height*Pitch+defaultPitch-1)/defaultPitch)*words*sizeof(uint);
                 Console.WriteLine($"Candidate storage {label} pitch={Pitch} cells={cells} words={words} " +
-                    $"links={used}/{links.Length} rectangles={wideCount} payload={retained} prior={prior}");
+                    $"links={used}/{links.Length} rectangles={wideCount} payload={retained} prior={prior} neighbors={buffered}");
                 if (wideCount!=rectangles || retained>=prior || cornerCells!=0 && used>cornerCells*(words+2))
                     throw new InvalidOperationException($"Unexpected candidate storage for {label}");
             }
         }
 
         internal int TravelBuilds => candidates?.TravelBuilds ?? 0;
+        internal long BufferedTravelBytes => candidates?.BufferedBytes ?? 0;
+        private sealed partial class MarchBatch
+        {
+            internal long CounterBytes => (long)gathers.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<(int,int,long)>();
+        }
+        internal long TravelCounterBytes => marchBatch?.CounterBytes ?? 0;
         internal static int IndexedRoster => CandidateGrid.MinRoster;
         internal RidgePhase LastCandidateBuild => candidates?.LastBuild ?? RidgePhase.Idle;
         private CandidateGrid SensorReader => sightings![0]!.Readers??=new CandidateGrid();
@@ -903,8 +940,8 @@ namespace Crossing
             b.Y=y+gap+step;
             b.SetPath(new());
             b.Path!.Push((a.MapX,y+gap-step));
-            // Traffic proofs resume after one complete stable pass.
-            Build(); Build();
+            // The changed envelope must refresh without a quiet pass.
+            Build();
             if(Alone()) throw new InvalidOperationException("Missed an approaching blocker");
             int speed=b.Speed;
             b.Speed=0;
@@ -935,7 +972,8 @@ namespace Crossing
             rider.WorkTicks=1;
             Build();
             if(!grid.Alone(0) || ConflictRows(a,x+2*step,y,true,default,grid,0)!=rider ||
-                ConflictRows(a,x+2*step,y,true,default,null)!=rider)
+                ConflictRows(a,x+2*step,y,true,default,null)!=rider ||
+                grid.TrafficWork.DirectQueries!=1 || grid.TrafficWork.Fallback!=0)
                 throw new InvalidOperationException("Cached route ignored active ferry ramp");
             rider.WorkTicks=0;
             Build();
@@ -943,10 +981,271 @@ namespace Crossing
             int river=RidgeLayout.OriginX;
             if(!CurrentPassages.FreeSpans || CurrentPassages.OpenTravel(kind,river-1,y,river+1,y))
                 throw new InvalidOperationException("March bypassed river clearance");
+            var priorMap=physicalSpans;
             physicalSpans=CurrentPassages.WithSites(new[]{new RidgeSite(true,b.Id,1,Hull.Tower,a.MapX,y,scale:Scale)});
             Build();
-            if(grid.OpenGround(0) || Walkable(a,a.X,a.Y))
+            if(grid.Alone(0) || grid.OpenGround(0) || Walkable(a,a.X,a.Y))
                 throw new InvalidOperationException("Changed walls kept stale clearance");
+            physicalSpans=priorMap;
+            CheckHeldTravel(x,y,step);
+            CheckBufferedTravel(x,y,step);
+        }
+
+        // Staged tie at a ferry ramp. Only these two boarding legs have
+        // nonzero displacement. The live arrival queue holds the later ID
+        // after both workers have prepared their overlapping neighborhoods.
+        private void CheckHeldTravel(int x,int y,int step)
+        {
+            units.Clear();
+            quarters.Clear();
+            var grid=candidates=new CandidateGrid();
+            var leader=RidgeAdd(0,Hull.Worker,(x,y));
+            var held=RidgeAdd(0,Hull.Worker,(x,y));
+            var ship=RidgeAdd(0,Hull.Ferry,(x,y));
+            foreach(var actor in new[]{leader,held})
+            {
+                actor.State=Work.Board;
+                actor.Receiver=ship.Id;
+                actor.TargetX=x+2*step; actor.TargetY=y;
+                actor.SetPath(new());
+                actor.Path!.Push((actor.TargetX,y));
+            }
+            int first=units.Count;
+            for(int i=0;i<CandidateGrid.MinRoster;i++)
+                RidgeAdd(0,Hull.Worker,(x+3*grid.Pitch,y)).SetPath(new());
+            NeighborhoodWork Pass()
+            {
+                // Keep the batch active even after the leading rider
+                // cancels. Empty steps contribute no neighborhood work.
+                for(int i=first;i<units.Count;i++)
+                    units[i].Path!.Push((units[i].MapX,y));
+                EnterPhase(RidgePhase.Travel);
+                try { RidgeTravel(); }
+                finally { EnterPhase(RidgePhase.Idle); }
+                return TravelNeighborhoods;
+            }
+            var cold=Pass();
+            if(leader.Id>=held.Id || !grid.Unpublished(1) || grid.Unpublished(0) ||
+                cold.Used!=1 || cold.Gathered!=2 || cold.Prepared!=2 || cold.Ordered!=0 ||
+                cold.Published!=1 || cold.Unused!=1 || cold.DirectQueries!=0 || cold.Fallback!=0)
+                throw new InvalidOperationException($"Unconsumed ferry proposal hidden: gathered={cold.Gathered} used={cold.Used}");
+            var waiting=Pass();
+            if(waiting.Built!=0 || waiting.Gathered!=0 || waiting.ReusedPopulated!=1 || !grid.Unpublished(1))
+                throw new InvalidOperationException("An unchanged hold repeated traffic gathering");
+            CancelBoarding(leader);
+            var resumed=Pass();
+            if(resumed.Gathered!=1 || resumed.Used!=1 || resumed.Visits!=1 || grid.Unpublished(1) ||
+                resumed.Prepared!=0 || resumed.Ordered!=1 || resumed.Published!=1 || resumed.Unused!=0 ||
+                ConflictRows(held,x+step,y,true,default,null)!=leader || held.X!=x)
+                throw new InvalidOperationException("Released rider missed a live local blocker");
+            var warm=Pass();
+            if(warm.Gathered!=0 || warm.ReusedPopulated!=1 || held.X!=x)
+                throw new InvalidOperationException("Released rider failed to reuse its complete list");
+            Console.WriteLine($"Travel hold prepared={cold.Prepared} published={cold.Published} unused={cold.Unused} " +
+                $"gathered={cold.Gathered} waiting={waiting.Built} resumedOrdered={resumed.Ordered} warm={warm.ReusedPopulated}");
+        }
+
+        // Focused staged geometry. The ordinary full-roster solver remains
+        // the oracle for every contact, including deliberately coincident
+        // actors and the first blocker beyond the storage budget.
+        private void CheckBufferedTravel(int x,int y,int step)
+        {
+            units.Clear();
+            quarters.Clear();
+            var grid=candidates=new CandidateGrid();
+            int local=CandidateGrid.RowBudget,remote=local+2;
+            int reserve=x+3*grid.Pitch,far=x+6*grid.Pitch;
+            var a=RidgeAdd(0,Hull.Worker,(x,y));
+            var b=RidgeAdd(1,Hull.Worker,(x,y));
+            while(units.Count<remote) RidgeAdd(1,Hull.Worker,(reserve,y));
+            RidgeAdd(0,Hull.Worker,(far,y));
+            var d=RidgeAdd(1,Hull.Worker,(far,y));
+            while(units.Count<CandidateGrid.MinRoster+local-1) RidgeAdd(1,Hull.Worker,(reserve,y));
+            int n=units.Count,health=b.Health;
+            void Build() => grid.Build(this,RidgePhase.Travel,n);
+            void Check(int slot,Unit? expected)
+            {
+                var actor=units[slot];
+                var hit=ConflictRows(actor,actor.X,actor.Y,true,default,grid,slot);
+                if(hit!=expected || hit!=ConflictRows(actor,actor.X,actor.Y,true,default,null))
+                    throw new InvalidOperationException($"Buffered first blocker diverged at rank {slot}");
+            }
+
+            Build(); Check(0,b); Check(remote,d);
+            if(TravelNeighborhoods.Built!=2 || TravelNeighborhoods.Reused!=0 || grid.Slots!=0)
+                throw new InvalidOperationException("Cold singleton traffic allocated spill storage");
+            Build(); Check(0,b); Check(remote,d);
+            b.Health=0;
+            Check(0,null);
+            b.Health=health;
+            if(TravelNeighborhoods.ReusedPopulated!=3 || TravelNeighborhoods.Gathered!=0)
+                throw new InvalidOperationException("Warm traffic lost a singleton or cached a health decision");
+
+            int gap=Gap(a,b);
+            b.Y=y+2*gap;
+            Build(); Check(0,null); Check(remote,d);
+            if(TravelNeighborhoods.Built!=1 || TravelNeighborhoods.ReusedPopulated!=1 ||
+                TravelNeighborhoods.Invalidated!=1 || TravelNeighborhoods.Changed!=1)
+                throw new InvalidOperationException("A local departure retained a stale blocker or erased distant reuse");
+
+            // A long, stationary chassis can rotate across a neighbor
+            // without changing centre, roster or conservative radius.
+            var spare=units[n-1];
+            units.Remove(spare);
+            d.X=reserve;
+            var hull=Scale.Site(Hull.Procession);
+            int offset=Scale.Wall(Hull.Worker)+(hull.HalfX+hull.HalfY)/2;
+            var truck=RidgeAdd(0,Hull.Procession,(far+offset,y));
+            SetHull(truck,0,-1);
+            Build(); Check(remote,null);
+            SetHull(truck,1,0);
+            Build(); Check(remote,truck);
+            if(TravelNeighborhoods.ReusedPopulated!=1 || TravelNeighborhoods.Sweeps!=1)
+                throw new InvalidOperationException("Hull turn lost live refinement or rebuilt an unchanged envelope");
+            units.Remove(truck);
+            units.Add(spare);
+            d.X=far;
+            Build(); Check(0,null);
+
+            // Both endpoints miss. Only the relative segment hits. Abort
+            // after writing an entire proposal block, then retry and escape
+            // after the join but before the matching proposal is accepted.
+            foreach(var actor in units)
+            {
+                actor.SetPath(new());
+                actor.Path!.Push((actor.MapX+step,actor.MapY));
+            }
+            var replacement=units[n-1];
+            ulong generation=replacement.Generation;
+            units.Remove(replacement);
+            units.Add(replacement);
+            if(replacement.Generation==generation)
+                throw new InvalidOperationException("Missing replacement attachment");
+            void Retry(bool crossing)
+            {
+                // The descending leg gather puts rank zero in the last
+                // block. Run that block first to abort after filling it.
+                using var order=RidgePreparation.Control(1,reverse:true);
+                EnterPhase(RidgePhase.Travel);
+                var batch=new MarchBatch();
+                var origins=travelOrigins.Reserve(this,n);
+                batch.Begin(this,travelOrigins);
+                try
+                {
+                    int moving=units.PrepareTravel(origins,batch);
+                    PrepareCandidates(Phase,moving,batch);
+                    var goal=a.Path!.Peek();
+                    if(!grid.Unpublished(0)) throw new InvalidOperationException("Stale movement retained a proof");
+                    batch.AfterWrite=_=>throw new OperationCanceledException();
+                    try
+                    {
+                        batch.Prepare(this);
+                        throw new InvalidOperationException("Missing aborted preparation");
+                    }
+                    catch(OperationCanceledException) { }
+                    if(!grid.Unpublished(0) || batch.TryStep(this,0,a,goal,out _,out _) ||
+                        TravelNeighborhoods.Prepared==0 || TravelNeighborhoods.Unused!=TravelNeighborhoods.Prepared)
+                        throw new InvalidOperationException("Published an unjoined movement proposal");
+                    batch.AfterWrite=null;
+                    batch.Prepare(this);
+                    if(!batch.TryStep(this,0,a,goal,out var stride,out var proof) || proof.Traffic==0 ||
+                        !grid.Unpublished(0)) throw new InvalidOperationException("Missing joined proof control");
+                    if(!crossing)
+                    {
+                        grid.AcceptProof(0,proof);
+                        Check(0,units[local]);
+                        if(TravelNeighborhoods.Visits!=local || TravelNeighborhoods.Fallback!=0)
+                            throw new InvalidOperationException("Rejoined spill read a partial list");
+                        return;
+                    }
+                    b.Y=y-2*gap;
+                    grid.Moved(this,1,b,origins[1].X,origins[1].Y);
+                    grid.AcceptProof(0,proof);
+                    if(!grid.Unpublished(0) || TravelNeighborhoods.Escaped!=1 || TravelNeighborhoods.Rejected!=1 ||
+                        ConflictRows(a,stride.X,stride.Y,true,origins,grid,0)!=b ||
+                        ConflictRows(a,stride.X,stride.Y,true,origins,null)!=b ||
+                        ConflictRows(a,stride.X,stride.Y,false,default,grid,0)!=null ||
+                        TravelNeighborhoods.EscapeQueries!=2 || TravelNeighborhoods.DirectQueries!=0)
+                        throw new InvalidOperationException("Accepted an escaped sweep or missed the crossing");
+                }
+                finally { batch.Release(); EnterPhase(RidgePhase.Idle); }
+            }
+            Retry(crossing:true);
+
+            for(int i=1;i<=local;i++)
+            {
+                units[i].X=x; units[i].Y=y;
+                units[i].Health=i==local ? health : 0;
+            }
+            Build(); Check(0,units[local]);
+            if(TravelNeighborhoods.PendingQueries!=1 || TravelNeighborhoods.Fallback!=1 ||
+                TravelNeighborhoods.Overflow!=0 || grid.Slots!=0)
+                throw new InvalidOperationException("Cold multi-neighbor request skipped exact fallback");
+            Build(); Check(0,units[local]);
+            if(TravelNeighborhoods.Fallback!=0 || TravelNeighborhoods.Used!=1 ||
+                TravelNeighborhoods.Visits!=local || grid.Slots==0)
+                throw new InvalidOperationException("Last buffered neighbor was not used");
+            Build(); Check(0,units[local]);
+            if(TravelNeighborhoods.ReusedPopulated!=1 || TravelNeighborhoods.Visits!=local)
+                throw new InvalidOperationException("Multi-neighbor traffic did not survive a stable pass");
+            units[1].Y=y-2; // Just beyond the lower edge, still overlapping.
+            Retry(crossing:false);
+            units[1].Health=health;
+            Check(0,units[1]);
+            units[1].Health=0;
+            long start=GC.GetAllocatedBytesForCurrentThread();
+            for(int i=0;i<CandidateGrid.MinRoster;i++) { Build(); Check(0,units[local]); }
+            if(GC.GetAllocatedBytesForCurrentThread()!=start)
+                throw new InvalidOperationException("Warmed travel neighborhood allocated storage");
+
+            units[local].Health=0;
+            var beyond=units[local+1];
+            beyond.X=x;
+            Build(); Check(0,beyond);
+            if(TravelNeighborhoods.Overflow!=1 || TravelNeighborhoods.Fallback!=1 ||
+                TravelNeighborhoods.OverflowQueries!=1 || TravelNeighborhoods.Visits<=local)
+                throw new InvalidOperationException("The spill bound clipped a real blocker");
+            Build(); Check(0,beyond);
+            if(TravelNeighborhoods.Built!=0 || TravelNeighborhoods.Fallback!=1)
+                throw new InvalidOperationException("An unchanged overflow repeatedly gathered a partial list");
+            beyond.X=reserve;
+            units[local].Health=health;
+            Build(); Check(0,units[local]);
+            if(TravelNeighborhoods.Fallback!=0) throw new InvalidOperationException("Overflow never expired");
+
+            Console.WriteLine($"Travel spill actors={n} row={local} ranks={grid.Slots} bufferedBytes={grid.BufferedBytes} " +
+                $"boxBytes={grid.RouteBytes} proofBytes={System.Runtime.CompilerServices.Unsafe.SizeOf<(Stride,CandidateGrid.MarchProof)>()}");
+            // Late player attachment migrates the actual list. A deliberately
+            // short column must fail at reservation, then remain retryable.
+            var allocator=new ShortNeighborStorage();
+            using(OwnActorColumns(allocator))
+            {
+                allocator.Shorten=grid.Slots;
+                try
+                {
+                    grid.Enroll(this);
+                    throw new InvalidOperationException("Accepted a short neighbor column");
+                }
+                catch(InvalidOperationException e) when(e.Message=="Incomplete phase column.") { }
+                grid.Enroll(this);
+                int issued=allocator.Storage.Issued;
+                Build(); Check(0,units[local]);
+                if(allocator.Shorten!=0 || allocator.Storage.Issued!=issued || TravelNeighborhoods.ReusedPopulated!=1)
+                    throw new InvalidOperationException("Late enrollment lost a list or regrew live storage");
+            }
+            if(allocator.Storage.Live!=0) throw new InvalidOperationException("Leaked movement columns");
+        }
+
+        private sealed class ShortNeighborStorage : IActorAllocator
+        {
+            internal readonly GridAllocator Storage=new();
+            internal int Shorten;
+            public IActorList<T> AllocateList<T>(int capacity) where T:unmanaged => Storage.AllocateList<T>(capacity);
+            public IActorColumn<T> Allocate<T>(int length,bool bits=false) where T:unmanaged
+            {
+                if(typeof(T)==typeof(int) && length==Shorten && length>0) { Shorten=0; --length; }
+                return Storage.Allocate<T>(length,bits);
+            }
         }
 
         internal void CheckDetourScratch()
@@ -2235,9 +2534,29 @@ namespace Crossing
                 reference.UseCandidateScans(blockers:true,shooters:true);
                 moveOnly.UseCandidateScans(blockers:false,shooters:true);
                 fireOnly.UseCandidateScans(blockers:true,shooters:false);
+                long peakBytes=0,populated=0;
                 for (int i=0;i<32;++i)
                 {
                     game.Step(); reference.Step(); moveOnly.Step(); fireOnly.Step();
+                    var work=game.TravelNeighborhoods;
+                    peakBytes=Math.Max(peakBytes,game.BufferedTravelBytes);
+                    populated+=work.ReusedPopulated;
+                    Require(work.Equals(moveOnly.TravelNeighborhoods) && reference.TravelNeighborhoods.Used==0 &&
+                        fireOnly.TravelNeighborhoods.Used==0,"The shared index changed movement work on identical inputs");
+                    if(i==0)
+                        Require(work.Built==orders && work.Reused==0 && work.Gathered>0,
+                            "Recorded formation did not exercise cold ordered neighborhoods");
+                    if(i==1)
+                        Require(work.Built==0 && work.Reused==orders && work.Gathered==0 &&
+                            (dense ? work.ReusedPopulated>0 && work.Visits>=work.ReusedPopulated :
+                                work.ReusedPopulated==0 && work.Visits==0),
+                            "A warm formation repeated gathering or skipped live neighbors");
+                    if(i<2) Console.WriteLine($"Travel dense={dense} tick={i} built={work.Built} used={work.Used} " +
+                        $"reused={work.Reused} populated={work.ReusedPopulated} overflow={work.Overflow} " +
+                        $"prepared={work.Prepared} ordered={work.Ordered} published={work.Published} unused={work.Unused} " +
+                        $"direct={work.DirectQueries} pendingQueries={work.PendingQueries} overflowQueries={work.OverflowQueries} " +
+                        $"escapeQueries={work.EscapeQueries} changed={work.Changed} invalidated={work.Invalidated} escaped={work.Escaped} " +
+                        $"gathered={work.Gathered} visits={work.Visits} sweeps={work.Sweeps} moved={work.Moved}");
                     if (i==0)
                     {
                         Require(reference.LastCandidateBuild==RidgePhase.Idle &&
@@ -2250,6 +2569,8 @@ namespace Crossing
                     Require(game.SaveState().SequenceEqual(state) && moveOnly.SaveState().SequenceEqual(state) &&
                         fireOnly.SaveState().SequenceEqual(state),$"Divergence on tick {game.Tick}, dense={dense}");
                 }
+                Console.WriteLine($"Travel retained dense={dense} peakBytes={peakBytes} counters={game.TravelCounterBytes} " +
+                    $"reusedNonempty={populated}");
                 // A full disclosed field lets us inspect both banks' end
                 // positions without relying on private orders in a peer view.
                 var field=game.View(0);
