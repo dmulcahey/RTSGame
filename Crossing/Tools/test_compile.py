@@ -111,7 +111,8 @@ class Catalogue(unittest.TestCase):
         root = self.project
         for item in ("Tools/pointer.sh", "Tools/player_native.py", "Native/PrivateMatch.c", "Native/ServerProcess.c",
                      "Assets/Core/MatchLibrary.cs", "Assets/Core/MatchRecording.cs", "Assets/Client/CommandPost.cs",
-                     "Assets/Client/WindowPointer.cs", "Assets/Link/ServerProcess.cs"):
+                     "Assets/Client/WindowPointer.cs", "Assets/Link/ServerProcess.cs", "Assets/Client/GpuClock.cs",
+                     "Assets/Client/RidgeDisplay.cs", "Assets/Client/RidgeWorkload.cs"):
             (root/item).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(preflight.PROJECT/item, root/item)
         (root/player_native.RECEIPT).parent.mkdir(parents=True)
@@ -123,8 +124,7 @@ class Catalogue(unittest.TestCase):
         symbols = "\n".join("_"+name for src in (root/"Assets").rglob("*.cs")
                             for name in re.findall(r"extern \w+ (Crossing\w+)\(", src.read_text()))
         with patch.object(player_native.subprocess, "check_output", return_value=symbols) as exports:
-            for name in ('CrossingPrivateOpen', 'CrossingServerSpawn', 'CrossingOnMainThread',
-                         'CrossingDigestCreate', 'CrossingDigestUpdate', 'CrossingDigestFinal', 'CrossingDigestClose'):
+            for name in player_native.Bindings(root).imports:
                 exports.return_value = symbols.replace('_'+name, '')
                 with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
                     player_native.check(root, record=True)
@@ -147,6 +147,40 @@ class Catalogue(unittest.TestCase):
         compiler = [paths['dotnet'], paths['csc'], '-nologo', '-noconfig', '-nostdlib+',
                     *('-r:'+str(p) for p in runtime.glob('*.dll'))]
         return paths, env, compiler
+
+    def test_native_source_contract(self):
+        # Discovery feeds pointer, release and smoke. A partial source copy,
+        # a renamed critical declaration and an unparsed import must fail
+        # before package work. Keep new ordinary externs automatic.
+        root = self.project
+        assets = root/'Assets'
+        for name in ('Core/MatchLibrary.cs', 'Core/MatchRecording.cs', 'Client/CommandPost.cs',
+                     'Link/ServerProcess.cs', 'Client/GpuClock.cs'):
+            path = assets/name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(preflight.PROJECT/'Assets'/name, path)
+        for key, name in (('Core/MatchLibrary.cs', 'CrossingPrivatePublish'),
+                          ('Core/MatchRecording.cs', 'CrossingDigestClose'),
+                          ('Client/CommandPost.cs', 'CrossingOnMainThread'),
+                          ('Link/ServerProcess.cs', 'CrossingServerWait'),
+                          ('Client/GpuClock.cs', 'CrossingGpuEvent')):
+            path = assets/key
+            original = path.read_text()
+            path.write_text(original.replace(name, 'Renamed'+name))
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                player_native.Bindings(root)
+            path.write_text(original)
+        src = assets/'Client/Future.cs'
+        extern = '[DllImport("CrossingWindow")] private static extern int CrossingFuture();'
+        for module in ('Module', '"CrossingWindow", EntryPoint="CrossingHidden"'):
+            src.write_text(extern.replace('"CrossingWindow"', module))
+            with self.assertRaisesRegex(ValueError, 'Unrecognized native player binding'):
+                player_native.Bindings(root)
+        src.write_text(extern)
+        inventory = player_native.Bindings(root)
+        self.assertIn('CrossingFuture', inventory.ordinary)
+        self.assertTrue({'CrossingGpuEvent', 'CrossingGpuRead', 'CrossingGpuReserve'} <= inventory.imports)
+        self.assertTrue(set(inventory.ordinary).isdisjoint(player_native.PRIVATE_BINDINGS))
 
     @staticmethod
     def digest_trial(project):
@@ -696,6 +730,11 @@ class ServerProcess {{
                 ("Core/RidgeWatchWorkload.cs", "checked(u.Key.Slot+1)"),
                 ("Core/RidgeWatchWorkload.cs", "new Entry[extent]"),
                 ("../Tests/ActiveRosterChecks.cs", "(ticks-1)/leg>DirectiveCodec.QueueLimit"),
+                ("Core/RidgeCandidates.cs", "var combatLinks=travel ? default : links.Span"),
+                ("Core/RidgeCandidates.cs", "int word=i>>5;"),
+                ("Core/RidgeCandidates.cs", "points[word]|=bit"),
+                ("Core/RidgeCandidates.cs", "Column(x+bound),Row(y+bound),ref combatLinks"),
+                ("Core/RidgeCandidates.cs", "Math.Max(MaxCells,used+used/2),used"),
                 ("Core/RidgeCandidates.cs", "3*game.SeatCount"),
                 ("Core/Ridge.cs", "membership.Reserve(game,checked(3*words))"),
                 ("Core/RidgeRoster.cs", "2*words+word"),

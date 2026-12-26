@@ -163,8 +163,35 @@ def watch_lod(files, assets):
     trays = assets/LOD_COLLECTORS
     hook(trays, '                private int Count;',
          '''                private int observed=-1;
-                internal void Observe() => observed=Count;''')
-    hook(trays, '                    live=Count=0;', '                    observed=-1;')
+                private WatchLod.Collector? sight;
+                internal void Observe(WatchLod.Collector? item=null) { observed=Count; sight=item; }''')
+    hook(trays, '                    live=Count=0;', '                    observed=-1; sight=null;')
+    hook(trays, '            private readonly RidgeRoles roles;',
+         '''            private bool observedScout;
+            private static Mesh[] Surfaces(Kit kit) => Array.ConvertAll(kit.Colour,item=>item.Mesh);''')
+    hook(trays, '                int tier=Tier(survey.Mount,SeatScale,row.Centre,view,floor);',
+         '''                observedScout=WatchLod.Observes(row.Key.Id);
+                if (observedScout)
+                {
+                    var group=survey.Mount;
+                    if (survey.Lens==null)
+                        WatchLod.InstrumentGroup(lens,group.Policy.thresholds,row.Centre,SeatScale,
+                            group.Size,tier,Surfaces(group));
+                    else WatchLod.InstrumentGroup(lens,group.Policy.thresholds,row.Centre,SeatScale,
+                        group.Size,tier,Surfaces(group),Surfaces(survey.Arm),Surfaces(survey.Lens));
+                }''')
+    hook(trays, '                    tier=Tier(survey.Arm,scale,part.Arm.MultiplyPoint3x4(survey.Arm.Reference),view,floor);',
+         '''                    if (observedScout)
+                        WatchLod.InstrumentGroup(lens,survey.Arm.Policy.thresholds,
+                            part.Arm.MultiplyPoint3x4(survey.Arm.Reference),scale,
+                            survey.Arm.Size,tier,Surfaces(survey.Arm));''')
+    hook(trays, '                if (!mirror) primary=visible && vectors ? tier : -1;',
+         '''                if (observedScout)
+                {
+                    var item=WatchLod.Instrument(lens,colour.Mesh,tier,bounds,visible);
+                    if (item.suppressed) { primary=-1; return; }
+                    batch.Observe(item);
+                }''')
     hook(trays, '                    if (!mirror) row.Primary=visible && vectors ? tier : -1;',
          '''                    if (WatchLod.Observes(row.Key.Id))
                     {
@@ -179,8 +206,8 @@ def watch_lod(files, assets):
     hook(trays, '                    Graphics.RenderMeshInstanced(draw,Mesh,0,poses,n);',
          '''                    if (observed>=0)
                     {
-                        WatchLod.TraySubmitted(draw,Mesh,poses,observed,n);
-                        observed=-1;
+                        WatchLod.TraySubmitted(draw,Mesh,poses,observed,n,sight);
+                        observed=-1; sight=null;
                     }''')
     company = assets/LOD_COMPANY
     # The inspection replaces or removes one specific body's command.

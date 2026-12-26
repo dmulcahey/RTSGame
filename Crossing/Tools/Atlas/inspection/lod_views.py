@@ -43,6 +43,60 @@ def measure(row, catalogue, kit, group, digest, *, suppressed=False):
         data = {k:body[k] for k in ('centre','extent','height','breadth','detail','articulated','assist','meshes')}
         return data, scale, scale/depth
 
+    collector = info.get('usesCollector') is True
+    instruments = info.get('usesInstruments') is True
+    if instruments:
+        names = [g['path'] for g in info['groups']]
+        require(row['kind']=='Scout' and not collector and not row['parts'] and
+                names in (['ScoutMountCU','ScoutPaddleCU'],['ScoutFanFS']) and
+                kit in names and (not group or group==kit), f"{row['name']} wrong instrument owner or groups")
+        commands = []
+        for name in names:
+            hidden = suppressed and name==kit
+            value = relative(row,catalogue,name,name,focal,hidden)
+            part,_,extent = value
+            tier = catalogue.select(name,extent)
+            members = part['bindings'][tier]
+            require(all(own for _,_,own in members) and
+                    len(members)==(3 if name=='ScoutFanFS' else 1),
+                    f"{row['name']} incomplete instrument group {name}")
+            commands.extend((name,tier,mesh,path,hidden) for mesh,path,_ in members)
+            if name==kit:
+                selected=value
+        require(len(info['instruments'])==len(commands), f"{row['name']} incomplete instrument draws")
+        for command,expected in zip(info['instruments'],commands,strict=True):
+            require_command(row,command,focal,*expected)
+        return selected
+
+    value = relative(row,catalogue,kit,group,focal,suppressed)
+    if collector:
+        data,_,extent = value
+        tier = catalogue.select(kit,extent)
+        require(row['kind']=='Worker' and len(data['bindings'][tier])==1,
+                f"{row['name']} unexpected collector binding")
+        mesh,path,_ = data['bindings'][tier][0]
+        require_command(row,info['collector'],focal,data['path'],tier,mesh,path,suppressed)
+    return value
+
+
+def require_command(row,command,focal,group,tier,mesh,path,suppressed):
+    require(command['actor']==row['actor'] and command['frame']==row['frame'] and
+            command['group']==group and command['tier']==tier and command['visible'] is True and
+            command['mirror'] is False and command['orthographic'] is False and
+            command['suppressed'] is suppressed and command['path']==path and
+            command['eye']==row['eye'] and isclose(command['focal'],focal,rel_tol=2e-6),
+            f"{row['name']} wrong equipment, tier or lens")
+    label='collector' if row['kind']=='Worker' else 'instrument'
+    expected = (0,0,'',-1) if suppressed else (1,1,mesh,row['frame'])
+    require((command['submitted'],command['shadows'],command['mesh'],command['draw'])==expected and
+            (suppressed or (command['layer']==8 and command['materials']==['RidgeWorks'] and
+             stops.numbers(command['world'],16) and stops.numbers(command['bounds'],6) and
+             all(a<=b for a,b in zip(command['bounds'],command['bounds'][3:])))),
+            f"{row['name']} missing, repeated or stale {label} command")
+
+
+def relative(row,catalogue,kit,group,focal,suppressed):
+    info=row['lod']
     candidates = [g for g in info['groups'] if (not group or g['path'] == group) and g['levels']
                   and any((m := LEVEL.fullmatch(name)) and m[1] == kit for name in g['levels'][0]['meshes'])]
     require(len(candidates) == 1, f'{kit} needs one live group, specify --group for repeated instances')
@@ -80,24 +134,17 @@ def measure(row, catalogue, kit, group, digest, *, suppressed=False):
     for i, level in enumerate(levels):
         expected = [not (suppressed and m == kit and (i == tier or len(slices) > 1)) for m,_ in members]
         require(level['available'] == expected, f"{row['name']} {path} unexpectedly hidden or enabled LOD{i}")
-    collector = info['collector'] if info.get('usesCollector') else None
-    if collector is not None:
-        require(row['kind'] == 'Worker' and collector['actor'] == row['actor'] and
-                collector['frame'] == row['frame'] and collector['group'] == path and
-                collector['tier'] == tier and collector['visible'] is True and
-                collector['mirror'] is False and collector['orthographic'] is False and
-                collector['suppressed'] is suppressed and collector['path'] == selected[tier] and
-                collector['eye'] == row['eye'] and isclose(collector['focal'],focal,rel_tol=2e-6),
-                f"{row['name']} wrong collector, tier or lens")
-        expected = (0,0,'',-1) if suppressed else (1,1,bindings[tier][0][0],row['frame'])
-        require((collector['submitted'],collector['shadows'],collector['mesh'],collector['draw']) == expected and
-                (suppressed or (collector['layer'] == 8 and collector['materials'] == ['RidgeWorks'] and
-                 stops.numbers(collector['world'],16) and stops.numbers(collector['bounds'],6) and
-                 all(a <= b for a,b in zip(collector['bounds'],collector['bounds'][3:])))),
-                f"{row['name']} missing, repeated or stale collector command")
-    return dict(path=path, centre=target['centre'], scale=target['scale'], size=target['size'],
-                collector=collector is not None,
-                selected=selected, bindings=bindings, bias=info['bias']), scale, size
+    return dict(path=path,centre=target['centre'],scale=target['scale'],size=target['size'],
+                collector=info.get('usesCollector') is True,instrument=info.get('usesInstruments') is True,
+                selected=selected,bindings=bindings,bias=info['bias']),scale,size
+
+
+def omission(body,data,kit):
+    if body:
+        return '-hide-body'
+    if data['instrument']:
+        return '-hide-'+kit.lower()
+    return '-hide-collector' if data['collector'] else '-absent'
 
 
 def samples(profile, data):
@@ -139,8 +186,8 @@ def plan(seed, item, catalogue, kit, group, digest, guard):
                     camera='subject', pose=[*offset,scale/size,*item['pose'][4:]])
         shots.append(shot)
         labels.append(name)
-        if body or data['collector']:
-            hidden, restored = name+('-hide-body' if body else '-hide-collector'), name+'-restored'
+        if body or data['collector'] or data['instrument']:
+            hidden, restored = name+omission(body,data,kit), name+'-restored'
             shots += [dict(shot,name=label,action='hold') for label in (hidden,restored)]
             labels.extend((hidden,restored))
             identical.append([name, restored])
@@ -157,10 +204,11 @@ def plan(seed, item, catalogue, kit, group, digest, guard):
 def collector_row(row):
     # Preserve the camera callback inventory. Only the indexed contribution
     # reader consumes the separately witnessed command as a rigid mesh.
-    command = row['lod']['collector']
-    require(not row['parts'], f"{row['name']} both a direct and an instanced collector")
-    fields = ('group','path','mesh','tier','draw','materials','world','bounds')
-    return dict(row,parts=[] if command['suppressed'] else [{k:command[k] for k in fields}])
+    info=row['lod']
+    commands=info['instruments'] if info.get('usesInstruments') else [info['collector']]
+    require(not row['parts'], f"{row['name']} both direct and instanced equipment")
+    fields = ('group','path','mesh','tier','draw','materials','world','bounds','liveIndices','livePositions')
+    return dict(row,parts=[{k:c[k] for k in fields if k in c} for c in commands if not c['suppressed']])
 
 
 def group_draw(row, data, kit, tier, suppressed):
@@ -232,8 +280,8 @@ def inspect(folder, request, records, summary, seed, expected, catalogue, kit, g
         name = f'lod-{leg}-{index}'
         main = rows[name]
         culled = not body and catalogue.select(kit,target) == catalogue.count(kit)
-        batch = not body and data['collector']
-        hidden = '-hide-body' if body else '-hide-collector' if batch else '-absent'
+        batch = not body and (data['collector'] or data['instrument'])
+        hidden = omission(body,data,kit)
         labels = [name] if culled else [name, name+hidden, name+'-restored']
         for i,label in enumerate(labels):
             row = rows[label]
@@ -263,6 +311,10 @@ def inspect(folder, request, records, summary, seed, expected, catalogue, kit, g
             if batch:
                 evidence = {name+suffix:collector_row(rows[label]) for suffix,label in
                             zip(('', '-absent', '-restored'),labels,strict=True)}
+                if data['instrument']:
+                    others=[p for p in stops.parts(evidence[name]) if p['group']!=kit]
+                    require(others==stops.parts(evidence[name+'-absent']),
+                            f'{name} suppression changed another instrument')
                 proof = stops.visibility(folder,dict(name=name,isolate=data['selected'][tier],guard=guard),evidence)
             else:
                 proof = summary['coverage'][name]
@@ -291,7 +343,8 @@ def inspect(folder, request, records, summary, seed, expected, catalogue, kit, g
                 build=seed['build'], recording=seed['sourceSha256'], guard=guard, seed=seed['name'],
                 group=data.get('path'), levels=catalogue.count(kit), samples=result, transitions=changes,
                 evidence=('instanced swept bounds' if body else
-                          'indexed collector command' if data['collector'] else 'indexed native faces'),
+                          'indexed collector command' if data['collector'] else
+                          'indexed instrument commands' if data['instrument'] else 'indexed native faces'),
                 metadata=summary['metadata'],
                 visual_verdict='unverified')
 

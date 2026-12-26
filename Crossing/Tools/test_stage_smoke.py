@@ -11,21 +11,27 @@ from test_feature_evidence import BATCH
 
 
 class StageSmoke(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.bindings = smoke.player_native.Bindings()
+
     def test_dependencies(self):
         with tempfile.TemporaryDirectory() as tmp:
             host = Path(tmp) / "CrossingServer"
             with self.assertRaisesRegex(ValueError, "Missing executable helper"):
-                smoke.dependencies(host, host)
+                smoke.dependencies(host, host, self.bindings)
             host.write_bytes(b"fixture")
             with self.assertRaisesRegex(ValueError, "Missing executable helper"):
-                smoke.dependencies(host, host)
+                smoke.dependencies(host, host, self.bindings)
             host.chmod(0o700)
-            exports = "\n".join("_"+name for name in smoke.release.BINDINGS)
-            with patch.object(smoke.toolchain, "run", return_value=exports) as nm:
-                smoke.dependencies(host, host)
-                nm.return_value = exports.replace("_CrossingServerSpawn", "_WrongCrossingServerSpawn")
-                with self.assertRaisesRegex(ValueError, "CrossingServerSpawn"):
-                    smoke.dependencies(host, host)
+            exports = "\n".join("_"+name for name in self.bindings.imports)
+            with patch.object(smoke.player_native.subprocess, "check_output", return_value=exports) as nm:
+                smoke.dependencies(host, host, self.bindings)
+                nm.assert_called_once_with(["/usr/bin/nm", "-gjU", str(host)], text=True)
+                for name in self.bindings.imports:
+                    nm.return_value = exports.replace("_"+name, "_Wrong"+name)
+                    with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                        smoke.dependencies(host, host, self.bindings)
 
     def test_completion(self):
         text = ("GfxDevice: creating device client; kGfxThreadingModeClientWorkerNativeJobs\n"+BATCH+
@@ -63,7 +69,8 @@ class StageSmoke(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "one signed comparison"):
                 smoke.built(log)
             with patch.object(smoke, "ROOT", root), patch.object(smoke.release, "private", side_effect=lambda p:p), \
-                    patch.object(smoke.isolation, "slot"), patch.object(smoke, "controls"), \
+                    patch.object(smoke.isolation, "slot"), patch.object(smoke, "controls") as controls, \
+                    patch.object(smoke.player_native, "Bindings", return_value=self.bindings) as discover, \
                     patch.object(smoke.toolchain, "resolve", return_value={"paths": {}}), \
                     patch.object(smoke.release, "inspect", return_value=(rows, "b"*40)), \
                     patch.object(smoke.isolation, "command", side_effect=TimeoutError) as run, \
@@ -71,8 +78,13 @@ class StageSmoke(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Signed Stage mismatch"):
                     smoke.exercise(root, dict(stamp, helper="other"), 0)
                 run.assert_not_called()
+                discover.assert_called_once_with(root / "Crossing")
+                discover.reset_mock()
                 with self.assertRaises(TimeoutError):
                     smoke.exercise(root, stamp, 0)
+                discover.assert_called_once_with(root / "Crossing")
+                self.assertIs(controls.call_args.args[2], self.bindings)
+                self.assertIs(smoke.release.inspect.call_args.kwargs["bindings"], self.bindings)
                 args, env = run.call_args.args[0], run.call_args.kwargs["env"]
                 self.assertEqual(args[0], data / smoke.release.PLAYER)
                 self.assertTrue({"-batchmode", "-force-metal", "-crossing-stage-smoke"} <= set(args))

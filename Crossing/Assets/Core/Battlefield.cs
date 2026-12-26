@@ -426,12 +426,32 @@ namespace Crossing
             internal readonly ref struct Incoming
             {
                 private readonly Span<uint> packed;
-                internal Incoming(CornerRows graph,TurnTiles? directory,ReadOnlySpan<Turn> points)
+                internal Incoming(CornerRows graph,ReadOnlySpan<Turn> points)
                 {
-                    if(directory==null || directory!=graph.Tiles || !directory.Ready ||
-                        graph.Prepared!=points.Length || directory.Points!=points)
+                    if(graph.Prepared==0 || graph.Prepared!=points.Length ||
+                        graph.Corners.Span.Slice(0,graph.Prepared)!=points)
                         throw new ArgumentException("Foreign incoming edges.",nameof(graph));
                     packed=graph.cells.Span.Slice(0,graph.rows*RowWords);
+                }
+                internal Incoming(CornerRows graph,TurnTiles? directory,ReadOnlySpan<Turn> points)
+                    : this(graph,points)
+                {
+                    if(directory==null || directory!=graph.Tiles || !directory.Ready || directory.Points!=points)
+                        throw new ArgumentException("Foreign incoming edges.",nameof(graph));
+                }
+
+                // The first leg, goal and unmapped turns still need exact
+                // clearance. A concurrent publication can only change an
+                // unknown pair into its final directed answer.
+                internal bool Possible(int from,int to,out bool clear)
+                {
+                    clear=false;
+                    if((uint)from>=(uint)Rows || (uint)to>=(uint)Rows) return true;
+                    uint pair=(Volatile.Read(ref packed[to*RowWords+(from>>4)])>>((from&15)*2))&3;
+                    if(pair==0) return true;
+                    RouteWork(true);
+                    clear=pair==1;
+                    return clear;
                 }
                 internal int Rows=>packed.Length/RowWords;
                 internal uint Candidates(int exit,int word,uint present) =>
@@ -1251,6 +1271,10 @@ namespace Crossing
             var lower=collect && frozen!=null && guide.IsEmpty
                 ? batch!.Field.Landmark!.Span.Slice(0,points.Length) : default;
             bool learned=!lower.IsEmpty && shared!.Learned;
+            // The frozen lane already owns this exact ordered clearance
+            // graph. Borrow its incoming words even before tile publication.
+            var published=fixedGoal && frozen!=null && piers==null && sea==null ?
+                new CornerRows.Incoming(frozen,points) : default;
             bool retry=false;
             while(true)
             {
@@ -1306,23 +1330,30 @@ namespace Crossing
                     {
                         ref var node=ref nodes[i];
                         if(node.Settled!=0) continue;
-                        double dx=node.X-x,dy=node.Y-y;
-                        double total=cost+Math.Sqrt(dx*dx+dy*dy);
-                        // A later predecessor may have reached this corner first.
-                        // Zero-length duplicate edges cannot replace an arrival.
-                        int old=node.Via;
-                        bool earlier=estimate && total==node.Cost && total>cost && old>=0 &&
-                            (cost<nodes[old].Cost || cost==nodes[old].Cost && from<old);
-                        if((total<node.Cost || earlier) &&
-                            (!estimate || total+node.Remaining<bound && (i==0 || total+node.Remaining<nodes[0].Cost)) &&
-                            Edge(source,node.Row,x,y,node.X,node.Y))
+                        // No nonnegative leg can improve a price at or
+                        // below this prefix. An equal arrival can change
+                        // its predecessor only after a positive leg. Even
+                        // a blocked edge leaves any old arrival in the race.
+                        if(cost<node.Cost && published.Possible(source,node.Row,out bool clear))
                         {
-                            node.Cost=total;
-                            node.Via=from;
-                            if(narrow && (uint)node.Row<(uint)prices.Length)
+                            double dx=node.X-x,dy=node.Y-y;
+                            double total=cost+Math.Sqrt(dx*dx+dy*dy);
+                            // A later predecessor may have reached this corner first.
+                            // Zero-length duplicate edges cannot replace an arrival.
+                            int old=node.Via;
+                            bool earlier=estimate && total==node.Cost && total>cost && old>=0 &&
+                                (cost<nodes[old].Cost || cost==nodes[old].Cost && from<old);
+                            if((total<node.Cost || earlier) &&
+                                (!estimate || total+node.Remaining<bound && (i==0 || total+node.Remaining<nodes[0].Cost)) &&
+                                (clear || Edge(source,node.Row,x,y,node.X,node.Y)))
                             {
-                                ForwardProof(1);
-                                witness=Math.Min(witness,total+prices[node.Row]);
+                                node.Cost=total;
+                                node.Via=from;
+                                if(narrow && (uint)node.Row<(uint)prices.Length)
+                                {
+                                    ForwardProof(1);
+                                    witness=Math.Min(witness,total+prices[node.Row]);
+                                }
                             }
                         }
                         double priority=node.Cost+node.Remaining;

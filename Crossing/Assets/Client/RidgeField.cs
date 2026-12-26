@@ -1157,6 +1157,7 @@ namespace Crossing
                 bool retained = roles.CanRetain && Company.TryRetain(motion.Groups.Company.Count);
                 if (!retained)
                 {
+                    using var trays=roles.StageTrays(Company);
                     foreach (var c in motion.Groups.Company)
                     {
                         ref readonly var pose = ref motion[c.Id];

@@ -123,6 +123,20 @@ namespace Crossing
         private bool reflecting, collecting, disposed;
 
         private readonly RidgeProjectionJobs projection;
+        private RidgeRoles.TrayJobs? trays;
+        internal int NextTraySlot => projection.Count;
+        internal RidgeRoles.TrayJobs StageTrays(in RidgePresentationFrame sample,int length)
+        {
+            if (!collecting || retained || projection.Count!=0 || length>poses.Length ||
+                sample.Sequence!=frame.Sequence || sample.Session!=frame.Session ||
+                !ReferenceEquals(sample.Report,frame.Report))
+                throw new InvalidOperationException("Worker trays require this company's fresh report.");
+            bool verify=false;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            verify=audit!=null;
+#endif
+            return trays ??= new RidgeRoles.TrayJobs(this,poses.Length,verify);
+        }
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
         internal static readonly bool DrawAuditEnabled =
             Environment.GetEnvironmentVariable("CROSSING_DRAW_AUDIT") == "1";
@@ -206,10 +220,11 @@ namespace Crossing
         internal Action? BeforeMirrorSchedule { set => projection.BeforeMirrorSchedule = value; }
         internal int ReusedPoses => projection.ReusedPoses;
         internal Bounds WorldSweep(int index) => projection.WorldBounds(index);
-        internal RidgeCompany(Action<RenderParams,Mesh,int> inspect) : this()
+        internal Vector4 PresentedDeck(int index) => instances[index].Deck;
+        internal RidgeCompany(Action<RenderParams,Mesh,int> inspect,bool auditRows=true) : this()
         {
             this.inspect = inspect ?? throw new ArgumentNullException(nameof(inspect));
-            audit = new DrawAudit();
+            audit = auditRows ? new DrawAudit() : null;
         }
 #endif
         private int DisplayFrame =>
@@ -316,6 +331,7 @@ namespace Crossing
 
         public void Clear()
         {
+            trays?.Clear();
             frame=default;
             mayRetain=retained=false;
             // A failed preparation may have written beyond the last committed
@@ -390,12 +406,16 @@ namespace Crossing
             if (!collecting) throw new InvalidOperationException("No active company sample.");
             try
             {
+                // Body sweeps and Metal eligibility use transforms and
+                // grants only. Join both before publishing the deck prefix.
+                trays?.Schedule();
                 projection.Schedule(poses);
                 // Eligibility reads authorized poses while both jobs read
                 // sweeps. The inspection budget remains one ordered reduction
                 // across all bodies, including the indirect draws.
                 PrepareMetal();
                 projection.Complete();
+                trays?.Publish(poses,rows.Current,projection.Count);
                 GroupViews();
                 if (metal != null && metal.Active && !metal.Submit(this))
                 {
@@ -452,6 +472,7 @@ namespace Crossing
             disposed = true;
             Clear();
             metal?.Dispose();
+            trays?.Dispose();
             projection.Dispose();
             poses.Dispose();
             // The shared meshes belong to Resources. Only the paints are local.

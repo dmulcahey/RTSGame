@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Linq;
 using System.Threading;
 using UnityEngine;
 using ListenerEvent = Crossing.RidgeEffects.ListenerEvent;
@@ -75,6 +76,110 @@ namespace Crossing.Editor
             active.Clear();
             Check(active.Count == 0 && active[loss] == null && active.Reserve(view, Event(0), Vector3.zero, launch: true) == pair - 1,
                 "A listener cut left an occupied slot.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void SaturatedPrivateVolleyKeepsAuthorizedLosses()
+        {
+            // Record a legal two-crossing fight. The northern patrols exchange
+            // fire, then each southern escort kills the opposing front guard.
+            // Test admission at event centres, independent of mesh ports or DSP.
+            const int seat = 0;
+            int Index(string key) => Enumerable.Range(0, RidgeConfig.Count).Single(i => RidgeConfig.Setting(i).Key == key);
+            var draft = RidgeConfig.Default.ToArray();
+            draft[Index("speedPercent")] = RidgeConfig.Setting(Index("speedPercent")).Max;
+            draft[Index("rangePercent")] = 150;
+            foreach (string key in new[] { "Patrol.periodTicks", "Patrol.hp", "weatherTicks" })
+                draft[Index(key)] = RidgeConfig.Setting(Index(key)).Min;
+            Check(RidgeConfig.TryCreate(draft, out var rules), "Invalid patrol preset.");
+            var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, rules, freePlacement: false, worldScale: false);
+            // Pin this recording's checkpoint between the approach and the final exchange.
+            using var journal = game.Record(snapshotEvery: 30 * Duel.Rate, watch: true);
+            for (int side = 0; side < game.SeatCount; side++)
+                Check(game.Apply(side, new Directive(Maneuver.Commit, 1)), "Failed to deploy.");
+            int[] March(int side, int dx)
+            {
+                var guards = game.View(side).Units.Where(u => u.Seat == side && u.Kind == Hull.Patrol).Select(u => u.Id).ToArray();
+                Check(guards.Length == 3, "Expected a northern guard and two southern guards.");
+                for (int i = 0; i < guards.Length; i++)
+                    Check(game.Apply(side, new Directive(Maneuver.March, guards[i], RidgeLayout.OriginX + dx,
+                        i == 2 ? RidgeLayout.NorthY : RidgeLayout.SouthY)), "Failed crossing order.");
+                return guards;
+            }
+            var west = March(0, 2000);
+            var east = March(1, -2000);
+            int through = 0;
+            while (game.Tick < 40 * Duel.Rate && game.Winner < 0)
+            {
+                game.Step();
+                var batch = game.EventsSince(seat, through);
+                through = batch.Through;
+                if (batch.Events.Any(shot => shot.Lethal)) break;
+            }
+            var live = game.View(seat);
+            int checkpoint = journal.LastCheckpoint;
+            var watch = new RidgeWatch(journal.Capture());
+            watch.Seek(checkpoint);
+            var before = watch.Display(seat);
+            var cursor = new RidgeEffects.EventCursor();
+            cursor.Begin(before);
+            var prior = cursor.Unread(before, BattleEvent.PresentationTicks);
+            Check(before.EventSerial > 0 && !prior.Read(out _), "Seek replayed a pre-checkpoint cue.");
+            cursor.Accept(prior);
+            watch.SpeedTenths = RidgeWatch.Maximum;
+            Check(watch.Advance(1_000_000) == 0, "Speed change advanced paused playback.");
+            watch.PlaybackPaused = false;
+            watch.Advance(1_000_000);
+            var view = watch.Display(seat);
+            var other = watch.Observe(RidgeWatch.All);
+            int[] shooters = { west[2], east[2], west[1], east[1] };
+            int[] victims = { east[2], west[2], east[0], west[0] };
+            Check(watch.Finished && watch.Applied == journal.InputCount && view.Tick == live.Tick &&
+                  view.Seat == seat && !view.PublicAudience && other.PublicAudience &&
+                  view.EventSerial == through && through - before.EventSerial == victims.Length &&
+                  !cursor.Begin(view), "Playback lost the private history or changed the volley.");
+
+            int pair = RidgeEffects.VoicesPerClass;
+            var bank = new RidgeEffects.VoiceSet(3 * pair, _ => throw new InvalidOperationException("Stole a voice."));
+            var expected = new Vector3[3 * pair];
+            var receipt = cursor.Unread(view, BattleEvent.PresentationTicks);
+            int count = 0;
+            while (receipt.Read(out var shot, out int row))
+            {
+                int i = count++;
+                bool loss = i >= pair;
+                Check(i < victims.Length && shot.Source == shooters[i] && shot.Target == victims[i] &&
+                      shot.Serial == before.EventSerial + count && shot.Lethal == loss &&
+                      shot.Equals(live.Events[live.Events.Length - victims.Length + i]), "Wrong recorded shot.");
+                var cue = ListenerEvent.Hit(view, cursor.Previous, row);
+                var origin = RidgeField.World(shot.X, shot.Y);
+                var impact = RidgeField.World(shot.TX, shot.TY);
+                if (loss)
+                {
+                    var foreign = ListenerEvent.Hit(other, null, other.Events.Length - victims.Length + i);
+                    Check(foreign.Allows(other) && foreign.Shot.Lethal && foreign.Shot.Target == shot.Target &&
+                          bank.Reserve(view, foreign, impact) == null && bank.Reserve(view, foreign, origin, true) == null,
+                          "Public cue probed a private bank.");
+                    Check(RidgeSelection.Find(view, shot.Target) == null && bank.Count == pair + i,
+                          "The loss did not arrive against a saturated bank.");
+                }
+                int rank = i % pair;
+                int launch = loss ? RidgeEffects.FullVoices : pair - 1 - rank;
+                int hit = (loss ? 3 : 2) * pair - 1 - rank;
+                if (!loss) expected[launch] = origin;
+                expected[hit] = impact;
+                Check(bank.Reserve(view, cue, origin, true) == launch && bank.Reserve(view, cue, impact) == hit,
+                      "An overflowing launch stole a slot or suppressed an authorized loss.");
+            }
+            cursor.Accept(receipt);
+            for (int slot = 0; slot < expected.Length; slot++)
+                Check(bank[slot] == expected[slot], "A later cue displaced an accepted position.");
+            watch.SpeedTenths = RidgeWatch.Minimum;
+            var held = watch.Display(seat);
+            Check(count == victims.Length && bank.Count == 3 * pair && !cursor.Begin(held) &&
+                  !cursor.Unread(held, BattleEvent.PresentationTicks).Read(out _), "Held volley duplicated or short.");
         }
 
 #if UNITY_INCLUDE_TESTS

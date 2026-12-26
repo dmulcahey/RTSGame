@@ -20,8 +20,8 @@ namespace Crossing.Editor
             new RidgeOrderResult(tick,seat,id,stage);
         private static readonly Vector3 Moved=new Vector3(0,0,.2f);
 
-        // The full slot table is the independent oracle. Every HUD pass must
-        // visit each occupied slot once, in paint order, across expiry and reuse.
+        // The full slot table is the independent oracle. Enumerating Active
+        // must visit each occupied slot once, in paint order, across expiry and reuse.
         private static void CheckActive(RidgeIntent intents)
         {
             var actual=intents.Active.GetEnumerator();
@@ -175,6 +175,9 @@ namespace Crossing.Editor
             MatchIssue.FlightFrame timing=default;
             v.Solo=true;
             Assert.IsFalse(p.RecordTiming(v,ref timing));
+            p.Refresh(v,102);
+            Assert.AreEqual(1,p.Count);
+            // This unpublished fixture can revoke authority in place.
             v.ControlMask&=~(1<<1);
             p.Refresh(v,103);
             Assert.AreEqual(0,p.Count);
@@ -253,6 +256,7 @@ namespace Crossing.Editor
         public void FormationUsesRealMarchSubmissionsAndAuthoritativeDecisions()
         {
             var d=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+            using var history=d.Record(watch:true);
             var deploy=new Directive(Maneuver.Commit,1);
             Assert.IsTrue(d.Apply(0,deploy) && d.Apply(1,deploy));
             d.Step();
@@ -272,6 +276,25 @@ namespace Crossing.Editor
             Assert.Greater(sent,1);
             Assert.AreEqual(sent,p.Pending);
             Assert.AreEqual(opening,d.View(0).Stock);
+            // A held, published report may repeat between socket drains.
+            // Use a seat from this exact recording, never a mutable test view.
+            RidgeWatch PublishedReports()
+            {
+                var replay=new RidgeWatch(history.Capture());
+                replay.Seek(d.Tick);
+                return replay;
+            }
+            var held=PublishedReports().Observe(0);
+            Assert.IsTrue(held.IsPublished && held.Tick==d.Tick && !held.PublicAudience);
+            p.Refresh(held,101);
+            p.Refresh(held,102);
+            Assert.AreEqual(sent,p.RefreshVisits);
+            // Only the first worker's own marker painted. The summary covers
+            // the rest once, without changing that first timestamp.
+            p.Painted(0,103);
+            p.PaintedSummary(104);
+            p.PaintedSummary(105);
+            Assert.AreEqual(sent,p.SummaryVisits);
             for(int i=0;i<sent;i++)
             {
                 var order=orders[i];
@@ -279,23 +302,62 @@ namespace Crossing.Editor
                 Assert.AreEqual(MarchPhase.Pending,p[i].Stage);
                 Assert.AreEqual(0,p[i].AcceptedAt);
                 p.Painted(i,110);
+                Assert.AreEqual(i==0 ? 103 : 104,p[i].PreviewAt);
                 Assert.IsTrue(d.Apply(0,order,out var result));
                 p.Decide(i+1,order,result,120);
                 Assert.AreEqual(MarchPhase.Accepted,p[i].Stage);
             }
+            // A decision can arrive before the next published sample.
+            p.Refresh(held,121);
+            Assert.AreEqual(2*sent,p.RefreshVisits);
             d.Step();
-            p.Refresh(d.View(0),130);
+            var reports=PublishedReports();
+            held=reports.Observe(0);
+            p.Refresh(held,130);
+            Assert.AreEqual(3*sent,p.RefreshVisits);
             Assert.AreEqual(0,p.Pending);
             Assert.AreEqual(sent,p.Count);
             Assert.AreEqual(opening,d.View(0).Stock);
             var invalid=March(orders[0].Unit,int.MaxValue);
-            p.Submit(d.View(0),sent+1,invalid,140,default);
+            p.Submit(held,sent+1,invalid,140,default);
+            p.Refresh(held,141);
+            Assert.AreEqual(4*sent,p.RefreshVisits);
             Assert.IsFalse(d.Apply(0,invalid,out var refusal));
             p.Decide(sent+1,invalid,refusal,150);
             Assert.AreEqual(sent,p.Count);
             Assert.AreEqual(sent+1,p[0].Sequence);
             Assert.AreEqual(MarchPhase.Refused,p[0].Stage);
             Assert.AreEqual(0,p[0].AcceptedAt);
+            p.PaintedSummary(151);
+            Assert.AreEqual(sent,p.SummaryVisits);
+            Assert.AreEqual(0,p[0].PreviewAt);
+            p.Refresh(held,151);
+            p.Refresh(held,119+RidgeIntent.Lifetime);
+            Assert.AreEqual(5*sent,p.RefreshVisits);
+            p.Refresh(held,120+RidgeIntent.Lifetime);
+            Assert.AreEqual(1,p.Count);
+            Assert.AreEqual(MarchPhase.Refused,p[0].Stage);
+            p.Refresh(held,149+RidgeIntent.Lifetime);
+            Assert.AreEqual(6*sent,p.RefreshVisits);
+            p.Refresh(held,150+RidgeIntent.Lifetime);
+            Assert.AreEqual(0,p.Count);
+            Assert.AreEqual(6*sent+1,p.RefreshVisits);
+
+            // A cached West preview cannot survive a new East publication
+            // at the same tick, even before the first decision or expiry.
+            long now=151+RidgeIntent.Lifetime;
+            p.Submit(held,sent+2,orders[0],now,default);
+            p.Refresh(held,now+1);
+            p.Refresh(held,now+2);
+            Assert.AreEqual(6*sent+2,p.RefreshVisits);
+            Assert.AreEqual(1,p.Pending);
+            var other=reports.Observe(1);
+            Assert.IsTrue(held.IsPublished && other.IsPublished && held.Tick==other.Tick &&
+                held.Seat!=other.Seat && !held.PublicAudience && !other.PublicAudience);
+            p.Refresh(other,now+3);
+            Assert.AreEqual(0,p.Count);
+            Assert.AreEqual(0,p.Pending);
+            Assert.AreEqual(6*sent+3,p.RefreshVisits);
         }
 
         [Test]

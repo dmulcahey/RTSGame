@@ -22,14 +22,14 @@ ZERO = dict(x=0,y=0,z=0)
 GROUP = 'Root/Kinematic[0]'
 
 
-def book(n, cull=False):
+def book(n, cull=False, kits=('A','B')):
     edges = [.4/(i+1) for i in range(n)]
     if not cull:
         edges[-1] = 0
     p = dict(id='profile', units='relative', thresholds=edges, rise=edges,
              fall=[v*.92 for v in edges], shadow=0, reflection=0, motion=[min(i,2) for i in range(n)])
     return lod.Catalogue(dict(version=1,maximum=8,profiles=[p],
-                             kits=[dict(name=k,profile=p['id']) for k in ('A','B')]))
+                             kits=[dict(name=k,profile=p['id']) for k in kits]))
 
 
 def fixture(n, cull=False):
@@ -77,7 +77,10 @@ class Views(unittest.TestCase):
     def test_collector_indexed_readback(self):
         self._readback(True)
 
-    def _readback(self, shared):
+    def test_instrument_indexed_readback(self):
+        self._readback(True, instrument=True)
+
+    def _readback(self, shared, instrument=False):
         # Reuse Watch's fabricated cursor, images, meshes and camera. Exercise
         # the real PNG/face reader and the additional LOD checks together.
         from test_watch_stops import StopTests
@@ -89,22 +92,44 @@ class Views(unittest.TestCase):
         seed, item = deepcopy(capture.rows[0]), deepcopy(capture.spec['shots'][0])
         seed['lod'] = args[4]['lod']
         call = args[6:]
+        subject='A'
+        if instrument:
+            names=('ScoutMountCU','ScoutPaddleCU')
+            subject=names[1]
+            call=(book(2,kits=names),subject,*args[8:])
+            template=seed['lod']['groups'][0]
+            groups=[]
+            for key in names:
+                group=deepcopy(template)
+                group['path']=key
+                for i,level in enumerate(group['levels']):
+                    level.update(meshes=[f'{key}_LOD{i}'],paths=[f'{key}/{key}_LOD{i}'])
+                groups.append(group)
+            seed['lod']['groups']=groups
 
         def batch(row,tier,hidden):
-            level = row['lod']['groups'][0]['levels'][tier]
+            group = row['lod']['groups'][-1]
+            level = group['levels'][tier]
             level['available'] = [not hidden]
             source = capture.rows[0]['parts'][0]
-            command = dict(actor=row['actor'],frame=row['frame'],group=GROUP,path=level['paths'][0],
+            command = dict(actor=row['actor'],frame=row['frame'],group=group['path'],path=level['paths'][0],
                            eye=row['eye'],focal=.5*abs(row['projection'][5]),orthographic=False,mirror=False,
                            visible=True,tier=tier,suppressed=hidden,submitted=int(not hidden),shadows=int(not hidden),
                            layer=8,draw=-1 if hidden else row['frame'],mesh='' if hidden else level['meshes'][0],
                            materials=['RidgeWorks'],world=source['world'],bounds=source['bounds'])
-            row.update(kind='Worker',parts=[],drawTargets=0,drawCallbacks=0)
-            row['lod'].update(collector=command,usesCollector=True)
+            row.update(kind='Scout' if instrument else 'Worker',parts=[],drawTargets=0,drawCallbacks=0)
+            if instrument:
+                mount=row['lod']['groups'][0]
+                other=mount['levels'][tier]
+                sibling=dict(command,group=mount['path'],path=other['paths'][0],mesh=other['meshes'][0],
+                             draw=row['frame'],suppressed=False,submitted=1,shadows=1)
+                row['lod'].update(instruments=[sibling,command],usesInstruments=True)
+            else:
+                row['lod'].update(collector=command,usesCollector=True)
 
         if shared:
-            item['cursor']['actors'][item['actor']]['kind']='Worker'
-            batch(seed,call[0].select('A',.1),False)
+            item['cursor']['actors'][item['actor']]['kind']='Scout' if instrument else 'Worker'
+            batch(seed,call[0].select(subject,.1),False)
         expected = views.plan(seed,item,*call)
         spec, walk, data = expected
         target = capture.out/'walk'
@@ -121,13 +146,13 @@ class Views(unittest.TestCase):
                                                       lastStep=spec['expected'][-1], tick=2,applied=6))}
         for name,contents in files.items():
             (target/name).write_bytes(contents)
-        for kit in call[0].keys('A'):
+        for kit in call[0].keys(subject):
             (capture.out/(kit+'.asset')).write_bytes((capture.out/'hq_LOD1.asset').read_bytes())
         rows = []
         main = spec['shots'][::3] if shared else spec['shots']
         for shot,(_,_,size) in zip(main, walk, strict=True):
-            tier = call[0].select('A',size)
-            hidden = '-hide-collector' if shared else '-absent'
+            tier = call[0].select(subject,size)
+            hidden = '-hide-scoutpaddlecu' if instrument else '-hide-collector' if shared else '-absent'
             for src,suffix in zip(capture.rows,('',hidden,'-restored')):
                 name = shot['name'] + suffix
                 (target/(name+'.png')).write_bytes((capture.out/(src['name']+'.png')).read_bytes())
@@ -150,7 +175,16 @@ class Views(unittest.TestCase):
         inputs = views.read_capture(target)
         result = views.inspect(target,*inputs,seed,expected,*call)
         self.assertEqual([t['levels'] for t in result['transitions']],[[0,1],[1,0]])
-        if shared:
+        if instrument:
+            self.assertEqual(result['evidence'],'indexed instrument commands')
+            self.assertTrue(all(r['contribution']>0 and r['triangles']>0 for r in result['samples']))
+            for i,part,key,value in ((0,1,'submitted',2),(1,1,'suppressed',False),(2,1,'actor',0),
+                                     (0,1,'mirror',True),(1,0,'world',[1]*16),(2,1,'frame',0)):
+                altered=deepcopy(inputs)
+                altered[1][i]['lod']['instruments'][part][key]=value
+                with self.subTest(frame=i,part=part,field=key),self.assertRaises(ValueError):
+                    views.inspect(target,*altered,seed,expected,*call)
+        elif shared:
             self.assertEqual(result['evidence'],'indexed collector command')
             self.assertTrue(all(r['contribution'] > 0 and r['triangles'] > 0 for r in result['samples']))
             # Swapping bounds can still project the same eight corners.
@@ -332,6 +366,35 @@ class Views(unittest.TestCase):
                         geometry.indexed(dict(part,liveIndices=encoded(indices[:-3])))
                     self.assertIsNone(geometry.indexed(dict(part,livePositions='')))
 
+    def test_instrument_partition_order(self):
+        # Fixture metadata uses the live tier inventory. The adjacent
+        # partition test verifies the actual indices of each native slice.
+        seed=fixture(3)[4]
+        seed.update(kind='Scout',frame=11,parts=[])
+        catalogue=lod.read()
+        key='ScoutFanFS'
+        group=seed['lod']['groups'][0]
+        group['path']=key
+        for level,mesh,threshold in zip(group['levels'],catalogue.keys(key),
+                                        catalogue.policy(key)['thresholds'],strict=True):
+            names=[mesh+suffix for suffix in (' seat',' arm',' foil')]
+            level.update(meshes=names,paths=[key+'/'+name for name in names],
+                         threshold=threshold,available=[True]*len(names))
+        tier=catalogue.select(key,.1)
+        active=group['levels'][tier]
+        parts=[dict(actor=seed['actor'],frame=11,group=key,path=path,eye=seed['eye'],focal=.5,
+                    orthographic=False,mirror=False,visible=True,tier=tier,suppressed=False,submitted=1,
+                    shadows=1,layer=8,draw=11,mesh=mesh,materials=['RidgeWorks'],world=[1]*16,bounds=[1]*6)
+               for path,mesh in zip(active['paths'],active['meshes'],strict=True)]
+        seed['lod'].update(usesInstruments=True,instruments=parts)
+        args=(catalogue,key,None,SOURCE)
+        data,_,_=views.measure(seed,*args)
+        views.group_draw(views.collector_row(seed),data,key,tier,False)
+        for wrong in (parts[:2],parts[::-1],[parts[0],parts[0],parts[2]]):
+            seed['lod']['instruments']=wrong
+            with self.assertRaises(ValueError):
+                views.measure(seed,*args)
+
     def test_collector_uses_actual_submitted_slot(self):
         # Deliberately staged command. A native callback count cannot prove
         # an instanced tray, nor can a declared membership prove submission.
@@ -387,6 +450,16 @@ class Views(unittest.TestCase):
             self.assertFalse(trays.startswith('#if'))
             self.assertLess(trays.index('Graphics.RenderMeshInstanced('),trays.index('WatchLod.TraySubmitted('))
             self.assertLess(trays.index('WatchLod.Tray('),trays.index('batch.Add('))
+            self.assertLess(trays.index('WatchLod.Instrument('),trays.rindex('batch.Add('))
+            self.assertIn('batch.Observe(item)',trays)
+            # Omitted CU paddles and full batches must not reorder siblings.
+            # Place every record on visit, then fill only its own submission.
+            hook = (project/'Assets/Client/WatchLod.cs').read_text()
+            visit = hook[hook.index('Collector Instrument('):hook.index('bool Tray(')]
+            self.assertIn('\n            (command.mirror ? riverParts : primaryParts).Add(command);',visit)
+            flush = hook[hook.index('void TraySubmitted('):hook.index('void Submitted(')]
+            self.assertIn('current.submitted++',flush)
+            self.assertNotIn('.Add(current)',flush)
             sequence = (project/'Assets/Client/WatchSequence.cs').read_text()
             enqueue = sequence.index('captures.Capture(')
             self.assertLess(sequence.index('row.lod = WatchLod.Capture(root)'), enqueue)

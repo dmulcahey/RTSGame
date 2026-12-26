@@ -1247,6 +1247,9 @@ namespace Crossing
                 var profiles=eyes ? BeginOrigins(game,null) : default;
                 var classifications=targets.Span;
                 var points=pointTargets.Span;
+                // Both insertion paths update this borrow if the pool grows.
+                // No link span survives the ordered build.
+                var combatLinks=travel ? default : links.Span;
                 var hot=game.units.Hot;
                 var speeds=travel && cut==null ? hot.Speed : default;
                 var positionsX=travel && cut==null ? hot.X : default;
@@ -1281,10 +1284,20 @@ namespace Crossing
                         var classification=FiringClass(game,actor,i);
                         classifications[i]=classification;
                         if((classification&AimClass.PreparedGun)!=0) PreparedGuns++;
-                        if((classification&AimClass.Point)!=0) points[i>>5]|=1u<<(i&31);
-                        else if(classification!=AimClass.Dead) FiringParts+=RidgeBody.FiringParts(actor.Kind);
+                        // A classified point has zero broad-phase radius.
+                        // Its rounded centre selects one clamped fine cell.
+                        if((classification&AimClass.Point)!=0)
+                        {
+                            int word=i>>5;
+                            uint bit=1u<<(i&31);
+                            points[word]|=bit;
+                            MarkCell(heads,Row(y)*width+Column(x),word,bit,ref combatLinks);
+                            PointCell(i);
+                            continue;
+                        }
+                        if(classification!=AimClass.Dead) FiringParts+=RidgeBody.FiringParts(actor.Kind);
                         int bound=RidgeBody.Bound(actor.Kind,game.Scale);
-                        Mark(i,Column(x-bound),Row(y-bound),Column(x+bound),Row(y+bound));
+                        Mark(i,Column(x-bound),Row(y-bound),Column(x+bound),Row(y+bound),ref combatLinks);
                         continue;
                     }
                     // Bind movement boxes while visiting the very same
@@ -1372,8 +1385,16 @@ namespace Crossing
             private Span<uint> EscapeMask => excluded.Span.Slice(2*(Words-summary),Words-summary);
             internal ReadOnlySpan<uint> Unescaped => EscapeMask;
 
+            partial void PointCell(int slot);
+
             private const int MaxCells=16;
             private void Mark(int index,int a,int first,int b,int last)
+            {
+                var entries=links.Span;
+                Mark(index,a,first,b,last,ref entries);
+            }
+
+            private void Mark(int index,int a,int first,int b,int last,ref Span<Link> entries)
             {
                 // A tier covers the whole padded rectangle, including at
                 // coarse boundaries. Only exceptional long sweeps spill.
@@ -1403,23 +1424,25 @@ namespace Crossing
                 }
                 int word=index>>5;
                 uint bit=1u<<(index&31);
-                var entries=links.Span;
                 for (int y=first;y<=last;++y)
                 for (int x=a;x<=b;++x)
+                    MarkCell(cells,y*stride+x,word,bit,ref entries);
+            }
+
+            private void MarkCell(CellHeads cells,int cell,int word,uint bit,ref Span<Link> entries)
+            {
+                int head=cells[cell];
+                if(head!=0 && entries[head-1].Word==word)
                 {
-                    int cell=y*stride+x,head=cells[cell];
-                    if (head!=0 && entries[head-1].Word==word)
-                        entries[head-1].Bits|=bit;
-                    else
-                    {
-                        // Occupied words can just outgrow a power of two.
-                        // Keep geometric growth without doubling the retained pool.
-                        if (used==entries.Length)
-                            entries=links.Reserve(owner,Math.Max(MaxCells,used+used/2),used);
-                        entries[used]=new Link { Next=head,Word=word,Bits=bit };
-                        cells[cell]=++used;
-                    }
+                    entries[head-1].Bits|=bit;
+                    return;
                 }
+                // Occupied words can just outgrow a power of two.
+                // Keep geometric growth without doubling the retained pool.
+                if(used==entries.Length)
+                    entries=links.Reserve(owner,Math.Max(MaxCells,used+used/2),used);
+                entries[used]=new Link { Next=head,Word=word,Bits=bit };
+                cells[cell]=++used;
             }
 
             // Later movers test the entire relative segment. Keep the old

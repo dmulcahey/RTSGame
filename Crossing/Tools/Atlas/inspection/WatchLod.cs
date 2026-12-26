@@ -2,6 +2,7 @@
 // Keep declared memberships separate from actual lens draws and batch submissions.
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -32,6 +33,14 @@ namespace Crossing
                 livePositions = Encoded(source.vertices.SelectMany(v => new[] {v.x, v.y, v.z}).ToArray());
                 liveIndices = Encoded(source.GetIndices(0));
             }
+        }
+
+        internal static void InstrumentGeometry(WatchLod.Collector target,Mesh mesh)
+        {
+            var part=new StopPart { mesh=mesh.name };
+            part.RecordVariant(mesh);
+            target.livePositions=part.livePositions;
+            target.liveIndices=part.liveIndices;
         }
 
         internal static float[] CollectorMatrix(Matrix4x4 m) => StopMatrix(m);
@@ -75,7 +84,8 @@ namespace Crossing
             public Group[] groups = Array.Empty<Group>();
             public Body? body;
             public Collector? collector,reflectedCollector;
-            public bool usesCollector;
+            public bool usesCollector,usesInstruments;
+            public Collector[] instruments=Array.Empty<Collector>(),reflectedInstruments=Array.Empty<Collector>();
         }
 
         // These are live instance commands. Do not count a Renderer
@@ -87,6 +97,7 @@ namespace Crossing
             public Vector3 eye;
             public float focal,history;
             public string group="",mesh="",path="";
+            public string livePositions="",liveIndices="";
             public string[] materials=Array.Empty<string>();
             public float[] world=Array.Empty<float>(),bounds=Array.Empty<float>();
             public int draw=-1;
@@ -95,6 +106,54 @@ namespace Crossing
         private static Collector? collector,reflected;
         private static Group? trayGroup;
         private static bool hideCollector;
+        private static readonly List<Group> sights=new();
+        private static readonly List<Collector> primaryParts=new(),riverParts=new();
+        private static string hideInstrument="";
+        private static int sightFrame=-1;
+
+        private static void ClearSights()
+        {
+            sights.Clear();
+            primaryParts.Clear();
+            riverParts.Clear();
+            sightFrame=Time.frameCount;
+        }
+
+        private static string Key(Mesh mesh) => mesh.name.Substring(0,mesh.name.IndexOf("_LOD",StringComparison.Ordinal));
+
+        internal static void InstrumentGroup(Camera lens,float[] cuts,Vector3 centre,Vector3 scale,float size,
+            int tier,params Mesh[][] parts)
+        {
+            if (sightFrame!=Time.frameCount) ClearSights();
+            if (lens!=main) return;
+            string key=Key(parts[0][0]);
+            bool hidden=key.ToLowerInvariant()==hideInstrument;
+            sights.Add(new Group { path=key,active=true,centre=centre,scale=scale,size=size,
+                levels=cuts.Select((cut,i)=>new Level {
+                    threshold=cut,meshes=parts.Select(m=>m[i].name).ToArray(),
+                    paths=parts.Select(m=>key+"/"+m[i].name).ToArray(),
+                    available=parts.Select(_=>!hidden || (parts.Length==1 && i!=tier)).ToArray()
+                }).ToArray() });
+        }
+
+        internal static Collector Instrument(Camera lens,Mesh mesh,int tier,Bounds bounds,bool visible)
+        {
+            string key=Key(mesh);
+            var min=bounds.min;
+            var max=bounds.max;
+            bool hidden=main==lens && key.ToLowerInvariant()==hideInstrument;
+            var command=new Collector {
+                actor=actor,frame=Time.frameCount,tier=tier,visible=visible,suppressed=hidden,mirror=lens!=main,
+                group=key,path=key+"/"+mesh.name,eye=lens.transform.position,
+                focal=.5f*Mathf.Abs(lens.projectionMatrix.m11),orthographic=lens.orthographic,
+                bounds=new[] {min.x,min.y,min.z,max.x,max.y,max.z}
+            };
+            // Preserve source order even when an omitted sibling never
+            // flushes or adjacent parts reach their batch limits separately.
+            // Only TraySubmitted may populate the actual draw evidence.
+            (command.mirror ? riverParts : primaryParts).Add(command);
+            return command;
+        }
 
         internal static bool Tray(Camera lens,int id,string key,float[] cuts,Mesh[] levels,Vector3 centre,
             Vector3 scale,float size,int tier,Bounds bounds,bool visible)
@@ -122,9 +181,10 @@ namespace Crossing
             return hidden;
         }
 
-        internal static void TraySubmitted(RenderParams draw,Mesh mesh,RidgeRoles.CollectorTransform[] poses,int slot,int count)
+        internal static void TraySubmitted(RenderParams draw,Mesh mesh,RidgeRoles.CollectorTransform[] poses,
+            int slot,int count,Collector? instrument)
         {
-            var current=draw.camera==main ? collector : reflected;
+            var current=instrument ?? (draw.camera==main ? collector : reflected);
             if (current==null || current.actor!=actor || current.frame!=Time.frameCount || slot<0 || slot>=count)
                 throw new InvalidOperationException("Stale tray command");
             current.draw=Time.frameCount;
@@ -136,6 +196,12 @@ namespace Crossing
             current.mesh=mesh.name;
             current.world=DuelDesk.CollectorMatrix(poses[slot].objectToWorld);
             current.history=draw.matProps?.GetFloatArray("_RidgeRoleHistory")?[slot] ?? 0;
+            if (instrument!=null)
+            {
+                if (current.mirror!=(draw.camera!=main) || current.path!=current.group+"/"+mesh.name)
+                    throw new InvalidOperationException("Wrong instrument command");
+                DuelDesk.InstrumentGeometry(current,mesh);
+            }
         }
 
         private static Camera? main;
@@ -152,6 +218,10 @@ namespace Crossing
             body = null;
             collector=reflected=null;
             trayGroup=null;
+            ClearSights();
+            int hide=label.LastIndexOf("-hide-scout",StringComparison.Ordinal);
+            hideInstrument=hide>0 && label.StartsWith("lod-",StringComparison.Ordinal)
+                ? label.Substring(hide+"-hide-".Length) : "";
             hideCollector=label.StartsWith("lod-",StringComparison.Ordinal) &&
                 label.EndsWith("-hide-collector",StringComparison.Ordinal);
         }
@@ -209,6 +279,14 @@ namespace Crossing
                 result.collector=collector;
                 result.groups=new[]{trayGroup};
                 if (reflected?.frame==Time.frameCount) result.reflectedCollector=reflected;
+            }
+            if (sightFrame==Time.frameCount && sights.Count!=0)
+            {
+                if (root || result.usesCollector) throw new InvalidOperationException("Duplicate Scout equipment");
+                result.groups=sights.ToArray();
+                result.usesInstruments=true;
+                result.instruments=primaryParts.ToArray();
+                result.reflectedInstruments=riverParts.ToArray();
             }
             if (!root) return result;
             string PathOf(Transform t) => AtlasDrawWitness.PathOf(t, root);

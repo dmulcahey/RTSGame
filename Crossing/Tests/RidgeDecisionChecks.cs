@@ -505,16 +505,48 @@ namespace Crossing
                         if(ai.pickups.Values.Count(p=>p.Node==node)!=claims)
                             throw new Exception("Wrong number of retained pickup claims");
                         pickupSurveys=0;
+                        var loads=Enumerable.Repeat(slots,map.SiteTotal).ToArray();
+                        var ranked=new SupplyRank[1];
                         foreach(var worker in new[]{a,b,team[1]})
                         {
                             int free=open.Count(p=>!team.Any(other=>other!=worker &&
                                 (Claimed(worker,p,other) ||
                                  other.State==Work.Return && ai.pickups.TryGetValue(other.Id,out var old) &&
                                  PickupsOverlap(p,old.Point,map.Scale))));
+                            if(count>=CandidateGrid.MinRoster && worker==a && claims==0 && free>1)
+                            {
+                                loads[node]=1;
+                                if(!supply.HasPickup(ai,worker,node,0) || pickupSurveys>=slots ||
+                                    supply.Rank(worker,loads,0,loads.Sum(),ranked)!=1 || ranked[0].Id!=node)
+                                    throw new Exception("A partial pickup survey hid an uninspected lane");
+                            }
                             for(int assigned=0;assigned<=slots+claims;assigned++)
                                 if(supply.HasPickup(ai,worker,node,assigned)!=(free>Math.Max(0,assigned-claims)))
                                     throw new Exception($"Pickup changed for seat {view.Seat}, worker {worker.Id}, " +
                                         $"assigned {assigned}, known {claims}, free {free}");
+
+                            // The last probe exhausted the survey. Reopen every
+                            // assignment count without rebuilding it. Sparse
+                            // queries keep the direct check at order time.
+                            for(int assigned=slots;assigned>=0;assigned--)
+                            {
+                                loads[node]=assigned;
+                                bool usable=free>Math.Max(0,assigned-claims);
+                                bool offer=assigned<slots && (count<CandidateGrid.MinRoster || usable);
+                                int used=supply.Rank(worker,loads,0,loads.Sum(),ranked);
+                                if(used!=(offer ? 1 : 0) || used!=0 && ranked[0].Id!=node)
+                                    throw new Exception($"Pickup ranking changed at {count} actors, worker {worker.Id}, " +
+                                        $"assigned {assigned}, known {claims}, free {free}, ranked {used}");
+                            }
+                            // A loaded worker may still request delivery only.
+                            int cargo=worker.Cargo;
+                            worker.Cargo=1;
+                            try
+                            {
+                                if(supply.Rank(worker,loads,0,loads.Sum(),ranked)!=1 || ranked[0].Id!=node)
+                                    throw new Exception("Pickup occupancy prevented a delivery-only offer");
+                            }
+                            finally { worker.Cargo=cargo; }
                         }
                         if(count>=CandidateGrid.MinRoster ? pickupSurveys!=slots : pickupSurveys<=slots)
                             throw new Exception($"Unexpected {pickupSurveys} pickup surveys for {count} allies");

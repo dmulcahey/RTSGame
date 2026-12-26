@@ -77,16 +77,17 @@ namespace Crossing.Editor
             fallback.WithoutWorkers=true;
             var valley=Empty<ValleyScene>();
             const int width=2*RidgeMotion.StrokeBatch+1;
-            DuelView Moving(int tick,int offset,bool reverse=false,bool single=false)
+            DuelView Moving(int tick,int offset,bool reverse=false,bool single=false,int length=width,int active=int.MaxValue)
             {
-                var contacts=new Contact[width];
-                for(int i=0;i<width;i++)
+                var contacts=new Contact[length];
+                for(int i=0;i<length;i++)
                 {
                     var kind=(i/2%4) switch {0=>Hull.Worker,1=>Hull.Scout,2=>Hull.Heavy,_=>Hull.Patrol};
-                    var unit=Actor(offset+i,i%2,kind,id:single && i>0 ? i : int.MaxValue-i);
+                    int travel=i<active ? offset : 0;
+                    var unit=Actor(travel+i,i%2,kind,id:single && i>0 ? i : int.MaxValue-i);
                     if(single && i==0) unit.X+=300;
-                    unit.Y+=i%2==0 ? offset/2 : -offset/2;
-                    contacts[reverse ? width-1-i : i]=unit;
+                    unit.Y+=i%2==0 ? travel/2 : -travel/2;
+                    contacts[reverse ? length-1-i : i]=unit;
                 }
                 return new DuelView { Tick=tick,Map=Arena.Ridge,Layout=Map,Units=contacts }.PairedView();
             }
@@ -151,6 +152,76 @@ namespace Crossing.Editor
             Check(scheduled.HasStrokes && scheduled.ScheduledStrokes==0 && scheduled.BurstStrokes==0 &&
                 !scheduled[int.MaxValue].ContactPlane.Equals(prior) && scheduled[1].ContactPlane==Vector4.zero,
                 "A sparse step dispatched or consumed a stale stroke.");
+
+            // Grow the live roster beyond one dispatch. Reverse the input
+            // order across the boundary and keep an odd tail. Only a full
+            // second partition should create another scheduled reader.
+            const int prefix=2*RidgeMotion.StrokeBatch, dense=2*prefix+1;
+            void StartDense()
+            {
+                scheduled.Clear();
+                direct.Clear();
+                fallback.Clear();
+                Compare(Moving(Tick,0,length:dense));
+            }
+            StartDense();
+            var standing=new RidgeMotion.Pose[dense];
+            for(int i=0;i<dense;i++) standing[i]=scheduled[int.MaxValue-i];
+            int dispatches=0;
+            scheduled.AfterSchedule=() =>
+            {
+                ++dispatches;
+                Check(scheduled.Working && scheduled.Frame.Report==null &&
+                    scheduled.ScheduledStrokes==(dispatches==1 ? prefix : dense),
+                    "A stroke partition crossed publication or ran with a stale range.");
+            };
+            var moved=Moving(Tick+1,500,true,length:dense);
+            try { Compare(moved); }
+            finally { scheduled.AfterSchedule=null; }
+            Check(dispatches==2 && scheduled.BurstStrokes==dense,"Missing worker partition or tail.");
+            // Plant independently resolves the authored fit without the
+            // ground survey. Compare each signed contact, including turns.
+            for(int i=0;i<dense;i++)
+            {
+                int id=int.MaxValue-i;
+                var before=standing[i];
+                ref readonly var after=ref scheduled[id];
+                var delta=after.Position-before.Position;
+                if(after.Incline.w!=0) delta=Quaternion.Inverse(after.Incline)*delta;
+                delta.y=0;
+                var rig=RidgeCompany.Armoured(after.Kind,after.Faction) ? RidgeMotion.Rig.Heavy : RidgeMotion.Rig.Light;
+                RidgeMotion.Plant(ref before.ContactPlane,ref before.Flight,ref before.Transfers,delta,
+                    before.Heading,after.Heading,scheduled.Frame.Delta,id,rig,0,after.Kind,after.Faction,true,Map.Scale);
+                Check(before.Transfers==after.Transfers && Difference(before.ContactPlane,after.ContactPlane)=="" &&
+                    Difference(before.Flight,after.Flight)=="","Ground fit changed the signed stroke for "+id);
+            }
+            Compare(moved);
+            Check(scheduled.ScheduledStrokes==0 && scheduled.BurstStrokes==0,"Held tick scheduled a stale partition.");
+
+            // Exercise the direct path for a single active suffix row, then
+            // interrupt with both handles owned. Neither may survive the cut.
+            StartDense();
+            Compare(Moving(Tick+1,500,length:dense,active:prefix+1));
+            Check(scheduled.ScheduledStrokes==prefix && scheduled.BurstStrokes==prefix,
+                "A single-row suffix scheduled or reused a previous launch.");
+            interrupted=false;
+            dispatches=0;
+            scheduled.AfterSchedule=() =>
+            {
+                if(++dispatches==2) throw new OperationCanceledException();
+            };
+            var reverse=Moving(Tick+2,-100,true,length:dense);
+            try { scheduled.Advance(reverse,valley,0,0,true); }
+            catch(OperationCanceledException) { interrupted=true; }
+            finally { scheduled.AfterSchedule=null; }
+            Check(interrupted && !scheduled.Working && !scheduled.HasStrokes &&
+                scheduled.Frame.Report==null && !scheduled.Visible(int.MaxValue),
+                "A cancelled second partition exposed a pose or retained a reader.");
+            direct.Clear();
+            fallback.Clear();
+            Compare(reverse);
+            Compare(Moving(Tick+3,0,length:dense));
+            Check(scheduled.BurstStrokes==dense,"A cancelled partition poisoned a later frame.");
             scheduled.Dispose();
             scheduled.Dispose();
             bool rejected=false;

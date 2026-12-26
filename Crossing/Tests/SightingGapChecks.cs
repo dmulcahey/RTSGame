@@ -627,6 +627,7 @@ namespace Crossing
         // Exercise a roster version change without replacing an identity.
         internal void StageIdentityRemap() => units.MembershipVersion++;
         internal long SkippedSightGrants => dependencies.Knowledge!.SkippedGrants;
+        internal long DirectSightMarks => dependencies.Knowledge!.Grid.DirectMarks;
 
         // Stage a casualty before retirement. An unfinished depot has no
         // sensor on either side of death, so exposure alone cannot prove
@@ -693,6 +694,14 @@ namespace Crossing
                 if(knowledge!=units.Hot.KnowledgeVersion || before==FieldSensor(eye) ||
                     grid.Origin(this,slot).Sensor!=FieldSensor(eye) || grid.ReusedSensors!=warm)
                     throw new InvalidOperationException("Research left a stale observation sensor.");
+
+                // A single cut can alternate fitted and ordinary eyes.
+                // Compare the scoped lookup to both independent producers.
+                var profiles=new SightProfiles(Config);
+                var fitted=FieldSensor(eye);
+                if(before.Key==fitted.Key || profiles.At(before.Key)!=before || profiles.At(before.Key)!=before ||
+                    profiles.At(fitted.Key)!=fitted || profiles.At(before.Key)!=before)
+                    throw new InvalidOperationException("A repeated sensor key hid a changed fitting.");
             }
             finally { EnterPhase(RidgePhase.Idle); }
 
@@ -907,6 +916,7 @@ namespace Crossing
             var start=KnowledgeRegions;
             long area=index.Grid.FootprintArea,probes=index.Grid.FootprintProbes,contained=index.Grid.Contained;
             long deferred=index.Grid.DeferredEyes,joined=index.Grid.JoinedFootprints;
+            long direct=DirectSightMarks;
             long profiles=index.KeptProfiles,retained=index.Grid.KeptOrigins;
             long read=index.Grid.PointVisitBytes,selected=index.Grid.PointSelectedBytes;
             long prior=index.Grid.PriorPoints,donors=index.Grid.PriorOwners,omitted=index.Grid.TileOmitted;
@@ -923,6 +933,8 @@ namespace Crossing
             index.Grid.CheckPointHeaders(SeatCount,read,requireTail:true);
             long opened=index.Grid.PointVisitBytes-read,available=index.Grid.PointSelectedBytes-selected;
             Console.WriteLine($"Survey work {label} warm={warm} profiles={index.KeptProfiles-profiles} origins={index.Grid.KeptOrigins-retained} headerBytes={opened}/{available}");
+            if(DirectSightMarks!=direct)
+                throw new InvalidOperationException($"Repeated a direct target mark under its own footprint {label}.");
             if(index.Grid.JoinedFootprints-joined!=active)
                 throw new InvalidOperationException($"Repeated aligned observer footprints {label}.");
             if(index.KeptProfiles-profiles!=active || index.Grid.KeptOrigins-retained!=active)
@@ -1531,6 +1543,7 @@ namespace Crossing
                 var index=game.KnowledgeIndexWork;
                 var cost=game.Detection;
                 long skipped=game.SkippedSightGrants;
+                long marks=game.DirectSightMarks;
                 game.NudgeEye(rank);
                 if(game==remap) game.StageIdentityRemap();
                 if(game==direct) game.CheckUnpublished(scan:true);
@@ -1564,6 +1577,10 @@ namespace Crossing
                 // every seat. Rechecking the whole column fails this bound.
                 int column=(rows-seats)/RidgeCapacity.PairedSeats;
                 int recipients=Enumerable.Range(0,seats).Count(s=>game.CanSeeThrough(s,owner));
+                // This one optical change selects its own rank through each
+                // authorized footprint. All other seats still need its bit.
+                Require(game.DirectSightMarks-marks==(game==direct ? 0 : seats-recipients),
+                    $"Wrong direct target marks on {path}.");
                 Require(game==direct ? tests==(long)rows*seats && skipped==0 :
                     skipped>0 && tests>=seats && tests<=seats+recipients*(rows-column),
                     $"Repeated or missing grant work on {path}, tests {tests}, skipped {skipped}.");
@@ -2255,6 +2272,15 @@ namespace Crossing
                 game.StageSensorReserve();
                 var lot=ScaleLot(game,Hull.Depot,game.Scale.Gap(Hull.Heavy,Hull.Scout));
                 game.CheckSensorReuse(game.StageScaleActor(0,Hull.Scout,(lot.X,lot.Y)));
+            });
+            Scenario.Isolated(() =>
+            {
+                // Deliberately stage a dirty casualty without fog. The
+                // foundation has no current or previous sensor footprint.
+                var game=ScaleBattle(CapacityRules(("fog",0)));
+                game.StageSensorReserve();
+                var lot=ScaleLot(game,Hull.Depot,game.Scale.Gap(Hull.Heavy,Hull.Worker));
+                game.CheckFoundationLoss(game.StageScaleActor(1,Hull.Depot,(lot.X,lot.Y)),0);
             });
             SurveySaturation();
             SurveyClearing();

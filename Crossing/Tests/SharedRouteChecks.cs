@@ -2702,6 +2702,16 @@ internal static class SharedRouteChecks
             !Edge(a.Row,b.Row,a.X,a.Y,b.X,b.Y) && !Candidate(input,a.Row,b.Row) && Candidate(input,b.Row,a.Row),
             "A directed rejection crossed into its untested reverse edge");
 
+        // The forward walk borrows the same directed words. Unknown
+        // reverse, dynamic and unrepresented legs must still reach Edge.
+        var published=new Battlefield.CornerRows.Incoming(graph,turns);
+        Require(!published.Possible(a.Row,b.Row,out bool blocked) && !blocked &&
+            published.Possible(b.Row,a.Row,out bool reverse) && !reverse &&
+            published.Possible(a.Row,a.Row,out bool proven) && proven &&
+            published.Possible(-1,b.Row,out bool first) && !first &&
+            published.Possible(a.Row,-1,out bool final) && !final &&
+            published.Possible(published.Rows,a.Row,out bool beyond) && !beyond,
+            "A forward leg borrowed a reversed, dynamic or unproved edge");
         // A different table with the same map, width and exact points is
         // still foreign. Never borrow its mutable clearance cells.
         var twin=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
@@ -2711,6 +2721,13 @@ internal static class SharedRouteChecks
         {
             _=new Battlefield.CornerRows.Incoming(other,directory,turns);
             throw new Exception("A foreign table supplied incoming clearance");
+        }
+        catch(ArgumentException e) when(e.ParamName=="graph") { }
+
+        try
+        {
+            _=new Battlefield.CornerRows.Incoming(other,turns);
+            throw new Exception("A foreign table supplied forward clearance");
         }
         catch(ArgumentException e) when(e.ParamName=="graph") { }
 

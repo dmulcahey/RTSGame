@@ -157,12 +157,19 @@ namespace Crossing
                 CanBatch(key))
                 return (collectors ??= new Collectors(this)).Add(key,position,heading,distance,weight,time);
 
+            bool clamped=unit.Kind==Hull.Scout && unit.WorldScale && groups!.Restrained(unit.Id);
+            if (batchTrays && unit.Kind==Hull.Scout && unit.WorldScale)
+            {
+                var old=Direct(key);
+                return (collectors ??= new Collectors(this)).AddScout(key,position,heading,distance,weight,time,
+                    unit.Detail.Deployed,clamped,old?.Scout!=null ? old.Instrument : null);
+            }
+
             var fitting = Bind(key,unit.WorldScale);
             if (unit.Kind == Hull.Worker)
                 fitting.Load(amount,amount>0 && unit.CargoKind==1,rounds);
             var deck = fitting.Pose(position, heading, distance, weight, time);
             if (unit.Kind==Hull.Worker && reports && fitting.Ready(time)) receipts++;
-            bool clamped = unit.Kind==Hull.Scout && unit.WorldScale && groups!.Restrained(unit.Id);
             if (clamped) fitting.Reset();
             fitting.Posture(unit.Detail.Deployed && !clamped,position,heading,time,surface);
             fitting.Weapon?.Track(position, aim,
@@ -182,15 +189,17 @@ namespace Crossing
             return deck;
         }
 
-        private bool CanBatch(in RidgeActorKey key)
+        private bool CanBatch(in RidgeActorKey key) => Direct(key)?.Carrying!=true;
+
+        private Fitting? Direct(in RidgeActorKey key)
         {
-            if (!live.TryGetValue(key.Id,out var old)) return true;
+            if (!live.TryGetValue(key.Id,out var old)) return null;
             // An unconsumed direct slot remains the owner through Load, the
             // post-draw discharge, flight and final receipt. A stale released
             // tuple alone never pins a Worker after an uncredited delivery.
             if (old.Row>=prior.Count || prior[old.Row]!=old)
                 throw new ArgumentException("Duplicate walker in the presented roster.",nameof(key));
-            return !old.Key.Equals(key) || !old.Carrying;
+            return old.Key.Equals(key) ? old : null;
         }
 
         private Fitting Bind(in RidgeActorKey key,bool worldScale)
@@ -222,6 +231,13 @@ namespace Crossing
                 live[key.Id]=fitting;
             }
             if (!fitting.Key.Equals(key)) fitting.Rebind(key);
+            if (fitting.Scout!=null && collectors?.Posture(key) is { } priorPose)
+            {
+                fitting.Instrument=priorPose;
+                // A folded stroke skips local writes. The pooled links may
+                // still carry another actor's pose when direct drawing resumes.
+                if (priorPose.Folded) fitting.Scout.Pose(0,Quaternion.identity);
+            }
             fitting.Row=row;
             next.Add(fitting);
             return fitting;
@@ -250,7 +266,7 @@ namespace Crossing
         // rooted at the fitting socket, while the chip is in chassis metres.
         internal Vector3? DamagePoint(DuelView view,Contact unit)
         {
-            if (unit.Kind==Hull.Worker && readable && !Pending && report!=null && collectors!=null &&
+            if ((unit.Kind is Hull.Worker or Hull.Scout) && readable && !Pending && report!=null && collectors!=null &&
                 RidgeSelection.CanReadPose(report,view,unit) && root.gameObject.activeInHierarchy &&
                 collectors.DamagePoint(new RidgeActorKey(view,unit),unit) is { } point) return point;
             var item=CurrentFitting(view,unit);
@@ -261,8 +277,14 @@ namespace Crossing
 
         // The caller authorizes a reporting scout or a currently identified
         // jammer. Resolve only the attached instrument in this frame.
-        internal UnityEngine.Pose? SurveySocket(DuelView view,Contact unit,bool right) =>
-            unit.Kind==Hull.Scout && unit.Health>0 ? CurrentFitting(view,unit)?.SurveySocket(right) : null;
+        internal UnityEngine.Pose? SurveySocket(DuelView view,Contact unit,bool right)
+        {
+            if (unit.Kind!=Hull.Scout || unit.Health<=0) return null;
+            if (readable && !Pending && report!=null && collectors!=null &&
+                RidgeSelection.CanReadPose(report,view,unit) && root.gameObject.activeInHierarchy &&
+                collectors.Socket(new RidgeActorKey(view,unit),right) is { } sight) return sight;
+            return CurrentFitting(view,unit)?.SurveySocket(right);
+        }
 
         internal Vector3 CombatPort(DuelView view, Contact unit, Vector3 ground, Vector3 aim)
         {
@@ -431,9 +453,9 @@ namespace Crossing
             private readonly Workers? workers;
             private readonly Vector3 bearing;
             internal readonly RidgeWalkerFit Fit;
-            private readonly RidgeScoutRig? scout;
+            internal readonly RidgeScoutRig? Scout;
             private Quaternion frame, pitchRotation;
-            private float paddleClock = float.NaN, lift;
+            internal RidgeScoutRig.Posture Instrument;
             private float reelRadius;
             private Transform? alloy, rare, secondAlloy, secondRare, pack, support;
             private (int amount, bool rare, int rounds) displayed;
@@ -450,7 +472,7 @@ namespace Crossing
             internal UnityEngine.Pose? SurveySocket(bool right)
             {
                 if (survey==null || !survey.gameObject.activeInHierarchy) return null;
-                if (scout!=null) return scout.Socket(right);
+                if (Scout!=null) return Scout.Socket(right);
                 // Measured in prefab metres on ScoutPaddleCU's two opal
                 // windows and ScoutFanFS's lens. Read the live yaw and scale.
                 var local = Faction==Side.Custodians
@@ -501,7 +523,7 @@ namespace Crossing
                     bearing = hinge.localPosition;
                     survey = RidgeKit.Place(mount,"ScoutPaddleCU",Vector3.zero,surface);
                     if (fit.Scaled)
-                        scout = new RidgeScoutRig(survey,bearing,fit,Socket(kind,faction).y*fit.Body.y,null);
+                        Scout = new RidgeScoutRig(survey,bearing,fit,Socket(kind,faction).y*fit.Body.y,null);
                 }
                 else if (kind == Hull.Scout)
                 {
@@ -509,8 +531,8 @@ namespace Crossing
                     survey.localScale = Scale * Vector3.one;
                     if (fit.Scaled)
                     {
-                        scout = new RidgeScoutRig(survey,Vector3.zero,fit,Socket(kind,faction).y*fit.Body.y,parts);
-                        survey = scout.Lens;
+                        Scout = new RidgeScoutRig(survey,Vector3.zero,fit,Socket(kind,faction).y*fit.Body.y,parts);
+                        survey = Scout.Lens;
                     }
                 }
                 else Weapon = new RidgeCombatMount(Deck,kind,faction,surface,drum,fit,parts);
@@ -522,28 +544,23 @@ namespace Crossing
             {
                 if (survey != null)
                 {
-                    float sweep = deployed ? 1 : 0;
-                    const float stroke = .4f, swivel = .2f;
-                    if (Faction == Side.Custodians || scout!=null)
+                    float sweep=deployed ? 1 : 0;
+                    if (Faction==Side.Custodians || Scout!=null)
                     {
-                        // CU-Y51. Raise the mast before sweeping, centre it
-                        // before folding. The mesh already leans back 12°.
-                        float target = deployed ? stroke + swivel : 0;
-                        float elapsed = seconds - paddleClock;
-                        paddleClock = seconds;
-                        lift = elapsed >= 0 ? Mathf.MoveTowards(lift,target,elapsed) : target;
-                        if (scout==null && lift < stroke)
+                        if (!Instrument.Advance(deployed,seconds,Scout!=null,out float raise,out sweep)) return;
+                        if (Scout!=null)
                         {
-                            var fold = Quaternion.Euler(Mathf.SmoothStep(-78,0,lift/stroke),0,0);
-                            survey.SetLocalPositionAndRotation(bearing - fold * bearing,fold);
+                            Scout.Pose(raise,RidgeScoutRig.Posture.Yaw(sweep,seconds));
                             return;
                         }
-                        sweep = Mathf.SmoothStep(0,1,(lift-stroke)/swivel);
+                        if (Instrument.Folding)
+                        {
+                            var fold=Quaternion.Euler(Mathf.SmoothStep(-78,0,raise),0,0);
+                            survey.SetLocalPositionAndRotation(bearing-fold*bearing,fold);
+                            return;
+                        }
                     }
-                    var yaw = sweep > 0 ? Quaternion.Euler(0,58 * sweep * Mathf.Sin(1.84f*seconds),0)
-                        : Quaternion.identity;
-                    if (scout!=null) scout.Pose(lift/stroke,yaw);
-                    else survey.SetLocalPositionAndRotation(Vector3.zero,yaw);
+                    survey.SetLocalPositionAndRotation(Vector3.zero,RidgeScoutRig.Posture.Yaw(sweep,seconds));
                     return;
                 }
                 if (Kind is not (Hull.Patrol or Hull.Heavy)) return;
@@ -851,7 +868,7 @@ namespace Crossing
                 if (Kind == Hull.Worker) Load(0, false, 0);
                 FinishHandoff();
                 released=default;
-                paddleClock = float.NaN;
+                Instrument.Reset();
                 Weapon?.Reset();
             }
 

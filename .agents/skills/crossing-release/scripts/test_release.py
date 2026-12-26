@@ -20,6 +20,10 @@ import release as rel
 class StagePlayer(unittest.TestCase):
     """Use small Mach-O and IL2CPP fixtures. Only the independent signed-copy tests accept real signatures."""
 
+    @classmethod
+    def setUpClass(cls):
+        cls.bindings = rel.player_native.Bindings()
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -29,7 +33,7 @@ class StagePlayer(unittest.TestCase):
         self.metadata = self.data / "Resources/Data/il2cpp_data/Metadata/global-metadata.dat"
         self.native.parent.mkdir(parents=True)
         self.metadata.parent.mkdir(parents=True)
-        self.code = b"\0" + b"".join(name.encode() + b"\0" for name in (*rel.MODULES, *rel.BINDINGS))
+        self.code = b"\0" + b"".join(name.encode() + b"\0" for name in (*rel.MODULES, *self.bindings.ordinary))
         self.native.write_bytes(self.code)
         self.identifiers = self.code + b"".join(name.encode() + b"\0" for name in rel.REQUIRED)
         self.metadata.write_bytes(self.payload(self.identifiers))
@@ -44,29 +48,31 @@ class StagePlayer(unittest.TestCase):
                             start, len(names), names.count(b"\0")) + other * 42 + literals + names)
 
     def test_markers(self):
-        rel.player_markers(self.native, self.metadata)
+        rel.player_markers(self.native, self.metadata, self.bindings)
         for marker in (*rel.PRIVATE, *rel.GPU_PROBES):
             with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "Private overlay"):
                 self.metadata.write_bytes(self.payload(self.identifiers + marker.encode() + b"\0"))
-                rel.player_markers(self.native, self.metadata)
+                rel.player_markers(self.native, self.metadata, self.bindings)
         self.metadata.write_bytes(self.payload(self.identifiers))
-        self.native.write_bytes(self.code + b"CrossingGpuEvent\0")
-        with self.assertRaisesRegex(ValueError, "Private overlay CrossingGpuEvent in GameAssembly"):
-            rel.player_markers(self.native, self.metadata)
-        self.native.write_bytes(self.code.replace(b"CrossingServerSpawn", b"OldCrossingServerSpawn"))
-        with self.assertRaisesRegex(ValueError, "Missing CrossingServerSpawn in GameAssembly"):
-            rel.player_markers(self.native, self.metadata)
+        for marker in rel.player_native.PRIVATE_BINDINGS:
+            self.native.write_bytes(self.code + marker.encode() + b"\0")
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, f"Private overlay {marker} in GameAssembly"):
+                rel.player_markers(self.native, self.metadata, self.bindings)
+        for marker in (*rel.MODULES, *self.bindings.ordinary):
+            self.native.write_bytes(self.code.replace(marker.encode(), b"Old"+marker.encode()))
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, f"Missing {marker} in GameAssembly"):
+                rel.player_markers(self.native, self.metadata, self.bindings)
 
     def test_metadata(self):
-        for name in (*rel.MODULES, *rel.BINDINGS, *rel.REQUIRED):
+        for name in (*rel.MODULES, *self.bindings.ordinary, *rel.REQUIRED):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Missing " + name):
                 self.metadata.write_bytes(self.payload(self.identifiers.replace(name.encode(), b"Old" + name.encode())))
-                rel.player_markers(self.native, self.metadata)
+                rel.player_markers(self.native, self.metadata, self.bindings)
         blob = self.payload(self.identifiers)
-        for bad in (blob[:8], blob[:-1], blob[:4] + bytes(4) + blob[8:]):
+        for bad in (blob[:8], blob[:-1], bytes(4) + blob[4:], blob[:4] + bytes(4) + blob[8:]):
             self.metadata.write_bytes(bad)
             with self.assertRaisesRegex(ValueError, "IL2CPP metadata"):
-                rel.player_markers(self.native, self.metadata)
+                rel.player_markers(self.native, self.metadata, self.bindings)
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS package tools")
     def test_stage(self):
@@ -87,24 +93,29 @@ class StagePlayer(unittest.TestCase):
                  "wait-for-native-debugger=0\nhdr-display-enabled=1\n")
         boot.write_text(valid)
         tools = {"file": "/usr/bin/file"}
-        with patch.object(rel, "signature", return_value="fixture") as signature:
-            self.assertEqual(rel.inspect(self.app, tools)[1], "fixture")
+        with patch.object(rel, "signature", return_value="fixture") as signature, \
+                patch.object(self.bindings, "check_exports") as exports:
+            self.assertEqual(rel.inspect(self.app, tools, bindings=self.bindings)[1], "fixture")
+            exports.assert_called_once_with(self.data / rel.PLUGIN)
+            exports.side_effect = ValueError("Missing CrossingPrivatePublish")
+            with self.assertRaisesRegex(ValueError, "CrossingPrivatePublish"):
+                rel.inspect(self.app, tools, bindings=self.bindings)
             signature.assert_called_once_with(self.app, tools)
         for bad in (valid + "gfx-threading-mode=0\n", valid.replace("native-gfx-jobs=1", "native-gfx-jobs=0"),
                     valid.replace("gfx-threading-mode=4", "gfx-threading-mode=0")):
             boot.write_text(bad)
             with self.assertRaisesRegex(ValueError, "Wrong release settings"):
-                rel.inspect(self.app, tools)
+                rel.inspect(self.app, tools, bindings=self.bindings)
         boot.write_text(valid)
         managed = self.data / "Resources/Data/Managed/Assembly-CSharp.dll"
         managed.parent.mkdir()
         managed.write_bytes(self.code)
         with self.assertRaisesRegex(ValueError, "Ambiguous"):
-            rel.inspect(self.app, tools)
+            rel.inspect(self.app, tools, bindings=self.bindings)
         managed.unlink()
         self.native.write_bytes(binary(6, 0x01000007) + self.code)
         with self.assertRaisesRegex(ValueError, "arm64"):
-            rel.inspect(self.app, tools)
+            rel.inspect(self.app, tools, bindings=self.bindings)
 
 
 class Fixtures(unittest.TestCase):
@@ -274,6 +285,11 @@ def signed_tests(root, peer):
         for key in (host, plugin):
             (project / key).parent.mkdir(parents=True)
             shutil.copy2(root / "Crossing" / key, project / key)
+        # signed() discovers bindings from the candidate project, including on replicas.
+        for src in (root / "Crossing/Assets").rglob("*.cs"):
+            dest = project / src.relative_to(root / "Crossing")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
         # Independent valid Mach-O bytes with the wrong identity.
         wrong = project / app / "Contents" / rel.PLAYER
         for key, cause in ((host, "Stale signed native input"), (plugin, "Stale signed native input"),

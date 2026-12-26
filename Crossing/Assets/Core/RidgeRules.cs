@@ -2010,7 +2010,7 @@ namespace Crossing
                 internal readonly int Serial;
                 internal readonly Dictionary<int,Contact.Exposure>? Assemblies;
                 internal readonly long Visits,AssemblyChecks,Rebuilt,Copied;
-                internal readonly ulong[]? Changed;
+                internal ulong[]? Changed,Moves;
                 internal readonly bool Dense,SameMembership;
                 internal DuelView.ContactRows? Prior;
                 internal DuelView? Opened;
@@ -2182,6 +2182,7 @@ namespace Crossing
             internal int SeatCount => ledgers.Length;
 #if CROSSING_CHECKS
             private readonly int presentations,privateRows;
+            [ThreadStatic] internal static bool RejectMovement;
             private int materialized;
             internal int Materialized => System.Threading.Volatile.Read(ref materialized);
 #endif
@@ -2265,6 +2266,13 @@ namespace Crossing
                 bool depend=!patch || previous!.version!=version || previous.optics!=optics ||
                     previous.concealment!=concealment || previous.signals!=signals ||
                     previous.Tick!=Tick || previous.clock.Active!=clock.Active;
+                // Only an opened, unprojected Full selection can use
+                // this proof. A later first read can still use the normal
+                // comparison. No reservation is needed for a private lens.
+                bool certify=patch && full && (!primary.HasValue || primary==RidgeWatch.All) &&
+                    System.Threading.Volatile.Read(ref previous!.lenses[0]) is Perspective priorFull &&
+                    System.Threading.Volatile.Read(ref priorFull.Opened)?.Selection.FromFullPages==true;
+                ulong[]? moves=null;
                 var priorReview=patch ? previous!.review : null;
                 review=priorReview??new Review[pages.Length];
                 List<Unit>? builders=null;
@@ -2324,6 +2332,7 @@ namespace Crossing
                     // run their normal ordered construction and checks.
                     ulong simple=delta.Written&owners&priorMask.Owners&
                         ~(priorMask.Aggregate|priorMask.Nested|priorMask.Dependent);
+                    ulong moved=0;
                     var mask=new Review { Visible=visible, Owners=owners,
                         Dependent=priorMask.Dependent&visible&~normalize };
                     while(pending!=0)
@@ -2434,6 +2443,7 @@ namespace Crossing
                         if(presentationOnly || occupant.Source==null || !actor.Source.SamePublic(occupant.Source))
                             delta.Public|=bit;
                         if(actor.Source!=occupant.Source) delta.Private|=bit;
+                        if(certify && presentationOnly && actor.Source.MovedOnly(occupant.Source)) moved|=bit;
                         edits.Put(k,actor.Source);
 #if CROSSING_CHECKS
                         if(prior.Source!=null && actor.Source!=prior.Source && actor.Source.SharesBody(prior.Source))
@@ -2442,6 +2452,7 @@ namespace Crossing
                         if(prior.Source==null || !actor.Source.SharesPrivate(prior.Source)) privateRows++;
 #endif
                     }
+                    if(moved!=0) (moves??=new ulong[pages.Length])[p]=moved;
                     int writtenRows=edits.Finish();
                     work.PageBytes+=(long)writtenRows*ActorBytes;
                     if(edits.Rebuilt) work.ActorPages++;
@@ -2512,7 +2523,9 @@ namespace Crossing
                 {
                     var cost=costs[0]??=new SurveyCost();
                     var survey=new MapSight(null,default,cost:cost);
-                    lenses[0]=new Perspective(game,this,RidgeWatch.All,survey,previous,deltas,null);
+                    var lens=new Perspective(game,this,RidgeWatch.All,survey,previous,deltas,null);
+                    if(lens.SameMembership && ledgers[0].Grid.Matches(default)) lens.Moves=moves;
+                    lenses[0]=lens;
                 }
                 var shared=workspace.Joined;
                 work.SightScratchBytes=(long)shared.Length*sizeof(uint);
@@ -2613,13 +2626,14 @@ namespace Crossing
                         }
                         ready=Project(lens,pov,rows,positions,out int stamped,out long probes);
                         lens.Prior=null;
+                        lens.Changed=null;
                         lock(accounting)
                         {
                             work.Reports++;
                             work.ForeignRows+=stamped;
                             work.PriorLookups+=probes;
                             if(lens.Dense) work.Dense++;
-                            work.SelectionVisits+=size+ready.Selection.CarriedRows;
+                            work.SelectionVisits+=size-ready.Selection.DirectMoves+ready.Selection.CarriedRows;
                             work.SelectionPages+=ready.Selection.RebuiltPages;
                             if(ready.Selection.RebuiltPages!=0) work.ReusedSelections+=ready.Selection.RentedPages;
                             work.PageBytes+=ready.Selection.CopiedBytes;
@@ -2701,9 +2715,17 @@ namespace Crossing
                 if(contacts==null ? !all : dst!=lens.Updates)
                     throw new InvalidOperationException("Inconsistent perspective membership.");
                 var report=ledgers[seat].Open(clock,all);
+                // Transfer the mask exactly once under the lens lock. A
+                // failing attempt may have added ordinary edits to it. A
+                // retry instead compares the original, untouched dirty set.
+                var moves=lens.Moves;
+                lens.Moves=null;
                 var selection=contacts==null
-                    ? new DuelView.ContactRows(lens.Prior,pages,lens.Count,lens.SameMembership,lens.Changed,lens.Updates)
+                    ? new DuelView.ContactRows(lens.Prior,pages,lens.Count,lens.SameMembership,lens.Changed,lens.Updates,moves)
                     : new DuelView.ContactRows(contacts,dst);
+#if CROSSING_CHECKS
+                if(moves!=null && RejectMovement) throw new InvalidOperationException("Interrupted Full handoff.");
+#endif
                 report.Select(selection);
                 if(contacts!=null) report.RedactTargets(true,lens.SameMembership ? lens.Prior : null);
                 lens.Ground.Apply(report,clock);

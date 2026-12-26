@@ -66,7 +66,7 @@ namespace Crossing
             Hull kind=Hull.Heavy, Side side=default, bool worldScale=false,RidgeScaleSnapshot? snapshot=null)
         {
             if(!Stroke.Prepare(contact,flight,swaps,delta,previous,current,id,rig,lintelStride,
-                kind,side,worldScale,snapshot,out var step)) return;
+                kind,side,worldScale,snapshot,default,out var step)) return;
             step.Solve();
             step.Apply(dt,ref contact,ref flight,ref swaps);
         }
@@ -86,7 +86,7 @@ namespace Crossing
 
             internal static bool Prepare(Vector4 contact,Vector4 flight,int swaps,Vector3 delta,
                 float previous,float current,int id,Rig rig,float lintelStride,Hull kind,Side side,
-                bool worldScale,RidgeScaleSnapshot? snapshot,out Stroke stroke)
+                bool worldScale,RidgeScaleSnapshot? snapshot,in RidgeWalkerFit ground,out Stroke stroke)
             {
                 stroke=default;
                 // The existing contact has fully settled. An idle row cannot
@@ -94,7 +94,9 @@ namespace Crossing
                 if(previous==current && delta.x==0 && delta.y==0 && delta.z==0 && Mathf.Abs(contact.w)<=1)
                     return false;
                 bool small=rig==Rig.Lintel;
-                var frame=small || rig==Rig.Carrier
+                // Moving land walkers just resolved this exact fit for
+                // their tread survey. Turns in place and riders did not.
+                var frame=ground.Scaled ? ground : small || rig==Rig.Carrier
                     ? RidgeWalkerFit.For(small ? Side.FarShore : Side.Custodians,Hull.Lead,worldScale,snapshot)
                     : RidgeWalkerFit.For(side,worldScale ? kind : rig==Rig.Heavy ? Hull.Heavy : Hull.Worker,worldScale,snapshot);
                 float yaw=Mathf.DeltaAngle(previous,current)*Mathf.Deg2Rad;
@@ -216,18 +218,39 @@ namespace Crossing
         // camera, scene, fitting or pose reference, even during cancellation.
         internal static RidgeMotion ForField() => new() { fieldJobs=true };
         private bool fieldJobs,disposed;
-        private NativeArray<Stroke> strokes;
-        private int queued;
-        private JobHandle pending;
-        private bool scheduled;
+        // Unity's safety handle covers a whole allocation. Give the worker
+        // and the owner disjoint arrays, never two slices of a live writer.
+        private struct StrokePage
+        {
+            internal NativeArray<Stroke> Work;
+            internal JobHandle Reader;
+            internal bool Scheduled;
+
+            internal void Join()
+            {
+                if(!Scheduled) return;
+                Reader.Complete();
+                Scheduled=false;
+                Reader=default;
+            }
+
+            internal void Release()
+            {
+                Join();
+                if(Work.IsCreated) Work.Dispose();
+            }
+        }
+
+        private StrokePage first,second;
+        private int queued,split,reserved;
         // Match the projection work partition. A single batch cannot run
         // in parallel, so small scenes retain the same direct solver.
         internal const int StrokeBatch=128;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
         internal int ScheduledStrokes { get; private set; }
         internal int BurstStrokes { get; private set; }
-        internal bool HasStrokes => strokes.IsCreated;
-        internal bool Working => scheduled;
+        internal bool HasStrokes => first.Work.IsCreated || second.Work.IsCreated;
+        internal bool Working => first.Scheduled || second.Scheduled;
 #endif
 #if UNITY_EDITOR
         internal bool WithoutWorkers;
@@ -263,48 +286,75 @@ namespace Crossing
             return JobsUtility.JobWorkerCount>0;
         }
 
-        private void Join()
+        private void Schedule(ref StrokePage page,int length)
         {
-            if(!scheduled) return;
-            pending.Complete();
-            scheduled=false;
-            pending=default;
+            page.Reader=new SolveStrokes { Work=page.Work,Wide=RidgeArithmetic.WideExpressions }.Schedule(length,StrokeBatch);
+            page.Scheduled=true;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            ScheduledStrokes+=length;
+#endif
+#if UNITY_EDITOR
+            AfterSchedule?.Invoke();
+#endif
         }
 
         private void Queue(in Stroke stroke)
         {
-            if(queued==0 && (!strokes.IsCreated || strokes.Length<rows.Length))
+            if(queued==0 && reserved<rows.Length)
             {
-                if(strokes.IsCreated) strokes.Dispose();
-                strokes=new NativeArray<Stroke>(rows.Length,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
+                first.Release();
+                second.Release();
+                // Keep the same total capacity as the motion rows. Split
+                // only when each half can feed at least two worker batches.
+                reserved=rows.Length;
+                split=reserved/(2*StrokeBatch)*StrokeBatch;
+                if(split<2*StrokeBatch) split=reserved;
+                first.Work=new NativeArray<Stroke>(split,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
             }
-            strokes[queued++]=stroke;
+            if(queued<split) first.Work[queued]=stroke;
+            else
+            {
+                if(queued==split)
+                {
+                    // The first half has no further owner writes. Launch it
+                    // now, while the remaining poses still need preparation.
+                    Schedule(ref first,split);
+                    JobHandle.ScheduleBatchedJobs();
+                    if(!second.Work.IsCreated)
+                        second.Work=new NativeArray<Stroke>(reserved-split,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
+                }
+                second.Work[queued-split]=stroke;
+            }
+            queued++;
         }
 
         private void FinishStrokes(float dt)
         {
             if(queued==0) return;
-            bool parallel=queued>=2*StrokeBatch;
-            if(parallel)
+            int head=Math.Min(queued,split),tail=queued-head;
+            if(tail==0)
             {
-                pending=new SolveStrokes { Work=strokes,Wide=RidgeArithmetic.WideExpressions }.Schedule(queued,StrokeBatch);
-                scheduled=true;
-                try
-                {
-#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-                    ScheduledStrokes=queued;
-#endif
-#if UNITY_EDITOR
-                    AfterSchedule?.Invoke();
-#endif
-                }
-                finally { Join(); }
+                if(head>=2*StrokeBatch) Schedule(ref first,head);
             }
-            // Publish each complete stance to its original row in input
-            // order. A sparse pass has too few active steps to dispatch.
-            for(int i=0;i<queued;i++)
+            else if(tail>=2*StrokeBatch)
             {
-                var stroke=strokes[i];
+                Schedule(ref second,tail);
+                JobHandle.ScheduleBatchedJobs();
+            }
+            Publish(ref first,head,dt);
+            if(tail!=0) Publish(ref second,tail,dt);
+            queued=0;
+        }
+
+        private void Publish(ref StrokePage page,int length,float dt)
+        {
+            bool parallel=page.Scheduled;
+            page.Join();
+            // Publish each complete stance to its original row in input
+            // order. The second page can finish while the first commits.
+            for(int i=0;i<length;i++)
+            {
+                var stroke=page.Work[i];
                 if(!parallel) stroke.Solve();
                 else if(stroke.Completed==0) throw new InvalidOperationException("Unfinished motion stroke.");
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
@@ -313,7 +363,6 @@ namespace Crossing
                 ref var pose=ref rows[stroke.Row].Pose;
                 stroke.Apply(dt,ref pose.ContactPlane,ref pose.Flight,ref pose.Transfers);
             }
-            queued=0;
         }
 
         public void Dispose()
@@ -434,7 +483,8 @@ namespace Crossing
                     Height = RidgeField.Height(view,unit), Radius = RidgeField.Radius(view,unit)
                 };
                 if(unit.Kind==Hull.Ferry) Ferry(view,unit,ref Pose,facing,0,true);
-                if (Walker(unit)) Pose.Incline = Incline(view.Layout,point,Pose.Faction,unit.Kind);
+                if (Walker(unit)) Pose.Incline = Incline(view.Layout,point,
+                    RidgeWalkerFit.For(Pose.Faction,unit.Kind,true,view.Layout.Scale).PlantRadius);
             }
 
             public void Push(int tick,Contact unit,Vector3 point,bool held,Span<Observation> samples)
@@ -724,8 +774,9 @@ namespace Crossing
             latest = null;
             session++;
             clock = 0;
-            Join();
-            if(strokes.IsCreated) strokes.Dispose();
+            try { first.Release(); }
+            finally { second.Release(); }
+            reserved=split=0;
             Array.Clear(leads,0,leads.Length);
         }
 
@@ -896,9 +947,9 @@ namespace Crossing
             return new Vector3(-east,1,-north);
         }
 
-        private static Quaternion Incline(RidgeMap map,Vector3 point,Side side,Hull kind)
+        private static Quaternion Incline(RidgeMap map,Vector3 point,float reach)
         {
-            Vector3 normal = Grade(map,point,RidgeWalkerFit.For(side,kind,true,map.Scale).PlantRadius);
+            Vector3 normal = Grade(map,point,reach);
             return normal.x==0 && normal.z==0 ? default : Quaternion.FromToRotation(Vector3.up,normal);
         }
 
@@ -909,7 +960,7 @@ namespace Crossing
         // Drive ground and deck feet with one integrator. Only movement
         // relative to the current surface contributes to signed travel.
         private void AnimateWalker(bool workers,int row,ref Pose pose,int id,bool worldScale,Vector3 delta,
-            float previous,bool moving,float dt,float lintelStride,RidgeScaleSnapshot scale)
+            float previous,bool moving,float dt,float lintelStride,RidgeScaleSnapshot scale,in RidgeWalkerFit ground)
         {
             if (moving)
             {
@@ -931,7 +982,7 @@ namespace Crossing
                 Rig rig=pose.Kind==Hull.Lead ? (pose.Faction==Side.FarShore ? Rig.Lintel : Rig.Carrier) :
                     RidgeCompany.Armoured(pose.Kind,pose.Faction) ? Rig.Heavy : Rig.Light;
                 if(!Stroke.Prepare(pose.ContactPlane,pose.Flight,pose.Transfers,delta,previous,pose.Heading,
-                    id,rig,lintelStride,pose.Kind,pose.Faction,worldScale,scale,out var step)) return;
+                    id,rig,lintelStride,pose.Kind,pose.Faction,worldScale,scale,ground,out var step)) return;
                 if(workers)
                 {
                     step.Row=row;
@@ -1054,16 +1105,18 @@ namespace Crossing
                 // Stopped actors retain the sampled height. Advance the feet
                 // along the physical incline, not its shorter plan projection.
                 p.y = moving ? Surface(valley,p,unit.Kind) : pose.Position.y;
+                var ground=default(RidgeWalkerFit);
                 if (moving && Walker(unit))
                 {
-                    pose.Incline = Incline(view.Layout,p,pose.Faction,unit.Kind);
+                    ground=RidgeWalkerFit.For(pose.Faction,unit.Kind,true,view.Layout.Scale);
+                    pose.Incline = Incline(view.Layout,p,ground.PlantRadius);
                     if (pose.Incline.w!=0)
                     {
                         delta = Quaternion.Inverse(pose.Incline)*(p-pose.Position);
                         delta.y = 0;
                     }
                 }
-                AnimateWalker(workers,row,ref pose,unit.Id,unit.WorldScale,delta,previous,moving,dt,lintelStride,view.Layout.Scale);
+                AnimateWalker(workers,row,ref pose,unit.Id,unit.WorldScale,delta,previous,moving,dt,lintelStride,view.Layout.Scale,ground);
                 pose.Position = p;
             }
             for(int i=fieldCount;i<count;i++)
@@ -1077,7 +1130,7 @@ namespace Crossing
                 float previous=pose.Heading;
                 pose.Facing=0;
                 Turn(ref pose,dt);
-                AnimateWalker(workers,row,ref pose,track.Key.Id,true,delta,previous,delta.sqrMagnitude>1e-12f,dt,lintelStride,view.Layout.Scale);
+                AnimateWalker(workers,row,ref pose,track.Key.Id,true,delta,previous,delta.sqrMagnitude>1e-12f,dt,lintelStride,view.Layout.Scale,default);
                 pose.Position=p;
             }
             FinishStrokes(dt);

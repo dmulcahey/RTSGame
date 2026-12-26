@@ -15,13 +15,14 @@ namespace Crossing.Editor
         // Staged camera controls intercept only the final Unity call, as
         // RidgeCompanyTests does. A lensless direct fitting supplies the
         // independent native group, socket, material and transform reference.
-        private sealed class TrayScene : IDisposable
+        internal sealed class TrayScene : IDisposable
         {
             internal readonly GameObject Owner=new("Instanced worker checks");
             internal readonly Camera Lens,Mirror;
             internal readonly RidgeRoles Roles;
             internal readonly List<(RenderParams Draw,Mesh Mesh,RidgeRoles.CollectorTransform Pose,float History,int Width)> Commands=new();
             private readonly RidgeMotion.ReportGroups groups=new();
+            internal RidgePresentationFrame Frame => groups.Frame;
             private readonly int clock=Shader.PropertyToID("_FieldTime");
             private readonly float saved;
             private ulong sequence;
@@ -61,7 +62,7 @@ namespace Crossing.Editor
                     for (int i=n;i<history.Length;i++) Assert.AreEqual(0,history[i],"Stale motion tail");
             }
 
-            internal void Begin(DuelView view)
+            internal void Begin(DuelView view,bool direct=false)
             {
                 Commands.Clear();
                 groups.Clear();
@@ -70,15 +71,19 @@ namespace Crossing.Editor
                 Shader.SetGlobalFloat(clock,now);
                 groups.Frame=new RidgePresentationFrame(view,++sequence,1,now,0);
                 Roles.CollectorDisplayFrame=(int)sequence;
-                Roles.Begin(view,groups,Lens,Mirror);
+                Roles.Begin(view,groups,direct ? null : Lens,direct ? null : Mirror);
             }
 
             public void Dispose()
             {
                 Shader.SetGlobalFloat(clock,saved);
                 Roles.Dispose();
-                Object.DestroyImmediate(Lens.targetTexture);
-                Object.DestroyImmediate(Mirror.targetTexture);
+                var primary=Lens.targetTexture;
+                var reflection=Mirror.targetTexture;
+                Lens.targetTexture=null;
+                Mirror.targetTexture=null;
+                Object.DestroyImmediate(primary);
+                Object.DestroyImmediate(reflection);
                 Object.DestroyImmediate(Owner);
             }
         }
@@ -287,6 +292,123 @@ namespace Crossing.Editor
             Assert.AreEqual(1,roles.CollectorCount);
             Assert.IsFalse(roles.SupplySocket(privateView,hidden).HasValue);
             Assert.IsFalse(roles.Handoff(privateView,hidden,Vector3.up,false,2,Quaternion.identity));
+        }
+
+        [Test]
+        public void CollectorJobsJoinBeforeEitherLens()
+        {
+            // Staged at both sides of the shared chassis limit. A full
+            // immediate pass is the independent reference for both lenses.
+            using var scene=new TrayScene();
+            var roles=scene.Roles;
+            // Keep the shared single-tray fixture unchanged. These active
+            // offscreen lenses must carry independent body projections.
+            scene.Mirror.transform.position+=.5f*Vector3.right;
+            scene.Lens.gameObject.SetActive(true);
+            scene.Mirror.gameObject.SetActive(true);
+            Assert.IsTrue(scene.Lens.isActiveAndEnabled && scene.Mirror.isActiveAndEnabled);
+            Assert.AreNotSame(scene.Lens,scene.Mirror);
+            Assert.AreNotSame(scene.Lens.targetTexture,scene.Mirror.targetTexture);
+            Assert.IsFalse(scene.Lens.worldToCameraMatrix.Equals(scene.Mirror.worldToCameraMatrix));
+            int count=RidgeCapacity.Render.Walkers;
+            void CheckLenses()
+            {
+                int primary=0,reflection=0;
+                foreach (var c in scene.Commands)
+                {
+                    if (ReferenceEquals(c.Draw.camera,scene.Lens)) primary++;
+                    if (ReferenceEquals(c.Draw.camera,scene.Mirror)) reflection++;
+                }
+                Assert.AreEqual(count,primary);
+                Assert.AreEqual(count,reflection);
+            }
+            var units=new Contact[count];
+            for (int i=0;i<count;i++)
+                units[i]=new Contact { Id=i+1,Seat=i%2,Health=1,Maximum=1,WorldScale=true,
+                    Kind=Hull.Worker,Sighting=i+1 };
+            var roster=RidgeRoster.Pair(Side.Custodians,Side.FarShore,false);
+            var view=DuelView.EditorAudience(roster,0,units);
+            var expected=new Vector4[count];
+            using var company=new RidgeCompany((_,_,_)=>{},false);
+            using var audited=new RidgeCompany((_,_,_)=>{});
+            bool jobs=Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerCount>0 && count>=2*RidgeMotion.StrokeBatch;
+            void Collect(RidgeCompany target,bool reversed=false,bool wrong=false)
+            {
+                scene.Begin(view);
+                target.InspectionFrame=(int)scene.Frame.Sequence;
+                target.Begin(scene.Lens,scene.Mirror,scene.Frame);
+                using var scope=roles.StageTrays(target);
+                for (int j=0;j<count;j++)
+                {
+                    int i=reversed ? count-1-j : j;
+                    var unit=view.Units[i];
+                    var key=new RidgeActorKey(view,unit);
+                    var position=new Vector3(i%11*.01f,0,i%3*.01f);
+                    var rotation=Quaternion.Euler(0,i%359,0);
+                    float travel=i*.037f,weight=(i%5)*.25f;
+                    var deck=roles.Add(unit,key.Faction,position,rotation,travel,weight);
+                    if (roles.ImmediateTrays) expected[i]=deck;
+                    if (wrong && j==count-1) key=new RidgeActorKey(key.Id,key.Seat,key.Faction,key.Kind,key.Sighting+1);
+                    target.Add(key,position,rotation,travel,weight,deck,false,
+                        worldScale:true,snapshot:view.Layout.Scale);
+                }
+            }
+            roles.ImmediateTrays=true;
+            Collect(company);
+            company.Draw();
+            roles.Draw();
+            var commands=scene.Commands.ToArray();
+            Assert.AreEqual(2*count,commands.Length);
+            CheckLenses();
+            roles.ImmediateTrays=false;
+            Collect(company);
+            if (jobs) Assert.Throws<InvalidOperationException>(()=>roles.Draw(),"Published a pending tray.");
+            company.Draw();
+            roles.Draw();
+            Assert.AreEqual(jobs ? count : 0,roles.ScheduledTrays,"Missing scheduled tray poses.");
+            Assert.AreEqual(roles.ScheduledTrays,roles.PreparedTrays);
+            CheckLenses();
+            Assert.AreEqual(0,roles.VerifiedTrays,"Direct reference masked production output.");
+            Assert.AreEqual(commands.Length,scene.Commands.Count);
+            for (int i=0;i<count;i++)
+                if (!company.PresentedDeck(i).Equals(expected[i])) Assert.Fail($"Incorrect chassis deck {i}.");
+            for (int i=0;i<commands.Length;i++)
+            {
+                var actual=scene.Commands[i];
+                var prior=commands[i];
+                if (!ReferenceEquals(prior.Mesh,actual.Mesh) || !ReferenceEquals(prior.Draw.camera,actual.Draw.camera) ||
+                    !prior.Pose.objectToWorld.Equals(actual.Pose.objectToWorld) ||
+                    !prior.Pose.objectToWorld.Equals(actual.Pose.prevObjectToWorld))
+                    Assert.Fail($"Changed tray or history at {i}.");
+            }
+            Debug.Log($"Collector jobs scheduled={roles.ScheduledTrays} joined={roles.PreparedTrays} offThread={roles.WorkerTrays} slots={count}");
+            if (!jobs) return;
+            scene.Begin(view);
+            company.Begin(scene.Lens,scene.Mirror,scene.Frame);
+            Assert.IsTrue(roles.CanRetain && company.TryRetain(count));
+            company.Draw();
+            roles.Draw(true);
+            CheckLenses();
+            Assert.AreEqual(commands.Length,scene.Commands.Count);
+
+            // Reject a changed key even with an identical slot count. Drain
+            // both independent readers on an interrupted projection, then
+            // verify reordered rows with the real dirty-range auditor active.
+            Collect(company,wrong:true);
+            Assert.Throws<InvalidOperationException>(()=>company.Draw());
+            Collect(audited);
+            audited.BeforeMirrorSchedule=()=>throw new InvalidOperationException("Interrupted projection");
+            Assert.Throws<InvalidOperationException>(()=>audited.Draw());
+            audited.BeforeMirrorSchedule=null;
+            Collect(audited,true);
+            audited.Draw();
+            roles.Draw();
+            Assert.AreEqual(count,roles.VerifiedTrays);
+            CheckLenses();
+            for (int i=0;i<count;i++)
+                if (!audited.PresentedDeck(i).Equals(expected[count-1-i]))
+                    Assert.Fail($"Reordered tray leaked a stale deck at {i}.");
+            Debug.Log($"Collector jobs byte-confirmed={roles.VerifiedTrays}");
         }
 
         [Test]

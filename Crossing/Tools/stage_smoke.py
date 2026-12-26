@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 import feature_evidence
+import player_native
 import toolchain
 from unity_log import check_shutdown
 from watch_graphics import MODES
@@ -27,22 +28,20 @@ def built(log):
     return rows[0]
 
 
-def dependencies(helper, plugin):
+def dependencies(helper, plugin, bindings):
     require(helper.is_file() and not helper.is_symlink() and os.access(helper, os.X_OK), "Missing executable helper")
-    exports = set(toolchain.run("/usr/bin/nm", "-gjU", plugin).splitlines())
-    missing = [name for name in release.BINDINGS if "_"+name not in exports]
-    require(not missing, f"Broken packaged bindings {missing}")
+    bindings.check_exports(plugin)
 
 
-def controls(data, scratch):
+def controls(data, scratch, bindings):
     # Reject an absent helper and an actual Mach-O without the plugin exports.
     # Do not mutate, re-sign or launch a damaged application.
     host, plugin = data / release.HOST, data / release.PLUGIN
-    dependencies(host, plugin)
+    dependencies(host, plugin, bindings)
     for helper, bundle, cause in ((scratch / "missing", plugin, "Missing executable helper"),
                                   (host, data / release.PLAYER, "CrossingServerSpawn")):
         try:
-            dependencies(helper, bundle)
+            dependencies(helper, bundle, bindings)
         except ValueError as error:
             if cause not in str(error):
                 raise
@@ -77,13 +76,14 @@ def exercise(out, expected, wait):
     data = app / "Contents"
     tools = toolchain.resolve("sign")["paths"]
     def verify():
-        actual = release.package_receipt(*release.inspect(app, tools))
+        actual = release.package_receipt(*release.inspect(app, tools, bindings=bindings))
         release.match(actual, expected, "Signed Stage")
     with isolation.slot("player", wait=wait, project=ROOT), \
             tempfile.TemporaryDirectory(prefix="crossing-stage-", dir="/private/tmp") as tmp:
         root = release.private(Path(tmp))
+        bindings = player_native.Bindings(ROOT / "Crossing")
         verify()
-        controls(data, root)
+        controls(data, root, bindings)
         # Refuse pre-smoke builds before running their unrelated batch entry point.
         metadata = data / "Resources/Data/il2cpp_data/Metadata/global-metadata.dat"
         require(b"\0StageMatch\0" in metadata.read_bytes(), "Rebuild Stage with the smoke entry point")

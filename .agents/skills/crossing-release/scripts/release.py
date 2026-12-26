@@ -35,16 +35,14 @@ BOOT = "Resources/Data/boot.config"
 SETTINGS = {"gfx-enable-gfx-jobs": "1", "gfx-enable-native-gfx-jobs": "1", "gfx-threading-mode": "4",
             "wait-for-native-debugger": "0", "hdr-display-enabled": "1"}
 MODULES = ("Assembly-CSharp.dll", "Crossing.Core.dll", "Crossing.Link.dll", "Crossing.PlantCommands.dll")
-BINDINGS = ("CrossingPrivateOpen", "CrossingServerSpawn", "CrossingServerWait", "CrossingServerRead",
-            "CrossingServerWrite", "CrossingServerClose")
 REQUIRED = ("OpenLibrary", "RidgeFabrication", "RecordedMatch", "RidgeScale", "RidgeCapacity",
             "DirectiveCodec", "RidgeGangway")
-GPU_PROBES = ("CrossingGpuEvent", "CrossingGpuRead", "CrossingGpuReserve")
+GPU_PROBES = player_native.GPU_PROBES
 PRIVATE = ("RidgeReview HarborProof OperationProof RouteProof PairProof SoloProof DiagnosticPacket "
            "WatchProof Rehearsal PlayerArchive ProbeHistory MatchLibraryProof ScenarioCommand "
            "Atlas12Scale Atlas12Capture Atlas12Boarding Atlas12Stops ProofStage RidgeScaleProof "
            "WatchDigest WatchStop ReplayFrames RidgeWatchWorkload ReplaySequence CheckStopAudiences "
-           "WatchMetal ScaleSession StopFingerprint").split()
+           "WatchMetal ScaleSession StopFingerprint").split() + list(player_native.WATCH_PROBES)
 
 
 def private(path):
@@ -167,11 +165,11 @@ def signature(app, tools):
     return hashes[0]
 
 
-def player_markers(native, metadata):
+def player_markers(native, metadata, bindings):
     # Unity 6000.7 GlobalMetadataFileInternals.h, v112. Read identifiers, never user-facing literals.
     blob = metadata.read_bytes()
     header = 8 + 45 * 12  # magic, version, then 45 (offset, size, count) sections
-    require(len(blob) >= header and struct.unpack_from("<I", blob, 4)[0] == 112,
+    require(len(blob) >= header and struct.unpack_from("<II", blob) == (0xFAB11BAF, 112),
             "Unsupported IL2CPP metadata header")
     sections = list(struct.iter_unpack("<III", blob[8:header]))
     end = header
@@ -181,21 +179,21 @@ def player_markers(native, metadata):
     start, size, count = sections[2]
     require(size and count and blob[start + size - 1] == 0, "Invalid IL2CPP identifiers")
     names = set(blob[start:start + size].split(b"\0"))
-    for marker in (*MODULES, *BINDINGS, *REQUIRED):
+    for marker in (*MODULES, *bindings.ordinary, *REQUIRED):
         require(marker.encode() in names, f"Missing {marker} in IL2CPP metadata")
     for marker in (*PRIVATE, *GPU_PROBES):
         require(marker.encode() not in names, f"Private overlay {marker} in IL2CPP metadata")
 
     # The stripped GameAssembly still names each generated module and native binding.
-    # GpuClock.cs imports these probes only in diagnostics. The plugin exports them in both builds.
+    # Private GPU entry points may be exported by the plug-in but never imported here.
     code = native.read_bytes()
-    for marker in (*MODULES, *BINDINGS):
+    for marker in (*MODULES, *bindings.ordinary):
         require(b"\0" + marker.encode() + b"\0" in code, f"Missing {marker} in GameAssembly")
-    for marker in GPU_PROBES:
+    for marker in player_native.PRIVATE_BINDINGS:
         require(marker.encode() + b"\0" not in code, f"Private overlay {marker} in GameAssembly")
 
 
-def inspect(app, tools):
+def inspect(app, tools, *, bindings=None):
     data = app / "Contents"
     files = inventory(app)
     info = plistlib.loads((data / "Info.plist").read_bytes())
@@ -214,7 +212,10 @@ def inspect(app, tools):
             kind = "dynamically linked shared library"
         require(os.access(path, os.X_OK) and toolchain.run(tools["file"], "-b", path) ==
                 f"Mach-O 64-bit {kind} arm64", f"Wrong native binary {key}")
-    player_markers(native, metadata)
+    if bindings is None:
+        bindings = player_native.Bindings()
+    bindings.check_exports(data / PLUGIN)
+    player_markers(native, metadata, bindings)
     return files, signature(app, tools)
 
 
@@ -227,7 +228,7 @@ def signed(root, peer):
     require(stage.resolve() != source.resolve(), "Need an independent signed copy")
     tools = toolchain.resolve("sign")["paths"]
     expected = inventory(source)
-    actual, code = inspect(stage, tools)
+    actual, code = inspect(stage, tools, bindings=player_native.Bindings(project))
     match(actual, expected, "Signed stage")
     require(code == signature(source, tools), "Different copied signature")
     # Re-sign independent copies, since the ad hoc signatures change the build bytes.
@@ -318,7 +319,7 @@ def exercise(root, helper, checks):
     report = {"checks": checks, "helper": helper, "passed": []}
     with isolation.slot("native", wait=300, project=project.parent):
         tools = toolchain.resolve("sign")["paths"]
-        files, report["cdhash"] = inspect(app, tools)
+        files, report["cdhash"] = inspect(app, tools, bindings=player_native.Bindings(project))
         require(files["Contents/" + HOST][2] == helper, "Wrong signed helper")
         evidence = Path(tempfile.mkdtemp(dir=root, prefix="helper-"))
         print(f"Private helper evidence: {evidence}", file=sys.stderr)

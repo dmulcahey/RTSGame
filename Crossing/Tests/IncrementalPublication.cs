@@ -257,6 +257,18 @@ namespace Crossing
             throw new Exception("Private reuse skipped idle boarding validation");
         }
 
+        // Deliberate motion without a tick, including adjacent changed
+        // and redacted ranks in the same leased page.
+        internal void StagePublicationFacing(params int[] ids)
+        {
+            using var edit=new Scenario.Edit(this);
+            foreach(int id in ids)
+            {
+                var actor=Find(id)!;
+                actor.FaceX=actor.FaceX==0 ? 1 : -actor.FaceX;
+            }
+        }
+
         internal void StageFiringTarget(int id,int target)
         {
             using var edit=new Scenario.Edit(this);
@@ -592,6 +604,59 @@ namespace Crossing
                 SeatPacket(restored.View(1)).SequenceEqual(SeatPacket(game.WatchReport(1))),
                 "Full target recovery changed a retired reader or a private report");
             Console.WriteLine($"Full blocks={first.Selection.BorrowedPages} overlayBytes={bytes} retained={digest}");
+
+            // The raw page has a stale reference beside a trusted motion.
+            // Subsequent moves of the stale row must retain its redaction
+            // while replacing its pose. Never widen private disclosure.
+            int peer=latest.Contacts[^2].Id,other=latest.Contacts[^3].Id;
+            game.StagePublicationFacing(peer,tail);
+            game.StageFiringTarget(peer,int.MaxValue);
+            var altered=publish(RidgeWatch.All);
+            var a=Read(altered);
+            Require(a.Selection.DirectMoves==1 && altered.Workload.SelectionVisits==1 &&
+                a.ReportedContact(peer)!.FiringAt<0 && a.Selection.ChangesFrom(latest.Selection).Affected==2,
+                "Changed firing ID was delivered as an ordinary move");
+            game.StagePublicationFacing(peer,tail);
+            var shifted=publish(RidgeWatch.All);
+            var b=Read(shifted);
+            var sealedPeer=b.ReportedContact(peer)!;
+            Require(b.Selection.DirectMoves==1 && shifted.Workload.SelectionVisits==1 &&
+                sealedPeer.FiringAt<0 && sealedPeer.FaceX!=a.ReportedContact(peer)!.FaceX &&
+                b.Selection.ChangesFrom(a.Selection).Affected==2,
+                "A prior Full redaction escaped on a later move");
+            // Reject after the change mask has acquired ordinary edits.
+            // A retry must recompute the stale shot, not trust that mask.
+            game.StagePublicationFacing(other,tail);
+            game.StageFiringTarget(tail,int.MaxValue);
+            var retry=publish(RidgeWatch.All);
+            bool failed=false;
+            Duel.WorldGeneration.RejectMovement=true;
+            try { retry.View(RidgeWatch.All); }
+            catch(InvalidOperationException e) when(e.Message=="Interrupted Full handoff.") { failed=true; }
+            finally { Duel.WorldGeneration.RejectMovement=false; }
+            Require(failed && retry.Materialized==0 && retry.Workload.Reports==0,
+                "Rejected Full motion committed a report");
+            var c=Read(retry);
+            Require(c.Selection.DirectMoves==0 && retry.Workload.SelectionVisits==2+c.Selection.CarriedRows &&
+                c.ReportedContact(tail)!.FiringAt<0 && c.ReportedContact(peer)==sealedPeer &&
+                c.Selection.ChangesFrom(b.Selection).Affected==2 && retry.Materialized==1 &&
+                SeatPacket(retry.View(1)).SequenceEqual(SeatPacket(game.WatchReport(1))),
+                "Failed Full publication contaminated retry or another viewer");
+            // All rows dirty. The implicit dense change set still needs
+            // both stale references, and must preserve previously held cuts.
+            game.StagePublicationFacing(c.Units.Select(x=>x.Id).ToArray());
+            var dense=publish(RidgeWatch.All);
+            var d=Read(dense);
+            Require(d.Selection.DirectMoves>0 && dense.Workload.Dense==1 &&
+                dense.Workload.SelectionVisits+d.Selection.DirectMoves==d.Contacts.Length &&
+                d.Selection.ChangesFrom(c.Selection).Affected==d.Contacts.Length &&
+                d.ReportedContact(tail)!.FiringAt<0 && d.ReportedContact(peer)!.FiringAt<0 &&
+                latest.ReportedContact(tail)!.FaceX!=c.ReportedContact(tail)!.FaceX &&
+                RidgeWatchWorkload.ObservationHash(first)==digest,
+                "Dense pose transfer bypassed an override or changed a held report");
+            Console.WriteLine($"Full moves mixed={a.Selection.DirectMoves} override={b.Selection.DirectMoves} "+
+                $"retry={c.Selection.DirectMoves} dense={d.Selection.DirectMoves} checked={dense.Workload.SelectionVisits} "+
+                $"total={d.Contacts.Length}");
         }
 
         // Deliberately invalid Full masks exercise the publication boundary,
@@ -610,7 +675,15 @@ namespace Crossing
                 catch(InvalidOperationException) { denied=true; }
                 Require(denied,"An invalid Full mask reached publication");
             }
-            var valid=new DuelView.ContactRows(basis,source,count,true,new[]{1UL<<(count-1)},1);
+            var mask=new[]{1UL<<(count-1)};
+            foreach(var bad in new[]{Array.Empty<ulong>(),new[]{1UL},mask})
+            {
+                bool denied=false;
+                try { _=new DuelView.ContactRows(basis,source,count,true,mask,1,bad); }
+                catch(InvalidOperationException) { denied=true; }
+                Require(denied,"An invalid or aliased motion mask reached publication");
+            }
+            var valid=new DuelView.ContactRows(basis,source,count,true,mask,1);
             source.Retire();
             Require(valid.ChangesFrom(basis).Affected==0 && valid[0]==basis[0] && valid[1]==basis[1],
                 "Valid tail mask or retained basis changed after rejection");
@@ -645,7 +718,8 @@ namespace Crossing
             var openingKeys=game.ExpectedAttachments();
             Require(start.Workload.AttachmentWrites==openingKeys.Length && SameAttachments(start,openingKeys),
                 "Cold publication omitted an attachment");
-            long contactWrites=0,borrowed=0,selectionBytes=0,scratchBytes=0;
+            long contactWrites=0,borrowed=0,selectionBytes=0,scratchBytes=0,direct=0;
+            var previous=first;
             var held=new (Duel.WorldGeneration World,byte[] Packet)[seats];
             for(int seat=0;seat<seats;seat++)
             {
@@ -657,6 +731,18 @@ namespace Crossing
                 Require(current.Tick==game.Tick && expected.Events.SequenceEqual(current.Events) &&
                     RidgeWatchWorkload.ObservationHash(expected)==RidgeWatchWorkload.ObservationHash(current),
                     "Full delivery changed tick, ordered events or observation");
+                int changed=0;
+                for(int i=0;i<current.Contacts.Length;i++)
+                {
+                    bool replaced=current.Contacts[i]!=previous.Contacts[i];
+                    Require(current.Selection.ChangedSince(previous.Selection,i)==replaced,
+                        "A Full movement omitted or invented a change");
+                    if(replaced) changed++;
+                }
+                Require(current.Selection.ChangesFrom(previous.Selection).Affected==changed &&
+                    current.WatchCounts==expected.WatchCounts,"Full movement tally or changed rank drift");
+                previous=current;
+                direct+=current.Selection.DirectMoves;
                 borrowed+=current.Selection.BorrowedPages;
                 selectionBytes+=current.Selection.CopiedBytes;
                 scratchBytes+=world.Workload.ScratchBytes;
@@ -695,7 +781,9 @@ namespace Crossing
                 "A recorded move rebuilt all stable public bodies or used an obsolete pose");
             Console.WriteLine($"attachment movement writes={contactWrites} shared={seats}");
             Console.WriteLine($"Full delivery visits={selected} borrowed={borrowed} copied={selectionBytes} scratch={scratchBytes}");
-            Console.WriteLine($"moving bodies={reusedBodies} sources={sources}");
+            Console.WriteLine($"moving bodies={reusedBodies} sources={sources} direct={direct}");
+            Require(direct>0 && selected+direct==sources,
+                "Motion delivery visited every sealed row or hid a changed rank");
             Require(reusedBodies>0 && reusedBodies<=sources,"No stable body reached a moving owner");
             Require(borrowed>0 && selectionBytes==0 && scratchBytes==0,
                 "Recorded movement staged or copied the complete Full selection");

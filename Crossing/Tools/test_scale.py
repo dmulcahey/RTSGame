@@ -493,11 +493,23 @@ class ScaleEdits(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'RidgeCandidates'):
                     limits.inspect(self.root, current)
         cells.write_text(bound)
-        # The tray roster and its two instanced columns have different
+        # The tray roster, numeric jobs and instanced columns have different
         # bounds. Losing the last row in any one must fail before import.
+        company = self.root / "Crossing/Assets/Client/RidgeCompany.cs"
+        full = company.read_text()
+        token = 'new RidgeRoles.TrayJobs(this,poses.Length,verify)'
+        self.assertEqual(full.count(token), 1)
+        company.write_text(full.replace(token, token.replace('poses.Length', 'poses.Length-1')))
+        with self.assertRaisesRegex(ValueError, 'RidgeCompany'):
+            limits.inspect(self.root, current)
+        company.write_text(full)
         trays = self.root / "Crossing/Assets/Client/RidgeCollectors.cs"
         full = trays.read_text()
         for token, short in (('if (i>=Limit)', 'if (i>=Limit-1)'),
+                             ('if (registered>=Count)', 'if (registered>=Count-1)'),
+                             ('Array.Resize(ref Instruments,Math.Min(Limit,', 'Array.Resize(ref Instruments,Math.Min(Limit-1,'),
+                             ('this.capacity=capacity;', 'this.capacity=capacity-1;'),
+                             ('work=new NativeArray<Work>(capacity,', 'work=new NativeArray<Work>(capacity-1,'),
                              ('Array.Resize(ref Rows,Math.Min(Limit,', 'Array.Resize(ref Rows,Math.Min(Limit-1,'),
                              ('poses=new CollectorTransform[RidgeCompany.PropertyRows(Limit)]',
                               'poses=new CollectorTransform[RidgeCompany.PropertyRows(Limit)-1]'),

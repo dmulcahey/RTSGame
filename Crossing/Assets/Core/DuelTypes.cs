@@ -567,6 +567,13 @@ namespace Crossing
             return new Contact(update,firing,Published|(picture.State&Projected)) { payload=this.payload };
         }
 
+        // A different stamp on the same frozen body proves a new pose,
+        // unchanged identity and readiness. The assignment carries the
+        // remaining target IDs, private facts and inspection pins.
+        internal bool MovedOnly(Contact? prior) =>
+            prior!=null && picture.Body==prior.picture.Body && picture.Stamp!=prior.picture.Stamp &&
+            picture.Firing==prior.picture.Firing && payload==prior.payload;
+
         internal bool SharesPresentation(Contact other) => picture.Shares(other.picture);
 #if CROSSING_CHECKS
         internal bool SharesBody(Contact other) => picture.Body==other.picture.Body;
@@ -1674,17 +1681,20 @@ namespace Crossing
             // match their source. Only exceptions need a word per page.
             // An exception can outlive a same-page edit to a different row.
             private readonly ulong[]? adjusted;
-            internal readonly int CarriedRows;
+            internal bool FromFullPages => adjusted!=null;
+            internal readonly int CarriedRows,DirectMoves;
 #if CROSSING_CHECKS
             internal readonly int BorrowedPages;
 #endif
             internal ContactRows(ContactRows? prior,ReportPages<Contact> source,int count,
-                bool sameMembership,ulong[]? masks,int updates) : base(count)
+                bool sameMembership,ulong[]? masks,int updates,ulong[]? ownedMoves=null) : base(count)
             {
                 Count=count;
                 basis=prior?.token;
                 bool sparse=updates!=count;
                 if(source.Length!=(count+Width-1)/Width || sameMembership && prior?.Count!=count ||
+                    ownedMoves!=null && (!sameMembership || prior?.adjusted==null || updates==0 ||
+                        ownedMoves.Length!=source.Length || ownedMoves==masks) ||
                     sparse && (!sameMembership || prior?.adjusted==null || (uint)updates>(uint)count ||
                         updates!=0 && masks?.Length!=source.Length))
                     throw new InvalidOperationException("Invalid Full selection basis.");
@@ -1705,7 +1715,10 @@ namespace Crossing
                 var output=new ReportPages<Contact>(source.Length,source);
                 var held=sparse ? prior!.adjusted! : System.Array.Empty<ulong>();
                 adjusted=held;
-                changes=new ulong[source.Length];
+                // The writer transferred exclusive ownership. Its proven
+                // movements seed the final change mask, including when
+                // every actor moved and the dirty set is implicit.
+                changes=ownedMoves??new ulong[source.Length];
                 bool sameIds=prior!=null && prior.Count==count;
                 var tally=prior?.counts ?? default;
                 int visits=0;
@@ -1717,16 +1730,39 @@ namespace Crossing
                     ulong dirty=sparse ? masks![page] : extent;
                     if(raw.Length!=size || (dirty&~extent)!=0)
                         throw new InvalidOperationException("Invalid Full selection page.");
+                    // The previous selection may have overridden a raw
+                    // firing, attack or repair target. Even a pure pose
+                    // change must reapply that edit, including target XY.
+                    ulong direct=changes[page];
+                    if(direct!=0)
+                    {
+                        if((direct&~dirty)!=0)
+                            throw new InvalidOperationException("Movement outside the Full change set.");
+                        var exceptions=prior!.adjusted!;
+                        if(exceptions.Length!=0) direct&=~exceptions[page];
+                        changes[page]=direct;
+                        int moved=Duel.WorldGeneration.Rank(direct);
+                        changed+=moved;
+                        DirectMoves+=moved;
+                    }
                     ulong priorMask=held.Length==0 ? 0 : held[page];
                     if(dirty==0 && priorMask!=0)
                     {
                         output.Share(page,prior!.pages!);
                         continue;
                     }
+                    if(dirty==direct && priorMask==0)
+                    {
+                        output.Share(page,source);
+#if CROSSING_CHECKS
+                        BorrowedPages++;
+#endif
+                        continue;
+                    }
                     ulong overrides=priorMask&~dirty;
                     var patch=new ReportPages<Contact>.Patch(output,source,page,size);
                     var before=prior?.pages!=null && page<prior.pages.Length ? prior.pages[page] : null;
-                    for(ulong pending=dirty|overrides;pending!=0;)
+                    for(ulong pending=(dirty&~direct)|overrides;pending!=0;)
                     {
                         int k=Duel.WorldGeneration.Take(ref pending);
                         ulong bit=1UL<<k;
@@ -1775,7 +1811,7 @@ namespace Crossing
                     else BorrowedPages++;
 #endif
                 }
-                if(visits!=updates) throw new InvalidOperationException("Inconsistent Full selection mask.");
+                if(visits+DirectMoves!=updates) throw new InvalidOperationException("Inconsistent Full selection mask.");
                 pages=output;
                 counts=FinishSelection(tally,0,prior,sameIds,index);
                 GC.KeepAlive(source);

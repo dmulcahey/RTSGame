@@ -10,6 +10,56 @@ BUNDLE = Path("Assets/Plugins/CrossingWindow.bundle")
 RECEIPT = Path("Builds/Tools/CrossingWindow.sha")
 
 
+# GpuClock ships in Assets under a diagnostic define. WatchMetal adds its
+# imports only in a staged inspection. Neither belongs in ordinary player code.
+GPU_PROBES = ("CrossingGpuEvent", "CrossingGpuRead", "CrossingGpuReserve")
+WATCH_PROBES = ("CrossingMetalEvent", "CrossingMetalCopy", "CrossingMetalReply")
+PRIVATE_BINDINGS = GPU_PROBES + WATCH_PROBES
+
+# Independent minimum for startup, durable writes, recording and the helper.
+# Dropping both sides of one of these contracts must still fail discovery.
+REQUIRED = frozenset((
+    "CrossingOnMainThread",
+    "CrossingPrivateOpen", "CrossingPrivateWrite", "CrossingPrivateClose", "CrossingPrivatePublish",
+    "CrossingDigestCreate", "CrossingDigestUpdate", "CrossingDigestFinal", "CrossingDigestClose",
+    "CrossingServerSpawn", "CrossingServerWait", "CrossingServerRead", "CrossingServerWrite", "CrossingServerClose",
+))
+
+
+class Bindings:
+    """Discover one frozen project's imports once per package operation, never at module import."""
+
+    def __init__(self, root=ROOT):
+        imports = set()
+        for path in (root / "Assets").rglob("*.cs"):
+            if path.is_symlink():
+                raise ValueError(f"Linked player source {path}")
+            source = path.read_text(encoding="utf-8-sig")
+            if "DllImport" not in source:
+                continue
+            # Require a literal module and direct extern for this bundle.
+            # An unrecognized declaration cannot silently lower the package requirements.
+            modules = re.findall(r'\bDllImport(?:Attribute)?\s*\(\s*(?:"([^"]+)"\s*(?=[,)]))?', source)
+            names = re.findall(r'\bDllImport(?:Attribute)?\s*\(\s*"CrossingWindow"\s*\)\s*\]\s+'
+                               r'(?:private|internal|public)\s+static\s+extern\s+\w+\s+(\w+)\s*\(', source)
+            if "" in modules or len(names) != modules.count("CrossingWindow"):
+                raise ValueError(f"Unrecognized native player binding in {path.name}")
+            imports.update(names)
+        missing = sorted((REQUIRED | set(GPU_PROBES)) - imports)
+        if missing:
+            raise ValueError(f"Missing native player declarations {missing}")
+        self.imports = frozenset(imports)
+        self.ordinary = tuple(sorted(imports.difference(PRIVATE_BINDINGS)))
+
+    def check_exports(self, plugin):
+        if plugin.is_symlink() or not plugin.is_file():
+            raise ValueError(f"Missing native plug-in {plugin}")
+        exports = subprocess.check_output(["/usr/bin/nm", "-gjU", str(plugin)], text=True).splitlines()
+        missing = sorted(self.imports - {name[1:] for name in exports if name.startswith("_")})
+        if missing:
+            raise ValueError(f"Native player bindings do not match {missing}")
+
+
 def verify_player(contents):
     """Check the actual Apple silicon IL2CPP package before accepting or measuring it."""
     data = contents / "Resources/Data"
@@ -38,19 +88,7 @@ def check(root=ROOT, record=False):
     receipt = root / RECEIPT
     if receipt.is_symlink() or not record and (not receipt.is_file() or receipt.read_text() != digest):
         raise ValueError("Stale native player dependency")
-    imports = set()
-    for path in (root / "Assets").rglob("*.cs"):
-        source = path.read_text(encoding="utf-8-sig")
-        count = len(re.findall(r'DllImport\s*\(\s*"CrossingWindow"', source))
-        names = re.findall(r'DllImport\s*\(\s*"CrossingWindow"\s*\)\s*\]\s+'
-                           r'(?:private|internal|public)\s+static\s+extern\s+\w+\s+(\w+)\s*\(', source)
-        if len(names) != count:
-            raise ValueError(f"Unrecognized native player binding in {path.name}")
-        imports.update(names)
-    exports = subprocess.check_output(["/usr/bin/nm", "-gjU", str(root / BUNDLE)], text=True).splitlines()
-    missing = sorted(imports - {name[1:] for name in exports if name.startswith("_")})
-    if not imports or missing:
-        raise ValueError(f"Native player bindings do not match {missing}")
+    Bindings(root).check_exports(root / BUNDLE)
     if record:
         receipt.write_text(digest)
 

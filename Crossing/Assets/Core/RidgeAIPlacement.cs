@@ -169,6 +169,28 @@ namespace Crossing
             {
                 internal int Claims;
                 internal PickupSlot[]? Slots;
+                private int open, personal;
+
+                internal void Observe(PickupSlot slot)
+                {
+                    if(slot.Closed) return;
+                    if(slot.Only==null) open++;
+                    else personal++;
+                }
+
+                // The survey fills a prefix in slot order. Only a complete
+                // survey can rule a seam out before scoring it. Assignments
+                // can change after each accepted order, even on this report.
+                internal bool MayOffer(Contact worker,int assigned)
+                {
+                    if(Slots==null || !Slots[^1].Known) return true;
+                    int needed=Math.Max(0,assigned-Claims)+1;
+                    if(needed<=open) return true;
+                    if(needed>open+personal) return false;
+                    foreach(var lane in Slots)
+                        if(!lane.Closed && lane.Only==worker && --needed<=open) return true;
+                    return false;
+                }
             }
 
             private static bool Obstruct(ref PickupSlot lane,Contact actor)
@@ -337,6 +359,7 @@ namespace Crossing
                             if(pickupField==null && pickupTests>=2L*ours.Length)
                                 pickupField=writer.Prepare(columns?.Pickup,view,ours,Influence.Pickup);
                             slots![i]=lane=memory.InspectPickup(plan,node,i,null,builder,pickupField,ref pickupTests);
+                            pickupNodes![node].Observe(lane);
                         }
                         if(lane.Closed || lane.Only!=null && lane.Only!=worker) continue;
                         if(assigned<=0) return true;
@@ -493,6 +516,7 @@ namespace Crossing
                         if (assigned[id]>=SlotCount) return false;
                         if (n.Seat!=view.BankOf(view.Seat) && LocalAlloy && Distance(worker,n.X,n.Y)>Squared(local)) return false;
                         if (worker.Cargo>0) return IsRare(n.Type)==(worker.CargoKind!=0);
+                        if (pickupNodes!=null && !pickupNodes[id].MayOffer(worker,assigned[id])) return false;
                         return !IsRare(n.Type) || seekRare && haul[id].Direct<=local;
                     }
                     int used=0;

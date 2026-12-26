@@ -196,10 +196,13 @@ namespace Crossing
                 local.y = 0;
                 turn = local.sqrMagnitude < 1e-8f ? Quaternion.identity : Quaternion.LookRotation(local);
             }
-            head.localRotation = turn;
             var kick = Vector3.back * (recoilScale * recoil);
-            if (barrel!=null) barrel.localPosition = tube.Origin + kick*tube.Scale.z;
-            else head.localPosition = station + turn * (kick * head.localScale.z);
+            if (barrel!=null)
+            {
+                head.localRotation = turn;
+                barrel.localPosition = tube.Origin + kick*tube.Scale.z;
+            }
+            else head.SetLocalPositionAndRotation(station + turn * (kick * head.localScale.z),turn);
         }
 
         internal void Track(Vector3 position, Vector3 aim, int rounds, float seconds)

@@ -1001,6 +1001,98 @@ namespace Crossing
         private sealed partial class CandidateGrid
         {
             internal void ClearObserverMasks() => BeginOwnerMasks(owner);
+
+            private List<int>? insertedPoints;
+            partial void PointCell(int slot) => insertedPoints?.Add(slot);
+
+            // Deliberately stage every hull on cell seams and outside the
+            // clamped fringe. Include foundations and dead rows. The former
+            // rectangular route is the oracle for every published rank.
+            internal void CheckCombatCells(Duel game)
+            {
+                using var edit=new Scenario.Edit(game);
+                game.units.Clear();
+                int pitch=defaultPitch,x=RidgeLayout.OriginX-game.layout.Margin,y=game.layout.Top;
+                int right=x+2*game.layout.Margin,bottom=game.layout.Bottom;
+                void Add(Hull kind,int cx,int cy)
+                {
+                    int seat=game.units.Count%game.SeatCount;
+                    game.units.Add(new Unit(game.AllocateId(seat),seat,kind,cx,cy,game.sides[seat]));
+                }
+                foreach(Hull kind in Enum.GetValues(typeof(Hull)))
+                {
+                    Add(kind,x+pitch-1,y+pitch);
+                    Add(kind,x+pitch,y+pitch-1);
+                    Add(kind,x-pitch,bottom+pitch);
+                    Add(kind,right+pitch,y-pitch);
+                }
+                // Cross word and pool boundaries with distinct cells, then
+                // merge another bit into the last partially occupied word.
+                for(int i=0;i<=RidgeCandidateKernel.Width;i++)
+                    Add(Hull.Patrol,x+i*pitch,y+i*pitch);
+                Add(Hull.Worker,right+pitch,bottom+pitch);
+                game.candidates=this;
+                game.EnterPhase(RidgePhase.Combat);
+                try
+                {
+                    insertedPoints=new List<int>();
+                    for(int pass=0;pass<2;pass++)
+                    {
+                        int count=game.units.Count;
+                        if(pass!=0)
+                        {
+                            for(int i=0;i<count;i+=4)
+                            {
+                                game.units[i].Health=0;
+                                if(i+1<count) game.units[i+1].BuildTicks=1;
+                            }
+                            game.units.Remove(game.units[1]);
+                            Add(Hull.Patrol,x-1,y-1);
+                        }
+                        insertedPoints.Clear();
+                        Build(game,game.Phase);
+                        var rectangle=new CandidateGrid(pitch);
+                        rectangle.Reset(game,combat:true);
+                        var expected=new List<int>();
+                        for(int i=0;i<count;i++)
+                        {
+                            var u=game.units[i];
+                            int r=RidgeBody.Bound(u.Kind,game.Scale);
+                            if(r==0 && u.Health>0) expected.Add(i);
+                            rectangle.Mark(i,Column(u.MapX-r),Row(u.MapY-r),Column(u.MapX+r),Row(u.MapY+r));
+                        }
+                        rectangle.SealRanges();
+                        if(expected.Count==0 || !insertedPoints.SequenceEqual(expected))
+                            throw new Exception($"Wrong direct combat cells {insertedPoints.Count}/{expected.Count}.");
+                        for(int i=0;i<count;i++)
+                        {
+                            var probe=game.units[i];
+                            var a=Selection();
+                            var b=rectangle.Selection();
+                            Targets(a,probe.MapX,probe.MapY,0);
+                            rectangle.Targets(b,probe.MapX,probe.MapY,0);
+                            var actual=new CandidateRows(a,count);
+                            var prior=new CandidateRows(b,count);
+                            bool own=false;
+                            for(int slot=prior.Next();;slot=prior.Next())
+                            {
+                                if(actual.Next()!=slot) throw new Exception($"Changed combat cell order at {i}.");
+                                if(slot<0) break;
+                                if(slot==i) own=true;
+                            }
+                            if(!own) throw new Exception($"Missing combat centre {i}.");
+                        }
+                        Console.WriteLine($"PASS staged combat cells pitch={Pitch} round={pass} points={expected.Count}/{count} links={used}");
+                    }
+                }
+                finally { insertedPoints=null; game.EnterPhase(RidgePhase.Idle); }
+            }
+        }
+
+        internal void CheckCombatCells(bool fine)
+        {
+            var grid=fine ? new CandidateGrid(Scale.Gap(Hull.Worker,Hull.Worker)) : new CandidateGrid();
+            grid.CheckCombatCells(this);
         }
 
         // Stage a previous volley and change only the stated input before
@@ -1863,6 +1955,13 @@ namespace Crossing
                 CommitRoster(allied);
                 allied.CheckHostileWords(dense);
             }
+            Start().CheckCombatCells(false);
+            var chart=RidgeMap.Reference;
+            var changed=chart.Scale.With(new RidgeScaleEdit("CU-Procession",width:2*chart.Scale.Get("CU-Procession").Width));
+            var resized=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,RidgeConfig.Standard,survey:chart.WithScale(changed));
+            var columns=new Duel.GridAllocator();
+            using(resized.OwnActorColumns(columns)) resized.CheckCombatCells(true);
+            Require(columns.Live==0,"Rebuilt combat cells retained attached storage.");
             Start().CheckEngagementPreparation();
             Start().CheckDirectedReview();
             Start().CheckPursuitOrigins();

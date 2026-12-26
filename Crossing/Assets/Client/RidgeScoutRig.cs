@@ -13,15 +13,13 @@ namespace Crossing
         private const float OpenFan = 1.26f;
         private readonly Transform arm;
         internal readonly Transform Lens;
-        private readonly Vector3 joint;
-        private readonly float closed, open, pitch;
+        internal readonly Geometry Shape;
 
         internal RidgeScoutRig(Transform instrument,Vector3 bearing,RidgeWalkerFit fit,float socketY,
             RidgeRigParts? fan)
         {
             bool paddle = fan==null;
-            joint = paddle ? bearing : Heel;
-            (pitch,closed,open) = Stops(paddle,joint,fit,socketY);
+            Shape=new Geometry(paddle,bearing,fit,socketY);
             if (paddle) arm = Lens = instrument;
             else
             {
@@ -30,7 +28,7 @@ namespace Crossing
                 // A long elbow would stretch its bottom axle through the
                 // clip plane. Keep those two native drums in the fixed seat
                 // when the extended radius consumes the journal clearance.
-                bool pin = (Heel.y-.024153f)*open > Heel.y-.002f;
+                bool pin = (Heel.y-.024153f)*Shape.Open > Heel.y-.002f;
                 fan!.Bind(instrument,arm,Lens,pin);
                 var group = instrument.GetComponent<LODGroup>();
                 group.size = Mathf.Max(group.size,(fit.WorkingTop-socketY)/RidgeCompany.Scale);
@@ -87,43 +85,117 @@ namespace Crossing
             return (upright,closed,open);
         }
 
+        // This clock belongs to one continuous sighting, independent of
+        // the lens or the direct/instanced representation of the fitting.
+        internal struct Posture
+        {
+            private const float Stroke=.4f, Swivel=.2f;
+            private float clock, lift;
+            internal bool Folding => lift<Stroke;
+            internal bool Folded => lift==0;
+            internal void Reset() => clock=float.NaN;
+
+            internal bool Advance(bool deployed,float seconds,bool scaled,out float raise,out float sweep)
+            {
+                float elapsed=seconds-clock;
+                clock=seconds;
+                // A settled arm stays still relative to its moving deck.
+                // A reset or reverse step always writes both stops anew.
+                if (scaled && !deployed && Folded && elapsed>=0)
+                {
+                    raise=sweep=0;
+                    return false;
+                }
+                float target=deployed ? Stroke+Swivel : 0;
+                lift=elapsed>=0 ? Mathf.MoveTowards(lift,target,elapsed) : target;
+                raise=lift/Stroke;
+                sweep=Mathf.SmoothStep(0,1,(lift-Stroke)/Swivel);
+                return true;
+            }
+
+            internal static Quaternion Yaw(float sweep,float seconds) => sweep>0
+                ? Quaternion.Euler(0,58*sweep*Mathf.Sin(1.84f*seconds),0) : Quaternion.identity;
+        }
+
+        internal readonly struct Joint
+        {
+            internal readonly Vector3 Position,Scale;
+            internal readonly Quaternion Rotation;
+            internal Joint(Vector3 position,Quaternion rotation,Vector3 scale) =>
+                (Position,Rotation,Scale)=(position,rotation,scale);
+            internal Matrix4x4 Matrix => Matrix4x4.TRS(Position,Rotation,Scale);
+            internal void Apply(Transform part)
+            {
+                part.localScale=Scale;
+                part.SetLocalPositionAndRotation(Position,Rotation);
+            }
+        }
+
+        internal readonly struct Geometry
+        {
+            internal readonly bool Paddle;
+            private readonly Vector3 joint;
+            private readonly float pitch,closed;
+            internal readonly float Open;
+
+            internal Geometry(bool paddle,Vector3 bearing,RidgeWalkerFit fit,float socketY)
+            {
+                Paddle=paddle;
+                joint=paddle ? bearing : Heel;
+                (pitch,closed,Open)=Stops(paddle,joint,fit,socketY);
+            }
+
+            internal void Pose(float raise,Quaternion yaw,out Joint arm,out Joint lens)
+            {
+                // Lift clear of the rails before opening. Bring the lens
+                // home and retract before settling on the reverse stroke.
+                float stroke=Mathf.SmoothStep(0,1,raise);
+                float extension=Mathf.SmoothStep(0,1,2*raise-1);
+                var fold=Quaternion.Euler(Mathf.Lerp(pitch,0,stroke),0,0);
+                var scale=new Vector3(1,Mathf.Lerp(closed,Open,extension),1);
+                var turn=Paddle ? yaw*fold : fold;
+                arm=new Joint(joint-turn*Vector3.Scale(joint,scale),turn,scale);
+                if (Paddle) { lens=arm; return; }
+                // Only the fan traverses. Its hub stays on the upper journal.
+                Vector3 pivot=joint+fold*Vector3.Scale(Hub-joint,scale);
+                var face=yaw*fold;
+                var foil=Vector3.one*Mathf.Lerp(1,OpenFan,extension);
+                lens=new Joint(pivot-face*Vector3.Scale(Hub,foil),face,foil);
+            }
+
+            internal void Glass(bool right,out Vector3 centre,out Vector3 normal,out Vector3 up)
+            {
+                var rake=Paddle ? Quaternion.Euler(-12,0,0) : Quaternion.Euler(-16,-20,0);
+                centre=Paddle ? Vector3.up*.061f+rake*new Vector3(right ? .309f : -.309f,.36f,.0345f)
+                    : Hub+rake*new Vector3(0,.307f,.040f);
+                normal=rake*Vector3.forward;
+                up=rake*Vector3.up;
+            }
+
+            internal UnityEngine.Pose Socket(bool right,in Matrix4x4 lens)
+            {
+                Glass(right,out var centre,out var normal,out var up);
+                var front=lens.inverse.transpose.MultiplyVector(normal);
+                return new UnityEngine.Pose(lens.MultiplyPoint3x4(centre),
+                    Quaternion.LookRotation(front,lens.MultiplyVector(up)));
+            }
+        }
+
         internal UnityEngine.Pose Socket(bool right)
         {
-            // Native glass front centres, including the authored rake.
-            // The inverse transpose carries a lit face normal through the
-            // telescoping arm even halfway through a deployment.
-            bool paddle = Lens==arm;
-            var rake = paddle ? Quaternion.Euler(-12,0,0) : Quaternion.Euler(-16,-20,0);
-            var centre = paddle ? Vector3.up*.061f + rake*new Vector3(right ? .309f : -.309f,.36f,.0345f)
-                : Hub + rake*new Vector3(0,.307f,.040f);
-            Vector3 front = Lens.worldToLocalMatrix.transpose.MultiplyVector(rake*Vector3.forward);
-            var up = Lens.TransformVector(rake*Vector3.up);
-            return new UnityEngine.Pose(Lens.TransformPoint(centre),Quaternion.LookRotation(front,up));
+            // The inverse transpose carries the lit face normal through
+            // the nonuniform telescoping arm halfway through deployment.
+            Shape.Glass(right,out var centre,out var normal,out var up);
+            var front=Lens.worldToLocalMatrix.transpose.MultiplyVector(normal);
+            return new UnityEngine.Pose(Lens.TransformPoint(centre),
+                Quaternion.LookRotation(front,Lens.TransformVector(up)));
         }
 
         internal void Pose(float raise,Quaternion yaw)
         {
-            float stroke = Mathf.SmoothStep(0,1,raise);
-            // First lift the face away from the rear rails. On the reverse
-            // stroke bring the lens home and retract before settling.
-            float extension = Mathf.SmoothStep(0,1,2*raise-1);
-            var fold = Quaternion.Euler(Mathf.Lerp(pitch,0,stroke),0,0);
-            var scale = new Vector3(1,Mathf.Lerp(closed,open,extension),1);
-            arm.localScale = scale;
-            if (Lens==arm)
-            {
-                // The native bearing sits behind the deck centreline.
-                // Keep it fixed even during the outboard sweep.
-                var turn = yaw*fold;
-                arm.SetLocalPositionAndRotation(joint-turn*Vector3.Scale(joint,scale),turn);
-                return;
-            }
-            // Only the fan traverses. Its hub stays on the upper journal.
-            arm.SetLocalPositionAndRotation(joint-fold*Vector3.Scale(joint,scale),fold);
-            Vector3 pivot = joint + fold*Vector3.Scale(Hub-joint,scale);
-            var face = yaw*fold;
-            Lens.localScale = Vector3.one*Mathf.Lerp(1,OpenFan,extension);
-            Lens.SetLocalPositionAndRotation(pivot-face*Vector3.Scale(Hub,Lens.localScale),face);
+            Shape.Pose(raise,yaw,out var link,out var lens);
+            link.Apply(arm);
+            if (!Shape.Paddle) lens.Apply(Lens);
         }
     }
 }

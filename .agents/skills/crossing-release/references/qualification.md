@@ -32,7 +32,7 @@ CROSSING_VERIFY_PACKAGE=1 "$copy/Crossing/Tools/build.sh" > "$evidence/build.log
 
 The [build procedure](../SKILL.md) includes an isolated offscreen smoke for the signed application. Match its receipt to the build’s `cdhash` and payload, retain the logs and check the save digest and replay endpoint. Stop on a startup, binding, deployment, recovery or shutdown failure. Follow the existing helper and release checks for their additional coverage.
 
-To repeat the comparison with a separately prepared fixture, use the following check. `peer` is the physical parent of the scratch app. The command verifies strict ad hoc signatures, release settings, native identities, the ARM64 game library, IL2CPP metadata, directory entries, modes and digests. It rejects diagnostic markers. It independently signs copies of the built host and Mac plug-in and reports the packaged helper digest. Preserve the JSON with the build receipt. The failure controls below affect new replicas only.
+To repeat the comparison with a separately prepared fixture, use the following check. `peer` is the physical parent of the scratch app. The command verifies strict ad hoc signatures, release settings, native identities, the ARM64 game library, IL2CPP metadata, directory entries, modes and digests. The signed and helper checks discover `CrossingWindow` imports from the candidate’s `Crossing/Assets` sources. Keep those sources with the build. Each import from that module needs an exact plug-in export. Ordinary `CrossingWindow` imports must also appear in both the game library and metadata. The [shared binding check](../../../../Crossing/Tools/player_native.py) keeps GPU clock and Watch inspection hooks out of ordinary player code and metadata. The comparison independently signs copies of the built host and Mac plug-in and reports the packaged helper digest. Preserve the JSON with the build receipt. The failure controls below affect new replicas only.
 
 ```sh
 "$py" "$rel/release.py" signed "$copy" "$peer"
@@ -75,6 +75,7 @@ lines = Path(sys.argv[2]).read_text().splitlines()
 receipts = [json.loads(line, object_pairs_hook=rel.unique) for line in lines
             if line.startswith("{") and '"payloadSHA256"' in line]
 rel.require(len(receipts) == 1, "Need exactly one signed comparison")
+# Resolve ordinary imports from this frozen checkout.
 files, code = rel.inspect(Path(sys.argv[1]), rel.toolchain.resolve("sign")["paths"])
 actual = dict(version=1, cdhash=code, entries=len(files), helper=files["Contents/" + rel.HOST][2],
               payloadSHA256=hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest())

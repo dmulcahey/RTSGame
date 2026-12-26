@@ -35,7 +35,14 @@ namespace Crossing
         // bit covers one nonempty 64-slot word, including the partial tail.
         private readonly ulong[] words=new ulong[(Limit+63)>>6];
         private readonly ulong[] pages=new ulong[(Limit+4095)>>12];
-        private int cursor,available,latest;
+        private int cursor,available,latest,unpainted;
+        private DuelView? checkedReport;
+        private long nextExpiry;
+#if UNITY_EDITOR
+        // Count inspected slots, including a pass which finds nothing to change.
+        internal int RefreshVisits { get; private set; }
+        internal int SummaryVisits { get; private set; }
+#endif
         internal int Count=>units.Count;
         internal int Pending { get; private set; }
         internal int Adjusted { get; private set; }
@@ -89,13 +96,19 @@ namespace Crossing
                 units.Clear();
             }
             else foreach(int i in Active) Remove(slots[i].Start.Id);
-            Pending=Adjusted=cursor=available=latest=0;
+            checkedReport=null;
+            Pending=Adjusted=cursor=available=latest=unpainted=0;
         }
 
         internal void Remove(int id)
         {
             if(!units.TryGetValue(id,out int i)) return;
-            if(slots[i].Stage==Phase.Pending) Pending--;
+            checkedReport=null;
+            if(slots[i].Stage==Phase.Pending)
+            {
+                Pending--;
+                if(slots[i].PreviewAt==0) unpainted--;
+            }
             if(slots[i].Stage==Phase.Adjusted) Adjusted--;
             slots[i]=default;
             int word=i>>6;
@@ -131,7 +144,9 @@ namespace Crossing
                 PointerQueueMs=pointerQueueMs,
                 InputTick=v.Tick,X=order.X,Y=order.Y,RequestedX=order.X,RequestedY=order.Y,
                 Keep=settings==null ? Lifetime : Duration(settings[RidgeLocalSettings.Preview]) };
+            checkedReport=null;
             Pending++;
+            unpainted++;
         }
 
         internal void Decide(long sequence,Directive order,RidgeOrderResult result,long receivedAt)
@@ -151,23 +166,34 @@ namespace Crossing
             }
             s.DecisionTick=result.Tick;
             s.DecisionAt=receivedAt;
+            checkedReport=null;
             Pending--;
+            if(s.PreviewAt==0) unpainted--;
         }
 
         // The socket can publish a decision between Consume and ReadOrders.
         // Never compare it to the previous pose or an earlier paused tick.
         internal void Refresh(DuelView v,long now)
         {
-            if(Count==0) return;
+            // PollSession drains receipts even without a new report. Only
+            // reuse the immutable roster and route checks. A decision can
+            // change the route check and restart the lifetime on this report.
+            if(Count==0 || ReferenceEquals(v,checkedReport) && now<nextExpiry) return;
             if(v.PublicAudience || v.Winner>=0) { Clear(); return; }
+            long next=long.MaxValue;
             foreach(int i in Active)
             {
+#if UNITY_EDITOR
+                RefreshVisits++;
+#endif
                 ref var s=ref slots[i];
                 var start=s.Start;
+                long since=s.DecisionAt==0 ? s.InputAt : s.DecisionAt;
                 if(v.Seat!=s.Issuer || !v.Controls(start.Seat) || v.Tick<s.InputTick ||
-                    now-(s.DecisionAt==0 ? s.InputAt : s.DecisionAt)>=s.Keep ||
+                    now-since>=s.Keep ||
                     RidgeSelection.Find(v,start.Id) is not Contact u || !start.SameSighting(u))
                 { Remove(start.Id); continue; }
+                next=Math.Min(next,since+s.Keep);
                 // Only the owner sees the route and destination after dispatch.
                 if(v.Seat!=u.Seat || v.Paused || s.Stage is not (Phase.Accepted or Phase.Adjusted) ||
                     v.Tick<=s.InputTick || v.Tick<s.DecisionTick) continue;
@@ -178,6 +204,8 @@ namespace Crossing
                 s.X=changed ? u.TargetX : s.RequestedX;
                 s.Y=changed ? u.TargetY : s.RequestedY;
             }
+            nextExpiry=next;
+            checkedReport=Count!=0 && v.IsPublished ? v : null;
         }
 
         // Repaint timestamps, never enqueue times. A fast decision may arrive
@@ -185,12 +213,24 @@ namespace Crossing
         internal void Painted(int i,long now)
         {
             ref var s=ref slots[i];
-            if(s.Sequence!=0 && s.Stage==Phase.Pending && s.PreviewAt==0) s.PreviewAt=now;
+            if(s.Sequence!=0 && s.Stage==Phase.Pending && s.PreviewAt==0 && now!=0)
+            {
+                s.PreviewAt=now;
+                unpainted--;
+            }
         }
 
         internal void PaintedSummary(long now)
         {
-            foreach(int i in Active) Painted(i,now);
+            if(unpainted==0) return;
+            foreach(int i in Active)
+            {
+#if UNITY_EDITOR
+                SummaryVisits++;
+#endif
+                Painted(i,now);
+                if(unpainted==0) break;
+            }
         }
 
         internal void Movement(int i,DuelView v,Contact u,Vector3 pose,bool visible,long now)
