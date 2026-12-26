@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Runtime.InteropServices;
 
 namespace Crossing
 {
@@ -196,6 +197,8 @@ namespace Crossing
         {
             internal double Ceiling;
             internal int Tile,Heap,Position;
+            internal int Sibling,SourceWord;
+            internal uint Sources;
         }
 
         private ref struct Frontier
@@ -260,18 +263,102 @@ namespace Crossing
         internal struct FlowWork
         {
             internal int Visits,Bounds,Settled,Relaxed;
+            internal int IndexRows,MaskWords,Incoming;
+            // A settled exit certifies every still-unsettled predecessor,
+            // either individually or by a bound. Count that demand, not
+            // the timing-dependent number of packed facts another lane
+            // published. Physical visits stay in the separate counters.
+            internal long Pairs(int n)=>(long)Settled*(2*n-Settled-1)/2;
+        }
+
+        // Rows are assigned before clearance filtering. Some have no
+        // surviving turn, and a repeated tangent can have several. Reuse
+        // the frontier scratch for these short lists and for selected words.
+        private static int IndexSources(ReadOnlySpan<Turn> turns,Span<PendingTurn> slots,
+            int rows,Span<ushort> first,Span<uint> present,out int aliases,ref FlowWork work)
+        {
+            present.Clear();
+            work.IndexRows+=present.Length;
+            int words=0;
+            aliases=0;
+            for(int i=turns.Length-1;i>0;i--)
+            {
+                work.IndexRows++;
+                int row=turns[i].Row;
+                if((uint)row>=(uint)rows) return 0;
+                int word=row>>4;
+                uint bit=1u<<((row&15)*2);
+                if((present[word]&bit)!=0)
+                {
+                    slots[i].Sibling=first[row];
+                    aliases++;
+                }
+                first[row]=(ushort)i;
+                present[word]|=bit;
+                words=Math.Max(words,word+1);
+            }
+            return words;
+        }
+
+        // Each selected bit occupies its own pair. Sum into nibbles,
+        // then bytes. A word contains at most 16 possible predecessors.
+        private static int Sources(uint bits)
+        {
+            uint pairs=(bits&0x33333333u)+((bits>>2)&0x33333333u);
+            uint bytes=(pairs+(pairs>>4))&0x0f0f0f0fu;
+            return (int)(unchecked(bytes*0x01010101u)>>24);
+        }
+
+        private static int SelectIncoming(CornerRows.Incoming incoming,int exit,
+            ReadOnlySpan<uint> present,Span<PendingTurn> slots,int aliases,int active,ref FlowWork work)
+        {
+            // A tile expansion must at least test every active bound.
+            // Keep that path when reading the words and their possible
+            // origins would cost more. An aborted probe changes no label.
+            int left=active-present.Length-aliases;
+            if(left<=0) return -1;
+            int count=0;
+            for(int w=0;w<present.Length;w++)
+            {
+                work.MaskWords++;
+                uint bits=incoming.Candidates(exit,w,present[w]);
+                if(bits==0) continue;
+                left-=1+Sources(bits);
+                if(left<0) return -1;
+                slots[count].SourceWord=w;
+                slots[count++].Sources=bits;
+            }
+            work.MaskWords+=count;
+            work.Incoming++;
+            return count;
         }
 
         static partial void FlowBuilt(FlowWork work);
 
+        private static void Relax(int i,in Turn origin,int j,in Turn exit,double onward,
+            Span<double> distance,Span<ushort> next,ref Frontier queue,Passage allows,ref FlowWork work)
+        {
+            double cost=onward+Length((double)origin.X-exit.X,(double)origin.Y-exit.Y);
+            // Strict improvement only. Each successor is already
+            // settled, so duplicate zero-length turns cannot loop.
+            if(cost<distance[i] && allows(origin.Row,exit.Row,origin.X,origin.Y,exit.X,exit.Y))
+            {
+                distance[i]=cost;
+                next[i]=(ushort)j;
+                queue.Decrease(i);
+                work.Relaxed++;
+            }
+        }
+
         internal static FlowWork IntegrateTurns(ReadOnlySpan<Turn> turns,Turn goal,TurnTiles? tiles,
-            Span<Corner> scratch,Span<double> distance,Span<ushort> next,Passage allows)
+            Span<Corner> scratch,Span<double> distance,Span<ushort> next,Passage allows,
+            CornerRows? graph=null)
         {
             int length=turns.Length;
             if(length<1 || length>CornerRows.Limit) throw new ArgumentOutOfRangeException(nameof(turns));
             if(scratch.Length<length || distance.Length<length || next.Length<length)
                 throw new ArgumentException("Incomplete turn field.");
-            var slots=System.Runtime.InteropServices.MemoryMarshal.Cast<Corner,PendingTurn>(scratch).Slice(0,length);
+            var slots=MemoryMarshal.Cast<Corner,PendingTurn>(scratch).Slice(0,length);
             var queue=new Frontier(slots,distance);
             var ranges=tiles?.Ready==true ? tiles.Ranges : default;
             var ids=ranges.IsEmpty ? default : tiles!.Ids;
@@ -292,11 +379,67 @@ namespace Crossing
             distance[0]=0;
             next[0]=AtGoal;
             var work=new FlowWork();
+            var incoming=graph==null ? default : new CornerRows.Incoming(graph,tiles,turns);
+            Span<ushort> firstByRow=default;
+            Span<uint> present=default;
+            int aliases=0;
+            if(graph!=null)
+            {
+                // Only the first length PendingTurns belong to the heap.
+                // Borrow whole mask words and their row heads from the
+                // unused tail of this search's forward nodes. A sparse ID
+                // beyond the available prefix falls back to exact tiles.
+                var tail=MemoryMarshal.AsBytes(scratch.Slice(0,length)).Slice(MemoryMarshal.AsBytes(slots).Length);
+                const int group=16*sizeof(ushort)+sizeof(uint);
+                int capacity=Math.Min(CornerRows.Limit/16,tail.Length/group);
+                present=MemoryMarshal.Cast<byte,uint>(tail.Slice(0,capacity*sizeof(uint)));
+                firstByRow=MemoryMarshal.Cast<byte,ushort>(tail.Slice(capacity*sizeof(uint),capacity*16*sizeof(ushort)));
+                int rows=Math.Min(incoming.Rows,firstByRow.Length);
+                int words=IndexSources(turns,slots,rows,firstByRow,present,out aliases,ref work);
+                present=present.Slice(0,words);
+            }
             for(int j=0;j>=0;j=queue.Take())
             {
                 work.Settled++;
                 var exit=j==0 ? goal : turns[j];
                 double onward=distance[j];
+                if(j>0 && !present.IsEmpty)
+                {
+                    // Keep duplicate IDs until their final alias settles.
+                    int row=exit.Row;
+                    int head=firstByRow[row];
+                    work.IndexRows++;
+                    while(head!=0 && slots[head].Position<0)
+                    {
+                        head=slots[head].Sibling;
+                        work.IndexRows++;
+                    }
+                    firstByRow[row]=(ushort)head;
+                    if(head==0) present[row>>4]&=~(1u<<((row&15)*2));
+                    int chosen=SelectIncoming(incoming,row,present,slots,aliases,active,ref work);
+                    if(chosen>=0)
+                    {
+                        // Skipping the tile pass leaves only *higher*
+                        // ceilings. Strict relaxation and the heap's ID tie
+                        // order give identical distances and successors.
+                        for(int p=0;p<chosen;p++)
+                        {
+                            uint bits=slots[p].Sources;
+                            int start=slots[p].SourceWord*16;
+                            while(bits!=0)
+                            {
+                                int id=start+(RidgeBits.TakeBit(ref bits)>>1);
+                                for(int i=firstByRow[id];i!=0;i=slots[i].Sibling)
+                                {
+                                    work.Visits++;
+                                    if(slots[i].Position<0) continue;
+                                    Relax(i,turns[i],j,exit,onward,distance,next,ref queue,allows,ref work);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
                 for(int k=0;k<active;)
                 {
                     int tile=slots[k].Tile;
@@ -328,17 +471,7 @@ namespace Crossing
                     {
                         int i=ranges.IsEmpty ? a : ids[a];
                         if(slots[i].Position<0) continue;
-                        ref readonly var origin=ref turns[i];
-                        double cost=onward+Length((double)origin.X-exit.X,(double)origin.Y-exit.Y);
-                        // Strict improvement only. Each successor is already
-                        // settled, so duplicate zero-length turns cannot loop.
-                        if(cost<distance[i] && allows(origin.Row,exit.Row,origin.X,origin.Y,exit.X,exit.Y))
-                        {
-                            distance[i]=cost;
-                            next[i]=(ushort)j;
-                            queue.Decrease(i);
-                            work.Relaxed++;
-                        }
+                        Relax(i,turns[i],j,exit,onward,distance,next,ref queue,allows,ref work);
                         ceiling=Math.Max(ceiling,distance[i]);
                     }
                     slots[tile].Ceiling=ceiling;
@@ -504,7 +637,7 @@ namespace Crossing
             }
 
             private Span<PendingTurn> Scratch(Duel game)=>
-                System.Runtime.InteropServices.MemoryMarshal.Cast<Corner,PendingTurn>(
+                MemoryMarshal.Cast<Corner,PendingTurn>(
                     game.Navigation.Search.Reserve(game,n)).Slice(0,n);
 
             private void Walk(ref Frontier queue,Span<double> field,Span<ushort> next,bool forward,ref Work work)

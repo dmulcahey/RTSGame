@@ -176,11 +176,12 @@ def watch_lod(files, assets):
                     var view = projection.Primary;
                     var bounds = projection.WorldBounds(index);
                     var input = projection.PrimaryInput(index);
-                    var profile = walker.Body.Policy;
+                    var chassis = rows.Current[index].Body;
+                    var profile = chassis.Policy;
                     float pixels = view.Height(bounds.size.y,profile.Pixels,view.Depth(bounds.center));
                     int selected = profile.Select(pixels,input.Prior,result.Pass == RidgeProjectionJobs.Pass.Shadow,false);
                     WatchLod.Measure(lens,walker.Serial,bounds,input.Breadth,pixels,
-                        view.detailedHeight,view.articulatedHeight,input.Prior,selected,walker.Body.Levels);
+                        view.detailedHeight,view.articulatedHeight,input.Prior,selected,chassis.Levels);
                 }''')
     hook(company, 'serial[n] = walker.Serial;',
          '                    if (WatchLod.Suppress(draw, walker.Serial, hull, motionClass)) continue;')

@@ -168,7 +168,8 @@ namespace Crossing
             queue.Enqueue(new Directive(Maneuver.March,id,actor.MapX,actor.MapY,
                 flags:OrderFlags.Append|OrderFlags.Cautious));
             var changed=publish().View(actor.Seat).ReportedContact(id)!;
-            if(!pair.OrderInputs.Pending || !changed.OrderInputs.Pending || changed.SharesPrivate(pair) ||
+            if(!pair.OrderInputs.Pending || !changed.OrderInputs.Pending ||
+                !changed.SharesOwnerValues(pair) || changed.SharesPrivate(pair) ||
                 changed.Orders[1].Flags!=(OrderFlags.Append|OrderFlags.Cautious) ||
                 pair.Orders[1].Flags!=OrderFlags.Append || changed.Orders[0].Heading!=1)
                 throw new InvalidOperationException("A same-length queue hid a flag edit or changed its predecessor");
@@ -653,6 +654,10 @@ namespace Crossing
             Require(site.Queued==1 && site.Next==Hull.Worker && site.PaidAlloy==direct.ReportedContact(baseId)!.PaidAlloy &&
                 pending.WatchCounts==wait.WatchCounts,"A held quote changed with the live queue");
             Work(0,0);
+            var extended=doubled.ReportedContact(id)!;
+            Require(unit.SharesOwnerValues(extended) && !unit.SharesPrivate(extended) &&
+                unit.OrderInputs.Length==1 && extended.OrderInputs.Length==2,
+                "Appending a recorded leg rebuilt unchanged owner values or reused a stale route");
             Require(site.JobInputs.Pending && unit.OrderInputs.Pending &&
                 doubled.ReportedContact(baseId)!.JobInputs.Pending && doubled.ReportedContact(id)!.OrderInputs.Pending,
                 "An unopened queue or a quoted total forced an inspection");
@@ -739,7 +744,7 @@ namespace Crossing
             var next=second.ReportedContact(producer)!;
             var changed=second.ReportedContact(id)!;
             Require(prior!=next && prior.QueueTicks>next.QueueTicks && next.QueueTicks>0 &&
-                moving.Fire!=changed.Fire && !moving.SharesPrivate(changed) &&
+                moving.Fire!=changed.Fire && !moving.SharesOwnerValues(changed) && !moving.SharesPrivate(changed) &&
                 prior.JobInputs.Pending && next.JobInputs.Pending &&
                 moving.OrderInputs.Pending && changed.OrderInputs.Pending,
                 "Missing cold queue, production clock or private stance transition");
@@ -1323,6 +1328,7 @@ namespace Crossing
             var blank=new Contact { Id=1,Kind=Hull.Worker,Jobs=Array.Empty<Job>() };
             blank.Close();
             Require(!blank.HasAnnotation,"Blank contact allocated optional data");
+            RequireReadOnly(()=>blank.Pad=-1);
             RequireReadOnly(()=>blank.Sighting=0);
             RequireReadOnly(()=>blank.PlannedHeading=0);
             RequireReadOnly(()=>blank.Detail=default);
@@ -1347,19 +1353,39 @@ namespace Crossing
                 var row=moved.Foreign(input,held,serial,since,after);
                 row.Close();
                 Require(!row.SharesAnnotation(held) && row.Sighting==serial &&
-                    row.SeenFrom==since && row.SeenAfter==after && row.Bay==input.Bay &&
+                    row.SeenFrom==since && row.SeenAfter==after && row.Pad==input.Pad && row.Bay==input.Bay &&
                     row.Fabricated==input.Fabricated && row.PlannedX==input.PlannedX &&
                     row.PlannedY==input.PlannedY && row.PlannedHeading==input.PlannedHeading &&
                     row.Detail.Equals(input.Detail),"Stale annotation crossed an edit");
             }
             Reject(mark,serial:10); Reject(mark,since:10); Reject(mark,after:10);
             var changed=mark; changed.Bay=0; Reject(changed);
+            changed=mark; changed.Pad=0; Reject(changed);
             changed=mark; changed.Fabricated=0; Reject(changed);
             changed=mark; changed.PlannedX=0; Reject(changed);
             changed=mark; changed.PlannedY=0; Reject(changed);
             changed=mark; changed.PlannedHeading=0; Reject(changed);
             changed=mark; changed.Detail=default; Reject(changed);
-            Require(!moved.Foreign(default,held,0,0,0).HasAnnotation,"Expired annotation retained");
+            var cleared=new Contact.Exposure { Pad=-1 };
+            var pad=moved.Foreign(default,held,0,0,0);
+            pad.Close();
+            var edited=pad.Fork();
+            edited.Pad++;
+            Require(pad.Pad==0 && edited.Pad==1 && !moved.Foreign(cleared,pad,0,0,0).HasAnnotation,
+                "Pad zero was lost, copied across a writer or retained after clearing");
+
+            var seen=moved.Foreign(cleared,pad,7,8,9);
+            seen.Close();
+            var placement=seen.Fork();
+            placement.Detail=mark.Detail;
+            placement.Jobs=new[] { new Job { Id=3 } };
+            var basis=placement.Fork();
+            placement.Pad=0;
+            placement.Close();
+            Require(!seen.HasSite && !basis.HasSite && placement.HasSite && placement.Pad==0 &&
+                placement.Detail.Equals(mark.Detail) && placement.SameSighting(seen) &&
+                placement.Jobs.Single().Id==3 && basis.Pad==-1 && basis.Jobs.Single().Id==3,
+                "Adding a construction pad lost a sighting, job or field operation");
 
             var jobs=new Contact.InspectionRows<Job>(new Job { Id=1 });
             var paid=blank.ForOwner(mark,Contact.OwnerValues.Empty,null,default,jobs,null,null);
@@ -1462,6 +1488,40 @@ namespace Crossing
             throw new InvalidOperationException("A published report accepted a write");
         }
 
+        // Focused staged value check. A template can supply identical
+        // initial owner data, never another attachment's queued legs.
+        private static void TemplateOrders()
+        {
+            var values=Contact.OwnerValues.Empty;
+            values.InitialCrew=true;
+            Contact Queued(int id,int seat,Contact? template)
+            {
+                var actor=new Contact { Id=id,Seat=seat,Kind=Hull.Worker };
+                var order=new Directive(Maneuver.March,id,1,2,id,OrderFlags.Append);
+                var input=new Contact.InspectionRows<Directive>(order);
+                var row=actor.ForOwner(actor.Visible,values,null,input,default,null,template);
+                row.Close();
+                return row;
+            }
+            var first=Queued(1,0,null);
+            var next=Queued(2,0,first);
+            var other=Queued(3,1,first);
+            var outsider=next.Foreign(next.Visible,first,1,2,3);
+            outsider.Close();
+            Require(next.SharesOwnerValues(first) && !next.SharesPrivate(first) &&
+                !other.SharesOwnerValues(first) && first.OrderInputs.Pending && next.OrderInputs.Pending &&
+                outsider.Orders.Length==0 && !outsider.HasOwnerFacts,
+                "A private route reached another attachment or audience through an owner template");
+            var edit=next.Fork();
+            edit.Orders=Array.Empty<Directive>();
+            edit.Close();
+            Require(edit.Orders.Length==0 && next.Orders.Single().Heading==2 &&
+                first.Orders.Single().Heading==1 && other.Orders.Single().Heading==3,
+                "Replacing an order inspected or edited the wrong attachment");
+            RequireReadOnly(()=>next.Orders=Array.Empty<Directive>());
+            RequireReadOnly(()=>next.Orders[0]=default);
+        }
+
         private static void OrderWindows()
         {
             const int owner=0,other=1;
@@ -1484,6 +1544,10 @@ namespace Crossing
                 {
                     var cut=i==0 ? start : publish(RidgeWatch.All);
                     var row=readers[i]=cut.View(RidgeWatch.All).ReportedContact(id)!;
+                    // A pure dequeue must keep the same owner values even
+                    // when the old inspection has already been opened.
+                    if(i>0) Require(cut.Workload.OwnerAllocations==0 && row.SharesOwnerValues(prior) &&
+                        !row.SharesPrivate(prior),"A route update recopied unchanged owner values or lost the suffix");
                     var input=row.OrderInputs;
                     int count=orders.Length-i;
                     Require(input.Pending && input.Length==count && input.RetainedLength-count<=count &&
@@ -1498,7 +1562,10 @@ namespace Crossing
                 }
                 pins=Contact.InspectionRows<Directive>.Pinned-pins;
                 shared=Contact.InspectionRows<Directive>.SharedSuffix-shared;
-                var empty=publish(RidgeWatch.All).View(owner).ReportedContact(id)!;
+                var drained=publish(RidgeWatch.All);
+                var empty=drained.View(owner).ReportedContact(id)!;
+                Require(drained.Workload.OwnerAllocations==0 && empty.SharesOwnerValues(prior) &&
+                    !empty.SharesPrivate(prior),"Draining a route replaced the owner values or kept the old route");
                 Require(pins<=orders.Length*2 && pins+shared==orders.Length*(orders.Length+1)/2 &&
                     empty.OrderInputs.Length==0 && empty.OrderInputs.RetainedLength==0 &&
                     SeatPacket(start.View(owner)).SequenceEqual(direct),
@@ -1556,6 +1623,7 @@ namespace Crossing
             MotionIdentity();
             SelectionHomes();
             SelectionRanges();
+            TemplateOrders();
             OrderWindows();
             const int seats=RidgeCapacity.Participants,owner=3,recipient=5;
             var game=MatchFixtures.Create(seats,teamSize:seats/2,sight:true);

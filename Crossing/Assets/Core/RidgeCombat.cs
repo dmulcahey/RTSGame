@@ -648,7 +648,9 @@ namespace Crossing
             if(grid!=null && !potential && prepared!=null && prepared.Selection(index,out var pick) &&
                 prepared.SameOrder(index,u))
             {
-                target=pick.Target<0 ? null : units[pick.Target];
+                // A stopped or newly direct order may no longer take an
+                // alternate. Disclosure still belongs to the live writer.
+                target=pick.Target<0 || pick.Alternate && FocusRequired(u) ? null : units[pick.Target];
                 if(target!=null && (!pick.InRangeAndClear || !ShotDisclosed(u,target,pick.Shot,eyes)))
                     target=FocusRequired(u) ? null : AimRows(u,false,grid,u.AttackId>0 ? index : -1,eyes,
                         rejected:pick.Target);
@@ -813,6 +815,9 @@ namespace Crossing
         private sealed partial class CandidateGrid
         {
             internal FiringStamp FiringInputs { get; private set; }
+            // Deferred and EmptyAim advance the ordered expiry history.
+            // Leave a rejected focus on that path while deadlines are live.
+            internal bool TracksExpiry => tracking;
             private OriginLayout sharedLayout;
 
             // Post-seal additions are allowed for travel and bookings.
@@ -903,6 +908,7 @@ namespace Crossing
                 private readonly int range,attack,damage,veteran;
                 internal readonly FirePolicy Policy;
                 internal readonly Hull Kind;
+                internal readonly bool CanRetarget;
 
                 internal Pose(int surface,int parts)
                 {
@@ -910,10 +916,10 @@ namespace Crossing
                     Surface=surface; Parts=parts;
                 }
 
-                internal Pose(Unit actor)
+                internal Pose(Unit actor,bool canRetarget)
                 {
                     this=default;
-                    Kind=actor.Kind;
+                    Kind=actor.Kind; CanRetarget=canRetarget;
                     range=actor.Range;
                     attack=actor.AttackId; Policy=actor.Fire;
                     damage=actor.Damage; veteran=actor.Veteran;
@@ -962,15 +968,16 @@ namespace Crossing
             {
                 internal readonly int Target;
                 internal readonly RidgeShotLine Shot;
-                internal readonly bool Prepared,Empty,InRangeAndClear;
+                internal readonly bool Prepared,Empty,InRangeAndClear,Alternate;
                 internal readonly int Raw;
                 internal Pick(int target,bool empty=false)
                 {
-                    Target=target; Shot=default; Prepared=true; Empty=empty; InRangeAndClear=false; Raw=0;
+                    Target=target; Shot=default; Prepared=true; Empty=empty; InRangeAndClear=Alternate=false; Raw=0;
                 }
-                internal Pick(int target,RidgeShotLine shot,bool inRangeAndClear,int raw)
+                internal Pick(int target,RidgeShotLine shot,bool inRangeAndClear,int raw,bool alternate=false)
                 {
-                    Target=target; Shot=shot; Prepared=true; Empty=false; InRangeAndClear=inRangeAndClear; Raw=raw;
+                    Target=target; Shot=shot; Prepared=true; Empty=false;
+                    InRangeAndClear=inRangeAndClear; Raw=raw; Alternate=alternate;
                 }
             }
 
@@ -1072,7 +1079,8 @@ namespace Crossing
                 {
                     if((types[i]&AimClass.PreparedGun)==0) continue;
                     var actor=game.units[i];
-                    pose[i]=new Pose(actor);
+                    bool alternate=actor.AttackId>0 && !index.TracksExpiry && !game.FocusRequired(actor);
+                    pose[i]=new Pose(actor,alternate);
                     GatheredPose();
                     int reach=game.LiveReach(actor);
                     int focus=-1;
@@ -1086,7 +1094,10 @@ namespace Crossing
                         focus=game.units.Hot.Rank(target.Row);
                     }
                     else if(grid.Deferred(i,reach)) { results[i]=new Pick(-1); continue; }
-                    int search=focus>=0 ? reach : Search(game,actor,i,reach,xs,ys,types);
+                    // A rejected focus cannot itself bound its replacement.
+                    // A different armed point still bounds the ranked search.
+                    int search=focus<0 || alternate && actor.FiringAt!=actor.AttackId ?
+                        Search(game,actor,i,reach,xs,ys,types) : reach;
                     work.Add(new Request(i,reach,search,focus,actor.Cooldown>1 ? 0 :
                         game.VeteranBonus(actor,actor.Damage)));
                 }
@@ -1142,11 +1153,15 @@ namespace Crossing
                     {
                         int target=job.Focus;
                         var line=Line(bodies,pose,target,types[target],x,y,xs[target],ys[target]);
-                        // Keep a rejected rank, distinct from an empty arc.
-                        // Only the writer can decide whether to retarget.
-                        results[job.Slot]=line.Square<=SquaredReach(job.Reach) ?
+                        var primary=line.Square<=SquaredReach(job.Reach) ?
                             Contribution(job,pose,target,line) : new Pick(target,line,false,0);
-                        continue;
+                        // Only immutable range or terrain can reject a focus
+                        // here. A clear line still needs live disclosure.
+                        if(primary.InRangeAndClear || !pose[job.Slot].CanRetarget)
+                        {
+                            results[job.Slot]=primary;
+                            continue;
+                        }
                     }
                     grid.Targets(rows,x,y,job.Search,grid.ExcludeNonHostile(grid.FiringSeat(job.Slot)));
                     var bounds=new CandidateWindow(grid,x,y,job.Search,true);
@@ -1157,6 +1172,7 @@ namespace Crossing
                     RidgeShotLine hit=default;
                     for(;slot>=0;slot=scan.Next())
                     {
+                        if(slot==job.Focus) continue;
                         var type=types[slot];
                         if(type==AimClass.Dead) continue;
                         bool armed=(type&AimClass.Armed)!=0;
@@ -1178,10 +1194,10 @@ namespace Crossing
             // disclosure and lethal credit stay on the ordered writer.
             private Pick Contribution(in Request job,ReadOnlySpan<Pose> pose,int target,in RidgeShotLine hit)
             {
-                bool clear=(job.Focus>=0 ? Directed?.Known(job.Slot,tick,terrain!,hit) : null) ??
+                bool clear=(job.Focus==target ? Directed?.Known(job.Slot,tick,terrain!,hit) : null) ??
                     terrain!.FireLine(hit.X,hit.Y,hit.TX,hit.TY);
                 int raw=clear && job.Damage!=0 ? config.Shot(pose[job.Slot].Kind,grid.FiringKind(target),job.Damage) : 0;
-                return new Pick(target,hit,clear,raw);
+                return new Pick(target,hit,clear,raw,alternate:job.Focus>=0 && job.Focus!=target);
             }
 
             // Validate the entire read-only interval once. After the writer

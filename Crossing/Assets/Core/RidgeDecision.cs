@@ -65,7 +65,7 @@ namespace Crossing
                 internal readonly Contact? Base, Depot, Unfinished;
                 internal readonly int Works,Strength,Shift;
                 internal readonly bool Dock,CanPowerTower;
-                private readonly bool patrolWait;
+                private readonly bool patrolWait,indexedSight;
                 private readonly HashSet<int>? harvesting;
                 private readonly Dictionary<int,int>? boarding;
                 internal RidgeRecruitment Roster;
@@ -193,6 +193,7 @@ namespace Crossing
                     Strength=Math.Max(1,view.Config.AttackStrength+(siege ? 0 : 2)+Shift);
                     CanPowerTower=view.PowerSupply>=view.Config.TowerPower;
                     patrolWait=view.Config.ReactionTicks!=0 && !view.Config.PatrolDue(view.Tick);
+                    indexedSight=scratch?.Sight.Prepare(view)==true;
                     Roster=RidgeRecruitment.From(view);
                     Alloy=view.Stock;
                     Rare=view.Rare;
@@ -528,6 +529,9 @@ namespace Crossing
                     search.Probed(Guns.Length);
                     return false;
                 }
+
+                internal bool Current(int x,int y) =>
+                    indexedSight ? scratch!.Sight.Current(View,x,y) : RidgeVision.Current(View,x,y);
 
                 internal void Spend(Hull kind)
                 {

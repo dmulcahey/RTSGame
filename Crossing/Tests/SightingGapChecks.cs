@@ -747,6 +747,42 @@ namespace Crossing
             internal void PlantFull() => Array.Fill(filled,uint.MaxValue);
             internal int ProofBytes => (filled.Length+settled.Length)*sizeof(uint);
 
+            // Deliberately stage a single unresolved endpoint just beyond
+            // the radius. The proof crosses a word and the next sample row
+            // starts at a different bit. Try the hole in every strip row.
+            internal static void CheckColumns(Duel game)
+            {
+                const int word=sizeof(uint)*8,pitch=RidgeExploration.Cell;
+                const int reach=StripHeight/2,first=word-reach,last=word+reach;
+                int columns=last+1,rows=StripHeight+1;
+                var origin=new RidgeVision.Source(0,RidgeLayout.OriginX+word*pitch,
+                    game.layout.Bottom-reach*pitch,reach*pitch);
+                long pruned=0;
+                for(int hole=0;hole<StripHeight;hole++)
+                {
+                    var trial=new SurveyMemory { map=game.layout, left=RidgeLayout.OriginX,
+                        bottom=game.layout.Bottom, width=columns, height=rows,
+                        settled=new uint[CandidateWords(columns*rows)],filled=new uint[CandidateWords(columns*2)] };
+                    Array.Fill(trial.settled,uint.MaxValue);
+                    int sample=hole*columns+last;
+                    trial.settled[sample>>5]&=~(1u<<(sample&31));
+                    trial.Source(game.Config,origin);
+                    long reads=trial.SampleReads;
+                    trial.Source(game.Config,origin);
+                    if(trial.OpenColumns(first,last,true)!=1u<<(last-first) ||
+                        trial.PartialProofs!=1 || trial.PrunedWords==0 || trial.SampleReads-reads>=reads ||
+                        trial.Cost.Rays!=0 || trial.Cost.Writes!=0)
+                        throw new InvalidOperationException($"Partial survey proof lost row {hole} or reopened a settled word.");
+                    pruned+=trial.PrunedWords;
+                    // A wider query must not retire the second word even
+                    // when all columns of the first have been certified.
+                    trial.MarkSaturated(0,word-1,true,uint.MaxValue);
+                    if(trial.OpenColumns(0,last,false)==0)
+                        throw new InvalidOperationException("Wide survey discarded an unresolved column.");
+                }
+                Console.WriteLine($"PASS partial survey strips rows={StripHeight} pruned={pruned}");
+            }
+
             // Check the terrain alone as well as the combined mask. A
             // previously explored cell must not hide a bad terrain endpoint.
             internal void CheckTerrainSamples(RidgeMap layer)
@@ -767,6 +803,9 @@ namespace Crossing
                     if(blocked!=((terrain.settled[i>>5]&bit)!=0))
                         throw new Exception($"Wrong survey terrain endpoint {x},{y}");
                     bool explored=(cells[i>>5]&bit)!=0;
+                    int proof=row/StripHeight*width+column;
+                    if((filled[proof>>5]&(1u<<(proof&31)))!=0 && !explored && !blocked)
+                        throw new Exception($"Survey proof covered an unresolved sample at {x},{y}");
                     if((blocked || explored)!=((settled[i>>5]&bit)!=0))
                         throw new Exception($"Wrong private survey mask at {x},{y}");
                 }
@@ -779,6 +818,7 @@ namespace Crossing
             return (survey.SampleReads,survey.FullWords,survey.SeedWords);
         }
 
+        internal void CheckSurveyColumns() => SurveyMemory.CheckColumns(this);
         internal void PlantSurveyProof(int seat) => sightings![seat]!.Survey.PlantFull();
         internal int SurveyProofBytes(int seat) => sightings![seat]!.Survey.ProofBytes;
         internal void CheckTerrainSamples(int seat) =>
@@ -1541,6 +1581,7 @@ namespace Crossing
                 skipped>0 && direct.Skipped==b.Skipped && words+skipped<=plain && reads+2*writes+cost<plain &&
                 live.Rays-a.Rays<=direct.Rays-b.Rays && live.Writes==a.Writes && direct.Writes==b.Writes &&
                 original.SameCoverage(game.Exploration(0)),"Warm coverage repeated full scans or skipped new exposure");
+            game.CheckSurveyColumns();
             CapacityReplay(capture,game);
             SurveyBoundaries(start);
         }

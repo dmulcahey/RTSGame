@@ -1334,6 +1334,15 @@ Shader "Crossing/ValleySurface"
                 }
             }
 
+            // Both exposed banks and submerged stone share the contact band.
+            // The river owns the glossy air-water interface above the bed.
+            float SubmergedStone(float depth, inout float roughness)
+            {
+                float immersed = smoothstep(.016,.27,depth);
+                roughness = lerp(roughness,.78,immersed);
+                return immersed;
+            }
+
             half4 Fragment(Varying i) : SV_Target
             {
                 #if defined(UNITY_DOTS_INSTANCING_ENABLED) && !defined(CROSSING_PLANT_INDIRECT)
@@ -1345,6 +1354,7 @@ Shader "Crossing/ValleySurface"
                 float3 v = GetWorldSpaceNormalizeViewDir(i.world);
                 float3 albedo = i.color.rgb;
                 float roughness = .78, metal = 0, wetness = 0;
+                float tidalImmersion = 0;
                 float dryGround = 0;
                 float courtExposure = -1;
                 float emission = i.color.a;
@@ -1562,6 +1572,9 @@ Shader "Crossing/ValleySurface"
                     float runnel = saturate(.26+.46*mottling+.28*weed);
                     wetness = scour*lerp(1,runnel,rockFace);
                     roughness = lerp(.81,.28+.27*rockFace,wetness);
+                    // ValleyCoast supplies signed freeboard in metres. Keep
+                    // the saturated soil colour below the mean waterline.
+                    tidalImmersion = SubmergedStone(-i.edges.z,roughness);
                     float3 ledge = UnpackNormal(SAMPLE_TEXTURE2D(_StoneBump,sampler_Stone,stoneUV));
                     float3 grit = UnpackNormal(SAMPLE_TEXTURE2D(_SoilBump,sampler_Stone,washUV));
                     n = Relief(i.world,stoneUV,n,lerp(ledge,grit,i.edges.y),.76-.55*terrace);
@@ -1663,8 +1676,7 @@ Shader "Crossing/ValleySurface"
                         // the mineral colour through the overlying water.
                         if (_FlushDeck > .5 && abs(i.edges.w-22)<.1)
                         {
-                            float immersed = smoothstep(.016,.27,i.edges.z);
-                            roughness = lerp(roughness,.78,immersed);
+                            float immersed = SubmergedStone(i.edges.z,roughness);
                             albedo *= lerp(1,float3(1.36,1.87,1.84),immersed);
                         }
                         // The public landing carries ValleyMesh's cast-stone
@@ -2009,7 +2021,9 @@ Shader "Crossing/ValleySurface"
                 UNITY_BRANCH if (_RidgeClimate.y > .001 && _Surface < 2.5 && _FlushDeck > .5)
                 {
                     float top = smoothstep(.56,.96,i.normal.y);
-                    float skyAccess = RidgeOpenSky(i.world);
+                    // Suppress a second rain film and drop impact on the
+                    // submerged tidal bank. Keep exposed paving and roofs.
+                    float skyAccess = RidgeOpenSky(i.world) * (1-tidalImmersion);
                     float waterAccess = courtExposure < 0 ? skyAccess : courtExposure;
                     float coat = top * waterAccess * _RidgeClimate.y;
                     float paved = max(step(1.5,_Surface),smoothstep(.04,.48,wetness));

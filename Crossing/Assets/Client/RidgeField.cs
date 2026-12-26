@@ -145,7 +145,7 @@ namespace Crossing
                 1=>new Color(.83f,.92f,1),2=>new Color(.74f,.84f,1),3=>new Color(1,.89f,.84f),_=>Color.white
             });
         }
-        private readonly RidgeMotion motion = new RidgeMotion();
+        private readonly RidgeMotion motion = RidgeMotion.ForField();
         internal RidgeCompany Company { get; }
         public Camera Lens => rig.Tactical;
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
@@ -613,6 +613,7 @@ namespace Crossing
         internal bool Handoff(DuelView view,Contact unit,Vector3 point,bool rare,
             int receiver=0,Quaternion facing=default) =>
             roles.Handoff(view,unit,point,rare,receiver,facing);
+        internal bool HasReceipts => roles.HasReceipts;
         internal RidgeRoles.Receipt? TakeReceipt(DuelView view,Contact unit) =>
             roles.TakeReceipt(view,unit);
         internal Vector3? CablePoint(DuelView view,int id) => industry.CablePoint(view,id);
@@ -1181,6 +1182,7 @@ namespace Crossing
 
         public void Dispose()
         {
+            motion.Dispose();
             plants.Clear();
             output.Dispose();
             workload.Dispose();

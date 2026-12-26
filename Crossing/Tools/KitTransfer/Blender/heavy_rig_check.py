@@ -94,7 +94,8 @@ def check_deck(roles, company, draw, shader, surface):
     assert 'varold=Record(index,walker,hull,weight,pads,shared);' in compact
     assert 'data.Transforms[n].prevObjectToWorld=old.Pose;' in compact
     assert 'varold=MotionHistory.Frame.Cut(walker.Pose);if(primary&&history!=null)' in compact
-    assert 'old=history.Record(index,walker,walker.Body.Levels[level],' in compact
+    assert ('varbody=rows.Current[index].Body;intmotionClass=body.Policy.motion[level];'
+            'old=history.Record(index,walker,body.Levels[level],') in compact
     # Current support is solved on the CPU for a ramp. Indirect rows
     # retain previous support and restore the clock only for valid history.
     assert ('walker.Deck,walker.Plane,walker.Flight,old.Pose,old.Gait,old.Deck,old.Plant,'

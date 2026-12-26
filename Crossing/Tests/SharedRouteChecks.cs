@@ -12,6 +12,8 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal static void JoinedMarch() => MarchingField(RidgeConfig.Standard,false).CheckJoinedMarch();
+
         internal static void GroundSweepRanks() => MarchingField(RidgeConfig.Standard,false).CheckGroundRanks();
 
         // Staged reports isolate the group key. Production scale changes
@@ -519,6 +521,98 @@ namespace Crossing
     public sealed partial class Duel
     {
 
+        // Stage a full reverse job order on a compacted roster. Match every
+        // live origin, including the final result, then retry in the same
+        // phase to expose an expired view even if storage did not move.
+        internal void CheckJoinedMarch()
+        {
+            units.Clear(); quarters.Clear();
+            int n=RidgeCapacity.Contacts;
+            while(units.Count<n) RidgeAdd(0,Hull.Worker,(units.Count,0));
+            var hole=units[1];
+            Require(units.Remove(hole),"Missing compacted march control");
+            units.Add(hole);
+            foreach(var actor in units)
+            {
+                actor.SetPath(new());
+                actor.Path!.Push((actor.MapX+1,actor.MapY));
+            }
+            var meter=new TravelMeter();
+            using(var lease=OwnActorColumns(meter))
+            {
+                EnterPhase(RidgePhase.Travel);
+                var batch=new MarchBatch();
+                try
+                {
+                    var before=travelOrigins.Reserve(this,n);
+                    batch.Begin(this,travelOrigins);
+                    int moving=units.PrepareTravel(before,batch);
+                    PrepareCandidates(Phase,moving,batch);
+                    batch.Prepare(this);
+                    batch.CheckJoined(this,meter,n);
+                }
+                finally { batch.Release(); EnterPhase(RidgePhase.Idle); }
+            }
+            Require(meter.Host.Live==0,"Retained joined travel storage");
+        }
+
+        private sealed partial class MarchBatch
+        {
+            internal void CheckJoined(Duel game,TravelMeter meter,int n)
+            {
+                var order=meter.Find<int>(Slots);
+                var from=meter.Find(Start);
+                var jobs=meter.Find(legs.Rows);
+                var result=meter.Find<(Stride,CandidateGrid.MarchProof)>(steps.Span);
+                void Reject<T>(TravelMeter.Block<T> block) where T:unmanaged
+                {
+                    block.Short=n-1;
+                    try
+                    {
+                        _=new Joined(game,this);
+                        throw new InvalidOperationException("Accepted a truncated march column");
+                    }
+                    catch(ArgumentOutOfRangeException) { }
+                    finally { block.Short=0; }
+                }
+                Reject(order); Reject(from); Reject(jobs); Reject(result);
+
+                static bool Match(Duel g,in Joined cut,int rank)
+                {
+                    var actor=g.units[rank];
+                    var goal=actor.Path!.Peek();
+                    return cut.TryStep(g,rank,actor,goal,(actor.X,actor.Y),actor.Speed,out var step,out _) &&
+                        step.End && step.X==goal.X && step.Y==goal.Y;
+                }
+                var old=new Joined(game,this);
+                Require(Match(game,in old,0),"Missing valid march before retry");
+                Prepare(game);
+                Require(!Match(game,in old,0),"Expired march reused a later join");
+                int Reads() => order.Reads+from.Reads+jobs.Reads+result.Reads;
+                int opened=Reads();
+                long allocated=GC.GetAllocatedBytesForCurrentThread();
+                var view=new Joined(game,this);
+                for(int i=0;i<n;i++)
+                    Require(view.Slots[i]==n-i && Match(game,in view,i),"Reordered joined march");
+                Require(GC.GetAllocatedBytesForCurrentThread()==allocated && Reads()==opened+4,
+                    "Joined march allocated or reacquired per actor");
+                try { _=view.Slots[n]; throw new InvalidOperationException("Accepted unused march slot"); }
+                catch(IndexOutOfRangeException) { }
+                var actor=game.units[0];
+                actor.X+=.25;
+                Require(!Match(game,in view,0),"Changed origin reused a step");
+                actor.X-=.25;
+                int speed=actor.Speed;
+                actor.Speed++;
+                Require(!Match(game,in view,0),"Changed speed reused a step");
+                actor.Speed=speed;
+                Require(Match(game,in view,0),"Restored step not available");
+                Release();
+                Require(!Match(game,in view,0),"Retired march exposed a step");
+                Console.WriteLine($"Joined travel legs={n} acquired={Reads()-opened} short=4");
+            }
+        }
+
         private sealed partial class CandidateGrid
         {
             internal long RankReads,RankContacts;
@@ -601,6 +695,12 @@ namespace Crossing
                     Require(work>0 && grid.RankReads-calls==(packed ? work : 0),"Unexpected packed ground path");
                 }
                 Check(in view,null);
+                var cx=meter.Find(hot.X); var cy=meter.Find(hot.Y);
+                int acquired=cx.Reads+cy.Reads;
+                var mask=new CandidateGrid.SweepMask(gap);
+                Require(ConflictRows(mover,0,0,true,prior,grid,ref mask,-1,in view)==null &&
+                    mask.Cells.HasValue && acquired==cx.Reads+cy.Reads,
+                    "Broad phase reopened the joined mover position");
                 int opened=order.Reads;
                 long full=grid.RankReads,contacts=grid.RankContacts;
                 long allocated=GC.GetAllocatedBytesForCurrentThread();
@@ -1060,13 +1160,27 @@ namespace Crossing
             internal ReadOnlySpan<uint> SelectionWords=>selection.Span;
         }
 
-        [ThreadStatic] internal static long FlowVisits,FlowBounds,FlowSettled,FlowRelaxed;
+        // Independent byte budget for the last complete 16-row group.
+        // Use the runtime layout, including padding, on each test target.
+        internal static int IncomingRoom(int count)
+        {
+            int bytes=System.Runtime.InteropServices.MemoryMarshal.AsBytes(new Corner[count].AsSpan()).Length;
+            bytes-=System.Runtime.InteropServices.MemoryMarshal.AsBytes(new PendingTurn[count].AsSpan()).Length;
+            int rows=0;
+            while(rows<CornerRows.Limit && (rows+16)*sizeof(ushort)+(rows/16+1)*sizeof(uint)<=bytes) rows+=16;
+            return rows;
+        }
+
+        [ThreadStatic] internal static long FlowVisits,FlowBounds,FlowSettled,FlowRelaxed,FlowIncoming,FlowIndex,FlowMasks;
         static partial void FlowBuilt(FlowWork work)
         {
             FlowVisits+=work.Visits;
             FlowBounds+=work.Bounds;
             FlowSettled+=work.Settled;
             FlowRelaxed+=work.Relaxed;
+            FlowIncoming+=work.Incoming;
+            FlowIndex+=work.IndexRows;
+            FlowMasks+=work.MaskWords;
         }
         [ThreadStatic] internal static long ForwardRows,FieldCuts,SuffixCuts,CutRows,RemovedRows,ProofRows;
         static partial void ForwardProof(int rows)=>ProofRows+=rows;
@@ -1159,6 +1273,7 @@ internal static class SharedRouteChecks
             Scenario.Isolated(MarchGroups);
             Scenario.Isolated(RetainedGuides);
             Scenario.Isolated(Duel.DisconnectedDemand);
+            Scenario.Isolated(DuelChecks.JoinedMarch);
             Scenario.Isolated(DuelChecks.GroundSweepRanks);
             Scenario.Isolated(DuelChecks.MarchRevisions);
             Scenario.Isolated(DuelChecks.OwnedSkimmerRoute);
@@ -2048,6 +2163,156 @@ internal static class SharedRouteChecks
         Group(worker,target);
     }
 
+    // Build the actual worker graph. An independent dense pass prices
+    // every legal incoming edge directly. A second pass without masks
+    // is the reference cost of the previous tiled implementation.
+    private static long CheckIncoming(RidgeMap board,int tx,int ty)
+    {
+        var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+        using var lease=new Battlefield.RouteStorage.Lease(game.Navigation);
+        var layer=board.ConvoyWalls(Hull.Worker);
+        var graph=Battlefield.MarchGraph(game,board,layer,tx,ty,new Duel.RouteBatch.Lane())!;
+        graph.SectorSeen=true;
+        graph.PrepareTiles(game,board,false);
+        var directory=graph.Tiles!;
+        bool Exact(int a,int b,double x,double y,int gx,int gy) =>
+            Battlefield.Clear(layer.Boxes,x,y,gx,gy,survey:board,halfX:layer.HalfX,halfY:layer.HalfY,index:layer.Index);
+        bool Edge(int a,int b,double x,double y,int gx,int gy) => a<0 || b<0 ?
+            Exact(a,b,x,y,gx,gy) : graph.Allows(game,board,layer.Index,a,b,x,y,gx,gy);
+        // Write only A -> B. Even if physical visibility is symmetric,
+        // B -> A must still be unknown until it has its own proof.
+        var turns=directory.Points;
+        var a=turns[1];
+        int second=2;
+        while(second<turns.Length && Exact(a.Row,turns[second].Row,a.X,a.Y,turns[second].X,turns[second].Y)) second++;
+        Require(second<turns.Length,"Missing directed obstruction");
+        var b=turns[second];
+        static bool Candidate(Battlefield.CornerRows.Incoming input,int from,int to)=>
+            input.Candidates(to,from>>4,1u<<((from&15)*2))!=0;
+        var input=new Battlefield.CornerRows.Incoming(graph,directory,turns);
+        Require(Candidate(input,a.Row,b.Row) && Candidate(input,b.Row,a.Row) &&
+            !Edge(a.Row,b.Row,a.X,a.Y,b.X,b.Y) && !Candidate(input,a.Row,b.Row) && Candidate(input,b.Row,a.Row),
+            "A directed rejection crossed into its untested reverse edge");
+
+        // A different table with the same map, width and exact points is
+        // still foreign. Never borrow its mutable clearance cells.
+        var twin=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+        var other=Battlefield.MarchGraph(twin,board,layer,tx,ty,new Duel.RouteBatch.Lane())!;
+        Require(other.Prepared==graph.Prepared && other!=graph,"Missing equal-size ownership control");
+        try
+        {
+            _=new Battlefield.CornerRows.Incoming(other,directory,turns);
+            throw new Exception("A foreign table supplied incoming clearance");
+        }
+        catch(ArgumentException e) when(e.ParamName=="graph") { }
+
+        int turnsLength=turns.Length;
+        long Verify(int y,bool usable)
+        {
+            var points=directory.Points;
+            int n=points.Length;
+            var goal=new Battlefield.Turn(tx,y,-1);
+            // A lane can own a much longer backing column than the
+            // current search. Poison it and protect the unused suffix.
+            var scratch=new Battlefield.Corner[Battlefield.CornerRows.Limit];
+            System.Runtime.InteropServices.MemoryMarshal.AsBytes(scratch.AsSpan()).Fill(0xa5);
+            var canary=System.Runtime.InteropServices.MemoryMarshal.AsBytes(scratch.AsSpan(n)).ToArray();
+            var costs=new double[n];
+            var next=new ushort[n];
+            var price=new double[n];
+            var exit=new ushort[n];
+            // Scan Dijkstra on the real points. Visit unresolved IDs in
+            // order, compute each forward price directly and count pairs
+            // here, without the production heap, masks or relaxation.
+            var done=new bool[n];
+            Array.Fill(costs,double.PositiveInfinity);
+            Array.Fill(next,Battlefield.NoExit);
+            costs[0]=0;
+            next[0]=Battlefield.AtGoal;
+            int settled=0,relaxed=0,pairs=0;
+            while(true)
+            {
+                int j=-1;
+                for(int i=0;i<n;i++)
+                    if(!done[i] && costs[i]<(j<0 ? double.PositiveInfinity : costs[j])) j=i;
+                if(j<0) break;
+                done[j]=true;
+                settled++;
+                var end=j==0 ? goal : points[j];
+                for(int i=1;i<n;i++)
+                {
+                    if(done[i]) continue;
+                    pairs++;
+                    var start=points[i];
+                    double dx=(double)start.X-end.X,dy=(double)start.Y-end.Y;
+                    double candidate=costs[j]+Math.Sqrt(dx*dx+dy*dy);
+                    if(candidate>=costs[i] || !Exact(start.Row,end.Row,start.X,start.Y,end.X,end.Y)) continue;
+                    costs[i]=candidate;
+                    next[i]=(ushort)j;
+                    relaxed++;
+                }
+            }
+            bool Match()=>costs.SequenceEqual(price) && next.SequenceEqual(exit);
+            var prior=Battlefield.IntegrateTurns(points,goal,directory,scratch,price,exit,Edge);
+            Require(Match() && prior.Pairs(n)==pairs,"Cold integrated label or successor mismatch");
+            var work=Battlefield.IntegrateTurns(points,goal,directory,scratch,price,exit,Edge,graph);
+            Require(Match() && work.Relaxed==relaxed && work.Settled==settled && work.Pairs(n)==pairs,
+                "Incoming discovery changed a price, tie, reachability or future eligibility");
+            // Deliberately withhold a legal final edge. Even if an equal
+            // cost remains possible, the missing successor must be visible.
+            if(usable && y==ty && n==turnsLength)
+            {
+                int goalStep=Array.IndexOf(next,(ushort)0);
+                Require(goalStep>0,"Missing final edge control");
+                int source=points[goalStep].Row;
+                bool Omit(int from,int to,double x,double sy,int gx,int gy) =>
+                    !(from==source && to<0) && Edge(from,to,x,sy,gx,gy);
+                Battlefield.IntegrateTurns(points,goal,directory,scratch,price,exit,Omit,graph);
+                Require(exit[goalStep]!=0 && !Match(),"Missing legal final edge escaped independent scan");
+                Console.WriteLine($"Independent Dijkstra {n} turns, {pairs} pairs, missing approach rejected");
+            }
+            long before=prior.Bounds+prior.Visits;
+            long after=work.Bounds+work.Visits+work.IndexRows+work.MaskWords;
+            Require(usable ? work.Incoming>0 && work.MaskWords>0 && after<before :
+                work.Incoming==0 && work.MaskWords==0 && work.Visits==prior.Visits && work.Bounds==prior.Bounds,
+                $"Incoming scan {n}: {work.Incoming} selected, {after}/{before} probes");
+            Require(System.Runtime.InteropServices.MemoryMarshal.AsBytes(scratch.AsSpan(n)).SequenceEqual(canary),
+                "Incoming clearance used a later search's scratch");
+            return before;
+        }
+        long reference=Verify(ty,true)+Verify(ty+1,true);
+        // Stage an alias of a real corner, then remove its cache ID.
+        // The first must remain in the heap, the second must use tiles.
+        int count=graph.Prepared;
+        directory.Clear();
+        var points=graph.Corners.Reserve(game,count+1,count);
+        points[count]=a;
+        graph.Prepared=count+1;
+        graph.PrepareTiles(game,board,false);
+        Verify(ty,true);
+        directory.Clear();
+        // Stage a sparse ID on each side of the borrowed prefix.
+        // Both have valid clearance rows. Only the first fits the tail.
+        int room=Battlefield.IncomingRoom(count+1);
+        Require(room>0 && room<Battlefield.CornerRows.Limit,"Missing partial scratch control");
+        for(int row=room-1;row<=room;row++)
+        {
+            Require(Edge(row,row,a.X,a.Y,a.X,a.Y),"Sparse row failed its own clearance");
+            points[count]=new Battlefield.Turn(a.X,a.Y,row);
+            graph.PrepareTiles(game,board,false);
+            Require(new Battlefield.CornerRows.Incoming(graph,directory,directory.Points).Rows>row,
+                "Missing valid sparse edge row");
+            Verify(ty,row<room);
+            directory.Clear();
+        }
+        Console.WriteLine($"Incoming scratch {room} rows, last slot, sparse fallback and canary verified");
+        points[count]=new Battlefield.Turn(a.X,a.Y,-1);
+        graph.PrepareTiles(game,board,false);
+        Verify(ty,false);
+        Console.WriteLine($"Directed incoming rows {count}, tiled reference {reference}, duplicate and fallback verified");
+        return reference;
+    }
+
     // Stage one regional objective and a sealed second goal so that the
     // actual scheduler uses separate lanes but no nearest-goal product.
     // Every delivered path is compared to a fresh exact search.
@@ -2284,7 +2549,7 @@ internal static class SharedRouteChecks
         nodes=game.MarchGraphSize(1,target,y);
         (long Scans,long Turns,long NoPath)? reference=null;
         (long Guides,long Guided)? individual=null;
-        long? tiledRows=null;
+        long tiledWork=CheckIncoming(board,target,y);
         var lease=new Duel.GridAllocator();
         using(game.OwnActorColumns(lease))
         {
@@ -2315,6 +2580,7 @@ internal static class SharedRouteChecks
                 long field=Battlefield.FieldCuts,suffixStart=Battlefield.SuffixCuts;
                 long cutRows=Battlefield.CutRows,removed=Battlefield.RemovedRows,proof=Battlefield.ProofRows;
                 long visits=Battlefield.FlowVisits,bounds=Battlefield.FlowBounds;
+                long masks=Battlefield.FlowMasks,index=Battlefield.FlowIndex,selected=Battlefield.FlowIncoming;
                 long settled=Battlefield.FlowSettled,relaxed=Battlefield.FlowRelaxed;
                 game.BeginPreparedMarch(1,orders);
                 try
@@ -2401,9 +2667,9 @@ internal static class SharedRouteChecks
                     Require(reference.Value==same,$"Joined march work {same} differs from {reference}");
                     if(multi==0)
                     {
-                        tiledRows??=delta.Rows;
-                        Require(delta.Rows==tiledRows && delta.Rows<dense,
-                            $"Shared marches used {delta.Rows}/{dense} candidate visits, expected {tiledRows} tiled");
+                        long tileTests=work.ReverseTileBounds-before.ReverseTileBounds;
+                        Require(delta.Rows<dense && tileTests>0 && delta.Rows+tileTests<=tiledWork,
+                            $"Shared marches used {delta.Rows}/{dense} candidate visits, {tileTests} tile tests");
                         if(workers==1)
                         {
                             visits=Battlefield.FlowVisits-visits;
@@ -2411,7 +2677,11 @@ internal static class SharedRouteChecks
                             settled=Battlefield.FlowSettled-settled;
                             relaxed=Battlefield.FlowRelaxed-relaxed;
                             long full=settled*(nodes-1);
-                            Require(bounds>0 && visits==delta.Rows && visits+bounds<full && relaxed>0,
+                            masks=Battlefield.FlowMasks-masks;
+                            index=Battlefield.FlowIndex-index;
+                            selected=Battlefield.FlowIncoming-selected;
+                            Console.WriteLine($"Incoming exits {selected}, index visits {index}, mask words {masks}");
+                            Require(bounds==tileTests && visits==delta.Rows && visits+bounds+index+masks<=tiledWork && tiledWork<full && relaxed>0,
                                 $"Tile work {bounds}+{visits} did not beat {full} dense candidate visits");
                             Console.WriteLine($"Priced exits {visits}+{bounds}/{full} turn and tile visits, "+
                                 $"{delta.Guides} builds, {delta.Guided} uses, {delta.Scans} forward scans, "+
@@ -2464,7 +2734,7 @@ internal static class SharedRouteChecks
             for(int i=0;i<2 && game.PreparedMarchWork.SharedBuilds==0;i++) Compare(1);
             Compare(2,true);
             Require(game.PreparedMarchWork.SharedBuilds==1 && game.PreparedMarchWork.SharedReuses>0 &&
-                individual.HasValue && tiledRows.HasValue,"Missing warm and cold route controls");
+                individual.HasValue && tiledWork>0,"Missing warm and cold route controls");
             if(eligible)
             {
                 bool injected=false;

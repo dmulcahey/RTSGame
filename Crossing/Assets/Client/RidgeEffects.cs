@@ -396,10 +396,91 @@ namespace Crossing
             }
         }
 
+        // Built once by the existing motion traversal. Preserve publication
+        // order within each pass, including sites interleaved with workers.
+        // The frame owns these lists until its next observation or cut.
+        internal sealed class WorkSet
+        {
+            internal readonly List<Contact> Scouts = new(), Candidates = new(), Active = new(), Smoke = new();
+            internal readonly List<Contact> Repairing = new();
+            internal bool Service { get; private set; }
+
+            internal void Clear()
+            {
+                Scouts.Clear();
+                Active.Clear();
+                Candidates.Clear();
+                Smoke.Clear();
+                Repairing.Clear();
+                Service = false;
+            }
+
+            // ReportGroups already excluded casualties. A smoke vent can
+            // remain visible without access to the building's private work.
+            internal void Add(DuelView view, Contact actor, bool mobile)
+            {
+                if (mobile && actor.Kind is not (Hull.Worker or Hull.Scout or Hull.Sluice or Hull.Sifter or Hull.Thimble))
+                    return;
+                if (!mobile && Smoking(actor)) Smoke.Add(actor);
+                if (actor.Kind == Hull.Scout)
+                {
+                    // An enemy scout can be the visible end of an observed jam.
+                    if (view.Reports(actor))
+                    {
+                        if (actor.State != Work.Idle) return;
+                        Scouts.Add(actor);
+                    }
+                }
+                else if (!view.Reports(actor)) return;
+                Candidates.Add(actor);
+                // Empty carriers can still close a queued handoff. Leave them
+                // in the ordered candidates, but visit only active rows until
+                // a delivery was credited or a fitting has a ready receipt.
+                if (!mobile || actor.Kind == Hull.Scout ||
+                    actor.Cargo == 0 && actor.WorkTicks > 0 && actor.State is Work.Gather or Work.Salvage ||
+                    actor.Kind == Hull.Worker && actor.State == Work.Return && actor.Cargo > 0 && actor.Scrap == 0)
+                    Active.Add(actor);
+                if (actor.Kind != Hull.Worker) return;
+                if (actor.ResupplyId > 0 || actor.Capturing) Service = true;
+                if (actor.State == Work.Repair && actor.WorkTicks > 0 && actor.RepairId > 0)
+                    Repairing.Add(actor);
+            }
+
+            internal List<Contact> Actions(in DeliveryCredit credit, bool ready) =>
+                ready || credit.Any ? Candidates : Active;
+
+            internal static WorkSet Read(DuelView view, RidgeMotion motion)
+            {
+                if (ReferenceEquals(motion.Frame.Report, view)) return motion.Groups.Effects;
+                // Detached or incomplete frames cannot borrow another viewer's
+                // groups. Use only this publication, including an empty one.
+                var local = new WorkSet();
+                foreach (var actor in view.Contacts)
+                    if (actor.Health > 0) local.Add(view, actor, RidgeStats.Mobile(actor.Kind));
+                return local;
+            }
+        }
+
+        // Compare against the last accepted report, even when it was muted.
+        // Crew progress uses the old order, not the order after a handoff.
+        internal sealed class WorkHistory
+        {
+            internal readonly List<Contact> Repairing = new();
+            internal bool Service { get; private set; }
+
+            internal void Accept(WorkSet? current)
+            {
+                Repairing.Clear();
+                Service = current != null && current.Service;
+                if (current != null) Repairing.AddRange(current.Repairing);
+            }
+        }
+        private readonly WorkHistory workHistory = new();
+
         // New work and site actions compare two fresh, compatible reports.
         // Cleanup must also see a disclosure change at a frozen tick.
-        partial void CullWorkCues(DuelView view);
-        partial void WorkCues(DuelView before, DuelView view);
+        partial void CullWorkCues(DuelView view, WorkSet work);
+        partial void WorkCues(DuelView before, DuelView view, WorkSet work);
         partial void InfrastructureCues(DuelView before, DuelView view);
         partial void InfrastructureView(DuelView view);
         partial void ClearWorkCues();
@@ -449,6 +530,11 @@ namespace Crossing
             {
                 ref readonly var trace = ref live[i];
                 if (trace.Until <= 0) continue;
+                if (checkSight && trace.Until > now)
+                {
+                    KeepOwner(view, previous, trace.Source, continuous);
+                    if (trace.Target > 0) KeepOwner(view, previous, trace.Target, continuous);
+                }
                 bool retained = shots.Advance(i, now, advancing, checkSight ? continuous : null);
                 if (batch != null) continue;
                 if (!retained) lines[i].enabled = false;
@@ -457,20 +543,21 @@ namespace Crossing
             FadeFlashes(advancing);
 
             bool refresh = level > 0 && (view != previous || changed);
-            if (refresh) CullWorkCues(view);
+            var work = refresh || view != previous ? WorkSet.Read(view, motion) : motion.Groups.Effects;
+            if (refresh) CullWorkCues(view, work);
             if (previous != null && previous.Tick < view.Tick && view.Tick - previous.Tick <= window &&
                 previous.ConfigRevision == view.ConfigRevision && previous.EffectsThrough == view.EffectsThrough)
             {
                 if (level > 0)
                 {
-                    FieldService(previous, view);
-                    WorkCues(previous, view);
+                    if (workHistory.Service) FieldService(previous, view, work);
+                    WorkCues(previous, view, work);
                 }
                 // Site reports still carry sound when particle detail is off.
                 InfrastructureCues(previous, view);
             }
             if (level > 0) InfrastructureView(view);
-            if (refresh) Maintenance(view);
+            if (refresh) Maintenance(view, work);
             if (view == previous)
             {
                 if (refresh) HoldBursts();
@@ -498,6 +585,7 @@ namespace Crossing
             lastContacts.Clear();
             HoldBursts();
             DrawTraces();
+            workHistory.Accept(work);
             cursor.Accept(receipt);
         }
 
@@ -508,11 +596,11 @@ namespace Crossing
 
         // Work progress and pack handoffs are private. Observers get no
         // extra emitter, inventory hint or lingering mark on rediscovery.
-        private void FieldService(DuelView old,DuelView next)
+        private void FieldService(DuelView old,DuelView next,WorkSet work)
         {
-            foreach (var unit in next.Contacts)
+            foreach (var unit in work.Candidates)
             {
-                if (unit.Kind != Hull.Worker || !next.Reports(unit) || unit.Health <= 0) continue;
+                if (unit.Kind != Hull.Worker) continue;
                 if (RidgeSelection.Find(old,unit.Id) is not { } previousCrew || !unit.SameSighting(previousCrew)) continue;
                 if(previousCrew.ResupplyId>0 && unit.AmmoPack!=previousCrew.AmmoPack)
                 {
@@ -572,20 +660,22 @@ namespace Crossing
             return Quaternion.Euler(0,target.Heading*.1f,0)*corner+Vector3.up*RidgeIndustry.PadHeight;
         }
 
-        private static bool Smoking(Contact unit) => !RidgeStats.Mobile(unit.Kind) &&
-            unit.BuildTicks == 0 && unit.Health > 0 && unit.Maximum > 0 && unit.Health <= .65f * unit.Maximum;
+        // Keep both health thresholds inclusive. Mono can widen the
+        // intermediate float and put 65 of 100 just above the smoke cutoff.
+        internal static bool Smoking(Contact unit) => !RidgeStats.Mobile(unit.Kind) &&
+            unit.BuildTicks == 0 && unit.Health > 0 && unit.Maximum > 0 && 100L * unit.Health <= 65L * unit.Maximum;
 
-        private static bool CriticalSmoke(Contact unit) => unit.Health <= .3f * unit.Maximum;
+        internal static bool CriticalSmoke(Contact unit) => 100L * unit.Health <= 30L * unit.Maximum;
 
         // Retire hidden, healed and destroyed actors before issuing a plume.
         // Rebuilding at the very same point must start with a clean emitter.
-        private void Maintenance(DuelView view)
+        private void Maintenance(DuelView view, WorkSet work)
         {
             expired.Clear();
             foreach (var current in smoke.Keys)
             {
                 var body = RidgeSelection.Find(view,current);
-                if (body == null || !Smoking(body) || !Continuing(view,body)) expired.Add(current);
+                if (body == null || !Smoking(body) || !Continuing(view, previous, body)) expired.Add(current);
             }
             foreach (int id in expired)
             {
@@ -594,9 +684,8 @@ namespace Crossing
                 unused.Push(system);
                 smoke.Remove(id);
             }
-            foreach (var u in view.Contacts)
+            foreach (var u in work.Smoke)
             {
-                if (!Smoking(u)) continue;
                 bool continuing = smoke.TryGetValue(u.Id,out var state);
                 if (continuing && view.Tick < state.Next) continue;
                 var emitter = continuing ? state.Emitter : unused.Count != 0 ? unused.Pop() : Plume();
@@ -612,12 +701,10 @@ namespace Crossing
             var before = previous;
             if (before == null || view.Tick <= before.Tick || view.Tick - before.Tick > window ||
                 view.ConfigRevision != before.ConfigRevision) return;
-            foreach (var worker in before.Contacts)
+            foreach (var worker in workHistory.Repairing)
             {
                 // Blue sparks mark an observed service interval only. Approach,
                 // a fresh assignment and a health edit cannot finish a repair.
-                if (!view.Reports(worker) || worker.Kind != Hull.Worker || worker.State != Work.Repair ||
-                    worker.WorkTicks <= 0 || worker.RepairId <= 0) continue;
                 var crew = RidgeSelection.Find(view, worker.Id);
                 var target = RidgeSelection.Find(view, worker.RepairId);
                 if (crew == null || target == null || target.Seat != worker.Seat ||
@@ -985,24 +1072,30 @@ namespace Crossing
             if (level > 0) Flash(i, start, gun);
         }
 
-        private bool Continuing(DuelView view,Contact unit) =>
-            previous!=null && previous!=view && unit.SameSighting(RidgeSelection.Find(previous,unit.Id));
+        private static bool Continuing(DuelView view, DuelView? prior, Contact unit) =>
+            prior != null && !ReferenceEquals(prior, view) && unit.SameSighting(RidgeSelection.Find(prior, unit.Id));
 
         // A shooter and receiver can leave sight independently. A terminal
         // hit has no surviving receiver and keeps its authorized debris.
+        internal static void KeepOwner(DuelView view, DuelView? prior, int id, HashSet<int> retained)
+        {
+            if (retained.Contains(id)) return;
+            if (RidgeSelection.Find(view, id) is { } actor && Continuing(view, prior, actor))
+                retained.Add(id);
+        }
+
         private void CullContacts(DuelView view)
         {
             continuous.Clear();
-            foreach (var unit in view.Contacts)
-                if (unit.Health > 0 && Continuing(view,unit)) continuous.Add(unit.Id);
-            CullContacts(muzzle, emitters);
-            CullContacts(impact, struck);
+            CullContacts(view, muzzle, emitters);
+            CullContacts(view, impact, struck);
         }
 
-        private void CullContacts(ParticleSystem pool, HashSet<int> owners)
+        private void CullContacts(DuelView view, ParticleSystem pool, HashSet<int> owners)
         {
             if (owners.Count == 0) return;
             if (pool.particleCount == 0) { owners.Clear(); return; }
+            foreach (int id in owners) KeepOwner(view, previous, id, continuous);
             if (owners.IsSubsetOf(continuous)) return;
             // Work and site debris share the impact pool. Inspect only on
             // a sight change, and remove only marks we actually registered.
@@ -1288,6 +1381,7 @@ namespace Crossing
 
         private void Retire()
         {
+            workHistory.Accept(null);
             lastContacts.Clear();
             if (batch == null)
                 for (int i = 0; i < shots.Allocated; i++) lines[i].enabled = false;

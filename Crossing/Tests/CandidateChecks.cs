@@ -931,7 +931,7 @@ namespace Crossing
                 RidgeAdd(1,kind,(x,y+2*gap));
             int n=units.Count;
             grid.Build(this,RidgePhase.Travel,n-1);
-            if(grid.OnRoute(0,a,x,y)) throw new InvalidOperationException("Small march created a route cache");
+            if(grid.OnRoute(0,a.Kind,(a.X,a.Y),x,y)) throw new InvalidOperationException("Small march created a route cache");
             void Build() => grid.Build(this,RidgePhase.Travel,n);
             // Recheck the ordinary solver whenever the proof is absent.
             bool Alone()
@@ -942,7 +942,7 @@ namespace Crossing
                 return grid.Alone(0);
             }
             Build();
-            if(!grid.OnRoute(0,a,x+step,y) || grid.OnRoute(0,a,x+step,y+step) ||
+            if(!grid.OnRoute(0,a.Kind,(a.X,a.Y),x+step,y) || grid.OnRoute(0,a.Kind,(a.X,a.Y),x+step,y+step) ||
                 !grid.OpenGround(0) || !Alone())
                 throw new InvalidOperationException("Expected a bounded, empty route");
             a.X+=step;
@@ -1091,7 +1091,7 @@ namespace Crossing
         {
             internal readonly GridAllocator Host=new();
             private readonly System.Collections.Generic.List<object> issued=new();
-            public IActorList<T> AllocateList<T>(int capacity) where T:unmanaged => Host.AllocateList<T>(capacity);
+            public IActorList<T> AllocateList<T>(int capacity) where T:unmanaged => new WorkRows<T>(Allocate<T>(capacity));
             public IActorColumn<T> Allocate<T>(int length,bool bits=false) where T:unmanaged
             {
                 var block=new Block<T>(Host.Allocate<T>(length,bits));
@@ -1741,12 +1741,12 @@ namespace Crossing
                         throw new InvalidOperationException("Missing aborted preparation");
                     }
                     catch(OperationCanceledException) { }
-                    if(!grid.Unpublished(0) || batch.TryStep(this,0,a,goal,out _,out _) ||
+                    if(!grid.Unpublished(0) || new MarchBatch.Joined(this,batch).TryStep(this,0,a,goal,(a.X,a.Y),a.Speed,out _,out _) ||
                         TravelNeighborhoods.Prepared==0 || TravelNeighborhoods.Unused!=TravelNeighborhoods.Prepared)
                         throw new InvalidOperationException("Published an unjoined movement proposal");
                     batch.AfterWrite=null;
                     batch.Prepare(this);
-                    if(!batch.TryStep(this,0,a,goal,out var stride,out var proof) || proof.Traffic==0 ||
+                    if(!new MarchBatch.Joined(this,batch).TryStep(this,0,a,goal,(a.X,a.Y),a.Speed,out var stride,out var proof) || proof.Traffic==0 ||
                         !grid.Unpublished(0)) throw new InvalidOperationException("Missing joined proof control");
                     if(!crossing)
                     {

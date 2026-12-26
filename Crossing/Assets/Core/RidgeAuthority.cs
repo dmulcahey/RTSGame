@@ -2553,7 +2553,7 @@ namespace Crossing
 #endif
 #if CROSSING_CHECKS
             internal bool ScanAll;
-            internal long SampleReads,FullWords,SeedWords;
+            internal long SampleReads,FullWords,SeedWords,PrunedWords,PartialProofs;
 #endif
             internal RidgeExploration? Frozen { get; private set; }
 
@@ -2855,30 +2855,46 @@ namespace Crossing
                 return mask;
             }
 
-            private bool Saturated(int start,int end)
+            // A strip can start mid-word and each of its four sample rows
+            // can have a different alignment. Express a short interval in
+            // bits relative to its first column. Wider intervals keep the
+            // whole-strip proof and the same exact row scan.
+            private static uint RowBits(uint columns,int word,int start) =>
+                word==start>>5 ? columns<<(start&31) : columns>>(32-(start&31));
+
+            private static uint ColumnBits(uint samples,int word,int start) =>
+                word==start>>5 ? samples>>(start&31) : samples<<(32-(start&31));
+
+            private uint OpenColumns(int start,int end,bool narrow)
             {
 #if CROSSING_CHECKS
-                if(ScanAll) return false;
+                if(ScanAll) return uint.MaxValue;
 #endif
+                uint open=0;
                 for(int k=start>>5;k<=end>>5;k++)
                 {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     Cost.ProofReads++;
 #endif
-                    if((~filled[k]&WordMask(k,start,end))!=0) return false;
+                    uint bits=~filled[k]&WordMask(k,start,end);
+                    if(bits==0) continue;
+                    if(!narrow) return uint.MaxValue;
+                    open|=ColumnBits(bits,k,start);
                 }
-                return true;
+                return open;
             }
 
-            private void MarkSaturated(int start,int end)
+            private void MarkSaturated(int start,int end,bool narrow,uint columns)
             {
 #if CROSSING_CHECKS
                 if(ScanAll) return;
 #endif
                 for(int k=start>>5;k<=end>>5;k++)
                 {
+                    uint mask=narrow ? RowBits(columns,k,start) : WordMask(k,start,end);
+                    if(mask==0) continue;
                     uint prior=filled[k];
-                    uint next=prior|WordMask(k,start,end);
+                    uint next=prior|mask;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     Cost.ProofReads++;
 #endif
@@ -2902,6 +2918,10 @@ namespace Crossing
                 Cost.Sources++;
                 Cost.Rows+=z1-z0+1;
 #endif
+                bool narrow=x1-x0<sizeof(uint)*8;
+#if CROSSING_CHECKS
+                if(ScanAll) narrow=false;
+#endif
                 bool started=false;
                 for(int j=z0;j<=z1;)
                 {
@@ -2909,8 +2929,8 @@ namespace Crossing
                     int limit=Math.Min((strip+1)*StripHeight,height);
                     int stop=Math.Min(limit,z1+1);
                     int row=strip*width;
-                    bool complete=j==strip*StripHeight && stop==limit;
-                    if(Saturated(row+x0,row+x1))
+                    uint open=OpenColumns(row+x0,row+x1,narrow);
+                    if(open==0)
                     {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                         Cost.Skipped+=stop-j;
@@ -2918,6 +2938,9 @@ namespace Crossing
                         j=stop;
                         continue;
                     }
+                    // Learning requires every row of the strip. Partial
+                    // edge strips can still use proofs from earlier eyes.
+                    uint complete=j==strip*StripHeight && stop==limit ? open : 0;
                     for(;j<stop;j++)
                     {
                         int y=bottom-j*cell-cell/2;
@@ -2925,6 +2948,14 @@ namespace Crossing
                         int start=j*width+x0,end=j*width+x1;
                         for(int k=start>>5;k<=end>>5;k++)
                         {
+                            uint mask=narrow ? RowBits(open,k,start) : WordMask(k,start,end);
+                            if(mask==0)
+                            {
+#if CROSSING_CHECKS
+                                PrunedWords++;
+#endif
+                                continue;
+                            }
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                             Cost.Words++;
 #endif
@@ -2941,8 +2972,9 @@ namespace Crossing
 #endif
                                 continue;
                             }
-                            pending&=WordMask(k,start,end);
-                            if(pending!=0) complete=false;
+                            pending&=mask;
+                            if(pending!=0 && complete!=0)
+                                complete=narrow ? complete&~ColumnBits(pending,k,start) : 0;
                             while(pending!=0)
                             {
                                 int spot=(k<<5)+RidgeBits.TakeBit(ref pending);
@@ -2957,9 +2989,13 @@ namespace Crossing
                             }
                         }
                     }
-                    // Outside-radius or obstructed samples are still
-                    // holes, even when no ray authorized a new write.
-                    if(complete) MarkSaturated(row+x0,row+x1);
+                    // Even one pending sample retires its column from
+                    // this proof, regardless of range or the ray outcome.
+                    if(complete==0) continue;
+#if CROSSING_CHECKS
+                    if(complete!=open) PartialProofs++;
+#endif
+                    MarkSaturated(row+x0,row+x1,narrow,complete);
                 }
             }
         }

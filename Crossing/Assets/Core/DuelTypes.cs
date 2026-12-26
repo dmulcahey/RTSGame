@@ -394,7 +394,7 @@ namespace Crossing
                 annotation.Jobs.Close(projected || ownsInspection);
                 if(!annotation.Frozen) annotation.Frozen=true;
             }
-            facts?.Orders.Close(projected || ownsInspection);
+            storedOrders.Close(projected || ownsInspection);
             picture.Body.Frozen=true;
             published=true;
         }
@@ -478,14 +478,13 @@ namespace Crossing
         // A pose-only replacement needs none of the per-view sighting,
         // plan, field or training data copied into its shell. Unmarked rows
         // use null. A shared annotation never owns a contact or a generation.
-        private sealed class Annotation
+        private class Annotation
         {
             internal bool Frozen;
             internal FieldSnapshot? Detail;
             internal InspectionRows<Job> Jobs;
             internal long Sighting;
-            internal int SeenFrom,SeenAfter,PlannedX,PlannedY,PlannedHeading;
-            internal byte Bay,Fabricated;
+            internal int SeenFrom,SeenAfter;
 
             internal Annotation Detach()
             {
@@ -500,21 +499,35 @@ namespace Crossing
                 InspectionRows<Job> jobs=default,long serial=0,int since=0,int after=0)
             {
                 var detail=FieldSnapshot.Capture(value.Detail,prior?.Detail);
-                if(detail==null && serial==0 && since==0 && after==0 && value.Bay==0 &&
-                    value.Fabricated==0 && value.PlannedX==0 && value.PlannedY==0 &&
-                    value.PlannedHeading==0 && jobs.Length==0) return null;
+                bool site=value.Pad!=-1 || value.Bay!=0 || value.Fabricated!=0 ||
+                    value.PlannedX!=0 || value.PlannedY!=0 || value.PlannedHeading!=0;
+                if(!site && detail==null && serial==0 && since==0 && after==0 && jobs.Length==0) return null;
                 if(prior!=null && prior.Frozen && prior.Detail==detail && prior.Sighting==serial &&
-                    prior.SeenFrom==since && prior.SeenAfter==after && prior.Bay==value.Bay &&
-                    prior.Fabricated==value.Fabricated && prior.PlannedX==value.PlannedX &&
-                    prior.PlannedY==value.PlannedY && prior.PlannedHeading==value.PlannedHeading &&
-                    prior.Jobs.Shares(jobs)) return prior;
-                return new Annotation
+                    prior.SeenFrom==since && prior.SeenAfter==after && prior.Jobs.Shares(jobs) &&
+                    (prior is Construction plan ? site && plan.Matches(value) : !site)) return prior;
+                var result=site ? new Construction
                 {
-                    Detail=detail, Jobs=jobs, Sighting=serial, SeenFrom=since, SeenAfter=after,
                     Bay=value.Bay, Fabricated=value.Fabricated, PlannedX=value.PlannedX,
-                    PlannedY=value.PlannedY, PlannedHeading=value.PlannedHeading
-                };
+                    PlannedY=value.PlannedY, PlannedHeading=value.PlannedHeading, Pad=value.Pad
+                } : new Annotation();
+                result.Detail=detail;
+                result.Jobs=jobs;
+                result.Sighting=serial;
+                result.SeenFrom=since;
+                result.SeenAfter=after;
+                return result;
             }
+        }
+
+        // A sighting alone needs no build data. Keep the rare plan in
+        // the same allocation as its mark, and detach both as one value.
+        private sealed class Construction : Annotation
+        {
+            internal int PlannedX,PlannedY,PlannedHeading,Pad=-1;
+            internal byte Bay,Fabricated;
+            internal bool Matches(in Exposure value) => Pad==value.Pad && Bay==value.Bay &&
+                Fabricated==value.Fabricated && PlannedX==value.PlannedX &&
+                PlannedY==value.PlannedY && PlannedHeading==value.PlannedHeading;
         }
 
         private Annotation? annotation;
@@ -524,6 +537,18 @@ namespace Crossing
             if(annotation==null) annotation=new Annotation();
             else if(annotation.Frozen) annotation=annotation.Detach();
             return annotation;
+        }
+
+        private Construction? site => annotation as Construction;
+        private Construction EditSite()
+        {
+            if(annotation is Construction) return (Construction)EditAnnotation();
+            var next=new Construction
+            {
+                Detail=storedDetail, Jobs=storedJobs, Sighting=Sighting, SeenFrom=SeenFrom, SeenAfter=SeenAfter
+            };
+            annotation=next;
+            return next;
         }
 
         private FieldSnapshot? storedDetail => annotation?.Detail;
@@ -539,6 +564,7 @@ namespace Crossing
         }
 #if CROSSING_CHECKS
         internal bool HasAnnotation => annotation!=null;
+        internal bool HasSite => site!=null;
         internal bool SharesAnnotation(Contact other) => ReferenceEquals(annotation,other.annotation);
         internal bool SharesDetail(Contact other) => ReferenceEquals(storedDetail,other.storedDetail);
 #endif
@@ -591,34 +617,37 @@ namespace Crossing
             if(scale!=Blank.Scale) picture.Body=new Body(scale);
         }
         private Contact(in Picture shared) => picture=shared;
-        private int storedPad=-1;
-        public int Pad { get => storedPad; set { RequireWriter(); storedPad=value; } }
+        public int Pad
+        {
+            get => site?.Pad ?? -1;
+            set { RequireWriter(); if(value!=Pad) EditSite().Pad=value; }
+        }
         // A visible assembly has a bay and a coarse construction stage.
         // Plans for an uncommitted foundation are private.
         public int PlannedX
         {
-            get => annotation?.PlannedX ?? 0;
-            set { RequireWriter(); if(value!=PlannedX) EditAnnotation().PlannedX=value; }
+            get => site?.PlannedX ?? 0;
+            set { RequireWriter(); if(value!=PlannedX) EditSite().PlannedX=value; }
         }
         public int PlannedY
         {
-            get => annotation?.PlannedY ?? 0;
-            set { RequireWriter(); if(value!=PlannedY) EditAnnotation().PlannedY=value; }
+            get => site?.PlannedY ?? 0;
+            set { RequireWriter(); if(value!=PlannedY) EditSite().PlannedY=value; }
         }
         public int PlannedHeading
         {
-            get => annotation?.PlannedHeading ?? 0;
-            set { RequireWriter(); if(value!=PlannedHeading) EditAnnotation().PlannedHeading=value; }
+            get => site?.PlannedHeading ?? 0;
+            set { RequireWriter(); if(value!=PlannedHeading) EditSite().PlannedHeading=value; }
         }
         public byte Bay
         {
-            get => annotation?.Bay ?? 0;
-            set { RequireWriter(); if(value!=Bay) EditAnnotation().Bay=value; }
+            get => site?.Bay ?? 0;
+            set { RequireWriter(); if(value!=Bay) EditSite().Bay=value; }
         }
         public byte Fabricated
         {
-            get => annotation?.Fabricated ?? 0;
-            set { RequireWriter(); if(value!=Fabricated) EditAnnotation().Fabricated=value; }
+            get => site?.Fabricated ?? 0;
+            set { RequireWriter(); if(value!=Fabricated) EditSite().Fabricated=value; }
         }
         // Each inspection pins immutable input. A single row fits by value.
         // Longer orders can share a bounded suffix after the actor consumes
@@ -758,7 +787,11 @@ namespace Crossing
 
         private InspectionRows<Job> storedJobs => annotation?.Jobs ?? default;
         internal InspectionRows<Job> JobInputs => storedJobs;
-        internal InspectionRows<Directive> OrderInputs => facts?.Orders ?? default;
+        // Advancing a route replaces the inspection pin independently of
+        // all other owner values. Only ForOwner and private writers install
+        // one. An observation starts empty even if its source had a route.
+        private InspectionRows<Directive> storedOrders;
+        internal InspectionRows<Directive> OrderInputs => storedOrders;
         public ReportRows<Job> Jobs
         {
             get => annotation==null ? (ReportRows<Job>)Array.Empty<Job>() : annotation.Jobs.Read();
@@ -835,10 +868,9 @@ namespace Crossing
         {
             internal OwnerValues Values=OwnerValues.Empty;
             internal RidgeConfig? ActorStats;
-            internal InspectionRows<Directive> Orders;
 
-            internal bool Same(in OwnerValues values,RidgeConfig? stats,InspectionRows<Directive> orders) =>
-                ActorStats==stats && Values.Same(values) && Equal(Orders,orders);
+            internal bool Same(in OwnerValues values,RidgeConfig? stats) =>
+                ActorStats==stats && Values.Same(values);
             internal OwnerFacts Fork() => (OwnerFacts)MemberwiseClone();
         }
 
@@ -920,7 +952,6 @@ namespace Crossing
             var row=transfer && projected && !published && facts==null ? this :
                 new Contact(picture) { projected=true, FiringAt=this.FiringAt };
             row.annotation=Annotation.Capture(value,prior?.annotation,jobs,serial,since,after);
-            row.Pad=value.Pad;
             row.TargetX=value.TargetX; row.TargetY=value.TargetY;
             return row;
         }
@@ -937,10 +968,10 @@ namespace Crossing
                 return prior;
             return new Contact(update)
             {
-                projected=true,FiringAt=firing,Pad=pad,TargetX=common.Pose.X,TargetY=common.Pose.Y,
+                projected=true,FiringAt=firing,TargetX=common.Pose.X,TargetY=common.Pose.Y,
                 // ForOwner installs the exact private value. A public row
                 // may reuse only a previously observed posture.
-                annotation=owner ? null : Annotation.Capture(new Exposure { Detail=posture },
+                annotation=owner ? null : Annotation.Capture(new Exposure { Detail=posture, Pad=pad },
                     prior?.facts==null ? prior?.annotation : null)
             };
         }
@@ -971,22 +1002,27 @@ namespace Crossing
             return Expose(value,prior?.HasOwnerFacts==false ? prior : null,
                 serial:serial,since:since,after:after);
         }
-        internal bool SharesPrivate(Contact other) => ReferenceEquals(facts,other.facts);
+        internal bool SharesOwnerValues(Contact other) => ReferenceEquals(facts,other.facts);
+#if CROSSING_CHECKS
+        internal bool SharesPrivate(Contact other) =>
+            SharesOwnerValues(other) && Equal(storedOrders,other.storedOrders);
+#endif
         internal Contact ForOwner(in Exposure value,in OwnerValues input,RidgeConfig? stats,
             InspectionRows<Directive> orders,InspectionRows<Job> jobs,Contact? prior,Contact? template)
         {
             var previous=prior?.facts;
-            bool same=previous!=null && previous.Same(input,stats,orders);
+            bool same=previous!=null && previous.Same(input,stats);
             if(same && SharesPresentation(prior!) && prior!.FiringAt==FiringAt &&
-                prior.Matches(value) && Equal(jobs,prior.storedJobs)) return prior;
+                prior.Matches(value) && Equal(orders,prior.storedOrders) && Equal(jobs,prior.storedJobs)) return prior;
             var row=Expose(value,prior,transfer:true,jobs:jobs);
-            // A template can supply only identical sealed private values.
-            // A new attachment always owns its own body, exposure and row.
+            // A template can supply only identical sealed owner values.
+            // Never transfer another attachment's route, jobs or exposure.
             var shared=same ? previous : null;
-            if(shared==null && input.InitialCrew && orders.Length==0 && template!=null && template.published &&
-                template.Seat==Seat && template.Kind==Kind && template.facts?.Same(input,stats,orders)==true)
+            if(shared==null && input.InitialCrew && template!=null && template.published &&
+                template.Seat==Seat && template.Kind==Kind && template.facts?.Same(input,stats)==true)
                 shared=template.facts;
-            row.facts=shared ?? new OwnerFacts { Values=input, ActorStats=stats, Orders=orders };
+            row.facts=shared ?? new OwnerFacts { Values=input, ActorStats=stats };
+            row.storedOrders=orders;
             return row;
         }
 
@@ -996,7 +1032,8 @@ namespace Crossing
         {
             if(ReferenceEquals(this,previous)) return this;
             bool same=previous!=null && (facts==null ? previous.facts==null :
-                previous.facts!=null && previous.facts.Same(facts.Values,facts.ActorStats,facts.Orders));
+                previous.facts!=null && previous.facts.Same(facts.Values,facts.ActorStats) &&
+                Equal(storedOrders,previous.storedOrders));
             if(same && Scale==previous!.Scale && picture.Same(previous.picture) &&
                 SameExposure(previous) && Sighting==previous.Sighting && SeenFrom==previous.SeenFrom &&
                 SeenAfter==previous.SeenAfter && Equal(storedJobs,previous.storedJobs)) return previous;
@@ -1099,8 +1136,12 @@ namespace Crossing
         public RidgeConfig? ActorStats { get => facts?.ActorStats; set => Owner.ActorStats=value; }
         public ReportRows<Directive> Orders
         {
-            get => facts==null ? Array.Empty<Directive>() : facts.Orders.Read();
-            set => Owner.Orders=new InspectionRows<Directive>(value);
+            get => storedOrders.Read();
+            set
+            {
+                _=Owner;
+                storedOrders=new InspectionRows<Directive>(value);
+            }
         }
     }
 

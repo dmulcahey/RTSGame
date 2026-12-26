@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
@@ -70,6 +71,29 @@ namespace Crossing
                 for (int i = 1; i < Levels.Length; i++) sweep.Encapsulate(Levels[i].bounds);
                 Sweep = sweep;
             }
+
+            // A mesh can serve several roles. Resolve the short side before
+            // yaw inflates the world AABB and reuse only this exact design.
+            private RidgeScaleSnapshot? design;
+            private Hull role;
+            private bool scaled, fitted;
+            private (Vector3 Body,float Stride,float Tread,float Breadth) fit;
+            internal (Vector3 Body,float Stride,float Tread,float Breadth) Fit(
+                Hull kind,bool worldScale,RidgeScaleSnapshot? snapshot)
+            {
+                if (!fitted || role!=kind || scaled!=worldScale || !ReferenceEquals(snapshot,design))
+                {
+                    var shape=RidgeWalkerFit.For(Faction,kind,worldScale,snapshot);
+                    var size=Sweep.size;
+                    fit=(shape.Body,shape.Stride,-shape.Body.x/shape.Body.z,
+                         Mathf.Min(size.x*shape.Body.x,size.z*shape.Body.z));
+                    role=kind;
+                    scaled=worldScale;
+                    design=snapshot;
+                    fitted=true;
+                }
+                return fit;
+            }
         }
         private readonly Chassis custodians = new(false,false), farShore = new(false,true);
         private readonly Chassis heavyCU = new(true,false), heavyFS = new(true,true);
@@ -91,7 +115,8 @@ namespace Crossing
         private readonly Material ivory = WalkerFactory.HeavyPaint(false), basalt = WalkerFactory.HeavyPaint(true);
         // Only the links and LOD decisions differ between lenses. The current
         // authorized transform, damage and socket pose have one owner.
-        private readonly Walker[] instances = new Walker[Capacity];
+        private NativeArray<Walker> poses;
+        private ReadOnlySpan<Walker> instances => poses.AsReadOnlySpan();
         private readonly Continuity rows = new();
         private readonly View main, river;
         private readonly Dictionary<Mesh,RidgeRampSupport.Pads> pads=new();
@@ -160,7 +185,7 @@ namespace Crossing
             {
                 Data.Rows++;
                 // Equals is component-exact. Unity's == uses an epsilon.
-                if (sameActor && old.Body == current.Body && old.Pose.Equals(current.Pose) &&
+                if (sameActor && old.Pose.Equals(current.Pose) &&
                     old.Deck.Equals(current.Deck) && old.Plane.Equals(current.Plane) &&
                     old.Flight.Equals(current.Flight) && old.Stride == current.Stride &&
                     old.Motion == current.Motion && old.Loss == current.Loss) return;
@@ -180,6 +205,8 @@ namespace Crossing
         private readonly Action<RenderParams,Mesh,int>? inspect;
         internal int InspectionFrame { get; set; }
         internal Action? BeforeMirrorSchedule { set => projection.BeforeMirrorSchedule = value; }
+        internal int ReusedPoses => projection.ReusedPoses;
+        internal Bounds WorldSweep(int index) => projection.WorldBounds(index);
         internal RidgeCompany(Action<RenderParams,Mesh,int> inspect) : this()
         {
             this.inspect = inspect ?? throw new ArgumentNullException(nameof(inspect));
@@ -214,7 +241,9 @@ namespace Crossing
             RidgeCondition.Bind(gold,false,Side.FarShore);
             RidgeCondition.Bind(ivory,true,Side.Custodians);
             RidgeCondition.Bind(basalt,true,Side.FarShore);
-            projection = new RidgeProjectionJobs(instances.Length);
+            poses=new NativeArray<Walker>(Capacity,Allocator.Persistent);
+            try { projection = new RidgeProjectionJobs(poses.Length); }
+            catch { poses.Dispose(); throw; }
         }
 
         private bool repeatedReport;
@@ -271,11 +300,12 @@ namespace Crossing
             if (!mayRetain || !collecting || retained || count<=0 || projection.Count!=0 ||
                 decks.Count!=0 || !rows.Retain(count)) return false;
 
+            var held=poses.AsSpan();
             for(int i=0;i<count;i++)
             {
                 ref var row=ref rows.Current[i];
                 projection.Retain(i,row);
-                instances[i].Prior=main.Continuous ? row.Motion : -1;
+                held[i].Prior=main.Continuous ? row.Motion : -1;
                 row.Direct=row.Mirror=row.Motion=-1;
             }
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
@@ -314,35 +344,28 @@ namespace Crossing
             int id=actor.Id;
             Side faction=actor.Faction;
             Hull kind=actor.Kind;
-            var fit = RidgeWalkerFit.For(faction,kind,worldScale,snapshot);
             if (worldScale) heavy = Armoured(kind,faction);
-            var pose = Matrix4x4.TRS(position,heading,fit.Body);
+            var body = Body(heavy,faction,kind);
+            var fit = body.Fit(kind,worldScale,snapshot);
+            int index = rows.Add(actor,body,out var last);
+            ref var slot=ref poses.AsSpan()[index];
+            // Only the rigid transform and its envelope can survive a new
+            // report. Preserve exact Unity TRS semantics, even for tiny moves.
+            bool same=rows.KeptSlot && slot.Pose.m03==position.x && slot.Pose.m23==position.z &&
+                slot.Pose.m13==position.y && slot.Heading.Equals(heading) && slot.Scale.Equals(fit.Body);
+            var pose = same ? slot.Pose : Matrix4x4.TRS(position,heading,fit.Body);
             // The fourth swing value tracks elapsed time on the CPU only.
             // Negative identifies a supplied tread ratio. Callers that
             // send the elapsed value retain a square tread.
-            flight.w = -fit.Body.x / fit.Body.z;
-            // Project the actual animated mesh bounds onto world axes, including
-            // toe travel through a turn. One test per actor precedes batching.
-            var body = Body(heavy,faction,kind);
-            Bounds envelope = body.Sweep;
-            Vector3 size = envelope.size;
-            var bounds = new Bounds(pose.MultiplyPoint3x4(envelope.center), new Vector3(
-                Mathf.Abs(pose.m00) * size.x + Mathf.Abs(pose.m01) * size.y + Mathf.Abs(pose.m02) * size.z,
-                Mathf.Abs(pose.m10) * size.x + Mathf.Abs(pose.m11) * size.y + Mathf.Abs(pose.m12) * size.z,
-                Mathf.Abs(pose.m20) * size.x + Mathf.Abs(pose.m21) * size.y + Mathf.Abs(pose.m22) * size.z));
-            int index = rows.Add(actor,body,out var last);
-            var current = new Walker { Body = body, Deck = deck, Plane = plane, Flight = flight, Pose = pose,
+            flight.w = fit.Tread;
+            var current = new Walker { Heading=heading, Scale=fit.Body, Deck = deck, Plane = plane, Flight = flight, Pose = pose,
                 Serial = id - 1, Prior = main.Continuous ? last.Motion : -1, Interpolation = interpolation,
                 Stride = distance / fit.Stride, Motion = weight, Loss = loss };
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-            audit?.Add(index,rows.SameSlot(index),instances[index],current);
+            audit?.Add(index,rows.KeptSlot,slot,current);
 #endif
-            instances[index] = current;
-            // Low armoured decks can fill more of the command view than a
-            // taller walker. Use the short side of the swept footprint for
-            // the limited detail slots, before yaw inflates the world AABB.
-            float breadth = Mathf.Min(size.x * fit.Body.x, size.z * fit.Body.z);
-            projection.Add(index,bounds,breadth,rows.Current[index],last);
+            slot = current;
+            projection.AddPose(index,same,fit.Breadth,rows.Current[index],last);
         }
 
         private void Submit(int index)
@@ -368,7 +391,7 @@ namespace Crossing
             if (!collecting) throw new InvalidOperationException("No active company sample.");
             try
             {
-                projection.Schedule();
+                projection.Schedule(poses);
                 // Eligibility reads authorized poses while both jobs read
                 // sweeps. The inspection budget remains one ordered reduction
                 // across all bodies, including the indirect draws.
@@ -431,6 +454,7 @@ namespace Crossing
             Clear();
             metal?.Dispose();
             projection.Dispose();
+            poses.Dispose();
             // The shared meshes belong to Resources. Only the paints are local.
             static void Release(Material paint)
             {
@@ -464,14 +488,14 @@ namespace Crossing
             if (frame.Report.ReportedContact(actor.Id) is not { Health: >0 } contact ||
                 !actor.Equals(new RidgeActorKey(frame.Report,contact)))
                 throw new InvalidOperationException("Walker outside this authorized presentation sample.");
-            ref readonly var walker = ref instances[index];
-            if (!walker.Body.Policy.Pixels || walker.Body !=
+            var body=rows.Current[index].Body;
+            if (!body.Policy.Pixels || body !=
                 Body(Armoured(actor.Kind,actor.Faction),actor.Faction,actor.Kind)) return false;
             // A worker just outside the ship roster can still have a heel
             // on its ramp. Keep the per-lens, per-mesh support solver for it.
             foreach (var item in decks)
             {
-                var local = item.inverse * walker.Pose;
+                var local = item.inverse * instances[index].Pose;
                 if (item.direct?.Near(local,item.deployed) == true ||
                     item.reflection?.Near(local,item.deployed) == true) return false;
             }
@@ -515,6 +539,7 @@ namespace Crossing
 #endif
             internal bool SameSlot(int index) => index < priorCount &&
                 previous[index].Actor.Equals(Current[index].Actor);
+            internal bool KeptSlot { get; private set; }
 
             internal void Clear()
             {
@@ -561,17 +586,19 @@ namespace Crossing
                 row = new Row { Actor = actor, Body = body,
                     Direct = -1, Mirror = -1, Motion = -1 };
                 count++;
-                last = slot < priorCount ? previous[slot] : row;
-                if (last.Body != body || !last.Actor.Equals(actor)) last = row;
+                bool same=slot<priorCount && previous[slot].Body==body && previous[slot].Actor.Equals(actor);
+                KeptSlot=same && slot==index;
+                last = same ? previous[slot] : row;
                 return index;
             }
         }
 
-        private struct Walker
+        internal struct Walker
         {
             internal Matrix4x4 Pose;
             internal RidgeMotion.Interval Interpolation;
-            internal Chassis Body;
+            internal Quaternion Heading;
+            internal Vector3 Scale;
             internal int Serial, Prior;
             internal Vector4 Deck, Plane, Flight;
             internal float Stride, Motion, Loss;
@@ -609,7 +636,7 @@ namespace Crossing
 #endif
             private static readonly int Motion = Shader.PropertyToID("_Motion");
             private readonly RidgeCompany company;
-            private readonly Walker[] instances;
+            private ReadOnlySpan<Walker> instances => company.instances;
             private readonly Continuity rows;
             private readonly int[] next = new int[Capacity];
             private MotionHistory? history;
@@ -618,7 +645,6 @@ namespace Crossing
             internal View(RidgeCompany company)
             {
                 this.company = company;
-                instances = company.instances;
                 rows = company.rows;
             }
 
@@ -752,11 +778,11 @@ namespace Crossing
 
             private void Group(int index, int x, int z, Side faction, int lod, bool shadow)
             {
-                ref var walker = ref instances[index];
                 Remember(index,lod);
                 if (company.metal != null && company.metal.Active && company.metal.Selected.IsSet(index)) return;
-                var cell = (x, z, faction, lod, shadow, walker.Body);
-                ref var last = ref recent[(int)walker.Body.Family];
+                var body=rows.Current[index].Body;
+                var cell = (x, z, faction, lod, shadow, body);
+                ref var last = ref recent[(int)body.Family];
                 // An empty entry has a null chassis and cannot match a walker.
                 bool hit = last.key == cell;
                 int slot;
@@ -803,8 +829,9 @@ namespace Crossing
                 if (primary && history != null)
                 {
                     int level = rows.Current[index].Direct;
-                    int motionClass = walker.Body.Policy.motion[level];
-                    old = history.Record(index,walker,walker.Body.Levels[level],
+                    var body = rows.Current[index].Body;
+                    int motionClass = body.Policy.motion[level];
+                    old = history.Record(index,walker,body.Levels[level],
                         motionClass == 2 ? 0 : walker.Motion,default,motionClass == 1);
                     rows.Current[index].Motion = index;
                 }
@@ -839,6 +866,7 @@ namespace Crossing
 
             private void Batch(RenderParams draw,Mesh hull,int motionClass,(int head, int count) chain)
             {
+                var current=instances;
                 // Class 2 has no articulated pads, regardless of tier index.
                 bool articulated = motionClass != 2;
                 bool support = articulated && company.decks.Count>0;
@@ -867,7 +895,7 @@ namespace Crossing
                         int i = cursor;
                         cursor = next[i];
                         remaining--;
-                        ref Walker walker = ref instances[i];
+                        ref readonly Walker walker = ref current[i];
                         serial[n] = walker.Serial;
                         if (shared) data.Deck[n] = walker.Deck;
                         data.Stride[n] = walker.Stride;

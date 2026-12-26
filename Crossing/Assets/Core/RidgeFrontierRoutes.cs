@@ -53,6 +53,18 @@ namespace Crossing
             private int cursor;
             public Observers(DuelView view) { this.view=view; cursor=0; }
 
+            // One possible source per authorized contact, followed
+            // by the workshop and the relay. This is a scratch size,
+            // independent of installed actor capacity.
+            internal static int Capacity(int contacts) => checked(contacts+2);
+
+            internal int Fill(Span<Source> rows)
+            {
+                int count=0;
+                while(Next(out var source)) rows[count++]=source;
+                return count;
+            }
+
             public bool Next(out Source source)
             {
                 var units=view.Units;

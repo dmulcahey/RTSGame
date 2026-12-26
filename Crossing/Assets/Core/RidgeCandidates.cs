@@ -784,17 +784,17 @@ namespace Crossing
             {
                 internal readonly int L,T;
                 private readonly ushort width,height;
-                internal int R => L+width;
-                internal int B => T+height;
+                internal readonly int R => L+width;
+                internal readonly int B => T+height;
                 internal readonly Hull Kind;
                 // The roster version binds the immutable seat and identity.
                 // Keep mobility, terrain and reuse in the existing flag byte.
                 private const byte Moving=1,TerrainBits=3<<1,NewList=1<<3,Wait=1<<4;
                 private byte flags;
-                internal bool Mobile => (flags&Moving)!=0;
+                internal readonly bool Mobile => (flags&Moving)!=0;
                 internal Clearance Terrain
                 {
-                    get => (Clearance)((flags&TerrainBits)>>1);
+                    readonly get => (Clearance)((flags&TerrainBits)>>1);
                     set => flags=(byte)((flags&~TerrainBits)|((int)value<<1));
                 }
                 internal bool Fresh
@@ -804,7 +804,7 @@ namespace Crossing
                 }
                 internal bool Deferred
                 {
-                    get => (flags&Wait)!=0;
+                    readonly get => (flags&Wait)!=0;
                     set => flags=(byte)(value ? flags|Wait : flags&~Wait);
                 }
                 internal ushort Traffic;
@@ -825,7 +825,7 @@ namespace Crossing
                     height=checked((ushort)(Math.Min(y+distance,Math.Max(sy>y ? y+1 : y,ty))-T));
                 }
 
-                internal bool Separate(in TravelBox other,int gap)
+                internal readonly bool Separate(in TravelBox other,int gap)
                 {
                     int dx=Math.Max(L-other.R,other.L-R);
                     if(dx>gap+1) return true;
@@ -841,8 +841,8 @@ namespace Crossing
                     return (long)dx*dx+(long)dy*dy>=(long)gap*gap;
                 }
 
-                internal bool Contains(double x,double y) => x>=L && x<=R && y>=T && y<=B;
-                internal bool Covers(Hull kind,bool moves,double x,double y) =>
+                internal readonly bool Contains(double x,double y) => x>=L && x<=R && y>=T && y<=B;
+                internal readonly bool Covers(Hull kind,bool moves,double x,double y) =>
                     Kind==kind && Mobile==moves && (!moves || Contains(x,y));
             }
 
@@ -1012,9 +1012,9 @@ namespace Crossing
                 return false;
             }
 
-            internal bool OnRoute(int index,Unit u,double x,double y) =>
-                routesSealed && !RidgeStats.Marine(u.Kind) && routes[index].Covers(u.Kind,true,u.X,u.Y) &&
-                routes[index].Contains(x,y);
+            internal bool OnRoute(int index,Hull kind,(double X,double Y) from,double x,double y,
+                in GroundRanks ranks=default) =>
+                routesSealed && !RidgeStats.Marine(kind) && ranks.Covers(this,index,kind,from,x,y);
 
             internal bool OpenGround(int index)
             {
@@ -1435,20 +1435,23 @@ namespace Crossing
 
             internal void Obstructions(Span<uint> rows,Duel game,Unit u,double x,double y,bool sweep)
             {
-                Query(rows,ObstructionBounds(game,u,x,y,sweep));
+                var from=sweep ? (u.X,u.Y) : (x,y);
+                Query(rows,ObstructionBounds(game,u.Kind,from,x,y,sweep));
             }
 
-            private (int L,int T,int R,int B) ObstructionBounds(Duel game,Unit u,double x,double y,bool sweep)
+            private (int L,int T,int R,int B) ObstructionBounds(Duel game,Hull kind,
+                (double X,double Y) from,double x,double y,bool sweep)
             {
-                int r=Pad(game.Scale,u.Kind);
-                return Bounds(sweep ? Math.Min(x,u.X)-r : x-r,sweep ? Math.Min(y,u.Y)-r : y-r,
-                    sweep ? Math.Max(x,u.X)+r : x+r,sweep ? Math.Max(y,u.Y)+r : y+r);
+                int r=Pad(game.Scale,kind);
+                return Bounds(sweep ? Math.Min(x,from.X)-r : x-r,sweep ? Math.Min(y,from.Y)-r : y-r,
+                    sweep ? Math.Max(x,from.X)+r : x+r,sweep ? Math.Max(y,from.Y)+r : y+r);
             }
 
-            internal bool Obstructions(Span<uint> rows,Duel game,Unit u,double x,double y,bool sweep,ref SweepMask mask)
+            internal bool Obstructions(Span<uint> rows,Duel game,Hull kind,(double X,double Y) from,
+                double x,double y,bool sweep,ref SweepMask mask)
             {
-                var cells=ObstructionBounds(game,u,x,y,sweep);
-                if(mask.Reach>0 && Math.Abs(x-u.X)<=mask.Reach && Math.Abs(y-u.Y)<=mask.Reach)
+                var cells=ObstructionBounds(game,kind,from,x,y,sweep);
+                if(mask.Reach>0 && Math.Abs(x-from.X)<=mask.Reach && Math.Abs(y-from.Y)<=mask.Reach)
                 {
                     if(mask.Cells==cells) return true;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS

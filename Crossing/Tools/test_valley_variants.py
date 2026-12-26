@@ -156,6 +156,36 @@ class PublicReflectionInputs(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, 'water plane'):
                             check(code.replace('RidgeCoast.Water*.001f', stale))
 
+    # The two stone writers encode opposite signs. Check the shared finish and
+    # both rain consumers before a Watch build. Revisit if the vertex payload
+    # changes. The player still owns the transmission and visible edge checks.
+    def test_submerged_stone(self):
+        def code(text):
+            return re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', text, flags=re.S)
+        valley = PROJECT / 'Assets/Valley'
+        self.assertIn('newVector4(gap,1,h-water,21)', code((valley/'ValleyCoast.cs').read_text()))
+        self.assertIn('newVector4(0,0,Water-p.y,22)', code((valley/'RidgeBanks.cs').read_text()))
+        def check(source):
+            body = code(source)
+            shore = body.partition('abs(i.edges.w-21)<.1)')[2].split('elseif(_Surface<.5', 1)[0]
+            stone = body.partition('abs(i.edges.w-22)<.1)')[2].split('}', 1)[0]
+            if ('floattidalImmersion=0;' not in body or
+                not re.search(r'roughness=lerp\(roughness,[^,]+,immersed\);returnimmersed;', body) or
+                'tidalImmersion=SubmergedStone(-i.edges.z,roughness);' not in shore or
+                'floatimmersed=SubmergedStone(i.edges.z,roughness);' not in stone or
+                'floatskyAccess=RidgeOpenSky(i.world)*(1-tidalImmersion);' not in body or
+                'waterAccess=courtExposure<0?skyAccess:courtExposure;' not in body or
+                '*(top*skyAccess*_RidgeClimate.y)*paved;' not in body):
+                raise ValueError('Review submerged stone or rain binding')
+        source = SHADER.read_text()
+        check(source)
+        for old, new in (('SubmergedStone(-i.edges.z', 'SubmergedStone(i.edges.z'),
+                         ('SubmergedStone(i.edges.z', 'SubmergedStone(-i.edges.z'),
+                         ('return immersed;', 'return 0;'),
+                         (' * (1-tidalImmersion)', ''), ('top * skyAccess', 'top')):
+            with self.subTest(omitted=old), self.assertRaisesRegex(ValueError, 'submerged stone'):
+                check(source.replace(old, new))
+
     # The Metal probe exercises the same segment function, but cannot detect
     # an omitted production hook. Check this small call chain before a player
     # build. Revisit when URP camera ownership or the shared air path changes.

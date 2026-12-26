@@ -321,7 +321,7 @@ namespace Crossing
             private long demand;
 
             // One dense discovery and two directed landmark sweeps.
-            // Charge only completed integration visits to this exact cut.
+            // Count only pairs certified by completed integrations on this exact cut.
             internal void Charge(long work)=>demand=Math.Min(3L*Limit*Limit,demand+work);
             internal bool Earned=>Prepared>SmallGraph && demand>=3L*Prepared*(Prepared-1);
             internal bool BoundTo(RidgeMap map,int wall) =>
@@ -343,7 +343,8 @@ namespace Crossing
                 if(SectorSeen) (Tiles??=new TurnTiles(Corners)).Bind(game,map,Prepared);
                 if(!parallel) SectorSeen=true;
             }
-            // Two bits encode unknown, clear and blocked directed edges.
+            // Each exit row stores the incoming directed edges. Two bits
+            // encode unknown, clear and blocked, as in the point checks.
             private const int RowWords=Limit/16;
             private readonly Duel.RouteColumn<uint> cells=new(bits:true);
             private int rows;
@@ -418,7 +419,26 @@ namespace Crossing
                 return id;
             }
 
-            // All valid ids occur as a source in their own clearance
+            // Each word addresses 16 possible predecessors of one exit.
+            // A set high bit is a completed denial for this exact directed
+            // edge. Clear and unknown edges both need their normal check.
+            // Never cache the span across the writer's handoff or a rebind.
+            internal readonly ref struct Incoming
+            {
+                private readonly Span<uint> packed;
+                internal Incoming(CornerRows graph,TurnTiles? directory,ReadOnlySpan<Turn> points)
+                {
+                    if(directory==null || directory!=graph.Tiles || !directory.Ready ||
+                        graph.Prepared!=points.Length || directory.Points!=points)
+                        throw new ArgumentException("Foreign incoming edges.",nameof(graph));
+                    packed=graph.cells.Span.Slice(0,graph.rows*RowWords);
+                }
+                internal int Rows=>packed.Length/RowWords;
+                internal uint Candidates(int exit,int word,uint present) =>
+                    present & ~(Volatile.Read(ref packed[exit*RowWords+word])>>1);
+            }
+
+            // All valid ids occur as an exit in their own clearance
             // test during graph construction. The writer has therefore
             // sized every addressable row before publishing this table.
             // Distinct directed edges may share a word. Publish a completed
@@ -426,8 +446,8 @@ namespace Crossing
             internal bool AllowsShared(RidgeMap survey,WallIndex? index,int from,int to,
                 double x,double y,int tx,int ty)
             {
-                int shift=(to&15)*2;
-                ref int word=ref System.Runtime.InteropServices.MemoryMarshal.Cast<uint,int>(cells.Span)[from*RowWords+(to>>4)];
+                int shift=(from&15)*2;
+                ref int word=ref System.Runtime.InteropServices.MemoryMarshal.Cast<uint,int>(cells.Span)[to*RowWords+(from>>4)];
                 int before=Volatile.Read(ref word);
                 int value=(before>>shift)&3;
                 if(value!=0) { RouteWork(true); return value==1; }
@@ -443,20 +463,20 @@ namespace Crossing
 
             internal bool Allows(Duel? game,RidgeMap survey,WallIndex? index,int from,int to,double x,double y,int tx,int ty)
             {
-                if(from>=rows)
+                if(to>=rows)
                 {
                     // A box contributes four candidates before rejection.
                     // Bind the same geometric bucket a row-at-a-time build
                     // would reach, with the existing cap for extra tangents.
                     int size=Math.Max(1,rows);
-                    int needed=rows==0 ? Math.Min(Limit,Math.Max(from+1,4*walls!.Length)) : from+1;
+                    int needed=rows==0 ? Math.Min(Limit,Math.Max(to+1,4*walls!.Length)) : to+1;
                     while(size<needed) size*=2;
                     int kept=rows*RowWords;
                     cells.Reserve(game,size*RowWords,kept).Slice(kept).Clear();
                     rows=size;
                 }
-                int shift=(to&15)*2;
-                ref uint word=ref cells.Span[from*RowWords+(to>>4)];
+                int shift=(from&15)*2;
+                ref uint word=ref cells.Span[to*RowWords+(from>>4)];
                 uint value=(word>>shift)&3;
                 if(value!=0) { RouteWork(true); return value==1; }
                 bool free=Clear(walls!,x,y,tx,ty,survey:survey,halfX:halfX,halfY:halfY,index:index);
@@ -1088,10 +1108,10 @@ namespace Crossing
                         // The usual single-goal demand gate ran first. A
                         // fresh approach mask still tests each needed final
                         // edge against this request's own clearance.
-                        var fields=frozen!=null && batch!.FieldSlot!=0 && land!=null &&
+                        bool staticLand=batch!=null && land!=null &&
                             land.Boxes==geometry && land.Index==index && land.HalfX==halfX &&
-                            land.HalfY==halfY && walls.Length==fixedWalls && piers==null && sea==null
-                            ? frozen.Fields : null;
+                            land.HalfY==halfY && walls.Length==fixedWalls && piers==null && sea==null;
+                        var fields=staticLand && frozen!=null && batch!.FieldSlot!=0 ? frozen.Fields : null;
                         if(fields!=null && fields.Transfer(batch!.FieldSlot,batch.Owner,oriented!,land,
                             tx,ty,points,cost,next,save:false))
                         {
@@ -1103,13 +1123,18 @@ namespace Crossing
                         }
                         else
                         {
-                            var work=IntegrateTurns(points,new Turn(tx,ty,-1),tiles,nodes,cost,next,Edge);
+                            // A frozen batch has already earned this integration.
+                            // Only its own exact static edges can omit predecessors.
+                            // A serial request waits for prior shared demand.
+                            var incoming=staticLand && tiles?.Ready==true && (cache.Earned || frozen!=null)
+                                ? cache : null;
+                            var work=IntegrateTurns(points,new Turn(tx,ty,-1),tiles,nodes,cost,next,Edge,incoming);
                             visits=work.Visits;
                             bounds=work.Bounds;
                             if(batch!=null && walls.Length==fixedWalls)
                             {
-                                if(frozen!=null) batch.Demand+=work.Visits+work.Bounds;
-                                else cache.Charge(work.Visits+work.Bounds);
+                                if(frozen!=null) batch.Demand+=work.Pairs(points.Length);
+                                else cache.Charge(work.Pairs(points.Length));
                             }
                             if(fields!=null && fields.Transfer(batch!.FieldSlot,batch.Owner,oriented!,land,
                                 tx,ty,points,cost,next,save:true))

@@ -32,6 +32,10 @@ namespace Crossing
         private int retired;
         private bool readable;
         internal bool CanRetain { get; private set; }
+        // A retained roster keeps its clock and outstanding unloads. Count
+        // them only after Pose has advanced (or retired) the actual load.
+        private int receipts;
+        internal bool HasReceipts => readable && next.Count==0 && receipts>0;
         private RidgeScaleSnapshot scale = RidgeScale.Default;
 
         // Original kit metres. Both transport and magazine apply chassis scale once.
@@ -99,12 +103,14 @@ namespace Crossing
             // Equipment is independent of the lenses. Reuse only a completed
             // land roster at precisely the same pose and effect clock. A ferry
             // still needs fresh socket placement and per-lens ramp receivers.
-            CanRetain = view!=null && view.IsPublished && ReferenceEquals(view,report) &&
+            float nextTime=view!=null ? Shader.GetGlobalFloat(FieldTime) : 0;
+            CanRetain = view!=null && time==nextTime && view.IsPublished && ReferenceEquals(view,report) &&
                 ReferenceEquals(view,current.Frame.Report) && current.Frame.Follows(frame) &&
                 current.Frame.Delta==0 && current.Frame.Seconds==frame.Seconds &&
                 retired==view.EffectsThrough && !current.HasFerry && view.Residents.Length==0 &&
                 !interrupted && live.Count==current.Company.Count;
             readable = CanRetain;
+            if (!CanRetain) receipts=0;
             groups = current;
             // The only sample without an actor can fall between two reads
             // of a held tick. Retire its state when the reader missed a frame.
@@ -122,7 +128,7 @@ namespace Crossing
                 Draw();
                 return;
             }
-            time = Shader.GetGlobalFloat(FieldTime);
+            time = nextTime;
         }
 
         public Vector4 Add(Contact unit, Side faction, Vector3 position, Quaternion heading,
@@ -144,6 +150,7 @@ namespace Crossing
                 fitting.Load(amount, rare, reports ? unit.AmmoPack : 0);
             }
             var deck = fitting.Pose(position, heading, distance, weight, time);
+            if (unit.Kind==Hull.Worker && reports && fitting.Ready(time)) receipts++;
             bool clamped = unit.Kind==Hull.Scout && unit.WorldScale && groups!.Restrained(unit.Id);
             if (clamped) fitting.Reset();
             fitting.Posture(unit.Detail.Deployed && !clamped,position,heading,time,surface);
@@ -167,6 +174,8 @@ namespace Crossing
         private Fitting Bind(in RidgeActorKey key,bool worldScale)
         {
             int row=next.Count;
+            // The company may decline retention after our Begin.
+            if (row==0) receipts=0;
             var fitting = row<prior.Count ? prior[row] : null;
             if (fitting==null || fitting.Key.Id!=key.Id) live.TryGetValue(key.Id,out fitting);
             if (fitting!=null)
@@ -247,12 +256,24 @@ namespace Crossing
                 (Site,Shoe,Facing,Rare) = (site,shoe,facing,rare);
         }
 
-        internal bool Handoff(DuelView view, Contact unit, Vector3 point, bool rare, int receiver, Quaternion facing) =>
-            unit.Kind==Hull.Worker && unit.Health>0 && view.Reports(unit) &&
-            CurrentFitting(view,unit)?.Handoff(new Receipt(receiver,point,facing,rare),time)==true;
+        internal bool Handoff(DuelView view, Contact unit, Vector3 point, bool rare, int receiver, Quaternion facing)
+        {
+            if (unit.Kind!=Hull.Worker || unit.Health<=0 || !view.Reports(unit) ||
+                CurrentFitting(view,unit) is not { } item) return false;
+            bool ready=item.Ready(time);
+            if (!item.Handoff(new Receipt(receiver,point,facing,rare),time)) return false;
+            if (ready) receipts--;
+            if (item.Ready(time)) receipts++;
+            return true;
+        }
 
-        internal Receipt? TakeReceipt(DuelView view,Contact unit) =>
-            view.Reports(unit) ? CurrentFitting(view,unit)?.TakeReceipt(time) : null;
+        internal Receipt? TakeReceipt(DuelView view,Contact unit)
+        {
+            if (!HasReceipts || !view.Reports(unit) || CurrentFitting(view,unit)?.TakeReceipt(time) is not { } result)
+                return null;
+            receipts--;
+            return result;
+        }
 
         // Called only on an observed change of pack. Draw has already
         // retired lost IDs and bound both lenses to this frame's fittings.
@@ -292,11 +313,14 @@ namespace Crossing
             if (live.Count!=next.Count) Retire(prior);
             else prior.Clear();
             (prior,next)=(next,prior);
+            if (prior.Count==0) receipts=0;
             readable = report!=null;
         }
 
         public void Dispose()
         {
+            readable=false;
+            receipts=0;
             root.gameObject.SetActive(false);
             live.Clear();
             prior.Clear();
@@ -645,9 +669,12 @@ namespace Crossing
 
             // The same clock that places the bundle also closes the clamp.
             // A view cut, a lost fitting or a second load cancels this one.
+            internal bool Ready(float clock) =>
+                Unloading && !caught && clock-started>=duration && parcel!=null;
+
             internal Receipt? TakeReceipt(float clock)
             {
-                if (parcel==null || !Unloading || caught || clock-started<duration) return null;
+                if (!Ready(clock)) return null;
                 caught = true;
                 return transfer;
             }

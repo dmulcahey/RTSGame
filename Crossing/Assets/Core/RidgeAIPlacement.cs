@@ -87,6 +87,57 @@ namespace Crossing
     {
         private sealed partial class RidgeOpponent
         {
+            // Prepare authorized optics alongside the other seat work.
+            // Never retain answers across reports. The same position and
+            // range can yield different sight after a passage or wall edit.
+            internal sealed class SurveySight
+            {
+                private readonly PhaseColumn<RidgeVision.Source> eyes=new(ColumnUse.Planning);
+                internal readonly InfluenceField Coverage=new();
+                private int capacity;
+
+                internal void Reserve(Duel game,ControllerInput input)
+                {
+                    var view=input.Rules;
+                    capacity=0;
+                    int possible=view.Contacts.Length;
+                    if(view.SightMask==(1<<view.Seat)) possible-=input.Foreign;
+                    if(!view.Config.Fog || possible<CandidateGrid.MinRoster) return;
+                    int required=RidgeVision.Observers.Capacity(possible);
+                    eyes.Reserve(game,required);
+                    Coverage.Reserve(game,required);
+                    capacity=required;
+                }
+
+                internal void End() => capacity=0;
+
+                internal bool Prepare(DuelView view)
+                {
+                    if(capacity==0) return false;
+#if CROSSING_CHECKS
+                    if(Coverage.ForceScan) return false;
+#endif
+                    var sources=eyes.Span.Slice(0,capacity);
+                    int used=new RidgeVision.Observers(view).Fill(sources);
+                    Coverage.Survey(view,sources.Slice(0,used));
+                    return true;
+                }
+
+                internal bool Current(DuelView view,int x,int y)
+                {
+                    var local=Coverage.At(x,y);
+                    var sources=eyes.Span;
+                    for(int i=local.Next();i>=0;i=local.Next())
+                    {
+#if CROSSING_CHECKS
+                        Coverage.Refined++;
+#endif
+                        if(sources[i].Covers(view,x,y)) return true;
+                    }
+                    return false;
+                }
+            }
+
             // A returning hauler still owns the pickup it was seen approaching.
             // Retain only uninterrupted jobs from this seat's private reports.
             private Dictionary<int, (int Node, (int X, int Y) Point)> pickups = new(), priorPickups = new();
@@ -366,6 +417,46 @@ namespace Crossing
                     return cost;
                 }
 
+                internal const int PlacementPasses=4;
+                private long siteTests;
+                private int indexedExtent;
+                private InfluenceField? blockers;
+
+                // Site and facility proposals share a report. Amortize the
+                // field only after repeated scans. A wider or rotated site
+                // must include its full world-space bounds before refinement.
+                internal bool Occupied(in RidgeSite site)
+                {
+                    var rows=view.Units;
+                    int extent=Math.Max(site.HalfX,site.HalfY);
+                    // A stamp can touch four tiles. Skip the field for short
+                    // searches that tend to collide with an early row.
+                    if(extent>indexedExtent && siteTests>=(long)PlacementPasses*rows.Length)
+                    {
+                        blockers=writer.Placement(columns?.Placement,view,site,extent);
+                        indexedExtent=extent;
+                    }
+                    if(blockers==null)
+                    {
+                        foreach(var c in rows)
+                        {
+                            siteTests++;
+                            if(RidgeStats.Mobile(c.Kind) && RidgeConvoy.Blocks(site,c.Kind,c.X,c.Y)) return true;
+                        }
+                        return false;
+                    }
+                    var local=blockers.At(site.X,site.Y);
+                    for(int i=local.Next();i>=0;i=local.Next())
+                    {
+#if CROSSING_CHECKS
+                        blockers.Refined++;
+#endif
+                        var c=rows[i];
+                        if(RidgeStats.Mobile(c.Kind) && RidgeConvoy.Blocks(site,c.Kind,c.X,c.Y)) return true;
+                    }
+                    return false;
+                }
+
                 internal int Priority(Contact works) => works == Front ? 0 : works == Rear ? 1 :
                     works.Kind == Hull.Base ? 2 : 3;
 
@@ -611,8 +702,7 @@ namespace Crossing
                     {
                         var site=new RidgeSite(map.WorldScale,0,view.Seat,kind,x,y,scale:map.Scale,bank:view.BankOf(view.Seat));
                         if (!map.Fits(site) || overrun(x,y)) return;
-                        foreach (var c in view.Units)
-                            if (RidgeStats.Mobile(c.Kind) && RidgeConvoy.Blocks(site,c.Kind,c.X,c.Y)) return;
+                        if (Occupied(site)) return;
                         if (!KeepsDoors(site)) return;
                         foreach (var wreck in view.Wrecks)
                             if (site.Contains(wreck.X,wreck.Y)) return;
@@ -624,7 +714,7 @@ namespace Crossing
                         }
                         if (exits==0) return;
                         double score=Math.Sqrt(Squared(cx-x)+Squared(cy-y)) + (RidgeSite.ExitCount-exits)*Clearance;
-                        if (!RidgeVision.Current(view,x,y)) score+=step;
+                        if (!plan.Current(x,y)) score+=step;
                         if (focus.Node>=0)
                         {
                             // Keep the pickup and unloading rows distinct. A
@@ -707,7 +797,7 @@ namespace Crossing
             private bool sweeping;
             private int observedTick;
 
-            private void ObserveTerrain(DuelView view, Contact[] seen)
+            private void ObserveTerrain(DuelView view, Contact[] seen,Decision? plan)
             {
                 var map=view.Layout;
                 observedTick=view.Tick;
@@ -751,7 +841,8 @@ namespace Crossing
                         if (!map.Structures.Any(c=>c.Id==p.BuildingId && view.Hostile(c.Seat))) search.RemoveAt(i);
                         continue;
                     }
-                    if (RidgeVision.Current(view,p.Point.X,p.Point.Y)) p.Last=view.Tick+1;
+                    if (plan?.Current(p.Point.X,p.Point.Y) ?? RidgeVision.Current(view,p.Point.X,p.Point.Y))
+                        p.Last=view.Tick+1;
                     else if (p.Last==0) swept=false;
                 }
                 // A base no longer has to be next to ore. After the initial

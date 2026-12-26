@@ -1,14 +1,28 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using Unity.Burst;
+using Unity.Collections;
+using Unity.Jobs;
+using Unity.Jobs.LowLevel.Unsafe;
 using UnityEngine;
 
 namespace Crossing
 {
+    internal static class RidgeArithmetic
+    {
+        // Some managed runtimes evaluate a float expression at double
+        // precision until assignment. Probe one quarter of a float ULP
+        // on the owner so strict Burst jobs can follow the same rule.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static bool HostWidens(float one,float fraction) => (one+fraction)-one!=0;
+        internal static bool WideExpressions => HostWidens(1,1f/(1<<25));
+    }
+
     // Presentation follows complete authorized snapshots, never a predicted
     // destination. Keep two ticks of interpolation slack at 30 Hz. Each track
     // belongs to one uninterrupted period of visibility for a single ID.
-    internal sealed class RidgeMotion
+    internal sealed class RidgeMotion : IDisposable
     {
         internal struct Pose
         {
@@ -51,93 +65,262 @@ namespace Crossing
             float previous, float current, float dt, int id, Rig rig=Rig.Heavy, float lintelStride=0,
             Hull kind=Hull.Heavy, Side side=default, bool worldScale=false,RidgeScaleSnapshot? snapshot=null)
         {
-            // World radii enclose the ankle bearings. The carrier is full
-            // size, the same link mesh in a company has a shorter stride.
-            bool small = rig==Rig.Lintel;
-            bool leadRig = small || rig==Rig.Carrier;
-            var frame = leadRig ? RidgeWalkerFit.For(small ? Side.FarShore : Side.Custodians,Hull.Lead,worldScale,snapshot)
-                : RidgeWalkerFit.For(side,worldScale ? kind : rig==Rig.Heavy ? Hull.Heavy : Hull.Worker,worldScale,snapshot);
-            // Solve the plane in physical metres. Convert each axis only
-            // at the boundary of the deformer's author-space coordinates.
-            float scale = frame.Stride, radius = frame.PlantRadius;
-            float sx = frame.Body.x, sz = frame.Body.z;
-            float cycle = small ? lintelStride : rig==Rig.Heavy ? WalkerFactory.HeavyCycle : WalkerFactory.LightCycle;
-            float limit = cycle*scale*.25f;
-            // Lintel's 42.5 mm links have less outward reach than fore-aft
-            // travel. Bound the stance and its incoming swing by one ellipse.
-            float Cost(Vector2 v) { if(small) v.x*=1.3f; return v.magnitude; }
-            float yaw = Mathf.DeltaAngle(previous,current) * Mathf.Deg2Rad;
-            float length = delta.magnitude + radius * Mathf.Abs(yaw);
-            if(length<.000001f && Mathf.Abs(contact.w)<=1) return;
-            float diagonal = contact.w == 0 ? ((id & 1) == 0 ? 1 : -1) : Mathf.Sign(contact.w);
-            Vector2 shift = new Vector2(contact.x*sx,contact.y*sz);
-            Vector2 swing = new Vector2(flight.x*sx,flight.y*sz);
-            float tilt = Mathf.Asin(flight.z), elapsed = flight.w;
-            if (rig!=Rig.Heavy && length<=.00001f) elapsed=0;
-            float edge = limit-(small ? .0002f : .002f);
-            float lead = limit-(small ? .001f : .009f);
-            float angle = Mathf.Asin(contact.z);
-            float extent = Cost(shift) + radius * Mathf.Abs(angle), remaining = edge;
-            // Subdivide only at a possible touchdown. Account for all travel
-            // between display frames without changing the actor or the clock.
-            float bound=small ? length*1.3f : length;
-            int count = bound + extent < edge ? 1 :
-                Mathf.Clamp(Mathf.CeilToInt(bound/(small ? .001f : .004f)),1,192);
-            float step = yaw/count;
-            float c = Mathf.Cos(step), s = Mathf.Sin(step);
-            float initial = previous * Mathf.Deg2Rad;
-            Vector2 move = new Vector2(Mathf.Cos(initial)*delta.x - Mathf.Sin(initial)*delta.z,
-                Mathf.Sin(initial)*delta.x + Mathf.Cos(initial)*delta.z) / count;
-            Vector2 Rotate(Vector2 v) => new Vector2(c*v.x-s*v.y,s*v.x+c*v.y);
-            for(int i=0;i<count;i++)
+            if(!Stroke.Prepare(contact,flight,swaps,delta,previous,current,id,rig,lintelStride,
+                kind,side,worldScale,snapshot,out var step)) return;
+            step.Solve();
+            step.Apply(dt,ref contact,ref flight,ref swaps);
+        }
+
+        // Everything in a stroke is numeric. Compute the author-space scales
+        // and trigonometric endpoints on the owner for identical angle rounding
+        // with the unscheduled ferry ramp. Only the recurrence runs in a job.
+        private struct Stroke
+        {
+            internal int Row;
+            internal byte Completed;
+            private int swaps,steps;
+            private Rig rig;
+            private float sx,sz,radius,limit,length,diagonal,edge,lead,extent;
+            private Vector2 shift,swing,move;
+            private float tilt,elapsed,angle,step,c,s,lift,remaining;
+
+            internal static bool Prepare(Vector4 contact,Vector4 flight,int swaps,Vector3 delta,
+                float previous,float current,int id,Rig rig,float lintelStride,Hull kind,Side side,
+                bool worldScale,RidgeScaleSnapshot? snapshot,out Stroke stroke)
             {
-                move = Rotate(move);
-                Vector2 next = Rotate(shift)-move;
-                float turn = angle+step;
-                float size = Cost(next) + radius*Mathf.Abs(turn);
-                float h=small ? Cost(move)+radius*Mathf.Abs(step) : length/count;
-                remaining=edge+(size<extent ? size : -size);
-                // A new direction must also retarget the airborne sole.
-                // Mirroring the previous stand would retain old offsets.
-                if(length>.00001f)
-                {
-                    float left=edge+(size<extent ? extent : -extent);
-                    float blend=Mathf.Clamp01(h/Mathf.Max(left,.000001f));
-                    swing+=(move*(lead/h)-swing)*blend;
-                    tilt+=(-step*(lead/h)-tilt)*blend;
-                    elapsed+=h;
-                }
-                if(size>=edge)
-                {
-                    diagonal=-diagonal;
-                    swaps++;
-                    float cap=Mathf.Min(1,limit/size);
-                    next*=cap; turn*=cap;
-                    (next,swing)=(swing,next);
-                    (turn,tilt)=(tilt,turn);
-                    size=Cost(next) + radius*Mathf.Abs(turn);
-                    elapsed=0;
-                }
-                shift=next; angle=turn; extent=size;
+                stroke=default;
+                // The existing contact has fully settled. An idle row cannot
+                // skip a turn, a final lowering stroke, or any displacement.
+                if(previous==current && delta.x==0 && delta.y==0 && delta.z==0 && Mathf.Abs(contact.w)<=1)
+                    return false;
+                bool small=rig==Rig.Lintel;
+                var frame=small || rig==Rig.Carrier
+                    ? RidgeWalkerFit.For(small ? Side.FarShore : Side.Custodians,Hull.Lead,worldScale,snapshot)
+                    : RidgeWalkerFit.For(side,worldScale ? kind : rig==Rig.Heavy ? Hull.Heavy : Hull.Worker,worldScale,snapshot);
+                float yaw=Mathf.DeltaAngle(previous,current)*Mathf.Deg2Rad;
+                float length=delta.magnitude+frame.PlantRadius*Mathf.Abs(yaw);
+                if(length<.000001f && Mathf.Abs(contact.w)<=1) return false;
+                stroke.rig=rig;
+                stroke.swaps=swaps;
+                stroke.radius=frame.PlantRadius;
+                stroke.sx=frame.Body.x;
+                stroke.sz=frame.Body.z;
+                stroke.length=length;
+                stroke.diagonal=contact.w==0 ? ((id&1)==0 ? 1 : -1) : Mathf.Sign(contact.w);
+                stroke.lift=Mathf.Abs(contact.w);
+                stroke.shift=new Vector2(contact.x*stroke.sx,contact.y*stroke.sz);
+                stroke.swing=new Vector2(flight.x*stroke.sx,flight.y*stroke.sz);
+                stroke.tilt=Mathf.Asin(flight.z);
+                stroke.elapsed=rig!=Rig.Heavy && length<=.00001f ? 0 : flight.w;
+                float cycle=small ? lintelStride : rig==Rig.Heavy ? WalkerFactory.HeavyCycle : WalkerFactory.LightCycle;
+                stroke.limit=cycle*frame.Stride*.25f;
+                stroke.edge=stroke.limit-(small ? .0002f : .002f);
+                stroke.lead=stroke.limit-(small ? .001f : .009f);
+                stroke.angle=Mathf.Asin(contact.z);
+                stroke.extent=stroke.Reach(stroke.shift,stroke.angle,small);
+                // Subdivide only at a possible touchdown. Bound Lintel's
+                // shorter outward reach by the same ellipse in every step.
+                float bound=small ? length*1.3f : length;
+                stroke.steps=bound+stroke.extent<stroke.edge ? 1 :
+                    Mathf.Clamp(Mathf.CeilToInt(bound/(small ? .001f : .004f)),1,192);
+                stroke.step=yaw/stroke.steps;
+                stroke.c=Mathf.Cos(stroke.step);
+                stroke.s=Mathf.Sin(stroke.step);
+                float initial=previous*Mathf.Deg2Rad;
+                float cosine=Mathf.Cos(initial),sine=Mathf.Sin(initial);
+                stroke.move=new Vector2(cosine*delta.x-sine*delta.z,
+                    sine*delta.x+cosine*delta.z)/stroke.steps;
+                return true;
             }
-            float phase=Mathf.Clamp01(2*Mathf.Min(elapsed,remaining)/(lead+edge));
-            float arc=phase*(2-phase);
-            float lower=Mathf.Max(0,Mathf.Abs(contact.w)-1-dt*12);
-            float lift=length<=.00001f ? lower : arc*arc;
-            if (rig!=Rig.Heavy && dt>0)
+
+            private readonly Vector2 Rotate(Vector2 v,bool wide) => wide
+                ? new Vector2((float)((double)c*v.x-(double)s*v.y),(float)((double)s*v.x+(double)c*v.y))
+                : new Vector2(c*v.x-s*v.y,s*v.x+c*v.y);
+
+            private readonly float Reach(Vector2 v,float turn,bool small,bool wide=false)
             {
-                // The final fractions of a degree of target tracking can
-                // otherwise leave a leg at full lift for half a second.
-                // Settle the unloaded pair as speed falls, retaining the
-                // ordinary descent limit on an abrupt brake.
-                float speed=length/dt;
-                float height=Mathf.SmoothStep(0,1,Mathf.InverseLerp(.003f,.24f,speed));
-                lift=Mathf.Min(lift,Mathf.Max(lower,height));
-                if (height==0) elapsed=0;
+                if(small) v.x*=1.3f;
+                if(!wide) return v.magnitude+radius*Mathf.Abs(turn);
+                float magnitude=(float)Math.Sqrt((double)v.x*v.x+(double)v.y*v.y);
+                return (float)(magnitude+(double)radius*Mathf.Abs(turn));
             }
-            flight=new Vector4(swing.x/sx,swing.y/sz,Mathf.Sin(tilt),elapsed);
-            contact=new Vector4(shift.x/sx,shift.y/sz,
-                Mathf.Sin(angle),diagonal*(1+lift));
+
+            internal void Solve(bool wide=false)
+            {
+                bool small=rig==Rig.Lintel;
+                remaining=edge;
+                float distance=length/steps;
+                float stride=!small && length>.00001f ? lead/distance : 0;
+                for(int i=0;i<steps;i++)
+                {
+                    move=Rotate(move,wide);
+                    Vector2 next=Rotate(shift,wide)-move;
+                    float turn=angle+step;
+                    float size=Reach(next,turn,small,wide);
+                    remaining=edge+(size<extent ? size : -size);
+                    // A new direction must retarget the airborne sole.
+                    if(length>.00001f)
+                    {
+                        float h=small ? Reach(move,step,true,wide) : distance;
+                        float gain=small ? lead/h : stride;
+                        float left=edge+(size<extent ? extent : -extent);
+                        float blend=Mathf.Clamp01(h/Mathf.Max(left,.000001f));
+                        swing+=(move*gain-swing)*blend;
+                        // Keep the division inside the tilt expression. A
+                        // stored gain would round it early on wider hosts.
+                        if(wide) tilt=(float)(tilt+(-(double)step*((double)lead/h)-tilt)*blend);
+                        else tilt+=(-step*(lead/h)-tilt)*blend;
+                        elapsed+=h;
+                    }
+                    if(size>=edge)
+                    {
+                        diagonal=-diagonal;
+                        swaps++;
+                        float cap=Mathf.Min(1,limit/size);
+                        next*=cap;
+                        turn*=cap;
+                        (next,swing)=(swing,next);
+                        (turn,tilt)=(tilt,turn);
+                        size=Reach(next,turn,small,wide);
+                        elapsed=0;
+                    }
+                    shift=next;
+                    angle=turn;
+                    extent=size;
+                }
+            }
+
+            // Complete the speed-sensitive descent on the owner with
+            // Unity's own smoothing and trigonometry for this runtime.
+            internal void Apply(float dt,ref Vector4 contact,ref Vector4 flight,ref int transfers)
+            {
+                float phase=Mathf.Clamp01(2*Mathf.Min(elapsed,remaining)/(lead+edge));
+                float arc=phase*(2-phase);
+                // Limit descent by the lift at entry, even across a touchdown.
+                float lower=Mathf.Max(0,lift-1-dt*12);
+                lift=length<=.00001f ? lower : arc*arc;
+                if(rig!=Rig.Heavy && dt>0)
+                {
+                    float height=Mathf.SmoothStep(0,1,Mathf.InverseLerp(.003f,.24f,length/dt));
+                    lift=Mathf.Min(lift,Mathf.Max(lower,height));
+                    if(height==0) elapsed=0;
+                }
+                flight=new Vector4(swing.x/sx,swing.y/sz,Mathf.Sin(tilt),elapsed);
+                contact=new Vector4(shift.x/sx,shift.y/sz,Mathf.Sin(angle),diagonal*(1+lift));
+                transfers=swaps;
+            }
+        }
+
+        // The field owns the native scratch until Clear or Dispose. A
+        // trajectory has one synchronous writer. No job sees a report,
+        // camera, scene, fitting or pose reference, even during cancellation.
+        internal static RidgeMotion ForField() => new() { fieldJobs=true };
+        private bool fieldJobs,disposed;
+        private NativeArray<Stroke> strokes;
+        private int queued;
+        private JobHandle pending;
+        private bool scheduled;
+        // Match the projection work partition. A single batch cannot run
+        // in parallel, so small scenes retain the same direct solver.
+        internal const int StrokeBatch=128;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+        internal int ScheduledStrokes { get; private set; }
+        internal int BurstStrokes { get; private set; }
+        internal bool HasStrokes => strokes.IsCreated;
+        internal bool Working => scheduled;
+#endif
+#if UNITY_EDITOR
+        internal bool WithoutWorkers;
+        internal Action? AfterSchedule;
+#endif
+
+        [BurstCompile(CompileSynchronously=true,FloatMode=FloatMode.Strict)]
+        private struct SolveStrokes : IJobParallelFor
+        {
+            public NativeArray<Stroke> Work;
+            public bool Wide;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            [BurstDiscard] private static void Managed(ref byte completed) => completed=1;
+#endif
+            public void Execute(int i)
+            {
+                var input=Work[i];
+                input.Solve(Wide);
+                input.Completed=2;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                Managed(ref input.Completed);
+#endif
+                Work[i]=input;
+            }
+        }
+
+        private bool UseWorkers()
+        {
+            if(!fieldJobs || movingActors.Count+count-fieldCount<2*StrokeBatch) return false;
+#if UNITY_EDITOR
+            if(WithoutWorkers) return false;
+#endif
+            return JobsUtility.JobWorkerCount>0;
+        }
+
+        private void Join()
+        {
+            if(!scheduled) return;
+            pending.Complete();
+            scheduled=false;
+            pending=default;
+        }
+
+        private void Queue(in Stroke stroke)
+        {
+            if(queued==0 && (!strokes.IsCreated || strokes.Length<rows.Length))
+            {
+                if(strokes.IsCreated) strokes.Dispose();
+                strokes=new NativeArray<Stroke>(rows.Length,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
+            }
+            strokes[queued++]=stroke;
+        }
+
+        private void FinishStrokes(float dt)
+        {
+            if(queued==0) return;
+            bool parallel=queued>=2*StrokeBatch;
+            if(parallel)
+            {
+                pending=new SolveStrokes { Work=strokes,Wide=RidgeArithmetic.WideExpressions }.Schedule(queued,StrokeBatch);
+                scheduled=true;
+                try
+                {
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                    ScheduledStrokes=queued;
+#endif
+#if UNITY_EDITOR
+                    AfterSchedule?.Invoke();
+#endif
+                }
+                finally { Join(); }
+            }
+            // Publish each complete stance to its original row in input
+            // order. A sparse pass has too few active steps to dispatch.
+            for(int i=0;i<queued;i++)
+            {
+                var stroke=strokes[i];
+                if(!parallel) stroke.Solve();
+                else if(stroke.Completed==0) throw new InvalidOperationException("Unfinished motion stroke.");
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                if(stroke.Completed==2) BurstStrokes++;
+#endif
+                ref var pose=ref rows[stroke.Row].Pose;
+                stroke.Apply(dt,ref pose.ContactPlane,ref pose.Flight,ref pose.Transfers);
+            }
+            queued=0;
+        }
+
+        public void Dispose()
+        {
+            if(disposed) return;
+            Clear();
+            disposed=true;
         }
 
         // Follow the accepted approach only when the seat knows its destination.
@@ -188,25 +371,33 @@ namespace Crossing
             if(landed && !pose.Aligning) pose.BackingOff=true;
         }
 
-        private sealed class Track
+        // A row and its six observations have no references into a report.
+        // Only the current ordered ranges below hold authorized contacts.
+        private struct Observation
+        {
+            internal int tick,heading;
+            internal Vector3 position;
+        }
+
+        private struct Track
         {
             public Pose Pose;
             public RidgeActorKey Key;
             public int CompanyIndex;
             public bool First { get; private set; }
             internal const int History=6;
-            private readonly (int tick, Vector3 position, int heading)[] samples = new (int, Vector3, int)[History];
+            public ulong Seen;
+            public int Order;
             private int count, head;
 
             // A lifted workshop can return in a new place with its original
             // identity even if no intermediate report reached this observer.
-            public bool Relocated(Contact unit,int station,int tick)
+            public readonly bool Relocated(Contact unit,Vector3 point,int tick,ReadOnlySpan<Observation> samples)
             {
                 // An in-place correction can replace a paused report. No
                 // elapsed time means the integrator cannot consume this move.
                 if(tick==samples[head].tick)
                 {
-                    var point=RidgeField.World(unit.X,unit.Y,station);
                     var prior=samples[head].position;
                     if(point.x!=prior.x || point.z!=prior.z) return true;
                 }
@@ -214,11 +405,10 @@ namespace Crossing
                 // An in-place turn may put a different corner on the high
                 // side of a grade. Recompute the footing from this report.
                 if (unit.WorldScale && unit.Heading != samples[head].heading) return true;
-                var site = RidgeField.World(unit.X,unit.Y,station);
-                return site.x != Pose.Position.x || site.z != Pose.Position.z;
+                return point.x != Pose.Position.x || point.z != Pose.Position.z;
             }
 
-            public void Start(DuelView view, Contact unit, ValleyScene valley,in RidgeActorKey key)
+            public void Start(DuelView view,Contact unit,ValleyScene valley,in RidgeActorKey key,Vector3 point)
             {
                 Key=key;
                 count = head = 0;
@@ -226,7 +416,6 @@ namespace Crossing
                 if (unit.WorldScale && (RidgeDesigns.Added(unit.Kind) || !RidgeStats.Mobile(unit.Kind)))
                     facing = unit.Heading * .1f;
                 else if (RidgeDesigns.Added(unit.Kind)) facing = RidgeSpecialistView.Heading(view,unit);
-                Vector3 point;
                 if (RidgeFleetView.Afloat(unit.Kind))
                 {
                     point = RidgeFleetView.Centre(view.Layout,unit);
@@ -234,7 +423,6 @@ namespace Crossing
                 }
                 else
                 {
-                    point = RidgeField.World(unit.X,unit.Y,view.Layout.Station);
                     point.y = Surface(valley,point,unit.Kind);
                     if (!RidgeStats.Mobile(unit.Kind))
                         point = RidgeIndustry.Bearing(view,unit,point,out _);
@@ -249,7 +437,7 @@ namespace Crossing
                 if (Walker(unit)) Pose.Incline = Incline(view.Layout,point,Pose.Faction,unit.Kind);
             }
 
-            public void Push(int tick, Contact unit, int station, bool held)
+            public void Push(int tick,Contact unit,Vector3 point,bool held,Span<Observation> samples)
             {
                 // Condition is a current observation. Do not interpolate an
                 // injury, replay an old hit, or delay a same-tick repair.
@@ -265,10 +453,10 @@ namespace Crossing
                     if (held && unit.WorldScale && count > 0 && tick == samples[head].tick)
                         Pose.Heading = Pose.Facing = unit.Heading * .1f;
                 }
-                Push(tick,RidgeField.World(unit.X,unit.Y,station),unit.Heading);
+                Push(tick,point,unit.Heading,samples);
             }
 
-            private void Push(int tick,Vector3 point,int heading)
+            private void Push(int tick,Vector3 point,int heading,Span<Observation> samples)
             {
                 First=count==0;
                 if (count == 0) count = 1;
@@ -277,13 +465,13 @@ namespace Crossing
                     head = (head + 1) % samples.Length;
                     count = Mathf.Min(count + 1,samples.Length);
                 }
-                samples[head] = (tick,point,heading);
+                samples[head] = new Observation { tick=tick,position=point,heading=heading };
             }
 
             // Arrival and release happen on a stationary gate. Change
             // coordinates for the whole interpolation window, including
             // the last dry step. Stance and swing are already body-local.
-            private void Reframe(in Pose ship,bool boarding)
+            private void Reframe(in Pose ship,bool boarding,Span<Observation> samples)
             {
                 Vector3 origin=ship.Position;
                 Quaternion rotation=boarding ? Quaternion.Inverse(ship.Rotation) : ship.Rotation;
@@ -306,7 +494,7 @@ namespace Crossing
                 Pose.Incline=default;
             }
 
-            public void Board(in Pose ship,in Resident rider,in RidgeActorKey key,int tick,bool fresh,RidgeScaleSnapshot scale)
+            public void Board(in Pose ship,in Resident rider,in RidgeActorKey key,int tick,bool fresh,RidgeScaleSnapshot scale,Span<Observation> samples)
             {
                 var point=RidgeGangway.Point(ship.Faction,rider.DeckSlot-1,rider.Ramp,scale);
                 var size=scale.For(ship.Faction,Hull.Ferry);
@@ -320,21 +508,21 @@ namespace Crossing
                     count=head=0;
                     Pose=new Pose { Position=at,Kind=key.Kind,Faction=key.Faction,Seat=key.Seat };
                 }
-                else if(Key.Host==0) Reframe(ship,true);
+                else if(Key.Host==0) Reframe(ship,true,samples);
                 Key=key;
                 Pose.Damage=RidgeCondition.Loss(rider.Health,rider.Maximum);
-                Push(tick,at,0);
+                Push(tick,at,0,samples);
             }
 
-            public void Land(in Pose ship,DuelView view,Contact unit,in RidgeActorKey key)
+            public void Land(in Pose ship,DuelView view,Contact unit,in RidgeActorKey key,Span<Observation> samples)
             {
-                Reframe(ship,false);
+                Reframe(ship,false,samples);
                 Key=key;
                 Pose.Height=RidgeField.Height(view,unit);
                 Pose.Radius=RidgeField.Radius(view,unit);
             }
 
-            public Vector3 Sample(float clock,out float heading,out Interval interval,bool orient=false)
+            public readonly Vector3 Sample(ReadOnlySpan<Observation> samples,float clock,out float heading,out Interval interval,bool orient=false)
             {
                 var a = samples[head];
                 var b = a;
@@ -352,32 +540,41 @@ namespace Crossing
             }
         }
 
-        // Bound storage by concurrent observations, not the highest serial
-        // ever produced. Removed IDs are absent from the next frame's map.
+        // One motion writer. Readers borrow a pose only until the next
+        // Advance or Clear. Storage grows before binding rows, never while
+        // sampling. Neither an actor serial nor a private world slot is an
+        // array offset. A resident and a field actor cannot share an ID.
         private const int Capacity = RidgeCapacity.Render.Contacts;
-        private Dictionary<int,Track> live = new(Capacity), next = new(Capacity);
-        // An owner report can authorize a stored crew without authorizing
-        // a field actor. Never expose these tracks through Visible or picks.
-        private Dictionary<int,Track> aboard = new(), loading = new();
+        private readonly Dictionary<int,int> slots = new(Capacity);
+        private Track[] rows=Array.Empty<Track>();
+        private Observation[] observations=Array.Empty<Observation>();
+        private int[] order=Array.Empty<int>();
+        private int count,fieldCount;
+        private readonly List<(Contact Unit,int Order)> movingActors=new();
+        private readonly List<(Contact Unit,int Order)> boarding=new();
+
+        private Span<Observation> History(int row) => observations.AsSpan(row*Track.History,Track.History);
+        private bool Field(int id,out int row) => slots.TryGetValue(id,out row) && rows[row].Key.Host==0;
+
+        // A stored crew is visible only to its disclosed ferry, never to
+        // field picking. The ID lookup also serves transitions between them.
         internal bool Rider(int host,int id,out Pose pose)
         {
-            if(aboard.TryGetValue(id,out var track) && track.Key.Host==host)
+            if(host!=0 && slots.TryGetValue(id,out int row) && rows[row].Key.Host==host)
             {
-                pose=track.Pose;
+                pose=rows[row].Pose;
                 return true;
             }
             pose=default;
             return false;
         }
-        private readonly Stack<Track> spare = new(Capacity);
-        private readonly List<(Contact Unit,Track Actor)> movingActors=new();
-        private readonly List<(Contact Unit,Track Actor)> boarding=new();
 
         // All renderers consume the same authorized report in publication
         // order. A classification is independent of camera, detail and pose.
         internal sealed class ReportGroups
         {
             internal RidgePresentationFrame Frame;
+            internal readonly RidgeEffects.WorkSet Effects=new();
             internal readonly List<Contact> Company=new(),Fleet=new(),Industry=new(),Specialists=new();
             internal bool HasFerry { get; private set; }
             private readonly Dictionary<int,(Contact Mover,bool Crane)> lifts=new();
@@ -389,6 +586,7 @@ namespace Crossing
             {
                 Frame=default;
                 Company.Clear();
+                Effects.Clear();
                 restrained.Clear();
                 Fleet.Clear();
                 HasFerry=false;
@@ -400,6 +598,7 @@ namespace Crossing
             internal void Add(DuelView view,Contact unit,bool mobile)
             {
                 if(unit.Health<=0) return;
+                Effects.Add(view,unit,mobile);
                 bool specialist=RidgeDesigns.Added(unit.Kind);
                 bool afloat=RidgeFleetView.Afloat(unit.Kind);
                 if(mobile && !afloat && !specialist && unit.Kind!=Hull.Lead) Company.Add(unit);
@@ -478,24 +677,29 @@ namespace Crossing
             get
             {
                 if(passengers.Count!=0 && passengers.TryGetValue(id,out var passenger)) return ref passenger.Pose;
-                return ref live[id].Pose;
+                if(!Field(id,out int row)) throw new KeyNotFoundException();
+                return ref rows[row].Pose;
             }
         }
-        public bool Visible(int id) => live.ContainsKey(id);
+        public bool Visible(int id) => Field(id,out _);
         // Input may already have a replacement report before presentation
         // samples it. The old pose cannot supply a pick for a new sighting.
         internal bool Visible(Contact unit) => latest!=null && Visible(latest,unit);
-        internal bool Visible(DuelView view,Contact unit) => latest!=null && unit.Health>0 &&
-            live.TryGetValue(unit.Id,out var track) && ReferenceEquals(view.ReportedContact(unit.Id),unit) &&
-            RidgeSelection.CanReadPose(latest,view,unit) && track.Key.Equals(new RidgeActorKey(view,unit));
+        internal bool Visible(DuelView view,Contact unit) => Visible(view,unit,out _);
+        private bool Visible(DuelView view,Contact unit,out int row)
+        {
+            row=-1;
+            return latest!=null && unit.Health>0 && Field(unit.Id,out row) &&
+                ReferenceEquals(view.ReportedContact(unit.Id),unit) && RidgeSelection.CanReadPose(latest,view,unit) &&
+                rows[row].Key.Equals(new RidgeActorKey(view,unit));
+        }
         internal bool Presented(DuelView view,Contact unit,RidgeCompany company)
         {
-            if(!ReferenceEquals(latest,view) || !Visible(view,unit)) return false;
-            var track=live[unit.Id];
+            if(!ReferenceEquals(latest,view) || !Visible(view,unit,out int row)) return false;
+            ref readonly var track=ref rows[row];
             return track.CompanyIndex<0 || company.PrimaryColor(Frame,track.CompanyIndex,track.Key);
         }
-        internal RidgeActorKey? Actor(int id) => live.TryGetValue(id,out var track) || aboard.TryGetValue(id,out track)
-            ? track.Key : null;
+        internal RidgeActorKey? Actor(int id) => slots.TryGetValue(id,out int row) ? rows[row].Key : null;
         public int Lead(int seat) => (uint)seat<(uint)leads.Length ? leads[seat] : 0;
 
         internal int NextLead(int after,bool includeCurrent=true)
@@ -514,99 +718,161 @@ namespace Crossing
         {
             ClearGroups();
             passengers.Clear();
-            foreach (var track in live.Values) spare.Push(track);
-            foreach (var track in aboard.Values) spare.Push(track);
-            aboard.Clear();
-            live.Clear();
+            slots.Clear();
+            count=fieldCount=0;
+            queued=0;
             latest = null;
             session++;
             clock = 0;
+            Join();
+            if(strokes.IsCreated) strokes.Dispose();
             Array.Clear(leads,0,leads.Length);
         }
 
-        private void Observe(DuelView view, ValleyScene valley)
+#if UNITY_EDITOR
+        internal (int Live,int Reserved,int Indexed) Storage => (count,rows.Length,slots.Count);
+#endif
+
+        private void Reserve(int needed)
+        {
+            if(needed<=rows.Length) return;
+            int size=Math.Min(Capacity,Math.Max(needed,checked(rows.Length*2)));
+            Array.Resize(ref observations,checked(size*Track.History));
+            Array.Resize(ref order,size);
+            Array.Resize(ref rows,size);
+        }
+
+        // At full occupancy a replacement may arrive before its predecessor
+        // disappears from the walk. Protect all remaining continuations once
+        // before recycling holes. Negative order means reserved, not sampled.
+        private void Protect(int id,ulong sample)
+        {
+            if(!slots.TryGetValue(id,out int row) || rows[row].Seen==sample) return;
+            rows[row].Seen=sample;
+            rows[row].Order=-1;
+        }
+
+        private int Claim(int id,int rank,int prior,DuelView view,ref int victim,out bool fresh)
+        {
+            if(rank>=Capacity || id<=0) throw new InvalidOperationException("Invalid motion roster.");
+            ulong sample=sequence+1;
+            fresh=false;
+            int row=rank<prior ? order[rank] : -1;
+            if((row<0 || rows[row].Key.Id!=id) && !slots.TryGetValue(id,out row))
+            {
+                fresh=true;
+                if(count<rows.Length) row=count++;
+                else
+                {
+                    if(victim<0)
+                    {
+                        foreach(var c in view.Contacts) if(c.Health>0) Protect(c.Id,sample);
+                        foreach(var r in view.Residents) if(r.Health>0) Protect(r.Id,sample);
+                        victim=prior;
+                    }
+                    do
+                    {
+                        if(victim==0) throw new InvalidOperationException("Motion rows exhausted.");
+                        row=--victim;
+                    }
+                    while(rows[row].Seen==sample);
+                    slots.Remove(rows[row].Key.Id);
+                }
+                slots.Add(id,row);
+            }
+            ref var track=ref rows[row];
+            if(!fresh && track.Seen==sample && track.Order>=0)
+                throw new InvalidOperationException("Repeated motion occupant.");
+            track.Seen=sample;
+            track.Order=rank;
+            order[rank]=row;
+            return row;
+        }
+
+        // Retire absent IDs only on membership loss. Fill front holes from
+        // the surviving tail once, updating both directions of each move.
+        private void Retire(int used)
+        {
+            if(used==count) return;
+            bool Current(int i) => rows[i].Seen==sequence+1 && rows[i].Order>=0;
+            int hole=0;
+            while(count>used)
+            {
+                int tail=--count;
+                if(!Current(tail))
+                {
+                    slots.Remove(rows[tail].Key.Id);
+                    continue;
+                }
+                while(Current(hole)) hole++;
+                slots.Remove(rows[hole].Key.Id);
+                rows[hole]=rows[tail];
+                Array.Copy(observations,tail*Track.History,observations,hole*Track.History,Track.History);
+                slots[rows[hole].Key.Id]=hole;
+                order[rows[hole].Order]=hole;
+                hole++;
+            }
+        }
+
+        private void Observe(DuelView view,ValleyScene valley)
         {
             ClearGroups();
             Array.Clear(leads,0,leads.Length);
             if(leads.Length!=view.SeatCount) leads=new int[view.SeatCount];
             bool continuous=view.Layout.WorldScale && latest!=null && view.Tick-latest.Tick<=Track.History;
+            Reserve(checked(view.Contacts.Length+view.Residents.Length));
+            int prior=count,rank=0,victim=-1;
             foreach (var unit in view.Contacts)
             {
                 // A casualty can still be in the report for event resolution.
                 // It cannot supply a pick or a track for a later use of its ID.
                 if(unit.Health<=0) continue;
+                int row=Claim(unit.Id,rank,prior,view,ref victim,out bool fresh);
+                ref var track=ref rows[row];
+                var samples=History(row);
                 var key=new RidgeActorKey(view,unit);
-                if (live.TryGetValue(unit.Id,out var track))
-                {
-                    live.Remove(unit.Id);
-                    // A different opening site repositions the same IDs at
-                    // tick zero. It is a placement, not travel across the map.
-                    if (view.Tick == 0 && view.Layout.FreePlacement || !track.Key.Equals(key) ||
-                        track.Relocated(unit,view.Layout.Station,view.Tick))
-                        track.Start(view,unit,valley,key);
-                }
-                else if(continuous && view.Reports(unit) && aboard.TryGetValue(unit.Id,out var rider) &&
-                        rider.Key.CanTransfer(key,view) &&
-                        (live.TryGetValue(rider.Key.Host,out var ship) || next.TryGetValue(rider.Key.Host,out ship)))
-                {
-                    aboard.Remove(unit.Id);
-                    track=rider;
-                    track.Land(ship.Pose,view,unit,key);
-                }
-                else
-                {
-                    track = spare.Count == 0 ? new Track() : spare.Pop();
-                    // Forget old heading, terrain, stride and every sample on
-                    // reveal. An invisible interval must never become a path.
-                    track.Start(view,unit,valley,key);
-                }
-                track.Push(view.Tick,unit,view.Layout.Station,view.Paused || view.Winner>=0);
-                next.Add(unit.Id,track);
+                var point=RidgeField.World(unit.X,unit.Y,view.Layout.Station);
+                if(!fresh && track.Key.Host!=0 && continuous && view.Reports(unit) &&
+                    track.Key.CanTransfer(key,view) && Field(track.Key.Host,out int ship))
+                    track.Land(rows[ship].Pose,view,unit,key,samples);
+                else if(fresh || view.Tick==0 && view.Layout.FreePlacement || !track.Key.Equals(key) ||
+                    track.Relocated(unit,point,view.Tick,samples))
+                    // Forget heading, terrain, stride and every sample on reveal.
+                    track.Start(view,unit,valley,key,point);
+                track.Push(view.Tick,unit,point,view.Paused || view.Winner>=0,samples);
                 bool mobile=RidgeStats.Mobile(unit.Kind);
                 int index=Groups.Company.Count;
                 Groups.Add(view,unit,mobile);
                 track.CompanyIndex=Groups.Company.Count>index ? index : -1;
-                if(mobile) movingActors.Add((unit,track));
-                if(view.Layout.WorldScale && unit.State==Work.Board) boarding.Add((unit,track));
-                if (unit.Kind == Hull.Lead) leads[unit.Seat] = unit.Id;
+                if(mobile) movingActors.Add((unit,rank));
+                if(track.First && view.Layout.WorldScale && unit.State==Work.Board) boarding.Add((unit,rank));
+                if(unit.Kind==Hull.Lead) leads[unit.Seat]=unit.Id;
+                rank++;
             }
+            fieldCount=rank;
             if(view.Layout.WorldScale)
                 foreach(var rider in view.Residents)
                 {
                     if(rider.Health<=0 || (uint)(rider.DeckSlot-1)>=RidgeGangway.Stations ||
-                        !next.TryGetValue(rider.Host,out var ship) || ship.Pose.Kind!=Hull.Ferry ||
+                        !Field(rider.Host,out int hostRow) || rows[hostRow].Seen!=sequence+1 || rows[hostRow].Order<0 ||
+                        rows[hostRow].Pose.Kind!=Hull.Ferry ||
                         view.ReportedContact(rider.Host) is not { Health:>0 } host || !view.Reports(host)) continue;
+                    ref readonly var ship=ref rows[hostRow];
                     var key=RidgeActorKey.Passenger(ship.Key,rider);
-                    Track track;
-                    bool fresh=false;
-                    if(continuous && aboard.TryGetValue(rider.Id,out var stored) && stored.Key.Equals(key))
-                    {
-                        aboard.Remove(rider.Id);
-                        track=stored;
-                    }
-                    else if(continuous && live.TryGetValue(rider.Id,out var walker) && key.CanTransfer(walker.Key,latest!))
-                    {
-                        live.Remove(rider.Id);
-                        track=walker;
-                    }
-                    else
-                    {
-                        fresh=true;
-                        track=spare.Count==0 ? new Track() : spare.Pop();
-                    }
-                    track.Board(ship.Pose,rider,key,view.Tick,fresh,view.Layout.Scale);
-                    loading.Add(rider.Id,track);
+                    int row=Claim(rider.Id,rank++,prior,view,ref victim,out bool fresh);
+                    ref var track=ref rows[row];
+                    fresh=fresh || !continuous || !(track.Key.Host==0
+                        ? key.CanTransfer(track.Key,latest!) : track.Key.Equals(key));
+                    track.Board(ship.Pose,rider,key,view.Tick,fresh,view.Layout.Scale,History(row));
                 }
-            foreach(var missing in aboard.Values) spare.Push(missing);
-            aboard.Clear();
-            (aboard,loading)=(loading,aboard);
-            foreach (var missing in live.Values) spare.Push(missing);
-            live.Clear();
-            (live,next) = (next,live);
-            foreach(var (unit,track) in boarding)
-                if(track.First && BackingIn(view,unit,track.Pose.Position,out float heading))
-                    track.Pose.Heading=track.Pose.Facing=heading;
-            latest = view;
+            Retire(rank);
+            foreach(var (unit,index) in boarding)
+            {
+                ref var pose=ref rows[order[index]].Pose;
+                if(BackingIn(view,unit,pose.Position,out float heading))
+                    pose.Heading=pose.Facing=heading;
+            }
+            latest=view;
         }
 
         internal static float Surface(ValleyScene valley, Vector3 p, Hull kind) =>
@@ -642,7 +908,7 @@ namespace Crossing
 
         // Drive ground and deck feet with one integrator. Only movement
         // relative to the current surface contributes to signed travel.
-        private static void AnimateWalker(ref Pose pose,int id,bool worldScale,Vector3 delta,
+        private void AnimateWalker(bool workers,int row,ref Pose pose,int id,bool worldScale,Vector3 delta,
             float previous,bool moving,float dt,float lintelStride,RidgeScaleSnapshot scale)
         {
             if (moving)
@@ -664,8 +930,18 @@ namespace Crossing
             {
                 Rig rig=pose.Kind==Hull.Lead ? (pose.Faction==Side.FarShore ? Rig.Lintel : Rig.Carrier) :
                     RidgeCompany.Armoured(pose.Kind,pose.Faction) ? Rig.Heavy : Rig.Light;
-                Plant(ref pose.ContactPlane,ref pose.Flight,ref pose.Transfers,delta,previous,pose.Heading,
-                    dt,id,rig,lintelStride,pose.Kind,pose.Faction,worldScale,scale);
+                if(!Stroke.Prepare(pose.ContactPlane,pose.Flight,pose.Transfers,delta,previous,pose.Heading,
+                    id,rig,lintelStride,pose.Kind,pose.Faction,worldScale,scale,out var step)) return;
+                if(workers)
+                {
+                    step.Row=row;
+                    Queue(step);
+                }
+                else
+                {
+                    step.Solve();
+                    step.Apply(dt,ref pose.ContactPlane,ref pose.Flight,ref pose.Transfers);
+                }
             }
         }
 
@@ -675,17 +951,33 @@ namespace Crossing
         {
             heading=0;
             if(!unit.WorldScale || unit.State!=Work.Board || unit.BoardingId<=0 || !view.Reports(unit) ||
-               !live.TryGetValue(unit.BoardingId,out var host) || host.Pose.Kind!=Hull.Ferry ||
-               host.Pose.Seat!=unit.Seat) return false;
+               !Field(unit.BoardingId,out int host) || rows[host].Pose.Kind!=Hull.Ferry ||
+               rows[host].Pose.Seat!=unit.Seat) return false;
             var target=RidgeField.World(unit.TargetX,unit.TargetY,view.Layout.Station);
             float reach=Mathf.Max(1.2f,unit.Speed*.001f);
             float dx=point.x-target.x,dz=point.z-target.z;
             if(dx*dx+dz*dz>reach*reach) return false;
-            heading=host.Pose.Heading;
+            heading=rows[host].Pose.Heading;
             return true;
         }
 
         public float Advance(DuelView view, ValleyScene valley, float frameDelta, float lintelStride, bool sampleTick)
+        {
+            if(disposed) throw new ObjectDisposedException(nameof(RidgeMotion));
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            ScheduledStrokes=BurstStrokes=0;
+#endif
+            try { return AdvanceFrame(view,valley,frameDelta,lintelStride,sampleTick); }
+            catch
+            {
+                // Observation and interpolation publish together. Even a
+                // held report can fail before the next sample is sealed.
+                Clear();
+                throw;
+            }
+        }
+
+        private float AdvanceFrame(DuelView view,ValleyScene valley,float frameDelta,float lintelStride,bool sampleTick)
         {
             // A visible ferry must renew each transfer from this report.
             passengers.Clear();
@@ -710,11 +1002,14 @@ namespace Crossing
             if (view != latest) Observe(view,valley);
             float dt = NewSession ? 0 : Mathf.Clamp((clock - prior) / Rate,0,.1f);
             if (dt <= 0) return Seal(view,0);
-            foreach (var (unit,track) in movingActors)
+            bool workers=UseWorkers();
+            foreach (var (unit,rank) in movingActors)
             {
+                int row=order[rank];
+                ref var track=ref rows[row];
                 bool reported = unit.WorldScale && RidgeDesigns.Added(unit.Kind);
                 ref Pose pose = ref track.Pose;
-                Vector3 p = track.Sample(clock,out float bearing,out pose.Interpolation,reported);
+                Vector3 p = track.Sample(History(row),clock,out float bearing,out pose.Interpolation,reported);
                 Vector3 delta = p - pose.Position;
                 delta.y = 0;
                 bool moving = delta.sqrMagnitude > 1e-12f;
@@ -748,8 +1043,8 @@ namespace Crossing
                     bool working = !moving && RidgeDesigns.Industrial(unit.Kind);
                     if ((unit.Kind==Hull.Heavy || cutting || working) && (unit.FaceX!=0 || unit.FaceY!=0))
                         facing=new Vector3(unit.FaceX,0,-unit.FaceY);
-                    else if (!moving && target > 0 && live.TryGetValue(target,out var opponent))
-                        facing = opponent.Sample(clock,out _,out _) - p;
+                    else if (!moving && target > 0 && Field(target,out int opponent))
+                        facing = rows[opponent].Sample(History(opponent),clock,out _,out _) - p;
                     if(BackingIn(view,unit,p,out float bow)) pose.Facing=bow;
                     else if (facing.sqrMagnitude > 1e-12f)
                         pose.Facing = Mathf.Atan2(facing.x,facing.z) * Mathf.Rad2Deg;
@@ -768,22 +1063,24 @@ namespace Crossing
                         delta.y = 0;
                     }
                 }
-                AnimateWalker(ref pose,unit.Id,unit.WorldScale,delta,previous,moving,dt,lintelStride,view.Layout.Scale);
+                AnimateWalker(workers,row,ref pose,unit.Id,unit.WorldScale,delta,previous,moving,dt,lintelStride,view.Layout.Scale);
                 pose.Position = p;
             }
-            foreach(var pair in aboard)
+            for(int i=fieldCount;i<count;i++)
             {
-                var track=pair.Value;
+                int row=order[i];
+                ref var track=ref rows[row];
                 ref Pose pose=ref track.Pose;
-                var p=track.Sample(clock,out _,out _);
+                var p=track.Sample(History(row),clock,out _,out _);
                 Vector3 delta=p-pose.Position;
                 delta.y=0;
                 float previous=pose.Heading;
                 pose.Facing=0;
                 Turn(ref pose,dt);
-                AnimateWalker(ref pose,pair.Key,true,delta,previous,delta.sqrMagnitude>1e-12f,dt,lintelStride,view.Layout.Scale);
+                AnimateWalker(workers,row,ref pose,track.Key.Id,true,delta,previous,delta.sqrMagnitude>1e-12f,dt,lintelStride,view.Layout.Scale);
                 pose.Position=p;
             }
+            FinishStrokes(dt);
             return Seal(view,dt);
         }
     }

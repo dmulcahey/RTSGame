@@ -462,7 +462,230 @@ namespace Crossing.Editor
             ScheduleFailure(a,b);
             CompletedCameras(a,b);
             RetainedRoster(a,b);
+            FreshSweeps(a,b);
+            VerifySweeps();
+            VerifyReceipts();
             LastSlot(a,b);
+        }
+
+        // Staged clock and authorized reports drive the real load, arc and
+        // receipt. No effect may observe a partial roster or an earlier viewer.
+        public static void VerifyReceipts()
+        {
+            var root=new GameObject("Worker receipt");
+            int field=Shader.PropertyToID("_FieldTime");
+            float saved=Shader.GetGlobalFloat(field);
+            try
+            {
+                using var roles=new RidgeRoles(root.transform);
+                var groups=new RidgeMotion.ReportGroups();
+                var roster=RidgeRoster.Pair(Side.Custodians,Side.FarShore,false);
+                DuelView Report(int cargo,int viewer=0) => DuelView.EditorAudience(roster,viewer,new[]{
+                    new Contact { Id=1,Kind=Hull.Worker,Health=1,Maximum=1,Sighting=1,Cargo=cargo } });
+                var full=Report(1);
+                var empty=Report(0);
+                ulong sequence=0;
+                int tick=0;
+                void Begin(DuelView view)
+                {
+                    float now=tick/(float)Duel.Rate;
+                    Shader.SetGlobalFloat(field,now);
+                    groups.Clear();
+                    groups.Add(view,view.Units[0],true);
+                    groups.Frame=new RidgePresentationFrame(view,++sequence,1,now,0);
+                    roles.Begin(view,groups);
+                }
+                void Present(DuelView view,bool finish=true)
+                {
+                    Begin(view);
+                    var worker=view.Units[0];
+                    roles.Add(worker,view.FactionOf(worker.Seat),Vector3.zero,Quaternion.identity,0,0);
+                    Check(!roles.HasReceipts && !roles.TakeReceipt(view,worker).HasValue,"Receipt before roster seal.");
+                    if (finish) roles.Draw();
+                }
+                void Arrive()
+                {
+                    Present(full);
+                    Present(empty);
+                    Check(roles.Handoff(empty,empty.Units[0],Vector3.up,false,2,Quaternion.identity) &&
+                        !roles.HasReceipts,"Receipt before arrival or missing unload.");
+                    // Advance one tick at a time through the three-tick pickup
+                    // window. The one-metre transfer must land within two seconds.
+                    int stop=tick+2*Duel.Rate;
+                    while (!roles.HasReceipts && tick<stop) { ++tick; Present(empty); }
+                    Check(roles.HasReceipts,"A landed unload was skipped.");
+                }
+                Check(!roles.HasReceipts,"Cold equipment reported an unload.");
+                Arrive();
+                Begin(empty);
+                Check(roles.CanRetain && roles.HasReceipts,"A held frame lost a queued receipt.");
+                var next=Report(0);
+                ++tick;
+                Present(next);
+                Check(roles.HasReceipts && roles.TakeReceipt(next,next.Units[0]) is { Site:2 } &&
+                    !roles.HasReceipts && !roles.TakeReceipt(next,next.Units[0]).HasValue,"Receipt was lost or repeated.");
+                Arrive();
+                Present(empty,false);
+                Present(empty);
+                Check(!roles.HasReceipts && !roles.CanRetain,"Interrupted enrollment kept an unload.");
+                Arrive();
+                Present(Report(0,1));
+                Check(!roles.HasReceipts && !roles.TakeReceipt(empty,empty.Units[0]).HasValue,"Receipt crossed viewers.");
+            }
+            finally { Shader.SetGlobalFloat(field,saved); Object.DestroyImmediate(root); }
+        }
+
+        // The original managed expression is the oracle, including its
+        // intermediate precision. Probe both sides of each frustum tangent.
+        public static void VerifySweeps()
+        {
+            CompareSweeps(true,false);
+            CompareSweeps(false,false);
+        }
+
+        private static void CompareSweeps(bool managed,bool requireBurst)
+        {
+            using var main=new Lens(512);
+            using var river=new Lens(128);
+            river.Camera.transform.position+=32*Vector3.right;
+            var views=new[]{main.Camera,river.Camera};
+            var planes=new[]{GeometryUtility.CalculateFrustumPlanes(views[0]),GeometryUtility.CalculateFrustumPlanes(views[1])};
+            var body=new RidgeCompany.Chassis(false,false,"WorkerCU");
+            var fit=RidgeWalkerFit.For(Side.Custodians,Hull.Worker,true);
+            var local=body.Sweep;
+            var size=local.size;
+            Bounds Original(Matrix4x4 p) => new Bounds(p.MultiplyPoint3x4(local.center),new Vector3(
+                Mathf.Abs(p.m00)*size.x+Mathf.Abs(p.m01)*size.y+Mathf.Abs(p.m02)*size.z,
+                Mathf.Abs(p.m10)*size.x+Mathf.Abs(p.m11)*size.y+Mathf.Abs(p.m12)*size.z,
+                Mathf.Abs(p.m20)*size.x+Mathf.Abs(p.m21)*size.y+Mathf.Abs(p.m22)*size.z));
+            var expected=new List<Bounds>();
+            var poses=new List<Matrix4x4>();
+            // A moving ferry uses the deck's rotation and a translated
+            // socket. Tilt the local center into both horizontal axes too.
+            foreach(bool tilted in new[]{false,true})
+            foreach(var camera in views)
+            for(int yaw=0;yaw<360;yaw++)
+            {
+                var facing=Quaternion.Euler(0,yaw,0);
+                if(tilted) facing=Quaternion.Euler(7,0,-4)*facing;
+                var pose=Matrix4x4.TRS(tilted ? new Vector3(0,fit.Body.y,fit.Body.z) : Vector3.forward,facing,fit.Body);
+                var box=Original(pose);
+                float edge=camera.transform.position.x+camera.aspect*camera.orthographicSize-box.min.x;
+                for(int step=-1;step<=1;step++)
+                {
+                    pose.m03=BitConverter.Int32BitsToSingle(BitConverter.SingleToInt32Bits(edge)+step);
+                    poses.Add(pose);
+                    expected.Add(Original(pose));
+                }
+            }
+            using var input=new Unity.Collections.NativeArray<RidgeCompany.Walker>(poses.Count,Unity.Collections.Allocator.Persistent);
+            var writable=input;
+            using var jobs=new Jobs(poses.Count) { ManagedPreparation=managed };
+            var frame=Sample(1);
+            jobs.Begin(frame,views[0],views[1]);
+            for(int i=0;i<poses.Count;i++)
+            {
+                writable[i]=new RidgeCompany.Walker { Pose=poses[i] };
+                jobs.AddPose(i,false,expected[i].size.x,Walker(body,i+1),default);
+            }
+            jobs.Schedule(input);
+            jobs.Complete();
+            int centers=0,extents=0,primary=0,reflected=0,bursts=0,prepared=0;
+            for(int i=0;i<poses.Count;i++)
+            {
+                var actual=jobs.WorldBounds(i);
+                if(jobs.PreparedBurst(i)) prepared++;
+                if(!actual.center.Equals(expected[i].center)) centers++;
+                if(!actual.extents.Equals(expected[i].extents)) extents++;
+                for(int j=0;j<views.Length;j++)
+                {
+                    var hit=jobs.Read(frame,i,Walker(body,i+1).Actor,j!=0);
+                    if(hit.Burst) bursts++;
+                    if((hit.Pass,hit.Level)==Reference(views[j],j!=0,planes[j],expected[i],body)) continue;
+                    if(j==0) primary++; else reflected++;
+                }
+            }
+            string info=$"Sweep preimage rows={poses.Count} lensBurst={bursts} centers={centers} extents={extents} primary={primary} river={reflected} serial={managed} prepareBurst={prepared} wide={RidgeArithmetic.WideExpressions}";
+            Debug.Log(info);
+            Check(centers+extents+primary+reflected==0 && (!managed || prepared==0) &&
+                (!requireBurst || prepared==poses.Count && bursts==2*poses.Count),info);
+        }
+
+        private static void FreshSweeps(Camera a,Camera b)
+        {
+            // Independently project all eight corners. Reusing a rigid pose
+            // must never suppress other row changes or either lens reader.
+            var local=new RidgeCompany.Chassis(false,false,"WorkerCU").Sweep;
+            var roster=RidgeRoster.Pair(Side.Custodians,Side.FarShore,false);
+            var point=Vector3.forward;
+            var turn=Quaternion.Euler(0,37,0);
+            Vector4 deck=default;
+            int direct=0,reflected=0;
+            ulong sequence=0;
+            using var company=new RidgeCompany((draw,mesh,count)=>{
+                if (draw.camera==a) direct+=count;
+                if (draw.camera==b) reflected+=count;
+            });
+            RidgePresentationFrame frame=default;
+            void Show(int reused,int first=1,long sighting=1,int viewer=0,bool scaled=false)
+            {
+                Contact Worker(int id,long stamp) => new Contact {
+                    Id=id,Kind=Hull.Worker,Health=1,Maximum=1,Sighting=stamp,WorldScale=scaled };
+                var view=DuelView.EditorAudience(roster,viewer,new[]{Worker(first,sighting),Worker(3-first,1)});
+                direct=reflected=0;
+                frame=new RidgePresentationFrame(view,++sequence,1,sequence,1);
+                company.Begin(a,b,frame);
+                for (int i=0;i<2;++i)
+                {
+                    var actor=new RidgeActorKey(view,view.Units[i]);
+                    company.Add(actor,i==0 ? point : Vector3.forward+Vector3.right*32,
+                        i==0 ? turn : Quaternion.identity,0,0,i==0 ? deck : default,false,worldScale:scaled);
+                }
+                Reject<InvalidOperationException>(()=>company.WorldSweep(0));
+                company.Draw();
+                Check(company.ReusedPoses==reused && direct==1 && reflected==1,
+                    $"Fresh sweep {sequence} reused {company.ReusedPoses}/{reused}, cameras {direct}/{reflected}.");
+                var fit=RidgeWalkerFit.For(Side.Custodians,Hull.Worker,scaled);
+                var pose=Matrix4x4.TRS(point,turn,fit.Body);
+                var expected=new Bounds(pose.MultiplyPoint3x4(local.center),Vector3.zero);
+                for (int i=0;i<8;++i)
+                {
+                    var signs=new Vector3((i&1)==0 ? -1 : 1,(i&2)==0 ? -1 : 1,(i&4)==0 ? -1 : 1);
+                    expected.Encapsulate(pose.MultiplyPoint3x4(local.center+Vector3.Scale(local.extents,signs)));
+                }
+                var actual=company.WorldSweep(0);
+                Check(expected.min==actual.min && expected.max==actual.max,"World sweep missed an animated corner.");
+            }
+            Show(0);
+            deck=Vector4.one;
+            Show(2);
+            Check(company.Diagnostics.DirtyRows==1,"Rigid pose reuse dropped socket motion.");
+            point.x=1e-6f; // Equal under Unity's approximate vector comparison.
+            Show(1);
+            turn=Quaternion.identity;
+            Show(1);
+            Show(0,2);
+            Show(1,2,2);
+            Show(0,2,2,1);
+            Show(2,2,2,1);
+            Show(RidgeWalkerFit.For(Side.Custodians,Hull.Worker,true).Body.Equals(
+                RidgeWalkerFit.For(Side.Custodians,Hull.Worker,false).Body) ? 2 : 0,2,2,1,true);
+            Reject<InvalidOperationException>(()=>company.Begin(a,b,frame));
+            company.Clear();
+            Reject<InvalidOperationException>(()=>company.WorldSweep(0));
+            Show(0,2,2,1,true);
+
+            // A missing or undersized producer cannot publish local bounds.
+            using var jobs=new Jobs(2);
+            var body=new RidgeCompany.Chassis(false,false,"WorkerCU");
+            var row=Walker(body,1);
+            jobs.Begin(Sample(1),a,b);
+            Reject<InvalidOperationException>(()=>jobs.AddPose(0,true,1,row,row));
+            jobs.AddPose(0,false,1,row,default);
+            jobs.AddPose(1,false,1,Walker(body,2),default);
+            using var shortInput=new Unity.Collections.NativeArray<RidgeCompany.Walker>(1,Unity.Collections.Allocator.TempJob);
+            Reject<InvalidOperationException>(()=>jobs.Schedule(shortInput));
+            Check(jobs.Count==0 && !jobs.NativeWork.Pending,"An undersized producer left live readers.");
         }
 
         private static void ScheduleFailure(Camera a,Camera b)
@@ -483,7 +706,7 @@ namespace Crossing.Editor
             }
             Prepare(Sample(1));
             jobs.BeforeMirrorSchedule = FailMirror;
-            Reject<ApplicationException>(jobs.Schedule);
+            Reject<ApplicationException>(()=>jobs.Schedule());
             Check(failures == 1 && jobs.Count == 0 && !jobs.NativeWork.Pending,"Failed mirror left a primary reader or partial sample.");
             Reject<InvalidOperationException>(jobs.Complete);
             jobs.BeforeMirrorSchedule = null;
@@ -825,6 +1048,10 @@ namespace Crossing.Editor
             River(false);
         }
 
-        public static void VerifyBurst() => River(true);
+        public static void VerifyBurst()
+        {
+            CompareSweeps(false,true);
+            River(true);
+        }
     }
 }

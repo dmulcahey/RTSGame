@@ -21,6 +21,10 @@ namespace Crossing.Editor
         public static void Verify()
         {
             HeldFramesDistinguishReplacementsLateReadersAndRewinds();
+            DenseMotionRetainsOnlyContinuousOccupants();
+            MissingOwnerCannotRenewADeckRow();
+            IncompletePoseCannotSupplyAPickOrRetry(false);
+            IncompletePoseCannotSupplyAPickOrRetry(true);
             PicksUseTheDisplayedWalkerAndRampOverride();
             InputUsesOnlyTheSubmittedFrame();
             DensePicksPreserveDepthOrderAndRevocation();
@@ -32,6 +36,129 @@ namespace Crossing.Editor
             ReassignedAndRevealedWalkersLoseTheirStride(0,Hull.Worker,0,true);
             OnlyContinuousFerryAndBerthCanCarryAStance();
             FittingsRejectTransferredOwnersAndSkippedFrames();
+        }
+
+        private static string Difference(object? a,object? b,string name="")
+        {
+            if(a is float x && b is float y)
+            {
+                int from=BitConverter.SingleToInt32Bits(x),to=BitConverter.SingleToInt32Bits(y);
+                return from==to ? "" : $" {name}={x:R}[{from:X8}]>{y:R}[{to:X8}]";
+            }
+            if(a==null || b==null || a.GetType().IsPrimitive || a.GetType().IsEnum)
+                return Equals(a,b) ? "" : $" {name}={a}>{b}";
+            string delta="";
+            foreach(var item in a.GetType().GetFields(BindingFlags.Public|
+                BindingFlags.NonPublic|BindingFlags.Instance))
+                delta+=Difference(item.GetValue(a),item.GetValue(b),name+"."+item.Name);
+            return delta;
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public static void VerifyStrokes()
+        {
+            // Square the next float above one. The tiny product residue
+            // survives subtraction only if host expressions stay wider.
+            int one=BitConverter.SingleToInt32Bits(1f);
+            float adjacent=BitConverter.Int32BitsToSingle(one+1);
+            float rounded=BitConverter.Int32BitsToSingle(one+2);
+            float residue=adjacent*adjacent-rounded;
+            Check(RidgeArithmetic.WideExpressions==(residue!=0),
+                "Host arithmetic witness disagrees with a live product.");
+
+            // Staged motion isolates the same owner used by RidgeField.
+            // The direct path and the unavailable-worker control must both
+            // agree with every scheduled row before the next report binds.
+            using var scheduled=RidgeMotion.ForField();
+            using var fallback=RidgeMotion.ForField();
+            using var direct=new RidgeMotion();
+            fallback.WithoutWorkers=true;
+            var valley=Empty<ValleyScene>();
+            const int width=2*RidgeMotion.StrokeBatch+1;
+            DuelView Moving(int tick,int offset,bool reverse=false,bool single=false)
+            {
+                var contacts=new Contact[width];
+                for(int i=0;i<width;i++)
+                {
+                    var kind=(i/2%4) switch {0=>Hull.Worker,1=>Hull.Scout,2=>Hull.Heavy,_=>Hull.Patrol};
+                    var unit=Actor(offset+i,i%2,kind,id:single && i>0 ? i : int.MaxValue-i);
+                    if(single && i==0) unit.X+=300;
+                    unit.Y+=i%2==0 ? offset/2 : -offset/2;
+                    contacts[reverse ? width-1-i : i]=unit;
+                }
+                return new DuelView { Tick=tick,Map=Arena.Ridge,Layout=Map,Units=contacts }.PairedView();
+            }
+
+            void Compare(DuelView report,bool sampled=true)
+            {
+                float expected=direct.Advance(report,valley,.5f/Tick,0,sampled);
+                Check(scheduled.Advance(report,valley,.5f/Tick,0,sampled)==expected &&
+                    fallback.Advance(report,valley,.5f/Tick,0,sampled)==expected,"Worker changed the pose clock.");
+                Check(!scheduled.Working && !fallback.HasStrokes && fallback.ScheduledStrokes==0,
+                    "A reader crossed the join or a disabled worker acquired storage.");
+                foreach(var unit in report.Contacts)
+                {
+                    var pose=direct[unit.Id];
+                    if(!pose.Equals(scheduled[unit.Id]) || !pose.Equals(fallback[unit.Id]))
+                        throw new InvalidOperationException($"Pose differed at frame {scheduled.Frame.Sequence}, "+
+                            $"tick {report.Tick}, actor {unit.Id}, dt {expected:R}, "+
+                            $"Burst {scheduled.BurstStrokes}/{scheduled.ScheduledStrokes}, "+
+                            $"transfers {pose.Transfers}/{scheduled[unit.Id].Transfers}/{fallback[unit.Id].Transfers}. "+
+                            "Direct to job"+Difference(pose,scheduled[unit.Id])+
+                            ". Direct to disabled"+Difference(pose,fallback[unit.Id]));
+                }
+            }
+            Compare(Moving(Tick,0));
+            Check(!scheduled.HasStrokes,"A cold report scheduled animation.");
+            var turn=Moving(Tick+2,600,true);
+            Compare(turn,false);
+            Check(scheduled.ScheduledStrokes==width && scheduled.BurstStrokes==width,
+                "The full motion partition and tail must execute through Burst.");
+            Compare(turn,false);
+            Compare(turn);
+            Compare(turn);
+            Check(scheduled.ScheduledStrokes==0 && scheduled.HasStrokes,"A settled hold dispatched or dropped its workspace.");
+            Compare(Moving(Tick+3,-100));
+            Check(scheduled.ScheduledStrokes==width && scheduled.BurstStrokes==width,"A reversal skipped the joint solver.");
+
+            // Interrupt after Schedule. No partial stance may reach the
+            // owner, and the live reader must complete before scratch release.
+            bool interrupted=false;
+            scheduled.AfterSchedule=() =>
+            {
+                Check(scheduled.Working && scheduled.HasStrokes,"No active motion reader to interrupt.");
+                throw new OperationCanceledException();
+            };
+            var retry=Moving(Tick+4,500,true);
+            try { scheduled.Advance(retry,valley,0,0,true); }
+            catch(OperationCanceledException) { interrupted=true; }
+            finally { scheduled.AfterSchedule=null; }
+            Check(interrupted && !scheduled.Working && !scheduled.HasStrokes && scheduled.Frame.Report==null &&
+                !scheduled.Visible(int.MaxValue),"Cancellation left borrowed storage or an exposed frame.");
+            direct.Clear();
+            fallback.Clear();
+            Compare(retry);
+            Compare(Moving(Tick+5,0));
+            Check(scheduled.BurstStrokes==width,"A cold retry lost its jobs.");
+
+            // Keep the dense enrollment but move just one continuing ID.
+            // The remaining new occupants start at rest. The queued serial
+            // path must ignore every stale result behind the first entry.
+            var prior=scheduled[int.MaxValue].ContactPlane;
+            Compare(Moving(Tick+6,0,single:true));
+            Check(scheduled.HasStrokes && scheduled.ScheduledStrokes==0 && scheduled.BurstStrokes==0 &&
+                !scheduled[int.MaxValue].ContactPlane.Equals(prior) && scheduled[1].ContactPlane==Vector4.zero,
+                "A sparse step dispatched or consumed a stale stroke.");
+            scheduled.Dispose();
+            scheduled.Dispose();
+            bool rejected=false;
+            try { scheduled.Advance(retry,valley,0,0,true); }
+            catch(ObjectDisposedException) { rejected=true; }
+            Check(rejected && !scheduled.HasStrokes && !scheduled.Working && !scheduled.Visible(int.MaxValue),
+                "A disposed owner kept a reader or accepted a new frame.");
+            Debug.Log("MOTION joint solver exact, Burst rows="+width+", cancellation joined and retry clean.");
         }
 
         // As in RidgeApertureTests, use level ground away from the origin.
@@ -101,6 +228,126 @@ namespace Crossing.Editor
             lost.Health=0;
             Sample(Report(Tick,lost));
             Check(!motion.Visible(1) && motion.Groups.Company.Count==0,"A casualty remained visible.");
+        }
+
+        // Staged authorized contacts. Afloat rows need no terrain or live
+        // rendering device. Exercise a dense pass, churn at full occupancy,
+        // and an old reader while an interpolated sample is still displayed.
+        private static void DenseMotionRetainsOnlyContinuousOccupants()
+        {
+            var motion=new RidgeMotion();
+            int width=Math.Min(RidgeCapacity.Render.Contacts,RidgeCapacity.Render.DrawBatch);
+            int Id(int i)=>i%2==0 ? int.MaxValue-i : i;
+            Contact HullAt(int i,int offset=0)=>Actor(offset,kind:Hull.Cutter,id:Id(i));
+            void Sample(DuelView report) => motion.Advance(report,null!,0,0,true);
+            var opening=new Contact[width];
+            var fresh=new Contact[width];
+            for(int i=0;i<width;i++)
+            {
+                opening[i]=HullAt(i);
+                fresh[i]=HullAt(i,100+i);
+            }
+            var start=Report(Tick,opening);
+            var next=Report(Tick+2,fresh);
+            Sample(start);
+            var anchor=motion[Id(0)].Position;
+            Check(motion.Visible(next,fresh[0]) && !motion.Visible(next,opening[0]),
+                "A delayed reader accepted a stale contact.");
+            motion.Advance(next,null!,.5f/Tick,0,false);
+            float dx=motion[Id(0)].Position.x-anchor.x;
+            var partial=motion.Frame;
+            motion.Advance(next,null!,.5f/Tick,0,false);
+            Check(dx>0 && motion[Id(0)].Position.x>anchor.x+dx && motion.Frame.Follows(partial) &&
+                !motion.Visible(start,opening[0]),"A held report reused a prior frame or restored an old reader.");
+            Sample(next);
+            float travel=motion[Id(width-1)].Travel;
+            Check(travel>0 && motion.Storage==(width,width,width),"Expected a dense authorized range.");
+            var changed=(Contact[])fresh.Clone();
+            Array.Reverse(changed);
+            // The last old occupant comes late. Claiming the new ID first
+            // must not evict its predecessor's still-visible neighbour.
+            changed[0]=HullAt(width);
+            changed[1]=fresh[width-1];
+            var replacement=Report(next.Tick,changed);
+            Sample(replacement);
+            Check(motion[Id(width-1)].Travel==travel && motion[Id(width)].Travel==0 &&
+                !motion.Visible(Id(width-2)) && motion.Actor(Id(width-2))==null &&
+                motion.Storage==(width,width,width),"An insertion displaced a continuing ID or grew the row store.");
+            for(int i=0;i<width;i++)
+                Check(ReferenceEquals(motion.Groups.Fleet[i],changed[i]) && motion.Visible(replacement,changed[i]),
+                    "Dense reorder changed publication priority.");
+
+            // Only two rows survive. The compacted tail must carry its own
+            // observations and release every absent occupant immediately.
+            var shortView=Report(next.Tick,changed[1],changed[0]);
+            Sample(shortView);
+            Check(motion.Storage==(2,width,2) && motion[Id(width-1)].Travel==travel && !motion.Visible(Id(0)),
+                "Compaction kept a stale slot or lost a continuing pose.");
+            var rolling=Report(next.Tick+2,HullAt(width,300),HullAt(width-1,500+width));
+            motion.Advance(rolling,null!,.5f/Tick,0,false);
+            Check(motion[Id(width-1)].Travel>travel && motion[Id(width)].Travel>0 &&
+                motion.Groups.Fleet[0].Id==Id(width),"Animation followed a moved slot instead of the published order.");
+
+            // Invalid publication. A partial rebuild must never be picked,
+            // and a retry with the same IDs must start from a cold pose.
+            bool rejected=false;
+            try { Sample(Report(rolling.Tick,HullAt(width),HullAt(width))); }
+            catch(InvalidOperationException) { rejected=true; }
+            Check(rejected && motion.Storage==(0,width,0) && motion.Frame.Report==null &&
+                !motion.Visible(Id(width)) && motion.Groups.Fleet.Count==0,"A repeated occupant left a readable row.");
+            Sample(rolling);
+            Check(motion.NewSession && motion[Id(width)].Travel==0 && motion.Storage==(2,width,2),
+                "A retry resumed a partial motion history.");
+        }
+
+        private static void MissingOwnerCannotRenewADeckRow()
+        {
+            var motion=new RidgeMotion();
+            var ship=Actor(kind:Hull.Ferry,id:2);
+            var rider=new Resident { Id=1,Host=ship.Id,Kind=Hull.Worker,DeckSlot=1,Health=1,Maximum=1 };
+            void Sample(params Contact[] actors)
+            {
+                var view=Report(Tick,actors);
+                view.Residents=new[] { rider };
+                motion.Advance(view,null!,0,0,true);
+            }
+            Sample(ship);
+            Check(motion.Rider(ship.Id,1,out _) && !motion.Visible(1) && !motion.Rider(0,ship.Id,out _),
+                "A stored passenger and a field actor shared an access path.");
+            Sample();
+            Check(!motion.Rider(ship.Id,1,out _) && motion.Actor(1)==null && motion.Actor(ship.Id)==null,
+                "An absent ferry renewed a crew.");
+            Sample(Actor(seat:1,kind:Hull.Ferry,id:ship.Id));
+            Check(motion.Visible(ship.Id) && motion.Actor(1)==null,"A visible foreign ferry supplied a private crew.");
+            Sample(ship);
+            Check(motion.Rider(ship.Id,1,out var reset) && reset.Travel==0,"A restored ferry kept an old gait.");
+            bool rejected=false;
+            try { Sample(ship,Actor(kind:Hull.Cutter)); }
+            catch(InvalidOperationException) { rejected=true; }
+            Check(rejected && motion.Actor(1)==null && !motion.Visible(ship.Id),"An ID occupied a field and a berth.");
+        }
+
+        // Invalid control after a warm bind. A missing terrain owner fails
+        // only when a moving body needs its next support point, after the
+        // report has been accepted. Also fail a later frame of that report.
+        private static void IncompletePoseCannotSupplyAPickOrRetry(bool held)
+        {
+            var motion=new RidgeMotion();
+            var valley=Empty<ValleyScene>();
+            var start=Report(Tick,Actor());
+            var next=Report(Tick+1,Actor(100));
+            motion.Advance(start,valley,0,0,true);
+            if(held) motion.Advance(next,valley,0,0,false);
+            var prior=motion.Frame;
+            bool failed=false;
+            try { motion.Advance(next,null!,0,0,true); }
+            catch(NullReferenceException) { failed=true; }
+            Check(failed && motion.Frame.Report==null && motion.Actor(1)==null &&
+                !motion.Visible(1) && motion.Groups.Company.Count==0,"An unfinished pose escaped.");
+            var retry=Report(Tick+2,Actor(200));
+            motion.Advance(retry,valley,0,0,true);
+            Check(motion.NewSession && !motion.Frame.Follows(prior) && motion.Visible(retry,retry.Units[0]) &&
+                motion[1].Travel==0 && motion[1].Interpolation.Fraction==0,"A retry reused a partial sample.");
         }
 
         private static void SelectionAndGroupsRetireWithTheirIdentity()

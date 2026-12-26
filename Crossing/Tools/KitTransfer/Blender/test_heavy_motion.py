@@ -51,6 +51,7 @@ class HeavyMotionTests(unittest.TestCase):
 
         verify(company, rig.draw)
         for before, after in (
+            ('old = history.Record(index,walker,body.Levels[level],', 'old = history.Record(index,walker,body.Levels[0],'),
             ('old.Pose,old.Gait,old.Deck', 'default,old.Pose,old.Gait,old.Deck'),
             ('old.Support,walker.Interpolation', 'default,walker.Interpolation'),
             ('walker.Interpolation,cached', 'default,cached'),

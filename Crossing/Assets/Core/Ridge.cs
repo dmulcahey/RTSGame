@@ -1021,11 +1021,11 @@ namespace Crossing
                 Kinds=new CandidateGrid.GroundRanks(game);
             }
 
-            internal bool Ready(Duel game,Unit mover)
+            internal bool Ready(Duel game,Unit? mover=null)
             {
                 if(roster==null) return false;
                 if(game.Phase!=RidgePhase.Travel || game.Revision!=revision || game.units!=roster ||
-                    roster.MembershipVersion!=members || mover.Key.Owner!=roster.Hot ||
+                    roster.MembershipVersion!=members || mover!=null && mover.Key.Owner!=roster.Hot ||
                     storage!=roster.Hot.StorageIdentity)
                     throw new InvalidOperationException("Stale travel columns.");
                 return true;
@@ -1106,7 +1106,10 @@ namespace Crossing
         {
             bool sea=RidgeStats.Marine(u.Kind);
             bool ground=sweep && !sea && layout.WorldScale;
-            bool live=ground && grid!=null && blockers.Ready(this,u);
+            bool live=grid!=null && blockers.Ready(this,u) && ground;
+            bool origin=sweep || marchIndex>=0 || mask.Reach>0;
+            double sx=live ? blockers.X[u.Row] : origin ? u.X : x;
+            double sy=live ? blockers.Y[u.Row] : origin ? u.Y : y;
             // Reuse only complete ground lists. The ordinary grid also
             // handles live ferry ramps, unbounded steps and dense overflow.
             int passengers=grid?.Passengers ?? 0;
@@ -1114,7 +1117,8 @@ namespace Crossing
             ReadOnlySpan<int> ranks=default;
             // A gather borrows the same scratch. Once a direct mask exists,
             // stay on it through the rest of this mover's side attempts.
-            bool eligible=marchIndex>=0 && passengers==0 && mask.Cells==null && grid!=null && grid.OnRoute(marchIndex,u,x,y);
+            bool eligible=marchIndex>=0 && passengers==0 && mask.Cells==null && grid!=null &&
+                grid.OnRoute(marchIndex,u.Kind,(sx,sy),x,y,in blockers.Kinds);
             bool supplement=false;
             bool buffered=eligible && grid!.Neighborhood(marchIndex,mask.Preview,out first,out ranks,out supplement);
             if(buffered && !supplement && first<0) return null;
@@ -1122,7 +1126,7 @@ namespace Crossing
             if(grid!=null && (!buffered || supplement))
             {
                 rows=grid.Selection();
-                bool reused=grid.Obstructions(rows,this,u,x,y,sweep,ref mask);
+                bool reused=grid.Obstructions(rows,this,u.Kind,(sx,sy),x,y,sweep,ref mask);
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 if(reused) ++grid.TrafficWork.MaskHits;
                 else if(!eligible) ++grid.TrafficWork.DirectQueries;
@@ -1134,8 +1138,6 @@ namespace Crossing
             var scan=new CandidateRows(rows,units.Count+passengers,
                 grid==null ? default : supplement ? grid.Unescaped : grid.OtherMedium(sea));
             if(live) CountTravelBorrow(grid!);
-            double sx=ground ? (live ? blockers.X[u.Row] : u.X) : 0;
-            double sy=ground ? (live ? blockers.Y[u.Row] : u.Y) : 0;
             bool ranked=live && blockers.Kinds.Matches(this,grid!);
             var order=new SweepRanks(first,ranks,supplement);
             for(int i=buffered ? order.Next(ref scan) : scan.Next();i>=0;i=buffered ? order.Next(ref scan) : scan.Next())
@@ -1482,6 +1484,12 @@ namespace Crossing
 
                 internal bool Matches(Duel game,CandidateGrid grid) =>
                     grid==source && grid==game.candidates && grid.routesSealed && grid.Passengers==0;
+                internal bool Covers(CandidateGrid grid,int slot,Hull kind,(double X,double Y) from,double x,double y)
+                {
+                    ref readonly var box=ref (source==grid ? ref boxes[slot] : ref grid.routes[slot]);
+                    return box.Covers(kind,true,from.X,from.Y) && box.Contains(x,y);
+                }
+
                 internal Hull this[int rank] => boxes[rank].Kind;
             }
 
@@ -1560,6 +1568,7 @@ namespace Crossing
             private readonly PhaseColumn<uint> membership=new(ColumnUse.Movement,bits:true);
             private int words,handlers;
             private bool joined;
+            private ulong generation;
             private ulong members,writes;
             private long revision;
             private readonly PhaseColumn<(Stride Step,CandidateGrid.MarchProof Proof)> steps=new(ColumnUse.Movement);
@@ -1643,6 +1652,7 @@ namespace Crossing
                 {
 #endif
                     RidgePreparation.RunBlocks(blocks,lanes,evaluate,discard);
+                    generation=checked(generation+1);
                     joined=true;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 }
@@ -1698,27 +1708,58 @@ namespace Crossing
                 PreparedBlock(block);
             }
 
-            internal void Held(int slot)
+            // Borrow the published leg columns once, after the worker join.
+            // Only this writer can retire or retry the batch. A later join
+            // may reuse the same buffers, even within the same phase.
+            internal readonly ref struct Joined
             {
-                if(joined && offsets[slot]>0) grid!.Held(slot);
-            }
+                private readonly MarchBatch? owner;
+                private readonly ulong generation;
+                private readonly ReadOnlySpan<Leg> jobs;
+                private readonly ReadOnlySpan<(Stride Step,CandidateGrid.MarchProof Proof)> results;
+                private readonly ReadOnlySpan<(double X,double Y)> starts;
+                internal readonly ReadOnlySpan<int> Slots;
 
-            // A late redirect still has to match the full prepared leg.
-            internal bool TryStep(Duel game,int slot,Unit actor,(int X,int Y) goal,
-                out Stride step,out CandidateGrid.MarchProof proof)
-            {
-                step=default; proof=default;
-                if(!joined || grid==null || grid!=game.candidates || map!=game.CurrentPassages ||
-                    !grid.Ready(game,RidgePhase.Travel)) return false;
-                int i=offsets[slot]-1;
-                var jobs=legs.Rows;
-                if((uint)i>=(uint)jobs.Length) return false;
-                ref readonly var leg=ref jobs[i];
-                if(leg.Slot!=slot || leg.Goal!=goal || leg.Id!=actor.Id || leg.Kind!=actor.Kind ||
-                    leg.Speed!=actor.Speed || leg.Heading!=TravelHeading(actor) ||
-                    origins[slot]!=(actor.X,actor.Y)) return false;
-                (step,proof)=steps[i];
-                return true;
+                internal Joined(Duel game,MarchBatch? batch)
+                {
+                    this=default;
+                    if(batch==null) return;
+                    batch.CheckCut(game);
+                    int count=game.units.Count;
+                    Slots=batch.Slots.Slice(0,count);
+                    if(!batch.joined) return;
+                    owner=batch;
+                    generation=batch.generation;
+                    jobs=batch.legs.Rows;
+                    if(jobs.Length!=batch.legs.Count) throw new InvalidOperationException("Incomplete march legs.");
+                    starts=batch.Start.Slice(0,count);
+                    results=batch.steps.Span.Slice(0,jobs.Length);
+                }
+
+                internal void Held(int slot)
+                {
+                    if(owner!=null && owner.joined && owner.generation==generation && Slots[slot]>0)
+                        owner.grid!.Held(slot);
+                }
+
+                // Match the live state after holds and redirects. A changed
+                // leg takes the same exact local stride as an unprepared one.
+                internal bool TryStep(Duel game,int slot,Unit actor,(int X,int Y) goal,
+                    (double X,double Y) from,int speed,out Stride step,out CandidateGrid.MarchProof proof)
+                {
+                    step=default; proof=default;
+                    if(owner==null || !owner.joined || generation!=owner.generation ||
+                        owner.grid!=game.candidates || owner.map!=game.CurrentPassages ||
+                        owner.revision!=game.Revision || owner.members!=game.units.MembershipVersion ||
+                        owner.grid?.Ready(game,RidgePhase.Travel)!=true) return false;
+                    int i=Slots[slot]-1;
+                    if((uint)i>=(uint)jobs.Length) return false;
+                    ref readonly var leg=ref jobs[i];
+                    if(leg.Slot!=slot || leg.Goal!=goal || leg.Id!=actor.Id || leg.Kind!=actor.Kind ||
+                        leg.Speed!=speed || leg.Heading!=TravelHeading(actor) || starts[slot]!=from) return false;
+                    (step,proof)=results[i];
+                    return true;
+                }
             }
 
             private void Discard() => steps.Span.Slice(0,legs.Count).Clear();
@@ -1734,24 +1775,25 @@ namespace Crossing
         private readonly PhaseColumn<(double X,double Y)> travelOrigins=new(ColumnUse.Movement);
         private MarchBatch? marchBatch;
 
-        private void RidgeMove(Unit u,ReadOnlySpan<(double X,double Y)> before,int index,MarchBatch? plans,
+        private void RidgeMove(Unit u,ReadOnlySpan<(double X,double Y)> before,int index,in MarchBatch.Joined plans,
             in TravelBlockers blockers)
         {
             var path=u.Path;
-            int speedNow=u.Speed;
-            if(u.Health<=0 || speedNow<=0 || path==null || path.Count==0) return;
+            bool live=blockers.Ready(this,u);
+            int speedNow=live ? blockers.Speed[u.Row] : u.Speed;
+            if((live ? blockers.Health[u.Row] : u.Health)<=0 || speedNow<=0 || path==null || path.Count==0) return;
+            double sx=live ? blockers.X[u.Row] : u.X,sy=live ? blockers.Y[u.Row] : u.Y;
             var p=path.Peek();
             // A graph corner may be inside a parked footprint. Avoid the
             // corner before entering the wedge between that unit and a wall.
-            Stride stride=default;
-            CandidateGrid.MarchProof proof=default;
-            bool prepared=plans!=null && plans.TryStep(this,index,u,p,out stride,out proof);
-            if(!prepared) stride=new Stride(u.X,u.Y,p,speedNow);
+            bool prepared=plans.TryStep(this,index,u,p,(sx,sy),speedNow,out var stride,out var proof);
+            if(!prepared) stride=new Stride(sx,sy,p,speedNow);
             double distance=stride.Distance;
             if (distance < .001) { path.Pop(); return; }
             double speed=(double)speedNow/Rate,vx=stride.VX,vy=stride.VY;
             double x=stride.X,y=stride.Y;
-            var march=candidates?.Ready(this,RidgePhase.Travel)==true && candidates.OnRoute(index,u,x,y)
+            var march=candidates?.Ready(this,RidgePhase.Travel)==true &&
+                candidates.OnRoute(index,u.Kind,(sx,sy),x,y,in blockers.Kinds)
                 ? candidates : null;
             ushort preview=prepared && march!=null ? march.AcceptProof(index,proof) : (ushort)0;
             if (u.Retry <= Tick && searches > 0)
@@ -1896,10 +1938,10 @@ namespace Crossing
             // belongs to the unit, so a casualty never changes another retry.
             int count=units.Count;
             if(count==0) return;
-            plans?.CheckCut(this);
+            var joined=new MarchBatch.Joined(this,plans);
             var blockers=plans!=null && candidates?.Ready(this,RidgePhase.Travel)==true
                 ? new TravelBlockers(this) : default;
-            ReadOnlySpan<int> slots=plans==null ? default : plans.Slots;
+            var slots=joined.Slots;
             int next=Tick%count;
             var sparse=plans==null ? default : plans.Sparse(count);
             var ranks=new TravelRanks(sparse,next);
@@ -1915,16 +1957,20 @@ namespace Crossing
                     if(!slots.IsEmpty && slots[index]==0) continue;
                 }
                 VisitingTravel(index);
-                var u=units[index];
-                double x=u.X, y=u.Y;
+                // Borrow current packed rows, never the pre-commit pose
+                // of another actor. Every movement and release stays ordered.
+                bool live=blockers.Ready(this);
+                var u=live ? units.Hot.At(blockers.Row(index)) : units[index];
+                double x=live ? blockers.X[u.Row] : u.X,y=live ? blockers.Y[u.Row] : u.Y;
                 ulong beforeMove=units.Hot.PositionVersion;
                 bool worker=u.Kind==Hull.Worker;
                 bool stationaryScout=u.Kind==Hull.Scout && Stationary(u);
                 if(worker && layout.Frontier) ReviewNorth(u);
-                if(!FerryCrossing(u) && !IntentHold(u) && !(worker && EscortRegroup(u))) RidgeMove(u,before,index,plans,in blockers);
-                else plans?.Held(index);
+                if(!FerryCrossing(u) && !IntentHold(u) && !(worker && EscortRegroup(u))) RidgeMove(u,before,index,in joined,in blockers);
+                else joined.Held(index);
                 bool sea=RidgeStats.Marine(u.Kind);
-                double mx=u.X,my=u.Y;
+                live=blockers.Ready(this,u);
+                double mx=live ? blockers.X[u.Row] : u.X,my=live ? blockers.Y[u.Row] : u.Y;
                 bool moved=mx!=x || my!=y;
                 if(moved)
                 {

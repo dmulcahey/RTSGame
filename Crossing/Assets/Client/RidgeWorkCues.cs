@@ -31,12 +31,11 @@ namespace Crossing
             return jammer!=null && jammer.Seat!=u.Seat && jammer.Kind==Hull.Scout ? jammer : null;
         }
 
-        partial void CullWorkCues(DuelView view)
+        partial void CullWorkCues(DuelView view, WorkSet work)
         {
             signals.Clear();
-            foreach (var u in view.Contacts)
+            foreach (var u in work.Scouts)
             {
-                if (u.Kind!=Hull.Scout || u.Health<=0 || !view.Reports(u) || u.State!=Work.Idle) continue;
                 var jammer=EmitterInSight(view,u);
                 // Both ends of interference depend on this observation of
                 // the broadcaster. Its ID and mode can survive a sight cut.
@@ -112,21 +111,25 @@ namespace Crossing
             }
         }
 
-        partial void WorkCues(DuelView before,DuelView view)
+        partial void WorkCues(DuelView before,DuelView view,WorkSet work)
         {
-            foreach (var u in view.Contacts)
+            var credit = new DeliveryCredit(before, view);
+            bool ready = field.HasReceipts;
+            foreach (var u in work.Actions(credit, ready))
             {
-                if (u.Health<=0 || RidgeSelection.Find(before,u.Id) is not { } old || !u.SameSighting(old)) continue;
+                if (RidgeSelection.Find(before,u.Id) is not { } old || !u.SameSighting(old)) continue;
                 if (u.Kind==Hull.Scout) { Instrument(before,view,old,u); continue; }
-                if (!view.Reports(u) || !before.Reports(old)) continue;
+                if (!before.Reports(old)) continue;
                 // RidgeVessels already owns the skimmer's moving mouth and discharge.
                 if (u.Kind is Hull.Worker or Hull.Sluice or Hull.Sifter or Hull.Thimble)
                 {
-                    if (u.Kind==Hull.Worker && u.Cargo==0 && field.TakeReceipt(view,u) is { } contact &&
-                        RidgeSelection.Find(view,contact.Site) is { } site && site.Seat==u.Seat &&
-                        site.Health>0 && site.BuildTicks==0 && view.Reports(site))
+                    if (ready && u.Kind==Hull.Worker && u.Cargo==0 && field.TakeReceipt(view,u) is { } contact &&
+                        CanCatch(view,u,contact.Site))
                         Catch(contact.Shoe,contact.Rare ? Brass : Arc,8,true,facing:contact.Facing);
-                    if (old.State==Work.Return && old.Cargo>0 && u.Cargo==0) Receive(before,view,old,u);
+                    if (old.State==Work.Return && old.Cargo>0 && u.Cargo==0)
+                    {
+                        if (credit.For(old,u)) Receive(before,view,old,u);
+                    }
                     else if (u.Kind==Hull.Worker && old.State==Work.Gather && old.Cargo==0 &&
                         u.State==Work.Return && u.Cargo>0 && u.Scrap==0) SeatLoad(before,view,old,u);
                     else if (u.WorkTicks>0 && u.WorkTicks<old.WorkTicks && u.State==old.State &&
@@ -245,14 +248,33 @@ namespace Crossing
             return false;
         }
 
+        // A queued receipt only identifies the former clamp. The current
+        // publication must still authorize a completed receiving site.
+        internal static bool CanCatch(DuelView view, Contact hand, int id) =>
+            RidgeSelection.Find(view, id) is { BuildTicks: 0 } site &&
+            site.Seat == hand.Seat && view.Reports(site);
+
+        // Full Watch's economic totals also refer to view.Seat only.
+        internal readonly struct DeliveryCredit
+        {
+            private readonly int seat;
+            private readonly bool salvage, rare, alloy;
+            internal bool Any => salvage || rare || alloy;
+
+            internal DeliveryCredit(DuelView before, DuelView view)
+            {
+                seat = view.Seat;
+                salvage = view.Salvaged > before.Salvaged;
+                rare = view.DeliveredRare > before.DeliveredRare || view.RareFraction > before.RareFraction;
+                alloy = view.Delivered > before.Delivered || view.AlloyFraction > before.AlloyFraction;
+            }
+
+            internal bool For(Contact load, Contact empty) =>
+                empty.Seat == seat && (load.Scrap > 0 ? salvage : load.CargoKind == 1 ? rare : alloy);
+        }
+
         private void Receive(DuelView before,DuelView view,Contact load,Contact empty)
         {
-            // Full Watch's economic totals also refer to view.Seat only.
-            if (empty.Seat!=view.Seat) return;
-            bool credited=load.Scrap>0 ? view.Salvaged>before.Salvaged :
-                load.CargoKind==1 ? view.DeliveredRare>before.DeliveredRare || view.RareFraction>before.RareFraction :
-                view.Delivered>before.Delivered || view.AlloyFraction>before.AlloyFraction;
-            if (!credited) return;
             Contact? receiver=null;
             foreach (var host in view.Contacts)
             {

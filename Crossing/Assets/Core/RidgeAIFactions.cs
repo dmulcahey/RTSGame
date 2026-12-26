@@ -162,15 +162,14 @@ namespace Crossing
                         if (forward && FrontDistance(x,y)>=rear) return;
                         var lot=new RidgeSite(map.WorldScale,0,view.Seat,kind,x,y,scale:map.Scale,bank:view.BankOf(view.Seat));
                         if (!map.Fits(lot) || overrun(x,y) || RidgeActions.PadReserved(view,lot)) return;
-                        foreach(var c in view.Units)
-                            if (RidgeStats.Mobile(c.Kind) && RidgeConvoy.Blocks(lot,c.Kind,c.X,c.Y)) return;
+                        if (Occupied(lot)) return;
                         foreach(var w in view.Wrecks)
                             if (lot.Contains(w.X,w.Y)) return;
                         int doors=Doors(lot,job);
                         if (doors==0 || !KeepsDoors(lot)) return;
                         long cost=Squared(x-cx)+Squared(y-cy)+(RidgeSite.ExitCount-doors)*Squared(step);
                         if (forward) cost+=FrontDistance(x,y);
-                        if (!RidgeVision.Current(view,x,y)) cost+=Squared(step);
+                        if (!plan.Current(x,y)) cost+=Squared(step);
                         choices.Add((cost,x,y));
                     }
 

@@ -91,6 +91,52 @@ namespace Crossing
             internal RidgeCompany.MeshFamily Family;
             internal int Direct, Mirror;
             internal Policy Policy;
+            internal bool Local;
+#if UNITY_EDITOR
+            internal bool PreparedBurst;
+#endif
+        }
+
+        // World bounds include toe travel through turns. Each local envelope
+        // is transformed once before either camera reads it. Authorization,
+        // the TRS and the fit are already frozen by the company.
+        [BurstCompile(FloatMode=FloatMode.Strict)]
+        private struct Prepare : IJobParallelFor
+        {
+            [ReadOnly] public NativeArray<RidgeCompany.Walker> Poses;
+            public NativeArray<Sweep> Rows;
+            public bool Wide;
+#if UNITY_EDITOR
+            [BurstDiscard] private static void Managed(ref bool burst) => burst=false;
+#endif
+
+            // Keep the managed TRS projection's intermediates. Premature
+            // rounding can move a tangent from colour to shadow-only.
+            private readonly float Axis(float a,float b,float c,Vector3 v,float offset=0) => Wide
+                ? (float)((double)a*v.x+(double)b*v.y+(double)c*v.z+offset)
+                : a*v.x+b*v.y+c*v.z+offset;
+
+            public void Execute(int index)
+            {
+                var row=Rows[index];
+                if (!row.Local) return;
+                var pose=Poses[index].Pose;
+                var center=row.Bounds.center;
+                var size=row.Bounds.size;
+                row.Bounds=new Bounds(new Vector3(
+                    Axis(pose.m00,pose.m01,pose.m02,center,pose.m03),
+                    Axis(pose.m10,pose.m11,pose.m12,center,pose.m13),
+                    Axis(pose.m20,pose.m21,pose.m22,center,pose.m23)),new Vector3(
+                    Axis(Mathf.Abs(pose.m00),Mathf.Abs(pose.m01),Mathf.Abs(pose.m02),size),
+                    Axis(Mathf.Abs(pose.m10),Mathf.Abs(pose.m11),Mathf.Abs(pose.m12),size),
+                    Axis(Mathf.Abs(pose.m20),Mathf.Abs(pose.m21),Mathf.Abs(pose.m22),size)));
+                row.Local=false;
+#if UNITY_EDITOR
+                row.PreparedBurst=true;
+                Managed(ref row.PreparedBurst);
+#endif
+                Rows[index]=row;
+            }
         }
 
         // Each producer owns an entire disjoint interval of the decision
@@ -249,13 +295,13 @@ namespace Crossing
                     destination[i] = new Vector4(n.x,n.y,n.z,planes[i].distance);
                 }
             }
-            internal JobHandle Schedule(NativeArray<Sweep> rows,NativeArray<Cut> cuts,int count)
+            internal JobHandle Schedule(NativeArray<Sweep> rows,NativeArray<Cut> cuts,int count,JobHandle ready)
             {
                 int partitions=(count+Partition-1)/Partition;
                 if(deferred.IsCreated) throw new InvalidOperationException("Undrained projection stream.");
                 deferred=new NativeStream(partitions,Allocator.TempJob);
                 return new Project { Rows=rows,Cuts=cuts,Planes=frustum,View=View,Output=Output,
-                    Count=count,Deferred=deferred.AsWriter() }.Schedule(partitions,1);
+                    Count=count,Deferred=deferred.AsWriter() }.Schedule(partitions,1,ready);
             }
 
             // Begin/end every partition, even empty ones. The producer
@@ -346,6 +392,10 @@ namespace Crossing
 #if UNITY_EDITOR
         // Inject a failed second submission after the first reader owns its inputs.
         internal Action? BeforeMirrorSchedule;
+        internal int ReusedPoses { get; private set; }
+        internal bool ManagedPreparation;
+        internal bool PreparedBurst(int index) => stage==Stage.Ready && (uint)index<(uint)count &&
+            rows[index].PreparedBurst;
 #endif
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
         private static readonly string? Control = Environment.GetEnvironmentVariable("CROSSING_PROJECTION_CHECK");
@@ -359,7 +409,8 @@ namespace Crossing
         private enum Stage { Empty, Collecting, Scheduled, Ready, Disposed }
         private Stage stage;
         private int count;
-        private int available;
+        private int available, priorCount;
+        private bool prepare;
         private bool reflecting;
 
         internal RidgeProjectionJobs(int capacity)
@@ -391,6 +442,11 @@ namespace Crossing
                 primary.worldToCameraMatrix.Equals(reflection.worldToCameraMatrix)))
                 throw new ArgumentException("Expected a distinct active reflection camera.");
             bool continuing = stage == Stage.Ready && sample.Follows(frame);
+            priorCount=continuing ? count : 0;
+            prepare=false;
+#if UNITY_EDITOR
+            ReusedPoses=0;
+#endif
             available = continuing && ReferenceEquals(sample.Report,frame.Report) ? count : 0;
             stage = Stage.Empty;
             SameInputs=direct.Capture(primary,false,continuing,actors.Length,available>0);
@@ -401,12 +457,30 @@ namespace Crossing
             stage = Stage.Collecting;
         }
 
+        internal void AddPose(int index,bool reuse,float breadth,in RidgeCompany.Continuity.Row current,
+                              in RidgeCompany.Continuity.Row previous)
+        {
+            var bounds=current.Body.Sweep;
+            if (reuse)
+            {
+                if (stage!=Stage.Collecting || index!=count || index>=priorCount ||
+                    !actors[index].Equals(current.Actor) || rows[index].Family!=current.Body.Family)
+                    throw new InvalidOperationException("Stale walker pose.");
+                bounds=rows[index].Bounds;
+#if UNITY_EDITOR
+                ReusedPoses++;
+#endif
+            }
+            Add(index,bounds,breadth,current,previous,!reuse);
+        }
+
         internal void Add(int index,Bounds bounds,float breadth,in RidgeCompany.Continuity.Row current,
-                          in RidgeCompany.Continuity.Row previous)
+                          in RidgeCompany.Continuity.Row previous,bool local=false)
         {
             if (stage != Stage.Collecting || index != count || count == actors.Length)
                 throw new InvalidOperationException("Invalid projection slot.");
             SameInputs=false;
+            prepare |= local;
             var profile = current.Body.Policy;
             if (!policies.TryGetValue(profile,out var policy))
             {
@@ -421,7 +495,7 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             if (references != null) references[index] = profile;
 #endif
-            rows[index] = new Sweep { Bounds=bounds, Breadth=breadth, Policy=policy, Family=current.Body.Family,
+            rows[index] = new Sweep { Bounds=bounds, Local=local, Breadth=breadth, Policy=policy, Family=current.Body.Family,
                 Direct=same && direct.Continuous ? previous.Direct : -1,
                 Mirror=same && mirror.Continuous ? previous.Mirror : -1 };
             ++count;
@@ -444,24 +518,35 @@ namespace Crossing
             count++;
         }
 
-        internal void Schedule()
+        internal void Schedule(NativeArray<RidgeCompany.Walker> poses=default)
         {
             if (stage != Stage.Collecting) throw new InvalidOperationException("Missing projection inputs.");
             stage = Stage.Scheduled;
             if (count == 0) return;
-            // A failed Schedule cannot hand the caller an untracked job.
-            // The direct handle remains in readers until the join succeeds.
-            try { ScheduleReaders(); }
+            // Keep the latest transitive dependency even if the next
+            // schedule fails. Clear drains it before any reuse or disposal.
+            try { ScheduleReaders(poses); }
             catch { Clear(); throw; }
         }
 
-        private void ScheduleReaders()
+        private void ScheduleReaders(NativeArray<RidgeCompany.Walker> poses)
         {
+            if (prepare && (!poses.IsCreated || poses.Length<count))
+                throw new InvalidOperationException("Incomplete walker pose stream.");
+            var producer=new Prepare { Rows=rows,Poses=poses,Wide=prepare && RidgeArithmetic.WideExpressions };
+#if UNITY_EDITOR
+            if (prepare && ManagedPreparation)
+            {
+                for (int i=0;i<count;i++) producer.Execute(i);
+                prepare=false;
+            }
+#endif
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             if (Control == "managed")
             {
                 for (int i = 0; i < count; ++i)
                 {
+                    if (prepare) producer.Execute(i);
                     direct.Output[i] = direct.Reference(rows[i],references![i]);
 #if UNITY_EDITOR
                     if (reflecting && i == 0) BeforeMirrorSchedule?.Invoke();
@@ -472,13 +557,15 @@ namespace Crossing
             }
 #endif
             var thresholds = cuts.AsArray();
-            readers = direct.Schedule(rows,thresholds,count);
+            if (prepare) readers=producer.Schedule(count,Partition);
+            var ready=readers;
+            readers = direct.Schedule(rows,thresholds,count,ready);
             if (reflecting)
             {
 #if UNITY_EDITOR
                 BeforeMirrorSchedule?.Invoke();
 #endif
-                var other = mirror.Schedule(rows,thresholds,count);
+                var other = mirror.Schedule(rows,thresholds,count,ready);
                 try { readers = JobHandle.CombineDependencies(readers,other); }
                 catch { other.Complete(); throw; }
             }
@@ -612,6 +699,9 @@ namespace Crossing
             }
             frame = default;
             count = 0;
+#if UNITY_EDITOR
+            ReusedPoses=0;
+#endif
             stage = Stage.Empty;
         }
 

@@ -111,7 +111,9 @@ BINDINGS = {
                           'Backlog=RidgeCapacity.Wire.Contacts>RidgeCapacity.ObserverFloor'
                           '?RidgeCapacity.Wire.Contacts:RidgeCapacity.ObserverFloor;'),
     'Core/Ridge.cs': ('words=CandidateWords(game.units.Count);','membership.Reserve(game,checked(3*words));',
-                      'Rows=hot.RosterRows(out prefix);', 'boxes=grid.routes.Span.Slice(0,grid.marchCount);'),
+                      'Rows=hot.RosterRows(out prefix);', 'boxes=grid.routes.Span.Slice(0,grid.marchCount);',
+                      'Slots=batch.Slots.Slice(0,count);', 'jobs=batch.legs.Rows;',
+                      'starts=batch.Start.Slice(0,count);','results=batch.steps.Span.Slice(0,jobs.Length);'),
     'Core/RidgeActorColumns.cs': ('OwnerWrites=Create<uint>(old?.OwnerWrites ?? default,CandidateWords(size),CandidateWords(count),true);',
                                   'OwnerWrites=>data.OwnerWrites.Span.Slice(0,CandidateWords(count));',
                                   'Intent=Create<uint>(old?.Intent ?? default,CandidateWords(size),CandidateWords(count),true);',

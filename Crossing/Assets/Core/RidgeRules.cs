@@ -1342,12 +1342,12 @@ namespace Crossing
                     if(!owner) return;
                     work.OwnerRows++;
                     if(Source.UsesInitialCrew) work.DeferredCrews++;
-                    // Pose-only changes reuse the previous payload directly
-                    // and need no table, even on a dense movement tick.
-                    if(old!=null && Source.SharesPrivate(old)) return;
-                    if(template!=null && Source.SharesPrivate(template)) work.SharedOwners++;
+                    // A new order pin or pose can reuse all owner values
+                    // directly. Neither needs an entry in the seat table.
+                    if(old!=null && Source.SharesOwnerValues(old)) return;
+                    if(template!=null && Source.SharesOwnerValues(template)) work.SharedOwners++;
                     else work.OwnerAllocations++;
-                    if(Source.UsesInitialCrew && Source.OrderInputs.Length==0)
+                    if(Source.UsesInitialCrew)
                         (templates??=new Contact?[game.SeatCount])[actor.Seat]=Source;
                 }
             }
@@ -1381,6 +1381,8 @@ namespace Crossing
                 internal long Normalizations,OwnerRows,AggregateVisits,ReviewPages;
                 // OwnerRows counts captures. OwnerReuses bypasses capture
                 // entirely when only presentation or bookkeeping changed.
+                // SharedOwners and OwnerAllocations count the sealed
+                // values only, independent of any inspection pins.
                 internal long DeferredCrews,SharedOwners,OwnerAllocations,OwnerReuses;
                 // Actual source replacements and newly stamped foreign
                 // contacts. Grid/target edits are separate from these counts.

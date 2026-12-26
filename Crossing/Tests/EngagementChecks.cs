@@ -92,9 +92,10 @@ namespace Crossing
                 var job=legs.Rows[0];
                 var actor=game.units[job.Slot];
                 var goal=actor.Path!.Peek();
-                if(!TryStep(game,job.Slot,actor,goal,out var step,out var proof) ||
+                var joined=new Joined(game,this);
+                if(!joined.TryStep(game,job.Slot,actor,goal,(actor.X,actor.Y),actor.Speed,out var step,out var proof) ||
                     step.Distance>=.001 && proof.Clear!=game.Walkable(actor,step.X,step.Y) ||
-                    TryStep(game,job.Slot,actor,(goal.X+1,goal.Y),out _,out _))
+                    joined.TryStep(game,job.Slot,actor,(goal.X+1,goal.Y),(actor.X,actor.Y),actor.Speed,out _,out _))
                     throw new Exception("Invalid proposal or missed replacement waypoint.");
                 // A real route replacement arrives at the same slot before
                 // this mover's turn. Neither the old step nor its proof applies.
@@ -102,10 +103,10 @@ namespace Crossing
                 var changed=new System.Collections.Generic.Stack<(int X,int Y)>();
                 changed.Push((goal.X,goal.Y+1));
                 actor.SetPath(changed);
-                if(TryStep(game,job.Slot,actor,actor.Path!.Peek(),out _,out _))
+                if(joined.TryStep(game,job.Slot,actor,actor.Path!.Peek(),(actor.X,actor.Y),actor.Speed,out _,out _))
                     throw new Exception("Used a superseded movement proof.");
                 actor.SetPath(prior);
-                if(!TryStep(game,job.Slot,actor,goal,out _,out _))
+                if(!joined.TryStep(game,job.Slot,actor,goal,(actor.X,actor.Y),actor.Speed,out _,out _))
                     throw new Exception("Restored movement proposal was unavailable.");
             }
         }
@@ -739,11 +740,23 @@ namespace Crossing
                         var work=MeasureAims(false);
                         var picked=RidgeAim(gun,index:slot,prepared:prepared);
                         index.AimStats=null;
-                        if(picked!=expected || (work.Searches>0)!=allow)
+                        // Legal alternates were ranked before the join.
+                        // The independent scalar path must still search.
+                        if(picked!=expected || (work.Searches>0)!=(allow && prepared==null))
                             throw new Exception($"Incorrect {reason} fallback {flags}/{policy}/{speed}, " +
                                 $"prepared={prepared!=null} cells={work.Cells} links={work.Links}.");
                         if(prepared!=null && (allow || flags==OrderFlags.Direct))
                             Console.WriteLine($"Staged {reason} {flags} fallback cells={work.Cells} links={work.Links}");
+                    }
+                    if(allow)
+                    {
+                        gun.Flags=OrderFlags.Direct;
+                        if(RidgeAim(gun,index:slot,prepared:batch)!=null)
+                            throw new Exception("A direct order inherited an alternate.");
+                        gun.Flags=flags;
+                        gun.Speed=0;
+                        if(RidgeAim(gun,index:slot,prepared:batch)!=null)
+                            throw new Exception("A stopped gun inherited an alternate.");
                     }
                     // Deliberately replace just the order under a stale
                     // rejected pick. Direct fire must see the live focus.
@@ -759,6 +772,52 @@ namespace Crossing
                 batch.Release();
                 (gun.AttackId,gun.Speed,gun.Flags,gun.Fire)=original;
             }
+        }
+
+        // A prior armed alternate is a bound, never the selected answer.
+        // Reuse one batch across rank, life and policy changes. Check the
+        // joined pick itself and the final decision against the ordered scan.
+        internal void CheckAlternateRank()
+        {
+            using var edit=new Scenario.Edit(this);
+            StageSensorReserve();
+            int reach=Config.Reach(Hull.Patrol),edge=reach*3/4;
+            var gun=Find(StageRosterGun(0,0,automatic:true))!;
+            var entrant=Find(StageRosterGun(1,-reach*2))!;
+            var prior=Find(StageRosterGun(2,edge))!;
+            var near=Find(StageRosterGun(3,reach/3))!;
+            var focus=Find(StageRosterGun(3,reach*2))!;
+            near.Damage=0;
+            gun.AttackId=focus.Id;
+            gun.FiringAt=prior.Id;
+            var batch=new Engagements();
+            int slot=units.Hot.Rank(gun.Row);
+            void Check(Unit? expected,string change)
+            {
+                PrepareCandidates(Phase);
+                if(!batch.Prepare(this,candidates!,false) || !batch.Selection(slot,out var pick) ||
+                    (pick.Target<0 ? null : units[pick.Target])!=expected ||
+                    AimRows(gun,false,null)!=expected || RidgeAim(gun,index:slot,prepared:batch)!=expected)
+                    throw new Exception($"Alternate rank after {change}.");
+            }
+            try
+            {
+                EnterPhase(RidgePhase.Combat);
+                Check(prior,"nearer unarmed contact");
+                entrant.X=gun.X-edge;
+                Check(entrant,"exact tie with lower ID");
+                entrant.X=gun.X-reach/2;
+                Check(entrant,"closer armed entrant");
+                entrant.Damage=0;
+                Check(prior,"entrant disarmed");
+                prior.Health=0;
+                Check(near,"death of prior target");
+                gun.Fire=FirePolicy.ArmedOnly;
+                Check(null,"unarmed exclusion");
+                focus.X=gun.X+reach;
+                Check(focus,"focus entered range");
+            }
+            finally { batch.Release(); EnterPhase(RidgePhase.Idle); }
         }
 
         internal void CheckPickReuse()
@@ -808,8 +867,9 @@ namespace Crossing
                 units.Add(far);
                 batch.PoisonPicks();
                 Prepare();
-                if(!batch.Selection(slot,out var miss) || miss.InRangeAndClear || miss.Empty || miss.Raw!=0 ||
-                    units[miss.Target]!=far) throw new Exception("A distant focus lost its rejected rank.");
+                if(!batch.Selection(slot,out var miss) || !miss.InRangeAndClear || miss.Empty || miss.Raw<=0 ||
+                    miss.Target<0 || units[miss.Target]!=near)
+                    throw new Exception("A distant focus left the legal alternate for the ordered writer.");
 
                 CheckFocusFallback(gun,far,near,"distant");
                 gun.AttackId=near.Id;
@@ -1222,6 +1282,16 @@ namespace Crossing
                         RidgeAim(gun,index:slot,prepared:batch)!=other)
                         throw new InvalidOperationException("Blocked prior winner hid a legal shot");
                     CheckFocusFallback(gun,old,other,"blocked");
+                    // A distant focus leaves the old blocked gun as the
+                    // geometric winner. Reopen the entire arc for the clear
+                    // rival at maximum range, outside that prior bound.
+                    var far=RidgeAdd(3,Hull.Patrol,(x+sx*(reach+offset),y));
+                    gun.AttackId=far.Id;
+                    PrepareCandidates(Phase);
+                    if(!batch.Prepare(this,candidates!,true) || !batch.Selection(slot,out pick) ||
+                        pick.Target<0 || units[pick.Target]!=old || pick.InRangeAndClear ||
+                        AimRows(gun,false,null)!=other || RidgeAim(gun,index:slot,prepared:batch)!=other)
+                        throw new Exception("A blocked alternate hid a farther clear rival.");
                     return;
                 }
                 finally { batch.Release(); EnterPhase(RidgePhase.Idle); }
@@ -1461,6 +1531,7 @@ namespace Crossing
             Start().CheckPursuitOrigins();
             Start().CheckReviewNetwork();
             Start().CheckPickReuse();
+            Start().CheckAlternateRank();
             Start().CheckVolleyGrowth(Start());
             Start().CheckBlockedEngagement();
             Start().CheckBookingChanges();

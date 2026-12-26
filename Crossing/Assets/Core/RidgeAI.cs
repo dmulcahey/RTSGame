@@ -559,16 +559,30 @@ namespace Crossing
 
             // Allocate only for an actual repeated query. Never size a
             // clinic layer from the population of a healthy seat.
-            internal RidgeOpponent.InfluenceField? Prepare(RidgeOpponent.InfluenceField? field,
-                DuelView view,Contact[] rows,RidgeOpponent.Influence layer)
+            private RidgeOpponent.InfluenceField? Reserve(RidgeOpponent.InfluenceField? field,int count)
             {
-                if(game==null || field==null || rows.Length<CandidateGrid.MinRoster) return null;
+                if(game==null || field==null || count<CandidateGrid.MinRoster) return null;
 #if CROSSING_CHECKS
                 if(field.ForceScan) return null;
 #endif
-                field.Reserve(game,rows.Length);
-                field.Refresh(view,rows,layer);
+                field.Reserve(game,count);
                 return field;
+            }
+
+            internal RidgeOpponent.InfluenceField? Prepare(RidgeOpponent.InfluenceField? field,
+                DuelView view,Contact[] rows,RidgeOpponent.Influence layer)
+            {
+                var active=Reserve(field,rows.Length);
+                active?.Refresh(view,rows,layer);
+                return active;
+            }
+
+            internal RidgeOpponent.InfluenceField? Placement(RidgeOpponent.InfluenceField? field,
+                DuelView view,in RidgeSite site,int extent)
+            {
+                var active=Reserve(field,view.Units.Length);
+                active?.Placement(view,site,extent);
+                return active;
             }
 
             internal ScoutBatch? Open(int scouts,int sites)
@@ -732,12 +746,35 @@ namespace Crossing
 
                 private static int Tile(long point,int shift) => (int)(point>>shift);
 
-                private static (int,int,int,int) Bounds(Contact c,long radius,int shift,bool target)
+                // Real coordinates always come from this cut. Only membership
+                // in the conservative tile ranges can survive a replan.
+                private readonly ref struct Centres
                 {
-                    int x=target ? c.TargetX : c.X,y=target ? c.TargetY : c.Y;
-                    return (Tile(x-radius,shift),Tile(y-radius,shift),Tile(x+radius,shift),Tile(y+radius,shift));
-                }
+                    private readonly Contact[]? role;
+                    private readonly bool target;
+                    private readonly DuelView.ContactRows? report;
+                    private readonly ReadOnlySpan<RidgeVision.Source> eyes;
+                    internal readonly int Length;
+                    internal Centres(Contact[] rows,bool target) : this()
+                    { role=rows; this.target=target; Length=rows.Length; }
+                    internal Centres(DuelView.ContactRows rows) : this()
+                    { report=rows; Length=rows.Length; }
+                    internal Centres(ReadOnlySpan<RidgeVision.Source> sources) : this()
+                    { eyes=sources; Length=sources.Length; }
 
+                    internal (int,int,int,int) Bounds(int i,long radius,int shift)
+                    {
+                        int x,y;
+                        if(!eyes.IsEmpty) { x=eyes[i].X; y=eyes[i].Y; }
+                        else
+                        {
+                            var c=role==null ? report![i] : role[i];
+                            x=target ? c.TargetX : c.X;
+                            y=target ? c.TargetY : c.Y;
+                        }
+                        return (Tile(x-radius,shift),Tile(y-radius,shift),Tile(x+radius,shift),Tile(y+radius,shift));
+                    }
+                }
                 private void Paint(int rank,in Stamp stamp,bool add)
                 {
 #if CROSSING_CHECKS
@@ -798,18 +835,53 @@ namespace Crossing
                         data[i].Radius=radius;
                         largest=Math.Max(largest,radius);
                     }
+                    Spread(view.Seat,new Centres(rows,targets),largest);
+                }
+
+                internal void Survey(DuelView view,ReadOnlySpan<RidgeVision.Source> eyes)
+                {
+                    var data=stamps.Span;
+                    long largest=0;
+                    for(int i=0;i<eyes.Length;i++)
+                    {
+                        long radius=eyes[i].Range(view.Config).Limit;
+                        data[i].Radius=radius;
+                        largest=Math.Max(largest,radius);
+                    }
+                    Spread(view.Seat,new Centres(eyes),largest);
+                }
+
+                internal void Placement(DuelView view,in RidgeSite site,int extent)
+                {
+                    var rows=view.Units;
+                    var data=stamps.Span;
+                    long largest=0;
+                    for(int i=0;i<rows.Length;i++)
+                    {
+                        var kind=rows[i].Kind;
+                        long radius=RidgeStats.Mobile(kind) ? (long)extent+
+                            (site.WorldScale ? site.Scale.Wall(kind) : site.Scale.Radius(kind)) : 0;
+                        data[i].Radius=radius;
+                        largest=Math.Max(largest,radius);
+                    }
+                    Spread(view.Seat,new Centres(rows),largest);
+                }
+
+                private void Spread(int owner,Centres rows,long largest)
+                {
+                    var data=stamps.Span;
                     // Power-of-two pitch bounds each stamp to four tiles,
                     // including negative coordinates and wide rotated sites.
                     int nextShift=0;
                     while((1L<<nextShift)<2*largest) nextShift++;
                     int common=Math.Min(count,rows.Length);
-                    bool rebuild=seat!=view.Seat || nextShift!=shift;
+                    bool rebuild=seat!=owner || nextShift!=shift;
                     if(!rebuild)
                     {
                         // A replacement costs one erase and one insertion.
                         int edits=Math.Abs(count-rows.Length);
                         for(int i=0;i<common && edits<rows.Length;i++)
-                            if(data[i].Tiles!=Bounds(rows[i],data[i].Radius,shift,targets)) edits+=2;
+                            if(data[i].Tiles!=rows.Bounds(i,data[i].Radius,shift)) edits+=2;
                         rebuild=edits>=rows.Length;
                     }
                     if(rebuild)
@@ -824,7 +896,7 @@ namespace Crossing
                     shift=nextShift;
                     for(int i=0;i<rows.Length;i++)
                     {
-                        var box=Bounds(rows[i],data[i].Radius,shift,targets);
+                        var box=rows.Bounds(i,data[i].Radius,shift);
                         if(i<common)
                         {
                             if(data[i].Tiles==box) continue;
@@ -833,7 +905,7 @@ namespace Crossing
                         data[i].Tiles=box;
                         Paint(i,data[i],true);
                     }
-                    seat=view.Seat;
+                    seat=owner;
                     count=rows.Length;
                 }
 
@@ -947,7 +1019,8 @@ namespace Crossing
             internal sealed class Columns
             {
                 internal readonly RoleArena Roles=new();
-                internal readonly InfluenceField Threat=new(),Support=new(),Pickup=new(),Repair=new();
+                internal readonly InfluenceField Threat=new(),Support=new(),Pickup=new(),Repair=new(),Placement=new();
+                internal readonly SurveySight Sight=new();
                 internal readonly PhaseColumn<SupplyRank> Supply=new(ColumnUse.Planning);
                 internal readonly PhaseColumn<GuardRank> Guards=new(ColumnUse.Planning);
                 internal (RidgeScaleSnapshot? Scale,int Gap) BerthGap;
@@ -979,11 +1052,15 @@ namespace Crossing
                     }
                     if(input.Foreign>=CandidateGrid.MinRoster && input.Rules.Layout.WorldScale)
                         Branches.Reserve(owner,checked(2*input.Foreign));
+                    // Publish the sight bound only after all allocations
+                    // have succeeded, including on single-seat retries.
+                    if(!input.Patrol && input.Rules.Layout.FreePlacement) Sight.Reserve(owner,input);
                     active=true;
                 }
                 internal void End()
                 {
                     Roles.End();
+                    Sight.End();
                     if(sites!=0) Supply.Span.Slice(0,sites).Clear();
                     sites=0;
                     active=false;
@@ -1432,7 +1509,7 @@ namespace Crossing
                                 }
                                 if (Exposed(point.X,point.Y)) continue;
                                 if (field && (quote.UnavailableAtBank(worker) ||
-                                    !RidgeVision.Current(view,RidgeLayout.OriginX,point.Y) ||
+                                    !plan.Current(RidgeLayout.OriginX,point.Y) ||
                                     !view.Layout.Clear(worker.X,worker.Y,point.X,point.Y))) continue;
                                 var order=quote.ChooseSite ? new Directive(Maneuver.SiteBridge,worker.Id,i,point.Y)
                                                            : new Directive(Maneuver.Engineer,worker.Id,i);
@@ -1794,7 +1871,7 @@ namespace Crossing
                     fielded >= view.Config.Capacity ||
                     !producer || (!incoming && !CanPay(Hull.Patrol) && !ours.Any(c => c.Queued > 0))) advancing = true;
                 bool priorSurvey=observedTick>0;
-                Survey(view, seen);
+                Survey(view, seen,plan);
                 ScoutOrders(plan,scouts,apply,writer);
                 var wave=new WaveObjective(plan,army.Length,Destination(view,null),
                     threatened?.Pad ?? (holdFront ? reserve : holdYard ? yard : home),
@@ -1983,9 +2060,9 @@ namespace Crossing
             // Every neutral bay has the same public geometry, occupied or not.
             // Remember a building only after a positive sighting. Erase that
             // report only when an observer can see the empty position again.
-            internal void Survey(DuelView view, Contact[] seen)
+            internal void Survey(DuelView view, Contact[] seen,Decision? plan=null)
             {
-                if (view.Layout.FreePlacement) { ObserveTerrain(view,seen); return; }
+                if (view.Layout.FreePlacement) { ObserveTerrain(view,seen,plan); return; }
                 for (int i = 0; i < inspected.Length; i++)
                 {
                     if (RidgeLayout.Owner(i) == view.BankOf(view.Seat)) continue;

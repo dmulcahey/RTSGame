@@ -50,6 +50,134 @@ namespace Crossing.Editor
             Check(index == expected.Length && reader.Serial == serial && reader.Previous == view, "wrong receipt");
         }
 
+        // Staged private reports isolate the effect reader. The full observer
+        // comparison belongs to retained gameplay. No engine or mixer required.
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public static void AuthorizedWorkAndSight()
+        {
+            var motion = new RidgeMotion();
+            var history = new RidgeEffects.WorkHistory();
+            DuelView Frame(params Contact[] units) => new DuelView
+            {
+                Tick = Tick, Paused = true, Map = Arena.Ridge, Layout = RidgeMap.Reference, Units = units
+            }.PairedView();
+            RidgeEffects.WorkSet Present(DuelView view)
+            {
+                motion.Groups.Clear();
+                foreach (var actor in view.Contacts)
+                    motion.Groups.Add(view, actor, RidgeStats.Mobile(actor.Kind));
+                motion.Groups.Frame = new RidgePresentationFrame(view, 1, 1, 0, 0);
+                var work = RidgeEffects.WorkSet.Read(view, motion);
+                Check(ReferenceEquals(work, motion.Groups.Effects), "repeated eligible report lost its groups");
+                return work;
+            }
+            Contact Body(int id, Hull kind, int seat = 0, int health = 100, int sight = 1) =>
+                new() { Id = id, Kind = kind, Seat = seat, Health = health, Maximum = 100, Sighting = sight };
+            var denied = Body(1, Hull.Worker, 1);
+            denied.ResupplyId = 2;
+            denied.RepairId = 2;
+            denied.State = Work.Repair;
+            denied.WorkTicks = 10;
+            var emitter = Body(2, Hull.Scout, 1);
+            var scout = Body(3, Hull.Scout);
+            scout.JammerId = emitter.Id;
+            var vent = Body(4, Hull.Tower, 1, 65);
+            var cool = Body(5, Hull.Tower, 0, 66);
+            var unfinished = Body(6, Hull.Tower, 0, 30);
+            unfinished.BuildTicks = 1;
+            var lost = Body(7, Hull.Tower, 0, 0);
+            var hand = Body(8, Hull.Worker);
+            hand.State = Work.Repair;
+            hand.WorkTicks = 9;
+            hand.RepairId = cool.Id;
+            var load = Body(9, Hull.Worker);
+            load.ResupplyId = scout.Id;
+            var patrol = Body(10, Hull.Patrol);
+            var view = Frame(denied, emitter, scout, vent, cool, unfinished, lost, hand, load, patrol);
+            var admitted = Present(view);
+            Check(admitted.Scouts.Count == 1 && admitted.Scouts[0] == scout && admitted.Candidates.Count == 6 &&
+                admitted.Candidates[0] == emitter && admitted.Candidates[1] == scout && admitted.Candidates[2] == cool &&
+                admitted.Candidates[3] == unfinished && admitted.Candidates[4] == hand && admitted.Candidates[5] == load,
+                "lost a visible jammer or reordered authorized work");
+            Check(admitted.Smoke.Count == 1 && admitted.Smoke[0] == vent,
+                "expected smoke only on the completed, living tower at 65 of 100");
+            Check(admitted.Active.Count == 4, "unexpected active work count");
+            Check(admitted.Service && admitted.Repairing.Count == 1 && admitted.Repairing[0] == hand,
+                "missing resupply grant or wrong repair crew");
+            // Compare exact boundaries and the first rejected points. A large
+            // staged maximum catches float rounding and 32-bit overflow.
+            foreach (int maximum in new[] { 100, int.MaxValue })
+            {
+                var tower = Body(14, Hull.Tower);
+                tower.Maximum = maximum;
+                tower.Health = (int)(maximum * .65m);
+                Check(RidgeEffects.Smoking(tower), "smoke boundary rejected");
+                tower.Health++;
+                Check(!RidgeEffects.Smoking(tower), "smoke above boundary");
+                tower.Health = (int)(maximum * .30m);
+                Check(RidgeEffects.CriticalSmoke(tower), "critical boundary rejected");
+                tower.Health++;
+                Check(!RidgeEffects.CriticalSmoke(tower), "critical above boundary");
+            }
+            history.Accept(admitted);
+
+            // Same tick. Lose the old emitter and hand, regain the tower with
+            // a new sighting. Do not borrow prior grants while motion catches up.
+            var again = Body(4, Hull.Tower, 1, 65, 2);
+            var changed = Frame(denied, again, scout, patrol);
+            var local = RidgeEffects.WorkSet.Read(changed, motion);
+            Check(!ReferenceEquals(local, admitted) && local.Candidates.Count == 1 && !local.Service &&
+                local.Repairing.Count == 0 && local.Smoke.Count == 1 && local.Smoke[0] == again,
+                "missing motion frame borrowed a private work row");
+            var retained = new HashSet<int>();
+            foreach (int id in new[] { emitter.Id, vent.Id, hand.Id, scout.Id, scout.Id })
+                RidgeEffects.KeepOwner(changed, view, id, retained);
+            Check(retained.SetEquals(new[] { scout.Id }), "hidden or reacquired owner retained a cue");
+            var other = Present(changed);
+            Check(history.Service && history.Repairing.Count == 1 && history.Repairing[0] == hand,
+                "rebuild erased the previous repair interval");
+            history.Accept(other);
+            Check(!history.Service && history.Repairing.Count == 0, "hidden work survived publication");
+            var empty = Present(Frame());
+            Check(empty.Active.Count + empty.Candidates.Count + empty.Scouts.Count + empty.Smoke.Count +
+                empty.Repairing.Count == 0 && !empty.Service, "empty report retained active effects");
+            history.Accept(Present(view));
+            history.Accept(null);
+            Check(!history.Service && history.Repairing.Count == 0, "seek retained service or repair history");
+
+            // Fresh receipt readiness may change after the grant without
+            // another revenue delta. Keep it ordered among the other cues.
+            var delivered = view.WithEvents(view.Events);
+            var credit = new RidgeEffects.DeliveryCredit(view, delivered);
+            var cold = Present(view);
+            Check(!credit.Any && !credit.For(load, load) && !cold.Actions(credit, false).Contains(load) &&
+                cold.Actions(credit, true)[5] == load, "cold attempt or queued handoff lost");
+            Check(RidgeEffects.CanCatch(view, load, cool.Id) && !RidgeEffects.CanCatch(changed, load, cool.Id) &&
+                !RidgeEffects.CanCatch(view, load, unfinished.Id) && !RidgeEffects.CanCatch(view, load, lost.Id) &&
+                !RidgeEffects.CanCatch(view, load, vent.Id), "missing or foreign receiver marked a clamp");
+            delivered.AlloyFraction++;
+            credit = new RidgeEffects.DeliveryCredit(view, delivered);
+            Check(credit.For(load, load) && !credit.For(denied, denied) && cold.Actions(credit, false)[5] == load,
+                "receipt crossed seat totals");
+            delivered.AlloyFraction = view.AlloyFraction;
+            delivered.DeliveredRare++;
+            credit = new RidgeEffects.DeliveryCredit(view, delivered);
+            Check(credit.Any && !credit.For(load, load), "wrong resource funded a receipt");
+            var gather = Body(11, Hull.Worker);
+            gather.State = Work.Gather;
+            gather.WorkTicks = 1;
+            var carry = Body(12, Hull.Worker);
+            carry.State = Work.Return;
+            carry.Cargo = 1;
+            var moving = Body(13, Hull.Scout);
+            moving.State = Work.Gather;
+            var active = Present(Frame(gather, moving, load, carry));
+            Check(active.Active.Count == 2 && active.Active[0] == gather && active.Active[1] == carry &&
+                !active.Candidates.Contains(moving), "active extraction, loading or inactive scout misclassified");
+        }
+
         private static void CursorBoundaries()
         {
             var a = new Cursor();

@@ -9,6 +9,144 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        internal static int SurveyThreshold => CandidateGrid.MinRoster;
+
+        // The independent walk includes the workshop and relay after the
+        // last visible actor. A short phase column must fail, never truncate.
+        internal void CheckFixedOptics()
+        {
+            var view=View(0);
+            view.HomeWorks=new CampusReport { Health=1,Phase=SitePhase.Cold };
+            var relay=RidgeFeature.Service(view.BankOf(view.Seat));
+            var features=view.Features.ToArray();
+            features[relay].Health=1;
+            view.Features=features;
+            view.Units=view.Units.Where(c=>c.Seat==view.Seat && c.Health>0 && c.BuildTicks==0).ToArray();
+            var sources=new RidgeVision.Source[RidgeVision.Observers.Capacity(view.Units.Length)];
+            int written=new RidgeVision.Observers(view).Fill(sources);
+            if(written!=sources.Length || sources[^2].Id!=0 || sources[^1].Id!=relay)
+                throw new Exception("Missing workshop or final relay source");
+            try
+            {
+                new RidgeVision.Observers(view).Fill(sources.AsSpan(0,written-1));
+                throw new Exception("Undersized observer column accepted");
+            }
+            catch(IndexOutOfRangeException) { }
+        }
+
+        // Single-seat preparation can fail before the writer enters its
+        // release block. A smaller retry must not inherit a partial index.
+        internal void CheckObserverRetry()
+        {
+            var allocator=new PlanningAllocator { ShortEyes=true };
+            using(OwnActorColumns(allocator))
+            {
+                var report=View(0);
+                var scratch=controllerScratch.Single;
+                try
+                {
+                    ThinkSelectedControllers(new[]{report.Seat});
+                    throw new Exception("Short observer storage was used");
+                }
+                catch(InvalidOperationException e) when(!allocator.ShortEyes && e.Message=="Incomplete phase column.") { }
+                report.Units=report.Units.Where(c=>c.Seat==report.Seat).Take(CandidateGrid.MinRoster-1).ToArray();
+                scratch.Begin(this,new ControllerInput(report,false,0));
+                try
+                {
+                    if(scratch.Sight.Prepare(report)) throw new Exception("Partial observer column survived retry");
+                }
+                finally { scratch.End(); }
+            }
+            if(allocator.Storage.Live!=0) throw new Exception("Failed observer allocation leaked");
+        }
+
+        internal void CheckSurveyReuse() => RidgeOpponent.CheckSurveyReuse(this,View(0));
+
+        private sealed partial class RidgeOpponent
+        {
+            // Same tick and columns, changed authorization and geometry.
+            // Compare against the original complete observer and mobile walks.
+            internal static void CheckSurveyReuse(Duel game,DuelView view)
+            {
+                var map=view.Layout;
+                var p=map.PickupAt(RidgeLayout.HomeNode(view.HomePad),0);
+                var far=map.ServicePoint(1-view.BankOf(view.Seat));
+                var scratch=new Columns();
+                var sight=scratch.Sight.Coverage;
+                var bodies=scratch.Placement;
+                int threshold=CandidateGrid.MinRoster;
+                var crew=Enumerable.Range(1,threshold*2).Select(i=>new Contact(map.Scale)
+                {
+                    Id=i,Seat=view.Seat,Kind=Hull.Worker,Health=1,X=far.X,Y=far.Y
+                }).ToArray();
+                var eye=crew[0];
+                (eye.X,eye.Y)=p;
+                RidgeSite Site(Hull kind,int heading=0) => new RidgeSite(map.WorldScale,0,view.Seat,kind,
+                    p.X,p.Y,heading,map.Scale,view.BankOf(view.Seat));
+                var tower=Site(Hull.Tower);
+                var works=Site(Hull.Base,450);
+                int clearance=map.Scale.Wall(eye.Kind);
+                void Check(int count,bool visible,bool occupied,bool warm=false)
+                {
+                    view.Units=crew.Take(count).ToArray();
+                    int foreign=view.Units.Count(c=>c.Seat!=view.Seat);
+                    int consulted=sight.Refined,added=sight.Added,placements=bodies.Added;
+                    scratch.Begin(game,new ControllerInput(view,false,foreign));
+                    try
+                    {
+                        using var plan=new Decision(view,null,scratch);
+                        bool Test(int x,int y)
+                        {
+                            bool current=plan.Current(x,y);
+                            if(current!=RidgeVision.Current(view,x,y)) throw new Exception("Stale observer coverage");
+                            return current;
+                        }
+                        if(Test(p.X,p.Y)!=visible) throw new Exception("Missing sight transition");
+                        Test(far.X,far.Y);
+                        for(int id=0;id<map.SiteTotal;id++)
+                        {
+                            var seam=map.Site(id);
+                            Test(seam.X,seam.Y);
+                        }
+                        var ai=new RidgeOpponent();
+                        var supply=new SupplyMap(plan,ai.exhausted,(_,_)=>false,ai.reconsider,scratch,new PlanWriter(game));
+                        bool Full(RidgeSite site) => view.Units.Any(c=>RidgeStats.Mobile(c.Kind) &&
+                            RidgeConvoy.Blocks(site,c.Kind,c.X,c.Y));
+                        var clear=new RidgeSite(map.WorldScale,0,view.Seat,Hull.Tower,
+                            p.X,map.Bottom,scale:map.Scale,bank:view.BankOf(view.Seat));
+                        if(Full(clear)) throw new Exception("Missing open placement control");
+                        for(int i=0;i<=SupplyMap.PlacementPasses;i++)
+                            if(supply.Occupied(clear)) throw new Exception("Unexpected placement overlap");
+                        if(Full(tower)!=occupied || supply.Occupied(tower)!=occupied ||
+                            supply.Occupied(works)!=Full(works)) throw new Exception("Wrong mobile placement clearance");
+                        bool indexed=count>=threshold;
+                        if((sight.Refined>consulted)!=indexed ||
+                            !warm && (bodies.Added>placements)!=indexed ||
+                            warm && sight.Added!=added) throw new Exception("Missing direct, indexed or warm survey");
+                    }
+                    finally { scratch.End(); }
+                }
+                Check(threshold-1,true,true);
+                Check(threshold,true,true);
+                Check(threshold,true,true,warm:true);
+                // Deliberately detached report. A contact remains a
+                // physical blocker through both grant transitions.
+                eye.Seat=1;
+                Check(crew.Length,false,true);
+                view.SightMask|=1<<eye.Seat;
+                Check(crew.Length,true,true);
+                view.SightMask=1<<view.Seat;
+                Check(crew.Length,false,true);
+                eye.X=p.X+tower.HalfX+clearance;
+                Check(crew.Length,false,true);
+                eye.X++;
+                Check(crew.Length,false,false);
+                eye.Seat=view.Seat;
+                (eye.X,eye.Y)=p;
+                Check(threshold,true,true);
+            }
+        }
+
         // Deliberately start from the independent full player projection.
         // Its actor selection performs individual visibility tests, unlike
         // the committed disclosure words used by the controller.
@@ -104,13 +242,14 @@ namespace Crossing
         internal sealed class PlanningAllocator : IActorAllocator
         {
             internal readonly GridAllocator Storage=new();
-            internal bool ShortPick;
+            internal bool ShortPick,ShortEyes;
             internal int Picks,Supplies;
             public IActorList<T> AllocateList<T>(int capacity) where T:unmanaged =>
                 Storage.AllocateList<T>(capacity);
 
             public IActorColumn<T> Allocate<T>(int length,bool bits=false) where T:unmanaged
             {
+                if(typeof(T)==typeof(RidgeVision.Source) && ShortEyes) { ShortEyes=false; length--; }
                 if(typeof(T)==typeof(RidgeOpponent.SupplyRank)) Supplies++;
                 if(typeof(T)==typeof(RidgeOpponent.Pick))
                 {
@@ -250,9 +389,17 @@ namespace Crossing
                     report.Units.Count(c=>c.Seat!=seat));
             }).ToArray();
             if(reverse) Array.Reverse(inputs);
+            // Keep the full-report oracle independent of all spatial
+            // pruning for sight and construction, even on dense inputs.
+            var single=controllerScratch.Single;
             controllerScratch.Scouts.Serial=true;
+            single.Sight.Coverage.ForceScan=single.Placement.ForceScan=true;
             try { foreach(var input in inputs) RidgeThink(input); }
-            finally { controllerScratch.Scouts.Serial=false; }
+            finally
+            {
+                single.Sight.Coverage.ForceScan=single.Placement.ForceScan=false;
+                controllerScratch.Scouts.Serial=false;
+            }
         }
 
         internal (int Batches,int Hints,int Revisions) CheckScoutScratch(bool serial)
@@ -638,6 +785,10 @@ namespace Crossing
             var match=ActiveRoster(100,RidgeCapacity.Participants,2);
             var multi=match.Fork(match.StartTick,0);
             multi.CheckChangedRole();
+            multi.CheckSurveyReuse();
+            var dense=ActiveRoster(multi.SeatCount*Duel.SurveyThreshold,multi.SeatCount,2);
+            dense.Fork(dense.StartTick,0).CheckObserverRetry();
+            Compare(dense.Fork(dense.StartTick,0),false,2,true,true);
             Compare(multi,false,1,false);
             Compare(multi,false,2,true,true);
             Compare(multi,true,multi.SeatCount,false);
@@ -645,6 +796,7 @@ namespace Crossing
             var rules=Preset((GridField("thinkTicks"),30),(GridField("reactionTicks"),15),(GridField("fog"),1));
             var patrol=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,rules,true,worldScale:false);
             CapacityStart(patrol);
+            patrol.CheckFixedOptics();
             Until(patrol,rules.ThinkTicks,()=>rules.PatrolDue(patrol.Tick) && !rules.PlanDue(patrol.Tick),
                 "Patrol did not reach its own decision boundary");
             var home=Own(patrol,1,Hull.Patrol);
