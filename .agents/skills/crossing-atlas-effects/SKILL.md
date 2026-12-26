@@ -11,22 +11,7 @@ Identify the action on the selected plate. Distinguish measured proportions from
 
 ## Start with current Watch evidence
 
-From the project root with the [qualified environment](../../../Crossing/Tools/dependencies/README.md#python), use the matching recording and retained [sequence](../../../Crossing/Tools/Watch.md#compare-a-sequence-of-settled-stops). For an [independent batch](../../../Crossing/Tools/Watch.md#batch-independent-functional-sequences), use the original plan, recordings, all captures and a fresh private destination outside the checkout. Choose the applicable offline command.
-
-```sh
-Crossing/Tools/python.sh Crossing/Tools/watch.py --replay "$match" --verify-sequence "$sequence"
-Crossing/Tools/python.sh Crossing/Tools/watch.py --batch "$batch" --verify-batch "$private/captures" --output "$private/rechecked"
-```
-
-Prefer the sealed batch. For standalone and interrupted sequences check `binding.scope` and the player, assembly and overlay digests against independent receipts. Treat `historical-unpinned` as replay and frame consistency only. Follow the [Watch staging boundary](../crossing-playtest/SKILL.md) before reusing a player or preparing a new one. Use an unused destination for new captures. Keep the original bundle intact.
-
-For [settings comparisons](../../../Crossing/Tools/Watch.md#compare-player-settings), require a successful `--verify-batch` on each complete sealed batch. Match `effective.json` to the requested settings and confirm the requested path ran in each sequence. Standalone and interrupted sequences establish internal consistency only. Treat `binding.experiment.pinned=false`, an unsupported setting or a fallback as inconclusive for that comparison.
-
-```sh
-benchmark/run-comparison.sh --watch --batch "$batch" --output "$private/captures"
-```
-
-Schedule independent weapons, recordings, camera paths, visibility cases and asset families together. Keep a continuous camera move, viewpoint privacy transition or suppression and restoration in one ordered sequence. Allow the [scheduler](../../../Crossing/Tools/Scheduling.md) to admit independent work directly. Reserve exclusive runs for timing.
+Use [playtest](../crossing-playtest/SKILL.md#recheck-before-recapturing) for retained evidence, staging, settings, independent batches and timing. Schedule independent weapons, recordings and visibility cases together. Keep suppression and restoration, camera motion and perspective transitions ordered.
 
 ## Prove the event in the played view
 
@@ -36,9 +21,7 @@ Use a [warm fit](../../../Crossing/Tools/Scale.md#compare-fits-in-one-offscreen-
 
 ## Read the result and recover
 
-Check receipt integrity, complete ordered keys, labels, actors, cameras, visible change and protected regions. Verify submitted parts in a separate [Watch sequence](../../../Crossing/Tools/Watch.md#compare-a-sequence-of-settled-stops) with `{"draws":true}`. Match the ordinary view without callbacks. Zero draw targets leave submission unknown. Use exact comparison for unchanged controls and restoration. Diagnose the first differing tick and binding before recapture. Recheck changed analyzers on retained frames.
-
-Use [failure-only retry](../../../Crossing/Tools/Watch.md#retry-failed-sequences) to reproduce whole failed sequences from a completed, sealed original capture without a comparison. Keep inputs and dependencies unchanged. Recapture the full experimental batch if effective settings are missing. After a fix, run a fresh batch covering every affected sequence. Run the full inventory when scope is uncertain or at integration.
+Follow [playtest recovery](../crossing-playtest/SKILL.md#interpret-the-result). Match the submitted parts in a separate `{"draws":true}` sequence to ordinary callback-free playback. Zero draw targets leave submission unknown. Check visible changes and protected regions. Diagnose the first differing tick and binding before recapture. Recheck changed analyzers on retained frames.
 
 Missing coverage remains unverified. Watch consistency alone cannot establish particle state, disclosure or artistic acceptance. Preserve earlier holds.
 
