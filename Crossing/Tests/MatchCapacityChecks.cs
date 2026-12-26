@@ -44,7 +44,7 @@ namespace Crossing
                 game.CapacityFixture(seat, Hull.Tower, RidgeCapacity.Sites - RidgeCapacity.SiteCount(field));
                 game.CapacityFixture(seat, Hull.Worker, RidgeCapacity.Mobile - RidgeRecruitment.From(field).Live);
             }
-            game.Inherit(true, game.SourceSeed);
+            game.MarkStagedFixture();
             int roster = game.ActorBytes().Length, baseline = game.SaveState().Length;
             int live = RidgeCapacity.Walkers;
             const int queue = DirectiveCodec.QueueLimit;

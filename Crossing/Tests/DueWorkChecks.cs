@@ -319,7 +319,7 @@ namespace Crossing
                 var spot=CivicGround(game.View(1));
                 int rim=game.CivicFixture(1,Hull.Eccentric,spot.X,spot.Y);
                 game.ChargeRim(rim);
-                game.Inherit(true,game.SourceSeed);
+                game.MarkStagedFixture();
                 game.CountDueWork(scan);
                 int worker=Own(game,0,Hull.Worker).Id, hq=Own(game,0,Hull.Base).Id;
                 int before=game.ActorMembership.Field;
@@ -351,7 +351,7 @@ namespace Crossing
                 var game=CapacityGame(CapacityRules(("capacity",Duel.IndexedRoster)),solo:false);
                 CapacityStart(game);
                 game.StageActiveRoster();
-                game.Inherit(true,game.SourceSeed);
+                game.MarkStagedFixture();
                 game.CountDueWork(scan);
                 int first=game.View(0).Units.First(c=>c.Kind==Hull.Worker && c.Seat==0).Id;
                 int last=game.View(1).Units.Last(c=>c.Kind==Hull.Worker && c.Seat==1).Id;

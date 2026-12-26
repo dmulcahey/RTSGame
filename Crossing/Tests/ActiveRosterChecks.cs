@@ -254,7 +254,7 @@ namespace Crossing
             }
             if(shuttleTicks!=0 && workers==0)
                 throw new ArgumentException("This roster has no staged worker lanes for shuttles.");
-            Inherit(true,SourceSeed);
+            MarkStagedFixture();
         }
     }
 

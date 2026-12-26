@@ -543,8 +543,7 @@ namespace Crossing
         // Revisit this control if compact storage stops swapping in the tail.
         private static void WindowRankChecks(Duel source)
         {
-            var game=Duel.RestoreState(source.SaveState(),source.Scale);
-            game.Inherit(source.StagedSource,source.SourceSeed);
+            var game=source.CaptureCheckpoint().Restore();
             using var journal=Scenario.Record(game,1,1,watch:true);
             int lost=game.FirstStoredDisclosure(0);
             game.Step();
@@ -560,8 +559,7 @@ namespace Crossing
         // live-before-remembered pair in the opposite order to actor IDs.
         private static void BuildingWindowChecks(Duel source,int house,int gap)
         {
-            var game=Duel.RestoreState(source.SaveState(),source.Scale);
-            game.Inherit(source.StagedSource,source.SourceSeed);
+            var game=source.CaptureCheckpoint().Restore();
             using var journal=Scenario.Record(game,1,1,watch:true);
             var owner=game.View(1);
             var home=new RidgeSite(RidgeHomestead.FoundingHQ(owner,1)!);
@@ -630,7 +628,7 @@ namespace Crossing
         {
             // Use a real earlier cue. Only an explicit fixture can replace
             // the same ID while leaving all saved actor fields unchanged.
-            var game=Duel.RestoreState(source.SaveState(),source.Scale);
+            var game=source.CaptureCheckpoint().Restore();
             using var journal=game.Record(2,1);
             game.Step();
             var held=game.View(0);

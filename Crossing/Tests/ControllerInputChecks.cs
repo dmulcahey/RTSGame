@@ -488,7 +488,9 @@ namespace Crossing
             int eye=Own(game,0,Hull.Scout).Id;
             Order(game,0,Maneuver.Stop,eye);
             Order(game,0,Maneuver.Operate,eye,(int)FieldOp.Service);
-            var serial=Duel.RestoreState(game.SaveState(),game.Scale);
+            var serial=game.CaptureCheckpoint().Restore();
+            Require(game.StagedSource && serial.StagedSource && serial.SourceSeed==game.SourceSeed,
+                "Serial planning lost its staged roster origin");
             serial.CheckScoutScratch(true);
             var allocator=new Duel.PlanningAllocator();
             using(var lease=game.OwnActorColumns(allocator))
@@ -596,9 +598,9 @@ namespace Crossing
         {
             static void Compare(Duel source,bool reverse,int workers,bool invert,bool fail=false)
             {
-                var origin=source.SaveState();
-                var actual=Duel.RestoreState(origin,source.Scale);
-                var expected=Duel.RestoreState(origin,source.Scale);
+                var origin=source.CaptureCheckpoint();
+                var actual=origin.Restore();
+                var expected=origin.Restore();
                 var allocator=new Duel.PlanningAllocator();
                 actual.CheckControllerInputs();
                 var lease=actual.OwnActorColumns(allocator);

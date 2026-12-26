@@ -87,6 +87,38 @@ namespace Crossing
             return version;
         }
 
+        // Local continuations need the same origin as journal restores.
+        // Keep it outside the simulation bytes and their replay fingerprint.
+        internal readonly struct RecordingCheckpoint
+        {
+            private readonly byte[] state;
+            private readonly RidgeScaleSnapshot scale;
+            private readonly bool staged;
+            private readonly int? seed;
+            internal ReadOnlySpan<byte> State => state;
+
+            internal RecordingCheckpoint(Duel source)
+            {
+                staged=source.StagedSource;
+                // An imported blueprint may have a seed annotation on its
+                // active recorder without changing the blueprint itself.
+                seed=source.Recording?.SourceSeed ?? source.SourceSeed;
+                scale=source.Scale;
+                state=source.SaveState();
+            }
+
+            internal Duel Restore() => state!=null ? RestoreState(state,scale,state.Length,staged,seed) :
+                throw new InvalidOperationException("Missing recording checkpoint.");
+        }
+
+        internal RecordingCheckpoint CaptureCheckpoint() => new(this);
+
+        internal static Duel RestoreCheckpoint(MatchTimeline history,int at)
+        {
+            var state=history.Marks[at].State ?? throw new InvalidDataException("Missing checkpoint.");
+            return RestoreState(state,history.Scale,state.Length,history.Staged,history.Seed);
+        }
+
         internal byte[] SaveState()
         {
             // No contiguous growth copies while measuring the checkpoint.
@@ -111,14 +143,16 @@ namespace Crossing
         internal static Duel RestoreState(byte[] checkpoint) => RestoreState(checkpoint, RidgeScale.Default);
 
         internal static Duel RestoreState(byte[] checkpoint, RidgeScaleSnapshot scale) =>
-            RestoreState(checkpoint,scale,checkpoint.Length);
+            RestoreState(checkpoint,scale,checkpoint.Length,null,null);
 
-        private static Duel RestoreState(byte[] checkpoint,RidgeScaleSnapshot scale,int length)
+        private static Duel RestoreState(byte[] checkpoint,RidgeScaleSnapshot scale,int length,bool? staged,int? seed)
         {
             CheckStateSize(checkpoint.Length);
             using var input = new BinaryReader(new MemoryStream(checkpoint,0,length,false));
             var game = Transfer(new MatchStream(input), null, scale);
             MatchStream.Check(input.BaseStream.Position == length, "Unexpected data after checkpoint.");
+            game.stagedSource=staged;
+            game.recordedSeed=seed;
             return game;
         }
 

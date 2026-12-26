@@ -256,7 +256,7 @@ namespace Crossing
 
         internal static Duel Staged(Duel game, [CallerMemberName] string origin = "")
         {
-            game.Inherit(true, game.SourceSeed);
+            game.MarkStagedFixture();
             return Track(game, origin);
         }
 
@@ -284,13 +284,23 @@ namespace Crossing
         {
             private readonly Duel game;
             private readonly MatchRecording? capture;
+            private readonly MatchTimeline? preceding;
             private readonly int tick;
             internal Edit(Duel game)
             {
                 this.game = game;
                 tick = game.Tick;
                 capture = game.Recording;
-                if (capture != null && capture.EditDepth++ == 0) capture.BeforeFixture();
+                preceding = null;
+                if (capture != null && capture.EditDepth++ == 0)
+                {
+                    capture.BeforeFixture();
+                    // A step inside the edit can append a scheduled mark. Pin
+                    // the live cut now and expand it only for a clock jump.
+                    preceding = capture.LastValidPrefix();
+                }
+                // Even a recorder opened inside this edit sees a staged origin.
+                game.MarkStagedFixture(capture?.SourceSeed);
             }
             public void Dispose()
             {
@@ -301,7 +311,7 @@ namespace Crossing
                 var recording = capture;
                 var previous = current.Value?.matches.Find(t => t.Capture == recording);
                 if (previous == null) throw new InvalidOperationException("Use a separate origin when staging the clock.");
-                previous.Sealed = capture.LastValid();
+                previous.Sealed = preceding!.Export();
                 capture.Dispose();
                 Staged(game, previous.Origin);
             }

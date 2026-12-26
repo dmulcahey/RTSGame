@@ -440,7 +440,7 @@ namespace Crossing
                 int id=game.StageScaleActor(0,Hull.Worker,(26000,7000+i));
                 orders[i]=new Directive(Maneuver.March,id,49000,7000+i%2);
             }
-            game.Inherit(true,game.SourceSeed);
+            game.MarkStagedFixture();
             int start=game.Config[speed];
             using(var record=Scenario.Record(game,1,1))
             {
@@ -677,7 +677,7 @@ namespace Crossing
         {
             var boat=Find(id)!;
             boat.LoadNode=layout.DrySites+BankOf(boat.Seat);
-            Inherit(true,SourceSeed);
+            MarkStagedFixture();
             return boat.LoadNode;
         }
 

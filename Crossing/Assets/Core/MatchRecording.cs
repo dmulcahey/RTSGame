@@ -151,11 +151,11 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        internal Duel RestoreFixture(MatchInput item,RidgeScaleSnapshot scale,out HashSet<int>? replaced)
+        internal Duel RestoreFixture(MatchInput item,MatchTimeline history,out HashSet<int>? replaced)
         {
             var ids=item.FixtureIds(out int length);
             MatchStream.Check(ids.Length/sizeof(int)<=units.Count,"Too many replacement identities.");
-            var next=RestoreState(item.Data!,scale,length);
+            var next=RestoreState(item.Data!,history.Scale,length,true,history.Seed);
             replaced=null;
             for(;!ids.IsEmpty;ids=ids.Slice(sizeof(int)))
             {
@@ -172,15 +172,13 @@ namespace Crossing
         internal MatchRecording? Recording => System.Threading.Volatile.Read(ref recording);
         // Source provenance follows a restored match, even if it is recorded
         // again without any further fixture edits. Neither field affects play.
-        private bool stagedSource;
+        // Raw checkpoint bytes carry neither the fixture flag nor the seed.
+        // An archive or a captured checkpoint must supply that identity.
+        private bool? stagedSource=false;
         private int? recordedSeed;
         internal int? SourceSeed => recordedSeed ?? layout.SourceSeed;
-        internal bool StagedSource => stagedSource;
-        internal void Inherit(bool staged, int? seed)
-        {
-            stagedSource |= staged;
-            recordedSeed = seed;
-        }
+        internal bool StagedSource => stagedSource ??
+            throw new InvalidOperationException("Cannot record a raw checkpoint without its source.");
         internal int StartDraw
         {
             get
@@ -203,6 +201,7 @@ namespace Crossing
         {
             if (recording != null) throw new InvalidOperationException("This match is already being recorded.");
             if (snapshotEvery < 1 || fingerprintEvery < 1) throw new ArgumentOutOfRangeException("Recording intervals must be positive.");
+            _=StagedSource; // Reject an unbound restore before opening an audience.
             // A supplied seed can annotate an imported blueprint. A generated
             // survey or restored recording already owns its source identity.
             if (seed.HasValue && SourceSeed is int known && seed != known)
@@ -234,6 +233,7 @@ namespace Crossing
         private readonly Duel game;
         private readonly int interval, frequency;
         private readonly int? seed;
+        internal int? SourceSeed => seed;
         private readonly bool stagedAtStart;
         // One owner appends. A reader captures the backing array and its
         // published length together, never the mutable journal or the Duel.
@@ -724,13 +724,18 @@ namespace Crossing
 
         // Call on the producer at the publication boundary, after complete
         // operations. Overflow closes the journal without certifying its tail.
-        internal MatchTimeline? PublishTimeline() => closed || Error!=null ? null : Prefix(game.Tick,inputs.Count);
+        internal MatchTimeline? PublishTimeline()
+        {
+            CheckFixtureComplete();
+            return closed || Error!=null ? null : Prefix(game.Tick,inputs.Count);
+        }
 
         // The producer alone can certify the current cut. Expansion of packed
         // controller history and all archive work can run after handoff, even
         // after this recorder has grown, stopped, or been disposed.
         internal MatchTimeline Freeze()
         {
+            CheckFixtureComplete();
             if (Error != null) throw new InvalidOperationException(Error);
             if (closed) throw new ObjectDisposedException(nameof(MatchRecording));
             var last = marks[marks.Count - 1];
@@ -743,6 +748,7 @@ namespace Crossing
         public RecordedMatch Capture() => Freeze().Export();
 
         // Implemented only by the checks assembly for explicitly scoped runs.
+        partial void CheckFixtureComplete();
         partial void Closing();
 
         public void Dispose()

@@ -119,7 +119,7 @@ namespace Crossing
             int a=game.StageRosterGun(same,-(sameCloser ? 2 : 3)*gap);
             int b=game.StageRosterGun(other,(sameCloser ? 3 : 2)*gap);
             int unseen=game.StageRosterGun(hidden,hiddenDirection*(game.Config.Sight(Hull.Patrol)+gap));
-            game.Inherit(true,game.SourceSeed);
+            game.MarkStagedFixture();
             var view=game.View(shooter);
             game.CheckBotContacts(view);
             Require(view.Config.Fog && view.Friendly(ally) && !view.Hostile(neutral) && !view.Friendly(neutral) &&

@@ -470,6 +470,15 @@ namespace Crossing
             using var annotated = imported.Record(seed:seed);
             Require(imported.SourceSeed == null && annotated.Capture().Seed == seed,
                 "Lost supplied provenance for an unseeded blueprint");
+            var local=imported.CaptureCheckpoint().Restore();
+            using var continuation=local.Record();
+            Require(imported.SourceSeed==null && local.SourceSeed==seed &&
+                continuation.Capture().Encode().SequenceEqual(annotated.Capture().Encode()),
+                "Checkpoint lost the annotation or relabeled the original blueprint");
+            var replacement=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:RidgeMap.Reference);
+            using var attached=replacement.Continue(annotated.Capture());
+            Require(replacement.SourceSeed==null && replacement.CaptureCheckpoint().Restore().SourceSeed==seed,
+                "Checkpoint lost a resumed journal annotation");
             Console.WriteLine("PASS generated and restored survey identity, continuation and archive bytes");
         }
 

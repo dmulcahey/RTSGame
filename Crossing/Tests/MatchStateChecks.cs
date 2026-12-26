@@ -38,10 +38,11 @@ namespace Crossing
                 foreach (int target in new[] {0, 1, 31, 301, 911, ticks})
                 {
                     while (d.Tick < target && d.Winner < 0) Move(d);
-                    byte[] state = d.SaveState();
-                    var other = Duel.RestoreState(state);
+                    var checkpoint = d.CaptureCheckpoint();
+                    var state = checkpoint.State;
+                    var other = checkpoint.Restore();
                     using var restored = Scenario.Record(other);
-                    Require(other.SaveState().SequenceEqual(state), $"Restore {label} tick {d.Tick}");
+                    Require(state.SequenceEqual(other.SaveState()) && other.StagedSource==d.StagedSource, $"Restore {label} tick {d.Tick}");
                     size = Math.Max(size, state.Length);
                     for (int n = 0; n < 63 && other.Winner < 0; n++)
                     {

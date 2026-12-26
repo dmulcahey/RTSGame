@@ -49,6 +49,37 @@ namespace Crossing
             Require(original.EndTick == 6 && manual.Tick == 7 && original.Seed == 68231 &&
                 original.SnapshotEvery == 3 && original.FingerprintEvery == 2 && !original.Staged, "Manual recording was not sealed.");
 
+            // A clock jump starts a new staged stream. An imported survey
+            // may carry an annotation only on the active recorder.
+            const int seed = 5139;
+            var clock = Path.Combine(root, "staged-clock");
+            Scenario.Run("staged clock", () =>
+            {
+                var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, survey:RidgeMap.Reference);
+                using var capture = Scenario.Record(game, seed:seed);
+                Ready(game);
+                using (new Scenario.Edit(game))
+                {
+                    void Reject(Action publish)
+                    {
+                        try { publish(); throw new Exception("Published an incomplete fixture."); }
+                        catch (InvalidOperationException e) when (e.Message.Contains("incomplete fixture")) { }
+                    }
+                    Reject(() => capture.Capture());
+                    Reject(() => capture.PublishTimeline());
+                    game.StageOpponent();
+                    game.Step();
+                }
+                var next = game.Recording!.Capture();
+                Require(next.Staged && next.StagedAtStart && next.Seed == seed && next.StartTick == 1,
+                    "Staged clock lost the recorder annotation.");
+                next.Verify();
+            }, "staged clock", clock, true);
+            var branches = Directory.GetFiles(Path.Combine(clock, "simulator", "completed")).Select(ReadHistory).ToArray();
+            Require(branches.Length == 2 && branches.All(h => h.Seed == seed) &&
+                branches.Single(h => !h.Staged).EndTick == 0 && branches.Single(h => h.Staged).StartTick == 1,
+                "Staged clock replaced the preceding live cut.");
+
             const string expected = "the missing deployment";
             string failed = Failed(() =>
             {
@@ -257,8 +288,51 @@ namespace Crossing
             Scenario.Isolated(Exercise);
         }
 
+        // The origin is independent of state equality. Replaying the same
+        // bytes must never turn a staged test into an ordinary private save.
+        private static void CheckpointOrigin()
+        {
+            const int seed=68231;
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:RidgeMap.Generate(seed));
+            var live=game.CaptureCheckpoint();
+            Duel.RecordingCheckpoint staged;
+            using (new Scenario.Edit(game))
+            {
+                staged=game.CaptureCheckpoint(); // Capture before the scope closes.
+                using var attached=Scenario.Record(game);
+                Require(attached.Capture().StagedAtStart,"Attachment inside an edit was labeled live");
+            }
+            Require(live.State.SequenceEqual(staged.State),"Recording origin changed the game fingerprint");
+            foreach (var fixture in new[]{false,true})
+            {
+                var fork=(fixture ? staged : live).Restore();
+                using var recording=Scenario.Record(fork);
+                var history=recording.Capture();
+                Require(history.Staged==fixture && history.StagedAtStart==fixture && history.Seed==seed &&
+                    history.Fork(history.StartTick).StagedSource==fixture,"Checkpoint lost its recording origin");
+                var bytes=history.Encode();
+                if (!fixture) Require(!RecordedMatch.Decode(bytes).Staged,"Live checkpoint became a fixture");
+                else
+                {
+                    try { RecordedMatch.Decode(bytes); throw new Exception("A staged checkpoint entered the player"); }
+                    catch (InvalidDataException) { }
+                }
+            }
+            var raw=Duel.RestoreState(game.SaveState(),game.Scale);
+            void RejectRaw()
+            {
+                try { using var invalid=raw.Record(watch:true); throw new Exception("Re-recorded a bare state"); }
+                catch (InvalidOperationException e) when (e.Message.Contains("raw checkpoint")) { }
+                Require(raw.Recording==null && !raw.CanWatch,"Rejected origin changed the match");
+            }
+            RejectRaw();
+            using (new Scenario.Edit(raw)) { }
+            RejectRaw();
+        }
+
         private static void Exercise()
         {
+            CheckpointOrigin();
             var temp = Directory.CreateTempSubdirectory("crossing-harness-");
             var values = new[] { "CROSSING_RECORD_DIR", "CROSSING_RECORD_KEEP", "CROSSING_RECORD_SNAPSHOT",
                 "CROSSING_RECORD_FINGERPRINT", "CROSSING_FULL_RIDGE", "CROSSING_COAST_SWEEP", "CROSSING_RIDGE_FOCUS" };

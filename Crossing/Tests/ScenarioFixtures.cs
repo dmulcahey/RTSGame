@@ -8,6 +8,14 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        // Fixture edits cannot certify the origin of a bare byte restore.
+        internal void MarkStagedFixture(int? seed=null)
+        {
+            if (!stagedSource.HasValue) return;
+            stagedSource=true;
+            recordedSeed=seed ?? recordedSeed;
+        }
+
         // Only an outer scenario edit borrows this directory. The writer
         // records identity discontinuities, never actor references or slots.
         internal void FixtureDirectory(Dictionary<int,ulong> before)
@@ -31,6 +39,10 @@ namespace Crossing
     public sealed partial class MatchRecording
     {
         internal int EditDepth;
+        partial void CheckFixtureComplete()
+        {
+            if (EditDepth != 0) throw new InvalidOperationException("Cannot publish an incomplete fixture.");
+        }
         private Dictionary<int,ulong>? fixtureActors;
         private List<int>? replacements;
         internal Action? OnClose;
@@ -68,7 +80,7 @@ namespace Crossing
             writer.Write(changed.Count);
             writer.Write(MatchInput.FixtureTag);
             Duel.CheckStateSize(buffer.Length);
-            game.Inherit(true, seed);
+            game.MarkStagedFixture(seed);
             Append(new MatchInput(game.Tick, -1, default, InputOrigin.Fixture, true, buffer.ToArray()));
         }
     }

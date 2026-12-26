@@ -348,7 +348,7 @@ namespace Crossing
                 var game=CapacityGame(CapacityRules(("capacity",Duel.IndexedRoster)),solo:false);
                 CapacityStart(game);
                 game.StageActiveRoster();
-                game.Inherit(true,game.SourceSeed);
+                game.MarkStagedFixture();
                 game.UseCandidateScans(scan,false);
                 var view=game.View(0);
                 int node=HomeNode(view.HomePad);

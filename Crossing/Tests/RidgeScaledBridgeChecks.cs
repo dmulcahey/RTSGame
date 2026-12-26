@@ -324,10 +324,10 @@ namespace Crossing
             Order(game,seat,Maneuver.Stop,worker);
             Require(game.View(seat).Stock==before.Stock,"Cancelled approach did not release exactly one reservation");
             Try(order,true);
-            byte[] escrow=game.SaveState();
-            var fork=Duel.RestoreState(escrow);
+            var escrow=game.CaptureCheckpoint();
+            var fork=escrow.Restore();
             using var restored=Scenario.Record(fork);
-            Require(escrow.SequenceEqual(fork.SaveState()),"Paid bridge changed during restoration");
+            Require(fork.StagedSource && escrow.State.SequenceEqual(fork.SaveState()),"Paid bridge changed during restoration");
             Until(game,600,()=>game.View(seat).Layout.Open(id),"Crew did not open the exact requested sloping bridge");
             Advance(fork,game.Tick-fork.Tick);
             Require(fork.SaveState().SequenceEqual(game.SaveState()),"Paid bridge diverged after restoration");

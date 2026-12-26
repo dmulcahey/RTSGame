@@ -275,9 +275,9 @@ namespace Crossing
                     game.View(0).Units.All(c=>c.Seat!=0 || c.Kind!=Hull.Heavy) &&
                     game.View(0).Stock==paid && game.View(0).Rare==rare,
                     "Actual occupant failed to hold the original paid Heavy through damage.");
-                var checkpoint=game.SaveState();
-                var other=Scenario.Staged(Duel.RestoreState(checkpoint));
-                Require(other.SaveState().SequenceEqual(checkpoint) && other.View(0).Layout.WorldScale,
+                var checkpoint=game.CaptureCheckpoint();
+                var other=Scenario.Staged(checkpoint.Restore());
+                Require(checkpoint.State.SequenceEqual(other.SaveState()) && other.View(0).Layout.WorldScale,
                     "Blocked ticket failed exact scaled restoration.");
                 var cancel=new Directive(Maneuver.CancelJob,host,job.Id);
                 Require(game.Apply(0,cancel) && !game.Apply(0,cancel),"Repeated blocked cancellation refunded twice.");

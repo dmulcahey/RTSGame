@@ -625,10 +625,9 @@ namespace Crossing
             ready = false;
             var mark=match.Marks[at];
             var state=mark.State ?? throw new InvalidDataException("Missing checkpoint.");
-            Install(Duel.RestoreState(state,match.Scale),state.Length);
+            Install(Duel.RestoreCheckpoint(match,at),state.Length);
             LoadedMark=at;
             MatchStream.Check(game.Tick == mark.Tick, "Checkpoint clock disagrees with its index.");
-            game.Inherit(match.Staged, match.Seed);
             if(snapshot!=null) game.RestoreKnowledge(snapshot);
             else game.PrepareKnowledge();
             RestoredTick = mark.Tick;
@@ -688,8 +687,7 @@ namespace Crossing
                             break;
                         case InputOrigin.Fixture:
                             var previous=game.CaptureKnowledge();
-                            Install(game.RestoreFixture(item,match.Scale,out var replaced),item.Data!.Length);
-                            game.Inherit(true, match.Seed);
+                            Install(game.RestoreFixture(item,match,out var replaced),item.Data!.Length);
                             if (Tick != item.Tick) throw Diverged("A fixture changed the simulation clock.");
                             game.RestoreKnowledge(previous,replaced);
                             break;

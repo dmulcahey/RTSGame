@@ -335,7 +335,7 @@ namespace Crossing
             Require(changes.Count == 2 && changes.All(c => !c.Settled) &&
                 RidgeOrderResult.Current(ShelterPacket(d, 0), hq, job.Ticket).Reason == RidgeReason.Returning,
                 "A blocked donor settled before release");
-            var copy = Scenario.Staged(Duel.RestoreState(d.SaveState()));
+            var copy = Scenario.Staged(d.CaptureCheckpoint().Restore());
             var restored = new List<RidgeOrderResult>();
             copy.OrderChanged += restored.Add;
             foreach (var game in new[] { d, copy })

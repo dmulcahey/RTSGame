@@ -87,7 +87,7 @@ namespace Crossing
             CapacityStart(game);
             int travel = game.StageActiveRoster();
             var map = game.View(0).Layout;
-            game.Inherit(true, map.SourceSeed ?? throw new InvalidDataException("Expected a generated trial survey."));
+            game.MarkStagedFixture(map.SourceSeed ?? throw new InvalidDataException("Expected a generated trial survey."));
             Scenario.Audience(game);
             using var recording = Scenario.Record(game, 30, 2, seed:game.SourceSeed);
             int tick = game.Tick, count = game.Config.Capacity;

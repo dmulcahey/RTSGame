@@ -325,10 +325,10 @@ namespace Crossing
                 ReferenceEquals(initial,d.PaidProfile(home,1)),"Repeated purchases did not share exactly the worker terms");
             FutureTerm(d,"Worker.hp",3*basis);
             Require(ReferenceEquals(initial,d.PaidProfile(home,0)),"A future edit changed a paid order");
-            var checkpoint=d.SaveState();
-            var cold=Duel.RestoreState(checkpoint);
+            var checkpoint=d.CaptureCheckpoint();
+            var cold=checkpoint.Restore();
             using var restored=Scenario.Record(cold);
-            Require(cold.SaveState().SequenceEqual(checkpoint) && cold.PaidProfile(home,1)!.Equals(initial),
+            Require(checkpoint.State.SequenceEqual(cold.SaveState()) && cold.PaidProfile(home,1)!.Equals(initial),
                     "Cold restore lost paid terms or serialized a derived lookup");
             int health=GridField("healthPercent");
             var scale=RidgeConfig.Setting(health);

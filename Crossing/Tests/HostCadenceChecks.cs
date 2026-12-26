@@ -236,7 +236,7 @@ namespace Crossing
 
             // The reference publishes every step. Only the test game may
             // coalesce complete snapshots. Compare the full state every tick.
-            var reference = Duel.RestoreState(game.SaveState());
+            var reference = game.CaptureCheckpoint().Restore();
             using var capture = Scenario.Record(reference, 10, 3);
             var clock = new HostCadence(Duel.Rate * budget);
             int seats = game.Solo ? 1 : game.SeatCount;
