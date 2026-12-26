@@ -120,10 +120,10 @@ namespace Crossing
 
         // An incomplete last block has a distinct extent. Do not pad it or
         // let an actor from the previous generation leak into its tail.
-        internal T[] Write(int index,int length,T[]? source=null)
+        internal T[] Write(int index,int length)
         {
             Vacant(index);
-            if(length<=0 || source!=null && source.Length!=length)
+            if(length<=0)
                 throw new InvalidOperationException("Incorrect publication page size.");
             Block? page=null;
             if(length==Duel.PublicationWidth)
@@ -141,8 +141,62 @@ namespace Crossing
             if(page==null) { page=new Block(length); Created++; }
             page.Readers=1;
             slots[index]=page;
-            if(source!=null) source.AsSpan().CopyTo(page.Rows);
             return page.Rows;
+        }
+
+        // Changes arrive in rank order. Transfer the untouched gaps once,
+        // leaving no copied row to overwrite. Until the first change an
+        // equal-sized page can still be shared in its entirety.
+        internal ref struct Patch
+        {
+            private readonly ReportPages<T> next;
+            private readonly ReportPages<T>? prior;
+            private readonly int index,size;
+            internal readonly T[]? Before;
+            internal readonly bool SameSize;
+            private T[]? rows;
+            private int cursor,writes;
+            internal bool Rebuilt => rows!=null;
+
+            internal Patch(ReportPages<T> next,ReportPages<T>? prior,int index,int size)
+            {
+                this.next=next;
+                this.prior=prior;
+                this.index=index;
+                this.size=size;
+                Before=prior!=null && index<prior.Length ? prior[index] : null;
+                SameSize=Before!=null && Before.Length==size;
+                rows=SameSize ? null : next.Write(index,size);
+                cursor=writes=0;
+            }
+
+            private void Keep(int end)
+            {
+                int count=end-cursor;
+                if(count==1) rows![cursor]=Before![cursor];
+                else Before!.AsSpan(cursor,count).CopyTo(rows!.AsSpan(cursor));
+                writes+=count;
+            }
+
+            internal void Put(int slot,in T value)
+            {
+                if(slot<cursor || slot>=size) throw new InvalidOperationException("Unordered publication page edit.");
+                rows??=next.Write(index,size);
+                if(SameSize && slot!=cursor) Keep(slot);
+                rows[slot]=value;
+                cursor=slot+1;
+                writes++;
+            }
+
+            internal int Finish()
+            {
+                if(cursor>size) throw new InvalidOperationException("Completed publication page.");
+                if(rows==null) next.Share(index,prior!);
+                else if(SameSize && cursor!=size) Keep(size);
+                cursor=size+1;
+                GC.KeepAlive(prior);
+                return writes;
+            }
         }
 
         internal void Share(int index,ReportPages<T> prior)
@@ -415,6 +469,9 @@ namespace Crossing
             get
             {
                 RequireWriter();
+                // A public mark implies the observed position as its
+                // target. An editor changing pose must first pin that pair.
+                if(projected && assignment==null) EditAssignment();
                 picture.Detach();
                 return ref picture.Pose;
             }
@@ -429,10 +486,10 @@ namespace Crossing
                 throw new InvalidOperationException("Invalid owner presentation basis.");
             var update=new Picture(Scale,current,this,cut);
             if(update.Shares(picture) && firing==FiringAt) return this;
-            var next=(Contact)MemberwiseClone();
-            next.picture=update;
-            next.storedFiringAt=firing;
-            return next;
+            return new Contact(update)
+            {
+                published=true, projected=this.projected, payload=this.payload, storedFiringAt=firing
+            };
         }
 
         internal bool SharesPresentation(Contact other) => picture.Shares(other.picture);
@@ -478,7 +535,7 @@ namespace Crossing
         // A pose-only replacement needs none of the per-view sighting,
         // plan, field or training data copied into its shell. Unmarked rows
         // use null. A shared annotation never owns a contact or a generation.
-        private class Annotation
+        private class Annotation : Payload
         {
             internal bool Frozen;
             internal FieldSnapshot? Detail;
@@ -530,7 +587,50 @@ namespace Crossing
                 PlannedY==value.PlannedY && PlannedHeading==value.PlannedHeading;
         }
 
-        private Annotation? annotation;
+        // A moving owner retains one immutable assignment. A public
+        // observation keeps only its own mark and implies a target at the
+        // observed pose. Neither payload points to a contact or a world.
+        private abstract class Payload { }
+        private sealed class Assignment : Payload
+        {
+            internal int X,Y;
+            internal Annotation? Mark;
+            internal OwnerFacts? Facts;
+            internal InspectionRows<Directive> Orders;
+
+            internal Assignment Detach()
+            {
+                var copy=(Assignment)MemberwiseClone();
+                copy.Facts=Facts?.Fork();
+                return copy;
+            }
+        }
+
+        private Payload? payload;
+        private bool borrowed;
+        private Assignment? assignment => payload as Assignment;
+        private Assignment EditAssignment()
+        {
+            RequireWriter();
+            var value=assignment;
+            if(value==null)
+                value=new Assignment { X=TargetX,Y=TargetY, Mark=payload as Annotation };
+            else if(borrowed) value=value.Detach();
+            else return value;
+            borrowed=false;
+            payload=value;
+            return value;
+        }
+
+        private Annotation? annotation
+        {
+            get => payload is Assignment value ? value.Mark : payload as Annotation;
+            set
+            {
+                if(payload is Assignment) EditAssignment().Mark=value;
+                else payload=value;
+            }
+        }
         private Annotation EditAnnotation()
         {
             // Callers check write authority even for an unchanged/default value.
@@ -568,10 +668,8 @@ namespace Crossing
         internal bool SharesAnnotation(Contact other) => ReferenceEquals(annotation,other.annotation);
         internal bool SharesDetail(Contact other) => ReferenceEquals(storedDetail,other.storedDetail);
 #endif
-        private int storedTargetX;
-        public int TargetX { get => storedTargetX; set { RequireWriter(); storedTargetX=value; } }
-        private int storedTargetY;
-        public int TargetY { get => storedTargetY; set { RequireWriter(); storedTargetY=value; } }
+        public int TargetX { get => assignment?.X ?? (projected ? X : 0); set => EditAssignment().X=value; }
+        public int TargetY { get => assignment?.Y ?? (projected ? Y : 0); set => EditAssignment().Y=value; }
         private int storedFiringAt;
         public int FiringAt { get => storedFiringAt; set { RequireWriter(); storedFiringAt=value; } }
         // These identify a continuous observation in one viewing session.
@@ -790,7 +888,7 @@ namespace Crossing
         // Advancing a route replaces the inspection pin independently of
         // all other owner values. Only ForOwner and private writers install
         // one. An observation starts empty even if its source had a route.
-        private InspectionRows<Directive> storedOrders;
+        private InspectionRows<Directive> storedOrders => assignment?.Orders ?? default;
         internal InspectionRows<Directive> OrderInputs => storedOrders;
         public ReportRows<Job> Jobs
         {
@@ -874,11 +972,8 @@ namespace Crossing
             internal OwnerFacts Fork() => (OwnerFacts)MemberwiseClone();
         }
 
-        private OwnerFacts? facts;
-        private OwnerFacts Owner
-        {
-            get { RequireWriter(); return facts ??= new OwnerFacts(); }
-        }
+        private OwnerFacts? facts => assignment?.Facts;
+        private OwnerFacts Owner => EditAssignment().Facts ??= new OwnerFacts();
         internal bool HasOwnerFacts => facts!=null;
         internal bool UsesInitialCrew => facts?.Values.InitialCrew==true;
         internal Contact Fork()
@@ -887,7 +982,8 @@ namespace Crossing
             if(annotation!=null && !annotation.Frozen) annotation.Frozen=true;
             var copy=(Contact)MemberwiseClone();
             copy.published=false;
-            copy.facts=facts?.Fork();
+            copy.borrowed=false;
+            if(assignment!=null) copy.payload=assignment.Detach();
             // Detach the snapshot before an editor can change ID, hull or rank.
             if(UsesInitialCrew) copy.Crew=Crew;
             if(copy.facts?.Values.QuotedJob==true) copy.facts.Values.Quote(storedJobs[0]);
@@ -943,16 +1039,18 @@ namespace Crossing
             FiringAt==other.FiringAt;
 
         private bool projected;
-        private Contact Expose(in Exposure value,Contact? prior=null,bool transfer=false,
-            InspectionRows<Job> jobs=default,long serial=0,int since=0,int after=0)
+        private Contact Expose(in Exposure value,Contact? prior=null,long serial=0,int since=0,int after=0)
         {
-            // Only a newly observed template, still owned exclusively by
-            // this writer, can be completed in place. Never modify a prior
-            // owner's sealed row or transfer its facts to another viewer.
-            var row=transfer && projected && !published && facts==null ? this :
-                new Contact(picture) { projected=true, FiringAt=this.FiringAt };
-            row.annotation=Annotation.Capture(value,prior?.annotation,jobs,serial,since,after);
-            row.TargetX=value.TargetX; row.TargetY=value.TargetY;
+            var row=new Contact(picture)
+            {
+                projected=true, storedFiringAt=FiringAt,
+                payload=Annotation.Capture(value,prior?.annotation,serial:serial,since:since,after:after)
+            };
+            if(value.TargetX!=X || value.TargetY!=Y)
+            {
+                row.TargetX=value.TargetX;
+                row.TargetY=value.TargetY;
+            }
             return row;
         }
 
@@ -968,10 +1066,10 @@ namespace Crossing
                 return prior;
             return new Contact(update)
             {
-                projected=true,FiringAt=firing,TargetX=common.Pose.X,TargetY=common.Pose.Y,
+                projected=true,FiringAt=firing,
                 // ForOwner installs the exact private value. A public row
                 // may reuse only a previously observed posture.
-                annotation=owner ? null : Annotation.Capture(new Exposure { Detail=posture, Pad=pad },
+                payload=owner ? null : Annotation.Capture(new Exposure { Detail=posture, Pad=pad },
                     prior?.facts==null ? prior?.annotation : null)
             };
         }
@@ -1004,6 +1102,8 @@ namespace Crossing
         }
         internal bool SharesOwnerValues(Contact other) => ReferenceEquals(facts,other.facts);
 #if CROSSING_CHECKS
+        internal bool HasAssignment => assignment!=null;
+        internal bool SharesAssignment(Contact other) => assignment!=null && payload==other.payload;
         internal bool SharesPrivate(Contact other) =>
             SharesOwnerValues(other) && Equal(storedOrders,other.storedOrders);
 #endif
@@ -1014,15 +1114,30 @@ namespace Crossing
             bool same=previous!=null && previous.Same(input,stats);
             if(same && SharesPresentation(prior!) && prior!.FiringAt==FiringAt &&
                 prior.Matches(value) && Equal(orders,prior.storedOrders) && Equal(jobs,prior.storedJobs)) return prior;
-            var row=Expose(value,prior,transfer:true,jobs:jobs);
+            // Only this writer's new observation may be completed in place.
+            var row=projected && !published && facts==null ? this :
+                new Contact(picture) { projected=true,storedFiringAt=FiringAt };
+            var mark=Annotation.Capture(value,prior?.annotation,jobs);
+            if(same && prior!.published && prior.Id==Id && prior.Seat==Seat && prior.Kind==Kind &&
+                prior.assignment is Assignment held && held.X==value.TargetX && held.Y==value.TargetY &&
+                held.Mark==mark && held.Orders.Shares(orders))
+            {
+                row.payload=held;
+                row.borrowed=true;
+                return row;
+            }
             // A template can supply only identical sealed owner values.
             // Never transfer another attachment's route, jobs or exposure.
             var shared=same ? previous : null;
             if(shared==null && input.InitialCrew && template!=null && template.published &&
                 template.Seat==Seat && template.Kind==Kind && template.facts?.Same(input,stats)==true)
                 shared=template.facts;
-            row.facts=shared ?? new OwnerFacts { Values=input, ActorStats=stats };
-            row.storedOrders=orders;
+            row.payload=new Assignment
+            {
+                X=value.TargetX, Y=value.TargetY, Mark=mark, Orders=orders,
+                Facts=shared ?? new OwnerFacts { Values=input, ActorStats=stats }
+            };
+            row.borrowed=shared!=null;
             return row;
         }
 
@@ -1136,11 +1251,12 @@ namespace Crossing
         public RidgeConfig? ActorStats { get => facts?.ActorStats; set => Owner.ActorStats=value; }
         public ReportRows<Directive> Orders
         {
-            get => storedOrders.Read();
+            get => assignment is Assignment value ? value.Orders.Read() : Array.Empty<Directive>();
             set
             {
-                _=Owner;
-                storedOrders=new InspectionRows<Directive>(value);
+                var valueOwner=EditAssignment();
+                valueOwner.Facts??=new OwnerFacts();
+                valueOwner.Orders=new InspectionRows<Directive>(value);
             }
         }
     }
@@ -1472,9 +1588,8 @@ namespace Crossing
                 for(int page=0;page<pages.Length;page++)
                 {
                     int start=page*Width, size=Math.Min(Width,count-start);
-                    var oldPage=prior?.pages!=null && page<prior.pages.Length ? prior.pages[page] : null;
-                    var rows=oldPage!=null && oldPage.Length==size ? oldPage : pages.Write(page,size);
-                    if(rows!=oldPage) RebuiltPages++;
+                    var patch=new ReportPages<Contact>.Patch(pages,prior?.pages,page,size);
+                    var oldPage=patch.Before;
                     int end=start+size;
                     int begin=cursor;
                     if(positions==null) cursor=end;
@@ -1497,21 +1612,10 @@ namespace Crossing
                         current.Close();
                         if(ReferenceEquals(previous,current))
                         {
-                            if(!ReferenceEquals(rows,oldPage))
-                            {
-                                rows[k]=current;
-                                CopiedBytes+=IntPtr.Size;
-                            }
+                            if(!patch.SameSize) patch.Put(k,current);
                             continue;
                         }
-                        if(ReferenceEquals(rows,oldPage))
-                        {
-                            rows=pages.Write(page,size,rows);
-                            RebuiltPages++;
-                            CopiedBytes+=(long)size*IntPtr.Size;
-                        }
-                        rows[k]=current;
-                        CopiedBytes+=IntPtr.Size;
+                        patch.Put(k,current);
                         changes[page]|=1UL<<k;
                         changed++;
                         tally.Replace(seat,previous,current,i,seat==0);
@@ -1521,7 +1625,8 @@ namespace Crossing
                             sameIds=false;
                         }
                     }
-                    if(rows==oldPage) pages.Share(page,prior!.pages!);
+                    CopiedBytes+=(long)patch.Finish()*IntPtr.Size;
+                    if(patch.Rebuilt) RebuiltPages++;
                 }
                 if(positions!=null && cursor!=updates) throw new InvalidOperationException("Change outside selection.");
                 // Replacements were applied in viewer rank while sealing.

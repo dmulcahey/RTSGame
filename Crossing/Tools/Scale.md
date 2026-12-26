@@ -126,6 +126,16 @@ For an integrated trial, run `Tools/python.sh -B Tools/active_scale.py --integra
 
 From the verified copy’s `Crossing` directory, use `Tools/scenario.sh record --active-roster 100 --participants 8 --ticks 2 --output "$cases/eight.rcm"` for a short functional check. Use an existing private directory and a fresh filename. Repeat with two seats and a different output. Keep each recording beside its `.rcm.json` reference. Regenerate older pairs under fresh filenames. Version 3 requires an `activity` record and positive `damage` summed over every combat hit after the opening tick, including hits that expired from visible history. Repairs increase only the `events` count. [Watch](Watch.md#live-cycles) runs the staged AI and checks every private report, the observer state and the recording. Short controls establish correctness only. Retain the ordinary lobby control separately.
 
+Plain `Tools/scenario.sh verify "$cases/eight.rcm"` replays recorded commands. To check current AI before launching a staged Watch player, use a short control on the same simulation sources.
+
+```sh
+Tools/scenario.sh verify "$cases/eight.rcm" --fresh-ai 1
+```
+
+This checks the exact version 3 reference beside the recording. It restores the opening before the first decision and runs the live Watch worker for the full recorded interval. Expect `verification` to be `fresh-ai` only after the journal, activity, damage, Full observation and every private packet match. The check costs a replay and a fresh run at the supplied size. Keep a small control separate from large trials. Its result applies only to that input.
+
+Even a refused order can change the attempted input count while leaving the final state unchanged. Compare the reported actual and expected ticks, inputs and winners. Preserve both original files. Investigate differences before explicitly recording a new pair under a fresh name. Batch verification pins both files for `--fresh-ai 1` and `--movement-roster`.
+
 Read `activity` alongside the tick interval and command counts. Each of the four action categories counts distinct opening mobile actors across the interval, even if an actor later dies. Replacement actors do not inherit the old lifetime.
 
 * `movement` counts actors that changed position during travel. `moved` separately counts survivors displaced from their opening coordinates.

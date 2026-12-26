@@ -43,6 +43,7 @@ class Batches(unittest.TestCase):
             for args in (["--help"], ["verify", "-h"], ["record", "--help"], ["suite", "--help"]):
                 self.assertEqual(scenario.main(args), 0)
                 self.assertIn("record --output FILE --active-roster", show.call_args_list[-2].args[0])
+                self.assertIn("--fresh-ai 1", show.call_args_list[-2].args[0])
             with self.assertRaisesRegex(ValueError, "Unknown scenario command"):
                 scenario.main(["missing", "--help"])
 
@@ -61,6 +62,31 @@ class Batches(unittest.TestCase):
         self.assertEqual(first, scenario.freeze_inputs(row, self.root / "inputs", copies))
         with self.assertRaisesRegex(ValueError, "Missing value for --rules"):
             scenario.paths(["record", "--rules"])
+
+    def test_staged_verification_pins_adjacent_references_without_changing_plain_replay(self):
+        copies = {}
+        frozen = self.root / "inputs"
+        for name, flags in (("ai", ["--fresh-ai", "1"]), ("workers", ["--movement-roster", "100"])):
+            source = self.root / name / "eight.rcm"
+            source.parent.mkdir()
+            source.write_bytes(name.encode())
+            plain = dict(args=["verify", str(source)])
+            archive = Path(scenario.freeze_inputs(plain, frozen, copies)[1])
+            self.assertEqual(len(plain["inputs"]), 1)
+            self.assertEqual(archive.read_bytes(), name.encode())
+            row = dict(args=["verify", str(source), *flags])
+            reference = Path(str(source)+".json")
+            with self.assertRaises((ValueError, FileNotFoundError)):
+                scenario.freeze_inputs(row, frozen, copies)
+            reference.write_bytes(name.encode())
+            self.assertEqual(scenario.freeze_inputs(row, frozen, copies)[1], str(archive))
+            self.assertEqual(row["inputs"], scenario.case_inputs(row["args"]))
+            self.assertEqual(len(row["inputs"]), 2)
+            reference.write_bytes(b"changed")
+            self.assertNotEqual(row["inputs"], scenario.case_inputs(row["args"]))
+            self.assertEqual(plain["inputs"], scenario.case_inputs(plain["args"]))
+            self.assertEqual(Path(str(archive)+".json").read_bytes(), name.encode())
+        self.assertEqual(len(copies), 4)
 
     def test_plan_cannot_replace_the_requested_command(self):
         plan = self.root / "plan.json"

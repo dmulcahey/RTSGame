@@ -514,6 +514,26 @@ namespace Crossing
             return match;
         }
 
+        // Restore before any orders and use the same worker, publication
+        // boundary and journal comparison as a staged Watch cycle.
+        internal static void CheckFreshRoster(RidgeWatchWorkload workload,Duel replay)
+        {
+            var live=workload.Open(out var journal);
+            using var owner=journal;
+            live.PollLive((workload.Activity.Steps*1_000_000L+Duel.Rate-1)/Duel.Rate);
+            while(live.Tick<workload.EndTick && !live.Finished)
+            {
+                live.DrainLive();
+                if(live.PollLive(1)<=0) break; // Validate reports the incomplete cursor.
+            }
+            workload.Validate(live,journal,out _);
+            if(workload.FullDigest(live.Observe(RidgeWatch.All))!=workload.FullDigest(replay.WatchReport(RidgeWatch.All)))
+                throw new InvalidDataException("Fresh AI changed the Full observation.");
+            for(int seat=0;seat<workload.SeatCount;seat++)
+                if(!SeatPacket(live.WatchFixture.View(seat)).AsSpan().SequenceEqual(SeatPacket(replay.View(seat))))
+                    throw new InvalidDataException($"Fresh AI changed private packet {seat}.");
+        }
+
         // Replay two real volleys independently. The first must kill an
         // ordered target. The second must automatically pick a new enemy
         // and submit packed combat words. Only the player can certify Burst.
@@ -1053,6 +1073,38 @@ namespace Crossing
             }
         }
 
+        // A historical policy may have tried one additional, refused order.
+        // Archive replay remains valid. Fresh AI must still disagree even
+        // when that attempted order changed neither the state nor the winner.
+        private static void CheckFreshRosterMismatch(RecordedMatch history,int active,int seats)
+        {
+            int ticks=history.EndTick-history.StartTick;
+            string Check(RecordedMatch match)
+            {
+                byte[] data=match.Encode();
+                var work=new RidgeWatchWorkload(data,active,seats,ticks,out var end);
+                var reference=ScenarioFiles.Json(WorkloadReference(work,end));
+                return ScenarioCommand.VerifyFreshAI(data,System.Text.Encoding.UTF8.GetBytes(reference));
+            }
+            using var result=System.Text.Json.JsonDocument.Parse(Check(history));
+            Require(result.RootElement.GetProperty("applied").GetInt32()==history.InputCount,
+                "Lost fresh AI commands.");
+            var game=history.Fork(history.StartTick,0);
+            using var journal=game.Record(history.SnapshotEvery,history.FingerprintEvery,watch:true);
+            var denied=new Directive(Maneuver.Gather,game.FoundingId(0));
+            Require(!game.Submit(0,denied,InputOrigin.Controller),"A headquarters gathered ore.");
+            for(int i=0;i<ticks;i++) game.WatchTick();
+            var prior=journal.Capture();
+            prior.Verify();
+            Require(prior.FinalFingerprint==history.FinalFingerprint && prior.InputCount==history.InputCount+1,
+                "Extra refused order changed the endpoint.");
+            try { Check(prior); }
+            catch(InvalidDataException e) when(e.Message.Contains($"Actual tick={history.EndTick} inputs={history.InputCount} winner={game.Winner}") &&
+                                              e.Message.Contains($"Expected tick={prior.EndTick} inputs={prior.InputCount} winner={game.Winner}"))
+            { return; }
+            throw new InvalidOperationException("Recorded commands passed as current AI decisions.");
+        }
+
         internal static void ActiveRosterChecks()
         {
             const int active=100,ticks=2;
@@ -1126,6 +1178,7 @@ namespace Crossing
                 var bytes=ActiveRoster(active,participants,ticks).Encode();
                 var history=RecordedMatch.Read(bytes);
                 history.Verify();
+                CheckFreshRosterMismatch(history,active,participants);
                 RejectRecording(()=>CheckCrossfire(history),"ordinary opening offered as automatic reacquisition");
                 RejectRecording(()=>CheckWorkerShuttle(history),"ordinary opening offered as queued worker returns");
                 if(participants==RidgeCapacity.PairedSeats) WatchDamageWindow(history,active,participants);

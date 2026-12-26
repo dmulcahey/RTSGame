@@ -187,6 +187,11 @@ def paths(args, prepare_file=None):
                                  if (directory / name).exists())
         else:
             files.append(file)
+            if args[0] == "verify" and ("--movement-roster" in args or "--fresh-ai" in args):
+                reference = Path(str(file) + ".json")
+                files.append(reference)
+                if prepare_file:
+                    prepare_file(reference)
         pos += 1
     return args, sorted(set(files))
 
@@ -326,7 +331,9 @@ def freeze_inputs(row, folder, copies):
     row["inputs"] = {}
     def pin(file):
         if file not in copies:
-            target = folder / str(len(copies)) / file.name
+            # The verifier opens the adjacent reference by name. Preserve
+            # siblings and keep identically named files from other roots apart.
+            target = folder / fingerprint(str(file.parent)) / file.name
             expected = projections.digest(file)
             freeze(file, target, expected)
             copies[file] = target, expected

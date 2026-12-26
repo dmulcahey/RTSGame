@@ -120,7 +120,13 @@ namespace Crossing
                 voices = Array.Empty<AudioSource>();
             }
             else (clips, voices) = Audio();
-            playing = new VoiceSet(voices.Length, slot => voices[slot].Stop());
+            playing = new VoiceSet(voices.Length, slot =>
+            {
+                voices[slot].Stop();
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                watchAudio?.Released(voices[slot]);
+#endif
+            });
             shots = new TracePool(batched);
             try { if (batched) batch = new TraceBatch(); }
             catch { shots.Dispose(); throw; }

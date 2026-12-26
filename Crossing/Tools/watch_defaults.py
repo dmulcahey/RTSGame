@@ -160,6 +160,46 @@ def profile(text, defaults):
     return selected, differences, row
 
 
+COMBAT_CLASSES = ("discharge", "armour", "fracture")
+
+
+def combat_pool(text, audio):
+    """Cross-check private source gates and the quiet render following each occupied generation."""
+    header, cut = "Watch combatPool ", "Watch combatRetired "
+    if not audio["trace"] or not audio["started"]:
+        require(not any(line.startswith((header, cut)) for line in text.splitlines()), "Unexpected combat owners")
+        return {}
+    pool, = probes(text, header,
+                   "generations combatGates siteGates retiredGates unboundGates mutedGates mutedPulls violations")
+    numbers(pool, pool)
+    require(not any(pool[k] for k in ("retiredGates", "unboundGates", "mutedGates", "violations"))
+            and audio["reason"] != "source-lifetime", "Invalid or stale combat source")
+    rows = probes(text, cut, "generation seat index") if any(line.startswith(cut) for line in text.splitlines()) else []
+    previous, index = -1, 0
+    for row in rows:
+        numbers(row, ("generation", "index"))
+        numbers(row, ("seat",), signed=True)
+        require(previous < row["generation"] and index < row["index"] <= audio["pulls"] and row["seat"] >= -1,
+                "Invalid combat retirement order")
+        previous, index = row["generation"], row["index"]
+    bound, plays = pool["generations"], audio["plays"] + audio["sitePlays"]
+    require(len(rows) == bound <= plays and bool(bound) == bool(plays) and audio["reason"] != "missing-retirement",
+            "Missing quiet combat retirement")
+    width, spare = divmod(audio["voices"], len(COMBAT_CLASSES))
+    require(not plays or width and not spare, "Invalid combat pool layout")
+    # A source can contribute only before the last cut. Muted renders
+    # can coincide with retirements. Never subtract the same pull twice.
+    limit = min(index - bound, audio["pulls"] - pool["mutedPulls"])
+    quiet = max(bound, pool["mutedPulls"])
+    require(audio["sourcePulls"] <= limit
+            and (quiet + audio["signalPulls"]) * audio["channels"] <= audio["samples"]
+            and max(audio["maxMixed"], audio["sourcePulls"] + audio["overlapPulls"]) <= pool["combatGates"]
+            <= audio["maxMixed"] * limit and pool["siteGates"] <= min(audio["sitePlays"], width) * limit
+            and pool["siteGates"] + pool["combatGates"] <= audio["voices"] * limit,
+            "Inconsistent combat pool evidence")
+    return dict(pool, retirements=rows, classWidth=width, gatePullLimit=limit)
+
+
 def combat_pulls(text, audio):
     """Recount the private trace from each non-silent listener pull, without retaining samples."""
     prefix = "Watch combatPull "
@@ -168,9 +208,17 @@ def combat_pulls(text, audio):
         return []
     bindings, occupants = {}, {}
     previous, generation, viewer, overlap = 0, -1, None, 0
-    kinds = ("discharge", "armour", "fracture")
-    width, spare = divmod(audio["voices"], len(kinds))
-    require(width and not spare, "Invalid combat pool layout")
+    pool = audio["pool"]
+    width = pool["classWidth"]
+    # Infrastructure uses the armour pair. Charge witnessed impacts to
+    # that same pair before allowing any site gate on each listener pull.
+    site_slots = min(width, audio["sitePlays"])
+    site_limit = site_slots * pool["gatePullLimit"]
+    cuts, last = {}, 0
+    for row in audio["pool"]["retirements"]:
+        cuts[row["generation"]] = last, row["index"], row["seat"]
+        last = row["index"]
+    gates = 0
     rows = probes(text, prefix, "index peak listener cues")
     for pull in rows:
         numbers(pull, ("index",))
@@ -178,11 +226,13 @@ def combat_pulls(text, audio):
         require(previous < pull["index"] <= audio["pulls"] and pull["listener"] == "True"
                 and 0 < peak < 1 and peak <= audio["peak"], "Invalid combat listener witness")
         previous = pull["index"]
-        slots = set()
+        slots, impacts = set(), 0
         for cue in pull["cues"].split("|"):
             require(re.fullmatch(r"[0-9]+,-?[0-9]+,[0-9]+,[1-9][0-9]*,[0-9]+,[0-9]+", cue),
                     "Malformed combat cue")
             cut, seat, tick, serial, kind, slot = map(int, cue.split(","))
+            require(cut in cuts and cuts[cut][0] < previous < cuts[cut][1], "Cue outside its listener lifetime")
+            require(cuts[cut][2] == seat, "Combat retirement belongs to a different listener")
             key = (cut, seat, tick, serial, kind)
             if cut > generation and not slots:
                 generation, viewer = cut, seat
@@ -198,8 +248,16 @@ def combat_pulls(text, audio):
                         or tick >= prior_tick and serial > prior_serial, "Displaced combat cue returned")
             occupants[slot] = tick, serial
             slots.add(slot)
+            impacts += kind == COMBAT_CLASSES.index("armour")
+        site_limit -= site_slots - min(site_slots, width - impacts)
         require(len(slots) <= min(audio["maxPlaying"], audio["maxMixed"]), "Excess combat gates")
+        gates += len(slots)
         overlap += len(slots) > 1
+    require(pool["siteGates"] <= site_limit, "Overbooked armour gates")
+    unseen = pool["generations"] - len({key[0] for key in bindings})
+    require(unseen <= audio["plays"] - audio["cues"] + audio["sitePlays"], "Retirement without a play")
+    require(gates + audio["sourcePulls"] - audio["signalPulls"] <= pool["combatGates"],
+            "Insufficient live combat gates")
     require(len(rows) == audio["signalPulls"] and overlap == audio["overlapPulls"]
             and len(bindings) == audio["cues"], "Missing or inconsistent combat cues")
     return [list(key) for key in sorted(bindings)]
@@ -224,6 +282,7 @@ def audio(text, defaults, *, trace=False):
     require(isfinite(peak) and peak >= 0 and row["started"] in ("True", "False")
             and row["requested"] == ("offline" if defaults else "disabled")
             and defaults == (status != "disabled"), "Mismatched Watch audio request")
+    require(trace or reason not in ("source-lifetime", "missing-retirement"), "Unexpected lifetime verdict")
     require(row["trace"] == str(trace) and (defaults or not trace), "Mismatched combat trace request")
     row["trace"] = trace
     started = row["started"] = row["started"] == "True"
@@ -257,7 +316,7 @@ def audio(text, defaults, *, trace=False):
         require(started and valid_format and reason in {
             "invalid-sample", "clipping", "no-voices", "no-samples", "silent-combat", "unbound-source",
             "configuration-changed", "render-failed", "stop-failed", "missing-listener-gate",
-            "missing-source-gate", "missing-listener-signal"}, "Missing audio failure cause")
+            "missing-source-gate", "missing-listener-signal", "source-lifetime", "missing-retirement"}, "Missing audio failure cause")
         if reason == "missing-listener-signal":
             require(row["sourcePulls"] > 0 and peak > 0 and not row["listenerPulls"],
                     "Inconsistent missing listener signal")
@@ -276,6 +335,9 @@ def audio(text, defaults, *, trace=False):
                 and min(row["signalPulls"], row["cues"], slots) > 0 or
                 status == "untested" and reason == "no-combat" and row["plays"] == row["signalPulls"] == 0 and peak < 1,
                 "Unsubstantiated combat signal")
+    pool = combat_pool(text, row)
+    if pool:
+        row["pool"] = pool
     row["cueKeys"] = combat_pulls(text, row)
     row["unwitnessedPlays"] = row["plays"] - row["cues"]
     row["overlap"] = status == "signal" and row["overlapPulls"] > 0
@@ -438,7 +500,9 @@ def observe(folder, args, fields):
                   backend=run["backend"], overrides=extras)
     if CUE_TRACE in extras:
         # live_result has already matched the player's POV against the request.
-        require(all(key[1] == int(fields["pov"]) for key in device["combatAudio"]["cueKeys"]),
+        combat = device["combatAudio"]
+        require(all(key[1] == int(fields["pov"]) for key in combat["cueKeys"])
+                and all(row["seat"] == int(fields["pov"]) for row in combat.get("pool", {}).get("retirements", ())),
                 "Combat cue belongs to a different listener")
     comparison = configuration(folder, args, run, text, runtime, device, differences)
     return device, comparison, features

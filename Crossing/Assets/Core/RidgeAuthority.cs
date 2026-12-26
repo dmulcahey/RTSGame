@@ -450,12 +450,23 @@ namespace Crossing
                 if(preparedRevision<0 || sensorRevision!=preparedRevision || audience!=seat ||
                     preparedRoster!=game.Participants || positionCount!=game.units.Count ||
                     !seat.HasValue && indexedOrigins!=positionCount ||
-                    preparedKnowledge!=game.units.Hot.KnowledgeVersion ||
-                    !originStamp.SameSensorRows(game,game.units.Hot.PositionVersion)) return false;
-                // Unknown edits outside the production observation window
-                // still require the ordinary, stricter optics stamp.
-                if(game.Phase is not (RidgePhase.Observation or RidgePhase.Work or RidgePhase.FinalObservation) &&
-                    !originStamp.Matches(game)) return false;
+                    preparedKnowledge!=game.units.Hot.KnowledgeVersion) return false;
+                // Nonlethal hits advance VitalVersion without losing an eye.
+                // Only this tick's sealed combat gather can prove geometry,
+                // authority and optics independently of that counter. Death,
+                // revival, construction thresholds and scout deployment all
+                // advance KnowledgeVersion. Check network and fit below too.
+                bool volley=!seat.HasValue && game.Phase==RidgePhase.Engineering && game.candidates==this &&
+                    pass==RidgePhase.Combat && revision==sensorRevision && sharedLayout.Bound &&
+                    FiringInputs.SameOrigins(game);
+                if(!volley)
+                {
+                    if(!originStamp.SameSensorRows(game,game.units.Hot.PositionVersion)) return false;
+                    // Unknown edits outside the production observation window
+                    // still require the ordinary, stricter optics stamp.
+                    if(game.Phase is not (RidgePhase.Observation or RidgePhase.Work or RidgePhase.FinalObservation) &&
+                        !originStamp.Matches(game)) return false;
+                }
                 for(int i=0;i<game.SeatCount;i++)
                     if((!seat.HasValue || game.CanSeeThrough(seat.Value,i)) &&
                         preparedFittings![i]!=(game.study[i].Fit,game.NetworkOn(i))) return false;
@@ -566,8 +577,9 @@ namespace Crossing
                 internal int PaintOwners;
                 internal uint ChangedSeats;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
-                internal int PaintCount,PriorPoints,PriorOwners,TileReads;
+                internal int PaintCount,PriorPoints,PriorOwners,TileReads,OpenedWords;
 #if CROSSING_CHECKS
+                internal uint IntendedSeats;
                 internal int TileOmitted;
 #endif
                 internal QueryWork Queries;
@@ -761,6 +773,8 @@ namespace Crossing
                     }
                     pass.PaintOwners|=cost.PaintOwners;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    // Like PointVisitBytes, count payload on the joined pass.
+                    PointClearBytes+=(long)cost.OpenedWords*sizeof(uint);
                     DeferredEyes+=cost.PaintCount;
                     PriorPoints+=cost.PriorPoints;
                     PriorOwners+=cost.PriorOwners;
@@ -802,35 +816,37 @@ namespace Crossing
 #endif
             }
 
-            // Jobs OR only selected words. At the join, those same words
-            // alone publish a fresh header. CandidateRows cannot reach stale
-            // payload outside that header, even after a seat stride change.
+            // A reader can only reach payload through this cut's header.
+            // Partial work and old seat strides are unreachable until the join.
             private void ClearPointRows(PointWorkspace pass)
             {
                 int seats=owner.SeatCount;
                 var output=pass.Updates.Span.Slice(0,checked(Words*seats));
-                bool dense=pass.SelectedWords==Words-summary;
-                if(dense) output.Clear();
-                else
-                {
-                    for(int offset=0;offset<output.Length;offset+=Words)
-                        output.Slice(offset,summary).Clear();
-                    foreach(var batch in pass.Batches.Rows)
-                    {
-                        uint mask=batch.Words;
-                        while(mask!=0)
-                        {
-                            int index=summary+(batch.Start>>5)+RidgeBits.TakeBit(ref mask);
-                            for(;index<output.Length;index+=Words) output[index]=0;
-                        }
-                    }
-                }
+                for(int offset=0;offset<output.Length;offset+=Words)
+                    output.Slice(offset,summary).Clear();
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
-                PointClearBytes+=(long)(summary+pass.SelectedWords)*seats*sizeof(uint);
+                PointClearBytes+=(long)summary*seats*sizeof(uint);
                 PointFullClearBytes+=output.Length*sizeof(uint);
-                if(dense) PointDenseClears++;
+                if(pass.SelectedWords==Words-summary) PointDenseClears++;
                 else PointSparseClears++;
 #endif
+            }
+
+            // Each worker owns disjoint words. On a seat's first transition
+            // initialize exactly the selection its header writer will inspect.
+            // A retry starts from a fresh local mask even after a partial OR.
+            private void OpenPointSeat(Span<uint> output,int seat,in WindowGroup range,ref PointWork work)
+            {
+                int start=seat*Words+summary+(range.Start>>5);
+                uint words=range.Words;
+                while(words!=0)
+                {
+                    output[start+RidgeBits.TakeBit(ref words)]=0;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    work.OpenedWords++;
+#endif
+                }
+                work.ChangedSeats|=1u<<seat;
             }
 
             // Failed work may have partially changed witnesses. Retire every
@@ -947,12 +963,15 @@ namespace Crossing
 #endif
                             }
                         }
+#if CROSSING_CHECKS
+                        work.IntendedSeats|=affected;
+#endif
                         while(affected!=0)
                         {
                             int viewer=RidgeBits.TakeBit(ref affected);
-                            work.ChangedSeats|=1u<<viewer;
-                            int start=viewer*Words;
-                            changesBySeat[start+summary+word]|=bit;
+                            if((work.ChangedSeats&(1u<<viewer))==0)
+                                OpenPointSeat(changesBySeat,viewer,range,ref work);
+                            changesBySeat[viewer*Words+summary+word]|=bit;
                         }
                     }
                     if((mask&~known)!=0) valid[word]=known|mask;
@@ -978,8 +997,14 @@ namespace Crossing
                     var own=Exclusions(seat,OwnerRows.Own);
                     var pass=points!;
                     var paint=pass.Paint.Span;
-                    foreach(var range in pass.Batches.Rows)
+                    var ranges=pass.Batches.Rows;
+                    var work=pass.Work.Span;
+                    for(int block=0;block<ranges.Length;block++)
                     {
+                        // No deferred observer of this seat in this block.
+                        // Moved ranks from the ordered path still merge below.
+                        if((work[block].PaintOwners&(1<<seat))==0) continue;
+                        ref readonly var range=ref ranges[block];
                         uint words=range.Words;
                         while(words!=0)
                         {

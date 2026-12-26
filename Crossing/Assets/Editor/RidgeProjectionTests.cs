@@ -233,6 +233,65 @@ namespace Crossing.Editor
 
         // Compare the final painter at every dot pixel with a direct report
         // scan. Unscaled, fractional and large layouts cross mask word edges.
+        // Synthetic marker controls. Keep relation colours separate from the
+        // owner's shape, and reserve the whole painted meter in report order.
+        private static void FieldMarkers()
+        {
+            var roster=new RidgeRoster(
+                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,0,neutral:1<<3),
+                new RidgeParticipant(1,0,Side.FarShore,RidgeController.Human,1),
+                new RidgeParticipant(2,1,Side.Custodians,RidgeController.Human,0),
+                new RidgeParticipant(3,2,Side.FarShore,RidgeController.Human,1,neutral:1<<0));
+            var report=DuelView.EditorAudience(roster,0,Array.Empty<Contact>());
+            var own=DuelDesk.ContactMarker(report,0);
+            var ally=DuelDesk.ContactMarker(report,1);
+            var rival=DuelDesk.ContactMarker(report,2);
+            var neutral=DuelDesk.ContactMarker(report,3);
+            Check(own.Own && own.Tint==FieldHud.Mint && !ally.Own && ally.Tint==FieldHud.White &&
+                !rival.Own && rival.Tint==new Color(1,.59f,.34f) && !neutral.Own && neutral.Tint==FieldHud.Quiet,
+                "survey or cutaway marker misrepresented the viewer's relationship");
+
+            var hud=new FieldHud { LayoutOnly=true };
+            var frames=new List<Rect>();
+            var area=Rect.MinMaxRect(5,74,1435,150);
+            hud.BeginLayout(1440,810,default);
+            Rect? Place(float x,float y,bool landmark=false,float radius=5)
+            {
+                var bounds=hud.Actual(area);
+                if(DuelDesk.PlaceHealth(hud,hud.PixelScale,frames,bounds,new Vector2(x,y),radius,landmark)
+                    is not Rect frame) return null;
+                Rect ink=hud.Actual(frame), fill=hud.Actual(DuelDesk.MeterFill(frame,1));
+                Check(frames.Contains(ink) && ink.x>=bounds.x && ink.xMax<=bounds.xMax &&
+                    ink.y>=bounds.y && ink.yMax<=bounds.yMax && fill.x>=ink.x && fill.xMax<=ink.xMax &&
+                    fill.y>=ink.y && fill.yMax<=ink.yMax,"meter ink or fill escaped its reserved pixels");
+                return ink;
+            }
+            // The third bar initially hits only the second. Its first move
+            // used to land back on the first, which had already been visited.
+            var first=Place(100,117);
+            var second=Place(100,123);
+            var third=Place(100,124);
+            Check(first is Rect a && second is Rect b && third is Rect c && b.y==a.yMax && c.yMax<a.y &&
+                frames.Count==3 && frames[0]==c && frames[1]==a && frames[2]==b,
+                "a displaced damage meter hid an earlier contact");
+            Check(Place(area.x,92,true) is Rect left && left.x==area.x && left.y==area.y &&
+                Place(area.xMax,162,true) is Rect right && right.xMax==area.xMax && right.yMax==area.yMax,
+                "a corner cropped the damage meter");
+            Check(Place(area.x,92,true)==null && Place(100,163)==null && frames.Count==5,
+                "a crowded or out-of-bounds damage meter claimed space");
+            frames.Clear();
+            Check(Place(1439,117,radius:6.625f)?.xMax==area.xMax,"fractional meter width crossed the edge");
+            // At 720p these pairs touch in HUD units but round into the same
+            // pixel row or column before placement.
+            hud.BeginLayout(1280,720,default);
+            frames.Clear();
+            Check(Place(100,117) is Rect top && Place(100,123) is Rect bottom && !bottom.Overlaps(top),
+                "damage meters shared a rounded pixel row");
+            frames.Clear();
+            Check(Place(100.5f,117) is Rect west && Place(115.5f,117) is Rect east && !east.Overlaps(west),
+                "damage meters shared a rounded pixel column");
+        }
+
         private static void RepaintedInset(Camera lens)
         {
             var hud=new FieldHud();
@@ -434,6 +493,7 @@ namespace Crossing.Editor
             using var reflection = new Lens(128);
             var a = primary.Camera;
             var b = reflection.Camera;
+            FieldMarkers();
             RepaintedInset(a);
             Reject<ArgumentOutOfRangeException>(() => new Jobs(0));
             using var jobs = new Jobs(1);

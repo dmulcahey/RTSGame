@@ -223,7 +223,7 @@ namespace Crossing
             {
                 Enroll(game);
                 kernel=game.CandidateKernel;
-                revision = sensorRevision = -1;
+                revision = sensorRevision = preparedRevision = -1;
                 originStamp=default;
                 sharedLayout=default;
                 indexedOrigins=-1;
@@ -418,11 +418,17 @@ namespace Crossing
                     return;
                 }
                 preparedRevision=-1;
+                // Losing an eye or completing a foundation changes sensor
+                // eligibility, not the cell containing its centre. A sealed
+                // shared layout proves the exact ordered rows and owner masks.
+                // Re-read every live optic and refresh the eligibility bits.
+                bool geometry=!seat.HasValue && !audience.HasValue && indexedOrigins==game.units.Count &&
+                    originRoster==game.Participants && originActive==game.ActiveMask && sharedLayout.Current(game);
                 sharedLayout=default;
-                if(!seat.HasValue && CoversOrigins(game))
+                if(geometry || !seat.HasValue && CoversOrigins(game))
                 {
                     revision=-1;
-                    FillOrigins(game,null,false);
+                    FillOrigins(game,null,false,refreshEligibility:geometry);
                 }
                 else
                 {
@@ -449,7 +455,7 @@ namespace Crossing
 
             // The combat index covers every actor's centre as well as its
             // body. Reuse its cell rows and seat masks through the volley.
-            // Only a real disclosure needs observer ranges.
+            // An invalidated or isolated volley still needs current ranges.
             internal void VolleyOrigins(Duel game)
             {
                 Enroll(game);
@@ -489,14 +495,11 @@ namespace Crossing
                 Exclude(actor.Seat,i);
             }
 
-            // The sole grid writer owns this workspace until FillOrigins
-            // ends. Each row keeps one key into the immutable sensor profiles.
-            // A negative key is reserved for an ineligible observer.
+            // The sole grid writer owns these profiles until the ordered
+            // gather ends. A negative key denotes an ineligible observer.
             private readonly PhaseColumn<int> opticsProfiles=new(ColumnUse.Spatial);
-            partial void CountOriginWalk(int count);
-            private void FillOrigins(Duel game,int? seat,bool index,bool refreshEligibility=false)
+            private Span<int> BeginOrigins(Duel game,int? seat)
             {
-                CountOriginWalk(game.units.Count);
                 audience=seat;
                 EnsurePositions(game,game.units.Count);
                 int n=game.units.Count;
@@ -513,6 +516,38 @@ namespace Crossing
                 var profiles=opticsProfiles.Reserve(game,count);
                 profiles.Fill(-1);
                 sight=0;
+                return profiles;
+            }
+
+            private void GatherSensor(Duel game,Unit o,int i,bool eligible,Span<int> profiles)
+            {
+                if(!eligible || !game.InPlay(o.Seat))
+                {
+                    // Foundations are valid targets but never observers.
+                    sensorKeys[i]=-1;
+                    return;
+                }
+                ref int key=ref profiles[(o.Seat*RidgeConfig.RoleCount+(int)o.Kind)*2+(o.Detail.Deployed?1:0)];
+                if(key<0)
+                {
+                    var sensor=game.FieldSensor(o);
+                    key=sensor.Key;
+                    sight=Math.Max(sight,sensor.Range.Limit);
+                }
+                sensorKeys[i]=key;
+            }
+
+            private void SealOrigins(Duel game)
+            {
+                sensorRevision=game.Revision;
+                originStamp=new SensorStamp(game);
+            }
+
+            partial void CountOriginWalk(int count);
+            private void FillOrigins(Duel game,int? seat,bool index,bool refreshEligibility=false)
+            {
+                CountOriginWalk(game.units.Count);
+                var profiles=BeginOrigins(game,seat);
                 for (int i=0;i<game.units.Count;++i)
                 {
                     var o=game.units[i];
@@ -523,26 +558,12 @@ namespace Crossing
                         int x=Column(sensorX[i]),y=Row(sensorY[i]);
                         Mark(i,x,y,x,y);
                     }
-                    bool eligible=ObserverEligible(o);
+                    bool eligible=index ? originTraits[i].Eligible : ObserverEligible(o);
                     if(refreshEligibility && originTraits[i].Eligible!=eligible)
                         originTraits[i]=new OriginTraits(o);
-                    if (!eligible || !game.InPlay(o.Seat))
-                    {
-                        // Foundations are valid targets but never observers.
-                        sensorKeys[i]=-1;
-                        continue;
-                    }
-                    ref int key=ref profiles[(o.Seat*hulls+(int)o.Kind)*2+(o.Detail.Deployed?1:0)];
-                    if(key<0)
-                    {
-                        var sensor=game.FieldSensor(o);
-                        key=sensor.Key;
-                        sight=Math.Max(sight,sensor.Range.Limit);
-                    }
-                    sensorKeys[i]=key;
+                    GatherSensor(game,o,i,eligible,profiles);
                 }
-                sensorRevision=game.Revision;
-                originStamp=new SensorStamp(game);
+                SealOrigins(game);
             }
 
             // Both the direct path and a partition use this numeric query.
@@ -827,18 +848,21 @@ namespace Crossing
 
                 internal readonly bool Separate(in TravelBox other,int gap)
                 {
-                    int dx=Math.Max(L-other.R,other.L-R);
-                    if(dx>gap+1) return true;
-                    int dy=Math.Max(T-other.B,other.T-B);
-                    if(dy>gap+1) return true;
-                    // Each positive component bounds BOTH relative endpoints.
-                    // Keep it only if the larger magnitude is at most twice
-                    // the smaller. Then the sweep's endpoint subtraction is
-                    // exact (Sterbenz), so clamped projection cannot undershoot
-                    // this bound. Integer squared survey distances are exact.
-                    if(dx<width+other.width) dx=0;
-                    if(dy<height+other.height) dy=0;
-                    return (long)dx*dx+(long)dy*dy>=(long)gap*gap;
+                    // Each positive integer separation d bounds both raw and
+                    // rounded relative endpoints. Reflect the axis so a,b >= d.
+                    // a-d is exact (integer d lies on a's binary64 grid and
+                    // subtraction only shrinks it). Thus even for a long sweep
+                    // rounded a-b <= a-d. Multiplying by a clamped t cannot
+                    // increase that upper bound. The projected gap stays >= d.
+                    long dx=Math.Max((long)L-other.R,(long)other.L-R);
+                    if(dx>=gap) return true;
+                    long dy=Math.Max((long)T-other.B,(long)other.T-B);
+                    if(dy>=gap) return true;
+                    if(dx<=0 || dy<=0) return false;
+                    // Strict overlap permits contact. Both components are
+                    // below an int gap. Require an exact binary64 sum too.
+                    long squared=dx*dx+dy*dy;
+                    return squared<=(1L<<53) && squared>=(long)gap*gap;
                 }
 
                 internal readonly bool Contains(double x,double y) => x>=L && x<=R && y>=T && y<=B;
@@ -1192,6 +1216,13 @@ namespace Crossing
                     if(marchCount!=0) EscapeMask.Fill(uint.MaxValue);
                 }
                 else BeginOwnerMasks(game);
+                // Engineering observes the passages after every volley.
+                // Capture its initial sensor keys while the combat writer
+                // already owns each live actor. Never lend travel rows, a
+                // private audience or a partially gathered index.
+                bool eyes=phase==RidgePhase.Combat && game.Phase==phase && game.candidates==this &&
+                    Sensors && game.Config.Fog && game.layout.WorldScale;
+                var profiles=eyes ? BeginOrigins(game,null) : default;
                 var classifications=targets.Span;
                 var points=pointTargets.Span;
                 var hot=game.units.Hot;
@@ -1218,6 +1249,7 @@ namespace Crossing
                         // One rounded pose supplies membership, firing,
                         // motion bounds and any disclosure during the volley.
                         IndexOrigin(actor,i,true);
+                        if(eyes) GatherSensor(game,actor,i,originTraits[i].Eligible,profiles);
                         int x=sensorX[i],y=sensorY[i];
                         if (observe)
                         {
@@ -1291,6 +1323,11 @@ namespace Crossing
                     routesSealed=true;
                 }
                 if (observe) step=(fastest+Rate-1)/Rate+1;
+                if(eyes)
+                {
+                    SealOrigins(game);
+                    RememberSensors(game);
+                }
                 if(!travel && game.candidates==this) sharedLayout=FiringInputs.Layout;
                 pass = phase;
                 revision = game.Revision;
@@ -1940,10 +1977,20 @@ namespace Crossing
             else
             {
                 if (candidates?.Shooters==false) return;
-                int guns=0;
-                foreach (var actor in units)
-                    if (actor.Damage>0 && actor.BuildTicks==0 && ++guns>=minActive) break;
-                if (guns<minActive) return;
+                // A few automatic weapons can each scan a very large field.
+                // Charge one roster gather and require at least the candidate
+                // volume of the smallest indexed volley. This only predicts
+                // work. ResolveVolley still checks every weapon in order.
+                int needed=Math.Max(2,1+(minActive*CandidateGrid.MinRoster-1)/units.Count);
+                int guns=0,automatic=0;
+                foreach(var actor in units)
+                {
+                    if(actor.Damage<=0 || actor.BuildTicks!=0) continue;
+                    if(++guns>=minActive) break;
+                    if(actor.AttackId<=0 && actor.Fire!=FirePolicy.Hold && actor.Health>0 &&
+                        InPlay(actor.Seat) && HasRound(actor) && ++automatic>=needed) break;
+                }
+                if(guns<minActive && automatic<needed) return;
             }
             (candidates ??= new CandidateGrid()).Build(this,phase,moving,cut);
         }

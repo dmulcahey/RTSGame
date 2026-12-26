@@ -110,6 +110,80 @@ namespace Crossing
             Console.WriteLine($"PASS {(ammunition ? "Ammunition" : "Repair")} ordered service rows {before} to {serviceCandidates-before}");
         }
 
+        // Deliberate phase edits around the last ranked observer. A cold
+        // scan must see the same edge through every current grant. A stale
+        // inactive row must fail before the production reader repairs it.
+        internal void CheckEngineeringEyes(bool shared)
+        {
+            const int viewer=2,ally=3,enemy=1;
+            units.Clear();
+            var (x,y)=SpanPoint(CurrentPassages,0,0);
+            int far=RidgeLayout.OriginX+layout.Margin-1;
+            while(units.Count<CandidateGrid.MinRoster) RidgeAdd(enemy,Hull.Patrol,(far,y));
+            var eye=RidgeAdd(ally,Hull.Scout,(x,y));
+            var grid=candidates=new CandidateGrid();
+            int rank=units.Count-1;
+            int repairs=0,kept=0,refused=0;
+            bool Indexed(int seat) => SeeSpan(seat,0,new MapSight(grid,grid.Selection()));
+            void Check(bool ok,string why)
+            {
+                if(!ok) throw new InvalidOperationException("Passage observations: "+why);
+            }
+            void Cut(string label,Action change,bool visible,bool reuse=false,bool moved=false,bool stale=false)
+            {
+                Tick++;
+                EnterPhase(RidgePhase.Combat);
+                long rows=grid.OriginRows;
+                grid.Build(this,Phase);
+                grid.VolleyOrigins(this);
+                Check(grid.OriginRows==rows && grid.Ready(this,Phase),label+" repeated combat origin walk");
+                change();
+                rows=grid.OriginRows;
+                EnterPhase(RidgePhase.Engineering);
+                bool ordered=SeeSpan(ally,0,default);
+                Check(ordered==visible && SeeSpan(viewer,0,default)==(visible && shared),label+" ordered control");
+                if(stale)
+                {
+                    Check(Indexed(ally)!=ordered,label+" stale negative was ineffective");
+                    refused++;
+                }
+                long warmed=grid.ReusedSensors;
+                int compared=grid.ShapeComparisons;
+                ObservePassages();
+                Check((grid.ReusedSensors>warmed)==reuse && grid.OriginRows-rows==(reuse ? 0 : units.Count) &&
+                    (grid.ShapeComparisons>compared)==moved,label+" incorrect invalidation range");
+                Check(Indexed(ally)==ordered && Indexed(viewer)==(ordered && shared) &&
+                    (lastSpan[ally,0]?.LastSeen==Tick)==ordered &&
+                    (lastSpan[viewer,0]?.LastSeen==Tick)==(ordered && shared),label+" disclosure or tick");
+                if(visible)
+                    Check(grid.LiveObserver(this,ally,rank) && grid.Origin(this,rank).Sensor==FieldSensor(eye),
+                        label+" stale profile");
+                if(reuse) kept++; else repairs++;
+            }
+            try
+            {
+                Cut("unchanged",()=>{},true,reuse:true);
+                Cut("nonlethal",()=>eye.Health--,true,reuse:true);
+                Cut("reversed casualty",()=>{ eye.Health=0; eye.Health=eye.Maximum; },true);
+                Cut("private reader",()=>grid.BuildSensors(this,enemy),true);
+                Cut("reversed move",()=>{ eye.X++; eye.X--; },true,moved:true);
+                Cut("deployment",()=>eye.FieldDeployed=true,true);
+                Cut("foundation",()=>eye.BuildTicks=1,false);
+                Cut("completed",()=>eye.BuildTicks=0,true,stale:true);
+                Cut("casualty",()=>eye.Health=0,false);
+                Cut("restored",()=>eye.Health=eye.Maximum,true,stale:true);
+                Cut("missing centre",()=>eye.X=far,false,moved:true);
+                Cut("returned centre",()=>eye.X=x,true,moved:true,stale:true);
+                Cut("owner replacement",()=>
+                {
+                    units.Remove(eye);
+                    units.Add(new Unit(eye.Id,enemy,eye.Kind,x,y,sides[enemy]));
+                },false,moved:true);
+                Console.WriteLine($"PASS passage grants={shared} kept={kept} refreshed={repairs} stale={refused} rows={units.Count}");
+            }
+            finally { EnterPhase(RidgePhase.Idle); }
+        }
+
         internal void CheckThreatRanges(bool shared)
         {
             const int viewer=2, ally=3, enemy=1;
@@ -204,6 +278,9 @@ namespace Crossing
                     var game=MatchFixtures.Create(4,teamSize:2,sight:shared);
                     CommitRoster(game);
                     game.CheckThreatRanges(shared);
+                    var passage=MatchFixtures.Create(4,teamSize:2,sight:shared);
+                    CommitRoster(passage);
+                    passage.CheckEngineeringEyes(shared);
                 });
         }
     }

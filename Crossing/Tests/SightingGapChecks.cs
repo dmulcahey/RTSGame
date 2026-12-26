@@ -20,30 +20,52 @@ namespace Crossing
                     sensorX[i]==row.X && sensorY[i]==row.Y && sensorKeys[i]==key;
             }
 
-            // Recompute the required headers from every selected payload,
-            // including the seats the writer skipped. Count a whole block
-            // for a seat if any word in that block has a transition.
+            // The resolver records each intended seat before dispatch. A
+            // skipped seat may retain any payload, but never a header bit.
+            // Recompute opened seats from the written words as a second check.
             private bool PointHeaders(int seats,out long bytes)
             {
                 bytes=0;
-                foreach(var block in points!.Batches.Rows)
-                for(int seat=0;seat<seats;seat++)
+                var batches=points!.Batches.Rows;
+                for(int b=0;b<batches.Length;b++)
                 {
-                    var rows=PointRows(seat);
-                    bool any=false;
-                    int count=0;
-                    uint mask=block.Words;
-                    while(mask!=0)
+                    var block=batches[b];
+                    ref readonly var work=ref points.Work[b];
+                    if(work.IntendedSeats!=work.ChangedSeats) return false;
+                    // Rebuild the paint audience from the actual actor owner.
+                    int owners=0;
+                    if(points.Collect)
                     {
-                        int i=(block.Start>>5)+RidgeBits.TakeBit(ref mask);
-                        int page=i>>5;
-                        bool used=rows[summary+i]!=0;
-                        if(used!=((rows[roots+page]&(1u<<(i&31)))!=0) ||
-                            used && roots!=0 && (rows[page>>5]&(1u<<(page&31)))==0) return false;
-                        any|=used;
-                        count++;
+                        uint words=block.Words;
+                        while(words!=0)
+                        {
+                            int word=(block.Start>>5)+RidgeBits.TakeBit(ref words);
+                            uint ranks=points.Paint[word];
+                            while(ranks!=0)
+                                owners|=1<<owner.units[(word<<5)+RidgeBits.TakeBit(ref ranks)].Seat;
+                        }
                     }
-                    if(any) bytes+=(long)count*sizeof(uint);
+                    if(work.PaintOwners!=owners) return false;
+                    int opened=0;
+                    for(int seat=0;seat<seats;seat++)
+                    {
+                        var rows=PointRows(seat);
+                        bool active=(work.IntendedSeats&(1u<<seat))!=0,any=false;
+                        uint mask=block.Words;
+                        while(mask!=0)
+                        {
+                            int i=(block.Start>>5)+RidgeBits.TakeBit(ref mask);
+                            int page=i>>5;
+                            bool used=active && rows[summary+i]!=0;
+                            if(used!=((rows[roots+page]&(1u<<(i&31)))!=0) ||
+                                used && roots!=0 && (rows[page>>5]&(1u<<(page&31)))==0) return false;
+                            any|=used;
+                            if(active) opened++;
+                        }
+                        if(active!=any) return false;
+                    }
+                    if(opened!=work.OpenedWords) return false;
+                    bytes+=(long)opened*sizeof(uint);
                 }
                 return true;
             }
@@ -147,35 +169,60 @@ namespace Crossing
                     PlanWindows(game,pass,source);
                     pass.Valid.Span.Fill(uint.MaxValue);
                     pass.Updates.Span.Fill(uint.MaxValue);
+                    var jobs=pass.Work.Reserve(game,pass.Batches.Count);
+                    jobs.Clear();
                     long before=PointClearBytes;
                     ClearPointRows(pass);
-                    long expected=(long)(summary+pass.SelectedWords)*game.SeatCount*sizeof(uint);
-                    if(PointClearBytes-before!=expected || (expected==pass.Updates.Length*sizeof(uint))!=dense)
-                        throw new Exception("Wrong point reset volume");
+                    long expected=(long)summary*game.SeatCount*sizeof(uint);
+                    if(PointClearBytes-before!=expected)
+                        throw new Exception("Point reset touched unopened payload");
+                    int last=game.SeatCount-1,end=count-1;
+                    ref var job=ref jobs[jobs.Length-1];
+                    var batch=pass.Batches.Rows[jobs.Length-1];
+                    OpenPointSeat(pass.Updates.Span,last,batch,ref job);
+                    job.IntendedSeats=1u<<last;
+                    int opened=0;
                     for(int seat=0;seat<game.SeatCount;seat++)
                     {
                         var rows=PointRows(seat);
                         var read=new CandidateRows(rows,positionCount);
                         if(read.Next()!=-1) throw new Exception("A stale header published a prior point");
                         for(int k=0;k<count;k++)
-                            if(rows[summary+k]!=(dense || k==0 || k==count-1 ? 0u : uint.MaxValue))
-                                throw new Exception("Lost a stale control or left a selected word dirty");
+                        {
+                            bool clear=seat==last && k>=batch.Start/32 && (dense || k==end);
+                            if(clear) opened++;
+                            if(rows[summary+k]!=(clear ? 0u : uint.MaxValue))
+                                throw new Exception("Wrong point payload initialized");
+                        }
                     }
-                    // The first payload is selected even on the sparse cut.
-                    // Stage an omitted seat after the reset, then discard it.
-                    var missing=PointRows(0);
-                    missing[summary]=1;
+                    if(opened!=job.OpenedWords || opened>=game.SeatCount*pass.SelectedWords)
+                        throw new Exception("Point dispatch did not skip clean seats");
+                    var missing=PointRows(last);
+                    missing[summary+end]=1;
                     if(PointHeaders(game.SeatCount,out _))
                         throw new InvalidOperationException("Accepted an unindexed point transition.");
-                    Console.WriteLine($"PASS omitted point header rejected dense={dense}");
+                    Include(missing,end,1);
+                    if(!PointHeaders(game.SeatCount,out long reads) || reads!=opened*sizeof(uint))
+                        throw new InvalidOperationException("Lost the last indexed point transition.");
+                    job.PaintOwners=1;
+                    if(PointHeaders(game.SeatCount,out _))
+                        throw new InvalidOperationException("Accepted a nonexistent survey painter.");
+                    job.PaintOwners=0;
+                    Include(PointRows(0),end,1);
+                    if(PointHeaders(game.SeatCount,out _))
+                        throw new InvalidOperationException("Published an unopened point seat.");
+                    Console.WriteLine($"PASS omitted point header and stale seat rejected dense={dense} opened={opened}/{game.SeatCount*pass.SelectedWords}");
                     DiscardPoints();
+                    jobs.Clear(); // The retry starts with new worker-local masks.
                     if(!PointHeaders(game.SeatCount,out _) || pass.Valid.Span.IndexOf(uint.MaxValue)>=0 ||
                         PointClearBytes-before!=2*expected+count*sizeof(uint))
                         throw new Exception("Failed point workers retained a witness");
+                    OpenPointSeat(pass.Updates.Span,last,batch,ref job);
+                    if(missing[summary+end]!=0) throw new Exception("Point retry reused partial output");
                 }
                 if(PointDenseClears==0 || PointSparseClears==0 || PointClearBytes>=PointFullClearBytes)
                     throw new Exception("Point clearing did not exercise both paths");
-                Console.WriteLine($"PASS point resets cleared={PointClearBytes} prior={PointFullClearBytes}");
+                Console.WriteLine($"PASS point header and witness resets cleared={PointClearBytes} prior={PointFullClearBytes}");
             }
 
             // Stage centres on the real grid. Compare all visited cells,

@@ -25,11 +25,12 @@ namespace Crossing
         }
 
         private readonly List<Rect> healthBars = new List<Rect>();
-        private void Meter(Rect bar,Contact u,Color color)
+        internal static Rect MeterFill(Rect frame,float fraction) =>
+            new Rect(frame.x+1,frame.y+1,(frame.width-2)*fraction,frame.height-2);
+        private void Meter(Rect frame,Contact u,Color color)
         {
-            ui.Fill(new Rect(bar.x-1,bar.y-1,bar.width+2,bar.height+2),Ink);
-            bar.width *= u.Health/(float)u.Maximum;
-            ui.Fill(bar,color);
+            ui.Fill(frame,Ink);
+            ui.Fill(MeterFill(frame,u.Health/(float)u.Maximum),color);
         }
 
         // The panel reads one seat's snapshot. Cargo, queued orders and paid
@@ -849,12 +850,15 @@ namespace Crossing
             return -1;
         }
 
+        private Rect MarkerArea => Rect.MinMaxRect(5,74,ui.W-5,ui.H-142);
+
         // FieldHud.Place can stack a tag several rows away from its owner.
         // Keep map targets local even in a formation. If all eight positions
         // are taken, leave the actual machine or ground marker clickable.
         private bool RidgeSpace(Rect box)
         {
-            if (box.yMax>ui.H-142 || box.y<74 || box.x<5 || box.xMax>ui.W-5) return false;
+            var area=MarkerArea;
+            if (box.yMax>area.yMax || box.y<area.y || box.x<area.x || box.xMax>area.xMax) return false;
             foreach (var pin in ridgePins) if (pin.Overlaps(box)) return false;
             return true;
         }
@@ -1043,6 +1047,7 @@ namespace Crossing
             if(ridgeLeads.Length!=v.SeatCount) ridgeLeads=new (Rect,float,Contact?)[v.SeatCount];
             else System.Array.Clear(ridgeLeads,0,ridgeLeads.Length);
             healthBars.Clear();
+            var meterBounds=ui.Actual(MarkerArea);
             Contact? detail=null;
             Vector2 detailPoint=default;
             float detailGap=0,nearest=float.PositiveInfinity;
@@ -1084,9 +1089,9 @@ namespace Crossing
                         }
                     }
                 }
-                if (u.Maximum>0 && u.Health<u.Maximum) RidgeHealth(u,p,r,lead || !mobile);
+                if (u.Maximum>0 && u.Health<u.Maximum) RidgeHealth(u,p,r,lead || !mobile,scale,meterBounds);
                 if(mobile && scene.CameraPath.Covered(v,u.Id))
-                    CoveredContact(u,p,chosen,own);
+                    CoveredContact(v,u,p,chosen);
             }
 
             // An HP meter is never the ownership indicator. Damage and maximum
@@ -1238,15 +1243,20 @@ namespace Crossing
             return Rect.MinMaxRect(low.x,low.y,high.x,high.y);
         }
 
+        // Shape denotes ownership. A non-owner can be an ally or neutral,
+        // so take the colour from the same report as the individual body.
+        internal static (bool Own,Color Tint) ContactMarker(DuelView v,int seat) =>
+            (seat==v.Seat,ReportTint(v,seat));
+
         // A small extension of a live contact, like the two lead tags. Keep
         // the unit visible in the centre of a selected cutaway. A lost contact
         // is rejected again by RidgeTagAt before either button can use it.
-        private void CoveredContact(Contact u,Vector2 point,bool chosen,bool own)
+        private void CoveredContact(DuelView v,Contact u,Vector2 point,bool chosen)
         {
             var space=Rect.MinMaxRect(0,116,ui.W,ui.H-142);
             if(RidgeSelection.CoverMarker(point,space,ridgeContacts) is not Rect box) return;
             var at=box.center;
-            var tint=own ? Mint : Copper;
+            var (own,tint)=ContactMarker(v,u.Seat);
             if(at!=point) Line(point,at,tint,1.5f);
             if(chosen)
             {
@@ -1336,16 +1346,39 @@ namespace Crossing
             }
         }
 
-        private void RidgeHealth(Contact u,Vector2 p,float radius,bool landmark)
+        // Only the occupied rectangles are sorted. Earlier contacts keep their
+        // place and draw order. Visit from bottom to top so shifting above one
+        // frame can never hit a frame already checked, including the ink edge.
+        // FieldHud rounds positions and ceils extents independently. Reserve
+        // those pixels and return the snapped origin in HUD units for Fill.
+        internal static Rect? PlaceHealth(FieldHud hud,float scale,List<Rect> frames,Rect pixelBounds,
+            Vector2 p,float radius,bool landmark)
         {
             float width=landmark ? 48 : Mathf.Clamp(2*radius,13,31);
-            var bar=new Rect(p.x-width*.5f,p.y-radius-12,width,4);
-            foreach (var old in healthBars)
-                if (bar.Overlaps(old)) bar.y=old.y-7;
-            if (bar.y<74 || bar.yMax>ui.H-142) return;
-            healthBars.Add(bar);
-            ridgePins.Add(bar);
-            Meter(bar,u,u.Health*3<=u.Maximum ? Coral : White);
+            var frame=new Rect(p.x-width*.5f-1,p.y-radius-13,width+2,6);
+            var pixels=hud.Actual(frame);
+            if(pixels.width>pixelBounds.width || pixels.y<pixelBounds.y) return null;
+            pixels.x=Mathf.Clamp(pixels.x,pixelBounds.x,pixelBounds.xMax-pixels.width);
+            float gap=Mathf.Max(1,Mathf.Round(scale));
+            int index=frames.Count;
+            for(int i=index-1;i>=0;i--)
+            {
+                Rect old=frames[i];
+                if(old.yMax<=pixels.y) break;
+                if(pixels.Overlaps(old)) pixels.y=old.y-pixels.height-gap;
+                if(old.y>=pixels.y) index=i;
+            }
+            if(pixels.y<pixelBounds.y || pixels.yMax>pixelBounds.yMax) return null;
+            frames.Insert(index,pixels);
+            frame.position=pixels.position/scale;
+            return frame;
+        }
+
+        private void RidgeHealth(Contact u,Vector2 p,float radius,bool landmark,float scale,Rect pixelBounds)
+        {
+            if(PlaceHealth(ui,scale,healthBars,pixelBounds,p,radius,landmark) is not Rect frame) return;
+            ridgePins.Add(frame);
+            Meter(frame,u,u.Health*3<=u.Maximum ? Coral : White);
         }
 
         // Clusters are rebuilt from this report only. A cluster describes
@@ -1399,7 +1432,7 @@ namespace Crossing
             {
                 var centre=(group.Low+group.High)*.5f;
                 var span=(group.High-group.Low)*.5f;
-                Color tint=group.Seat==v.Seat ? Mint : Copper;
+                Color tint=ContactMarker(v,group.Seat).Tint;
                 string label=RoleLetter(group.Kind);
                 if(group.Count>1) label+=" ×"+group.Count;
                 float w=Mathf.Max(16,Mathf.Ceil(ui.LabelWidth(label,13,true)));

@@ -258,6 +258,38 @@ namespace Crossing
             return reader;
         }
 
+        // Deliberately stage alternating holes, revocations and dense
+        // replacements. A page editor is single-use and must never write
+        // an already committed prefix, even after an invalid request.
+        private static void OrderedPageWrites()
+        {
+            const int width=Duel.PublicationWidth;
+            var first=new ReportPages<Contact>(1,null);
+            var old=first.Write(0,width);
+            for(int i=0;i<width;i++) old[i]=new Contact { Id=i+1 };
+            var next=new ReportPages<Contact>(1,first);
+            var patch=new ReportPages<Contact>.Patch(next,first,0,width);
+            for(int k=1;k<width;k+=2) patch.Put(k,null!);
+            bool rejected=false;
+            try { patch.Put(width-1,old[0]); }
+            catch(InvalidOperationException) { rejected=true; }
+            Require(rejected && patch.Finish()==width,"A repeated page rank was accepted");
+            rejected=false;
+            try { patch.Finish(); }
+            catch(InvalidOperationException) { rejected=true; }
+            Require(rejected,"A completed page editor was reused");
+            var dense=new ReportPages<Contact>(1,next);
+            var replace=new ReportPages<Contact>.Patch(dense,next,0,width);
+            for(int i=0;i<width;i++) replace.Put(i,old[width-i-1]);
+            Require(replace.Finish()==width,"A dense replacement also copied the old page");
+            first.Retire();
+            for(int i=0;i<width;i++)
+                Require(dense.At(0,i).Id==width-i && (i%2==0 ? next.At(0,i).Id==i+1 : next.At(0,i)==null),
+                    "An edited page lost a gap, revealed a dropped row or changed a successor");
+            next.Retire();
+            dense.Retire();
+        }
+
         private static void PublicationLeases()
         {
             const int width=Duel.PublicationWidth;
@@ -283,8 +315,9 @@ namespace Crossing
             Require(retained.Idle==0 && retained.Shared==2,"Live reader released or duplicated a page");
             var current=new ReportPages<Contact>(2,retained);
             current.Share(1,retained);
-            var edited=current.Write(0,width,retained[0]);
-            edited[0]=visible;
+            var edited=new ReportPages<Contact>.Patch(current,retained,0,width);
+            edited.Put(0,visible);
+            Require(edited.Finish()==width,"A page replacement copied its predecessor twice");
             Require(retained.At(0,0)==hidden && current.At(0,0)==visible &&
                 current.At(1,width-1)==visible,"Page edit crossed a generation");
             retained.Retire();
@@ -345,6 +378,7 @@ namespace Crossing
         internal static void WorldPublication()
         {
             DirectiveIdentity();
+            OrderedPageWrites();
             PublicationLeases();
             RecordedPoseChanges();
             RecordedOwnerDetails();
@@ -655,7 +689,7 @@ namespace Crossing
                 pending.WatchCounts==wait.WatchCounts,"A held quote changed with the live queue");
             Work(0,0);
             var extended=doubled.ReportedContact(id)!;
-            Require(unit.SharesOwnerValues(extended) && !unit.SharesPrivate(extended) &&
+            Require(unit.SharesOwnerValues(extended) && !unit.SharesAssignment(extended) && !unit.SharesPrivate(extended) &&
                 unit.OrderInputs.Length==1 && extended.OrderInputs.Length==2,
                 "Appending a recorded leg rebuilt unchanged owner values or reused a stale route");
             Require(site.JobInputs.Pending && unit.OrderInputs.Pending &&
@@ -1276,6 +1310,8 @@ namespace Crossing
             }
             var initial=Owner(start);
             var witness=initial.Foreign(initial.Visible,null,1,2,3);
+            Require(!witness.HasAssignment && witness.TargetX==initial.X && witness.TargetY==initial.Y,
+                "Public pose retained private assignment data");
             witness.Close();
             void Probe(Contact.Presentation next)
             {
@@ -1284,7 +1320,8 @@ namespace Crossing
                 var restored=held.WithPresentation(start,-1,new Contact.PoseVersion());
                 var foreign=held.Foreign(held.Visible,witness,1,2,3);
                 foreign.Close();
-                Require(held.SharesBody(initial) && another.SharesBody(held) &&
+                Require(held.SharesAssignment(initial) && another.SharesAssignment(initial) &&
+                    held.SharesBody(initial) && another.SharesBody(held) &&
                     !held.SharesPresentation(initial) && !another.SharesPresentation(held) &&
                     !restored.SharesPresentation(initial) && restored.SharesBody(initial) &&
                     held.WithPresentation(next,-1,new Contact.PoseVersion())==held &&
@@ -1456,6 +1493,10 @@ namespace Crossing
             var next=new DuelView.ContactRows(first,edits,count,0,positions,positions.Length);
             Require(WatchTally.DiagnosticUpdates==updates && next.Counts(0,true).Owner.Total.Workers==count,
                 "A pose change rewrote unchanged Watch contributions");
+            Require(next.CopiedBytes==(long)count*IntPtr.Size && next.RebuiltPages==3 &&
+                Enumerable.Range(0,count).All(i=>next[i].Heading==(positions.Contains(i) ? 1 : 0) &&
+                    first[i].Heading==0 && next[i].Id==first[i].Id),
+                "Sparse publication overwrote copied rows or lost an untouched gap");
             var sparse=next.ChangesFrom(first);
             Require(!sparse.Dense && sparse.Affected==positions.Length &&
                 sparse.MoveNext() && sparse.Current==(0,1) &&
@@ -1463,6 +1504,7 @@ namespace Crossing
                 sparse.MoveNext() && sparse.Current==(page*2+1,page*2+2) && !sparse.MoveNext(),
                 "Dirty runs lost a boundary word");
             var quiet=new DuelView.ContactRows(next,Array.Empty<Contact>(),count,0,Array.Empty<int>(),0);
+            Require(quiet.CopiedBytes==0 && quiet.RebuiltPages==0,"An unchanged selection copied a page");
             var empty=quiet.ChangesFrom(next);
             var stale=quiet.ChangesFrom(first);
             Require(empty.Affected==0 && !empty.MoveNext() && stale.Dense && stale.Affected==count &&
@@ -1470,6 +1512,8 @@ namespace Crossing
             var kept=Enumerable.Range(0,page+1).Select(i=>quiet.At(i)).ToArray();
             kept[page]=Entry(page,2);
             var shortRows=new DuelView.ContactRows(quiet,kept,kept.Length,0);
+            Require(shortRows.CopiedBytes==IntPtr.Size && shortRows.RebuiltPages==1 &&
+                shortRows[page].Heading==2 && quiet[page].Heading==1,"Shrinking tail retained an old row");
             var suffix=shortRows.ChangesFrom(quiet);
             Require(suffix.Affected==count-page && suffix.MoveNext() && suffix.Current==(page,count) &&
                 !suffix.MoveNext(),"Removed suffix survived partial update");
@@ -1486,6 +1530,63 @@ namespace Crossing
             try { overwrite(); }
             catch(InvalidOperationException) { return; }
             throw new InvalidOperationException("A published report accepted a write");
+        }
+
+        // Isolate private value lifetime from the public pose, including
+        // the small window between completing a new row and sealing it.
+        private static void AssignmentIdentity()
+        {
+            var shape=new Contact.Presentation
+            {
+                Shape=new Contact.Appearance { Id=1,Kind=Hull.Worker },
+                Pose=new Contact.Motion { X=7,Y=8 }
+            };
+            var values=Contact.OwnerValues.Empty;
+            var mark=new Contact.Exposure { Pad=-1,TargetX=12,TargetY=13,PlannedHeading=9 };
+            var order=new Contact.InspectionRows<Directive>(
+                new Directive(Maneuver.March,1,7,8,3,OrderFlags.Append));
+            Contact Capture(in Contact.Exposure input,Contact? prior=null)
+            {
+                var actor=Contact.Observe(RidgeScale.Default,shape,-1,-1,default,prior,true,new Contact.PoseVersion());
+                return actor.ForOwner(input,values,null,order,default,prior,null);
+            }
+            var held=Capture(mark);
+            held.Close();
+            shape.Pose.X++;
+            var writer=Capture(mark,held);
+            Require(writer.SharesAssignment(held) && writer.OrderInputs.Pending,"Moving owner recopied a cold assignment");
+            writer.TargetY++;
+            writer.AttackId=15;
+            writer.PlannedHeading++;
+            writer.Orders=Array.Empty<Directive>();
+            writer.Close();
+            Require(!writer.SharesAssignment(held) && writer.TargetY==14 && writer.AttackId==15 &&
+                writer.Orders.Length==0 && writer.PlannedHeading==10 && held.OrderInputs.Pending &&
+                held.TargetY==13 && held.AttackId==-1 && held.PlannedHeading==9 && held.Orders.Single().Heading==3,
+                "Editing a borrowed assignment changed its sealed owner");
+            void Changed(Contact.Exposure next)
+            {
+                var fresh=Capture(next,held);
+                fresh.Close();
+                Require(!fresh.SharesAssignment(held) && fresh.SharesOwnerValues(held) &&
+                    fresh.TargetX==next.TargetX && fresh.TargetY==next.TargetY &&
+                    fresh.PlannedHeading==next.PlannedHeading && fresh.Orders==held.Orders,
+                    "Changed private target or plan kept stale assignment data");
+            }
+            var changed=mark; changed.TargetX++; Changed(changed);
+            changed=mark; changed.TargetY++; Changed(changed);
+            changed=mark; changed.PlannedHeading++; Changed(changed);
+            var visible=held.Foreign(held.Visible,null,1,2,3);
+            visible.Close();
+            var copy=visible.Fork();
+            copy.X++;
+            copy.Y--;
+            Require(visible.SameSighting(copy) && !visible.HasAssignment && !copy.HasOwnerFacts &&
+                copy.TargetX==visible.X && copy.TargetY==visible.Y && copy.Orders.Length==0 &&
+                copy.X!=visible.X && copy.Y!=visible.Y,"Moving a public fork changed its targets or grant");
+            var plain=new Contact { X=1,Y=2 };
+            Require(plain.TargetX==0 && plain.TargetY==0 && !plain.HasAssignment,
+                "A mutable contact acquired implicit projection targets");
         }
 
         // Focused staged value check. A template can supply identical
@@ -1508,7 +1609,7 @@ namespace Crossing
             var other=Queued(3,1,first);
             var outsider=next.Foreign(next.Visible,first,1,2,3);
             outsider.Close();
-            Require(next.SharesOwnerValues(first) && !next.SharesPrivate(first) &&
+            Require(next.SharesOwnerValues(first) && !next.SharesAssignment(first) && !next.SharesPrivate(first) &&
                 !other.SharesOwnerValues(first) && first.OrderInputs.Pending && next.OrderInputs.Pending &&
                 outsider.Orders.Length==0 && !outsider.HasOwnerFacts,
                 "A private route reached another attachment or audience through an owner template");
@@ -1623,6 +1724,7 @@ namespace Crossing
             MotionIdentity();
             SelectionHomes();
             SelectionRanges();
+            AssignmentIdentity();
             TemplateOrders();
             OrderWindows();
             const int seats=RidgeCapacity.Participants,owner=3,recipient=5;

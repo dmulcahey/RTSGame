@@ -6,7 +6,7 @@ exit (also inherited by its crash guard). Retirement takes the exclusive pin,
 the scheduler's maintenance exclusion and the source lease. The accounting
 gate serializes only short metadata operations, never archiving or deletion.
 """
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import fcntl
 import gzip
@@ -248,26 +248,74 @@ def _quiescent(dest, owners=()):
 
 
 class ReservationOverlap(ValueError):
-    """Only a held, single-tree request blocked solely by competing consumers."""
+    """Only a held, single-tree request blocked by other consumers or captures."""
     reason = 'Storage pressure: defer overlapping disk reservations'
 
-    def __init__(self, root, item, claims):
+    def __init__(self, root, item, claims, creators):
         super().__init__(self.reason)
         self.path = item['path']
         self.identity = (root, item['owner'], item['seal'])
         self.claims = [(_record(root, r['path']), r['id'], key, c['process']) for r, key, c in claims]
+        self.creators = creators
 
     def __reduce__(self):
         # Only the requesting worker may retry. Its parent receives the
         # refusal and submission traceback without workspace or claim state.
         return ValueError, self.args, {'__notes__': getattr(self, '__notes__', [])}
 
+    def _creating(self, item):
+        # Caller holds the lifecycle gate. Capture publishes the same staging
+        # inode, or rolls back both the registration and its private directory.
+        dest, stage = Path(item['path']), Path(item['stage'])
+        record = _record(self.identity[0], dest)
+        try:
+            current = _load(record)
+        except FileNotFoundError:
+            for path in (record, dest, stage):
+                try:
+                    path.lstat()
+                except FileNotFoundError:
+                    continue
+                raise ValueError(self.reason)
+            return False
+        if current == item:
+            if os.path.lexists(dest):
+                raise ValueError(self.reason)
+            _bind(stage, dict(item, staging=True))
+            if 'creator_pin' in item:
+                # Only the creator can hold a shared pin before publication.
+                # A retirement's exclusive pin or an idle file proves nothing.
+                path = record.parent/(item['id']+'.pin')
+                try:
+                    info = _private(path)
+                    require(item['creator_pin'] == [info.st_dev, info.st_ino, item['creator']['pid']], self.reason)
+                    with _lock(path, fcntl.LOCK_SH | fcntl.LOCK_NB) as probe:
+                        require(os.path.samestat(info, os.fstat(probe.fileno())), self.reason)
+                        try:
+                            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            return True
+                except ERRORS as exc:
+                    raise ValueError(self.reason) from exc
+                raise ValueError(self.reason)
+            return True
+        keys = ('id', 'owner', 'creator', 'device', 'inode', 'stage', 'revision', 'retention')
+        if (current['status'] not in ('ready', 'active', 'completed') or current['reserve']
+                or any(current.get(k) != item[k] for k in keys)):
+            raise ValueError(self.reason)
+        _bind(dest, current)
+        return False
+
     def wait_needed(self):
         # Process inspection can block. Run it outside the metadata gate and
         # only for callers prepared to wait. Never wait on our own producer.
-        uncertain = [(path, identity, key) for path, identity, key, p in self.claims
-                     if p['pid'] == os.getpid() or not p['start'] or not p['boot'] or _process(p['pid']) != p]
-        if not uncertain:
+        def live(p, pinned=False):
+            return (isinstance(p, dict) and type(p.get('pid')) is int and p['pid'] > 0
+                    and p['pid'] != os.getpid()
+                    and (pinned or p.get('start') and p.get('boot') and _process(p['pid']) == p))
+        uncertain = [(path, identity, key) for path, identity, key, p in self.claims if not live(p)]
+        creators = [(item, live(item['creator'], 'creator_pin' in item)) for item in self.creators]
+        if not uncertain and not creators:
             return True
         # A peer may have released and exited since the budget snapshot.
         # Only removal of that exact claim in the same workspace permits
@@ -277,7 +325,13 @@ class ReservationOverlap(ValueError):
                 current = _load(path)
                 if current['id'] != identity or key in current['consumers']:
                     raise self
-        return False
+            released = bool(uncertain)
+            for item, verified in creators:
+                if not self._creating(item):
+                    released = True
+                elif not verified:
+                    raise self
+        return not released
 
     @contextmanager
     def retry(self, project, workload, receipt):
@@ -308,8 +362,11 @@ def _budget(root, dest, estimate, *, requester=None):
             if requester and not damaged and fits(0):
                 claims = [(r, key, c) for r in local if r['status'] == 'active'
                           for key, c in r['consumers'].items() if c['bytes']]
-                if sum(c['bytes'] for _, _, c in claims) == promised:
-                    raise ReservationOverlap(root, requester, claims)
+                creators = [r for r in local if r['status'] == 'creating' and r['reserve'] > 0
+                            and not r['consumers'] and not r.get('staging') and not r['retry']
+                            and r.get('stage') and r.get('creator')]
+                if sum(c['bytes'] for _, _, c in claims) + sum(r['reserve'] for r in creators) == promised:
+                    raise ReservationOverlap(root, requester, claims, creators)
             raise ValueError(ReservationOverlap.reason)
     return dict(free_bytes=free, scratch_bytes=scratch, reserved_bytes=promised,
                 warm_bytes=sum(r['allocated'] for r in active if r['retention'] == 'warm'),
@@ -328,6 +385,25 @@ def _new(dest, owner, revision, info, retention, creator):
 
 
 @contextmanager
+def _creator_pin(root, item):
+    # Sandboxed captures may have no process epoch. Bind their lifetime to
+    # the same per-generation pin used by consumers and retirement.
+    creator = item['creator']
+    if creator['boot'] and creator['start']:
+        yield
+        return
+    path = root/(item['id']+'.pin')
+    with _lock(path, fcntl.LOCK_SH | fcntl.LOCK_NB) as pin:
+        info = os.fstat(pin.fileno())
+        item['creator_pin'] = [info.st_dev, info.st_ino, creator['pid']]
+        try:
+            yield
+        finally:
+            if not os.path.lexists(item['path']) and os.path.samestat(info, path.lstat()):
+                path.unlink()
+
+
+@contextmanager
 def creation(dest, stage, owner, revision, retention, estimate):
     root = home()
     require(root != dest and dest not in root.parents, 'Store overlaps workspace')
@@ -336,22 +412,24 @@ def creation(dest, stage, owner, revision, retention, estimate):
     recover()
     item = _new(dest, owner, revision, stage.stat(), retention, _process())
     require(not dest.is_relative_to(root), 'Workspace inside lifecycle store')
-    with _gate(root):
-        path = _record(root, dest)
-        require(not os.path.lexists(path) or _load(path)['status'] == 'retired',
-                'Destination already registered')
-        item['reserve'] = policy(root)['create_bytes'] if estimate is None else estimate
-        _budget(root, dest, item['reserve'])
-        item['stage'] = str(stage)
-        _save(root, item)
-    try:
-        yield item
-        require(item['status'] == 'ready', 'Incomplete workspace registration')
-    finally:
-        if not os.path.lexists(dest):
-            with _gate(root):
-                if _load(path)['id'] == item['id']:
-                    path.unlink()
+    with ExitStack() as guards:
+        with _gate(root):
+            path = _record(root, dest)
+            require(not os.path.lexists(path) or _load(path)['status'] == 'retired',
+                    'Destination already registered')
+            item['reserve'] = policy(root)['create_bytes'] if estimate is None else estimate
+            _budget(root, dest, item['reserve'])
+            item['stage'] = str(stage)
+            guards.enter_context(_creator_pin(root, item))
+            _save(root, item)
+        try:
+            yield item
+            require(item['status'] == 'ready', 'Incomplete workspace registration')
+        finally:
+            if not os.path.lexists(dest):
+                with _gate(root):
+                    if _load(path)['id'] == item['id']:
+                        path.unlink()
 
 
 def publish(stage, dest, item, seal, overlays):
@@ -359,6 +437,7 @@ def publish(stage, dest, item, seal, overlays):
     allocated = sum((stage/key).stat().st_blocks*512 for key in seal['files'])
     with _gate(root):
         require(_load(_record(root, dest))['id'] == item['id'], 'Lost creation reservation')
+        item.pop('creator_pin', None)
         item.update(seal=ws.sha(stage/ws.SEAL), overlays=overlays, status='ready',
                     last_activity=time.time(), reserve=0, allocated=allocated)
         _save(root, item)
@@ -436,6 +515,8 @@ def _attach(dest, workload, estimate_bytes, *, single=False, pending=None):
         if pending:
             require(held and pending.identity == (root, item['owner'], item['seal']),
                     'Changed workspace ownership')
+            for creator in pending.creators:
+                pending._creating(creator)
         _budget(root, dest, estimate, requester=item if held else None)
         pin = _lock(root/(item['id']+'.pin'), fcntl.LOCK_SH | fcntl.LOCK_NB)
         try:

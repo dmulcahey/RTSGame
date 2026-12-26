@@ -56,6 +56,25 @@ namespace Crossing
             internal bool Unpublished(int index) => routes[index].Traffic==0;
             internal bool Alone(int index) => routesSealed && routes[index].Traffic==Empty && !EscapedNear(routes[index]);
             internal bool Proven(int index) => marchCount!=0 && routes[index].Terrain==Clearance.Clear && Alone(index);
+            // Deliberately outside the survey. Check widened subtraction
+            // and the fallback past exact integer squares without moving.
+            internal static void CheckWideBounds(Unit actor)
+            {
+                TravelBox Point(int x,int y) => new TravelBox(actor,0,false,x,y);
+                var left=Point(int.MinValue+1,0);
+                var right=Point(int.MaxValue-1,0);
+                var top=Point(0,int.MinValue+1);
+                var bottom=Point(0,int.MaxValue-1);
+                var origin=Point(0,0);
+                const int side=1<<26;
+                const int gap=side+2;
+                var exact=Point(side,side);
+                var beyond=Point(side+1,side);
+                if(!left.Separate(in right,int.MaxValue) || !right.Separate(in left,int.MaxValue) ||
+                    !top.Separate(in bottom,int.MaxValue) || !bottom.Separate(in top,int.MaxValue) ||
+                    !origin.Separate(in exact,gap) || origin.Separate(in beyond,gap))
+                    throw new InvalidOperationException("Travel separation lost a wide bound");
+            }
             internal void CheckMarchGrowth(Duel game)
             {
                 long allocated=0;
@@ -1027,6 +1046,7 @@ namespace Crossing
             quarters.Clear();
             var a=RidgeAdd(0,Hull.Worker,(x,y));
             var b=RidgeAdd(1,Hull.Worker,(x,y));
+            CandidateGrid.CheckWideBounds(a);
             int gap=Gap(a,b),dx=gap/2;
             int dy=(int)Math.Ceiling(Math.Sqrt((long)gap*gap-(long)dx*dx));
             int stride=Math.Min(step,dx/2);
@@ -1034,11 +1054,13 @@ namespace Crossing
             while(units.Count<CandidateGrid.MinRoster) RidgeAdd(0,Hull.Worker,(x,y+4*gap));
             a.SetPath(new()); b.SetPath(new());
 
-            void Lane(int sign,int run,int offset,int rise,bool clear,bool skip)
+            void Lane(int sign,int run,int offset,int rise,bool clear,bool skip,int ulp=0)
             {
                 var grid=candidates=new CandidateGrid();
                 int end=x+sign*run;
                 b.X=end+sign*offset; b.Y=y+sign*rise;
+                if(ulp!=0)
+                    b.X=BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(b.X)+ulp*sign*Math.Sign(b.X));
                 a.Path!.Clear(); a.Path.Push((end,y));
                 b.Path!.Clear(); b.Path.Push((b.MapX+sign*run,b.MapY));
                 var prior=units.Select(u=>(u.X,u.Y)).ToArray();
@@ -1054,7 +1076,7 @@ namespace Crossing
                 var w=TravelNeighborhoods;
                 if(w.Reused!=1 || w.Visits!=(skip?0:1) || w.Sweeps!=w.Visits || grid.Alone(0)!=skip)
                     throw new InvalidOperationException($"Wrong lane proof at {offset},{rise} step={run} sign={sign}");
-                if(!skip || rise!=0) return;
+                if(!skip || rise!=0 || ulp!=0) return;
 
                 // A sub-millimetre departure can block a tangent even when
                 // the rounded centre and the occupied grid cells do not move.
@@ -1074,9 +1096,17 @@ namespace Crossing
                 Lane(sign,stride,gap,0,true,true);
                 Lane(sign,stride,dx,dy,true,true);
                 Lane(sign,stride,dx,dy-1,false,false);
-                // The x separation cannot certify a projection when the
-                // combined interval is wider. Keep the exact sweep.
-                Lane(sign,dx,dx,dy,true,false);
+                // Wide staggered corridors and long parallel sweeps.
+                // Test adjacent representable origins on either side.
+                Lane(sign,dx,dx,dy,true,true);
+                Lane(sign,dx,dx,dy-1,false,false);
+                int wide=2*gap;
+                Lane(sign,wide,gap,0,true,true);
+                Lane(sign,wide,gap-1,0,false,false);
+                Lane(sign,wide,gap,0,false,false,-1);
+                Lane(sign,wide,gap,0,true,true,1);
+                Lane(sign,wide,0,gap,true,true);
+                Lane(sign,wide,0,gap-1,false,false);
             }
         }
 
@@ -1321,6 +1351,16 @@ namespace Crossing
                     throw new InvalidOperationException("Missing endpoint cancellation control");
                 Probe(0,0,far,0,inside,0);
                 Probe(0,0,inside,0,far,0);
+                double outside=BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(gap)+1);
+                foreach(int sign in new[]{-1,1})
+                foreach(double r in new[]{inside,gap,outside})
+                {
+                    // Underflow on the unconstrained axis and cancellation
+                    // at a far endpoint must keep the same strict comparison.
+                    Probe(0,0,sign*r,double.Epsilon,sign*r,-double.Epsilon);
+                    Probe(0,0,sign*far,double.Epsilon,sign*r,0);
+                    Probe(0,0,0,sign*r,-double.Epsilon,sign*far);
+                }
                 Probe(0,0,RidgeLayout.MinX,RidgeMap.LowestY,far,RidgeLayout.MaxY);
                 Probe(0,0,far,RidgeLayout.MaxY,RidgeLayout.MinX,RidgeMap.LowestY);
 

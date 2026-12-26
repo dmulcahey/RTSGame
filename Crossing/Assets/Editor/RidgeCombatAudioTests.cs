@@ -174,6 +174,74 @@ namespace Crossing.Editor
                     active.Reserve(restricted, cue, Vector3.zero, launch: true) == null,
                     "A revoked grant kept or revived an old source.");
             }
+            CheckPoolLifetime(visible, hidden, other);
+        }
+
+        // Deliberately staged offline callbacks. Watch owns the stop-to-gate
+        // boundary. Keep these cheap controls while Unity reports no source
+        // identity on a listener pull, even when the clip has stopped.
+        private static void CheckPoolLifetime(DuelView first, DuelView hidden, DuelView other)
+        {
+            var pool = new WatchCombatAudio.Pool();
+            var sources = new WatchCombatAudio.Voice[3 * RidgeEffects.VoicesPerClass];
+            var active = new RidgeEffects.VoiceSet(sources.Length, i => pool.Release(ref sources[i]));
+            var motion = new RidgeMotion();
+            bool Switch(DuelView view)
+            {
+                motion.Advance(view, null!, 0, 0, true);
+                return active.ChangeSession(motion.Frame.Session);
+            }
+            int Admit(DuelView view, bool site = false)
+            {
+                var request = site ? ListenerEvent.Site(view, 0) : ListenerEvent.Hit(view, null, 0);
+                int i = active.Reserve(view, request, Vector3.zero, !site) ?? -1;
+                Check(i >= 0, "Expected an authorized pooled cue.");
+                pool.Bind(ref sources[i], request.Viewer, i, request.Kind(!site), site ? null : request.Shot);
+                sources[i].Gated = sources[i].Playing = true;
+                return i;
+            }
+            Check(!Switch(first) && !first.PublicAudience && first.Seat != other.Seat, "Missing private controls.");
+            int launch = Admit(first), site = Admit(first, true);
+            pool.Observe(sources, false, 2);
+            Check(pool.CombatGates == 1 && pool.SiteGates == 1 && !pool.Invalid, "Site became combat.");
+
+            var unbound = pool;
+            sources[0].Gated = true; // first discharge used the other slot of this pair
+            unbound.Observe(sources, false, 2);
+            sources[0].Gated = false;
+            Check(unbound.Invalid && unbound.UnboundGates == 1, "Unbound gate ignored alongside combat.");
+            var muted = pool;
+            muted.Observe(sources, true, 2);
+            Check(muted.Invalid && muted.MutedGates == 2, "Muted gate admitted.");
+            Check(!Switch(hidden) && !active.Refresh(launch, false, hidden, motion), "Dormant launch retained.");
+            var late = pool;
+            sources[launch].Gated = true;
+            late.Observe(sources, false, 2);
+            sources[launch].Gated = false;
+            Check(late.Invalid && late.RetiredGates == 1 && late.SiteGates == 2, "Retired tail hidden by a site.");
+            Check(Switch(other), "Private cut failed to retire a site.");
+            pool.Cut();
+            active.Clear();
+            Check(pool.Observe(sources, true, 0) == null && pool.MutedPulls == 0, "Zero-length render credited.");
+            var noPull = pool;
+            var reused = sources[launch];
+            noPull.Bind(ref reused, other.Seat, launch, 0, other.Events[0]);
+            noPull.Release(ref reused);
+            Check(noPull.Observe(sources, false, 2) == null && noPull.Confirmed == 0 && !noPull.Invalid,
+                "A later render certified an unobserved cut.");
+            Check(pool.Observe(sources, true, 2) == (0, first.Seat) && pool.MutedPulls == 1 &&
+                pool.Observe(sources, false, 2) == null && pool.Confirmed == 1, "Missing or duplicate quiet cut.");
+            Check(Admit(other) == launch, "Private slot not reusable.");
+            var stale = pool;
+            sources[site].Gated = true;
+            stale.Observe(sources, false, 2);
+            sources[site].Gated = false;
+            Check(stale.Invalid && stale.RetiredGates == 1, "Old site revived under a different viewer.");
+            pool.Observe(sources, false, 2);
+            pool.Cut();
+            active.Clear();
+            Check(pool.Observe(sources, false, 2) == (1, other.Seat) && pool.Confirmed == pool.Generations &&
+                !pool.Invalid && pool.CombatGates == 2 && pool.SiteGates == 1, "Wrong second private receipt.");
         }
 
 #if UNITY_INCLUDE_TESTS

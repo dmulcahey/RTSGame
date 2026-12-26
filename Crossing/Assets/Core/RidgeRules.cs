@@ -2165,11 +2165,10 @@ namespace Crossing
                 for(int p=0;p<pages.Length;p++)
                 {
                     int size=Math.Min(Width,count-p*Width);
-                    var old=previous!=null && p<previous.pages.Length ? previous.pages[p] : null;
-                    var page=old!=null && old.Length==size ? old : pages.Write(p,size);
-                    bool sameSize=page==old;
+                    var edits=new ReportPages<Actor>.Patch(pages,previous?.pages,p,size);
+                    var old=edits.Before;
+                    bool sameSize=edits.SameSize;
                     ref var delta=ref deltas[p];
-                    if(!sameSize) work.ActorPages++;
                     var priorMask=priorReview==null ? default : priorReview[p];
                     // A newly requested owner may have been visible only
                     // as a public contact last time. The view mask, not the
@@ -2189,31 +2188,22 @@ namespace Crossing
                     // Never pin the last visible payload of an actor after
                     // every subscribed viewer has lost it. Prior readers keep
                     // their independent lease on the old page.
-                    if(!full && page==old && previous!=null)
-                    {
-                        ulong dropped=previous.review[p].Visible&~visible;
-                        if(dropped!=0)
-                        {
-                            page=pages.Write(p,size,page);
-                            work.ActorPages++;
-                            work.PageBytes+=(long)size*ActorBytes;
-                            while(dropped!=0)
-                            {
-                                page[Take(ref dropped)]=default;
-                                work.PageBytes+=ActorBytes;
-                            }
-                        }
-                    }
+                    ulong dropped=!full && sameSize ? previous!.review[p].Visible&~visible : 0;
                     ulong written=patch ? delta.Written : visible;
                     ulong normalize=visible & (written|priorMask.Nested|(depend ? priorMask.Dependent : 0UL)|
                         ~priorMask.Visible|(priorMask.Owners^owners));
-                    ulong pending=normalize|(priorMask.Aggregate&visible);
+                    ulong pending=dropped|normalize|(priorMask.Aggregate&visible);
                     var mask=new Review { Visible=visible, Owners=owners,
                         Dependent=priorMask.Dependent&visible&~normalize };
                     while(pending!=0)
                     {
                         int k=Take(ref pending);
                         ulong bit=1UL<<k;
+                        if((dropped&bit)!=0)
+                        {
+                            edits.Put(k,default);
+                            continue;
+                        }
                         int index=p*Width+k;
                         var unit=game.units[index];
                         work.WorldVisits++;
@@ -2271,20 +2261,14 @@ namespace Crossing
                         if(occupant.Source==null || !actor.Source.SamePublic(occupant.Source)) delta.Public|=bit;
                         if(actor.Source!=occupant.Source) delta.Private|=bit;
                         if(actor.Attachment!=occupant.Attachment) delta.Rekey|=bit;
-                        if(page==old)
-                        {
-                            page=pages.Write(p,size,page);
-                            work.ActorPages++;
-                            work.PageBytes+=(long)size*ActorBytes;
-                        }
-                        page[k]=actor;
-                        work.PageBytes+=ActorBytes;
+                        edits.Put(k,actor);
 #if CROSSING_CHECKS
                         if(prior.Source==null || !actor.Source.SharesPresentation(prior.Source)) presentations++;
                         if(prior.Source==null || !actor.Source.SharesPrivate(prior.Source)) privateRows++;
 #endif
                     }
-                    if(page==old) pages.Share(p,previous!.pages);
+                    work.PageBytes+=(long)edits.Finish()*ActorBytes;
+                    if(edits.Rebuilt) work.ActorPages++;
                     if(priorReview==null || mask.Visible!=priorMask.Visible || mask.Owners!=priorMask.Owners ||
                         mask.Nested!=priorMask.Nested ||
                         mask.Dependent!=priorMask.Dependent || mask.Aggregate!=priorMask.Aggregate)

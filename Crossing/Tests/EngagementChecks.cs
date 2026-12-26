@@ -1292,9 +1292,10 @@ namespace Crossing
                         pick.Target<0 || units[pick.Target]!=old || pick.InRangeAndClear ||
                         AimRows(gun,false,null)!=other || RidgeAim(gun,index:slot,prepared:batch)!=other)
                         throw new Exception("A blocked alternate hid a farther clear rival.");
-                    return;
                 }
                 finally { batch.Release(); EnterPhase(RidgePhase.Idle); }
+                CheckSparseBlocked(gun,old,other);
+                return;
             }
             throw new InvalidOperationException("No covered corner for the firing control");
         }
@@ -1502,6 +1503,7 @@ namespace Crossing
             }
 
             OrderBatches();
+            SparseCombat();
             PendingVolley(true);
             PendingVolley(false);
             static int CompareVolley(bool indexed,bool prepared,int priorHit=0)

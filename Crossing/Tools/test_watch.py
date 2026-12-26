@@ -30,6 +30,9 @@ SIGNAL = ("Watch combatAudio requested=offline started=True status=signal reason
           "rate=48000 channels=2 pulls=124 samples=182272 peak=0.13 voices=6 plays=9 nearby=2 full=1 "
           "maxPlaying=5 maxMixed=5 signalPulls=25 overlapPulls=2 cues=7 sitePlays=1 trace=False "
           "isolated=True sourcePulls=27 listenerPulls=26\n")
+POOL = ("Watch combatPool generations=1 combatGates=31 siteGates=1 retiredGates=0 unboundGates=0 "
+        "mutedGates=0 mutedPulls=0 violations=0\n")
+RETIRED = "Watch combatRetired generation=3 seat=0 index=124\n"
 PATHS = ("Ridge visibility shared RG16\nRidge trace mesh True\nRidge ground wear region copies\n"
          "Ridge plant path brg\nRidge plant submissions indexed=1 direct=0 probes=1\n"
          "Plant BRG groups=1 released=1 uploadBytes=864 rows=9 contexts=2 cameras=2 "
@@ -511,10 +514,10 @@ class ReplayTests(unittest.TestCase):
         first, next_shot, impact = "3,0,12,7,0,1", "3,0,13,8,0,1", "3,0,13,8,1,3"
         row = SIGNAL.replace("trace=False", "trace=True").replace("signalPulls=25", "signalPulls=3").replace(
             "overlapPulls=2", "overlapPulls=1").replace("cues=7", "cues=3")
-        def observed(a, b, c, last=3):
+        def observed(a, b, c, last=3, owners=RETIRED + POOL):
             pulls = "".join(f"Watch combatPull index={index} peak=0.12 listener=True cues={keys}\n"
                             for index, keys in zip((1, 2, last), (a, b, c)))
-            return watch_defaults.audio(pulls + row, True, trace=True)
+            return watch_defaults.audio(pulls + owners + row, True, trace=True)
         expected = [(3, 0, 12, 7, 0), (3, 0, 13, 8, 0), (3, 0, 13, 8, 1)]
         # Same three authorized keys and counters. Only the final slot owner changes.
         valid = observed(first, next_shot, next_shot + "|" + impact)
@@ -532,7 +535,11 @@ class ReplayTests(unittest.TestCase):
         watch_defaults.require_combat_cues(observed(first, same_tick, same_tick + "|" + impact.replace(",13,", ",12,")),
                                            [expected[0], (3, 0, 12, 8, 0), (3, 0, 12, 8, 1)])
         # A later cut can legitimately reuse the old serial and physical slot.
-        reset = observed(first, first, "4,0,12,7,0,1|4,0,12,7,1,3")
+        owners = (RETIRED.replace("index=124", "index=3") + RETIRED.replace("generation=3", "generation=4")
+                  + POOL.replace("generations=1", "generations=2"))
+        reset = observed(first, first, "4,0,12,7,0,1|4,0,12,7,1,3", last=4, owners=owners)
+        with self.assertRaisesRegex(ValueError, "listener lifetime"):
+            observed(first, first, "4,0,12,7,0,1|4,0,12,7,1,3", last=3, owners=owners)
         watch_defaults.require_combat_cues(reset, [expected[0], (4, 0, 12, 7, 0), (4, 0, 12, 7, 1)])
 
     def test_gated_pull_matches_authorized_cues_even_when_another_sound_survives(self):
@@ -543,6 +550,7 @@ class ReplayTests(unittest.TestCase):
                  "Watch combatPull index=7 peak=0.11 listener=True cues=3,0,12,7,1,3\n")
         row = SIGNAL.replace("trace=False", "trace=True").replace("signalPulls=25", "signalPulls=2").replace(
             "overlapPulls=2", "overlapPulls=1").replace("cues=7", "cues=2")
+        row = RETIRED + POOL + row
         valid = watch_defaults.audio(trace + row, True, trace=True)
         watch_defaults.require_combat_cues(valid, [launch, hit])
         self.assertTrue(valid["overlap"])
@@ -564,6 +572,54 @@ class ReplayTests(unittest.TestCase):
                 watch_defaults.audio(bad + row, True, trace=True)
         with self.assertRaises(ValueError):
             watch_defaults.audio(trace + SIGNAL, True)
+
+    def test_late_unbound_and_muted_sources_cannot_hide_behind_a_valid_mix(self):
+        # The former trace dropped retired gates on a viewer cut. Keep these
+        # synthetic controls independent of timing and of the native mixer.
+        pull = "Watch combatPull index=4 peak=0.12 listener=True cues=3,0,12,7,0,1|3,0,12,7,1,3\n"
+        signal = SIGNAL.replace("trace=False", "trace=True").replace("signalPulls=25", "signalPulls=1").replace(
+            "overlapPulls=2", "overlapPulls=1").replace("cues=7", "cues=2")
+        valid = pull + RETIRED + POOL.replace("mutedPulls=0", "mutedPulls=1") + signal
+        pool = watch_defaults.audio(valid, True, trace=True)["pool"]
+        self.assertEqual((pool["generations"], pool["siteGates"], pool["mutedPulls"]), (1, 1, 1))
+        for key in ("retiredGates", "unboundGates", "mutedGates", "violations"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "stale combat source"):
+                watch_defaults.audio(valid.replace(key + "=0", key + "=1"), True, trace=True)
+        for bad in (valid.replace(RETIRED, ""), valid.replace(RETIRED, RETIRED * 2),
+                    valid.replace("index=124", "index=4"), valid.replace("seat=0", "seat=1"),
+                    valid.replace("sitePlays=1", "sitePlays=0"), valid.replace("combatGates=31", "combatGates=27"),
+                    valid.replace("mutedPulls=1", "mutedPulls=98"), pull + signal, POOL + SIGNAL):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                watch_defaults.audio(bad, True, trace="trace=True" in bad)
+
+    def test_retirement_requires_a_play_and_site_gates_share_armour_slots(self):
+        # Two gated voices and the next quiet render. A second generation
+        # needs another play. A full armour pair leaves no room for a site.
+        def observe(pair, *, plays=2, sites=0, site_gates=0, extra=False, gap=0):
+            cuts = f"Watch combatRetired generation=3 seat=0 index={2 + gap}\n"
+            if extra:
+                cuts += f"Watch combatRetired generation=4 seat=0 index={3 + gap}\n"
+            text = (f"Watch combatPull index=1 peak=0.12 listener=True cues={pair}\n" + cuts +
+                    f"Watch combatPool generations={1+int(extra)} combatGates=2 siteGates={site_gates} "
+                    "retiredGates=0 unboundGates=0 mutedGates=0 mutedPulls=0 violations=0\n"
+                    "Watch combatAudio requested=offline started=True status=signal reason=none rate=48000 "
+                    f"channels=2 pulls={2+int(extra)+gap} samples=8192 peak=0.12 voices=6 plays={plays} nearby=0 full=0 "
+                    f"maxPlaying=2 maxMixed=2 signalPulls=1 overlapPulls=1 cues=2 sitePlays={sites} trace=True "
+                    "isolated=True sourcePulls=1 listenerPulls=1\n")
+            return watch_defaults.audio(text, True, trace=True)
+
+        launch = "3,0,12,7,0,1"
+        hit = "3,0,12,7,1,3"
+        pair = launch + "|" + hit
+        self.assertEqual(len(observe(pair, extra=True, plays=3)["pool"]["retirements"]), 2)
+        self.assertEqual(observe(pair, extra=True, sites=1)["pool"]["generations"], 2)
+        with self.assertRaisesRegex(ValueError, "without a play"):
+            observe(pair, extra=True)
+        for shots, sites, gap, limit in ((launch + "|3,0,12,8,0,0", 3, 0, 2), (pair, 2, 0, 1),
+                                         (hit + "|3,0,12,8,1,2", 1, 0, 0), (hit + "|3,0,12,8,1,2", 1, 1, 1)):
+            self.assertEqual(observe(shots, sites=sites, site_gates=limit, gap=gap)["pool"]["siteGates"], limit)
+            with self.assertRaises(ValueError):
+                observe(shots, sites=sites, site_gates=limit+1, gap=gap)
 
     def test_batches_are_only_for_bound_functional_sequences(self):
         args = ["--batch", "set.json", "--output", "new"]
@@ -982,7 +1038,7 @@ class WorkloadTests(unittest.TestCase):
         witness = "Watch combatPull index=4 peak=0.12 listener=True cues=0,0,2,1,0,1|0,0,2,1,1,3\n"
         summary = SIGNAL.replace("trace=False", "trace=True").replace("signalPulls=25", "signalPulls=1").replace(
             "overlapPulls=2", "overlapPulls=1").replace("cues=7", "cues=2")
-        log = path.read_text().replace(SIGNAL, witness + summary)
+        log = path.read_text().replace(SIGNAL, witness + RETIRED.replace("generation=3", "generation=0") + POOL + summary)
         path.write_text(log)
         result = watch.live_result(self.folder, args, "player")
         self.assertTrue(result["configurationComparison"]["diagnostic"])

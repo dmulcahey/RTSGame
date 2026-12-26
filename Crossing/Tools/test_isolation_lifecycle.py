@@ -471,6 +471,184 @@ class SchedulerLifecycle(unittest.TestCase):
         line, = (s for s in self.log.getvalue().splitlines() if s.startswith('MERIDIAN_JOB '))
         return json.loads(line.removeprefix('MERIDIAN_JOB '))
 
+    def creating_peer(self, existing=None, *, restricted=False):
+        # A live Editor and a disposable capture share the source's volume.
+        # The managed request fits exactly after the capture relinquishes its
+        # reserve. Use production publication and rollback with a tiny export.
+        dest, state, editor, disk = existing or self.contention()
+        disk.free += lifecycle.DEFAULTS['managed_bytes']
+        copy = self.root/'capture'
+        stage = Path(tempfile.mkdtemp(dir=self.root, prefix='.sealing-'))
+        stack = ExitStack()
+        def rollback():
+            stack.__exit__(RuntimeError, RuntimeError('withdrawn'), None)
+            if stage.exists():
+                stage.rmdir()
+        self.addCleanup(rollback)
+        process = lifecycle._process
+        creator = dict(pid=os.getpid()+2, start='creator', boot='same')
+        if restricted:
+            creator.update(start=None, boot=None)
+        with patch.object(lifecycle, '_process', return_value=creator):
+            item = stack.enter_context(lifecycle.creation(copy, stage, '2'*32, '1'*40, 'disposable', None))
+        self.enterContext(patch.object(lifecycle, '_process', side_effect=lambda pid=None:
+                                      creator if pid == creator['pid'] else process(pid)))
+        def publish():
+            with patch.object(workspace, 'export', return_value={}):
+                workspace._capture(stage, copy, item['revision'], (), (), item, None, None)
+            stack.close()
+        return dest, state, SimpleNamespace(item=item, path=lifecycle._record(editor.root, copy),
+                                            publish=publish, rollback=rollback, disk=disk)
+
+    def test_creator_wait_rechecks_the_budget_without_pinning_or_enrolling(self):
+        dest, state, capture = self.creating_peer()
+        def publish(delay):
+            self.outside()
+            self.assertFalse(state()['consumers'])
+            with lifecycle._lock(capture.path.parent/(state()['id']+'.pin'), fcntl.LOCK_EX | fcntl.LOCK_NB):
+                capture.publish()
+            self.now += delay
+        with patch.object(isolation.time, 'sleep', side_effect=publish) as pause, \
+                isolation.slot('managed', wait=3, project=dest) as receipt:
+            self.assertEqual(receipt['queue_s'], pause.call_args.args[0])
+            self.assertEqual(len(state()['consumers']), 1)
+        pause.assert_called_once()
+        self.assertEqual((state()['workloads'], self.report()['result']), (1, 0))
+        self.outside()
+
+    def released_creator(self, action):
+        dest, state, capture = self.creating_peer()
+        process = lifecycle._process
+        def exit_before_probe(pid=None):
+            if pid == capture.item['creator']['pid']:
+                getattr(capture, action)()
+                return dict(pid=pid, start=None, boot='same')
+            return process(pid)
+        with patch.object(lifecycle, '_process', side_effect=exit_before_probe), \
+                patch.object(isolation.time, 'sleep', side_effect=AssertionError('released creator')), \
+                isolation.slot('managed', wait=3, project=dest) as receipt:
+            self.assertEqual(receipt['queue_s'], 0)
+        self.assertEqual(state()['workloads'], 1)
+        self.assertEqual(capture.path.exists(), action == 'publish')
+        self.outside()
+
+    def test_creator_handoff_before_probe_needs_no_sleep(self):
+        self.released_creator('publish')
+
+    def test_creator_withdrawal_before_probe_needs_no_sleep(self):
+        self.released_creator('rollback')
+
+    def test_restricted_creator_requires_its_live_generation_pin(self):
+        dest, state, capture = self.creating_peer(restricted=True)
+        path = capture.path.parent/(capture.item['id']+'.pin')
+        def withdraw(delay):
+            self.outside()
+            with self.assertRaises(BlockingIOError):
+                lifecycle._lock(path, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            capture.rollback()
+            self.now += delay
+        with patch.object(isolation.time, 'sleep', side_effect=withdraw) as pause, \
+                isolation.slot('managed', wait=3, project=dest):
+            self.assertFalse(path.exists())
+            self.assertFalse(capture.path.exists())
+        pause.assert_called_once()
+        self.assertEqual(state()['workloads'], 1)
+
+    def test_vanished_or_retiring_creator_pin_does_not_prove_liveness(self):
+        dest, state, capture = self.creating_peer(restricted=True)
+        path = capture.path.parent/(capture.item['id']+'.pin')
+        other = path.with_suffix('.saved')
+        path.rename(other)
+        try:
+            with patch.object(isolation.time, 'sleep', side_effect=AssertionError('missing pin')):
+                for mode in (None, fcntl.LOCK_SH, fcntl.LOCK_EX):
+                    with (lifecycle._lock(path, mode | fcntl.LOCK_NB) if mode else nullcontext()), \
+                            self.assertRaisesRegex(ValueError, 'defer overlapping'), \
+                            isolation.slot('managed', wait=3, project=dest):
+                        self.fail('accepted a different pin')
+        finally:
+            other.replace(path)
+        self.assertFalse(state()['consumers'])
+
+    def test_creator_replacement_during_later_backoff_never_admits(self):
+        first = self.contention()
+        dest, state, _, _ = first
+        capture = None
+        def advance(delay):
+            nonlocal capture
+            self.now += delay
+            if not capture:
+                _, _, capture = self.creating_peer(first)
+                return
+            capture.publish()
+            item = lifecycle._load(capture.path)
+            lifecycle._save(capture.path.parent, dict(item, owner='4'*32))
+        with patch.object(isolation.time, 'sleep', side_effect=advance) as pause, \
+                self.assertRaisesRegex(ValueError, 'defer overlapping'), \
+                isolation.slot('managed', wait=3, project=dest):
+            self.fail('replaced capture authorized admission')
+        self.assertEqual(pause.call_count, 2)
+        self.assertEqual((state()['workloads'], state()['consumers']), (0, {}))
+        self.outside()
+
+    def test_wait_never_accepts_stale_self_or_changed_creation(self):
+        dest, state, capture = self.creating_peer()
+        original = lifecycle._load(capture.path)
+        creator = original['creator']
+        process = lifecycle._process
+        def refuse():
+            with self.assertRaisesRegex(ValueError, 'defer overlapping'), \
+                    isolation.slot('managed', wait=3, project=dest):
+                self.fail('unverified creator')
+            self.assertFalse(state()['consumers'])
+        with patch.object(isolation.time, 'sleep', side_effect=AssertionError('unexpected retry')):
+            with self.assertRaisesRegex(ValueError, 'defer overlapping'), isolation.slot('managed', project=dest):
+                self.fail('zero wait slept')
+            for update in (dict(pid=os.getpid()), dict(start=None), dict(boot=None),
+                           dict(start='reused'), dict(boot='previous')):
+                lifecycle._save(capture.path.parent, dict(original, creator=creator | update))
+                refuse()
+            lifecycle._save(capture.path.parent, original)
+            for update in (dict(id='3'*32), dict(owner='4'*32), dict(status='retiring'),
+                           dict(inode=original['inode'] + 1), dict(reserve=0)):
+                def replace(pid=None):
+                    if pid == creator['pid']:
+                        lifecycle._save(capture.path.parent, original | update)
+                    return process(pid)
+                with patch.object(lifecycle, '_process', side_effect=replace):
+                    refuse()
+                lifecycle._save(capture.path.parent, original)
+            def missing(pid=None):
+                if pid == creator['pid']:
+                    capture.path.unlink()  # A remaining stage is not a clean rollback.
+                return process(pid)
+            try:
+                with patch.object(lifecycle, '_process', side_effect=missing):
+                    refuse()
+            finally:
+                lifecycle._save(capture.path.parent, original)
+        self.assertFalse(self.log.getvalue())
+
+    def test_creator_wait_respects_expiry_and_fresh_pressure(self):
+        dest, state, capture = self.creating_peer()
+        def advance(delay):
+            self.now += delay
+        with patch.object(isolation.time, 'sleep', side_effect=advance), \
+                self.assertRaisesRegex(SystemExit, 'wait expired'), isolation.slot('managed', wait=1, project=dest):
+            self.fail('ran past deadline')
+        self.assertEqual((self.report()['queue_s'], self.report()['run_s']), (1, 0))
+        self.assertEqual(lifecycle._load(capture.path), capture.item)
+        def insufficient(delay):
+            capture.publish()
+            capture.disk.free = lifecycle.DEFAULTS['critical_free_bytes']
+        with patch.object(isolation.time, 'sleep', side_effect=insufficient) as pause, \
+                self.assertRaisesRegex(ValueError, 'Critical free-space'), \
+                isolation.slot('managed', wait=3, project=dest):
+            self.fail('used a stale budget')
+        pause.assert_called_once()
+        self.assertEqual((state()['workloads'], state()['consumers']), (0, {}))
+        self.outside()
+
     def test_disk_wait_is_unpinned_and_charged_once_before_queue(self):
         dest, state, peer, disk = self.contention()
         def available(delay):

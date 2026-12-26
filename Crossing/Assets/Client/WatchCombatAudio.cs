@@ -12,11 +12,81 @@ namespace Crossing
     {
         // Indexed by the actual AudioSource, never by hierarchy enumeration order.
         // Site changes share the armour pool but are not BattleEvent witnesses.
+        internal enum Binding : byte { Unbound, Desk, Combat, Site, Retired }
+
         internal struct Voice
         {
+            internal Binding Owner;
             internal int Generation, Seat, Tick, Serial, Kind, Slot;
             internal bool Playing, Gated, Counted;
             internal readonly bool Concurrent => Serial > 0 && Playing && Gated;
+        }
+
+        // Only the private functional trace audits slot ownership. A stop is
+        // recorded independently of isPlaying. A gate can still report a tail
+        // after the playback flag fell, even under a new listener's mix.
+        internal struct Pool
+        {
+            internal int Generation, Generations, Confirmed;
+            internal long CombatGates, SiteGates, RetiredGates, UnboundGates, MutedGates, MutedPulls, Violations;
+            private int? viewer;
+            private (int Generation, int Seat)? pending;
+
+            internal void Bind(ref Voice voice, int seat, int slot, int kind, BattleEvent? shot)
+            {
+                if (voice.Owner is not (Binding.Retired or Binding.Unbound) ||
+                    viewer.HasValue && viewer.Value != seat) Violations++;
+                // Immediate reuse is legal, but no later pull can certify the
+                // interval which ended without a render.
+                pending = null;
+                if (!viewer.HasValue) { viewer = seat; Generations++; }
+                voice = new Voice { Owner = shot.HasValue ? Binding.Combat : Binding.Site,
+                    Generation = Generation, Seat = seat, Slot = slot, Kind = kind,
+                    Tick = shot?.Tick ?? 0, Serial = shot?.Serial ?? 0 };
+            }
+
+            internal void Release(ref Voice voice)
+            {
+                if (voice.Owner is not (Binding.Combat or Binding.Site)) Violations++;
+                voice = new Voice { Owner = Binding.Retired };
+            }
+
+            internal void Cut()
+            {
+                if (viewer.HasValue) pending = (Generation, viewer.Value);
+                viewer = null;
+                Generation++;
+            }
+
+            internal (int Generation, int Seat)? Observe(ReadOnlySpan<Voice> voices, bool muted, int samples)
+            {
+                bool quiet = samples > 0;
+                if (muted && quiet) MutedPulls++;
+                foreach (ref readonly var v in voices)
+                {
+                    if (v.Owner == Binding.Desk) continue;
+                    bool bound = v.Owner is Binding.Combat or Binding.Site;
+                    if (bound && (v.Generation != Generation || v.Seat != viewer)) Violations++;
+                    if (v.Playing && (!bound || muted)) Violations++;
+                    if (v.Playing || v.Gated || bound) quiet = false;
+                    if (!v.Gated) continue;
+                    if (muted) MutedGates++;
+                    switch (v.Owner)
+                    {
+                        case Binding.Combat: CombatGates++; break;
+                        case Binding.Site: SiteGates++; break;
+                        case Binding.Retired: RetiredGates++; break;
+                        default: UnboundGates++; break;
+                    }
+                }
+                if (!quiet || pending == null) return null;
+                var cut = pending;
+                pending = null;
+                Confirmed++;
+                return cut;
+            }
+
+            internal readonly bool Invalid => Violations != 0 || MutedGates != 0 || RetiredGates != 0 || UnboundGates != 0;
         }
 
         internal struct Evidence
@@ -25,6 +95,7 @@ namespace Crossing
             internal int Rate, Channels, Voices, MaxPlaying, MaxMixed;
             internal long Pulls, Samples, Plays, SitePlays, Nearby, Full, SignalPulls, OverlapPulls, Cues;
             internal bool Trace, Isolated;
+            internal Pool Owners;
             internal long SourcePulls, ListenerPulls;
             internal float Peak;
             internal string? Failure;
@@ -81,14 +152,20 @@ namespace Crossing
                 if (!Isolated) return ("failed", "invalid-gate-layout");
                 if (Voices <= 0) return ("failed", "no-voices");
                 if (Samples <= 0) return ("failed", "no-samples");
+                if (Trace && Owners.Invalid) return ("failed", "source-lifetime");
+                if (Trace && Owners.Generations != Owners.Confirmed) return ("failed", "missing-retirement");
                 if (Plays == 0) return ("untested", "no-combat");
                 if (SourcePulls > 0 && ListenerPulls == 0 && Peak > 0) return ("failed", "missing-listener-signal");
                 if (MaxPlaying == 0 || SignalPulls == 0) return ("failed", "silent-combat");
                 return ("signal", "none");
             }
 
-            internal readonly void Log(string requested, string status, string reason) =>
+            internal readonly void Log(string requested, string status, string reason)
+            {
+                if (Trace && Started)
+                    Debug.Log(FormattableString.Invariant($"Watch combatPool generations={Owners.Generations} combatGates={Owners.CombatGates} siteGates={Owners.SiteGates} retiredGates={Owners.RetiredGates} unboundGates={Owners.UnboundGates} mutedGates={Owners.MutedGates} mutedPulls={Owners.MutedPulls} violations={Owners.Violations}"));
                 Debug.Log(FormattableString.Invariant($"Watch combatAudio requested={requested} started={Started} status={status} reason={reason} rate={Rate} channels={Channels} pulls={Pulls} samples={Samples} peak={Peak:G9} voices={Voices} plays={Plays} nearby={Nearby} full={Full} maxPlaying={MaxPlaying} maxMixed={MaxMixed} signalPulls={SignalPulls} overlapPulls={OverlapPulls} cues={Cues} sitePlays={SitePlays} trace={Trace} isolated={Isolated} sourcePulls={SourcePulls} listenerPulls={ListenerPulls}"));
+            }
         }
 
         private Evidence stats;
@@ -97,7 +174,7 @@ namespace Crossing
         private Voice[] voices = Array.Empty<Voice>();
         private AudioListener listener = null!;
         private WatchAudioGate listenerGate = null!;
-        private int generation;
+        private AudioSource desk = null!;
         private bool recording, finished;
 
         internal static void Begin(GameObject desk, bool ordinaryDefaults)
@@ -120,6 +197,8 @@ namespace Crossing
 
         private bool BindGates()
         {
+            desk = GetComponent<AudioSource>();
+            if (desk == null) return false;
             var listeners = GetComponentsInChildren<AudioListener>(true);
             if (listeners.Length != 1 || !Isolated(listeners[0]) || !listeners[0].isActiveAndEnabled ||
                 listeners[0].transform.parent != transform || listeners[0].transform.localPosition != Vector3.zero ||
@@ -135,6 +214,7 @@ namespace Crossing
                 var source = sources[i];
                 gates[i] = source.gameObject.AddComponent<WatchAudioGate>();
                 if (source.gameObject != gameObject) stats.Voices++;
+                else voices[i].Owner = Binding.Desk;
             }
             return true;
         }
@@ -168,8 +248,16 @@ namespace Crossing
         internal void Retire()
         {
             if (!recording) return;
-            Array.Clear(voices, 0, voices.Length);
-            generation++;
+            if (stats.Trace) stats.Owners.Cut();
+            else Array.Clear(voices, 0, voices.Length);
+        }
+
+        internal void Released(AudioSource source)
+        {
+            if (!recording || !stats.Trace) return;
+            int index = Array.IndexOf(sources, source);
+            if (index < 0) stats.Owners.Violations++;
+            else stats.Owners.Release(ref voices[index]);
         }
 
         internal void Decision(int slot, AudioSource? source, int seat, BattleEvent? shot, int kind)
@@ -183,15 +271,10 @@ namespace Crossing
                 stats.Failure = "unbound-source";
                 return;
             }
-            if (!shot.HasValue)
-            {
-                voices[index] = default;
-                stats.SitePlays++;
-                return;
-            }
-            stats.Plays++;
-            voices[index] = new Voice { Generation = generation, Seat = seat, Tick = shot.Value.Tick,
-                Serial = shot.Value.Serial, Kind = kind, Slot = slot };
+            if (shot.HasValue) stats.Plays++;
+            else stats.SitePlays++;
+            if (stats.Trace) stats.Owners.Bind(ref voices[index], seat, slot, kind, shot);
+            else voices[index] = new Voice { Serial = shot?.Serial ?? 0 };
         }
 
         private void Changed(bool deviceChanged)
@@ -243,6 +326,10 @@ namespace Crossing
                 voices[i].Gated = gates[i].isActiveAndEnabled && gates[i].Signal;
             stats.Observe(data.AsReadOnlySpan(), voices, listener.isActiveAndEnabled &&
                 !AudioListener.pause && listenerGate.Signal);
+            // Do not alter playback, listener state or simulation on audit
+            // failure. Return the verdict only when Watch finishes naturally.
+            if (stats.Trace && stats.Owners.Observe(voices, desk.mute, data.Length) is { } cut)
+                Debug.Log(FormattableString.Invariant($"Watch combatRetired generation={cut.Generation} seat={cut.Seat} index={stats.Pulls}"));
             if (stats.Failure != null) Finish();
         }
 

@@ -11,7 +11,7 @@ namespace Crossing
 {
     internal static class ScenarioCommand
     {
-        private const string Usage = @"Tools/scenario.sh verify MATCH [--movement-roster TOTAL]
+        private const string Usage = @"Tools/scenario.sh verify MATCH [--movement-roster TOTAL | --fresh-ai 1]
                   replay MATCH [--at T] [--applied N | --inputs N] [--case CASE]
                   replay MATCH --work-from T --seat ID [--at T] [--applied N | --inputs N] [--sample-forks N]
                   replay MATCH --why ACTOR --seat ID --field NAME [--change first|last]
@@ -32,6 +32,8 @@ namespace Crossing
 --movement-roster stages two or eight human seats for two worker round trips. Keep FILE.json beside FILE.
 Repeat --movement-roster TOTAL on verify to check every stride, queued turn, player command and reference.
 --active-roster is a private staged workload. It requires an admitted population, two or eight AI seats and positive ticks.
+Plain verify replays the recorded inputs. For a short --active-roster control use verify MATCH --fresh-ai 1
+to check its version 3 reference and run current controllers over the entire interval without changing either file.
 --crossfire 1 stages damaged Heavies among opposing patrols. It requires two or more ticks and verified automatic targeting.
 --shuttle 1 queues marches on staged worker lanes before AI takes over. At least one worker must complete a return within the order queue limit.
 --maneuvers 1 spreads ranks across the survey and orders founding workers to gather. It requires a queued worker return, harvest travel on every seat and AI-directed non-worker travel.
@@ -233,6 +235,14 @@ All artifacts are private. Exports require new files. Successful migrations and 
                         }
                         var bytes = Read(file);
                         int movement=command=="verify" ? a.Number("movement-roster",-1) : -1;
+                        if(command=="verify" && a.Flag("fresh-ai") is string fresh)
+                        {
+                            a.End();
+                            if(fresh!="1" || movement>=0)
+                                throw new ArgumentException("Use --fresh-ai 1 only on a staged AI roster.");
+                            Console.Write(VerifyFreshAI(bytes,Read(file+".json",Limit)));
+                            break;
+                        }
                         if(movement>=0)
                         {
                             a.End();
@@ -472,6 +482,25 @@ All artifacts are private. Exports require new files. Successful migrations and 
                 Console.WriteLine($"PASS {key} assertions including {name}. Original expectations retained.");
             }
             finally { foreach (var pair in previous) Environment.SetEnvironmentVariable(pair.Key, pair.Value); }
+        }
+
+        internal static string VerifyFreshAI(byte[] bytes,byte[] reference)
+        {
+            using var doc=System.Text.Json.JsonDocument.Parse(reference);
+            var row=doc.RootElement;
+            if(row.GetProperty("version").GetInt32()!=3 || row.GetProperty("sourceSha256").GetString()!=Hash(bytes).ToLowerInvariant())
+                throw new InvalidDataException("Expected this staged AI recording's version 3 reference.");
+            int ticks=row.GetProperty("activity").GetProperty("steps").GetInt32();
+            var workload=new RidgeWatchWorkload(bytes,row.GetProperty("active").GetInt32(),
+                row.GetProperty("seats").GetInt32(),ticks,out var replay);
+            string projection=Json(DuelChecks.WorkloadReference(workload,replay));
+            if(!reference.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(projection)))
+                throw new InvalidDataException("Recorded AI workload and reference differ.");
+            DuelChecks.CheckFreshRoster(workload,replay);
+            return Json(new { verification="fresh-ai", sourceSha256=workload.SourceSha256,
+                referenceSha256=Hash(reference).ToLowerInvariant(), canonicalHash=workload.CanonicalHash,
+                active=workload.Active, seats=workload.SeatCount, startTick=workload.StartTick, endTick=workload.EndTick,
+                applied=workload.InputCount, winner=workload.Winner, finalFingerprint=workload.FinalFingerprint });
         }
 
         private static string Output(Arguments args) => args.Flag("output") ?? throw new ArgumentException("Supply a new --output file.");

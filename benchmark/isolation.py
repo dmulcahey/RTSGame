@@ -694,9 +694,10 @@ def _slot(resource, wait, project, trial=None, experiment=None):
                         raise
                     needs_wait = overlap.wait_needed()
                     if pending is None:
-                        pending = overlap.with_traceback(None)
                         started = blocked
                         receipt['reason'] = str(overlap)
+                    # Keep the latest claims for revalidation without resetting the deadline.
+                    pending = overlap.with_traceback(None)
                 if needs_wait:
                     _same_project(project, job)
                     time.sleep(min(delay, _remaining(receipt, started, wait)))

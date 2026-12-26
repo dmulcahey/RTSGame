@@ -470,14 +470,21 @@ namespace Crossing
 
         public RecordedMatch Validate(RidgeWatch live,MatchRecording journal,out RidgeWatchActivity activity)
         {
-            Check(!live.Playback && live.SeatCount==SeatCount && live.Tick==EndTick &&
-                live.Applied==InputCount && live.Winner==Winner,"Wrong workload publication or input position.");
+            // The final state can agree even if a fresh controller now skips a
+            // refused command. Keep the recorded and live cursors distinct.
+            InvalidDataException Mismatch(string detail) => new InvalidDataException(
+                FormattableString.Invariant($"Staged {(Players==0 ? "fresh AI" : "human orders")} mismatch. Actual tick={live.Tick} inputs={live.Applied} winner={live.Winner} seats={live.SeatCount} playback={live.Playback}. Expected tick={EndTick} inputs={InputCount} winner={Winner} seats={SeatCount} playback=False. {detail}"));
+            if(live.Playback || live.SeatCount!=SeatCount || live.Tick!=EndTick ||
+                live.Applied!=InputCount || live.Winner!=Winner) throw Mismatch("Publication or input position.");
             var result=live.CaptureAfterBatch(journal);
             activity=live.WorkloadActivity;
-            Check(Activity.Same(activity),"Live actor activity differs from the reference.");
-            Check(live.WorkloadDamage==Damage,"Live combat damage differs from the reference.");
-            Check(result.FinalFingerprint==FinalFingerprint && result.WorkloadHash()==CanonicalHash,
-                "Live workload inputs or checkpoints differ from the reference.");
+            if(!Activity.Same(activity)) throw Mismatch($"Actor activity differs. Actor steps {activity.ActorTicks}, expected {Activity.ActorTicks}.");
+            if(live.WorkloadDamage!=Damage) throw Mismatch($"Damage {live.WorkloadDamage}, expected {Damage}.");
+            if(result.FinalFingerprint!=FinalFingerprint)
+                throw Mismatch($"Final state {result.FinalFingerprint}, expected {FinalFingerprint}.");
+            string canonical=result.WorkloadHash();
+            if(canonical!=CanonicalHash)
+                throw Mismatch($"Inputs or checkpoints {canonical}, expected {CanonicalHash}.");
             return result;
         }
 
