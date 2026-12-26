@@ -3,6 +3,10 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 
+// The standalone host builds the decoder with Core. Unity splits it
+// into Link. Keep ownership transfer internal to these two producers.
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Crossing.Link")]
+
 namespace Crossing
 {
     public enum Side : byte { Custodians, FarShore }
@@ -208,20 +212,42 @@ namespace Crossing
             data[i]=value;
         }
         internal bool Closed => closed;
-        // Only the projection writer can transfer its own fresh storage.
+#if CROSSING_CHECKS
+        [ThreadStatic] internal static long CopiedRows;
+#endif
+        // Projection and receive writers may transfer their own fresh storage.
         // Detached callers can retain their source arrays, so copy on close.
         internal void Close(bool owned)
         {
             if(closed) return;
-            if(!owned && data!=null && Length!=0) data=(T[])data.Clone();
+            if(!owned && data!=null && Length!=0)
+            {
+#if CROSSING_CHECKS
+                CopiedRows+=Length;
+#endif
+                data=(T[])data.Clone();
+            }
             closed=true;
         }
         internal ReadOnlySpan<T> Values => data ?? throw new InvalidOperationException("Not a flat report.");
         public T this[int i] { get => At(i); set => Set(i,value); }
 
+        internal static ReportRows<T> Snapshot(Queue<T> queue)
+        {
+#if CROSSING_CHECKS
+            CopiedRows+=queue.Count;
+#endif
+            ReportRows<T> rows=queue.ToArray();
+            rows.Close(true);
+            return rows;
+        }
+
         public T[] ToArray()
         {
             if(Length==0) return Array.Empty<T>();
+#if CROSSING_CHECKS
+            CopiedRows+=Length;
+#endif
             var copy=new T[Length];
             for(int i=0;i<Length;i++) copy[i]=At(i);
             return copy;
@@ -298,11 +324,11 @@ namespace Crossing
             if(published) throw new InvalidOperationException("A published contact is read-only.");
         }
 
-        internal void Close()
+        internal void Close(bool ownsInspection=false)
         {
             if(published) return;
-            storedJobs.Close(projected);
-            facts?.Orders.Close(projected);
+            storedJobs.Close(projected || ownsInspection);
+            facts?.Orders.Close(projected || ownsInspection);
             body.Frozen=true;
             published=true;
         }
@@ -1012,9 +1038,9 @@ namespace Crossing
         }
 #endif
 
-        internal DuelView PublishDetached()
+        internal DuelView PublishDetached(bool ownsInspection=false)
         {
-            foreach(var row in Contacts) row.Close();
+            foreach(var row in Contacts) row.Close(ownsInspection);
             Publish(contacts);
             return this;
         }
@@ -1451,7 +1477,7 @@ namespace Crossing
         public DuelView WithEvents(ReportRows<BattleEvent> events,int? effectsThrough=null)
         {
             var copy=(DuelView)MemberwiseClone();
-            if(published && events!=Events)
+            if(published && !events.Closed)
             {
                 events=events.ToArray();
                 events.Close(true);

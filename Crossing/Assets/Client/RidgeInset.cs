@@ -1,4 +1,5 @@
 #nullable enable
+using System.Collections.Generic;
 using UnityEngine;
 using static Crossing.FieldHud;
 using static Crossing.RidgeLayout;
@@ -10,6 +11,7 @@ namespace Crossing
         // Only the public land plan and the roads to ALL legal aprons go in
         // the texture. Contacts, deposits and passage reports are drawn from
         // the current seat packet. Never paint a private choice into the cache.
+        private readonly InsetMarks insetMarks=new();
         private Texture2D? insetLand;
         private int insetCode;
         private ulong insetCleared;
@@ -180,13 +182,151 @@ namespace Crossing
             return new Rect(ui.W-w-FieldMargin,top,w,height+42);
         }
 
+        private static Rect InsetArm(Vector2 p,float size,bool vertical) => vertical ?
+            new Rect(p.x-1,p.y-size*.5f,2,size) : new Rect(p.x-size*.5f,p.y-1,size,2);
+
         private void InsetTeam(Vector2 point,bool own,float size,Color? tint=null)
         {
             if (own) ui.Fill(Center(point,size),tint??Mint);
             else
             {
-                ui.Fill(new Rect(point.x-size*.5f,point.y-1,size,2),Coral);
-                ui.Fill(new Rect(point.x-1,point.y-size*.5f,2,size),Coral);
+                ui.Fill(InsetArm(point,size,false),Coral);
+                ui.Fill(InsetArm(point,size,true),Coral);
+            }
+        }
+
+        // The survey above never owns private pixels. Compile the dots in
+        // reverse painter order so only a later, opaque ink rectangle can
+        // hide a dot. Keep every bearing and selection in its original slot.
+        internal sealed class InsetMarks
+        {
+            internal readonly RidgeHudRows Rows=new();
+            internal readonly List<(int Row,Vector2 Point,float Size,bool Selected,bool Paint)> Marks=new();
+            private readonly HashSet<int> selection=new();
+            private Rect area, pixels;
+            private float scale;
+            private bool ready, large, opaque;
+            private ulong[] covered=System.Array.Empty<ulong>();
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            internal int Projected { get; private set; }
+#endif
+            internal void Clear()
+            {
+                Rows.Clear();
+                selection.Clear();
+                System.Array.Clear(covered,0,covered.Length);
+                Invalidate();
+            }
+
+            private void Invalidate()
+            {
+                Marks.Clear();
+                ready=false;
+            }
+
+            // Forward Watch reads may arrive between repaints. Retire the
+            // previous viewer immediately on a seek, lost grant or new session.
+            internal void Transition(DuelView? prior,DuelView next,bool cut)
+            {
+                if(cut || prior==null || !prior.IsPublished || !next.IsPublished ||
+                    !RidgeSelection.SameSession(prior,next)) Clear();
+            }
+
+            // Share the exact selection check with command totals. A changed
+            // order within the set has no effect on report-ordered painting.
+            internal bool Observe(DuelView view,HashSet<int> selected)
+            {
+                if(Rows.Report is { } prior) Transition(prior,view,false);
+                if(Rows.Read(view)) Invalidate();
+                if(!view.Player(view.Seat)) { selection.Clear(); return true; }
+                if(selection.SetEquals(selected)) return false;
+                selection.Clear();
+                foreach(int id in selected) selection.Add(id);
+                Invalidate();
+                return true;
+            }
+
+            // Integer pixel extents from FieldHud.Actual. Keep edge marks
+            // outside the scratch rectangle and use no fixed display limit.
+            private bool Visible(Rect ink)
+            {
+                if(ink.x<pixels.x || ink.xMax>pixels.xMax || ink.y<pixels.y || ink.yMax>pixels.yMax) return true;
+                int start=(int)(ink.x-pixels.x), end=start+(int)ink.width;
+                int row=(int)(ink.y-pixels.y), bottom=row+(int)ink.height;
+                int stride=((int)pixels.width+63)/64;
+                bool visible=false;
+                for(int x=start;x<end;)
+                {
+                    int width=System.Math.Min(64-(x&63),end-x);
+                    ulong mask=(ulong.MaxValue>>(64-width))<<(x&63);
+                    for(int y=row;y<bottom;y++)
+                    {
+                        ref ulong word=ref covered[y*stride+(x>>6)];
+                        visible|=(word&mask)!=mask;
+                        word|=mask;
+                    }
+                    x+=width;
+                }
+                return visible;
+            }
+
+            // Rounding the origin and ceiling the width at fractional scale
+            // can move one arm a pixel beyond the ink. Never elide that pixel.
+            private static bool Contains(Rect outer,Rect inner) =>
+                outer.x<=inner.x && outer.y<=inner.y && outer.xMax>=inner.xMax && outer.yMax>=inner.yMax;
+
+            internal void Prepare(DuelView view,FieldHud hud,Rect box,float zoom,bool enlarged,bool solid)
+            {
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                Projected=0;
+#endif
+                if(ready && ReferenceEquals(Rows.Report,view) && box.Equals(area) && zoom==scale &&
+                    enlarged==large && opaque==solid) return;
+                Invalidate();
+                if(!view.Player(view.Seat) || view.IsPublished && !ReferenceEquals(Rows.Report,view))
+                { Clear(); return; }
+                area=box;
+                scale=zoom;
+                large=enlarged;
+                opaque=solid;
+                pixels=hud.Actual(box);
+                if(solid)
+                {
+                    int words=checked((((int)pixels.width+63)/64)*(int)pixels.height);
+                    if(covered.Length<words) covered=new ulong[words];
+                    else System.Array.Clear(covered,0,words);
+                }
+                var map=view.Layout;
+                for(int layer=0;layer<2;layer++)
+                {
+                    bool own=layer!=0;
+                    var rows=Rows.Layer(own);
+                    for(int j=rows.Count-1;j>=0;j--)
+                    {
+                        int i=rows[j];
+                        var actor=view.Units[i];
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                        Projected++;
+#endif
+                        var position=map.WorldScale && actor.Kind==Hull.Dock ?
+                            RidgeFleetView.FootprintCentre(map,actor) : (actor.X,actor.Y);
+                        var at=InsetPoint(map,box,position.X,position.Y);
+                        bool mobile=RidgeStats.Mobile(actor.Kind);
+                        float size=mobile ? (large ? 4 : 3) : (large ? 8 : 6);
+                        if(!own) size+=3;
+                        bool selected=selection.Contains(actor.Id);
+                        var ink=hud.Actual(Center(at,size+1));
+                        bool paint=!solid || Visible(ink);
+                        if(!paint)
+                            paint=view.Hostile(actor.Seat) ?
+                                !Contains(ink,hud.Actual(InsetArm(at,size,false))) ||
+                                !Contains(ink,hud.Actual(InsetArm(at,size,true))) :
+                                !Contains(ink,hud.Actual(Center(at,size)));
+                        if(paint || selected || map.WorldScale && !mobile)
+                            Marks.Add((i,at,size,selected,paint));
+                    }
+                }
+                ready=ReferenceEquals(Rows.Report,view);
             }
         }
 
@@ -291,6 +431,7 @@ namespace Crossing
 
         private string? DrawInset(DuelView v)
         {
+            if(!v.Player(v.Seat)) { insetMarks.Clear(); return null; }
             var map = v.Layout;
             CacheSurvey(map);
             var frame = InsetFrame(map);
@@ -411,21 +552,19 @@ namespace Crossing
                 if(!v.Observed(i)) tint=Color.Lerp(Quiet,tint,.3f);
                 InsetOre(at,IsRare(site.Type),large ? 7 : 5,tint,v.Observed(i));
             }
-            // Opposing contacts remain legible over a crowded friendly column.
-            for (int layer=0;layer<2;layer++)
-            foreach (var actor in v.Contacts)
+            // Bearings follow presentation motion, even while every map
+            // position stays fixed. Paint in the original local-then-other order.
+            insetMarks.Prepare(v,ui,box,Scale,large,GUI.enabled && GUI.matrix.Equals(Matrix4x4.identity));
+            for(int i=insetMarks.Marks.Count-1;i>=0;i--)
             {
-                bool own = actor.Seat==v.Seat;
-                if (own!=(layer==0) || actor.Health<=0) continue;
-                var position=map.WorldScale && actor.Kind==Hull.Dock ?
-                    RidgeFleetView.FootprintCentre(map,actor) : (actor.X,actor.Y);
-                var at = InsetPoint(map,box,position.X,position.Y);
-                float size = RidgeStats.Mobile(actor.Kind) ? (large ? 4 : 3) : (large ? 8 : 6);
-                if (!own) size+=3;
-                if(map.WorldScale) InsetBearing(v,box,actor,at,!v.Hostile(actor.Seat),RidgeSelection.CanSelect(v,actor) && selected.Contains(actor.Id));
-                if (own && selected.Contains(actor.Id)) ui.Edge(Center(at,size+4),White);
+                var (rowIndex,at,size,chosen,paint)=insetMarks.Marks[i];
+                var actor=v.Units[rowIndex];
+                bool friendly=!v.Hostile(actor.Seat);
+                if(map.WorldScale) InsetBearing(v,box,actor,at,friendly,chosen && RidgeSelection.CanSelect(v,actor));
+                if(chosen && actor.Seat==v.Seat) ui.Edge(Center(at,size+4),White);
+                if(!paint) continue;
                 ui.Fill(Center(at,size+1),Ink);
-                InsetTeam(at,!v.Hostile(actor.Seat),size,ReportTint(v,actor.Seat));
+                InsetTeam(at,friendly,size,ReportTint(v,actor.Seat));
             }
             // White corner marks locate the camera's aim even on steep grades.
             var centre = ridge!.CameraPath.SurveyCentre;

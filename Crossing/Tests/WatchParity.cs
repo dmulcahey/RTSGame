@@ -11,6 +11,7 @@ namespace Crossing
         internal static void WatchParity()
         {
             OverviewChecks();
+            HudRowsChecks();
             OrdinaryRecording();
             foreach (Side west in new[] { Side.FarShore, Side.Custodians })
             {
@@ -104,15 +105,17 @@ namespace Crossing
             var first=Overview(map,site,rival,idle,queue,builder);
             var next=Overview(map,site,rival,idle,queue);
             var order=new System.Collections.Generic.List<int>();
-            first.SelectedRows(new System.Collections.Generic.HashSet<int> { 4,7,42,2,9 },order);
+            var picked=first.SelectedRows(new System.Collections.Generic.HashSet<int> { 4,7,42,2,9 },order);
             Require(first.HasBuilder(site) && !first.HasBuilder(site.Pad) && first.Unstaffed==null &&
                 first.BuildingDepot && first.Workers==2 && first.Idle==1 && first.Roster.Queued==1 &&
                 first.TrainingScout && first.QueuedAlloy==12 && first.QueuedRare==3 && first.Blocked==queue &&
                 first.Home==queue && first.PreferredWorker==idle.Id && first.Waiting && first.Waits==1 &&
-                first.Warning==queue && order.SequenceEqual(new[] {0,3,4}),
+                first.Warning==queue && order.SequenceEqual(new[] {0,3,4}) && picked.Count==3 &&
+                picked.Allied==0 && picked.Follow==site,
                 "Builder after its site, live jobs or selected report order changed.");
-            first.SelectedRows(new System.Collections.Generic.HashSet<int> { 4,42 },order);
-            Require(order.SequenceEqual(new[] {0,4}),"Sparse selection lost authorized report order.");
+            picked=first.SelectedRows(new System.Collections.Generic.HashSet<int> { 4,42 },order);
+            Require(order.SequenceEqual(new[] {0,4}) && picked.Count==2 && picked.Follow==site,
+                "Sparse selection lost authorized report order.");
             Require(!next.HasBuilder(site) && next.Unstaffed==site && next.PausedDepot==site.Id &&
                 !next.BuildingDepot && first.HasBuilder(site),"Same-tick cut reused a rival or removed builder.");
             var dead=new Contact { Id=5,Kind=Hull.Worker,State=Work.Build,Pad=3,Health=0,FoundationId=42 };
@@ -120,6 +123,73 @@ namespace Crossing
             Require(!Overview(map,dead,site).HasBuilder(site) && pads.HasBuilder(site.Pad) &&
                 pads.HasBuilder(site) && pads.Building(site.Pad)==site && !pads.HasBuilder(site.Pad+1),
                 "Changed fixed-pad or free-placement casualty semantics.");
+        }
+
+        // Synthetic viewer cuts exercise the HUD's independent reduction,
+        // including partial publication and mutable negative controls. Compare
+        // with a cold ordered filter, never the cached rows themselves.
+        private static void HudRowsChecks()
+        {
+            var groups=new RidgeHudRows();
+            var roster=RidgeRoster.Pair(Side.Custodians,Side.FarShore,false);
+            DuelView Publish(DuelView.ContactRows rows,int seat=0,bool audience=false)
+            {
+                var view=new DuelView { Seat=seat,PublicAudience=audience }.WithRoster(roster);
+                view.Publish(rows);
+                return view;
+            }
+            void Check(DuelView view,bool dirty,int visits=-1)
+            {
+                bool changed=groups.Read(view);
+                Require(changed==dirty && (visits<0 || groups.Visits==visits),
+                    $"HUD invalidation expected dirty={dirty} visits={visits}, observed dirty={changed} visits={groups.Visits}");
+                var all=Enumerable.Range(0,view.Units.Length);
+                Require(groups.Structures.SequenceEqual(all.Where(i=>!RidgeStats.Mobile(view.Units[i].Kind))) &&
+                    groups.Layer(true).SequenceEqual(all.Where(i=>view.Units[i].Seat==view.Seat && view.Units[i].Health>0)) &&
+                    groups.Layer(false).SequenceEqual(all.Where(i=>view.Units[i].Seat!=view.Seat && view.Units[i].Health>0)),
+                    "HUD lost report order, retained a casualty or mixed seats");
+            }
+            var entries=new[]
+            {
+                new Contact { Id=7,Seat=1,Kind=Hull.Worker,Health=1 },
+                new Contact { Id=9,Kind=Hull.Dock,Health=2 },
+                new Contact { Id=2,Seat=1,Kind=Hull.Depot,Health=0 },
+                new Contact { Id=4,Kind=Hull.Worker,Health=1 }
+            };
+            var initial=Publish(new DuelView.ContactRows(null,entries,entries.Length,0));
+            Check(initial,true,entries.Length);
+            Check(initial,false,0);
+            Check(initial.WithEvents(Array.Empty<BattleEvent>()),false,0);
+            DuelView Edit(DuelView prior,int hp,int heading,Hull kind=Hull.Dock) =>
+                Publish(new DuelView.ContactRows(prior.Units,
+                    new[] { new Contact { Id=9,Kind=kind,Health=hp,Heading=heading } },
+                    entries.Length,0,new[] { 1 },1));
+            var damaged=Edit(initial,1,0);
+            Check(damaged,false,1);
+            var turned=Edit(damaged,1,1);
+            Check(turned,true,1);
+            var removed=Edit(turned,0,1);
+            Check(removed,true);
+            Check(Edit(removed,1,0,Hull.Worker),true);
+            Check(turned,true,entries.Length); // rewind without a linked basis
+            Check(Publish(turned.Units,1),true);
+            Check(Publish(turned.Units,0,true),true);
+            Check(Publish(turned.Units),true);
+            var draft=new DuelView { Units=new[] { entries[3] } }.WithRoster(roster);
+            Check(draft,true,1);
+            draft.Units=Array.Empty<Contact>();
+            Check(draft,true,0);
+            Check(initial,true,entries.Length);
+            // Explicit invalid control after binding a complete directory.
+            draft.Seat=roster.Count;
+            draft.Units=entries;
+            Require(groups.Read(draft) && groups.Report==null &&
+                groups.Structures.Count+groups.Layer(true).Count+groups.Layer(false).Count==0,
+                "Missing viewer retained private HUD rows");
+            Check(initial,true,entries.Length);
+            groups.Clear();
+            Require(groups.Report==null && groups.Structures.Count+groups.Layer(true).Count+groups.Layer(false).Count==0,
+                "Revoked HUD retained contacts");
         }
 
         private static void OrdinaryRecording()

@@ -187,7 +187,7 @@ namespace Crossing
         {
             flight.Reset();
             ridge!.Survey.Forget();
-            ReadWatch();
+            ReadWatch(cut:true);
             ridge.CutView(view!.EventSerial,true);
             selected.Clear();
             painted=Sheet.None;

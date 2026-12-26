@@ -154,6 +154,7 @@ namespace Crossing
         internal ReportHistory(ReportPolicy? policy = null) =>
             entries = new (long, ReportImage?, int)[(policy ?? ReportPolicy.Standard).Depth];
         private int retained;
+        internal int RetainedBytes => retained;
         // Released receiver arrays stay private to this connection. Keep a
         // bounded set of exact sizes so alternating shapes do not repeatedly
         // discard the only useful spare. They share the history byte ceiling.
@@ -282,6 +283,7 @@ namespace Crossing
 
         // A late acknowledgement cannot revive a pre-revocation baseline.
         internal void Revoke() => history.Clear();
+        internal int RetainedBytes => history.RetainedBytes;
 
         private readonly MemoryStream patch = new MemoryStream();
         private const int Range = sizeof(int) + sizeof(ushort);

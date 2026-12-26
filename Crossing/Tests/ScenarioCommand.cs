@@ -27,10 +27,11 @@ namespace Crossing
                   local-settings [--file PATH] [--batch 1]
                   record --output FILE [--seed N] [--ticks N] [--starts N] [--rules FILE] [--solo 1]
                   record --output FILE [--seed N] [--ticks N] [--starts N] --stage-unit KEY[,NEIGHBOUR]
-                  record --output FILE --active-roster TOTAL --participants N --ticks N [--crossfire 1 | --shuttle 1]
+                  record --output FILE --active-roster TOTAL --participants N --ticks N [--crossfire 1 | --shuttle 1 | --maneuvers 1]
 --active-roster is a private staged workload. It requires an admitted population, two or eight AI seats and positive ticks.
 --crossfire 1 stages damaged Heavies among opposing patrols. It requires two or more ticks and verified automatic targeting.
 --shuttle 1 queues marches on staged worker lanes before AI takes over. At least one worker must complete a return within the order queue limit.
+--maneuvers 1 spreads ranks across the survey and orders founding workers to gather. It requires a queued worker return, harvest travel on every seat and AI-directed non-worker travel.
 The staged recording includes FILE.json with the opening, actor activity, final state, AI inputs, Full observation and private packet hashes.
 rules lists the selected preset's fields as JSON. --key filters by exact name. --output writes the full editable preset.
 Scripts follow recorded inputs by default. An order or ai selection starts a branch. Use migrate for older scripts.
@@ -147,11 +148,12 @@ All artifacts are private. Exports require new files. Successful migrations and 
                             int participants = a.Number("participants", -1), steps = a.Number("ticks", -1, 1_000_000);
                             bool crossfire = a.Number("crossfire", 0, 1) == 1;
                             bool shuttle = a.Number("shuttle", 0, 1) == 1;
+                            bool maneuvers = a.Number("maneuvers", 0, 1) == 1;
                             a.End();
                             string reference=destination+".json";
                             if(File.Exists(reference) || Directory.Exists(reference))
                                 throw new IOException("Supply a new workload reference path.");
-                            var match=DuelChecks.ActiveRoster(active,participants,steps,crossfire,shuttle);
+                            var match=DuelChecks.ActiveRoster(active,participants,steps,crossfire,shuttle,maneuvers);
                             var bytes=match.Encode();
                             var workload=new RidgeWatchWorkload(bytes,active,participants,steps,out var end);
                             var evidence=DuelChecks.WorkloadReference(workload,end);

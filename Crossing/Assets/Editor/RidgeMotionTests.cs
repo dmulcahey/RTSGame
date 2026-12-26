@@ -23,7 +23,9 @@ namespace Crossing.Editor
             HeldFramesDistinguishReplacementsLateReadersAndRewinds();
             PicksUseTheDisplayedWalkerAndRampOverride();
             InputUsesOnlyTheSubmittedFrame();
+            DensePicksPreserveDepthOrderAndRevocation();
             SelectionAndGroupsRetireWithTheirIdentity();
+            KeyboardGroupsRespectDelegationAndCarriers();
             ReassignedAndRevealedWalkersLoseTheirStride(1,Hull.Worker,0,false);
             ReassignedAndRevealedWalkersLoseTheirStride(0,Hull.Scout,0,false);
             ReassignedAndRevealedWalkersLoseTheirStride(0,Hull.Worker,(long)int.MaxValue+1,false);
@@ -128,6 +130,37 @@ namespace Crossing.Editor
             Check(RidgeSelection.Reconcile(first,aboard,selected,groups) && selected.Count==0 && groups[1].Contains(1) &&
                 RidgeSelection.Reconcile(aboard,Report(Tick+2,Actor()),selected,groups) && groups[1].Contains(1),
                 "Boarding or landing retired the owner's saved crew.");
+        }
+
+        private static void KeyboardGroupsRespectDelegationAndCarriers()
+        {
+            var roster=new RidgeRoster(
+                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,0,sight:2,control:2),
+                new RidgeParticipant(1,0,Side.Custodians,RidgeController.Human,1),
+                new RidgeParticipant(2,1,Side.Custodians,RidgeController.Human,1));
+            var view=Report(Tick,Actor(),Actor(seat:1,id:2),Actor(seat:2,id:3),
+                Actor(id:4,kind:Hull.Ferry),Actor(id:5,kind:Hull.Ferry,seat:1)).WithRoster(roster);
+            // Deliberately include a bogus allied resident. A delegated
+            // carrier cannot grant access to its owner's private roster.
+            view.Residents=new[] {new Resident { Id=6,Host=4,Health=1,Kind=Hull.Worker },
+                new Resident { Id=7,Host=5,Health=1,Kind=Hull.Worker }};
+            var ids=new HashSet<int>{1,2,3,6,7,8};
+            var selected=new HashSet<int>{4};
+            var hosts=new HashSet<int>();
+            var counts=RidgeSelection.Recall(view,ids,selected,hosts,false,false);
+            Check(ids.SetEquals(new[]{1,2,6}) && selected.SetEquals(new[]{1,2}) &&
+                counts==(1,1) && hosts.SetEquals(new[]{4}),"Group lost a delegated contact or exposed a resident.");
+            hosts.Clear();
+            RidgeSelection.Recall(view,ids,selected,hosts,true,true);
+            Check(selected.SetEquals(new[]{1,2,4}),"Shift and Alt recall replaced the formation.");
+            var revoked=view.WithEvents(Array.Empty<BattleEvent>());
+            revoked.ControlMask=1;
+            hosts.Clear();
+            RidgeSelection.Recall(revoked,ids,selected,hosts,false,false);
+            Check(selected.SetEquals(new[]{1}) && !ids.Contains(2),"Group retained a revoked contact.");
+            var groups=new Dictionary<int,HashSet<int>>{{1,ids}};
+            Check(!RidgeSelection.Reconcile(view,revoked,selected,groups) && groups.Count==0 && selected.Count==0,
+                "A grant change retained a private group.");
         }
 
         private static RidgeField PickField(Camera lens,RidgeMotion motion,ValleyScene valley,RidgeCompany company)
@@ -327,6 +360,81 @@ namespace Crossing.Editor
                 field.RevokeInput();
                 Check(!field.AcceptsInput(next,edge,4) && !field.SubmitInput(lens,4,4) && Pick(next)==-1,
                     "An explicit cut kept the last pick.");
+            }
+            finally { Object.DestroyImmediate(owner); }
+        }
+
+        // Stage overlapping silhouettes to make both ties and click-through
+        // observable. Use the real company projection, then move the camera
+        // and swap the front ID before dispatching the old input.
+        private static void DensePicksPreserveDepthOrderAndRevocation()
+        {
+            var owner=new GameObject("Projected candidate bins");
+            try
+            {
+                var motion=new RidgeMotion();
+                var valley=Empty<ValleyScene>();
+                var lens=owner.AddComponent<Camera>();
+                using var company=new RidgeCompany((draw,mesh,n)=>{});
+                var field=PickField(lens,motion,valley,company);
+                int count=RidgeSelection.History.IndexFrom(lens);
+                var actors=new Contact[count];
+                actors[0]=Actor(id:2);
+                actors[1]=Actor(id:1);
+                actors[2]=Actor(7000,id:3);
+                actors[3]=Actor(7000,id:4);
+                actors[3].Y+=1000;
+                for(int i=4;i<count;i++) actors[i]=Actor(i%2==0 ? -14000 : 14000,id:i+1);
+                var first=Report(Tick,actors);
+                motion.Advance(first,valley,0,0,true);
+                var pose=motion[1];
+                lens.transform.position=pose.Position-Vector3.forward*40;
+                Project(field,motion);
+                field.PrepareInput(1);
+                OutputPass(field,1);
+                Check(field.SubmitInput(lens,1,1),"No dense submission.");
+                var session=field.InputSession;
+                var surface=field.Surface;
+                Vector2 Pixel(int id) => lens.WorldToScreenPoint(motion[id].Position+Vector3.up*motion[id].Height);
+                var point=Pixel(2);
+                var front=Pixel(4);
+                Check(RidgeSelection.Pick(field,first,point)==2 && RidgeSelection.Pick(field,first,front)==4,
+                    "Projected candidates reversed an equal-depth tie or selected the rear walker.");
+                var picks=field.PickRows(first)!;
+                var local=picks.Candidates(first,point,point);
+                Check(local!=null && local.Count>=2 && local.Count<picks.Bodies.Count && local[0]==0 && local[1]==1,
+                    "Dense picks failed to restrict refinement to nearby projected candidates.");
+                var selected=new HashSet<int>();
+                var delta=Vector2.one*6;
+                var box=picks.Candidates(first,point-delta,point+delta);
+                Check(box!=null && box.Count==2 && box[0]==0 && box[1]==1,
+                    "Box crossing a bin edge repeated a candidate or changed its priority.");
+                RidgeSelection.Apply(field,first,point-delta,point+delta,false,selected);
+                Check(selected.SetEquals(new[]{1,2}),"Box drag lost a coincident unit.");
+                var next=Report(Tick+1,Actor(id:1),Actor(id:2,sighting:1),Actor(7000,id:3),Actor(id:4));
+                var edge=new RidgeInputAcquisition.Edge(1,1.5,point,lens.targetDisplay,1,
+                    RidgeInputAcquisition.Button.None,RidgeInputAcquisition.Button.Left,
+                    RidgeInputAcquisition.Chord.None,field.SubmittedSequence);
+                Check(ReferenceEquals(field.RetireInput(next),picks),"Retirement repeated the projected snapshot.");
+                var label=new Rect(10,20,16,12);
+                var empty=new List<(Rect,int)>();
+                picks.SaveLabels(2,180,new List<(Rect,int)>{(label,1)},empty,empty);
+                Check(picks.LabelAt(new Vector2(36,308))?.Id==1 && picks.LabelAt(label.center)==null,
+                    "Saved keyboard marker ignored display scale or the Y origin.");
+                motion.Advance(next,valley,0,0,true);
+                lens.transform.position+=Vector3.right*3;
+                Project(field,motion);
+                field.PrepareInput(2);
+                OutputPass(field,2);
+                Check(field.SubmitInput(lens,2,2) && session==field.InputSession && surface.Matches(lens) &&
+                    field.BeginInput(next,edge,2),"An ordinary pan cancelled the previous display interval.");
+                Check(RidgeSelection.TargetAt(field,next,point).What==RidgeSelection.Subject.Lost &&
+                    RidgeSelection.Pick(field,next,front)==4,"A replaced front slot clicked through or an old pick moved.");
+                field.EndInput();
+                field.RevokeInput();
+                Check(session!=field.InputSession && surface.Matches(lens) && picks.Bodies.Count==0 &&
+                    picks.LabelAt(new Vector2(36,308))==null && !field.BeginInput(next,edge,2),
+                    "A same-size camera cut kept a drag, pick or private marker.");
             }
             finally { Object.DestroyImmediate(owner); }
         }

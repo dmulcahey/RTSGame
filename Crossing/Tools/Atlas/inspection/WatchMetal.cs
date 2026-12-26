@@ -18,6 +18,204 @@ namespace Crossing
 
     internal sealed partial class DuelDesk
     {
+        // Functional held replay only. The compute verifier still checks every
+        // generated bin. These controls instead remove one family's consumer
+        // and read back the actual lens targets and URP main-light shadow maps.
+        private sealed class WalkerPasses : ScriptableRenderPass, RidgeCompany.IWalkerPasses, IDisposable
+        {
+            [Serializable] private sealed class Surface
+            {
+                public string status="missing", format="", sha="";
+                public int width, height;
+            }
+            [Serializable] private sealed class Row
+            {
+                public string shot="", plan="", family="", sweeps="", poses="";
+                public int frame, omit;
+                public ulong session, sequence;
+                public string[] cameras=new string[2], transforms=new string[2];
+                public int[] generated=new int[4], submitted=new int[4];
+                public Surface[] images={new(),new(),new(),new()};
+                public long witnesses, verified, markers, pending;
+            }
+            private sealed class Copy
+            {
+                internal WalkerPasses owner=null!;
+                internal int lens;
+                internal TextureHandle depth;
+            }
+            private readonly string directory,shot,plan;
+            private readonly RidgeCompany.MeshFamily family;
+            private readonly Camera?[] lenses=new Camera?[2];
+            private readonly RenderTexture?[] shadows=new RenderTexture?[2];
+            private GraphicsBuffer.IndirectDrawIndexedArgs[] args=Array.Empty<GraphicsBuffer.IndirectDrawIndexedArgs>();
+            private readonly CopyDepthPass? depth;
+            private RidgeCompany.MetalDiagnostics before;
+            private Row row=null!;
+            private bool armed;
+
+            internal WalkerPasses(string folder,string shot,string plan)
+            {
+                this.shot=shot;
+                this.plan=plan;
+                var requested=Environment.GetEnvironmentVariable("CROSSING_WATCH_WALKER_FAMILY");
+                if (!Enum.TryParse(requested,out family) || family.ToString()!=requested ||
+                    family<=RidgeCompany.MeshFamily.None || family>=RidgeCompany.MeshFamily.Count)
+                    throw new InvalidDataException("Unknown walker family.");
+                directory=Directory.CreateDirectory(Path.Combine(folder,"walker-passes")).FullName;
+                renderPassEvent=RenderPassEvent.AfterRendering;
+                if (GraphicsSettings.TryGetRenderPipelineSettings<UniversalRendererResources>(out var resources) &&
+                    resources.copyDepthPS && SystemInfo.IsFormatSupported(GraphicsFormat.R32_SFloat,GraphicsFormatUsage.Render))
+                    depth=new CopyDepthPass(renderPassEvent,resources.copyDepthPS);
+                RenderPipelineManager.beginCameraRendering+=CameraBegin;
+            }
+
+            internal void Begin(int omit,RidgeCompany.MetalDiagnostics current)
+            {
+                before=current;
+                row=new Row { shot=shot,plan=plan,family=family.ToString(),frame=Time.frameCount,omit=omit };
+            }
+
+            public void Bind(Camera primary,Camera? river,ReadOnlySpan<byte> sweeps,ReadOnlySpan<byte> poses)
+            {
+                if (armed || !river || primary==river) throw new InvalidDataException("Missing distinct walker lenses.");
+                lenses[0]=primary;
+                lenses[1]=river;
+                row.sweeps=WatchDigest(sweeps.ToArray());
+                row.poses=WatchDigest(poses.ToArray());
+                armed=true;
+            }
+
+            public bool Include(RidgeCompany.MeshFamily body,bool reflection,GraphicsBuffer buffer,
+                                int first,int bin,int bins,ref RenderParams draw)
+            {
+                if (body!=family) return true;
+                int lens=reflection ? 1 : 0;
+                if (!armed || draw.camera!=lenses[lens]) throw new InvalidDataException("Changed walker lens.");
+                // All LOD and caster commands for this lens have been
+                // generated together. Read the exact interval only once.
+                if (bin==0)
+                {
+                    if (args.Length!=bins) args=new GraphicsBuffer.IndirectDrawIndexedArgs[bins];
+                    buffer.GetData(args,0,first,bins);
+                }
+                int count=checked((int)args[bin].instanceCount);
+                bool color=draw.shadowCastingMode!=ShadowCastingMode.ShadowsOnly;
+                bool cast=draw.shadowCastingMode!=ShadowCastingMode.Off;
+                if (color) row.generated[lens]+=count;
+                if (cast) row.generated[lens+2]+=count;
+                // On contributes to both passes. Keep the unaltered pass
+                // even when the omitted pass shared the same draw command.
+                if (row.omit==lens) color=false;
+                if (row.omit==lens+2) cast=false;
+                if (!color && !cast) return false;
+                if (color) row.submitted[lens]+=count;
+                if (cast) row.submitted[lens+2]+=count;
+                draw.shadowCastingMode=!color ? ShadowCastingMode.ShadowsOnly :
+                    cast ? ShadowCastingMode.On : ShadowCastingMode.Off;
+                return true;
+            }
+
+            private void CameraBegin(ScriptableRenderContext _,Camera camera)
+            {
+                if (!armed || Array.IndexOf(lenses,camera)<0) return;
+                camera.GetUniversalAdditionalCameraData().scriptableRenderer.EnqueuePass(this);
+            }
+
+            public override void RecordRenderGraph(RenderGraph graph,ContextContainer frame)
+            {
+                int i=Array.IndexOf(lenses,frame.Get<UniversalCameraData>().camera);
+                if (!armed || i<0 || row.cameras[i]!=null) throw new InvalidDataException("Wrong walker render graph.");
+                var camera=lenses[i]!;
+                row.cameras[i]=camera.GetEntityId().ToString();
+                var matrices=new[]{camera.worldToCameraMatrix,camera.projectionMatrix};
+                row.transforms[i]=WatchDigest(MemoryMarshal.AsBytes(matrices.AsSpan()).ToArray());
+                var image=row.images[i+2];
+                var source=frame.Get<UniversalResourceData>().mainShadowsTexture;
+                if (!source.IsValid()) return;
+                var desc=source.GetDescriptor(graph);
+                if (desc.width<=1 || desc.height<=1) { image.status="empty"; return; }
+                if (depth==null) { image.status="copy-unavailable"; return; }
+                image.status="queued";
+                var copy=graph.CreateTexture(new TextureDesc(desc.width,desc.height)
+                    { name="Walker shadow depth",format=GraphicsFormat.R32_SFloat });
+                depth.Render(graph,frame,copy,source,false,"Walker shadow copy");
+                using var builder=graph.AddUnsafePass<Copy>("Walker shadow witness",out var pass);
+                pass.owner=this;
+                pass.lens=i;
+                pass.depth=copy;
+                builder.UseTexture(copy);
+                builder.AllowPassCulling(false);
+                builder.AllowGlobalStateModification(true);
+                builder.SetRenderFunc(static (Copy d,UnsafeGraphContext context) =>
+                    d.owner.Preserve(CommandBufferHelpers.GetNativeCommandBuffer(context.cmd),d.lens,d.depth));
+            }
+
+            private void Preserve(CommandBuffer cmd,int i,Texture source)
+            {
+                var target=shadows[i]??=new RenderTexture(source.width,source.height,0,GraphicsFormat.R32_SFloat);
+                if (target.width!=source.width || target.height!=source.height ||
+                    !target.IsCreated() && !target.Create()) throw new InvalidDataException("Walker shadow target changed.");
+                cmd.CopyTexture(source,0,0,target,0,0);
+                row.images[i+2].status="copied";
+            }
+
+            private void Read(Surface image,RenderTexture target)
+            {
+                image.width=target.width;
+                image.height=target.height;
+                image.format=target.graphicsFormat.ToString();
+                if (!SystemInfo.IsFormatSupported(target.graphicsFormat,GraphicsFormatUsage.ReadPixels))
+                { image.status="format-readback-unsupported"; return; }
+                var request=AsyncGPUReadback.Request(target,0);
+                request.WaitForCompletion();
+                if (!request.done || request.hasError || request.width!=target.width || request.height!=target.height)
+                { image.status="readback-failed"; return; }
+                var bytes=request.GetData<byte>().ToArray();
+                image.sha=WatchDigest(bytes);
+                var file=Path.Combine(directory,image.sha+".raw");
+                if (!File.Exists(file)) File.WriteAllBytes(file,bytes);
+                image.status="captured";
+            }
+
+            internal void Capture()
+            {
+                if (!armed) throw new InvalidDataException("Walker pass drew no Metal page.");
+                armed=false;
+                for (int i=0;i<lenses.Length;i++)
+                {
+                    if (row.cameras[i]==null || !lenses[i]!.targetTexture)
+                        throw new InvalidDataException("Missing walker lens graph or target.");
+                    Read(row.images[i],lenses[i]!.targetTexture);
+                    if (row.images[i+2].status=="copied") Read(row.images[i+2],shadows[i]!);
+                }
+            }
+
+            internal void Finish(RidgeCompany.MetalDiagnostics after)
+            {
+                if (after.Frames!=before.Frames+1 || after.Busy!=before.Busy || after.Fallbacks!=before.Fallbacks ||
+                    after.Errors!=0 || after.MainRendered!=before.MainRendered+1 ||
+                    after.MirrorRendered!=before.MirrorRendered+1 || after.MainCamera!=row.cameras[0] ||
+                    after.MirrorCamera!=row.cameras[1])
+                    throw new InvalidDataException("Walker submission missing, busy or attributed to another camera.");
+                row.session=after.Session;
+                row.sequence=after.Sequence;
+                row.witnesses=after.Witnesses-before.Witnesses;
+                row.verified=after.Verified-before.Verified;
+                row.markers=after.PageMarkers-before.PageMarkers;
+                row.pending=after.Pending;
+                File.AppendAllText(Path.Combine(directory,"passes.jsonl"),JsonUtility.ToJson(row)+"\n");
+            }
+
+            public void Dispose()
+            {
+                RenderPipelineManager.beginCameraRendering-=CameraBegin;
+                depth?.Dispose();
+                foreach (var rt in shadows)
+                    if (rt) { rt!.Release(); UnityEngine.Object.Destroy(rt); }
+            }
+        }
+
         private sealed partial class WatchMetal : ScriptableRenderPass, IDisposable
         {
             [StructLayout(LayoutKind.Sequential)]

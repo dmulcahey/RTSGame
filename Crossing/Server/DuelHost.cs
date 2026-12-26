@@ -545,8 +545,14 @@ namespace Crossing
             private Task? pump;
             internal readonly int Epoch = RandomNumberGenerator.GetInt32(1, int.MaxValue);
             internal long SentBytes, SentFrames, LastSend, MaxAge, MaxEventAge, DrainTicks;
-            private long offered, acknowledged, resetThrough;
+            private long selected, offered, acknowledged, resetThrough;
+            private DuelTransport.Audience? granted;
             internal long SentChanges;
+            // Local writer diagnostics only. Times are Stopwatch ticks. Wire
+            // totals count completed reports, excluding lobby pulses. History
+            // is the logical charge, including shared pages at their full size.
+            internal long FullBytes, DeltaBytes, RowCopyBytes, EncodeTicks, MaxQueueTicks, MaxWriteTicks;
+            internal int HistoryBytes, PeakHistoryBytes, InFlightBytes;
             internal int EncodedRows { get; private set; }
             internal int EncodedBytes { get; private set; }
             internal int SharedBytes { get; private set; }
@@ -555,13 +561,23 @@ namespace Crossing
             internal int SkippedBytes { get; private set; }
             internal bool Queued => views.Reader.TryPeek(out _);
             internal long Acknowledged => Interlocked.Read(ref acknowledged);
+
+            // The simulation owns the acknowledgement cursor. Under the
+            // existing handoff lock include a cut already selected for encode,
+            // even before it is offered. A discarded queue entry has no revision.
+            private void RetireGrant()
+            {
+                resetThrough = selected;
+                Interlocked.Exchange(ref acknowledged, 0);
+            }
+
             internal bool Acknowledge(long revision)
             {
                 long sent = Volatile.Read(ref offered);
-                if (revision < 0 || revision > sent) return false;
+                if (revision < 0 || revision > sent || Volatile.Read(ref completed) || failed != 0) return false;
                 // The input thread owns the reset fence. A late pulse cannot
                 // undo a recovery request or rewind a newer acknowledgement.
-                if (revision == 0) resetThrough = sent;
+                if (revision == 0) resetThrough = Math.Max(resetThrough, sent);
                 else if (revision <= resetThrough || revision <= Acknowledged) return true;
                 Interlocked.Exchange(ref acknowledged, revision);
                 return true;
@@ -628,27 +644,24 @@ namespace Crossing
                 if (!game.Player(seat) || viewer >= 0 && seat != viewer) return Fail(DuelWire.EventFailure);
                 int serial = game.WatchSerial(seat), retired = game.EventsRetired(seat);
                 if (serial < queuedSerial || retired < revoked) return Fail(DuelWire.EventFailure);
-                if (serial != queuedSerial || retired != revoked)
-                {
-                    // Sample outside the writer lock. The simulation owns
-                    // queuedSerial, and the pump only advances sentSerial.
-                    var batch = game.EventsSince(seat, queuedSerial);
-                    lock (pending)
-                    {
-                        if (completed || failed != 0) return false;
-                        if (batch.Seat != seat || batch.Tick != game.Tick || batch.Through != serial ||
-                            batch.Revoked != retired || batch.Retired < retired || batch.Retired > serial ||
-                            !Append(batch.Tick, serial, batch.Retired > queuedSerial ? batch.Retired : retired,
-                                batch.Events, Stopwatch.GetTimestamp()))
-                            return Fail(DuelWire.EventFailure);
-                        revoked = retired;
-                    }
-                }
+                // Sample outside the writer lock. The simulation owns
+                // queuedSerial, and the pump only advances sentSerial.
+                bool changed = serial != queuedSerial || retired != revoked;
+                var batch = changed ? game.EventsSince(seat, queuedSerial) : default;
                 lock (pending)
                 {
                     if (completed || failed != 0) return false;
+                    if (changed && (batch.Seat != seat || batch.Tick != game.Tick || batch.Through != serial ||
+                        batch.Revoked != retired || batch.Retired < retired || batch.Retired > serial ||
+                        !Append(batch.Tick, serial, batch.Retired > queuedSerial ? batch.Retired : retired,
+                            batch.Events, Stopwatch.GetTimestamp())))
+                        return Fail(DuelWire.EventFailure);
+                    // Fixed roster grants shrink with the active mask. Retire
+                    // at demand, even when a slow reader defers the new view.
+                    if (viewer >= 0 && (active != game.ActiveMask || revoked != retired)) RetireGrant();
                     viewer = seat;
                     active = game.ActiveMask;
+                    revoked = retired;
                     // Keep the demand live across skipped or failed preparation.
                     // Only a successful handoff consumes it.
                     deferred = true;
@@ -672,6 +685,8 @@ namespace Crossing
                             view.EffectsThrough < revoked ||
                             !Append(view.Tick, view.EventSerial, view.EffectsThrough, view.Events, now))
                             return Fail(DuelWire.EventFailure);
+                        if (granted?.Changed(view) == true) RetireGrant();
+                        granted = new DuelTransport.Audience(view);
                         viewer = view.Seat;
                         active = view.ActiveMask;
                         revoked = view.EffectsThrough;
@@ -723,13 +738,14 @@ namespace Crossing
                     // actual socket completion. A still-queued grant may have
                     // expired before selection. Release only the view in that
                     // case, carrying every unsent decision into the next poll.
-                    if (view.ActiveMask != active || view.EffectsThrough < revoked)
+                    if (view.ActiveMask != active || view.EffectsThrough < revoked || granted?.Changed(view) == true)
                     {
                         releasedGeneration = generation;
                         events = Array.Empty<BattleEvent>();
                         decisions = Array.Empty<(long, RidgeOrderResult)>();
                         return null;
                     }
+                    selected = SentFrames + 1;
                     int serial = view.EventSerial;
                     int cut = Math.Min(serial, expired);
                     int count = serial - Math.Max(sentSerial,cut);
@@ -769,6 +785,8 @@ namespace Crossing
                     await foreach (var (view, through, at, generation, source) in views.Reader.ReadAllAsync())
                     {
                         if (failed != 0) break;
+                        long started = Stopwatch.GetTimestamp();
+                        MaxQueueTicks = Math.Max(MaxQueueTicks, started - at);
                         output.SetLength(0);
                         var frame = output;
                         if (view == null) output.WriteByte(DuelWire.Waiting);
@@ -780,20 +798,39 @@ namespace Crossing
                             if (cut) changes?.Revoke();
                             audience = new DuelTransport.Audience(packet);
                             bool replaceable = !cut && events.Length == 0 && decisions.Length == 0 && packet.Winner == -1;
-                            var image = body.Build(Epoch, SentFrames + 1, packet, events, through, decisions, source);
+                            long encoding = Stopwatch.GetTimestamp();
+                            var image = body.Build(Epoch, selected, packet, events, through, decisions, source);
                             if (changes == null) image.WriteTo(output);
-                            else frame = changes.Select(image, output, Epoch, view.Seat, SentFrames + 1, Acknowledged, replaceable);
-                            Volatile.Write(ref offered, SentFrames + 1);
+                            else frame = changes.Select(image, output, Epoch, view.Seat, selected, Acknowledged, replaceable);
+                            EncodeTicks += Stopwatch.GetTimestamp() - encoding;
+                            RowCopyBytes += body.CopiedBytes;
+                            HistoryBytes = changes?.RetainedBytes ?? 0;
+                            PeakHistoryBytes = Math.Max(PeakHistoryBytes, HistoryBytes);
+                            Volatile.Write(ref offered, selected);
                         }
                         deadline.CancelAfter(5000);
-                        await stream.WriteAsync(frame.GetBuffer().AsMemory(0, (int)frame.Length), deadline.Token);
+                        int length = (int)frame.Length;
+                        InFlightBytes = length;
+                        long writing = Stopwatch.GetTimestamp(), finished;
+                        try { await stream.WriteAsync(frame.GetBuffer().AsMemory(0, length), deadline.Token); }
+                        finally
+                        {
+                            finished = Stopwatch.GetTimestamp();
+                            MaxWriteTicks = Math.Max(MaxWriteTicks, finished - writing);
+                            InFlightBytes = 0;
+                        }
                         deadline.CancelAfter(Timeout.Infinite);
-                        LastSend = Stopwatch.GetTimestamp();
+                        LastSend = finished;
                         SentBytes += frame.Length;
                         MaxAge = Math.Max(MaxAge, LastSend - at);
                         if (view != null)
                         {
-                            if (frame.GetBuffer()[0] == DuelTransport.Changes) Interlocked.Increment(ref SentChanges);
+                            if (frame.GetBuffer()[0] == DuelTransport.Changes)
+                            {
+                                DeltaBytes += frame.Length;
+                                Interlocked.Increment(ref SentChanges);
+                            }
+                            else FullBytes += frame.Length;
                             EncodedRows = body.Visited;
                             EncodedBytes = body.EncodedBytes;
                             SharedBytes = body.SharedBytes;
@@ -828,6 +865,7 @@ namespace Crossing
                         views.Writer.TryComplete();
                     }
                 }
+                finally { HistoryBytes = 0; }
             }
 
             public void Complete() => CompleteAsync().GetAwaiter().GetResult();
@@ -856,6 +894,7 @@ namespace Crossing
                         pending.TrimExcess();
                         outcomes.Clear();
                         outcomes.TrimExcess();
+                        Interlocked.Exchange(ref acknowledged, 0);
                     }
                     DrainTicks = Stopwatch.GetTimestamp() - start;
                 }

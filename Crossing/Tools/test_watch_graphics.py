@@ -10,6 +10,24 @@ from test_feature_evidence import BATCH
 
 
 class GraphicsReceipt(unittest.TestCase):
+    def test_pass_selection_requires_one_untimed_sequence_and_family(self):
+        import contextlib
+        import io
+        import watch
+        with tempfile.TemporaryDirectory() as root:
+            source, plan = Path(root)/"source.rcm", Path(root)/"plan.json"
+            source.touch()
+            plan.touch()
+            base = ["--replay", str(source), "--output", root]
+            sequence = ["--sequence", str(plan)]
+            mode, family = ["--metal-walkers","passes"], ["--walker-family","PatrolCU"]
+            args = watch.parse_case(base + sequence + mode + family)
+            self.assertEqual(args.walker_family, "PatrolCU")
+            for flags in (sequence + mode, sequence + family, mode + family + ["--stop","probe","1"],
+                          sequence + mode + family + ["--timing"]):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    watch.parse_case(base + flags)
+
     def test_actual_threading_requires_the_native_device_and_runtime(self):
         self.assertEqual(7, len(graphics.MODES))
         for key, (flags, device, api) in graphics.MODES.items():
@@ -62,6 +80,134 @@ class GraphicsReceipt(unittest.TestCase):
                 graphics.witness(changed, "omit")
         with self.assertRaises(ValueError):
             graphics.witness(dict(data, Mode="reference"), "reference")
+
+
+    def test_family_passes_require_real_returned_surfaces_and_retired_arms(self):
+        # A replay shot and four controlled omissions. Retain exact slot and
+        # readback controls when the URP attachment or walker table changes.
+        from copy import deepcopy
+        from test_watch import walker_snapshot
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            output = folder / "walker-passes"
+            output.mkdir()
+            def image(i, value):
+                fmt, stride = ("R16G16B16A16_SFloat", 8) if i < 2 else ("R32_SFloat", 4)
+                data = value if isinstance(value, bytes) else bytes([value]) * 2 * 2 * stride
+                digest = graphics.sha(data)
+                (output / (digest + ".raw")).write_bytes(data)
+                return dict(status="captured", width=2, height=2, format=fmt, sha=digest)
+            case = dict(metal_walkers="passes", width=2, height=2, walker_family="WorkerCU")
+            (folder / "case.json").write_text(json.dumps(case))
+            # One prior primary-only warmup with motion, then a held pair
+            # of lenses including a second family with an empty draw.
+            report = dict(walker_snapshot(10, 2), Mode="passes", Witnesses=37, Dispatches=111, Commands=222,
+                          Verified=37, Mismatches=0, Omissions=0, VerifiedPositions=40,
+                          MainCamera="main", MirrorCamera="river", MainRendered=9, MirrorRendered=9, PageMarkers=10,
+                          Direct=31, Mirror=27, ShadowOnly=0, MirrorShadowOnly=0, Motion=4, Readbacks=94,
+                          BytesRead=8352, RepeatedFallbacks=0)
+            report["Families"][0].update(Mirror=9, Rows=31)
+            report["Families"][1].update(Primary=9, Mirror=9, Rows=9, Levels=3)
+            rows = []
+            for seq, omit in enumerate((-1,0,-1,1,-1,2,-1,3,-1), 2):
+                rows.append(dict(shot="test", plan="a"*64, family="WorkerCU", frame=100+2*seq, omit=omit, session=2,
+                                 sequence=seq, cameras=["main", "river"], transforms=["b"*64,"c"*64],
+                                 sweeps="d"*64, poses="e"*64, generated=[3]*4,
+                                 submitted=[0 if i==omit else 3 for i in range(4)],
+                                 witnesses=4, verified=4, markers=1, pending=0,
+                                 images=[image(i, i+1+(8 if i==omit else 0)) for i in range(4)]))
+            def callback(seq, camera, sibling=False):
+                side, family, color = ("FarShore","WorkerFS",0) if sibling else ("Custodians","WorkerCU",4 if seq==1 else 3)
+                size = 248 if not sibling and camera != "river" else 216
+                return (f"WALKER_METAL session={min(seq,2)} sequence={seq} camera={camera} mirror={camera=='river'} "
+                        f"side={side} motion={seq==1} color={color} shadowOnly=0 bytes={size} mismatch=False "
+                        f"omit=False exact=False error=False family={family}\n")
+            log = callback(1,"start") + "".join(callback(seq,c,s) for seq in range(2,11)
+                                                 for c in ("main","river") for s in (False,True))
+            def verify(entries, callbacks=log, saved=report):
+                (folder / "walkers-sequence.json").write_text(json.dumps(saved))
+                (output / "passes.jsonl").write_text("".join(json.dumps(r)+"\n" for r in entries))
+                return graphics.walker_passes(folder,"a"*64,[dict(name="test",frame=100)],callbacks)["passes"]
+            self.assertEqual([v["result"] for v in verify(rows).values()], ["verified"]*4)
+            # A partial reservation can still seal one extra page before the held arms.
+            reserved = dict(report, Fallbacks=1, PageMarkers=11, TailMarkers=11, Readbacks=95, BytesRead=8356)
+            self.assertEqual(verify(rows,saved=reserved)["primary"]["result"], "verified")
+            with self.assertRaises(ValueError):
+                verify(rows,saved=dict(reserved,Fallbacks=0))
+            for old, new in ((callback(3,"river",True), callback(3,"main",True)), ("color=3","color=2"),
+                             ("family=WorkerCU","family=WorkerFS"), ("camera=river","camera=main"),
+                             ("side=FarShore","side=Custodians"), ("motion=False","motion=True"),
+                             ("exact=False","exact=True"), ("shadowOnly=0","shadowOnly=1"), ("bytes=216","bytes=220")):
+                with self.subTest(old=old), self.assertRaises(ValueError):
+                    verify(rows, log.replace(old,new,1))
+            # Changing a sibling draw cannot be hidden by adjusting the cumulative totals.
+            with self.assertRaisesRegex(ValueError, "held walker"):
+                verify(rows, log.replace("color=0","color=1",1), dict(report, Direct=32))
+            for key in ("PageMarkers","BytesRead","Readbacks","Direct","Mirror","Motion","ShadowOnly",
+                        "MirrorShadowOnly","Busy","TailMarkers","Commands"):
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    verify(rows, saved=dict(report, **{key:report[key]+(-1 if key=="PageMarkers" else 1)}))
+            for key, value in (("submitted",[4]*4), ("frame",103), ("cameras",["main","main"]), ("verified",1), ("markers",0),
+                               ("pending",1), ("omit",3), ("family","WalkerCU"), ("sequence",1), ("poses","f"*64)):
+                bad = deepcopy(rows)
+                bad[1][key] = value
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    verify(bad)
+            # River removal can propagate into the main image. A primary
+            # removal cannot alter the independently rendered river target.
+            changed = deepcopy(rows)
+            changed[3]["images"][0] = image(0,21)
+            self.assertEqual(verify(changed)["river"]["result"], "verified")
+            changed[1]["images"][1] = image(1,22)
+            self.assertEqual(verify(changed)["primary"]["result"], "inconclusive")
+            changed[3]["images"][1] = rows[0]["images"][1]
+            self.assertEqual(verify(changed)["river"]["result"], "inconclusive")
+            changed[6]["images"][2] = image(2,23)
+            self.assertEqual(verify(changed)["primaryShadow"]["drift"], ["primaryShadow"])
+            missing = deepcopy(rows)
+            for row in missing:
+                row["images"][3] = dict(status="copy-unavailable", sha="")
+            result = verify(missing)
+            self.assertEqual([result[k]["result"] for k in ("primary","river","riverShadow")],
+                             ["verified","inconclusive","inconclusive"])
+            # Color needs RGB evidence and an observed stable same-lens shadow.
+            missing = deepcopy(rows)
+            missing[1]["images"][2] = dict(status="copy-unavailable",sha="")
+            self.assertEqual(verify(missing)["primary"]["result"], "inconclusive")
+            missing[1]["images"][2] = rows[1]["images"][2]
+            missing[1]["images"][3] = dict(status="copy-unavailable",sha="")
+            self.assertEqual(verify(missing)["primary"]["result"], "verified")
+            # A stable reflected color is the observable boundary. Even
+            # with the primary shadow available, a lost river image leaves
+            # the source of primary RGB changes unresolved.
+            missing[1]["images"][1].update(status="readback-failed",sha="")
+            self.assertEqual(verify(missing)["primary"]["result"], "inconclusive")
+            bad = deepcopy(rows)
+            bad[1]["images"][0] = image(0, b"\1"*6 + b"\2"*2 + b"\1"*24)
+            self.assertEqual(verify(bad)["primary"]["result"], "inconclusive")
+            for i, data in ((0, b"\0\x7c"*16), (2,b"\0\0\xc0\x7f"*4)):
+                bad = deepcopy(rows)
+                bad[2*i+1]["images"][i] = image(i,data)
+                with self.assertRaises(ValueError):
+                    verify(bad)
+            (output / (rows[0]["images"][1]["sha"]+".raw")).write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                verify(rows)
+
+    def test_walker_omissions_require_finite_distinct_color_or_depth_values(self):
+        # The held draw oracle needs actual values even when a new camera
+        # format or GPU changes the byte representation of zero.
+        import struct
+        for fmt,word in (("R32_SFloat","<f"), ("R16G16B16A16_SFloat","<4e")):
+            zero = bytes(struct.calcsize(word))
+            sign = bytearray(zero)
+            sign[len(sign)-1 if word=="<f" else 1] = 128
+            self.assertEqual(graphics._walker_signal(zero,fmt),graphics._walker_signal(sign,fmt))
+        packed = "B10G11R11_UFloatPack32"
+        self.assertNotEqual(graphics._walker_signal(bytes(4),packed),graphics._walker_signal(b"\1\0\0\0",packed))
+        for shift in (6,17,27):
+            with self.assertRaisesRegex(ValueError, "Nonfinite"):
+                graphics._walker_signal(struct.pack("<I",31 << shift),packed)
 
 
     def test_resident_interval_excludes_warmup_and_permits_retained_pages(self):

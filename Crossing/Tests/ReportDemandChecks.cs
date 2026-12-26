@@ -1,8 +1,12 @@
 #nullable enable
 using System;
 using System.Buffers;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Threading;
 using Crossing;
 
@@ -15,6 +19,7 @@ internal static partial class NetworkChecks
         StalledSeat();
         LostGrant();
         QueuedGrant();
+        FreshSession();
         CancelledReport();
         OrderOverflow(FrozenGame().View(0));
         Console.WriteLine("PASS private projection on demand, ordered retry, grant cut, recovery and bounded admission");
@@ -193,6 +198,8 @@ internal static partial class NetworkChecks
         DuelView? prior=null;
         long revision=0;
         int pos=0,lastSize=0;
+        long full=0,changes=0,copied=0;
+        var lengths=new int[policy.Depth];
 
         byte[] Full(DuelView view)
         {
@@ -220,6 +227,13 @@ internal static partial class NetworkChecks
                 _=>throw new InvalidDataException("expected a recoverable private frame")
             } ?? throw new InvalidDataException("missing retained page");
             byte[] raw=Full(view);
+            if(delta) changes+=count; else full+=count;
+            copied+=writer.CopiedBytes;
+            lengths[(revision-1)%policy.Depth]=raw.Length;
+            Require(writer.FullBytes==full && writer.DeltaBytes==changes && writer.SentBytes==pos &&
+                writer.RowCopyBytes==copied && writer.HistoryBytes==lengths.Sum() &&
+                writer.PeakHistoryBytes<=DuelTransport.MaxReport && writer.InFlightBytes==0,
+                $"incorrect private delivery accounting at {revision}");
             using var plain=new BinaryReader(new MemoryStream(raw,false));
             Require(plain.ReadByte()==DuelTransport.Report,"independent frame tag");
             directView=control.Read(plain,directView,out _);
@@ -254,7 +268,11 @@ internal static partial class NetworkChecks
             Deliver(true,0);
         }
         finally { writer.Complete(); }
-        Require(writer.Failure.Length==0,"sparse delivery failed");
+        Require(writer.Failure.Length==0 && writer.HistoryBytes==0 && writer.RowCopyBytes>0 &&
+            writer.EncodeTicks>0 && writer.MaxQueueTicks<=writer.MaxAge && writer.MaxWriteTicks<=writer.MaxAge,
+            "sparse delivery failed or retained an inactive baseline");
+        Console.WriteLine($"PASS {revision} reports, {full} full and {changes} delta wire bytes, " +
+            $"{copied} copied row bytes, {writer.PeakHistoryBytes} peak logical reference bytes");
     }
 
     private static void StalledSeat()
@@ -327,10 +345,11 @@ internal static partial class NetworkChecks
         var publish=game.NetworkPublisher();
         var writer=new DuelHost.ViewWriter();
         using var gate=new DelayedStream();
-        writer.Start(gate);
+        writer.Start(gate,true);
         try
         {
-            Require(Offer(writer,game,0,publish)!=null && gate.Entered.Task.Wait(2000),"failure probe did not stall");
+            Require(Offer(writer,game,0,publish)!=null && gate.Entered.Task.Wait(2000) &&
+                writer.InFlightBytes>0 && writer.HistoryBytes>0,"failure probe did not stall");
             game.Step();
             Require(game.Apply(1,new Directive(Maneuver.Concede)) && Offer(writer,game,0,publish)!=null &&
                 writer.Queued,"missing in-flight terminal successor");
@@ -341,7 +360,9 @@ internal static partial class NetworkChecks
             writer.Complete();
         }
         Require(writer.Failure=="write timeout" && writer.SentFrames==0 && !writer.Queued &&
-            !writer.CanDecide && !writer.Request(game,0,out _),"failed write retained or reopened a private queue");
+            writer.InFlightBytes==0 && writer.HistoryBytes==0 && writer.FullBytes==0 && writer.DeltaBytes==0 &&
+            writer.MaxWriteTicks>0 && !writer.Acknowledge(1) && !writer.CanDecide && !writer.Request(game,0,out _),
+            "failed write retained or reopened a private queue");
     }
 
     private static void QueuedGrant()
@@ -362,11 +383,19 @@ internal static partial class NetworkChecks
         // a write already owned by the socket, this cut can still be revoked.
         Issue(1);
         Require(Offer(writer,game,0,publish)?.Controls(1)==true,"missing queued grant");
+        long queued=Stopwatch.GetTimestamp();
         Issue(2);
         Require(game.Apply(1,new Directive(Maneuver.Concede)) && Offer(writer,game,0,publish)==null,
             "grant loss projected a second queued copy");
+        long held=Stopwatch.GetTimestamp()-queued;
         writer.Start(stream);
-        try { Wait(()=>Offer(writer,game,0,publish)!=null,"revocation blocked replacement"); }
+        try
+        {
+            Wait(()=>Offer(writer,game,0,publish)!=null,"revocation blocked replacement");
+            Sent(writer,1);
+            Require(writer.MaxQueueTicks>=held && writer.Acknowledge(1) && writer.Acknowledged==1,
+                "queue delay missing or discarded grant consumed the replacement revision");
+        }
         finally { writer.Complete(); }
         stream.Position=0;
         using var reader=new BinaryReader(stream);
@@ -375,6 +404,56 @@ internal static partial class NetworkChecks
         Require(!last.InPlay(1) && !last.Controls(1) && last.KeepAlloy==2*RidgeStanding.ReserveStep &&
             replies.Select(x=>x.Sequence).SequenceEqual(new long[]{1,2}) && stream.Position==stream.Length,
             "queued retirement dropped a decision or exposed the old grant");
+    }
+
+    // The lobby has no mid-game replacement. Exercise a fresh connection to
+    // the verified replay position through the same assigned Peer and codec.
+    private static void FreshSession()
+    {
+        const int seat=0,ally=1;
+        var game=DuelChecks.DemandRoster();
+        using var recording=Scenario.Record(game);
+        using var listener=new TcpListener(IPAddress.Loopback,0);
+        listener.Start(1);
+        byte[] invite=Encoding.ASCII.GetBytes(Guid.NewGuid().ToString("N"));
+
+        void Send(HostSeat client,Duel match,bool delta,bool shared)
+        {
+            Require(client.Peer.Send(match.View(seat)),"session refused a current report");
+            var view=client.Read(delta);
+            match.CheckViewerRows(view);
+            Require(view.InPlay(ally)==shared && view.Controls(ally)==shared &&
+                ((view.SightMask & (1<<ally))!=0)==shared,"wrong grants after session transition");
+        }
+        void Pulse(HostSeat client,Duel match,long expected)
+        {
+            client.Ack();
+            Require(client.Peer.Receive(match,seat,out bool changed) && !changed &&
+                client.Peer.Acknowledged==expected,$"expected session acknowledgment {expected}, got {client.Peer.Acknowledged}");
+        }
+
+        using(var original=new HostSeat(listener,invite,game,seat))
+        {
+            Require(original.Peer.Bind(game,seat),"first private session refused");
+            Send(original,game,false,true);
+            Pulse(original,game,1);
+            Send(original,game,true,true);
+            Require(game.Apply(ally,new Directive(Maneuver.Concede)) && original.Peer.Request(out _) &&
+                original.Peer.Acknowledged==0,"existing grant acknowledgment survived revocation");
+            Pulse(original,game,0); // A real delayed pulse for the second report.
+            Send(original,game,false,false);
+            Pulse(original,game,3);
+            Send(original,game,true,false);
+        }
+        var recorded=recording.Capture();
+        recorded.Verify();
+        var replay=recorded.Fork(game.Tick);
+        Require(game.SaveState().SequenceEqual(replay.SaveState()),"restored session changed authority");
+        using var fresh=new HostSeat(listener,invite,replay,seat);
+        Require(fresh.Peer.Bind(replay,seat) && fresh.Peer.Acknowledged==0,"new connection inherited an acknowledgment");
+        Send(fresh,replay,false,false);
+        Pulse(fresh,replay,1);
+        Send(fresh,replay,true,false);
     }
 
     private static void LostGrant()
@@ -390,6 +469,8 @@ internal static partial class NetworkChecks
         {
             Require(Offer(writer,game,seat,publish)?.Controls(ally)==true && gate.Entered.Task.Wait(2000),
                 "missing allied grant");
+            int held=writer.HistoryBytes,wire=writer.InFlightBytes;
+            long stalled=Stopwatch.GetTimestamp();
             game.StageRosterGun(ally,0,automatic:true);
             game.StageRosterGun(enemy,game.Config.Reach(Hull.Patrol)/2);
             game.Step();
@@ -398,14 +479,23 @@ internal static partial class NetworkChecks
             Require(game.Apply(ally,new Directive(Maneuver.Concede)) && game.WatchSerial(seat)==serial &&
                 game.EventsRetired(seat)==serial && Offer(writer,game,seat,publish)==null,
                 "same-serial revocation missed during coalescing");
+            Require(held>0 && wire>0 && writer.HistoryBytes==held && writer.InFlightBytes==wire && !writer.Queued,
+                "stalled seat observer retained another report");
+            long wait=Stopwatch.GetTimestamp()-stalled;
             gate.Release.TrySetResult();
             Sent(writer,1);
-            Require(writer.Acknowledge(1) && Offer(writer,game,seat,publish)!=null,"lost deferred authorization cut");
+            Require(writer.MaxWriteTicks>=wait && writer.FullBytes==wire,"stalled write age or volume missing");
+            Require(writer.Acknowledge(1) && writer.Acknowledged==0,
+                $"retired in-flight grant restored acknowledgment {writer.Acknowledged}, expected 0");
+            Require(Offer(writer,game,seat,publish)!=null,"lost deferred authorization cut");
             Sent(writer,2);
-            Require(writer.SharedBytes==0 && writer.SkippedBytes==0,"revocation retained an old page");
-            Require(writer.Acknowledge(1) && Offer(writer,game,seat,publish)!=null,"late acknowledgement refused");
+            Require(writer.SharedBytes==0 && writer.SkippedBytes==0 && writer.HistoryBytes==writer.EncodedBytes,
+                "revocation retained an old page");
+            Require(writer.Acknowledge(1) && writer.Acknowledged==0 && Offer(writer,game,seat,publish)!=null,
+                "late acknowledgement restored a revoked reference");
             Sent(writer,3);
-            Require(writer.Acknowledge(3) && Offer(writer,game,seat,publish)!=null,"missing post-cut reference");
+            Require(writer.Acknowledge(3) && writer.Acknowledge(2) && writer.Acknowledged==3 &&
+                Offer(writer,game,seat,publish)!=null,"reordered pulse rewound the post-cut reference");
         }
         finally
         {
@@ -432,7 +522,9 @@ internal static partial class NetworkChecks
                 previous.EffectsThrough==serial && previous.EventSerial==serial),
                 "revoked cue, controller or viewer survived a missed state");
         }
-        Require(gate.Position==gate.Length && writer.Failure.Length==0,"unexpected grant traffic");
+        Require(gate.Position==gate.Length && writer.Failure.Length==0 && writer.HistoryBytes==0 &&
+            writer.InFlightBytes==0 && writer.Acknowledged==0 && !writer.Acknowledge(4),
+            "unexpected grant traffic or stale cursor after drain");
     }
 }
 

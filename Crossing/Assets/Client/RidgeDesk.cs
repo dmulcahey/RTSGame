@@ -255,14 +255,26 @@ namespace Crossing
             Notice(fallback==null ? "No completed HQ." : $"HQ lost. Selected your {RidgeOrders.Name(fallback.Kind)}.");
         }
 
-        private void FocusSelection(DuelView v)
+        // A repainted Follow control cannot transfer to a new sighting or
+        // another viewer. The keyboard uses the same current selection.
+        internal static int FollowTarget(DuelView displayed,DuelView current,
+            RidgeSeatOverview.Selection group,Contact? expected)
         {
-            if (!CanCommand) return;
-            v=view!;
-            foreach (var u in v.Units)
-                if (u.Seat==v.Seat && u.Health>0 && selected.Contains(u.Id))
-                { ridge!.Focus(u.Id); return; }
-            Notice("Select a unit or building to follow.");
+            var actor=group.Follow;
+            if(actor==null || !RidgeSelection.SameSession(displayed,current) ||
+                expected!=null && !actor.SameSighting(expected) ||
+                !ReferenceEquals(actor,current.ReportedContact(actor.Id)) ||
+                !RidgeSelection.CanSelect(current,actor)) return 0;
+            return actor.Id;
+        }
+
+        private void FocusSelection(DuelView displayed,Contact? expected=null)
+        {
+            if(!CanCommand) return;
+            var current=view!;
+            int id=FollowTarget(displayed,current,CountRidge(current).Group,expected);
+            if(id!=0) ridge!.Focus(id);
+            else Notice("Select a unit or building to follow.");
         }
 
         private bool CanBuildSelection(DuelView v,Hull kind)=>

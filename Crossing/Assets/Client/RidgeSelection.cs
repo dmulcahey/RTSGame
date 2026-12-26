@@ -68,6 +68,42 @@ namespace Crossing
         internal static void Prune(DuelView view,HashSet<int> selected) =>
             selected.RemoveWhere(id=>!CanSelect(view,Find(view,id)));
 
+        // A control grant permits selecting reported allies, never looking
+        // through their carriers. Only the owner's private roster can keep
+        // a missing crew ID in a group until it lands.
+        private static Dictionary<int,Resident> OwnedRiders(DuelView view)
+        {
+            var result=new Dictionary<int,Resident>();
+            foreach(var rider in view.Residents)
+                if(rider.Health>0 && Find(view,rider.Host) is { } host && host.Seat==view.Seat && CanSelect(view,host))
+                    result[rider.Id]=rider;
+            return result;
+        }
+
+        internal static (int Aboard,int Passengers) Recall(DuelView view,HashSet<int> ids,
+            HashSet<int> selected,HashSet<int> hosts,bool shift,bool selectHosts)
+        {
+            Dictionary<int,Resident>? riders=null;
+            int aboard=0,passengers=0;
+            ids.RemoveWhere(id=>
+            {
+                if(Find(view,id) is { } unit) return !CanSelect(view,unit);
+                if(view.Residents.Length==0) return true;
+                riders??=OwnedRiders(view);
+                if(!riders.TryGetValue(id,out var rider)) return true;
+                hosts.Add(rider.Host);
+                aboard++;
+                if(Find(view,rider.Host)!.Kind==Hull.Ferry) passengers++;
+                return false;
+            });
+            if(ids.Count==0) return default;
+            if(!shift) selected.Clear();
+            if(selectHosts || aboard==ids.Count && !view.Layout.WorldScale) selected.UnionWith(hosts);
+            else foreach(int id in ids)
+                if(riders==null || !riders.ContainsKey(id)) selected.Add(id);
+            return (aboard,passengers);
+        }
+
         // Selection and hotkeys retain IDs across reports. Retire them on
         // a cut or replacement before the old ID can name a different unit.
         internal static bool Reconcile(DuelView prior,DuelView current,HashSet<int> selected,
@@ -89,19 +125,13 @@ namespace Crossing
 
             // Owners retain saved crews while sheltered or on deck. Build
             // each resident lookup only on an actual missing group member.
-            Dictionary<int,Hull>? before=null,after=null;
-            static Hull? Identity(DuelView view,int id,Contact? actor,ref Dictionary<int,Hull>? riders)
+            Dictionary<int,Resident>? before=null,after=null;
+            static Hull? Identity(DuelView view,int id,Contact? actor,ref Dictionary<int,Resident>? riders)
             {
                 if(actor!=null) return actor.Seat==view.Seat ? actor.Kind : null;
                 if(view.Residents.Length==0) return null;
-                if(riders==null)
-                {
-                    riders=new Dictionary<int,Hull>();
-                    foreach(var resident in view.Residents)
-                        if(resident.Health>0 && Find(view,resident.Host)?.Seat==view.Seat)
-                            riders[resident.Id]=resident.Kind;
-                }
-                return riders.TryGetValue(id,out var kind) ? kind : null;
+                riders??=OwnedRiders(view);
+                return riders.TryGetValue(id,out var rider) ? rider.Kind : null;
             }
             bool LostMember(int id)
             {
@@ -162,6 +192,9 @@ namespace Crossing
             float tolerance=Mathf.Max(4,6*Mathf.Min(lens.pixelWidth/1440f,lens.pixelHeight/810f));
             return (from-to).sqrMagnitude<tolerance*tolerance;
         }
+
+        private static float AssistPixels(Camera lens) =>
+            Mathf.Max(5,9*Mathf.Min(lens.pixelWidth/1440f,lens.pixelHeight/810f));
 
         // Shared by picking, label placement and dispatch. Neutral map
         // footprints never reveal which opposing bay is in use.
@@ -300,11 +333,137 @@ namespace Crossing
             private Rect viewport;
             private Vector3 origin,dx,dy,forward,fx,fy;
             internal float Near,Far,Focal;
+            internal int Occupied { get; private set; }
+
+            // Four assist diameters per cell. Index only when there are at
+            // least as many primary colour rows as cells. Neither quantity
+            // limits the number of contacts or changes the exact pick.
+            private static float Cell(float assist) => 8*assist;
+            private static int Cells(Rect area,float step) =>
+                Mathf.CeilToInt(area.width/step)*Mathf.CeilToInt(area.height/step);
+            internal static int IndexFrom(Camera lens) => Cells(lens.pixelRect,Cell(AssistPixels(lens)));
+
+            // Use one pool, not a high-water allocation for every screen
+            // cell an army passes through. The final bucket spans the lens.
+            private readonly List<int> heads=new(),hits=new();
+            private readonly List<(int Body,int Next)> links=new();
+            private int columns,rows;
+            private float assist;
+            private int Column(float x) => Mathf.Clamp(Mathf.FloorToInt((x-viewport.xMin)/Cell(assist)),0,columns-1);
+            private int Row(float y) => Mathf.Clamp(Mathf.FloorToInt((y-viewport.yMin)/Cell(assist)),0,rows-1);
+
+            // The broad phase encloses the actual oriented hull, equipment
+            // and click assistance. Unknown or near-plane extents take the
+            // exact path on every query. Never truncate a large silhouette.
+            private float Reach(DuelView sample,in Body unit,Vector3 pixel)
+            {
+                if(pixel.z<=Near) return float.PositiveInfinity;
+                float radius=0;
+                if(unit.Mounted && !RidgeDesigns.Qualifies(unit.Kind))
+                {
+                    var size=sample.Layout.Scale.For(sample.FactionOf(unit.Seat),unit.Kind);
+                    var scale=WalkerSize(unit,size);
+                    float top=Mathf.Max(unit.Height,scale.y-unit.Height);
+                    radius=Mathf.Sqrt(.25f*(scale.x*scale.x+scale.z*scale.z)+top*top);
+                }
+                else if(unit.Width>0)
+                    radius=.5f*Footprint(unit).magnitude;
+                for(int i=unit.First;i<unit.End;i++)
+                {
+                    var part=parts[i];
+                    if(!part.Broad) return float.PositiveInfinity;
+                    radius=Mathf.Max(radius,Vector3.Distance(unit.Center,part.World.center)+part.World.extents.magnitude);
+                }
+                if(pixel.z<=radius) return float.PositiveInfinity;
+                // Bound the perspective divide with the nearest point on
+                // the sphere. Include off-axis projection and round outward
+                // by a display pixel for the saved/live matrix conversion.
+                float x=Mathf.Abs(pixel.x-viewport.center.x)+.5f*viewport.width*
+                    (Mathf.Abs(projection.m00)+Mathf.Abs(projection.m01)+Mathf.Abs(projection.m02));
+                float y=Mathf.Abs(pixel.y-viewport.center.y)+.5f*viewport.height*
+                    (Mathf.Abs(projection.m10)+Mathf.Abs(projection.m11)+Mathf.Abs(projection.m12));
+                float extent=Mathf.Max(x,y)*radius/(pixel.z-radius);
+                return 1+Mathf.Max(assist,Mathf.Max(unit.Radius*Focal/pixel.z,extent));
+            }
+
+            private void Project(DuelView sample)
+            {
+                var step=Cell(assist);
+                columns=Mathf.CeilToInt(viewport.width/step);
+                rows=Mathf.CeilToInt(viewport.height/step);
+                int whole=columns*rows;
+                for(int cell=0;cell<=whole;cell++) heads.Add(-1);
+                void Add(int cell,int body)
+                {
+                    links.Add((body,heads[cell]));
+                    heads[cell]=links.Count-1;
+                }
+                for(int i=Bodies.Count-1;i>=0;i--)
+                {
+                    var unit=Bodies[i];
+                    var pixel=Pixel(unit.Center);
+                    float r=Reach(sample,unit,pixel);
+                    // At most four entries per body, even when zoomed in.
+                    if(!(2*r<step)) { Add(whole,i); continue; }
+                    int left=Column(pixel.x-r), right=Column(pixel.x+r);
+                    int bottom=Row(pixel.y-r), top=Row(pixel.y+r);
+                    for(int y=bottom;y<=top;y++)
+                        for(int x=left;x<=right;x++) Add(y*columns+x,i);
+                }
+            }
+
+            // Indices address this immutable display interval only. A stable
+            // merge preserves the original priority at equal depth or slop.
+            internal List<int>? Candidates(DuelView sample,Vector2 from,Vector2 to)
+            {
+                if(Bodies.Count<Cells(viewport,Cell(assist)) || projection.m30!=0 || projection.m31!=0 ||
+                    projection.m32!=-1 || projection.m33!=0) return null;
+                if(columns==0) Project(sample);
+                int left=Column(Mathf.Min(from.x,to.x)),right=Column(Mathf.Max(from.x,to.x));
+                int bottom=Row(Mathf.Min(from.y,to.y)),top=Row(Mathf.Max(from.y,to.y));
+                hits.Clear();
+                int wide=heads[columns*rows];
+                if(left==right && bottom==top)
+                {
+                    int local=heads[bottom*columns+left];
+                    while(local>=0 || wide>=0)
+                    {
+                        if(wide<0 || local>=0 && links[local].Body<links[wide].Body)
+                        { hits.Add(links[local].Body); local=links[local].Next; }
+                        else { hits.Add(links[wide].Body); wide=links[wide].Next; }
+                    }
+                    return hits;
+                }
+                // A box can cross the same body several times. Preserve
+                // roster order for formation planning. Large drags can use
+                // the original dense walk as soon as it is cheaper.
+                void Include(int link)
+                {
+                    for(;link>=0;link=links[link].Next) hits.Add(links[link].Body);
+                }
+                Include(wide);
+                for(int y=bottom;y<=top;y++)
+                for(int x=left;x<=right;x++)
+                {
+                    Include(heads[y*columns+x]);
+                    if(hits.Count>=Bodies.Count) return null;
+                }
+                hits.Sort();
+                int n=0;
+                for(int i=0;i<hits.Count;i++)
+                    if(n==0 || hits[n-1]!=hits[i]) hits[n++]=hits[i];
+                hits.RemoveRange(n,hits.Count-n);
+                return hits;
+            }
 
             internal void Clear()
             {
                 Stamp=default;
                 surface=default;
+                columns=rows=Occupied=0;
+                heads.Clear();
+                links.Clear();
+                hits.Clear();
                 parts.Clear();
                 Bodies.Clear();
                 Apertures.Clear();
@@ -326,6 +485,7 @@ namespace Crossing
                 Near=lens.nearClipPlane;
                 Far=lens.farClipPlane;
                 Focal=FocalPixels(lens);
+                assist=AssistPixels(lens);
                 view=lens.worldToCameraMatrix;
                 projection=lens.projectionMatrix;
                 viewport=lens.pixelRect;
@@ -372,6 +532,8 @@ namespace Crossing
                         }
                     }
                     row.End=parts.Count;
+                    if(!RidgeDesigns.Added(row.Kind) && !RidgeStats.Marine(row.Kind) && row.Kind!=Hull.Dock &&
+                        !RidgeStats.Mobile(row.Kind) && (uint)row.Pad<RidgeLayout.PadCount) Occupied|=1<<row.Pad;
                     Bodies.Add(row);
                 }
                 for(int id=0;id<shown.Layout.SiteTotal;id++) nodes.Add(KnownNode(shown,id));
@@ -417,7 +579,8 @@ namespace Crossing
                 parts.Add(new Shape { Inverse=matrix,Local=local });
             }
 
-            internal void WorldBox(Bounds world) => parts.Add(new Shape { Inverse=Matrix4x4.identity,Local=world });
+            internal void WorldBox(Bounds world) => parts.Add(new Shape
+                { Inverse=Matrix4x4.identity,Local=world,World=world,Broad=true });
 
             internal void Part(Renderer part,bool oriented,int seat=-1)
             {
@@ -466,9 +629,15 @@ namespace Crossing
                 return -1;
             }
 
-            internal bool Valid(Contact? actor)
+            internal bool Valid(Contact? actor,List<int>? candidates)
             {
-                if(actor!=null) foreach(var row in Bodies) if(row.Id==actor.Id) return row.Matches(actor);
+                if(actor==null) return false;
+                int count=candidates?.Count ?? Bodies.Count;
+                for(int i=0;i<count;i++)
+                {
+                    var row=Bodies[candidates==null ? i : candidates[i]];
+                    if(row.Id==actor.Id) return row.Matches(actor);
+                }
                 return false;
             }
 
@@ -499,11 +668,12 @@ namespace Crossing
             var sampled=field.InputReport(current);
             if(sampled==null || !field.Lens.pixelRect.Contains(pixel)) return default;
             var prior=field.Borrowed;
-            var target=marker ?? HitTest(field,sampled,pixel);
+            List<int>? candidates=null;
+            var target=marker ?? HitTest(field,sampled,pixel,out candidates);
             if(target.What==Subject.Unit)
             {
                 var shown=Find(sampled,target.Id);
-                if(shown==null || !(prior?.Valid(shown) ?? field.PresentedPose(sampled,shown)) ||
+                if(shown==null || !(prior?.Valid(shown,candidates) ?? field.PresentedPose(sampled,shown)) ||
                     Current(sampled,current,shown)==null)
                     return new Target(Subject.Lost,-1);
             }
@@ -525,7 +695,7 @@ namespace Crossing
             return z>=lens.nearClipPlane && z<=lens.farClipPlane;
         }
 
-        private static Target HitTest(RidgeField field,DuelView v,Vector2 pixel)
+        private static Target HitTest(RidgeField field,DuelView v,Vector2 pixel,out List<int>? candidates)
         {
             var lens=field.Lens;
             var prior=field.Borrowed;
@@ -535,10 +705,12 @@ namespace Crossing
             Vector3 Screen(Vector3 point) => prior?.Pixel(point) ?? lens.WorldToScreenPoint(point);
             bool Clipped(float depth) => !(prior?.InClip(ray,depth) ?? InClip(lens,ray,depth));
             bool Known(int id) => prior?.Known(id) ?? KnownNode(v,id);
-            float slop=Mathf.Max(5,9*Mathf.Min(lens.pixelWidth/1440f,lens.pixelHeight/810f));
+            float slop=AssistPixels(lens);
             float nearest=float.PositiveInfinity, bestSlop=float.PositiveInfinity;
             Target best=default, assisted=default;
-            int occupied=0;
+            var rows=field.PickRows(v);
+            candidates=rows?.Candidates(v,pixel,pixel);
+            int occupied=rows?.Occupied ?? 0;
 
             void Assist(Subject what,int id,float distance)
             {
@@ -593,12 +765,16 @@ namespace Crossing
                 else Assist(what,id,distance);
             }
 
-            int count=prior?.Bodies.Count ?? v.Contacts.Length;
+            int count=candidates?.Count ?? rows?.Bodies.Count ?? v.Contacts.Length;
             for(int i=0;i<count;i++)
             {
                 Contact? live=null;
                 Body u;
-                if(prior!=null) u=prior.Bodies[i];
+                if(rows!=null)
+                {
+                    u=rows.Bodies[candidates==null ? i : candidates[i]];
+                    if(prior==null) live=Find(v,u.Id);
+                }
                 else
                 {
                     live=v.Contacts[i];
@@ -624,10 +800,9 @@ namespace Crossing
                     continue;
                 }
                 bool mobile=RidgeStats.Mobile(u.Kind);
-                if(!mobile && (uint)u.Pad<RidgeLayout.PadCount) occupied|=1<<u.Pad;
+                if(rows==null && !mobile && (uint)u.Pad<RidgeLayout.PadCount) occupied|=1<<u.Pad;
                 if(u.Mounted) Mounted(u,live);
-                else Consider(Subject.Unit,u.Id,u.Center,u.Radius,mobile ? Vector3.zero :
-                    new Vector3(u.Width,Mathf.Max(.12f,2*u.Height),u.Depth));
+                else Consider(Subject.Unit,u.Id,u.Center,u.Radius,mobile ? Vector3.zero : Footprint(u));
             }
             for (int id=0;id<v.Layout.SiteTotal;id++)
             {
@@ -679,13 +854,18 @@ namespace Crossing
         private static Bounds Instrument(Vector3 position,RidgeSize size) =>
             new(position,Vector3.one*(size.WidthM*.32f));
 
+        private static Vector3 WalkerSize(in Body actor,RidgeSize size) =>
+            new(size.WidthM,actor.Kind==Hull.Worker ? 2*actor.Height : size.HeightM,size.DepthM);
+
+        private static Vector3 Footprint(in Body actor) =>
+            new(actor.Width,Mathf.Max(.12f,2*actor.Height),actor.Depth);
+
         private static bool WalkerHit(RidgeField field,DuelView view,in Body actor,Contact? live,RidgeSize size,
             Ray ray,out float depth)
         {
             var inverse=Quaternion.Euler(0,-actor.Bearing,0);
             var local=new Ray(inverse*(ray.origin-actor.Ground),inverse*ray.direction);
-            float topY=actor.Kind==Hull.Worker ? 2*actor.Height : size.HeightM;
-            var scale=new Vector3(size.WidthM,topY,size.DepthM);
+            var scale=WalkerSize(actor,size);
             var body=new Bounds(Vector3.up*(scale.y*.38f),new Vector3(scale.x,scale.y*.76f,scale.z));
             bool hit=body.IntersectRay(local,out depth);
             bool guard=actor.Guard;
@@ -752,13 +932,17 @@ namespace Crossing
             if (!shift) selected.Clear();
             var box=Rect.MinMaxRect(Mathf.Min(from.x,to.x),Mathf.Min(from.y,to.y),
                 Mathf.Max(from.x,to.x),Mathf.Max(from.y,to.y));
-            if(field.Borrowed is { } prior)
+            if(field.PickRows(sampled) is { } rows)
             {
-                foreach(var row in prior.Bodies)
+                var prior=field.Borrowed;
+                var candidates=rows.Candidates(sampled,from,to);
+                int count=candidates?.Count ?? rows.Bodies.Count;
+                for(int i=0;i<count;i++)
                 {
+                    var row=rows.Bodies[candidates==null ? i : candidates[i]];
                     if(!row.Selectable || !RidgeStats.Mobile(row.Kind)) continue;
-                    var p=prior.Pixel(row.Center);
-                    if(p.z<prior.Near || p.z>prior.Far || !box.Contains(p)) continue;
+                    var p=prior?.Pixel(row.Center) ?? lens.WorldToScreenPoint(row.Center);
+                    if(p.z<rows.Near || p.z>rows.Far || !box.Contains(p)) continue;
                     var actor=Find(sampled,row.Id);
                     if(row.Matches(actor) && CanSelect(v,Current(sampled,v,actor!))) selected.Add(row.Id);
                 }

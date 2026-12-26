@@ -39,8 +39,11 @@ namespace Crossing
             return false;
         }
 
+        private static bool ReadyOwner(DuelView v,Contact c) =>
+            c.Seat==v.Seat && c.Health>0 && c.BuildTicks==0;
+
         private static bool Selected(DuelView v,IReadOnlyCollection<int> ids,Contact c) =>
-            c.Seat==v.Seat && c.Health>0 && c.BuildTicks==0 && Includes(ids,c.Id);
+            ReadyOwner(v,c) && Includes(ids,c.Id);
 
         // A control grant covers movement and attacks only. Production,
         // construction, cargo and other private orders still require ownership.
@@ -127,8 +130,11 @@ namespace Crossing
 
         internal static bool CanStop(DuelView v,IReadOnlyCollection<int> ids)
         {
-            if (Active(v))
-                foreach (var u in v.Units) if (Selected(v,ids,u)) return true;
+            // Eligibility is independent of order. Resolve only selected
+            // IDs here, but keep actual dispatch in report order below.
+            if(Active(v))
+                foreach(int id in ids)
+                    if(v.ReportedContact(id) is { } u && ReadyOwner(v,u)) return true;
             return false;
         }
 

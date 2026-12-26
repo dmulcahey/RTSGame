@@ -21,21 +21,6 @@ namespace Crossing
             if (!CanCommand || view==null || key<1 || key>9) return;
             v=view;
             if (!groups.TryGetValue(key,out var ids)) groups[key]=ids=new HashSet<int>();
-            var hosts=new HashSet<int>();
-            int aboard=0,passengers=0;
-            ids.RemoveWhere(id=>
-            {
-                if (RidgeSelection.Find(v,id)?.Seat==v.Seat) return false;
-                foreach (var r in v.Residents)
-                    if (r.Id==id && r.Health>0 && RidgeSelection.Find(v,r.Host) is Contact host && host.Seat==v.Seat)
-                    {
-                        hosts.Add(r.Host);
-                        aboard++;
-                        if (host.Kind==Hull.Ferry) passengers++;
-                        return false;
-                    }
-                return true;
-            });
             if (save)
             {
                 RidgeSelection.Prune(v,selected);
@@ -45,20 +30,17 @@ namespace Crossing
                     $"Group {key}   ·   {ids.Count} saved   ·   Ctrl/Cmd + Shift + {key} detaches your selection.");
                 return;
             }
+            var hosts=new HashSet<int>();
+            var (aboard,passengers)=RidgeSelection.Recall(v,ids,selected,hosts,shift,selectHosts);
             if (ids.Count==0)
             { Notice($"Select units and press Ctrl/Cmd + {key} to save group {key}."); return; }
             CancelBuild();
-            if (!shift) selected.Clear();
             if (selectHosts)
             {
-                selected.UnionWith(hosts);
                 Notice(hosts.Count==0 ? $"Group {key} has no sheltered or embarked crews." :
                     $"Group {key}   ·   Selected {hosts.Count} carriers for {aboard} crews.");
                 return;
             }
-            if (aboard==ids.Count && !v.Layout.WorldScale) selected.UnionWith(hosts);
-            else foreach (int id in ids)
-                if (RidgeSelection.Find(v,id)?.Seat==v.Seat) selected.Add(id);
             string riding=passengers>0 ? $"   ·   {passengers} aboard" : "";
             Notice($"Group {key}   ·   {ids.Count-aboard} deployed   ·   {aboard-passengers} sheltered"+riding+
                 (v.Layout.WorldScale && aboard>0 ? $"   ·   Alt + {key} selects carriers" :

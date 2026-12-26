@@ -82,8 +82,15 @@ namespace Crossing
             {
                 using var r=new BinaryReader(new MemoryStream(frame.Raw,false));
                 Require(r.ReadByte()==DuelTransport.Report,"raw frame marker");
+                static long Copies()=>ReportRows<Contact>.CopiedRows+ReportRows<BattleEvent>.CopiedRows+
+                    ReportRows<Job>.CopiedRows+ReportRows<Directive>.CopiedRows;
+                long before=Copies();
                 uncompressed=raw.Read(r,uncompressed,out _);
                 previous=Read(frame.Wire) ?? throw new InvalidDataException("Lost an acknowledged base.");
+                Require(uncompressed.IsPublished && previous.IsPublished &&
+                    uncompressed.Units.Closed && previous.Units.Closed,
+                    "raw or negotiated receiver exposed a mutable report");
+                Require(before==Copies(),"receiver recopied owned contacts, jobs, orders or effects");
                 using var direct=new MemoryStream();
                 using var copy=new MemoryStream();
                 Write(direct,raw.Revision,uncompressed,uncompressed.Events.ToArray());
@@ -138,7 +145,7 @@ namespace Crossing
             feed.Reject(bytes.ToArray(),"trailing reconstructed byte");
         }
 
-        private static void CheckResize(Feed feed,(byte[] Raw,byte[] Wire) frame,bool growth)
+        private static DuelView CheckResize(Feed feed,(byte[] Raw,byte[] Wire) frame,bool growth)
         {
             var wire=frame.Wire;
             int source=feed.LastSize, target=frame.Raw.Length;
@@ -159,8 +166,9 @@ namespace Crossing
                 feed.Reject(Set(wire,Split+sizeof(int)+inserted,BitConverter.ToInt32(wire,Split)),
                     "sparse run overlapping the insertion");
             }
-            feed.Deliver(frame);
+            var delivered=feed.Deliver(frame);
             feed.Reject(wire,"duplicate resize");
+            return delivered;
         }
 
         private static void Ready(Duel game)
@@ -178,6 +186,13 @@ namespace Crossing
                 game.SaveState().SequenceEqual(recording.Fork(game.Tick).SaveState()),"raw replay fingerprint drift");
         }
 
+        private static void RejectEdit(Action write)
+        {
+            try { write(); }
+            catch(InvalidOperationException) { return; }
+            throw new InvalidOperationException("mutable wire publication");
+        }
+
         private static void Production()
         {
             int duration=RidgeConfig.IndexOf("Worker.ticks");
@@ -192,11 +207,25 @@ namespace Crossing
             Scenario.Order(game,0,train);
             var order=game.View(0);
             var grown=feed.Encode(order);
-            CheckResize(feed,grown,true);
+            var held=CheckResize(feed,grown,true);
+            var paid=held.Units.Single(c=>c.Id==hq);
+            Require(paid.Jobs.Length==1 && paid.Jobs.Closed,"unsealed paid order");
+            // Probe all write surfaces on a real resized report before using it
+            // as the next private baseline. A flag alone would let aliases through.
+            RejectEdit(()=>held.ControlMask=0);
+            RejectEdit(()=>held.Participants[0]=default);
+            RejectEdit(()=>held.Units[0]=paid);
+            RejectEdit(()=>paid.Id++);
+            RejectEdit(()=>paid.Sighting++);
+            RejectEdit(()=>paid.QueueTicks++);
+            RejectEdit(()=>paid.Jobs[0]=default);
             var job=order.Units.Single(c=>c.Id==hq).Jobs.Single();
             Scenario.Order(game,0,new Directive(Maneuver.CancelJob,hq,job.Id));
             var cancelled=game.View(0);
-            CheckResize(feed,feed.Encode(cancelled),false);
+            var replacement=CheckResize(feed,feed.Encode(cancelled),false);
+            Require(replacement.Units.Single(c=>c.Id==hq).Jobs.Length==0 && held.Tick==replacement.Tick &&
+                paid.Jobs.Single().Equals(job) && held.Stock==order.Stock && opening.Stock==cancelled.Stock,
+                "same-tick cancellation rewrote a held receipt");
             // The first, shorter reference must remain usable despite both
             // resizes. The new publication still advances from the latest view.
             var delayed=feed.Encode(cancelled,1);
@@ -234,8 +263,49 @@ namespace Crossing
             }
             game.Step();
             feed.Send(game.View(0));
+            Require(held.Units.Single(c=>c.Id==hq).Jobs.Single().Equals(job) &&
+                held.Units.Select(c=>c.Id).SequenceEqual(order.Units.Select(c=>c.Id)),
+                "late reader lost its paid queue or inherited a later disclosure");
             Replay(game);
             Console.WriteLine($"PASS training, cancellation, birth and visibility changes, {feed.Deltas} deltas ({feed.Resized} resized), {feed.Anchors} full");
+        }
+
+        private static void QueuedMarch()
+        {
+            // Fog is off. The rival can see the worker, never its queued
+            // route. Keep the owner cuts through an equal-length replacement.
+            Require(RidgeConfig.Standard.TrySet(RidgeConfig.IndexOf("fog"),0,out var rules),"shared sight setup");
+            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,rules);
+            Ready(game);
+            using var feed=new Feed();
+            var opening=feed.Send(game.View(0));
+            var worker=opening.Units.First(c=>c.Seat==0 && c.Kind==Hull.Worker);
+            var goal=opening.Units.First(c=>c.Seat==0 && c.Kind==Hull.Worker && c.Id!=worker.Id);
+            var move=new Directive(Maneuver.March,worker.Id,goal.X,goal.Y,flags:OrderFlags.Direct);
+            var leg=new Directive(Maneuver.March,worker.Id,worker.X,worker.Y,flags:OrderFlags.Append);
+            var cautious=new Directive(Maneuver.March,worker.Id,worker.X,worker.Y,
+                flags:OrderFlags.Append|OrderFlags.Cautious);
+            Scenario.Order(game,0,move);
+            Scenario.Order(game,0,leg);
+            var queued=feed.Send(game.View(0)).ReportedContact(worker.Id)!;
+            var repeated=feed.Send(game.View(0)).ReportedContact(worker.Id)!;
+            using var rival=new Feed();
+            var foreign=rival.Send(game.View(1)).ReportedContact(worker.Id);
+            Require(foreign!=null && foreign.Orders.Length==0 && queued.Orders.Single().Equals(leg),
+                "lost or disclosed a private march");
+            RejectEdit(()=>queued.Orders[0]=default);
+            Scenario.Order(game,0,new Directive(Maneuver.Stop,worker.Id));
+            Scenario.Order(game,0,move);
+            Scenario.Order(game,0,cautious);
+            var changed=feed.Send(game.View(0)).ReportedContact(worker.Id)!;
+            Scenario.Order(game,0,new Directive(Maneuver.Stop,worker.Id));
+            game.Step();
+            var stopped=feed.Send(game.View(0)).ReportedContact(worker.Id)!;
+            Require(queued.Orders.Single().Equals(leg) && repeated.Orders.Single().Equals(leg) &&
+                changed.Orders.Single().Equals(cautious) && stopped.Orders.Length==0 && foreign!.Orders.Length==0,
+                "route replacement or stop changed a held reader");
+            Replay(game);
+            Console.WriteLine("PASS private march queue, held replacement, stop and visible rival");
         }
 
         private static void Combat()
@@ -314,6 +384,7 @@ namespace Crossing
             NetworkChecks.ReportCodecChecks();
             DelayedBudget();
             Production();
+            QueuedMarch();
             Combat();
         }
     }

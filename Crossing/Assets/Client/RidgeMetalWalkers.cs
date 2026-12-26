@@ -12,6 +12,18 @@ namespace Crossing
         private MetalWalkers? metal;
         internal void ReclaimMetal() => metal?.Clear();
 
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+        // Installed only by a held Watch stop. Omit at the draw boundary
+        // after the real arguments are generated, preserving the other pass.
+        internal interface IWalkerPasses
+        {
+            void Bind(Camera primary,Camera? river,ReadOnlySpan<byte> sweeps,ReadOnlySpan<byte> poses);
+            bool Include(MeshFamily body,bool reflection,GraphicsBuffer args,int first,int bin,int bins,
+                         ref RenderParams draw);
+        }
+        internal IWalkerPasses? WalkerPasses { get; set; }
+#endif
+
         private void PrepareMetal()
         {
             if (projection.Count == 0) { metal?.Clear(); return; }
@@ -94,7 +106,7 @@ namespace Crossing
             public long RepeatedPoseBytes, RepeatedSweepBytes, RepeatedStablePublishes, RepeatedDirtyRows;
             public long RepeatedDenseExtraBytes, RepeatedDenseTrimmedBytes;
             public int PageDepth;
-            public long TailMarkers, LateInvalidations;
+            public long TailMarkers, LateInvalidations, PageMarkers;
         }
 
         internal MetalDiagnostics Metal => metal?.Snapshot ?? new MetalDiagnostics { Mode = MetalMode, Families=FamilyUsage.Empty() };
@@ -305,6 +317,13 @@ namespace Crossing
 #endif
                 if (!uploaded) return Refused(company);
 
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                var probe=company.WalkerPasses;
+                if (probe!=null)
+                    probe.Bind(company.main.Lens,company.reflecting ? company.river.Lens : null,
+                        System.Runtime.InteropServices.MemoryMarshal.AsBytes(inputs.AsReadOnlySpan().Slice(0,count)),
+                        System.Runtime.InteropServices.MemoryMarshal.AsBytes(packed.AsReadOnlySpan().Slice(0,count)));
+#endif
                 var paints = owner.BorrowMaterials();
                 int first = 0;
                 void Lens(View view,bool reflection)
@@ -335,6 +354,9 @@ namespace Crossing
                         int command = first + bin;
                         RidgeMetalMaterials.Bind(props,poseBuffer,indices,command * count,body.Policy.motion[level],count,company.main.PreviousTime);
                         draw.matProps = props;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                        if (probe!=null && !probe.Include(body.Family,reflection,args,first,bin,2*n,ref draw)) continue;
+#endif
 #if UNITY_EDITOR
                         if (company.InspectMetal != null)
                             company.InspectMetal(draw,body.Levels[level],poseBuffer,indices,args,command,count);
@@ -437,7 +459,7 @@ namespace Crossing
             }
 
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-            private static readonly bool Verify = MetalMode is "verify" or "omit";
+            private static readonly bool Verify = MetalMode is "verify" or "omit" or "passes";
             private MetalDiagnostics data = new() { Mode = MetalMode, Families=FamilyUsage.Empty() };
             private CameraReaders cameras;
 
@@ -491,6 +513,7 @@ namespace Crossing
                     result.StablePublishes = owner.StablePublishes;
                     result.Busy = owner.Busy;
                     result.PageDepth = owner.Depth;
+                    result.PageMarkers = owner.Fences + owner.Readbacks;
                     result.TailMarkers = owner.TailMarkers;
                     result.LateInvalidations = owner.LateInvalidations;
                     result.Readbacks = owner.Readbacks + compute.Readbacks;

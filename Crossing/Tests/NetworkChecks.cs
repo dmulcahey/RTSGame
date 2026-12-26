@@ -714,6 +714,30 @@ internal static partial class NetworkChecks
         Console.WriteLine("DL30 two commands once before resume, only the opposing guard fired on the first tick.");
     }
 
+    // The exact unread wire tail needs no copy. A caller-supplied replacement
+    // must remain isolated even if the caller keeps and edits its source array.
+    private static void SingleVolley(DuelLink link, Stream stream)
+    {
+        var duel = Duel.RidgeVolleyFixture();
+        duel.Step();
+        var frame = duel.View(0);
+        using var writer = new BinaryWriter(stream, Encoding.UTF8, true);
+        WriteOpening(writer, frame);
+        Wait(() => link.Latest != null, "single volley opening");
+        var wire = link.Latest!;
+        long copies = ReportRows<BattleEvent>.CopiedRows;
+        var first = link.Consume();
+        Require(wire.IsPublished && wire.Events.Closed && wire.Events.Length > 0 &&
+            first == wire && link.Consume() == null && ReportRows<BattleEvent>.CopiedRows == copies &&
+            wire.Events.SequenceEqual(frame.Events), "single volley copied, changed or redelivered");
+        var source = wire.Events.ToArray();
+        var attached = wire.WithEvents(source);
+        source[0] = default;
+        Require(attached.IsPublished && attached.Events.Closed && attached.Units == wire.Units &&
+            attached.Events != wire.Events && attached.Events.SequenceEqual(frame.Events),
+            "borrowed array escaped or event attachment copied contacts");
+    }
+
     // Use exactly the same authority, sender, TCP client and consumer that play
     // uses. Hold back the initial write until the first volley has already aged
     // out of the local history. Then let the client skip every intermediate view.
@@ -776,7 +800,15 @@ internal static partial class NetworkChecks
             writer.Complete();
         }
         Wait(() => link.Closed, "volley stream did not close");
+        var wire = link.Latest!;
+        int cursor = wire.EffectsThrough;
+        long copies = ReportRows<BattleEvent>.CopiedRows;
         var delivered = link.Consume() ?? throw new InvalidOperationException("terminal frame lost");
+        Require(wire.IsPublished && delivered.IsPublished && delivered.Events.Closed &&
+            delivered != wire && delivered.Units == wire.Units && wire == link.Latest &&
+            wire.Events.Length == 0 && wire.EffectsThrough == cursor &&
+            ReportRows<BattleEvent>.CopiedRows - copies == delivered.Events.Length,
+            "event aggregation edited the baseline, copied contacts or recopied an unread batch");
         PrivateView(delivered);
         int retired = expected.FindLastIndex(e=>delivered.Tick-e.Tick>=BattleEvent.NetworkTicks)+1;
         Require(retired>0 && retired<expected.Count && delivered.EffectsThrough==retired &&
@@ -878,7 +910,8 @@ internal static partial class NetworkChecks
         Require(link.Status == "Match complete", $"wrong combat overflow result: {link.Status}");
         var saved = link.Consume() ?? throw new InvalidOperationException("lost final snapshot");
         PrivateView(saved);
-        Require(saved.EventSerial==BattleEvent.Backlog+1 && saved.EffectsThrough==1 &&
+        Require(saved.IsPublished && saved.Events.Closed && saved.Units == link.Latest!.Units &&
+            saved.EventSerial==BattleEvent.Backlog+1 && saved.EffectsThrough==1 &&
             saved.Events.Length==BattleEvent.Backlog && saved.Events[0].Serial==2 &&
             saved.Winner==0 && link.Consume()==null, "overflow lost terminal state or replayed an expired event");
         Console.WriteLine($"PASS {(server ? "sender" : "client")} pressure at {BattleEvent.Backlog+1}, oldest cue retired and winner delivered once");
@@ -1472,6 +1505,7 @@ internal static partial class NetworkChecks
         ReportChangeChecks();
         VolleyConnection(PlannedVolley,solo:true);
         BoundedWriter();
+        VolleyConnection(SingleVolley);
         VolleyConnection(ReliableVolley);
         VolleyConnection((link, stream) => EventOverflow(link, stream, true));
         VolleyConnection((link, stream) => EventOverflow(link, stream, false));

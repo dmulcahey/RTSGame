@@ -668,6 +668,48 @@ namespace Crossing
                 }
                 Capture(shot.name);
                 ObserveStop(field, report, folder, shot.name, player.PlaybackPaused, player.Applied);
+                if (Environment.GetEnvironmentVariable("CROSSING_METAL_WALKERS")=="passes")
+                {
+                    if (plan.shots.Length!=1 || plan.draws || shot.inspect || shot.isolate.Length!=0 ||
+                        session!=null || metal!=null || issues)
+                        throw new InvalidDataException("Walker passes require one ordinary replay shot.");
+                    foreach (var wait in captures.Drain()) yield return wait;
+                    using var probe = new WalkerPasses(folder,shot.name,planHash);
+                    var company=field.Company;
+                    double deadline=Time.realtimeSinceStartupAsDouble+int.Parse(Setting("TIMEOUT"));
+                    foreach (int omit in new[]{-1,0,-1,1,-1,2,-1,3,-1})
+                    {
+                        // Force the same gap in MotionHistory on every arm,
+                        // even when the first stop drains synchronously.
+                        // Keep the report held while waiting for every reader.
+                        while (Time.frameCount<=draw+1 || company.Metal.Pending!=0)
+                        {
+                            if (Time.realtimeSinceStartupAsDouble>=deadline)
+                                throw new TimeoutException("Outstanding walker pass readers.");
+                            yield return null;
+                        }
+                        probe.Begin(omit,company.Metal);
+                        company.WalkerPasses=probe;
+                        try
+                        {
+                            LateUpdate();
+                            if (watch!=player || view!=report || !player.PlaybackPaused ||
+                                player.Tick!=shot.tick || player.Applied!=shot.applied || watchPov!=shot.pov ||
+                                BitConverter.SingleToInt32Bits(field.UnitTime)!=expectedTime)
+                                throw new InvalidDataException("Walker pass replay moved.");
+                            Render();
+                            probe.Capture();
+                        }
+                        finally { company.WalkerPasses=null; }
+                        while (company.Metal.Pending!=0)
+                        {
+                            if (Time.realtimeSinceStartupAsDouble>=deadline)
+                                throw new TimeoutException("Walker pass retirement missing.");
+                            yield return null;
+                        }
+                        probe.Finish(company.Metal);
+                    }
+                }
                 if (shot.isolate.Length != 0)
                 {
                     try

@@ -220,6 +220,211 @@ namespace Crossing.Editor
             Reject<ObjectDisposedException>(() => jobs.Begin(Sample(11,2),camera,null));
         }
 
+        // An independent count of selection enumeration catches a return
+        // to scanning every unselected owner while checking the Stop button.
+        private sealed class OneSelection : IReadOnlyCollection<int>
+        {
+            internal int Reads;
+            internal int Id;
+            public int Count => 1;
+            public IEnumerator<int> GetEnumerator() { Reads++; yield return Id; }
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+        }
+
+        // Compare the final painter at every dot pixel with a direct report
+        // scan. Unscaled, fractional and large layouts cross mask word edges.
+        private static void RepaintedInset(Camera lens)
+        {
+            var hud=new FieldHud();
+            var marks=new DuelDesk.InsetMarks();
+            var map=RidgeMap.Reference;
+            Contact Dot(int id,int seat,int shift=0) => new Contact { Id=id,Seat=seat,Health=1,
+                Kind=Hull.Worker,X=RidgeLayout.OriginX+shift,Y=(map.Top+map.Bottom)/2 };
+            var view=DuelView.EditorAudience(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false),0,
+                new[] { Dot(6,1),Dot(3,0),Dot(7,1),Dot(2,0,map.Margin/16) });
+            var selected=new HashSet<int>();
+            var box=new Rect(0,0,128,96);
+            void Paint(DuelView report,float scale=1,bool large=false,bool solid=true)
+            {
+                hud.BeginLayout(1440*scale,810*scale,default);
+                marks.Observe(report,selected);
+                marks.Prepare(report,hud,box,scale,large,solid);
+            }
+            void Compare(float scale,bool large=false)
+            {
+                Paint(view,scale,large);
+                var reference=new Dictionary<Vector2Int,int>();
+                var actual=new Dictionary<Vector2Int,int>();
+                void Stamp(Dictionary<Vector2Int,int> image,int i,Vector2 p,float size)
+                {
+                    var a=view.Units[i];
+                    void Fill(Rect area,int value)
+                    {
+                        Rect r=hud.Actual(area);
+                        for(int y=(int)r.y;y<r.yMax;y++)
+                        for(int x=(int)r.x;x<r.xMax;x++) image[new Vector2Int(x,y)]=value;
+                    }
+                    Fill(new Rect(p.x-(size+1)/2,p.y-(size+1)/2,size+1,size+1),-a.Id);
+                    if(a.Seat==view.Seat) Fill(new Rect(p.x-size/2,p.y-size/2,size,size),a.Id);
+                    else
+                    {
+                        Fill(new Rect(p.x-size/2,p.y-1,size,2),a.Id);
+                        Fill(new Rect(p.x-1,p.y-size/2,2,size),a.Id);
+                    }
+                }
+                for(int layer=0;layer<2;layer++)
+                for(int i=0;i<view.Units.Length;i++)
+                {
+                    var actor=view.Units[i];
+                    if(actor.Seat!=layer) continue;
+                    var p=new Vector2(box.center.x+box.width*((actor.X-RidgeLayout.OriginX)/(2f*map.Margin)),
+                        box.y+box.height*((actor.Y-map.Top)/(float)(map.Bottom-map.Top)));
+                    Stamp(reference,i,p,(large ? 4 : 3)+(layer==0 ? 0 : 3));
+                }
+                for(int j=marks.Marks.Count-1;j>=0;j--)
+                {
+                    var m=marks.Marks[j];
+                    if(m.Paint) Stamp(actual,m.Row,m.Point,m.Size);
+                }
+                Check(reference.Count==actual.Count,"inset pixel count");
+                foreach(var pair in reference)
+                    Check(actual.TryGetValue(pair.Key,out int got) && got==pair.Value,"inset overlap order");
+            }
+            Compare(1);
+            Check(marks.Projected==4 && marks.Marks.Count==2,"covered and partially visible dots");
+            Compare(1);
+            Check(marks.Rows.Visits==0 && marks.Projected==0,"inset repeated work");
+            Compare(.5f);
+            Compare(.75f);
+            Compare(2,true);
+            Compare(1,true);
+            Compare(1);
+            // Fractional rounding leaves the first glyph one column wider
+            // on the right even though the two ink rectangles coincide.
+            var spill=DuelView.EditorAudience(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false),0,
+                new[] { Dot(1,0),Dot(2,0,-3*map.Margin/256) });
+            Paint(spill,.75f);
+            Check(marks.Marks.Count==2 && marks.Marks.TrueForAll(m=>m.Paint),"fractional glyph overhang");
+            Paint(view,solid:false);
+            Check(marks.Marks.Count==4,"translucent or transformed controls");
+            selected.Add(3);
+            Paint(view);
+            Check(marks.Marks.Exists(m=>m.Row==1 && m.Selected && !m.Paint),"covered selection outline");
+            selected.Clear();
+            selected.Add(2);
+            Paint(view);
+            Check(!marks.Marks.Exists(m=>m.Row==1) && marks.Marks.Exists(m=>m.Row==3 && m.Selected),
+                "same-count selection replacement");
+            box.x+=8;
+            Paint(view);
+            Check(marks.Projected==4,"inset camera layout change");
+            var position=lens.transform.position;
+            var rotation=lens.transform.rotation;
+            try
+            {
+                lens.transform.SetPositionAndRotation(Vector3.up*10,Quaternion.Euler(90,0,0));
+                var corners=new Vector2[4];
+                DuelDesk.InsetFootprint(map,box,lens,0,corners);
+                float before=corners[0].x;
+                lens.transform.position+=Vector3.right*10;
+                DuelDesk.InsetFootprint(map,box,lens,0,corners);
+                Paint(view);
+                Check(corners[0].x>before && marks.Projected==0,"lens moved without stale footprint or reprojection");
+            }
+            finally { lens.transform.SetPositionAndRotation(position,rotation); }
+            selected.Clear();
+            var watch=new RidgeWatch(Side.FarShore,RidgeConfig.Standard,RidgeMap.Generate(68231),7);
+            var all=watch.Display(RidgeWatch.All);
+            Paint(all);
+            var seat=watch.Display(0);
+            marks.Transition(all,seat,false);
+            Check(marks.Rows.Report==null && marks.Marks.Count==0,"public marks retained before private repaint");
+            Paint(seat);
+            Check(all.Seat==seat.Seat && all.PublicAudience && !seat.PublicAudience && marks.Projected>0 &&
+                marks.Marks.TrueForAll(m=>seat.Units[m.Row].Seat==seat.Seat),"public to private inset");
+            Check(watch.Advance((1000000L+Duel.Rate-1)/Duel.Rate)==1,"Watch inset tick");
+            var forward=watch.Display(0);
+            marks.Transition(seat,forward,false);
+            Check(ReferenceEquals(marks.Rows.Report,seat),"ordinary Watch tick discarded inset basis");
+            Paint(forward);
+            var held=watch.Display(0);
+            marks.Transition(forward,held,false);
+            Paint(held);
+            Check(marks.Rows.Visits==0 && marks.Projected==0,"held Watch tick repeated inset projection");
+            marks.Transition(held,seat,false);
+            Check(marks.Rows.Report==null && marks.Marks.Count==0,"rewind kept a future report");
+            Paint(held);
+            marks.Transition(held,held,true);
+            Check(marks.Rows.Report==null && marks.Marks.Count==0,"same-tick seek kept its previous inset");
+            var draft=new DuelView { Units=new[] { Dot(3,0) } }.PairedView();
+            Paint(draft);
+            draft.Units=Array.Empty<Contact>();
+            Paint(draft);
+            Check(marks.Marks.Count==0,"unsealed inset reused mutable contacts");
+            Paint(view);
+            marks.Clear();
+            Check(marks.Rows.Report==null && marks.Marks.Count==0,"inset revoke");
+
+            // Synthetic selection and delayed activation controls. A visible
+            // ally appears first but cannot supply owner-only actions.
+            var roster=new RidgeRoster(
+                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,0,sight:2,control:2),
+                new RidgeParticipant(1,0,Side.FarShore,RidgeController.Human,1),
+                new RidgeParticipant(2,1,Side.Custodians,RidgeController.Human,1));
+            var mine=Dot(3,0);
+            var ally=Dot(4,1);
+            var report=new DuelView { Map=Arena.Ridge,Tick=1,Units=new[] { ally,mine,Dot(5,2) } }.WithRoster(roster);
+            var positions=new List<int>();
+            var overview=new RidgeSeatOverview(report);
+            selected.Add(ally.Id);
+            var group=overview.SelectedRows(selected,positions);
+            Check(group.Count==1 && group.Allied==1 && group.CanMarch && positions.Count==0 && !RidgeOrders.CanStop(report,selected) &&
+                DuelDesk.FollowTarget(report,report,group,ally)==ally.Id,"delegated follow or owner-only Stop");
+            selected.Add(mine.Id);
+            group=overview.SelectedRows(selected,positions);
+            Check(group.Count==2 && group.Owned==1 && positions.Count==1 && positions[0]==1 &&
+                RidgeOrders.CanStop(report,selected) && DuelDesk.FollowTarget(report,report,group,null)==ally.Id,
+                "mixed report order or private ownership");
+            var revoked=report.WithEvents(Array.Empty<BattleEvent>());
+            revoked.ControlMask=1;
+            var limited=new RidgeSeatOverview(revoked).SelectedRows(selected,positions);
+            Check(limited.Count==1 && limited.Allied==0 && DuelDesk.FollowTarget(revoked,revoked,limited,null)==mine.Id &&
+                DuelDesk.FollowTarget(report,revoked,group,ally)==0,"revoked follow activation");
+            var replacement=Dot(ally.Id,1);
+            replacement.Sighting=ally.Sighting+1;
+            var later=report.WithEvents(Array.Empty<BattleEvent>());
+            later.Units=new[] { replacement,mine };
+            var swapped=new RidgeSeatOverview(later).SelectedRows(selected,positions);
+            Check(DuelDesk.FollowTarget(report,later,swapped,ally)==0 &&
+                DuelDesk.FollowTarget(later,later,swapped,replacement)==replacement.Id,"replacement inherited a click");
+            later.Units=new[] { mine };
+            var alone=new RidgeSeatOverview(later).SelectedRows(selected,positions);
+            Check(DuelDesk.FollowTarget(report,later,alone,ally)==0 && alone.Count==1,"lost sight rebound Follow");
+
+            var foundation=Dot(9,0);
+            foundation.Kind=Hull.Depot;
+            foundation.BuildTicks=1;
+            var tail=Dot(10,0);
+            later.Units=new[] { mine,ally,foundation,tail };
+            var one=new OneSelection { Id=tail.Id };
+            Check(RidgeOrders.CanStop(later,one) && one.Reads==1,"Stop checked every owner");
+            selected.Clear();
+            selected.Add(foundation.Id);
+            var panel=new RidgeSeatOverview(later);
+            Check(!panel.SelectedRows(selected,positions).CanMarch && !RidgeOrders.CanStop(later,selected),
+                "A foundation enabled field orders");
+            selected.Add(ally.Id);
+            Check(panel.SelectedRows(selected,positions).CanMarch && !RidgeOrders.CanStop(later,selected) &&
+                RidgeOrders.Stop(later,selected,_=>true)==0,
+                "Stop accepted a foundation or delegated ally");
+            selected.Add(tail.Id);
+            selected.Add(mine.Id);
+            var sent=new List<int>();
+            Check(RidgeOrders.CanStop(later,selected) && RidgeOrders.Stop(later,selected,
+                d=>{ sent.Add(d.Unit); return true; })==2 && sent[0]==mine.Id && sent[1]==tail.Id,
+                "Stop issued outside owner report order");
+        }
+
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
@@ -229,6 +434,7 @@ namespace Crossing.Editor
             using var reflection = new Lens(128);
             var a = primary.Camera;
             var b = reflection.Camera;
+            RepaintedInset(a);
             Reject<ArgumentOutOfRangeException>(() => new Jobs(0));
             using var jobs = new Jobs(1);
             Reject<ArgumentException>(() => jobs.Begin(Sample(1),a,a));

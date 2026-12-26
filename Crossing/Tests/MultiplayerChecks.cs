@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
@@ -353,6 +354,40 @@ namespace Crossing
                 $"Delegated controls failed: attack={preview} march={march} private receipt={privateResult}");
         }
 
+        // The HUD follows the first authorized row in report order. Neither
+        // shared vision nor a control grant alone supplies a selectable ally.
+        // Keep only the local player's rows for private command panels.
+        private static void TeamSelection(DuelView view,int ally,bool delegated)
+        {
+            var facts=new RidgeSeatOverview(view);
+            int ours=view.Units.First(c=>c.Seat==view.Seat && c.Kind==Hull.Lead).Id;
+            var ids=new HashSet<int>();
+            var rows=new List<int>();
+            void Check()
+            {
+                var group=facts.SelectedRows(ids,rows);
+                var visible=view.Units.Where(u=>ids.Contains(u.Id) &&
+                    (u.Id==ours || u.Id==ally && delegated)).ToArray();
+                var own=visible.Where(u=>u.Seat==view.Seat).ToArray();
+                Require(group.Count==visible.Length && group.Owned==own.Length &&
+                    group.Allied==visible.Length-own.Length && group.Follow==visible.FirstOrDefault() &&
+                    group.CanMarch==(visible.Length>0) && rows.Select(i=>view.Units[i]).SequenceEqual(own),
+                    $"HUD expected {visible.Length} selected, {own.Length} owned, follow {visible.FirstOrDefault()?.Id}. "+
+                    $"move enabled={visible.Length>0}. Got {group.Count} selected, {group.Owned} owned, "+
+                    $"follow {group.Follow?.Id}, move enabled={group.CanMarch}");
+            }
+            ids.Add(ally);
+            Check();
+            ids.Add(ours);
+            Check();
+            ids.Remove(ally);
+            Check();
+            ids.Clear();
+            ids.Add(view.Units.First(u=>u.Seat==view.Seat && u.Kind==Hull.Base).Id);
+            var structure=facts.SelectedRows(ids,rows);
+            Require(structure.Owned==1 && !structure.CanMarch,"A stationary HQ enabled movement gestures");
+        }
+
         internal static void RosterTeams()
         {
             DelegatedOrders();
@@ -373,6 +408,7 @@ namespace Crossing
                 Require(v.Friendly(1) && !v.Hostile(1) && v.Hostile(teamSize) &&
                     v.Controls(1)==control && (v.ReportedContact(ally.Id)!=null)==sight,
                     $"Independent sight and control {count} {sight} {control}");
+                TeamSelection(v,ally.Id,control && sight);
                 var march=new Directive(Maneuver.March,ally.Id,ally.X,ally.Y);
                 Require(game.Apply(0,march)==(control && sight) && !game.Apply(teamSize,march),
                     "Delegated order without control and sight");
@@ -395,6 +431,7 @@ namespace Crossing
                 Require(game.Apply(1,concede) && game.Winner<0 && !game.Apply(0,march) &&
                     !game.CanSeeThrough(0,1) && !game.Controls(0,1) && game.View(0).ReportedContact(ally.Id)==null &&
                     !game.Apply(1,Ready) && frozen.SequenceEqual(SeatPacket(held[1])),"Revoked observer survived");
+                TeamSelection(game.View(0),ally.Id,false);
                 game.Step();
                 var state=game.SaveState();
                 var restored=Duel.RestoreState(state);

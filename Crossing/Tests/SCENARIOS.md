@@ -124,6 +124,8 @@ Use the [project Python environment](../Tools/dependencies/README.md). Pick cano
 
 Only `suite RIDGE_FOCUS` selects the abbreviated network coverage on a fresh run. An inherited `CROSSING_RIDGE_FOCUS` cannot shorten `suite NETWORK`. Reproducing a recorded failure restores its original switches.
 
+Run `Tools/scenario.sh suite REPORT_DEMAND` to exercise a slow private reader, cancellation and loss of shared command. A late acknowledgment for the revoked view must leave the writer without a baseline. The next authorized view starts with a full report. The test also assigns a fresh connection to the same seat after restoring the recording. It does not exercise a public reconnect flow. The suite includes staged controls and checks queue and write durations internally in local `Stopwatch` ticks. The reported history and row copy counts measure logical bytes and cannot establish allocation size.
+
 The batch launcher prepares one Checks build, freezes the executable and submits independent cases to the [scheduler](../Tools/Scheduling.md). Each case gets a separate process, working directory, temporary files, home, recordings and log. The scheduler sets the default concurrency. Use `--jobs N` to cap submissions or `--jobs 1` to reproduce the plan serially. Choose a new output directory that does not yet exist. Run these examples in the same shell as the first case.
 
 ```sh

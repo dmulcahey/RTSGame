@@ -400,6 +400,8 @@ def bind(folder, request_path, source, player, root, player_hash):
               INSPECTION.parent/'motion/envelope.py', INSPECTION.parents[1]/'KitTransfer/conifers.py',
               root/'Crossing/Assets/Client/WatchDiagnostics.cs',root/'Crossing/Assets/Client/WatchReplayDiagnostics.cs',
               root/'Crossing/Assets/Client/WatchReadbacks.cs',root/'Crossing/Assets/Client/WatchReadbackOrder.cs']
+    if json.loads(read(folder/'case.json'), object_pairs_hook=unique).get('metal_walkers') == 'passes':
+        inputs.append(Path(__file__).with_name('compare_measurements.py'))
     if 'session' in spec:
         import scale_session
         require(scale_session.check_build() == spec['session']['build'] and
@@ -813,6 +815,9 @@ def verify(folder, source, plan=None):
             require(rows[a]['tick'] < rows[b]['tick'] and rows[a]['authority'] != rows[b]['authority'] and
                     rows[a]['pixelsSha256'] != rows[b]['pixelsSha256'], f'{b} stale motion frame', Inconclusive)
     extra = {}
+    walkers = watch_graphics.walker_passes(folder, identity['sequence'], records, log)
+    if walkers is not None:
+        extra['walkerPasses'] = walkers
     if metal is not None:
         extra['metal'] = metal
     if expected.get('staged'):

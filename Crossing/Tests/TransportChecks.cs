@@ -122,7 +122,7 @@ internal static partial class NetworkChecks
                 DuelTransport.Changes => receiver.Update(reader, prior),
                 _ => throw new InvalidDataException($"Unexpected mixed report {tag}")
             };
-            Require(view != null && view.Seat == seat && !view.PublicAudience && !view.Paired &&
+            Require(view != null && view.IsPublished && view.Seat == seat && !view.PublicAudience && !view.Paired &&
                 (tag == DuelTransport.Changes) == delta && results.Select(x => x.Sequence).SequenceEqual(sequences) &&
                 results.All(x => x.Result.Seat == seat && x.Result.Stage != RidgeOrderStage.Refused),
                 $"Wrong viewer, delta or receipt sequence for {seat} at revision {receiver.Revision}");
@@ -202,7 +202,7 @@ internal static partial class NetworkChecks
         Require(peers.Receive(), "mixed cancellation");
         Publish();
         Require(high.Read(false, 3, 0).Stock == active.Stock, "missing private refund");
-        low.Read(true);
+        var retained = low.Read(true);
 
         var history = new DuelHost.Commands();
         var reserve = new Directive(Maneuver.Reserve, 0, RidgeStanding.ReserveStep);
@@ -251,7 +251,10 @@ internal static partial class NetworkChecks
         Require(peers.Receive(), "survivor lost command history");
         Publish();
         var survivor = low.Read(false, 2);
-        Require(!survivor.InPlay(last) && survivor.KeepAlloy == reserve.X, "stale survivor report");
+        Require(retained.InPlay(last) && !survivor.InPlay(last) && survivor.KeepAlloy == reserve.X &&
+            survivor.SightMask == (retained.SightMask & survivor.ActiveMask) &&
+            survivor.ControlMask == (retained.ControlMask & survivor.ActiveMask) &&
+            survivor.Units.All(c => c.Seat != last), "stale survivor or overwritten earlier grants");
         for (int i = 0; i < count; i++)
             if (game.InPlay(i) && i != other)
                 Require(game.Submit(i, new Directive(Maneuver.Concede), InputOrigin.Host), "AI departure");
@@ -327,6 +330,8 @@ internal static partial class NetworkChecks
                 return receipt;
             }
             var initial = link.Latest!;
+            Require(initial.IsPublished && link.Consume() == initial && link.Consume() == null,
+                "opening report was mutable or redelivered");
             int baseId = Headquarters(initial).Id;
             var train = new Directive(Maneuver.Train, baseId, (int)Hull.Worker);
             Require(link.Send(train, out long sequence) && sequence == 1, "first input");
@@ -343,6 +348,9 @@ internal static partial class NetworkChecks
                 rejected.Sequence == refusal && rejected.Result.Stage == RidgeOrderStage.Refused &&
                 !link.TryReadReceipt(out _) && !link.Retry(sequence) && initial.Stock == game.View(0).Stock + paid.Result.Alloy,
                 "lost or repeated paused receipt");
+            var held = link.Consume() ?? throw new InvalidOperationException("missing paid publication");
+            Require(held.IsPublished && held == link.Latest && Headquarters(held).Jobs.Closed,
+                "mutable or detached quiet receipt");
             Require(link.Send(new Directive(Maneuver.CancelJob, baseId, paid.Result.Ticket)), "cancel enqueue");
             Receive(3, true);
             Require(peer.Send(game.View(0)), "cancel batch");
@@ -351,6 +359,10 @@ internal static partial class NetworkChecks
             Require(cancel.Sequence == 3 && cancel.Result.Stage == RidgeOrderStage.Accepted &&
                 !settled.Decision && settled.Result.Stage == RidgeOrderStage.Cancelled &&
                 settled.Result.Ticket == paid.Result.Ticket && initial.Stock == game.View(0).Stock, "payment settlement");
+            var refund = link.Consume() ?? throw new InvalidOperationException("missing refund publication");
+            Require(refund.IsPublished && refund == link.Latest && held != refund && refund.Tick == held.Tick &&
+                Headquarters(held).Jobs.Single().Id == paid.Result.Ticket && Headquarters(refund).Jobs.Length == 0 &&
+                Headquarters(initial).Jobs.Length == 0, "reused a mutable receipt across same-tick replacement");
             Wait(() => {
                 Require(peer.Receive(game, 0, out _), "heartbeat");
                 return peer.LastPulse != 0;
@@ -399,6 +411,7 @@ internal static partial class NetworkChecks
         using var writer = new BinaryWriter(stream, Encoding.UTF8, true);
         WriteOpening(writer, duel.View(0));
         Wait(() => link.Latest != null, "truncated terminal opening");
+        var opening = link.Latest!;
         duel.Step();
         Require(duel.Apply(1, new Directive(Maneuver.Concede)), "truncated terminal fixture");
         var end = duel.View(0);
@@ -409,7 +422,8 @@ internal static partial class NetworkChecks
         stream.Dispose();
         Wait(() => link.Closed, "lost final volley remained live");
         Require(link.Status.Contains("lost") && link.Latest!.Winner == -1 && link.Latest.EventSerial == 0 &&
-            link.Consume()?.Events.Length == 0, "partial terminal published or silent loss");
+            opening.IsPublished && link.Consume() == opening && opening.Events.Length == 0,
+            "partial terminal published or silent loss");
         Console.WriteLine("PASS missing final byte disconnects before any of 70 impacts or the result publish");
     }
 
@@ -503,7 +517,7 @@ internal static partial class NetworkChecks
             var receiver = new DuelTransport.Receiver();
             var before = Receive(receiver,Packet(seen,1,gzip),null);
             var after = Receive(receiver,Packet(returned,3,gzip),before);
-            Require(Actor(seen,scout).SameSighting(Actor(before,scout)) &&
+            Require(before.IsPublished && after.IsPublished && Actor(seen,scout).SameSighting(Actor(before,scout)) &&
                 Actor(returned,scout).SameSighting(Actor(after,scout)) &&
                 !Actor(before,scout).SameSighting(Actor(after,scout)), "sighting lost across skipped report");
             var contact = Actor(after,scout);
@@ -522,8 +536,13 @@ internal static partial class NetworkChecks
         var initial = Receive(reader,Packet(seen,1,false),null);
         void BadSighting(long serial, int tick, int through)
         {
-            var isolated = Receive(new DuelTransport.Receiver(),valid,null);
-            var lastRival = isolated.Units.LastOrDefault(c=>!isolated.Reports(c))!;
+            // Deliberately corrupt a detached sender. Receiver output is
+            // sealed, including the validated sighting used for recovery.
+            var isolated = returned.WithEvents(returned.Events);
+            var rows = returned.Units.ToArray();
+            int index = Array.FindLastIndex(rows,c=>!isolated.Reports(c));
+            var lastRival = rows[index] = rows[index].Fork();
+            isolated.Units = rows;
             lastRival.Sighting=serial;
             lastRival.SeenFrom=tick;
             lastRival.SeenAfter=through;
@@ -535,7 +554,8 @@ internal static partial class NetworkChecks
             patch.Write(tick);
             patch.Write(through);
             Reject(() => Receive(reader,corrupt,initial),"invalid incoming sighting");
-            Require(reader.Revision==1,"bad sighting advanced baseline");
+            Require(reader.Revision==1 && initial.IsPublished && Actor(initial,scout).SameSighting(Actor(seen,scout)),
+                "bad sighting changed the published baseline");
         }
         BadSighting(0,0,0);
         BadSighting(-1,0,0);

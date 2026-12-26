@@ -588,6 +588,10 @@ namespace Crossing
                 if (delta != 0 && (cut || revision != delta || count != 0 || view.Winner != -1 || view.Events.Length != 0))
                     throw new InvalidDataException();
                 if (viewer != -1 && viewer != view.Seat) throw new InvalidDataException();
+                // ReadView builds fresh rows, including private orders and jobs.
+                // Freeze only after sighting stamps and the entire envelope pass.
+                // No borrowed packet storage crosses this publication barrier.
+                view.PublishDetached(ownsInspection:true);
                 if (!bounded || cut) history.Clear();
                 viewer = view.Seat;
                 audience = new Audience(view);

@@ -12,7 +12,7 @@ from statistics import median
 
 import feature_evidence
 import measure
-from watch_stops import require, read
+from watch_stops import require, read, sha, valid_hash
 from workspace import unique
 from unity_log import check_shutdown
 
@@ -28,7 +28,7 @@ MODES = {
     "direct": (("-force-gfx-direct",), "Direct", "Direct"),
 }
 MODES["build"] = ((), *MODES["native"][1:])
-WALKERS = ("production", "reference", "verify", "omit")
+WALKERS = ("production", "reference", "verify", "omit", "passes")
 UPLOAD_KEY = "CROSSING_WALKER_UPLOAD"
 UPLOAD_MODES = ("direct", "merge", "scatter")
 DEFAULT_UPLOAD = "scatter"
@@ -167,7 +167,7 @@ def residency(row, previous=None):
         require(min(delta[k] for k in ("DirtyRanges", "BytesUploaded", "BytesCopied")) > 0,
                 "Unaccounted Metal row transfers")
     _uploads(delta, mode)
-    if row["Mode"] in ("verify", "omit"):
+    if row["Mode"] in ("verify", "omit", "passes"):
         require(rows > 0 and 2 * delta["VerifiedPositions"] == rows,
                 "Missing GPU position verification")
     return dict(delta, ClockFrequency=hz, UploadStrategy=mode)
@@ -183,7 +183,7 @@ def witness(data, mode):
     if mode == "reference":
         require(read("Dispatches") == read("Enrolled") == read("Commands") == read("PatchDispatches") ==
                 read("BytesUploaded") == read("Frames") == 0, "Metal ran in the reference")
-    elif mode in ("verify", "omit"):
+    elif mode in ("verify", "omit", "passes"):
         count = read("Witnesses")
         require(count > 0 and read("Dispatches") == 3 * count and read("Commands") > 0 and
                 read("Verified") + read("Mismatches") == count and
@@ -197,6 +197,221 @@ def witness(data, mode):
                     "Duplicate walker camera identity")
         residency(data)
     return data
+
+
+def _walker_callbacks(report, log):
+    """Reconcile the whole run, including pre-stop pages that may have a different viewer or lens."""
+    from compare_measurements import walker_families
+    import watch_defaults
+    families = walker_families(report, {}, report)
+    counters = ("Session Sequence Busy Fallbacks RepeatedFallbacks PageMarkers Direct Mirror ShadowOnly "
+                "MirrorShadowOnly Motion").split()
+    require(all(type(report.get(k)) is int and report[k] >= 0 for k in counters) and
+            max(report["RepeatedFallbacks"], report["Busy"]) <= report["Fallbacks"],
+            "Invalid walker page counters")
+    prefix = "WALKER_METAL "
+    callbacks = watch_defaults.probes(log, prefix,
+        "session sequence camera mirror side motion color shadowOnly bytes mismatch omit exact error family")
+    require(len(callbacks) == report["Witnesses"], "Incomplete walker callback trace")
+    frames, totals, seen = {}, Counter(), Counter()
+    for item in callbacks:
+        watch_defaults.numbers(item, ("session", "sequence", "color", "shadowOnly", "bytes"))
+        family = item["family"]
+        require(family in families and families[family]["Levels"] > 0 and
+                item["side"] == ("Custodians" if family.endswith("CU") else "FarShore")
+                and item["mirror"] in ("True", "False") and item["motion"] in ("True", "False")
+                and all(item[k] == "False" for k in ("error", "mismatch", "omit", "exact")),
+                "Unverified GPU walker command")
+        mirror = item["mirror"] == "True"
+        frame = frames.setdefault((item["session"], item["sequence"]), {})
+        key = family, mirror
+        require(key not in frame and not (mirror and item["motion"] == "True"),
+                "Duplicate or inconsistent walker lens")
+        frame[key] = {k: item[k] for k in ("camera", "side", "motion", "color", "shadowOnly", "bytes")}
+        seen[key] += 1
+        totals["Mirror" if mirror else "Direct"] += item["color"]
+        totals["MirrorShadowOnly" if mirror else "ShadowOnly"] += item["shadowOnly"]
+        if item["motion"] == "True":
+            totals["Motion"] += item["color"]
+        totals["BytesRead"] += item["bytes"]
+
+    # RidgeWalkerCompute.Verify reads one five-word indexed argument per
+    # color/caster bin and a uint per slot. Only the first primary family
+    # reads the two XZ words per slot. All lenses share that slot count.
+    slots = reflected = 0
+    for frame in frames.values():
+        direct = [name for name in families if (name, False) in frame]
+        river = [name for name in families if (name, True) in frame]
+        require(direct and (not river or river == direct), "Incomplete walker camera families")
+        reflected += bool(river)
+        cameras, counts = {}, set()
+        for (name, mirror), item in frame.items():
+            lens = (item["camera"], item["motion"])
+            require(cameras.setdefault(mirror, lens) == lens, "Mixed walker lens identity or motion")
+            bins = 2 * families[name]["Levels"]
+            words = bins + (2 if not mirror and name == direct[0] else 0)
+            count, rem = divmod(item["bytes"] - bins*5*_INDEX, words*_INDEX)
+            require(count > 0 and not rem and max(item["color"], item["shadowOnly"]) <= count,
+                    "Invalid walker GPU readback size or membership")
+            counts.add(count)
+        require(len(counts) == 1 and (not river or cameras[False][0] != cameras[True][0]),
+                "Different walker slot counts or duplicate lenses")
+        slots += counts.pop()
+    require(len(frames) == report["Frames"] and slots == report["VerifiedPositions"] and
+            report["MainRendered"] <= len(frames) and report["MirrorRendered"] <= reflected and
+            all(seen[name, False] == row["Primary"] and seen[name, True] == row["Mirror"]
+                for name, row in families.items()), "Unmatched walker family submissions")
+    # Each successful camera marker is either a fence or a single word
+    # readback. A missed frame tail can legitimately be sealed later.
+    markers = report["PageMarkers"] - report["Fences"]
+    # Reservations refused after binding a buffer can also queue a tail.
+    require(markers >= 0 and report["PageMarkers"] >= max(len(frames), report["TailMarkers"]) and
+            report["TailMarkers"] <= len(frames) + report["Fallbacks"] and
+            report["LateInvalidations"] <= report["PageMarkers"] and
+            report["Readbacks"] == 2 * len(callbacks) + len(frames) + markers,
+            "Unmatched walker page completion markers")
+    totals["BytesRead"] += markers*_INDEX
+    require(all(totals[k] == report[k] for k in
+                ("Direct", "Mirror", "ShadowOnly", "MirrorShadowOnly", "Motion", "BytesRead")),
+            "Walker cumulative totals differ from completed GPU callbacks")
+    raw = "\n".join(line for line in log.splitlines() if line.startswith(prefix))
+    return frames, sha(raw.encode())
+
+
+def _walker_signal(data, fmt):
+    """Compare finite RGB or normalized depth values. Restoration still requires the exact raw capture."""
+    import numpy as np
+    if fmt == "B10G11R11_UFloatPack32":
+        # The packed red, green and blue exponents are each five bits.
+        values = np.frombuffer(data, dtype="<u4")
+        require(all(np.all((values >> shift) & 31 != 31) for shift in (6,17,27)), "Nonfinite packed walker lens")
+        return sha(data)
+    if fmt == "R16G16B16A16_SFloat":
+        rgba = np.frombuffer(data, dtype="<f2").reshape(-1,4)
+        require(np.isfinite(rgba).all(), "Nonfinite walker lens")
+        values = rgba[:,:3]
+    else:
+        values = np.frombuffer(data, dtype="<f4")
+        require(0 <= values.min() <= values.max() <= 1, "Invalid walker shadow depth")
+    # IEEE signed zeros are equal contributions even if their sign bits differ.
+    normalized = values.copy()
+    normalized[normalized == 0] = 0
+    return sha(normalized.tobytes())
+
+
+def walker_passes(folder, sequence, records, log):
+    """One settled replay stop. Submission, completed arguments and visible effects are separate facts."""
+    directory = folder / "walker-passes"
+    case = json.loads(read(folder / "case.json"), object_pairs_hook=unique)
+    if case.get("metal_walkers") != "passes":
+        require(not directory.exists(), "Unrequested walker pass evidence")
+        return None
+    family = case.get("walker_family")
+    require(isinstance(family, str) and re.fullmatch(r"[A-Z][a-zA-Z0-9]*", family) and len(records) == 1,
+            "Expected one targeted walker family and shot")
+    require(directory.is_dir() and not directory.is_symlink(), "Missing walker pass evidence")
+    report_bytes = read(folder / "walkers-sequence.json")
+    report = witness(json.loads(report_bytes, object_pairs_hook=unique), "passes")
+    trace = read(directory / "passes.jsonl")
+    rows = [json.loads(line, object_pairs_hook=unique) for line in trace.splitlines()]
+    order = (-1, 0, -1, 1, -1, 2, -1, 3, -1)
+    require(len(rows) == len(order), "Incomplete walker pass controls")
+    main, river = report["MainCamera"], report["MirrorCamera"]
+    keys = ("primary", "river", "primaryShadow", "riverShadow")
+    require(main and river and main != river and report["MirrorRendered"] >= len(rows) and
+            report["MainRendered"] >= len(rows), "Missing distinct completed walker cameras")
+    callbacks, callback_digest = _walker_callbacks(report, log)
+    # Preserve exact raw surfaces privately. Recheck each unique payload once.
+    formats = {"R16G16B16A16_SFloat": 8, "B10G11R11_UFloatPack32": 4, "R32_SFloat": 4}
+    sizes, signals = {}, {}
+    first = rows[0]
+    held = callbacks.get((report["Session"], report["Sequence"]))
+    last, frame = -1, records[0]["frame"]
+    for row, omit in zip(rows, order):
+        require(all(type(row[k]) is int for k in ("frame", "sequence", "session", "verified", "witnesses",
+                                                 "pending", "markers", "omit")) and
+                row["frame"] > frame + 1 and row["sequence"] > last and row["session"] == report["Session"] and
+                row["cameras"] == [main, river] and row["family"] == family and row["omit"] == omit and
+                row["plan"] == sequence and row["shot"] == records[0]["name"], "Stale or mislabeled walker pass")
+        frame, last = row["frame"], row["sequence"]
+        require(row["markers"] > 0 and row["pending"] == 0 and row["verified"] == row["witnesses"] >= 2,
+                "Incomplete walker page or argument readers")
+        require(len(row["transforms"]) == 2 and all(valid_hash(x) for x in
+                (row["sweeps"], row["poses"], *row["transforms"])) and
+                all(row[k] == first[k] for k in ("sweeps", "poses", "transforms", "generated", "witnesses")),
+                "Different walker inputs or camera transforms")
+        require(len(row["images"]) == len(row["generated"]) == len(row["submitted"]) == len(keys) and
+                all(type(n) is int and n >= 0 for n in row["generated"] + row["submitted"]) and
+                row["submitted"] == [0 if i == omit else n for i,n in enumerate(row["generated"])],
+                "Walker omission changed another pass")
+        # Sibling draws can change the images too. Every family, camera and
+        # completed read must stay identical across all nine interventions.
+        delivered = callbacks.get((row["session"], last), {})
+        require(len(delivered) == row["witnesses"] and delivered == held,
+                "Different held walker family arguments")
+        for i, lens in enumerate(row["cameras"]):
+            found = delivered.get((family, bool(i)))
+            require(found and found["camera"] == lens and found["color"] == row["generated"][i] and
+                    0 <= row["generated"][i+2] - found["shadowOnly"] <= found["color"],
+                    "Draw counts differ from the completed GPU family arguments")
+        for i, image in enumerate(row["images"]):
+            status, digest = image["status"], image["sha"]
+            if status in ("missing", "empty", "copy-unavailable"):
+                require(i >= 2 and digest == "" and not any(image.get(k) for k in ("width","height","format")),
+                        "Contradictory walker shadow availability")
+                continue
+            width, height, fmt = image["width"], image["height"], image["format"]
+            require(type(width) is int and type(height) is int and min(width, height) > 1
+                    and fmt in formats and (fmt == "R32_SFloat") == (i >= 2)
+                    and (i or (width, height) == (case["width"], case["height"])),
+                    "Incorrect walker surface or dimensions")
+            if status in ("format-readback-unsupported", "readback-failed"):
+                require(digest == "", "Contradictory walker readback")
+                continue
+            require(status == "captured" and valid_hash(digest), "Unconfirmed walker render graph copy")
+            if digest not in sizes:
+                data = read(directory / (digest + ".raw"))
+                require(sha(data) == digest and len(data) == width * height * formats[fmt],
+                        "Walker surface hash mismatch or incomplete payload")
+                sizes[digest] = (width, height, fmt)
+                signals[digest] = _walker_signal(data, fmt)
+            require(sizes[digest] == (width, height, fmt), "Reinterpreted walker surface")
+    require(last == report["Sequence"] and sum(r["verified"] for r in rows) <= report["Verified"]
+            and sum(r["markers"] for r in rows) <= report["PageMarkers"], "Unmatched final walker page")
+    results = {}
+    for i, name in enumerate(keys):
+        start, cut, restored = rows[2*i:2*i+3]
+        surfaces = [r["images"] for r in (start, cut, restored)]
+        changed = []
+        unavailable = {}
+        drift = []
+        for j, other in enumerate(keys):
+            a, b, c = (s[j] for s in surfaces)
+            if any(img["status"] != "captured" for img in (a,b,c)):
+                unavailable[other] = [img["status"] for img in (a,b,c)]
+                if a != c:
+                    drift.append(other)
+            elif a != c or any(a[k] != b[k] for k in ("width", "height", "format")):
+                drift.append(other)
+            elif signals[a["sha"]] != signals[b["sha"]]:
+                changed.append(other)
+        # River light can affect the reflection, which in turn may affect
+        # the primary image. No change may propagate in the reverse direction.
+        allowed = (keys[:1], keys[:2], (keys[0], keys[2]), (keys[0], keys[1], keys[3]))[i]
+        unrelated = [key for key in changed if key not in allowed]
+        count = start["generated"][i]
+        # Each lens depends on its shadow. Primary color can also inherit
+        # a reflection change. A stable river image bounds that dependency
+        # even if the river's own shadow could not be copied.
+        coupled = (i < 2 and keys[i+2] in unavailable) or (i == 0 and "river" in unavailable)
+        if unrelated or drift or name in unavailable or coupled or not count or name not in changed:
+            result = "inconclusive"
+        else:
+            result = "verified"
+        results[name] = dict(result=result, instances=count, changed=changed, unrelated=unrelated,
+                             drift=drift, unavailable=unavailable)
+    return dict(family=family, trace=sha(trace), report=sha(report_bytes), callbacks=callback_digest, passes=results)
+
 
 
 def confirm(folder, args, text, backend, workers):

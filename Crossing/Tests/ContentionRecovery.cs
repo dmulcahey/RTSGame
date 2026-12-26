@@ -85,31 +85,40 @@ namespace Crossing
                 }
                 if(t!=at) return;
                 using var stream=new MemoryStream();
-                using(p.Time(Part.Operation))
-                {
-                    sender.Start(stream,gzip:true);
-                    sender.Complete();
-                }
-                Require(sender.Failure=="" && sender.SentFrames==1,"Replacement snapshot");
-                p.Bytes=checked((int)stream.Length);
-                stream.Position=0;
                 using var r=new BinaryReader(stream);
-                var rx=new DuelTransport.Receiver();
-                Require(r.ReadByte()==DuelTransport.Gzip,"Compressed recovery");
+                using var rx=new DuelTransport.Receiver();
                 DuelView actual;
                 (long,RidgeOrderResult)[] answers;
                 var snapshot=frozen!;
-                bool acknowledged;
-                using(p.Time(Part.Operation))
+                long acknowledged;
+                Segment receive=default;
+                try
                 {
+                    // The prefilled channel and MemoryStream complete this cut
+                    // inline. Verify the send before reading the live reply.
+                    using(p.Time(Part.Operation)) sender.Start(stream,gzip:true);
+                    Require(sender.Failure=="" && sender.SentFrames==1,"Replacement snapshot");
+                    p.Bytes=checked((int)stream.Length);
+                    stream.Position=0;
+                    Require(r.ReadByte()==DuelTransport.Gzip,"Compressed recovery");
+                    receive=p.Time(Part.Operation);
                     actual=rx.Unpack(r,null,out answers);
                     acknowledged=sender.CanDefer(snapshot.EventSerial) && rx.Acknowledge==1 &&
-                        sender.Acknowledge(rx.Acknowledge);
+                        sender.Acknowledge(rx.Acknowledge) ? sender.Acknowledged : 0;
+                }
+                finally
+                {
+                    // Include the drain in the second operation, after the
+                    // live acknowledgement and outside the assertions.
+                    using(receive) sender.Complete();
                 }
                 Require(stream.Position==stream.Length && actual.Tick==snapshot.Tick && actual.EventSerial==w.EventSerial &&
                     actual.EventSerial==expected.Count && actual.KeepAlloy==40 && answers.SequenceEqual(results) &&
-                    results.Count==2 && acknowledged && sender.Acknowledged==1,
+                    results.Count==2 && acknowledged==1,
                     "Missing decisions, acknowledgement or recovery fence");
+                Require(sender.Failure=="" && sender.SentFrames==1 && sender.Acknowledged==0 &&
+                    !sender.Acknowledge(acknowledged) && sender.Acknowledged==0,
+                    "Completed recovery retained or accepted an acknowledgement");
                 Require(retired>0 && retired<expected.Count && expected[0].Lethal &&
                     expected.Take(retired).All(hit=>hit.Tick==1 && hit.Damage>0) &&
                     expected.Take(retired).Select(hit=>hit.Source).Distinct().Count()==70 &&
@@ -120,12 +129,10 @@ namespace Crossing
                     packet.Events.SequenceEqual(expected.Skip(retired));
                 Require(Complete(actual),$"Wrong recovery suffix: expected {retired} retired of {expected.Count}, " +
                     $"received {actual.Events.Length} after {actual.EffectsThrough}");
-                var missed=actual.WithEvents(actual.Events.Skip(1).ToArray());
-                missed.EffectsThrough++;
+                var missed=actual.WithEvents(actual.Events.Skip(1).ToArray(),actual.EffectsThrough+1);
                 Require(!Complete(missed) && !Complete(actual.WithEvents(expected.ToArray())),
                     "Accepted a missing live cue or a resurrected expired volley");
-                var reference=snapshot.WithEvents(expected.Skip(retired).ToArray());
-                reference.EffectsThrough=retired;
+                var reference=snapshot.WithEvents(expected.Skip(retired).ToArray(),retired);
                 Require(SeatPacket(reference).SequenceEqual(SeatPacket(actual)) &&
                     actual.Units.Select(c=>c.Id).SequenceEqual(snapshot.Units.Select(c=>c.Id)),
                     "Recovered seat lost state or exposed contacts");
@@ -138,7 +145,7 @@ namespace Crossing
                 Require(rejected && rx.Revision==1,"Duplicate accepted or receipt cursor mutated");
                 p.OtherCount=actual.Events.Length+answers.Length;
                 p.Pending=0;
-                p.Detail=$"heldFrom=0 authority={expected.Count} retired={retired} events={actual.Events.Length} outcomes={answers.Length} ack={sender.Acknowledged} channel=memory";
+                p.Detail=$"heldFrom=0 authority={expected.Count} retired={retired} events={actual.Events.Length} outcomes={answers.Length} ack={acknowledged} channel=memory";
             };
             return p;
         }

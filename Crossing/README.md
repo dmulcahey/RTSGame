@@ -113,6 +113,8 @@ For keyboard play, press **F4** to browse the controls on screen. Move between t
 | Inspect the two banks | Left and right brackets. Pan or scroll to leave. Play continues |
 | Hide controls, toggle sound, change window mode | H, M, F11 |
 
+You can select an ally’s visible units while you have command of them. Changes to shared command clear your selection and all saved groups. Your own crews keep their group when they take shelter or board a carrier. Use Alt plus the group number to select their carriers.
+
 **Esc** closes a panel or cancels placement first. In normal play it opens the surrender prompt. A result stays on screen until you return to the lobby.
 
 ### Choose a map and opponent

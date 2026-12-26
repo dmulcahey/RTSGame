@@ -1263,13 +1263,15 @@ namespace Crossing
                 var view = latest;
                 if (!unread || view == null) return null;
                 unread = false;
-                if (inbox.Count == 0 && view.Events.Length == 0 && expired <= view.EffectsThrough) return view;
-                var batch = view.WithEvents(inbox.ToArray());
+                // Validated batches are consecutive and never overlap. Reuse
+                // the sealed tail when it is exactly this reader's unread run.
+                bool same = inbox.Count == view.Events.Length &&
+                    (inbox.Count == 0 || inbox.Peek().Serial == view.Events[0].Serial);
+                var events = same ? view.Events : ReportRows<BattleEvent>.Snapshot(inbox);
                 inbox.Clear();
-                // A local reader can fall behind even a healthy connection.
-                // Keep the wire baseline independent of this reader's cut.
-                batch.EffectsThrough = Math.Max(expired,view.EffectsThrough);
-                return batch;
+                // Local expiry never advances the receiver's wire baseline.
+                int through = Math.Max(expired, view.EffectsThrough);
+                return same && through == view.EffectsThrough ? view : view.WithEvents(events, through);
             }
         }
 

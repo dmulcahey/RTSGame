@@ -3,6 +3,80 @@ using System.Collections.Generic;
 
 namespace Crossing
 {
+    // Display order is the authorized report order, including casualties for
+    // structure labels. Only live actors enter the two inset layers. Retain
+    // ordinals for one reader, never IDs to resolve against a different cut.
+    public sealed class RidgeHudRows
+    {
+        private readonly List<int> structures=new(), local=new(), others=new();
+        public IReadOnlyList<int> Structures => structures;
+        public IReadOnlyList<int> Layer(bool own) => own ? local : others;
+        public DuelView? Report { get; private set; }
+
+#if CROSSING_CHECKS || UNITY_EDITOR
+        public int Visits { get; private set; }
+#endif
+        public void Clear()
+        {
+            Report=null;
+            structures.Clear();
+            local.Clear();
+            others.Clear();
+        }
+
+        // True means inset geometry must be rebuilt. A linked publication
+        // can change health, orders or cargo without moving any dots. The
+        // client separately invalidates for session, lens and selection.
+        public bool Read(DuelView view)
+        {
+#if CROSSING_CHECKS || UNITY_EDITOR
+            Visits=0;
+#endif
+            if(!view.Player(view.Seat)) { Clear(); return true; }
+            var prior=Report;
+            if(ReferenceEquals(prior,view)) return false;
+            Report=view.IsPublished ? view : null;
+            var rows=view.Units;
+            if(prior!=null && view.IsPublished && prior.Seat==view.Seat &&
+                prior.PublicAudience==view.PublicAudience && prior.Units.Length==rows.Length)
+            {
+                if(ReferenceEquals(prior.Units,rows)) return false;
+                var changes=rows.ChangesFrom(prior.Units);
+                if(!changes.Dense)
+                {
+                    bool moved=false;
+                    foreach(var (start,end) in changes)
+                    for(int i=start;i<end;i++)
+                    {
+#if CROSSING_CHECKS || UNITY_EDITOR
+                        Visits++;
+#endif
+                        var a=prior.Units[i];
+                        var b=rows[i];
+                        if(a.Seat!=b.Seat || a.Kind!=b.Kind || (a.Health>0)!=(b.Health>0)) goto Regroup;
+                        moved|=a.Id!=b.Id || a.X!=b.X || a.Y!=b.Y || a.Kind==Hull.Dock && a.Heading!=b.Heading;
+                    }
+                    return moved;
+                }
+            }
+
+        Regroup:
+            structures.Clear();
+            local.Clear();
+            others.Clear();
+            for(int i=0;i<rows.Length;i++)
+            {
+#if CROSSING_CHECKS || UNITY_EDITOR
+                Visits++;
+#endif
+                var actor=rows[i];
+                if(!RidgeStats.Mobile(actor.Kind)) structures.Add(i);
+                if(actor.Health>0) (actor.Seat==view.Seat ? local : others).Add(i);
+            }
+            return true;
+        }
+    }
+
     // One reader-owned reduction of an already authorized report. Keep no
     // simulation handle or history. A skipped report, seek or seat change
     // starts from the new membership, even if the displayed tick is equal.
@@ -140,31 +214,51 @@ namespace Crossing
             Producer=site;
         }
 
-        // Sorting report positions, rather than IDs or hash iteration, keeps
-        // the same first contact, last ally and first held guard as the HUD.
-        public void SelectedRows(HashSet<int> selected,List<int> positions)
+        // A delegated contact may be followed or directed without granting
+        // access to its orders, cargo, jobs or other owner-only controls.
+        public readonly struct Selection
+        {
+            public readonly int Count,Owned;
+            public readonly Contact? Follow;
+            public readonly bool CanMarch;
+            public int Allied => Count-Owned;
+            internal Selection(int count,int owned,Contact? follow,bool canMarch)
+            { Count=count; Owned=owned; Follow=follow; CanMarch=canMarch; }
+        }
+
+        // Both the follow target and the owner's private command rows use
+        // report order, independent of hash order and the actor ID sequence.
+        public Selection SelectedRows(HashSet<int> selected,List<int> positions)
         {
             positions.Clear();
-            // For a majority selection a single ordered pass avoids
-            // materializing a lookup and sorting most of the report.
-            if(selected.Count>View.Units.Length-selected.Count)
+            int count=0,first=View.Units.Length;
+            bool ordered=true,canMarch=false;
+            void Include(int i)
             {
-                for(int i=0;i<View.Units.Length;i++)
-                {
-                    var u=View.Units[i];
-                    if(u.Seat==View.Seat && selected.Contains(u.Id)) positions.Add(i);
-                }
-                return;
-            }
-            bool ordered=true;
-            foreach(int id in selected)
-            {
-                int i=View.ReportedPosition(id);
-                if(i<0 || View.Units[i].Seat!=View.Seat) continue;
+                var actor=View.Units[i];
+                if(!RidgeActions.CanDirect(View,actor)) return;
+                count++;
+                if(i<first) first=i;
+                // The shared preview checks an ally's public condition only.
+                if(!canMarch && RidgeActions.MarchNeed(View,actor).Length==0) canMarch=true;
+                if(actor.Seat!=View.Seat) return;
                 if(positions.Count>0 && positions[positions.Count-1]>i) ordered=false;
                 positions.Add(i);
             }
+            // For a majority selection the ordered pass avoids sorting
+            // most of the report. Sparse selection uses its existing index.
+            if(selected.Count>View.Units.Length-selected.Count)
+            {
+                for(int i=0;i<View.Units.Length;i++)
+                    if(selected.Contains(View.Units[i].Id)) Include(i);
+            }
+            else foreach(int id in selected)
+            {
+                int i=View.ReportedPosition(id);
+                if(i>=0) Include(i);
+            }
             if(!ordered) positions.Sort();
+            return new Selection(count,positions.Count,count==0 ? null : View.Units[first],canMarch);
         }
     }
 }

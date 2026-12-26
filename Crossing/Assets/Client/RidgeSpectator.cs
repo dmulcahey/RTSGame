@@ -85,10 +85,12 @@ namespace Crossing
             ridge!.CutView(0);
         }
 
-        private void ReadWatch()
+        private void ReadWatch(bool cut=false)
         {
-            ResetOverview();
-            view=watch!.Display(watchPov,out activeLedger,out secondLedger);
+            var next=watch!.Display(watchPov,out activeLedger,out secondLedger);
+            ResetTotals();
+            insetMarks.Transition(view,next,cut);
+            view=next;
         }
 
         private void SwitchReport(int bank)
@@ -98,7 +100,7 @@ namespace Crossing
             if (!opening && watchPov==bank) return;
             flight.Reset();
             watchPov=bank;
-            ReadWatch();
+            ReadWatch(cut:true);
             // Retire even the audience → A transition, where both snapshots
             // have seat 0. Do not replay any old events on a newly opened view.
             ridge!.CutView(view!.EventSerial,!opening);

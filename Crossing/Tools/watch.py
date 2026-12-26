@@ -655,6 +655,8 @@ def parse_case(argv=None):
                         help="Verify Metal threading (default native). The build control passes no mode switch.")
     parser.add_argument("--metal-walkers", choices=watch_graphics.WALKERS, default="production",
                         help="Check indirect walker commands on a functional stop or short workload")
+    parser.add_argument("--walker-family", default=argparse.SUPPRESS,
+                        help="Mesh family to isolate with --metal-walkers passes on one replay sequence shot")
     parser.add_argument("--ticks", type=int, help="Live duration. A staged workload defaults to its exact duration.")
     parser.add_argument("--warmup-ticks", type=int, help="Tick window for the unmeasured first match only")
     source = parser.add_mutually_exclusive_group()
@@ -733,6 +735,11 @@ def parse_case(argv=None):
     args.speed = round(float(args.speed or "1") * 10)
     if args.metal_walkers != "production" and (args.timing or not args.replay and not short_workload(args)):
         parser.error("Separate walker validation from timing. Use a functional replay or short staged workload.")
+    if args.metal_walkers == "passes":
+        if not args.sequence or not re.fullmatch(r"[A-Z][a-zA-Z0-9]*", getattr(args, "walker_family", "")):
+            parser.error("Walker passes require --sequence and --walker-family (for example WorkerCU)")
+    elif hasattr(args, "walker_family"):
+        parser.error("--walker-family requires --metal-walkers passes")
     if args.warmup_ticks is None:
         args.warmup_ticks = args.ticks
     if args.gpu and not args.replay:
@@ -845,6 +852,11 @@ def prepare_case(args, folder, recording, player_hash, issue_endings=None):
             require(size == stops.SIZE or watch_experiment.ENV["arm"] not in os.environ,
                     "Use the reference resolution for MetalFX trials")
             plan = stops.bind(folder, Path(args.sequence), recording, PLAYER, ROOT, player_hash)
+            if args.metal_walkers == "passes":
+                shot = plan["shots"][0]
+                require(not settings and len(plan["shots"]) == 1 and not plan.get("draws") and
+                        not any(shot.get(key) for key in ("generation", "inspect", "isolate")),
+                        "Walker passes require one ordinary replay shot with no other treatment")
             if "issue" in settings:
                 watch_experiment.preflight_issue(folder, args.replay, recording, issue_endings)
             if args.compare:

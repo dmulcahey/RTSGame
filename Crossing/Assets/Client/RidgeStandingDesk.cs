@@ -92,6 +92,7 @@ namespace Crossing
 
         private static string SelectionTitle(DuelView v,RidgeTotals t)
         {
+            if(t.Group.Allied>0) return $"{t.Group.Count} selected";
             if(t.Count==0) return "No selection";
             if(t.Count==1 && t.First!=null) return OperationName(v,t.First.Kind)+"  #"+t.First.Id;
             if(t.Convoy)

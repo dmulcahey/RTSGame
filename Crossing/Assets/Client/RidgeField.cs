@@ -817,9 +817,27 @@ namespace Crossing
         private ulong preparedSequence;
         internal RidgeInputAcquisition.Submission Submitted { get; private set; }
         internal ulong SubmittedSequence => Submitted.Sequence;
-        internal ulong InputSession => motion.Frame.Session;
-        private RidgeSelection.History? history;
+        // A pause, display loss or cancelled submission can revoke a drag
+        // without changing the motion session or the next viewport.
+        private ulong motionSession;
+        internal ulong InputSession { get; private set; }
+        private RidgeSelection.History? history, currentPicks;
         internal RidgeSelection.History? Borrowed { get; private set; }
+
+        // A large, queried frame can be projected once for hover, reticle
+        // and button edges. This buffer becomes the outgoing interval at
+        // retirement. A delayed edge must still read its own older buffer.
+        internal RidgeSelection.History? PickRows(DuelView shown)
+        {
+            if(Borrowed!=null) return Borrowed;
+            if(shown.Contacts.Length<RidgeSelection.History.IndexFrom(Lens) ||
+                !ReferenceEquals(shown,motion.Frame.Report) || SubmittedSequence==0) return null;
+            currentPicks??=new RidgeSelection.History();
+            if(currentPicks.Stamp.Sequence!=SubmittedSequence)
+                currentPicks.Save(this,shown,shown);
+            return currentPicks;
+        }
+
         internal RidgeSelection.History? RetireInput(DuelView next)
         {
             if(InputReport(next) is not { } shown) return null;
@@ -835,8 +853,19 @@ namespace Crossing
                     if(a.SpanNearY(i)!=b.SpanNearY(i) || a.SpanFarY(i)!=b.SpanFarY(i)) return null;
             }
             if(shown.HomePad!=next.HomePad) return null;
-            history??=new RidgeSelection.History();
-            history.Save(this,shown,next);
+            if(currentPicks!=null && currentPicks.Stamp.Sequence==SubmittedSequence &&
+                (ReferenceEquals(shown,next) || shown.Tick!=next.Tick))
+            {
+                (history,currentPicks)=(currentPicks,history);
+                currentPicks?.Clear();
+            }
+            else
+            {
+                // A different same-tick publication must mark replaced
+                // rows lost even when they retain the same numeric ID.
+                history??=new RidgeSelection.History();
+                history.Save(this,shown,next);
+            }
             if(CameraPath.Cuts(shown)) rig.SaveApertures(history.Apertures);
             if(shown.HomeWorks.Phase!=SitePhase.None) campuses.Pick(shown,default,history);
             return history;
@@ -845,6 +874,7 @@ namespace Crossing
         private void ReleaseCurrent()
         {
             EndInput();
+            currentPicks?.Clear();
             Submitted=default;
             preparedSequence=0;
             InputPass=default;
@@ -853,6 +883,7 @@ namespace Crossing
 
         internal void RevokeInput()
         {
+            InputSession++;
             ReleaseCurrent();
             history?.Clear();
         }
@@ -860,6 +891,11 @@ namespace Crossing
         internal void PrepareInput(int frame)
         {
             ReleaseCurrent();
+            if(motionSession!=motion.Frame.Session)
+            {
+                motionSession=motion.Frame.Session;
+                InputSession++;
+            }
             var lens=Lens;
             submittedView=lens.worldToCameraMatrix;
             submittedProjection=lens.projectionMatrix;

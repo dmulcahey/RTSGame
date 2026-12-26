@@ -103,7 +103,7 @@ namespace Crossing
         // A staged cut begins after the real simultaneous deployment. Keep the
         // headquarters, leads, guards and harvesters. No actor or order is
         // injected once the recording starts.
-        internal void StageWatchRoster(int active,bool crossfire,int shuttleTicks=0)
+        internal void StageWatchRoster(int active,bool crossfire,int shuttleTicks=0,bool maneuvers=false)
         {
             using var edit=new Scenario.Edit(this);
             int[] need=Enumerable.Range(0,SeatCount)
@@ -115,6 +115,9 @@ namespace Crossing
             Hull[] ranks={Hull.Patrol,Hull.Patrol,Hull.Scout,Hull.Worker,
                 Hull.Worker,Hull.Worker,Hull.Worker,Hull.Scout,Hull.Worker,
                 Hull.Scout,Hull.Heavy,Hull.Worker,Hull.Worker,Hull.Worker,Hull.Worker,Hull.Worker};
+            // Keep the rank mix and swept lane spacing. Group like hulls so
+            // fewer scouts have to cross a worker queue on their first AI order.
+            if(maneuvers) ranks=ranks.GroupBy(k=>k).OrderByDescending(g=>g.Count()).SelectMany(g=>g).ToArray();
             // Opposing patrols prefer a nearby Heavy. Stagger the sides so
             // the same formation works on either bank with two or eight seats.
             Hull[] front={Hull.Heavy,Hull.Patrol,Hull.Patrol,Hull.Worker,Hull.Patrol,
@@ -154,11 +157,25 @@ namespace Crossing
             }
             if(need.Any(n=>n<1)) throw new ArgumentException("Each seat needs room for a front patrol.");
 
+            // Give the deployed crews first access to their own pickup slots,
+            // before the reinforcements arrive. Keep any existing assignments.
+            if(maneuvers)
+                foreach(var u in units)
+                    if(u.Kind==Hull.Worker && u.State==Work.Idle && !Apply(u.Seat,
+                        new Directive(Maneuver.Gather,u.Id,RidgeLayout.HomeNode(homePads[u.Seat]),flags:OrderFlags.Direct)))
+                        throw new InvalidOperationException($"Rejected opening harvest for worker {u.Id}.");
+
             var marches=new List<(int Seat,Directive Order)>(missing);
-            bool Add(int seat,Hull kind,int x,int y,int direction)
+            // The AI shares failed search goals across a seat. An island
+            // scout without a ferry can exhaust every goal for its land army.
+            // Keep the original ranks, owners and spawn order. Rehome only
+            // island lanes after filling the original roster.
+            var plan=new List<(int Seat,Hull Kind,int X,int Y,int Target)>(maneuvers ? missing : 0);
+            var offshore=kinds.ToDictionary(k=>k,_=>new Queue<int>());
+            var widest=kinds.OrderByDescending(k=>half[k]).ToArray();
+            int pending=0;
+            void Place(int seat,Hull kind,int x,int y,int target)
             {
-                int target=x+direction*stride;
-                if(!ClearWatchLane(seat,kind,x,y,target,y) || !Reserve(kind,x,y,target)) return false;
                 var actor=RidgeAdd(seat,kind,(x,y));
                 // Stage the last live hit point. Leave armor, cooldown, ammo
                 // and all orders alone. Only the simulation can land the hit.
@@ -169,6 +186,21 @@ namespace Crossing
                     actor.Health=1;
                 }
                 marches.Add((seat,new Directive(Maneuver.March,actor.Id,target,y,flags:OrderFlags.Direct)));
+            }
+            bool Add(int seat,Hull kind,int x,int y,int direction)
+            {
+                int target=x+direction*stride;
+                if(!ClearWatchLane(seat,kind,x,y,target,y) || !Reserve(kind,x,y,target)) return false;
+                if(maneuvers)
+                {
+                    if(layout.Coast?.Island(x,y)==true)
+                    {
+                        offshore[kind].Enqueue(plan.Count);
+                        pending++;
+                    }
+                    plan.Add((seat,kind,x,y,target));
+                }
+                else Place(seat,kind,x,y,target);
                 --need[seat];
                 --missing;
                 return true;
@@ -199,21 +231,47 @@ namespace Crossing
                     long dx=step/2-stride;
                     y=cursor-radius+(int)Math.Ceiling(Math.Sqrt(4L*radius*radius-dx*dx));
                 }
+                // A clear sweep can still be outside the survey. Check the
+                // rank centre, not just the preceding edge in the loop guard.
+                if(y>layout.Bottom) break;
                 int start=RidgeLayout.Bank+radius+(rank%2)*(step/2);
                 rows.Add((kind,y,step,start));
                 previous=radius;
                 cursor=y+radius;
             }
             var bases=units.Where(u=>u.Kind==Hull.Base).ToArray();
-            int sector=2*Config.Sight(Hull.Patrol);
-            foreach(var row in rows.OrderBy(r=>Math.Abs(r.Y-layout.MainY)))
+            int sight=Config.Sight(Hull.Patrol),sector=2*sight;
+            // Spread the first ranks across sight bands before closing
+            // the intervening gaps. Retain every legal row for the dense rungs.
+            var formation=maneuvers
+                ? rows.OrderBy(r=>Math.Abs(r.Y-layout.MainY)%sight).ThenBy(r=>Math.Abs(r.Y-layout.MainY))
+                : rows.OrderBy(r=>Math.Abs(r.Y-layout.MainY));
+            foreach(var row in formation)
             {
-                if(missing==0) break;
-                for(int offset=row.Start;offset<layout.LandMargin-stride && missing>0;offset+=row.Pitch)
-                for(int bank=0;bank<RidgeMap.Banks && missing>0;bank++)
+                if(missing+pending==0) break;
+                for(int offset=row.Start;offset<layout.LandMargin-stride && missing+pending>0;offset+=row.Pitch)
+                for(int bank=0;bank<RidgeMap.Banks && missing+pending>0;bank++)
                 {
                     int sign=bank==0 ? -1 : 1;
                     int x=RidgeLayout.OriginX+sign*offset;
+                    if(missing==0)
+                    {
+                        if(layout.Coast!.Island(x,row.Y) ||
+                            bases.Any(h=>Distance2(h,x,row.Y)<(long)sector*sector)) continue;
+                        // A spare wide lane can take a narrower hull only
+                        // after checking its real terrain and body clearance.
+                        int target=x+sign*stride;
+                        foreach(var kind in widest)
+                        {
+                            if(half[kind]>half[row.Kind] || !offshore[kind].TryPeek(out int index)) continue;
+                            int owner=plan[index].Seat;
+                            if(!ClearWatchLane(owner,kind,x,row.Y,target,row.Y) || !Reserve(kind,x,row.Y,target)) continue;
+                            plan[offshore[kind].Dequeue()]=(owner,kind,x,row.Y,target);
+                            --pending;
+                            break;
+                        }
+                        continue;
+                    }
                     int column=(offset-row.Start)/row.Pitch;
                     int seat=crossfire ? (bank+column)%SeatCount :
                         (bank+offset/sector+(row.Y-layout.Top)/sector)%SeatCount;
@@ -234,6 +292,9 @@ namespace Crossing
             }
             if(missing!=0) throw new InvalidOperationException(
                 $"Only {active-missing}/{active} legal mobile lanes on {layout.Code}. Missing per seat {string.Join(',',need)}.");
+            if(pending!=0) throw new InvalidOperationException(
+                $"Missing {pending} mainland lanes for the original roles on {layout.Code}.");
+            foreach(var lane in plan) Place(lane.Seat,lane.Kind,lane.X,lane.Y,lane.Target);
             InvalidateDerived();
             RefreshBuildings();
             int workers=0;
@@ -263,13 +324,14 @@ namespace Crossing
         // The integrated profile owns the qualification ladder. A smaller
         // installed profile must refuse at admission, before allocating lanes.
         internal static RecordedMatch ActiveRoster(int active,int participants,int ticks,bool crossfire=false,
-            bool shuttle=false)
+            bool shuttle=false,bool maneuvers=false)
         {
             const int seed=ScenarioRules.DefaultSeed;
             if(participants!=RidgeCapacity.PairedSeats && participants!=RidgeCapacity.Participants)
                 throw new ArgumentOutOfRangeException(nameof(participants));
             if(ticks<(crossfire ? 2 : 1)) throw new ArgumentOutOfRangeException(nameof(ticks));
-            if(shuttle && crossfire) throw new ArgumentException("Choose worker shuttles or crossfire.");
+            if(shuttle && crossfire || maneuvers && (shuttle || crossfire))
+                throw new ArgumentException("Choose one of worker shuttles, crossfire or maneuvers.");
             var standard=RidgeConfig.Standard;
             int limit=RidgeCapacity.MobilePerSeat(participants,RidgeCapacity.Default);
             if(active/participants<=RidgeCapacity.OpeningMobiles(standard) ||
@@ -287,7 +349,9 @@ namespace Crossing
             game.OpenAudience();
             game.WatchTick();
             long openingDamage=game.WatchDamage;
-            game.StageWatchRoster(active,crossfire,shuttle ? ticks : 0);
+            var founders=maneuvers ? game.WatchReport(RidgeWatch.All).Units
+                .Where(c=>c.Kind==Hull.Worker).Select(c=>c.Id).ToHashSet() : null;
+            game.StageWatchRoster(active,crossfire,shuttle || maneuvers ? ticks : 0,maneuvers);
             game.CheckWatchOpening(active);
             using var recording=Scenario.Record(game,watch:true);
             for(int i=0;i<ticks && game.Winner<0;i++) game.WatchTick();
@@ -297,7 +361,7 @@ namespace Crossing
                     i.Origin is InputOrigin.Controller or InputOrigin.Decision),
                 "Staged Watch stopped early, had no combat or accepted a non-AI input.");
             if(crossfire) CheckCrossfire(match);
-            if(shuttle) CheckWorkerShuttle(match);
+            if(shuttle || maneuvers) CheckWorkerShuttle(match,founders);
             return match;
         }
 
@@ -521,11 +585,18 @@ namespace Crossing
         // The opening can be busy while its workers run out of orders a few
         // ticks later. Check the actual restored queues and return travel, not
         // just the option or final displacement. AI may replace any order.
-        private static void CheckWorkerShuttle(RecordedMatch history)
+        private static void CheckWorkerShuttle(RecordedMatch history,HashSet<int>? founders=null)
         {
             int duration=history.EndTick-history.StartTick;
             var cursor=history.Open(history.StartTick,0);
             var opening=cursor.Game.WatchReport(RidgeWatch.All);
+            if(founders!=null && opening.Layout.Coast is { } coast)
+            {
+                var homes=opening.Units.Where(c=>c.Kind==Hull.Base).ToDictionary(c=>c.Seat);
+                foreach(var actor in opening.Units)
+                    if(RidgeStats.Mobile(actor.Kind))
+                        CheckLandAccess(coast,actor.X,actor.Y,homes[actor.Seat]);
+            }
             var starts=new Dictionary<int,(int X,int Y,int End)>();
             foreach(var u in opening.Units)
             {
@@ -558,16 +629,54 @@ namespace Crossing
                     if(input.Origin==InputOrigin.Controller && input.Accepted) starts.Remove(input.Order.Unit);
                 }
                 cursor.Advance(tick,limit);
-                foreach(var u in cursor.Game.WatchReport(RidgeWatch.All).Units)
+                var sample=cursor.Game.WatchReport(RidgeWatch.All);
+                foreach(var u in sample.Units)
                 {
                     if(!starts.TryGetValue(u.Id,out var start)) continue;
                     if(u.X==start.End && u.Y==start.Y) outbound.Add(u.Id);
                     if(u.X!=start.X || u.Y!=start.Y || !outbound.Contains(u.Id)) continue;
+                    if(founders!=null) CheckManeuverWork(history,opening,sample,founders);
                     Console.Error.WriteLine($"Verified queued worker {u.Id} reached both endpoints by tick {tick}.");
                     return;
                 }
             }
             throw new InvalidDataException("No staged worker completed a queued return.");
+        }
+
+        // Independently check the restored bodies against the chart's
+        // land components. Local movement alone also works on a detached island.
+        private static void CheckLandAccess(RidgeCoast sea,int x,int y,Contact home)
+        {
+            if(sea.Disconnected(x,y,home.X,home.Y))
+                throw new InvalidDataException($"Detached land lane at {x},{y} for seat {home.Seat}.");
+        }
+
+        // Observe actual travel on the same replay cut as the first round trip.
+        // An accepted order or an observer alone cannot establish displacement.
+        private static void CheckManeuverWork(RecordedMatch history,DuelView opening,DuelView sample,
+            HashSet<int> founders)
+        {
+            var initial=opening.Units.ToDictionary(c=>c.Id);
+            if(founders.Count!=opening.SeatCount*opening.Config.StartingWorkers ||
+                founders.Any(id=>!initial.TryGetValue(id,out var c) || c.Kind!=Hull.Worker ||
+                    c.NodeId!=RidgeLayout.HomeNode(opening.HomeFor(c.Seat))))
+                throw new InvalidDataException("Missing opening harvest assignment.");
+            var directed=history.Inputs.TakeWhile(i=>i.Tick==history.StartTick)
+                .Where(i=>i.Origin==InputOrigin.Controller && i.Accepted &&
+                    i.Order.Action is Maneuver.March or Maneuver.Attack)
+                .Select(i=>i.Order.Unit).ToHashSet();
+            var harvesting=new HashSet<int>();
+            int advancing=0;
+            foreach(var c in sample.Units)
+            {
+                if(!initial.TryGetValue(c.Id,out var old) || c.X==old.X && c.Y==old.Y) continue;
+                if(founders.Contains(c.Id) && c.NodeId==old.NodeId) harvesting.Add(c.Seat);
+                if(c.Kind is Hull.Patrol or Hull.Scout or Hull.Heavy && directed.Contains(c.Id)) advancing++;
+            }
+            if(harvesting.Count!=opening.SeatCount || advancing==0)
+                throw new InvalidDataException("Expected founding harvest travel on each seat and AI-directed non-worker travel.");
+            Console.Error.WriteLine($"Verified founding harvest travel on {harvesting.Count} seats and " +
+                $"{advancing} AI-directed non-workers displaced by tick {sample.Tick}.");
         }
 
         internal static void ActiveRosterChecks()
@@ -601,8 +710,27 @@ namespace Crossing
                 Reject(active,participants,0,"ticks");
                 Reject(active,participants+1,ticks,"participants");
                 Reject(active,participants,ticks-1,"ticks",crossfire:true);
-                var shuttle=ActiveRoster(512,participants,Duel.Rate,shuttle:true);
-                RecordedMatch.Read(shuttle.Encode()).Verify();
+                // Compare both full replays on the same roster size and interval.
+                // Revisit the comparison if the survey or control policy changes.
+                const int columnSize=512;
+                var shuttle=ActiveRoster(columnSize,participants,Duel.Rate,shuttle:true);
+                var baseline=RidgeWatchWorkload.Read(shuttle.Encode(),columnSize,participants,Duel.Rate).Activity;
+                var maneuvers=ActiveRoster(columnSize,participants,Duel.Rate,maneuvers:true);
+                var mixedCut=maneuvers.Fork(maneuvers.StartTick,0).WatchReport(RidgeWatch.All);
+                var assigned=mixedCut.Units.Where(c=>c.Kind==Hull.Worker && c.NodeId>=0).Select(c=>c.Id).ToHashSet();
+                // A clear legal scout start can still be on the wrong landmass.
+                var coast=mixedCut.Layout.Coast ?? throw new Exception("Expected the coastal workload.");
+                var island=coast.Islands.ToArray().Select(b=>(X:(b.L+b.R)/2,Y:(b.T+b.B)/2))
+                    .First(p=>RidgeConvoy.Fits(mixedCut.Layout,Hull.Scout,p.X,p.Y));
+                var baseSite=mixedCut.Units.First(c=>c.Kind==Hull.Base);
+                RejectRecording(()=>CheckLandAccess(coast,island.X,island.Y,baseSite),"detached scout lane");
+                RejectRecording(()=>CheckManeuverWork(maneuvers,mixedCut,mixedCut,assigned),
+                    "deployment and commands without travel");
+                RejectRecording(()=>CheckWorkerShuttle(shuttle,assigned),"missing founding harvest orders");
+                var spread=RidgeWatchWorkload.Read(maneuvers.Encode(),columnSize,participants,Duel.Rate).Activity;
+                Require(spread.Minimum>baseline.Minimum && spread.ActorTicks>baseline.ActorTicks,
+                    $"Maneuvers lost sustained activity on {participants} seats. Minimum {spread.Minimum} vs " +
+                    $"{baseline.Minimum}, actor ticks {spread.ActorTicks} vs {baseline.ActorTicks}.");
                 var bytes=ActiveRoster(active,participants,ticks).Encode();
                 var history=RecordedMatch.Read(bytes);
                 history.Verify();

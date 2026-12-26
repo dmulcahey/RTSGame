@@ -127,9 +127,9 @@ namespace Crossing
             Say(282,"Rally point or source",Quiet);
             Pair(FieldPreference.Rally,"Pinned","Automatic",autoRally,b=>autoRally=b);
             ui.Button(new Rect(x+13,351,165,36),"Exact move   Alt",()=>ArmGesture(FieldGesture.Move),
-                enabled:t.Movers>0,size:15);
+                enabled:t.Group.CanMarch,size:15);
             ui.Button(new Rect(x+184,351,165,36),"Attack-move   "+Shortcut(RidgeKey.AttackMove),()=>ArmGesture(FieldGesture.AttackMove),
-                enabled:t.Movers>0,size:15);
+                enabled:t.Group.CanMarch,size:15);
             Say(391,"Alt or "+Shortcut(RidgeKey.AttackMove)+" to move through targets. F1 for controls.",White);
             Say(416,"Shift queues. "+Shortcut(RidgeKey.Append)+" toggles queue and add.",White);
             Say(441,"Alt + group number selects the carriers.",Quiet);
@@ -141,8 +141,8 @@ namespace Crossing
                     $"#{u.Id}   ·   {q.Length} queued   ·   Next   {LegName(q[0])}";
             }
             Say(466,queue,Mint,true);
-            ui.Button(new Rect(x+13,495,165,35),"Stop",StopSelection,enabled:t.Count>0,size:15);
-            ui.Button(new Rect(x+184,495,165,35),"Stop + reset",()=>StopSelection(true),enabled:t.Count>0,size:15);
+            ui.Button(new Rect(x+13,495,165,35),"Stop",StopSelection,enabled:t.CanStop,size:15);
+            ui.Button(new Rect(x+184,495,165,35),"Stop + reset",()=>StopSelection(true),enabled:t.CanStop,size:15);
             Say(533,"Reset also restores free fire.",Quiet);
         }
 
