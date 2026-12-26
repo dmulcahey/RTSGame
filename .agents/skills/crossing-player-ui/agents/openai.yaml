@@ -1,0 +1,4 @@
+interface:
+  display_name: "RTS Player UI"
+  short_description: "Design and verify human-centered RTS interfaces"
+  default_prompt: "Use $crossing-player-ui to design, implement, or review the requested RTS player interface."

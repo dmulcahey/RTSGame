@@ -5,7 +5,7 @@ description: Verify The Crossing player interactions, AI orders, fog and observe
 
 # Prove a player path
 
-Start with the acceptance question and last comparable failure. For asset work or visual review begin with [mesh intake](../crossing-atlas-mesh/SKILL.md). Keep saves and active sessions untouched. Use offscreen drivers only. Leave the desktop, cursor, keyboard and clipboard alone.
+Start with the acceptance question and last comparable failure. Start game-asset work and assembled visual reviews with [mesh intake](../crossing-atlas-mesh/SKILL.md#choose-the-task). For HUD and control tasks use [player UI](../crossing-player-ui/SKILL.md). Keep saves and active sessions untouched. Use offscreen drivers only. Leave the desktop, cursor, keyboard and clipboard alone.
 
 ## Choose the evidence
 

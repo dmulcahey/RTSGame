@@ -1,4 +1,4 @@
 interface:
   display_name: "The Crossing · Atlas mesh review"
-  short_description: "Build and inspect one shared mesh against its Atlas art"
-  default_prompt: "Use $crossing-atlas-mesh for the named asset, preserve its gameplay contacts and compare the result against its plate in the player."
+  short_description: "Study, review or build game assets against their Atlas art"
+  default_prompt: "Use $crossing-atlas-mesh to identify the requested study, review, correction or new production and check the named asset against its plate within that scope."

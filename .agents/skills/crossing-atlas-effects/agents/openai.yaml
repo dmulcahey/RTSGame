@@ -1,4 +1,4 @@
 interface:
   display_name: "The Crossing · Atlas effects"
   short_description: "Author and verify effects in motion and private views"
-  default_prompt: "Use $crossing-atlas-effects to compare the requested effect with its Atlas reference and test its clock, contact and visibility in the player."
+  default_prompt: "Use $crossing-atlas-effects to choose or inherit the mesh task, then assess the requested cue, timing and visibility for the authorized viewer."

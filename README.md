@@ -45,7 +45,7 @@ Only with explicit foreground permission, run `./Crossing/Tools/playtest.sh stag
 
 ## Project workflows
 
-Start every asset task and visual review with the [Atlas mesh workflow](.agents/skills/crossing-atlas-mesh/SKILL.md). The published Atlas sets the minimum quality. Match the original silhouette, working part proportions and angular transitions before judging surface treatment. Follow the [decorative people exclusion](.agents/skills/crossing-atlas-mesh/references/production-contract.md#decorative-people) when building or verifying assets. Keep failed comparisons open even after a successful import.
+Start game-asset work and assembled visual reviews with the [Atlas mesh workflow](.agents/skills/crossing-atlas-mesh/SKILL.md#choose-the-task). The published Atlas sets the minimum quality. Match the original silhouette, working part proportions and angular transitions before judging surface treatment. Follow the [decorative people exclusion](.agents/skills/crossing-atlas-mesh/references/production-contract.md#decorative-people) when building or verifying assets. Keep failed comparisons open even after a successful import.
 
 After mesh intake, use the [scale guide](Crossing/Tools/Scale.md) to resize an existing design. The same catalogue supplies the game's dimensions and the Atlas measurement tables. Changes are previewed before writing.
 
@@ -53,7 +53,7 @@ Use [surfaces](.agents/skills/crossing-atlas-surfaces/SKILL.md) for materials an
 
 The normal player uses the revised Custodian landing and ferry, Beachcomb and Far Shore patrol mount. The original [landing and ramp](https://github.com/dmulcahey/RTSGame/commit/47a13c2a97c04cff8da8d2f80e90c587100a9f1d) and [apron and bow lights](https://github.com/dmulcahey/RTSGame/commit/93b92826e5f95534175760d28068654642551e47) remain in history. Check shared model sources and native asset bindings in [KitTransfer](Crossing/Tools/KitTransfer/README.md).
 
-Use [simulation diagnostics](.agents/skills/crossing-simulation/SKILL.md) for Watch controls, replay and discovery. The other local workflows cover [player validation](.agents/skills/crossing-playtest/SKILL.md), [source and release verification](.agents/skills/crossing-release/SKILL.md) and [Atlas edition checks](.agents/skills/crossing-atlas-edition/SKILL.md). The private studio references and audit files stay in the original workspace.
+Use [simulation diagnostics](.agents/skills/crossing-simulation/SKILL.md) for Watch controls, replay and discovery. Use [player UI](.agents/skills/crossing-player-ui/SKILL.md) for the HUD, orders and input. The other local workflows cover [player validation](.agents/skills/crossing-playtest/SKILL.md), [source and release verification](.agents/skills/crossing-release/SKILL.md) and [Atlas edition checks](.agents/skills/crossing-atlas-edition/SKILL.md). The private studio references and audit files stay in the original workspace.
 
 ## Explore the project
 

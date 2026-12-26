@@ -12,15 +12,37 @@ Trace outer contour, negative spaces and the inside return. Inspect a section ac
 
 ## Protect the runtime representation
 
-Keep linked parts editable in the master. Record units, transforms, attribute names, dimensions, channel meanings, readers, material slots, normals, tangent convention, sockets, rig, bounds, collision and LOD for each exported group. UV0 can carry rest coordinates or selectors. Read the shader before unwrapping. Compare the evaluated export and reopened asset against the master, including mirrored seams and moving extremes.
+Keep linked parts editable in the master. Record units, transforms, attribute names, dimensions, channel meanings, readers, material slots, normals, tangent convention, sockets, rig, bounds, collision and LOD for each exported group. Before changing geometry, mapping or normals trace the actual importer, [vertex layout](../../../../Crossing/Tools/KitTransfer/Editor/RidgeVertexLayout.cs) and shader passes. Preserve corner normals, winding, pivots and every LOD. Under [native KitTransfer](../../../../Crossing/Tools/KitTransfer/TRANSFER.md#edit-one-master) rigid UV0 can encode rest coordinates or selectors. [Walker](../../../../Crossing/Assets/Walkers/Resources/WalkerPose.hlsl) UV0, UV1 and UV2 carry joint and tier, surface and detail respectively. [Cutwater](../../../../Crossing/Tools/KitTransfer/Blender/Channels.md#transfer-contract) packs measured edge distances and imports without tangents. Never substitute generic glTF/GLB, auto-unwrap or repack these data. Match tangents and bakes only where consumed. Compare evaluated export and independently reopened native streams against the editable master, including mirrored seams and moving extremes. Verify the live shader through moving LOD transitions.
 
 Test handedness after all axis and mirror conversions. Compare the signed dot of each triangle cross product with the authored normals to a known outward-facing native mesh. Flag degenerate faces and inconsistent signs. In the Heavy pilot the Y/Z exchange preserved the exact buffers while reversing every face. Reverse index order once for a handedness flip, verify the reopened mesh and inspect with production backface culling. Keep a deliberately reversed triangle as a negative control. Never make an unintended inside-out shell double-sided to pass review.
 
 Group opaque static pieces only when material, visibility, movement, culling and LOD agree. Preserve transparent sorting, articulation, destruction and selection boundaries. Compare draws, bounds and culling before accepting a merge. Check every reuse at the LOD transitions.
 
+For costs that multiply, compare prior and candidate on the same representative crowd and camera path at matched fidelity. Trace affected contributors by natural LOD, batches per material and submesh, fallbacks, [shadow, reflection and motion submissions](../../../../Crossing/Assets/Client/RidgeMetalWalkers.cs), resident mip and mesh bytes, transparent coverage or layer occupancy as applicable. Inspect camera edges, transitions in motion and transient loading. Profile a separate repeat. Check actual [adaptive settings](../../../../Crossing/Assets/Client/RidgeWorkload.cs) and draw paths. A smaller reflection target or instrumentation that changes submissions invalidates a like-for-like comparison.
+
 ## Inspect the assembled view
 
 Before multiplying variants, include adjacent materials, actual gameplay units, a light receiver, floor and a moving contact. Record camera, clock, pose, weather, exposure, visibility, seed and build. Restore a single isolated change under those same conditions. If vegetation, lighting, framing or simulation state changed unintentionally, repair the comparison. Capture normal use, reverse, close and command distance. Check shadows, depth and motion as well as color.
+
+For a local repair compare the same pixel rectangle at unchanged resolution, framing, light and color transform. Confirm it in matched full Unity frames. A crop cannot establish composition, readability or cost.
+
+For joined modules, terrain edges and landmarks cross a representative join on an ordinary legal Unity camera path, including an angle unused during authoring. Compare geometry, seams, material scale and mapping, light and sightlines against the editable source and native readback. After a shared master edit include an intended dependent instance and an unrelated control alongside affected consumers. An isolated pass can hide a broken join.
+
+When vegetation geometry affects the decision, compare cards with selective volume. Match the approved palette, seed, coverage, density, wind, visible terrain and camera paths at tactical and close range. Judge silhouette, shimmer in motion, shadows and unit readability against alpha overdraw, pass costs, residency and measured GPU p95. Retain volume only where its benefit survives in Unity within budget. Reuse instances and controlled variation.
+
+### Test the intended read
+
+For new or identity-changing work define the ordinary tactical view, crowded comparison and any necessary motion sequence up front. Keep the normal HUD, faction colors and accessibility cues intact. Ask a fresh reader a neutral question before revealing the answer. Show only the candidate view or sequence. Allow “cannot tell” and ask which visible feature led to the answer.
+
+- For units, compare plausible look-alikes in formation. Grade identity, faction, role and action only where the observer should know them.
+- For architecture, distinguish traversable space, landmark and backdrop. [HighCity](../../../../Crossing/Tools/KitTransfer/Blender/HighCity.md) occupies fixed public hills regardless of deploying faction. Avoid implying ownership.
+- For finishes, isolate the changed response on the real owner.
+
+For a targeted material or silhouette diagnosis, pair the ordinary view with a separate matched diagnostic free of answer-revealing nameplates and debug labels.
+
+Record confusion by distance and cue. Distinguish a model proxy, independent artist and observed player. Use a fresh model for early diagnosis when human review is unavailable. Investigate misses without treating a simulated response as a human result or a universal cutoff. Reuse valid evidence for unchanged cues.
+
+Judge photographic realism separately from Atlas fidelity. Compare construction, material scale, highlights, lighting response and moving contact against a known-scale physical analogue or observations in comparable light. Use a registered player view and brief motion or lighting change. Identify direct evidence and inference. Synthetic images alone cannot verify physical plausibility. Preserve canon.
 
 Record evidence and a separate Pass, Hold or Unverified for shape, construction, transfer, finish, light, motion and contact, readability, visibility and cost. State why any item is inapplicable. An unresolved defining cue holds the asset. Keep the last accepted source recoverable. Record time to first clay, first player view and independent acceptance separately.
 

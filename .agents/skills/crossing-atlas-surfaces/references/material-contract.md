@@ -14,6 +14,8 @@ Attach one record per reusable material to the [shared asset contract](../../cro
 
 ## Reuse the existing library
 
+The reviewed `RidgeGlass.mat` query found 24 consumers. This is a historical example. [Trace current bindings](../SKILL.md#find-the-owner-and-scope) for each changed resource.
+
 Index **approved** entries by physical family and faction use, pointing to the shared resource and its exact acceptance record. Keep candidates and rejections visibly separate. Use painted metal, glazed ceramic, oxidized metal, machined metal, glass, rubber, stone, concrete, fabric, wood, soil and water as starting search categories. Add a family only when existing resources or URP Lit cannot reproduce the response efficiently. Record the limitation, compatibility check and cost. Preserve approved bases. Derive controlled variants through parameters, masks, material variants or instance data. Never make a material clone per actor to vary a shared finish.
 
 These lookup entries identify project implementations to inspect. Their presence establishes no approval. Paths below start at [Crossing/Assets](../../../../Crossing/Assets).

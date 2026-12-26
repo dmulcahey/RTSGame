@@ -232,17 +232,25 @@ def plan(root, source, *, design=None):
     if not bindings.data:
         missing.add('Private Atlas unavailable. Historical owner, shared uses and references unverified.')
 
-    def contract(script, *terms):
+    def contract(script, *terms, compact=False, method=None):
         path = 'Crossing/Assets/'+script+'.cs'
-        if not all(term in code.get(path,'') for term in terms):
+        text = code.get(path,'')
+        if compact or method:
+            text = re.sub(r'//[^\n]*|/\*.*?\*/|\s+', '', text, flags=re.S)
+            terms = [''.join(term.split()) for term in terms]
+        if method:
+            # Check only the straight-line prefix through the first closing brace.
+            text = text.partition('void'+method+'(')[2].partition('}')[0]
+        if not all(term in text for term in terms):
             missing.add(path+' selection changed')
         else:
             evidence[path] = sha(root/path)
 
     # RidgeKit.Place replaces the serialized material. Direct prefab inversion
     # alone misses the lift windows and the market's runtime glazing override.
-    contract('Valley/RidgeKit','renderer.sharedMaterial = material','RidgeGlass.PublicCar')
-    contract('Valley/RidgeGlass','"PublicLiftGlass"','"Valley/RidgeGlass"','finish = Court')
+    contract('Valley/RidgeKit',';root.name = asset;','renderer.sharedMaterial = material',
+             'RidgeGlass.PublicCar',compact=True)
+    contract('Valley/RidgeGlass','"PublicLiftGlass"','"Valley/RidgeGlass"','finish = Court',compact=True)
     contract('Client/RidgeCompany','"Valley/Kits/Heavy"','kind == Hull.Patrol && side == Side.FarShore')
     contract('Client/RidgeCombatMount','"CombatHeavyCU"','"CombatHeavyFS"','"QuayReel"')
     contract('Client/RidgeVessels','"Cutwater"','key+"Gun"','key+"Glass"')
@@ -324,7 +332,12 @@ def plan(root, source, *, design=None):
             reverse[VALLEY+'RidgeGlass.mat'].add(names[kit])
         if kit in ('PublicLiftGlass','CampusGlazing'):
             reverse[VALLEY+'RidgeGlassLift.mat'].add(names[kit])
-        if kit=='CourtArcadeGlass':
+        if kit=='WestCounterGlass':
+            # RidgeGlass.Finish replaces the initial clear material on this pane only.
+            reverse[VALLEY+'RidgeGlassSmoke.mat'].add(names[kit])
+        if kit in ('CourtArcadeGlass','EastShopGlass'):
+            # The arcade replaces five linked clear panes before Dress hides the door pane.
+            # Keep other EastShopGlass instances reachable from their original clear material.
             reverse[VALLEY+'RidgeGlassCourt.mat'].add(names[kit])
     for kit in ('HeavyCU','HeavyFS','CombatHeavyCU','CombatHeavyFS'):
         roles[kit].add(kit[-2:]+'-Heavy')
@@ -356,6 +369,27 @@ def plan(root, source, *, design=None):
         require(anchor=='PublicLift','Unknown lift anchor')
         reverse[SCALE].update((names[anchor],names[anchor+'Glass']))
     affected = dependent(reverse,source)
+    if VALLEY+'RidgeGlassCourt.mat' in affected:
+        clear, market = VALLEY+'RidgeGlass.mat', VALLEY+'Assemblies/MarketRow.prefab'
+        linked = {part for part in reverse[clear] if market in reverse[part]}
+        if linked != {names.get('EastShopGlass')} or market in reverse[clear]:
+            missing.add(market+' selection changed')
+        affected.update((clear,clear+'.meta',market,market+'.meta'))
+        contract('Valley/RidgeKit','Resources.Load<GameObject>("Valley/Assemblies/MarketRow")',
+                 'var row = Object.Instantiate(source, site, false);',compact=True)
+        contract('Valley/RidgeWorkyards','Arcade = "CourtArcade", Skylight = "CourtArcadeGlass"',
+                 'var room=RidgeKit.Place(court,asset,Site(At(x,Rear)),material ?? works);',compact=True)
+        contract('Valley/RidgeWorkyards','Material courtFinish) {'
+                 'var arcade=Room(RidgeCourtPlan.Arcade,"Market",0,courtFinish);'
+                 'var row=RidgeKit.PlaceMarketRow(arcade,Mount(arcade,"Counter"),Quaternion.identity,useLiveLayer:true);'
+                 'RidgeGlass.Place(arcade,RidgeCourtPlan.Skylight);'
+                 'RidgeCourtPlan.Dress(row,RidgeCourtPlan.TowerX);',method='Market')
+        contract('Valley/RidgeGlass','Court => Resources.Load<Material>("Valley/RidgeGlassCourt")',
+                 'var clear = Clear;', 'if (asset == RidgeCourtPlan.Skylight) { finish = Court;'
+                 'if (parent.name == RidgeCourtPlan.Arcade)'
+                 'foreach (var part in parent.GetComponentsInChildren<MeshRenderer>(true))'
+                 'if (part.sharedMaterial == clear) part.sharedMaterial = finish; }'
+                 'Finish(RidgeKit.Place(parent,asset,Vector3.zero,finish));',compact=True)
     for name in affected:
         missing.update(unresolved.get(name,()))
     selected = only or ({k for k in roles if design in roles[k]} | {k for k in kits if names[k] in affected})
@@ -364,6 +398,15 @@ def plan(root, source, *, design=None):
     selected = selected & kits
     if source.startswith(KITS) and '_LOD' in source:
         selected.add(Path(source).stem.split('_LOD')[0])
+    if 'WestCounterGlass' in selected:
+        contract('Valley/RidgeGlass','Counter = "WestCounterGlass"',
+                 'Smoke => Resources.Load<Material>("Valley/RidgeGlassSmoke")',
+                 'panes.name == Counter ? Smoke : null','if (guard != null) part.sharedMaterial = guard',
+                 'Finish(RidgeKit.Place(parent,asset,Vector3.zero,finish));',compact=True)
+        contract('Valley/RidgeWest','RidgeGlass.Place(bay,RidgeGlass.Counter);',compact=True)
+        contract('Client/RidgeIndustry','bool rear = false) { var pane = RidgeKit.Place(parent,'
+                 'rear ? "EastShopGlass" : RidgeGlass.Counter,Vector3.zero,RidgeGlass.Clear);',
+                 ';RidgeGlass.Finish(pane);',method='Screen')
     if selected.intersection(field_lift):
         contract('Client/RidgeBuildingWorks','Gallery(shell,works,lifts)','CommandArch(shell,works,foliage,lifts)',
                  'RidgeKit.Lift(', '"CampusShaft"', '"CampusGlazing"', '"BluewayRamp"', '"QuayTrough"')
@@ -380,6 +423,8 @@ def plan(root, source, *, design=None):
         elif k not in DIRECT:
             missing.add('missing prefab '+k)
         readers = sorted(p for p,s in code.items() if '"'+parent+'"' in s or '"'+k+'_LOD"' in s)
+        if k=='WestCounterGlass':
+            readers.extend(('Crossing/Assets/Client/RidgeIndustry.cs','Crossing/Assets/Valley/RidgeWest.cs'))
         if k in ('PatrolCU','WorkerCU','WorkerFS'):
             readers.extend(('Crossing/Assets/Client/RidgeField.cs','Crossing/Assets/Client/RidgeVessels.cs'))
         if k in FAMILIES['Heavy']:

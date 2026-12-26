@@ -6,7 +6,7 @@ Keep private records, originals and QA evidence out of Git and publications. Pre
 
 Use hands-off, offscreen verification. Never control the desktop, cursor or clipboard. Foreground testing requires permission. Isolate benchmarks with benchmark/run-comparison.sh.
 
-Every asset task and visual review starts with local $crossing-atlas-mesh. The published Atlas is the minimum.
+Start every game-asset study, review, correction or build with local $crossing-atlas-mesh. This includes surfaces, effects and assembled game views. The published Atlas is the minimum. Reader checks can go straight to $crossing-atlas-edition. Illustration-only work can skip mesh intake. Both exceptions end at any game-asset evaluation. Use $crossing-player-ui for the HUD and player controls.
 
 Keep one authoritative definition per changeable rule and one editable source per repeated design. Check existing implementations, primary sources and established practice before substantial custom work. Prefer built-in tools. Use production construction and validation for gameplay, scenarios and fixtures. Default scenario tests to private recordings of production gameplay. Use the game and Admin for legal setup, restore verified checkpoints, and check outcomes independently. Select fresh AI decisions explicitly. Label deliberate staging and invalid controls. Tools should call the game or consume its generated outputs. Keep independent test oracles and explicit invalid controls.
 

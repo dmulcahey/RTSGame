@@ -11,7 +11,15 @@ Use [isolated inspection](material-inspection.md) first. Save the material regio
 | Shimmer | Track the same visible surface points across a moving camera, animated object and LOD boundary. Compare residuals against a stationary repeat. Avoid disocclusions |
 | Transparency coverage, incorrect depth or sorting | Isolate the pane, foreground, interior equipment and reflected subject. Compare covered pixels and overlap order through both orientations, near and distant views |
 
+## Check material coherence
+
+When a new or changed finish has uncertain relief, color, normal or roughness response, use [fixed-camera inspection](material-inspection.md) at the [Watch reference resolution](../../../../Crossing/Tools/watch_stops.py) with the actual Unity shader. Keep the same candidate, exposure, pose and probe settings. Between unchanged controls vary only [`sun` in degrees](../../../../Crossing/Tools/Atlas/inspection/README.md#replay-without-recompiling) for opposed side lights. Keep pitch fixed and change yaw. Check the recorded `key` rotation for each side and exact return of the original light and pixels. Verify bindings separately. A neutral reflection field alone does not give neutral lighting.
+
+Check that highlights and cast shadows follow the light. Distinguish directional marks baked into color from contact darkening or wear. Trace inverted relief, displaced highlights or scale drift through the [actual channels](texture-authoring.md#preserve-native-channels). Judge the intended response at each distance. A diffuse-only path cannot prove specular behavior.
+
 ## Preserve the assembly
+
+After transfer, check texel scale, mapping, light response and mip continuity across both sides of a seam. Hold exposure fixed for [matched crops and full Unity views across the join](../../crossing-atlas-mesh/references/assembly.md#inspect-the-assembled-view).
 
 Glass needs its actual thickness, inner structure, contents and both transparent and opaque receivers. Hide only the pane and restore it, then disable only its lamp and restore it. Hold other lights, reflections and renderers fixed. Verify emitted appearance separately from received illumination. Check changing angles, occlusion, fog, moving equipment and actual reflection camera updates. Reject static highlights, stale reflections, lost interior fittings or a pane that conceals the supporting structure. Keep the market cab empty. Apply the [decorative people exclusion](../../crossing-atlas-mesh/references/production-contract.md#decorative-people). Evaluate an independent playable actor only if present and visible to that observer. On CU-W01 compare both district exposures. Washed transmission and a cobalt field of bright specks are separate failure controls. Preserve visible ribs, a lighter transmitted band and restrained local highlights.
 

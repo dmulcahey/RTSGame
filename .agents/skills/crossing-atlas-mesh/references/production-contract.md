@@ -1,6 +1,6 @@
 # Shared Atlas production contract
 
-Use this once per asset across mesh, surfaces and effects. The [published Atlas](https://the-crossing-faction-atlas.dmulcahey.chatgpt.site) is the minimum for the complete result. Bind the original selection to its asset ID, faction and revision. Check the full plate, any approved crop or addition, recorded exceptions and strongest comparable player evidence. Preserve previous rejections until the affected revision passes independent review. An illustration alone cannot authorize a gameplay change.
+Use this once per commissioned asset across mesh, surfaces and effects. Keep [studies and reviews](../SKILL.md#choose-the-task) within scope. The [published Atlas](https://the-crossing-faction-atlas.dmulcahey.chatgpt.site) is the minimum for the complete result. Bind the original selection to its asset ID, faction and revision. Check the full plate, any approved crop or addition, recorded exceptions and strongest comparable player evidence. Preserve previous rejections until the affected revision passes independent review. An illustration alone cannot authorize a gameplay change.
 
 ## Decorative people
 
@@ -61,8 +61,12 @@ Reuse the existing `method` decision. Record a new decision for a new asset or c
 5. Select the least expensive approach capable of meeting the plate. Record the proven comparison and the smallest test for a disputed choice.
 6. Explain any custom tool or runtime behavior by naming the uncovered gap and supporting evidence. Keep one editable master per design. Instance repeated authored models.
 
+For new or identity-changing work use the existing fields to pin scale, silhouette, construction, finish, wear, lighting and protected Atlas cues. Name the focal and supporting masses, how their values separate, and a contact or light cue that conveys scale. Decide what should read first in the actual gameplay frame.
+
+Before expensive rendering choose the cheapest preview that can settle the largest uncertainty. Compare a neutral clay silhouette and openings for form, a shared finish under changed light for response, or an authorized onset, contact and recovery sequence for an effect. Match camera and exposure to the last accepted or strongest prior view when available. Check relevant motion at normal speed. Preserve successful cues. Stop costly passes at the first consequential mismatch and correct the largest wrong relationship before adding detail.
+
 ## 1.4 Protect accepted properties
 
 As each feature passes, add a unique text entry to `protected_properties`. Identify the component, approved property, exact baseline or range, evidence, reviewer and check that detects a regression. Protect silhouettes and section profiles, attachment coordinates, clearance, material assignments, rig and animation behavior, texture registration, collision and selection envelopes, lighting response and gameplay readability as applicable.
 
-For [corrections](correction.md) reuse the protected properties and include any affected shared consumers. Reopen only what a change or new evidence warrants. Preserve unaffected evidence with verified dependencies. Continue through the [production sequence](verification.md).
+For [corrections](correction.md) reuse the protected properties and include any affected shared consumers. Reopen only what a change or new evidence warrants. Preserve unaffected evidence with verified dependencies. Require [asset acceptance](verification.md#8-advance-by-evidence) on the assembled result. Reserve [joint product qualification](verification.md#joint-product-qualification) for the integrated workload.

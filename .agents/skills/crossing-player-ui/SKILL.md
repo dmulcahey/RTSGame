@@ -1,0 +1,35 @@
+---
+name: crossing-player-ui
+description: "Design, build, or review real-time strategy player interfaces and controls including the HUD, orders, launch and loading, lobbies, settings, accessibility and results. Skip pure simulation, diagnostics and asset work."
+---
+
+# RTS player interface and controls
+
+Help newcomers find the next useful action and recover from mistakes. Let practiced players act quickly without unwanted orders or repeated dialogs. Keep the battlefield in view.
+
+## Choose the scope
+
+Start with the player, intent, pressure and costly mistake. Inspect the current player path and requirements where available. Otherwise work from the brief and identify assumptions. Treat existing behavior as evidence. Keep a narrow correction local. A design request alone authorizes no implementation, installation or external action.
+
+Follow the target project's design guidance and authorized verification route. Preserve saves and sessions. For The Crossing, use hands-off, offscreen checks and start game-asset and assembled visual reviews with $crossing-atlas-mesh.
+
+Open only what affects the decision.
+
+- [Battlefield and controls](references/battlefield.md) covers attention, selection, camera, orders and partial outcomes.
+- [Launch, lobby and results](references/session-flow.md) covers first play, loading, readiness, interruptions and replay.
+- [Settings and accessibility](references/settings.md) covers preferences, rollback, input and focus.
+- [Verification](references/verification.md) covers substantial changes, risky interactions and acceptance claims.
+
+## Find → act → understand → recover
+
+Use familiar verbs and stable positions. Show common actions before teaching shortcuts. Give essential actions visible pointer and keyboard routes where supported. Display effective bindings. Keep required actions, labels and blocked reasons accessible without relying solely on hover, color, sound or a chord.
+
+Show who may act, how to cancel and what happens when context changes. Distinguish preview, sent, accepted and executed orders. Separate local preferences from host rules and requested, effective and saved values. Respect what each seat may know across text, summaries, audio, caches, accessible output and role changes.
+
+## Show the result
+
+For design, let a new reader attempt the task without explanation. Show just the affected state for a small fix. For a substantial flow, compose a screen or annotated wireframe showing hierarchy, key copy, normal state, first consequential change and relevant blockage, cancellation or recovery. Include checks. Label sketches, interactive prototypes and observed builds accurately.
+
+Ground a substantial visual pass in a named world reference or label a proposed motif. Carry it from expressive launch art through functional menus to quiet field cues. Show what reads first and second, what protects type and what yields under pressure. For visual finish show a styled frame at intended size over representative play, with crops where useful. Leave unobserved contrast and motion unverified.
+
+For implementation or review, identify the change or issue, evidence and uncertainty. Test the authorized entry point with a valid case and a plausible failure or cancellation. Check recipients, target and order count for input, real frames under pressure for visuals and matched workloads for performance.

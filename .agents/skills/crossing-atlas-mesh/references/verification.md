@@ -11,6 +11,33 @@ For a routine correction recheck retained proof and affected dependencies first.
 - **P0** Use the [component and assembly comparator](../../../../Crossing/Tools/KitTransfer/Blender/Atlas.md), [evaluated geometry preflight](../../../../Crossing/Tools/KitTransfer/Blender/Preflight.md), [mechanical preflight](mechanical-validation.md) and [Unity resource inspector](../../../../Crossing/Tools/Atlas/inspection/README.md) with [effect playback](../../../../Crossing/Tools/Atlas/effects/README.md) to identify defects before integration. When qualifying a new or materially changed tool, check a known fault and restoration. Record unsupported paths as unverified.
 - **P1** Start [dependency verification and evidence recording](../../../../Crossing/Tools/Atlas/evidence/README.md) at intake. Use fingerprints to select reruns, preserve controls and measure the work through acceptance. Priority governs implementation order. Both capabilities are required throughout production.
 
+From the private project root, [discover the working assembly](../SKILL.md#find-the-working-assembly) by design ID.
+
+```sh
+Crossing/Tools/Atlas/atlas library --discover --asset CU-Cradle
+```
+
+Here `originals[primary]` identifies CU-U01. For April or Lintel follow `game_rigs`. The supported [component keys](../../../../Crossing/Tools/Scale.md#fit-inputs-and-game-authority) are `CU-Base/gun`, `FS-Base/gun`, `CU-Tower/gun`, `FS-Tower/gun` and `Lift-public/entrance`. Confirm the actual `fit` before editing.
+
+The [case runner](../../../../Crossing/Tools/Atlas/README.md#verify-independent-checks-together) lists seven configured private cases. These commands cover **archived captures only**. Use the current Blender pair and [Watch](../../../../Crossing/Tools/Watch.md#compare-a-sequence-of-settled-stops) for changed assemblies. Set `branch` to an owned case root containing both recipes.
+
+```sh
+A=Crossing/Tools/Atlas/atlas
+"$A" validate FS-N10 FS-N02 --cases "${branch:?set an owned case directory}" --dry-run || exit 1
+```
+
+On an owned writable branch with those cases, run only changed checks. Independent checks overlap. Use separate qualified `--slot` assignments for independent engines. Avoid enclosing reservations.
+
+```sh
+"$A" validate FS-N10 FS-N02 --cases "${branch:?set an owned case directory}" --changed || exit 1
+for id in FS-N10 FS-N02
+do
+    "$A" state "$id" --cases "$branch" || exit 1
+done
+```
+
+Keep the same case directory. Read `geometry` and `geometry_holds` in the operation report and fresh state. A completed comparison can reject geometry. Missing verdicts prove nothing. Match `reviewed_revision` to `revision`. Check `status`, `visual_verdict`, `review_scope` and the independent `complete_review` and `unity` records. Treat `recorded_visual_verdict` as historical. Use `"$A" inspect ID --cases "$branch"` for dependencies and `open_defects`. For historical decisions consult the matching saved report or `review` check note. Keep completed evidence on retry.
+
 ## 8. Advance by evidence
 
 1. Confirm the approved Atlas reference. Establish the contract and decompose the full plate into construction information.
@@ -20,9 +47,18 @@ For a routine correction recheck retained proof and affected dependencies first.
 5. Refine secondary construction and verify component relationships (G2). Prove mechanical operation and contact where applicable (G3). Add fine detail (G4). Repeat relevant preflight, comparisons and independent reviews at each stage and for every production LOD. Verify the [staged level](../../../../Crossing/Tools/KitTransfer/Blender/Atlas.md#inputs) against the declared inventory before crediting a comparison.
 6. Inspect production materials and effects in isolation using the actual rendering path. Check neutral coverage, restored controls and the assembled result.
 7. Integrate in native Unity, reopen and verify reconstruction (G5). Obtain independent in-game Atlas review of the complete working asset (G6), including inspection, ordinary play, motion and context.
-8. Verify performance and regressions under representative conditions and shared consumers before accepting the reusable asset.
+8. Verify performance and regressions with affected shared consumers before accepting the asset. Check close and tactical views as applicable, natural LOD transitions, approved per-instance and aggregate cost deltas and current representative crowd evidence. Repeat affected checks when prior coverage no longer applies.
 
 Record **Pass** for supported advancement, **Hold** for an identified defect and **Unverified** for insufficient evidence. Document inapplicable conditions and why. Only advance on supporting evidence. On failure create a [correction assignment](correction.md), return to the earliest affected stage and preserve unaffected approved work. Neither a technical pass nor a favorable score can replace independent visual acceptance. Prior holds stay visible.
+
+## Joint product qualification
+
+At the integrated milestone, and again if a shared budget changes materially, require **50,000 individually playable, fully active actors total**, actual **1× host progress at 30 Hz** and **60 unique natively rendered and presented FPS** with photorealistic fidelity and responsive player control. Prove them together on Apple silicon and Metal in the same representative HUD-on workload. Missing joint evidence leaves the product target Unverified while scoped art work continues.
+
+- Before capture agree on hardware, display refresh, presentation mode, camera path, actor mix, steady duration, cadence and hitch limits. Use [isolated measurements](../../../../Crossing/Tools/Scheduling.md#choose-the-operation). Run a sealed production player with current assets on an authorized active display. Match close and tactical views, assessed fidelity, visible and culled populations, natural LODs and effects in ordinary connected gameplay. [Staged rosters](../../../../Crossing/Tools/Scale.md#use-a-private-active-roster) and capacity counts establish no product pass.
+- Verify individual commandability and sustained activity across the roster. Measure authoritative tick advance against elapsed time. Sample legal individual orders across seats through host acceptance to the same visible actors and responses. Measure input latency, simulation and network work, memory and rendering costs separately.
+- Verify internal and drawable dimensions, actual quality, LOD and fallbacks. Disable dynamic resolution, upscaling and frame generation for native qualification. Bind frame IDs to observed presentation timestamps. Count unique native gameplay frames, reconstructed frames, generated frames and repeats separately. A fresh render can include interpolated poses. Neither repeats nor generated frames count toward native cadence.
+- Derive deadlines from measured display timing and target cadence. Report coverage, rendered and presented rates, p95 and p99 gaps, missed slots, longest missed streak, worst hitch and verdict per mode. [Offscreen Watch](../../../../Crossing/Tools/Watch.md#ordinary-live-matches), callbacks and submission counts cannot prove display or input latency. Foreground testing requires explicit permission. Without limits, permission or adequate display evidence, report available measurements and leave qualification Unverified.
 
 ## 5.4 Select verification by dependencies
 
@@ -95,6 +131,12 @@ For an efficiency study, derive the following metrics from the history with coun
 | Duplicate render time | Track repeated unchanged valid renders and their duration. Separate intentional repeats for controls or reproducibility. |
 | Unity builds per accepted asset | Count distinct builds, including failed attempts, and report shared builds once in aggregate. Give accepted denominator and outstanding holds. |
 | Time to independent acceptance | Elapsed per accepted asset, with active work, render, import, compile, queue and review times separately |
+
+## Compare a proposed method
+
+When a workflow change warrants a [trial](reuse.md), compare equivalent private tasks through independent acceptance. Change instructions on the same tool route first. Compare tools under identical guidance separately. Match source, model and effort, scope, budget, references, fixtures, cameras, workload and acceptance. Counterbalance order and document cache state. Trace actual skill selection, commands, failures, rework, lost diagnostics, rebuilds, queue and elapsed time, team usage when available and verified Unity results. Use compact summaries with retrievable evidence. Keep failures and full logs private.
+
+Choose controls for the risk. Pair a clean join with broken mapping, a registered replacement with an unregistered design or seed, or an intact Walker with a changed packed stream. For process selection include an unadmitted or look-alike target without touching it, interrupted save recovery and unchanged batches. Check a camera-only change invalidates dependent views. Use independent blinded comparisons for disputed looks. Repeat a different asset class before generalizing tool benefits. Maintain privacy, ownership, quality and verified runtime acceptance. Never infer savings from a desk review.
 
 ## 9. Prove changes in three phases
 

@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -149,8 +150,7 @@ class Discovery(unittest.TestCase):
             self.assertNotIn('inactive',current['consumers']['QuayBag'])
             self.assertIn('unresolved runtime selection QuayBag',current['unknown'])
 
-    def test_landing_and_shaft_are_field_dependencies_without_historical_links(self):
-        parts = ['CampusShaft','CampusGlazing','BluewayRamp']
+    def put_parts(self, parts):
         self.declare(**{part:1 for part in parts})
         for part in parts:
             key = part+'_LOD0'
@@ -161,6 +161,99 @@ class Discovery(unittest.TestCase):
             link = '  m_Mesh: {fileID: 4300000, guid: '+guid+', type: 2}'
             self.put(prefab+'.meta','guid: '+self.put(prefab,link)[:32])
             self.convert(part,[key],prefab)
+
+    def test_counter_finish_overrides_clear_and_tracks_selection(self):
+        """Check the runtime override without Unity. Revisit when RidgeGlass.Finish changes."""
+        self.put_parts(['WestCounterGlass','EastShopGlass'])
+        source = u.VALLEY+'RidgeGlassSmoke.mat'
+        self.put(source,'smoke')
+        selector = 'Crossing/Assets/Valley/RidgeGlass.cs'
+        kit = 'Crossing/Assets/Valley/RidgeKit.cs'
+        industry = 'Crossing/Assets/Client/RidgeIndustry.cs'
+        west = 'Crossing/Assets/Valley/RidgeWest.cs'
+        sources = {path:(u.ROOT/path).read_text() for path in (selector,kit,industry,west)}
+        for path,text in sources.items():
+            self.put(path,text)
+        plan = u.plan(self.root,source)
+        self.assertEqual(list(plan['consumers']),['WestCounterGlass'])
+        self.assertEqual(set(plan['consumers']['WestCounterGlass']['readers']),set(sources)-{kit})
+        for path in sources:
+            self.assertNotIn(path+' selection changed',plan['unknown'])
+        unseen = u.compare(plan,[])
+        self.assertEqual(unseen['unobserved'],['WestCounterGlass'])
+        self.assertEqual(unseen['verification'],'full assembly')
+        finish = r'RidgeGlass\s*\.\s*Finish\s*\(\s*pane\s*\)\s*;'
+        counter = r'RidgeGlass\s*\.\s*Counter\b'
+        self.put(industry,re.sub(finish,'RidgeGlass . Finish( pane );',sources[industry]))
+        self.assertNotIn(industry+' selection changed',u.plan(self.root,source)['unknown'])
+        self.put(industry,sources[industry])
+        self.check_selection(source,sources,[
+            (industry,finish,''), (industry,finish,r'/* \g<0> */'),
+            (industry,finish,r'if (rear) \g<0>'),
+            (industry,r'bool rear\s*=\s*false','bool rear = true'),
+            (industry,counter,'"EastShopGlass"'),
+            (kit,r'root\.name\s*=\s*asset;','root.name = "Other";'),
+            (west,counter,'RidgeGlass.EastCar'),
+            (selector,r'panes\s*\.\s*name\s*==\s*Counter','panes.name != Counter')])
+
+    def test_market_overrides_linked_clear_panes_before_dressing(self):
+        """Static control for RidgeWorkyards.Market. Only the arcade changes the shared panes."""
+        self.put_parts(['CourtArcadeGlass','EastShopGlass'])
+        source = u.VALLEY+'RidgeGlassCourt.mat'
+        self.put(source,'court')
+        clear = u.VALLEY+'RidgeGlass.mat'
+        glass = u.KITS+'EastShopGlass.prefab'
+        market = u.VALLEY+'Assemblies/MarketRow.prefab'
+        link = 'guid: '+self.put(clear,'clear')[:32]
+        self.put(clear+'.meta',link)
+        self.put(glass,(self.root/glass).read_text()+'\n  m_Materials: [{'+link+'}]')
+        self.convert('EastShopGlass',['EastShopGlass_LOD0'],glass)
+        row = '  m_SourcePrefab: {'+(self.root/(glass+'.meta')).read_text()+'}'
+        self.put(market+'.meta','guid: '+self.put(market,row)[:32])
+        selector = 'Crossing/Assets/Valley/RidgeGlass.cs'
+        kit = 'Crossing/Assets/Valley/RidgeKit.cs'
+        yard = 'Crossing/Assets/Valley/RidgeWorkyards.cs'
+        sources = {path:(u.ROOT/path).read_text() for path in (selector,kit,yard)}
+        for path,text in sources.items():
+            self.put(path,text)
+        plan = u.plan(self.root,source)
+        self.assertEqual(list(plan['consumers']),['CourtArcadeGlass','EastShopGlass'])
+        self.assertIn('EastShopGlass',u.plan(self.root,clear)['consumers'])
+        for path in (*sources,market):
+            self.assertNotIn(path+' selection changed',plan['unknown'])
+            self.assertEqual(plan['dependencies'][path],u.sha(self.root/path))
+        # Deliberately staged draw. Losing just the nested use must force full review.
+        rows = [dict(frame=4,name='arcade',parts=[dict(draw=4,path='MarketRow/02 EastShopGlass',
+                materials=['RidgeGlassCourt'],mesh='EastShopGlass_LOD0',tier=0)])]
+        self.assertEqual(u.compare(plan,rows)['unobserved'],['CourtArcadeGlass'])
+        self.assertFalse(u.compare(plan,rows)['misses'])
+        del plan['consumers']['EastShopGlass']
+        missed = u.compare(plan,rows)
+        self.assertEqual(missed['verification'],'full assembly')
+        self.assertEqual(missed['misses'][0]['path'],'MarketRow/02 EastShopGlass')
+        place = r'RidgeGlass\s*\.\s*Place\s*\(\s*arcade\s*,\s*RidgeCourtPlan\.Skylight\s*\)\s*;'
+        self.check_selection(source,{**sources,market:row},[
+            (yard,r'(var row\s*=\s*RidgeKit\.PlaceMarketRow[^;]+;)\s*('+place+r')',r'\2 \1'),
+            (yard,place,r'/* \g<0> */'),
+            (selector,r'parent\.name\s*==\s*RidgeCourtPlan\.Arcade','parent.name != RidgeCourtPlan.Arcade'),
+            (selector,r'part\.sharedMaterial\s*==\s*clear','part.sharedMaterial != clear'),
+            (kit,'Valley/Assemblies/MarketRow','Valley/Assemblies/Other'),
+            (market,'m_SourcePrefab: .*','m_SourcePrefab: {}')])
+
+    def check_selection(self,source,sources,changes):
+        # Matching historical draws cannot clear a changed runtime binding.
+        for path,old,new in changes:
+            with self.subTest(path=path,replacement=new):
+                changed,count = re.subn(old,new,sources[path])
+                self.assertEqual(count,1)
+                self.put(path,changed)
+                drift = u.plan(self.root,source)
+                self.put(path,sources[path])
+                self.assertIn(path+' selection changed',drift['unknown'])
+
+    def test_landing_and_shaft_are_field_dependencies_without_historical_links(self):
+        parts = ['CampusShaft','CampusGlazing','BluewayRamp']
+        self.put_parts(parts)
         for part in parts:
             found = self.discover(part)
             users = found['consumers'][part]['users']
